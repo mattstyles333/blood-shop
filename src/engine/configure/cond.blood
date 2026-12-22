@@ -21,6 +21,9 @@ namespace engine.configure
 /// | False         | True | False   | Unknown |
 /// | Unknown       | True | Unknown | Unknown |
 ///
+/// `Moot` is only met in a rule: it is what a field of a side that is not in the job reads as.
+/// `not` keeps it, `all` and `any` leave such parts out, and are `Moot` when nothing else is left.
+///
 /// Only `True` shows a step or option, includes an option at no cost or charges a fee. A rule
 /// fails only when its `when` is `True` and its `require` is `False`.
 @derive(Copy, Eq)
@@ -28,6 +31,7 @@ pub enum Truth {
     True
     False
     Unknown
+    Moot
 }
 
 /// The accepted value of a form field.
@@ -67,7 +71,7 @@ pub enum Reading {
     /// A `when` or `included_when`.
     Guard
     /// A rule's `require`: a deferred value is unknown, so the rule waits, and a field of a side
-    /// that is not in the job is taken as satisfied.
+    /// that is not in the job is `Moot`.
     Requirement
 }
 
@@ -77,6 +81,7 @@ pub fn Truth.negate(a: Truth) -> Truth {
         .True => .False,
         .False => .True,
         .Unknown => .Unknown,
+        .Moot => .Moot,
     }
 }
 
@@ -86,7 +91,7 @@ pub fn Truth.of(yes: bool) -> Truth {
 }
 
 priv fn compare(known: Known, reading: Reading, step: str, field: str, bound: i64, least: bool) -> Truth {
-    if reading == .Requirement && holds(known.off_side, "$step.$field") { return .True }
+    if reading == .Requirement && holds(known.off_side, "$step.$field") { return .Moot }
     let .Some(answer) = known.answers.get_view(step) else { return .False }
     match answer {
         .Deferred => .Unknown,
@@ -129,7 +134,7 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
             .None => .False,
         },
         .Present { step, field } => {
-            if reading == .Requirement && holds(known.off_side, "$step.$field") { return .True }
+            if reading == .Requirement && holds(known.off_side, "$step.$field") { return .Moot }
             let .Some(answer) = known.answers.get_view(step) else { return .False }
             match answer {
                 .Absent => .False,
@@ -146,23 +151,25 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
             .None => .False,
         },
         .All(parts) => {
-            let out: Truth = .True
+            let out: Truth = .Moot
             for p in parts {
                 match eval(p, known, facts, reading) {
                     .False => return .False,
                     .Unknown => out = .Unknown,
-                    .True => {},
+                    .True => if out == .Moot { out = .True },
+                    .Moot => {},
                 }
             }
             out
         },
         .Any(parts) => {
-            let out: Truth = .False
+            let out: Truth = .Moot
             for p in parts {
                 match eval(p, known, facts, reading) {
                     .True => return .True,
                     .Unknown => out = .Unknown,
-                    .False => {},
+                    .False => if out == .Moot { out = .False },
+                    .Moot => {},
                 }
             }
             out

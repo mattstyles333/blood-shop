@@ -14,6 +14,10 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
         match find_step(steps, k) {
             .Some(i) => {
                 if steps[i].kind != .Choice { f.add("$path.keys", "invalid_value", "A key must be a choice step.") }
+                // With several keys, one left unanswered would give the others away free.
+                if keys.len() > 1 && (!steps[i].required || steps[i].when.is_some()) {
+                    f.add("$path.keys", "invalid_value", "With several keys each must be a required step without when.")
+                }
                 at_steps.push(i)
             },
             .None => f.add("$path.keys", "unknown_id", "Names a step the document does not have."),
@@ -142,8 +146,9 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
     }
     let total: u64 = 0
     for i in 0..list_len(mut f, v, "doc", "steps", MAX_STEPS) {
+        let before: u64 = steps.len()
         read_step(mut f, item(v, "steps", i), "steps[$i]", mut steps)
-        if steps.len() > 0 { total += steps[steps.len() - 1].options.len() }
+        if steps.len() > before { total += steps[steps.len() - 1].options.len() }
         if total > MAX_ALL_OPTIONS {
             f.add("steps", "too_many", "At most 1000 options in a document.")
             break
