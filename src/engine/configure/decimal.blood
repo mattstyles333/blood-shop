@@ -1,0 +1,66 @@
+/// Exact decimal numbers for the configurator: whole ten-thousandths in an `i64`, never floats.
+namespace engine.configure
+
+/// Ten-thousandths in one: `-22500` is -2.25.
+pub const SCALE: i64 = 10000
+
+/// Text that is not a plain decimal number within range.
+pub struct BadNumber {}
+
+/// Reads `-12.25` style text as ten-thousandths. Refuses exponents, more than 9 digits before the
+/// point and non-zero digits after the fourth decimal place.
+pub fn parse_decimal(text: str) -> i64 fails { BadNumber } {
+    let n: u64 = text.len()
+    if n == 0 || n > 24 { fail BadNumber {} }
+    let negative: bool = text.byte(0) == '-'
+    let at: u64 = 0
+    if negative { at = 1 }
+    let whole: i64 = 0
+    let digits: u64 = 0
+    while at < n && text.byte(at) >= '0' && text.byte(at) <= '9' {
+        whole = whole * 10 + (text.byte(at) - '0').to_i64()
+        digits += 1
+        if digits > 9 { fail BadNumber {} }
+        at += 1
+    }
+    if digits == 0 { fail BadNumber {} }
+    let part: i64 = 0
+    let unit: i64 = SCALE
+    if at < n {
+        if text.byte(at) != '.' || at + 1 == n { fail BadNumber {} }
+        at += 1
+        while at < n {
+            let c: u8 = text.byte(at)
+            if c < '0' || c > '9' { fail BadNumber {} }
+            let digit: i64 = (c - '0').to_i64()
+            if unit >= 10 {
+                unit = unit / 10
+                part += digit * unit
+            } else if digit != 0 {
+                fail BadNumber {}
+            }
+            at += 1
+        }
+    }
+    let value: i64 = whole * SCALE + part
+    if negative { 0 - value } else { value }
+}
+
+/// `scaled` ten-thousandths as the shortest decimal text. The magnitude must be one
+/// [[parse_decimal]] can read, or a sum of two such.
+pub fn decimal_text(scaled: i64) -> str {
+    let size: i64 = if scaled < 0 { 0 - scaled } else { scaled }
+    let out: str = if scaled < 0 { "-" } else { "" }
+    out.push("${size / SCALE}")
+    let rest: i64 = size % SCALE
+    if rest != 0 {
+        out.push(".")
+        let unit: i64 = SCALE / 10
+        while rest != 0 {
+            out.push("${rest / unit}")
+            rest = rest % unit
+            unit = unit / 10
+        }
+    }
+    out
+}
