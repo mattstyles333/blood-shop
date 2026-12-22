@@ -1,0 +1,623 @@
+/// The lowest price a product can be bought at, for "from" prices.
+///
+/// A depth-first search over the choices, cheapest first, pruned by a lower bound that no
+/// completion can go under. Every amount it returns is what [[configure]] said of real answers.
+/// Form fields, text and files are filled with placeholders; where that could miss a cheaper
+/// price, or the search runs past its limits, there is no amount rather than a guess.
+namespace engine.configure
+
+/// The most search nodes before giving up.
+pub const MAX_NODES: u64 = 20000
+
+/// The most times [[configure]] is run before giving up.
+pub const MAX_TRIES: u64 = 300
+
+priv const NONE_YET: i64 = 9223372036854775807
+
+/// The cheapest buyable configuration found.
+pub struct Cheapest {
+    /// Its `line_total` in minor units, at the quantity in the facts.
+    pub amount: i64,
+    /// Answers that give that total, as JSON text.
+    pub answers: str,
+}
+
+/// Charged parts so far.
+@derive(Copy)
+priv struct Cost {
+    unit: i64,
+    line: i64,
+    side: i64,
+}
+
+priv struct Search {
+    /// The discrete answers so far, for guards that read no value.
+    known: Known,
+    /// True when some condition reads a form value, so placeholders may matter.
+    values: bool,
+    best: i64,
+    answers: str,
+    /// The lowest bound of a leaf whose real price the search could not settle.
+    unsure: i64,
+    nodes: u64,
+    tries: u64,
+    cut: bool,
+}
+
+/// True when the condition reads a number or a field, so the choices alone do not decide it.
+priv fn reads_values(e: Expr) -> bool {
+    match e {
+        .Chosen { .. } => false,
+        .Answered(_) => false,
+        .Product { .. } => false,
+        .Present { field, .. } => !field.is_empty(),
+        .Gte { .. } => true,
+        .Lte { .. } => true,
+        .Compare { .. } => true,
+        .All(parts) => {
+            for p in parts { if reads_values(p) { return true } }
+            false
+        },
+        .Any(parts) => {
+            for p in parts { if reads_values(p) { return true } }
+            false
+        },
+        .Not(parts) => reads_values(parts[0]),
+    }
+}
+
+/// The truth of a guard the choices decide, or `.None` when it reads a value.
+priv fn settled(when: Option<Cond>, known: Known, facts: engine.ProductFacts) -> Option<bool> {
+    let .Some(cond) = when else { return .Some(true) }
+    if reads_values(cond.expr) { return .None }
+    .Some(eval(cond.expr, known, facts, .Guard) == .True)
+}
+
+priv fn cond_reads(when: Option<Cond>) -> bool {
+    match when {
+        .Some(c) => reads_values(c.expr),
+        .None => false,
+    }
+}
+
+priv fn doc_reads_values(doc: Doc) -> bool {
+    for s in doc.steps {
+        if cond_reads(s.when) { return true }
+        for r in s.rules {
+            if cond_reads(r.when) || reads_values(r.require.expr) { return true }
+        }
+        for o in s.options {
+            if cond_reads(o.when) || cond_reads(o.included_when) { return true }
+            for w in o.price_when { if reads_values(w.when.expr) { return true } }
+        }
+    }
+    for f in doc.fees { if cond_reads(f.when) { return true } }
+    for t in doc.tables {
+        for r in t.rows { if cond_reads(r.when) { return true } }
+    }
+    false
+}
+
+priv fn plus(a: i64, b: i64) -> i64 {
+    try {
+        a.checked_add(b)?
+    } catch {
+        std.Overflow { .. } => NONE_YET,
+    }
+}
+
+priv fn times(a: i64, b: i64) -> i64 {
+    try {
+        a.checked_mul(b)?
+    } catch {
+        std.Overflow { .. } => NONE_YET,
+    }
+}
+
+priv fn charged(cost: Cost, charge: engine.Charge, amount: i64) -> Cost {
+    let out: Cost = cost
+    match charge {
+        .Unit => out.unit = plus(out.unit, amount),
+        .Line => out.line = plus(out.line, amount),
+        .Side => out.side = plus(out.side, amount),
+    }
+    out
+}
+
+/// The line total the parts in `cost` come to at least.
+priv fn total_of(doc: Doc, s: Search, facts: engine.ProductFacts, base: i64, cost: Cost) -> i64 {
+    // Until the sides step is chosen a side part counts once, which no job goes under.
+    let sides: i64 = if doc.sides is .Some(sides) {
+        match s.known.answers.get_view(sides.step) {
+            .Some(answer) => {
+                let (left, right) = sides_in_job(doc, s.known)
+                if left && right { 2 } else { 1 }
+            },
+            .None => 1,
+        }
+    } else {
+        2
+    }
+    let unit: i64 = plus(plus(base, cost.unit), times(cost.side, sides))
+    plus(times(unit, facts.quantity.to_i64()), cost.line)
+}
+
+/// What one priced part costs if it can be bought: `.None` when it cannot.
+priv fn part_cost(
+    key: str, price: Option<DocPrice>, status: Option<Ask>, facts: engine.ProductFacts,
+    prices: engine.PriceMap,
+) -> Option<i64> {
+    if prices.keys.get_view(key) is .Some(found) {
+        return match found {
+            .Amount(n) => if n < 0 { .None } else { .Some(n) },
+            _ => .None,
+        }
+    }
+    if status.is_some() { return .None }
+    let .Some(p) = price else { return .Some(0) }
+    match p.amounts.get_view(facts.currency) {
+        .Some(n) => if n < 0 { .None } else { .Some(n.to_owned()) },
+        .None => .None,
+    }
+}
+
+priv fn lower(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => .Some(if y < x { y } else { x }),
+            .None => .Some(x),
+        },
+        .None => b,
+    }
+}
+
+/// The least an option can cost. With `decide` false any of its prices may apply; with `decide`
+/// true the guards the choices settle pick theirs. `.None` when it cannot be bought.
+priv fn option_cost(
+    step: str, o: Choice, known: Known, facts: engine.ProductFacts, prices: engine.PriceMap,
+    decide: bool,
+) -> Option<i64> {
+    let out: Option<i64> = .None
+    if o.included_when.is_some() {
+        if !decide {
+            out = .Some(0)
+        } else if settled(o.included_when, known, facts) is .Some(yes) {
+            if yes { return .Some(0) }
+        }
+    }
+    let key: str = "$step.${o.id}"
+    for w in o.price_when {
+        let holds_now: Option<bool> = if decide { settled(.Some(w.when.clone()), known, facts) } else { .None }
+        if holds_now is .Some(no) && !no { continue }
+        let cost: Option<i64> = part_cost("$key.${w.id}", w.price, w.status, facts, prices)
+        out = lower(out, cost)
+        if holds_now is .Some(_) { return out }
+    }
+    lower(out, part_cost(key, o.price, o.status, facts, prices))
+}
+
+/// The least the table adds once its keys are chosen: `.None` when the combination cannot be
+/// bought.
+priv fn table_cost(
+    t: Table, at: Vec<str>, known: Known, facts: engine.ProductFacts, prices: engine.PriceMap,
+    decide: bool,
+) -> Option<i64> {
+    let key: str = "tables.${t.id}.${std.text.join(at.clone(), ".")}"
+    let listed: bool = prices.keys.contains(key)
+    let out: Option<i64> = .None
+    let rows: bool = false
+    for row in t.rows {
+        let same: bool = row.at.len() == at.len()
+        if same {
+            for i in 0..at.len() {
+                if row.at[i] != at[i] { same = false }
+            }
+        }
+        if !same { continue }
+        rows = true
+        if listed { break }
+        let holds_now: Option<bool> = if decide { settled(row.when, known, facts) } else { .None }
+        if holds_now is .Some(no) && !no { continue }
+        let status: Option<Ask> = if row.on_request { .Some(.OnRequest) } else { .None }
+        out = lower(out, part_cost(key, row.price, status, facts, prices))
+        if holds_now is .Some(_) { return out }
+    }
+    if listed { return part_cost(key, .None, .None, facts, prices) }
+    if rows { out } else { .None }
+}
+
+/// The chosen option ids of the table's keys, once every key has one.
+priv fn keys_of(t: Table, known: Known) -> Option<Vec<str>> {
+    let at: Vec<str> = []
+    for key in t.keys {
+        let .Some(answer) = known.answers.get_view(key) else { return .None }
+        match answer {
+            .Picked(picked) => {
+                if picked.len() != 1 { return .None }
+                at.push(picked[0].clone())
+            },
+            _ => return .None,
+        }
+    }
+    .Some(at)
+}
+
+/// The cost of the choices, with every table they complete. `.None` when they cannot be bought.
+priv fn cost_of(
+    doc: Doc, s: Search, facts: engine.ProductFacts, prices: engine.PriceMap, decide: bool,
+) -> Option<Cost> {
+    let cost: Cost = Cost { unit: 0, line: 0, side: 0 }
+    for step in doc.steps {
+        let .Some(answer) = s.known.answers.get_view(step.id) else { continue }
+        match answer {
+            .Absent => continue,
+            .Picked(picked) => {
+                for o in step.options {
+                    if !holds(picked, o.id) { continue }
+                    let .Some(n) = option_cost(step.id, o, s.known, facts, prices, decide) else { return .None }
+                    cost = charged(cost, o.charge, n)
+                }
+            },
+            _ => {
+                let .Some(n) = part_cost(step.id, step.price, step.status, facts, prices) else { return .None }
+                cost = charged(cost, step.charge, n)
+            },
+        }
+    }
+    for t in doc.tables {
+        let .Some(at) = keys_of(t, s.known) else { continue }
+        match table_cost(t, at, s.known, facts, prices, decide) {
+            .Some(n) => cost = charged(cost, t.charge, n),
+            // A missing combination may wait for staff, never be bought.
+            .None => return .None,
+        }
+    }
+    if decide {
+        for fee in doc.fees {
+            if settled(fee.when, s.known, facts) is .Some(yes) && yes {
+                let .Some(n) = part_cost("fees.${fee.id}", fee.price, fee.status, facts, prices) else { return .None }
+                cost = charged(cost, fee.charge, n)
+            }
+        }
+    }
+    .Some(cost)
+}
+
+/// A placeholder for a number field: 0, or 62 for a PD, moved into the field's range and onto its
+/// increments.
+priv fn number_for(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> i64 {
+    let low: Option<i64> = field.min
+    let high: Option<i64> = field.max
+    if limits.fields.get_view("${step.id}.${field.id}") is .Some(narrow) {
+        if narrow.min is .Some(n) { low = .Some(n) }
+        if narrow.max is .Some(n) { high = .Some(n) }
+    }
+    let n: i64 = if step.optical && field.id == "pd" { 620000 }
+        else if step.optical && field.id.ends_with("_pd") { 310000 }
+        else { 0 }
+    if low is .Some(m) && n < m { n = m }
+    if high is .Some(m) && n > m { n = m }
+    let by: i64 = match limit_step(field, step.id, limits) {
+        .Some(x) => x,
+        .None => field.step ?? 0,
+    }
+    if by > 0 {
+        let from: i64 = field.min ?? 0
+        let over: i64 = (n - from) % by
+        if over != 0 {
+            n = if over > 0 { n - over } else { n - over - by }
+            if low is .Some(m) && n < m { n = n + by }
+        }
+    }
+    n
+}
+
+priv fn member_text(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> str {
+    match field.kind {
+        .Number => "\"${field.id}\":${decimal_text(number_for(step, field, limits))}",
+        .Text => "\"${field.id}\":\"x\"",
+        _ => if field.options.is_empty() {
+            "\"${field.id}\":\"x\""
+        } else {
+            "\"${field.id}\":\"${field.options[0].id}\""
+        },
+    }
+}
+
+/// The fields a form's placeholders start with: those it must have.
+priv fn starting_fields(
+    doc: Doc, step: Step, known: Known, limits: engine.ConfiguratorLimits,
+) -> Vec<str> {
+    let (left, right) = sides_in_job(doc, known)
+    let out: Vec<str> = []
+    for field in step.fields {
+        if field.side is .Some(side) {
+            if (side == .Left && !left) || (side == .Right && !right) { continue }
+        }
+        let pd: bool = step.optical && field.id == "pd" && (step.pd_needed.is_none() || pd_required(step, limits))
+        if field_required(step, field, limits) || pd { out.push(field.id.clone()) }
+    }
+    out
+}
+
+priv fn answers_text(
+    doc: Doc, known: Known, limits: engine.ConfiguratorLimits, forms: Map<str, Vec<str>>, defer: bool,
+) -> str {
+    let members: Vec<str> = []
+    for step in doc.steps {
+        let .Some(answer) = known.answers.get_view(step.id) else { continue }
+        match answer {
+            .Picked(picked) => {
+                if step.kind == .Choice {
+                    members.push("\"${step.id}\":\"${picked[0]}\"")
+                } else {
+                    let ids: Vec<str> = []
+                    for id in picked { ids.push("\"$id\"") }
+                    members.push("\"${step.id}\":[${std.text.join(ids, ",")}]")
+                }
+            },
+            .Written(_) => members.push("\"${step.id}\":\"x\""),
+            .Attached => members.push("\"${step.id}\":\"cheapest-${step.id}\""),
+            .Filled(_) => {
+                if defer && step.may_defer {
+                    members.push("\"${step.id}\":{\"defer\":true}")
+                    continue
+                }
+                let parts: Vec<str> = []
+                if forms.get_view(step.id) is .Some(wanted) {
+                    for field in step.fields {
+                        if holds(wanted.to_owned(), field.id) { parts.push(member_text(step, field, limits)) }
+                    }
+                }
+                members.push("\"${step.id}\":{${std.text.join(parts, ",")}}")
+            },
+            _ => {},
+        }
+    }
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn run_text(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    text: str,
+) -> engine.Configuration {
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => std.json.Value.Null,
+    }
+    configure(doc, limits, facts, prices, parsed)
+}
+
+/// Adds the fields the problems of `c` ask for. True when something was added.
+priv fn add_asked(doc: Doc, known: Known, c: engine.Configuration, mut forms: Map<str, Vec<str>>) -> bool {
+    let added: bool = false
+    for step in doc.steps {
+        if step.kind != .Form || !known.answers.contains(step.id) { continue }
+        for field in step.fields {
+            let path: str = "answers.${step.id}.${field.id}"
+            let asked: bool = false
+            for p in c.problems {
+                if p.code != "required" && p.code != "rule_failed" { continue }
+                if p.field is .Some(at) {
+                    if at == path { asked = true }
+                }
+            }
+            if !asked { continue }
+            let now: Vec<str> = []
+            if forms.get_view(step.id) is .Some(have) { now = have.to_owned() }
+            if holds(now.clone(), field.id) { continue }
+            now.push(field.id.clone())
+            forms.insert(step.id.clone(), now)
+            added = true
+        }
+    }
+    added
+}
+
+/// Prices one complete set of choices whose parts come to at least `bound`.
+priv fn leaf(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    mut s: Search, bound: i64,
+) {
+    let forms: Map<str, Vec<str>> = Map.new()
+    let defers: bool = false
+    for step in doc.steps {
+        if step.kind == .Form && s.known.answers.contains(step.id) {
+            forms.insert(step.id.clone(), starting_fields(doc, step, s.known, limits))
+            if step.may_defer { defers = true }
+        }
+    }
+    let found: bool = false
+    let exact: bool = false
+    let discrete: bool = true
+    let defer: bool = false
+    for round in 0u64..5 {
+        if s.tries >= MAX_TRIES {
+            s.cut = true
+            return
+        }
+        s.tries += 1
+        let text: str = answers_text(doc, s.known, limits, forms, defer)
+        let c: engine.Configuration = run_text(doc, limits, facts, prices, text)
+        if c.complete && c.valid && c.status == .Priced && c.line_total is .Some(money) {
+            found = true
+            // Values that change nothing, or a price already at the bound, settle the leaf.
+            exact = !s.values || money.amount == bound
+            if money.amount < s.best {
+                s.best = money.amount
+                s.answers = text
+            }
+            break
+        }
+        discrete = true
+        for p in c.problems {
+            if p.code == "warning" { continue }
+            if p.field is .Some(at) {
+                for step in doc.steps {
+                    if step.kind == .Choice || step.kind == .MultiChoice { continue }
+                    let own: str = "answers.${step.id}"
+                    if at == own || at.starts_with("$own.") { discrete = false }
+                }
+            }
+        }
+        if add_asked(doc, s.known, c, mut forms) { continue }
+        if defers && !defer {
+            defer = true
+            continue
+        }
+        break
+    }
+    // A refusal the choices alone explain, in a document that reads no value, is final.
+    if !(found && exact) && (found || s.values || !discrete) && bound < s.unsure { s.unsure = bound }
+}
+
+/// Puts `answer` at step `at` and searches on.
+priv fn take(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    base: i64, mut s: Search, at: u64, move answer: Answer,
+) {
+    let _ = s.known.answers.insert(doc.steps[at].id.clone(), move answer)
+    walk(doc, limits, facts, prices, base, mut s, at + 1)
+    let _ = s.known.answers.remove(doc.steps[at].id)
+}
+
+/// Every set of at most `max` of the `open` options, each left out before it is taken.
+priv fn subsets(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    base: i64, mut s: Search, at: u64, open: Vec<str>, from: u64, mut picked: Vec<str>,
+) {
+    if s.cut { return }
+    s.nodes += 1
+    if s.nodes > MAX_NODES {
+        s.cut = true
+        return
+    }
+    if from == open.len() {
+        let count: u64 = picked.len()
+        let needed: bool = doc.steps[at].required || doc.steps[at].min > 0
+        if count == 0 {
+            if !needed || s.values { take(doc, limits, facts, prices, base, mut s, at, .Absent) }
+        } else if count >= doc.steps[at].min {
+            take(doc, limits, facts, prices, base, mut s, at, .Picked(picked.clone()))
+        }
+        return
+    }
+    subsets(doc, limits, facts, prices, base, mut s, at, open.clone(), from + 1, mut picked)
+    if picked.len() < doc.steps[at].max {
+        picked.push(open[from].clone())
+        // Taking more only costs more, so a set already too dear is not grown.
+        let _ = s.known.answers.insert(doc.steps[at].id.clone(), .Picked(picked.clone()))
+        let dear: bool = match cost_of(doc, s, facts, prices, false) {
+            .Some(cost) => total_of(doc, s, facts, base, cost) >= s.best,
+            .None => true,
+        }
+        let _ = s.known.answers.remove(doc.steps[at].id)
+        if !dear {
+            subsets(doc, limits, facts, prices, base, mut s, at, open, from + 1, mut picked)
+        }
+        try { let _ = picked.pop()? } catch { _ => {} }
+    }
+}
+
+priv fn walk(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    base: i64, mut s: Search, at: u64,
+) {
+    if s.cut { return }
+    s.nodes += 1
+    if s.nodes > MAX_NODES {
+        s.cut = true
+        return
+    }
+    let decide: bool = at == doc.steps.len()
+    let .Some(cost) = cost_of(doc, s, facts, prices, decide) else { return }
+    let bound: i64 = total_of(doc, s, facts, base, cost)
+    if bound >= s.best { return }
+    if decide {
+        leaf(doc, limits, facts, prices, mut s, bound)
+        return
+    }
+    let step_id: str = doc.steps[at].id.clone()
+    let applies: Option<bool> = settled(doc.steps[at].when, s.known, facts)
+    if limits.unavailable_steps.contains(step_id) || (applies is .Some(yes) && !yes) {
+        take(doc, limits, facts, prices, base, mut s, at, .Absent)
+        return
+    }
+    // A step whose `when` reads a value may or may not be there, so it may always be left out.
+    let sure: bool = applies.is_some()
+    let kind: StepKind = doc.steps[at].kind
+    if kind == .Choice || kind == .MultiChoice {
+        let open: Vec<str> = []
+        let dear: Vec<i64> = []
+        for o in doc.steps[at].options {
+            if is_removed(limits, step_id, o.id) || greyed_out(step_id, o, limits).is_some() { continue }
+            if settled(o.when, s.known, facts) is .Some(yes) && !yes { continue }
+            let .Some(n) = option_cost(step_id, o, s.known, facts, prices, false) else { continue }
+            // Cheapest first, ties in document order.
+            let spot: u64 = open.len()
+            while spot > 0 && dear[spot - 1] > n { spot -= 1 }
+            try { open.insert(spot, o.id.clone())? } catch { _ => {} }
+            try { dear.insert(spot, n)? } catch { _ => {} }
+        }
+        if kind == .MultiChoice {
+            let picked: Vec<str> = []
+            subsets(doc, limits, facts, prices, base, mut s, at, open, 0, mut picked)
+            return
+        }
+        if !doc.steps[at].required || !sure {
+            take(doc, limits, facts, prices, base, mut s, at, .Absent)
+        }
+        for id in open {
+            take(doc, limits, facts, prices, base, mut s, at, .Picked([id.clone()]))
+        }
+        return
+    }
+    let sided: bool = doc.sides.is_some()
+    if !sure || !always_needed(doc.steps[at], sided, limits, facts) {
+        take(doc, limits, facts, prices, base, mut s, at, .Absent)
+    }
+    let answer: Answer = match kind {
+        .Form => .Filled(Map.new()),
+        .File => .Attached,
+        _ => .Written("x"),
+    }
+    take(doc, limits, facts, prices, base, mut s, at, answer)
+}
+
+/// The lowest `line_total`, at the quantity in `facts`, of any configuration that is complete,
+/// valid and `priced` for a product whose own price is `base`, with answers that give it.
+///
+/// `.None` when nothing can be bought, when the placeholders for form values cannot settle it, or
+/// after [[MAX_NODES]] choices or [[MAX_TRIES]] priced sets: never an estimate.
+///
+/// Example: a frame at 6997 whose lenses start at 5900 gives 12897.
+pub fn cheapest(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    base: engine.KeyPrice,
+) -> Option<Cheapest> {
+    let .Amount(own) = base else { return .None }
+    if own < 0 || facts.quantity == 0 || !check_limits(doc, limits).is_empty() { return .None }
+    let files: Map<str, str> = Map.new()
+    facts.files.for_each { k, v => files.insert(k.clone(), v.clone()) }
+    for step in doc.steps {
+        if step.kind == .File && !step.accept.is_empty() {
+            files.insert("cheapest-${step.id}", step.accept[0].clone())
+        }
+    }
+    let attributes: Map<str, Vec<str>> = Map.new()
+    facts.attributes.for_each { k, v => attributes.insert(k.clone(), v.clone()) }
+    let with: engine.ProductFacts = engine.ProductFacts {
+        currency: facts.currency.clone(), quantity: facts.quantity, base: .Some(.Amount(own)),
+        attributes: attributes, files: files,
+    }
+    let s: Search = Search {
+        known: Known { answers: Map.new(), off_side: [], refused: [], blank_zero: [] },
+        values: doc_reads_values(doc),
+        best: NONE_YET, answers: "", unsure: NONE_YET, nodes: 0, tries: 0, cut: false,
+    }
+    walk(doc, limits, with, prices, own, mut s, 0)
+    // A leaf left unsettled below the best found could be cheaper still.
+    if s.cut || s.best == NONE_YET || s.best > s.unsure { return .None }
+    .Some(Cheapest { amount: s.best, answers: s.answers.clone() })
+}

@@ -231,3 +231,30 @@ test "a fee written once per eye is tested and charged for each eye in the job" 
     assert later.price_lines.len() == 1 && later.price_lines[0].id == "fees.strong.left"
     assert faults_of(PER_EYE.replace("side.sphere", "side.nothing")) != "[]"
 }
+
+fn from_price(doc: engine.configure.Doc, base: i64) -> str {
+    match engine.configure.cheapest(doc, engine.ConfiguratorLimits.new(), facts("GBP", base, 1), engine.PriceMap.new(), .Amount(base)) {
+        .Some(found) => "${found.amount}",
+        .None => "-",
+    }
+}
+
+test "the from price is the cheapest thing that can be bought: AO lists a frame at 69.97 that costs 128.97" {
+    let doc = doc_of(r#"{"steps":[{"id":"use","label":"U","kind":"choice","required":true,"options":[{"id":"varifocal","label":"V","price":{"GBP":12000}},{"id":"single","label":"S","price":{"GBP":5900}},{"id":"none","label":"Frame","status":"on_request"}]},{"id":"coat","label":"C","kind":"choice","options":[{"id":"ar","label":"AR","price":{"GBP":900}}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","required":true}]}"#)
+    assert from_price(doc, 6997) == "12897"
+    let found = engine.configure.cheapest(doc, engine.ConfiguratorLimits.new(), facts("GBP", 6997, 1), engine.PriceMap.new(), .Amount(6997))
+    let text: str = match found { .Some(f) => f.answers.clone(), .None => "" }
+    assert shown(run(doc, facts("GBP", 6997, 1), text)) == "priced unit=6997 line=5900 total=12897 valid=true complete=true"
+}
+
+test "the from price follows conditions on choices and table rows" {
+    assert from_price(doc_of(BY_CONTEXT), 100) == "500"
+    assert from_price(doc_of(POWERS), 100) == "300"
+}
+
+test "there is no from price rather than a guess" {
+    // Staff price the only choice.
+    assert from_price(doc_of(r#"{"steps":[{"id":"c","label":"C","kind":"choice","required":true,"options":[{"id":"a","label":"A","status":"on_request"}]}]}"#), 100) == "-"
+    // The placeholder power pays a surcharge that another power would not: unsettled.
+    assert from_price(doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","required":true,"fields":[{"id":"s","label":"S","kind":"number","required":true}]}],"fees":[{"id":"f","label":"F","price":{"GBP":500},"when":{"lte":["rx.s",0]}}]}"#), 100) == "-"
+}
