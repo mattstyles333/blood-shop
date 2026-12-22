@@ -33,7 +33,7 @@ pub struct SchemaNode {
 /// The JSON Schema of `Self`. Derive it; hand-write it only for a type with its own wire form.
 @deriver(kit.derive_shape, attrs: kit.ShapeAttrs, uses: [kit.schema_field, kit.schema_object, kit.schema_enum, kit.schema_seen, kit.schema_ref, std.json.encode])
 pub trait Shape {
-    /// `seen` names the structs already being described, so a type may contain itself.
+    /// `seen` holds the full paths of the structs already described, so a type may contain itself.
     fn shape(mut seen: Vec<str>) -> SchemaNode
 }
 
@@ -81,18 +81,23 @@ pub fn shape_of<T: Shape>() -> SchemaNode {
     Shape.shape<T>(mut seen)
 }
 
-/// Used by the deriver: whether `name` is already being described; marks it if not.
-pub fn schema_seen(mut seen: Vec<str>, name: str) -> bool {
+/// Used by the deriver: whether the type at `path` is already described; marks it if not.
+pub fn schema_seen(mut seen: Vec<str>, path: str) -> bool {
     for held in seen {
-        if held == name { return true }
+        if held == path { return true }
     }
-    seen.push(name.clone())
+    seen.push(path.clone())
     false
 }
 
 /// Used by the deriver: a `$$ref` to the object `name`.
 pub fn schema_ref(name: str) -> SchemaNode {
     SchemaNode { json: "{\"$$ref\":\"#/components/schemas/$name\"}", target: name.clone() }
+}
+
+/// `@http.raw_body`: the bytes as sent.
+impl Shape for [u8] {
+    fn shape(mut _seen: Vec<str>) -> SchemaNode { SchemaNode { json: "{}", media: "application/octet-stream" } }
 }
 
 /// `-> http.Response`: the handler writes the whole answer (a file, HTML).
@@ -209,7 +214,7 @@ priv fn plan_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             }
             let again = std.meta.param(mut b, 0u32)
             quote {
-                if $is_seen(mut $again, $(info.name)) { $mk_ref($(info.name)) } else { $mk_object($(info.name), $(info.doc), [..$items]) }
+                if $is_seen(mut $again, $(info.path)) { $mk_ref($(info.name)) } else { $mk_object($(info.name), $(info.doc), [..$items]) }
             }
         },
         std.meta.DefShape.Enum { variants, .. } => {

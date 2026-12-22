@@ -73,7 +73,9 @@ priv fn answer(mut at: http.At<Notes.Routes>) -> http.Response needs { sql.Db, s
 }
 
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    kit.serve<Notes.Routes>(mut w, Notes.contract(), Notes.docs()) { mut at => answer(mut at) }
+    kit.serve<Notes.Routes>(mut w, { () -> http.ApiContract => Notes.contract() }, { () -> Vec<kit.OpDoc> => Notes.docs() }, []) { mut at =>
+        answer(mut at)
+    }
 }
 
 pub layer Notes.Live: Notes needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
@@ -106,7 +108,7 @@ pub layer Notes.Live: Notes needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } 
 }
 ```
 
-`src/app/wiring.blood`, one line:
+`src/app/wiring.blood`, one line appended at the end of `domains` (git merges two appends by keeping both):
 
 ```blood
     note.mount(mut w)
@@ -118,7 +120,11 @@ The table needs a `store_id` column, and its constraints names.
 
 - Every operation runs on a worker thread. You cannot forget it.
 - Every method but GET runs in one transaction, committed only when the answer is below 400. Never
-  begin, commit or roll back in a handler. A GET runs without one: it must not write.
+  begin, commit or roll back in such a handler. A GET runs without one: it must not write. Both
+  change for an operation named in `own_tx`.
+- A statement, a lock wait and an idle transaction are each cut off (`STATEMENT_TIMEOUT_MS` 10000,
+  `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
+- A constraint in a refusal is this request's own: each worker has its own connections.
 - A JSON field the request type does not have is refused (422 `unknown_field`, with its path).
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
@@ -126,6 +132,94 @@ The table needs a `store_id` column, and its constraints names.
   with the first `_` turned into `.` (`notes_list` is `notes.list`). The first doc line is the
   summary; a line ``- `name`: text`` describes that parameter.
 - A body over 1 MiB (or the operation's `max_body:`) answers 413.
+
+## Tests
+
+Rules go in `logic.blood` (values in, values out) and are tested beside it in `logic_tests.blood`;
+`blood test` reruns only what a change reaches. SQL, transactions and HTTP are proved on a running
+server: a test that touches a database, network or clock is never cached.
+
+`src/note/logic.blood` and `src/note/logic_tests.blood`:
+
+```blood
+namespace note
+
+pub fn note_faults(input: NoteInput) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    if input.text.len() == 0u64 { faults.push(kit.field_error("text", "required", "Write something.")) }
+    faults
+}
+```
+
+```blood
+namespace note
+
+test "an empty note is refused on its field" {
+    assert note_faults(NoteInput { text: "" })[0u64].path == "text"
+    assert note_faults(NoteInput { text: "Hi" }).len() == 0u64
+}
+```
+
+## Operations that own their transactions
+
+Name a function in `own_tx` (the last list given to `kit.serve`) when the server must not wrap it:
+it calls somebody outside between two commits (checkout, `orders.pay`, cancel, refunds), or it is a
+GET that writes (`files` admin reads, `GET /v1/admin/events`). The server does not start if the
+service has no such function. The handler uses `kit.tx`:
+
+```blood
+    kit.serve<Orders.Routes>(mut w, { () -> http.ApiContract => Orders.contract() }, { () -> Vec<kit.OpDoc> => Orders.docs() }, ["orders_pay"]) { mut at =>
+        answer(mut at)
+    }
+```
+
+```blood
+/// First transaction: claim the work, so that a crash after it leaves a state that can be resumed.
+priv fn start_pay(tx: u64, id: str) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let n = sql"update payment set state = 'pending' where id = $id and state <> 'paid'".exec()?
+            if n == 0i64 { return .Err(kit.refuse("conflict", "Nothing to pay.")) }
+            .Ok(n)
+        } catch {
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// Second transaction: the world moved on while the provider answered, so look again under the lock.
+priv fn finish_pay(tx: u64, id: str) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let state = sql"select state from payment where id = $id for update".scalar<str>()?
+            if state != "pending" { return .Err(kit.refuse("conflict", "The payment changed while the provider answered.")) }
+            let _ = sql"update payment set state = 'paid' where id = $id".exec()?
+            .Ok("paid")
+        } catch {
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+// In the layer:
+    fn orders_pay(id: str) -> Paid fails { http.Answered } {
+        let _ = kit.tx { tx => start_pay(tx, id) }?
+        // Call the provider here: no transaction is open, and no lock is held.
+        let state = kit.tx { tx => finish_pay(tx, id) }?
+        Paid { id: id.clone(), state }
+    }
+```
+
+A process that dies between the two keeps the first commit, so there must be a way to resume or
+expire `pending`. Outside `kit.tx`, each statement of an `own_tx` handler commits on its own.
+
+## Retries
+
+After a deadlock or serialisation failure the server rolls back and runs the whole handler again
+with the same request, up to 3 times; `kit.tx` does the same for its own body. Only the last failure
+answers 503. So a wrapped handler, and every `kit.tx` body, **must not do anything that a rollback
+does not undo**: no outside calls, mail, files or counters in memory. Such work goes between two
+`kit.tx` calls. Every `sql.Error` must reach `kit.db_error`, or there is no retry.
 
 ## Refusing
 
@@ -145,11 +239,13 @@ When a `try` block both refuses and queries, pass the refusal through:
 
 ## Types
 
-`@derive(kit.Shape)` takes structs and enums without fields. Field names are the wire names. A
+`@derive(kit.Shape)` takes structs and enums without fields. A type may contain itself. Field names are the wire names. A
 field with a default, or an `Option`, may be left out of a request. Field attributes:
 `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
 validate, so check the value in `logic`.
 
+- Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
+  that derives `http.Query` as well. A file or HTML out: return `http.Response`.
 - Money: `kit.money(1999, "GBP")`, or `kit.money_of(engine_money)`.
 - A `jsonb` column or free-form field: `kit.Json`; select `col::text`, bind `${value}::jsonb`.
 - Lists: `kit.List<T>` with `kit.page_limit`, `kit.cursor_key` and `kit.page`, as above. Query
@@ -164,10 +260,9 @@ validate, so check the value in `logic`.
 - **A closure takes its services from where it is created, not where it is called.** That is why
   `answer` is a named function and why the transaction is opened in `app/server.blood` around the
   `mount` calls. A `provide` added inside `kit.serve` would not reach any handler.
-- `kit.db_error` reads the constraint name from the pool's last server error. Under load another
-  request can overwrite it, so the field named in a 422 can be missing. The status stays right.
-- Writes that touch several rows of one store can deadlock (503). Lock one parent row first, as
-  `store.upsert_market` does.
+- Writes that touch several rows of one store can deadlock. It is retried, but each one costs a
+  second of waiting; lock one parent row first, as `store.upsert_market` does.
+- A connection that breaks during a request is reopened without the timeouts until the next request.
 - Past 256 requests waiting for a worker the server answers 503 itself.
 - A body over eight times the limit is refused by the transport, in plain text.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
@@ -179,8 +274,10 @@ validate, so check the value in `logic`.
   key and token checks, and delete `DEV_STORE` (config, `serve`'s listen address, README).
 - A POST handler names what it made with `kit.Ctx.made(id)`, inside its own transaction.
 - `app.in_transaction` (`src/app/server.blood`) is where the idempotency row belongs: claim the
-  key before `domains(mut w)`, and before `commit` store `kit.Ctx.resource_made()` and the status
-  in the same transaction.
+  key after `begin` and before `domains(mut w)`, and before `commit` store
+  `kit.Ctx.resource_made()` and the status. It is inside the retry loop, so a retry claims again.
+- An `own_tx` operation is not wrapped, so it needs a `kit` call that claims the key in its first
+  `kit.tx` and records the result in its last.
 - Replay rebuilds the reply from the resource ID: add to `kit.serve` a domain function
   `(operation: str, resource_id: str) -> http.Response`, called instead of `run` when the key was
   already used. It is a plain function of the domain, built from the same queries as its GET.

@@ -1,0 +1,43 @@
+/// The list envelope and its cursors.
+namespace kit
+
+priv fn of(cursor: str) -> str {
+    match (try cursor_key(.Some(cursor.clone()))) {
+        .Ok(key) => key,
+        .Err(_) => "refused",
+    }
+}
+
+priv fn keys() -> Vec<str> { ["aa", "bé", "cc"] }
+
+test "page sizes" {
+    assert page_limit(.None) == 20u64
+    assert page_limit(.Some(0u64)) == 1u64
+    assert page_limit(.Some(7u64)) == 7u64
+    assert page_limit(.Some(1000u64)) == 100u64
+}
+
+test "a fuller query gives a cursor that reads back" {
+    let out = page(keys(), 2u64, |k: str| k.clone())
+    assert out.data.len() == 2u64
+    assert out.page.has_more
+    let .Some(cursor) = out.page.next_cursor else { assert false }
+    // "bé" in UTF-8 hex.
+    assert cursor == "62c3a9"
+    assert of(cursor) == "bé"
+}
+
+test "the last page has no cursor" {
+    let out = page(keys(), 3u64, |k: str| k.clone())
+    assert out.data.len() == 3u64
+    assert !out.page.has_more
+    assert out.page.next_cursor.is_none()
+}
+
+test "no cursor is the first page; rubbish is refused" {
+    assert (match (try cursor_key(.None)) { .Ok(key) => key, .Err(_) => "refused" }) == ""
+    assert of("zz") == "refused"
+    assert of("abc") == "refused"
+    assert of("00") == "refused"
+    assert of("ff") == "refused"
+}

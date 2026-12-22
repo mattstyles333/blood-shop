@@ -30,7 +30,8 @@ PORT=8080 DEV_STORE=demo ./shop serve
 
 `DEV_STORE` gives every request full access to that store without a key, so the server then
 listens on loopback only. Without it the server listens on all addresses and every store
-operation answers 401. `./shop openapi` prints the API description. Other settings: `DB_POOL`
-(connections, 16) and `WORKERS` (request threads, 8). A bad setting exits with status 2.
+operation answers 401. `./shop openapi` prints the API description. Other settings: `WORKERS`
+(request threads, each with up to 2 database connections, 8), `STATEMENT_TIMEOUT_MS` (10000),
+`LOCK_TIMEOUT_MS` (3000) and `IDLE_TX_TIMEOUT_MS` (30000). A bad setting exits with status 2.
 
 Contributors: read [AGENTS.md](AGENTS.md).
