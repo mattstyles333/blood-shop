@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { FileInfo, Market, MarketInput, MarketList, OrderPrivateData, Settings, SettingsInput, Store } from "./types.ts";
+import type { FileInfo, Market, MarketInput, MarketList, OrderPrivateData, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -82,6 +82,7 @@ export interface Shop {
      * `POST /v1/files`. Any key of the store. Also reads the cart or order or customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
@@ -96,6 +97,24 @@ export interface Shop {
       purpose: string;
       /** its name; path and odd characters are dropped. */
       filename: string;
+    }, options?: CallOptions): Promise<FileInfo>;
+    /**
+     * Takes a wrong upload back: its content and name are emptied at once. On a cart while it is
+     * open; on an order only while its question is still open.
+     *
+     * `DELETE /v1/files/{id}`. Any key of the store. Also reads the customer token.
+     * @param id the file's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    delete(id: string, query?: {
+      /** the cart's ID, with its `Cart-Token`; or send `order`. */
+      cart?: string;
+      /** the order's ID, with its `Order-Token`. */
+      order?: string;
     }, options?: CallOptions): Promise<FileInfo>;
     /**
      * Downloads a file. Needs the `private` scope; the read is recorded first.
@@ -116,6 +135,57 @@ export interface Shop {
      */
     private_answers(id: string, options?: CallOptions): Promise<OrderPrivateData>;
   };
+  translations: {
+    /**
+     * The texts of every resource in one language, with what each still needs. By default the
+     * missing and the stale ones, ordered by resource, key and path.
+     *
+     * `GET /v1/admin/translations`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query: {
+      /** the language, for example `fr` or `fr-CA`. */
+      locale: string;
+      /** only `missing`, `stale` or `translated` texts. */
+      status?: string;
+      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront. */
+      resource?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<TranslationEntryList>;
+    /**
+     * Every translatable path of one resource, with its source text and translation.
+     *
+     * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(resource: string, key: string, locale: string, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+    /**
+     * Replaces the translation of one resource in one language. Idempotent. A path left out is no
+     * longer translated; an empty `fields` removes the translation. Each text is taken as made from
+     * the source text of this moment. The store's own language is refused: change the resource.
+     *
+     * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key as in `translations.get`.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    put(resource: string, key: string, locale: string, body: TranslationInput, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -134,9 +204,15 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   files: {
     create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["customer"]},
     get: {"method":"GET","path":"/v1/admin/files/{id}","response":"raw"},
   },
   orders: {
     private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
+  },
+  translations: {
+    list: {"method":"GET","path":"/v1/admin/translations","query":true},
+    get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
+    put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true},
   },
 };

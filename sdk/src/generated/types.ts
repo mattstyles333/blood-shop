@@ -249,6 +249,12 @@ export interface Uploads {
    * @example 2000
    */
   mb_per_store_hour: number;
+  /**
+   * Megabytes of files one cart or order holds at once; the quotes asked for from one cart
+   * hold as much again.
+   * @example 200
+   */
+  mb_per_cart: number;
 }
 
 /** What shoppers may upload in an hour. A megabyte is 1048576 bytes. */
@@ -268,6 +274,12 @@ export interface UploadsInput {
    * @example 2000
    */
   mb_per_store_hour?: number;
+  /**
+   * Megabytes of files one cart or order holds at once; the quotes asked for from one cart
+   * hold as much again.
+   * @example 200
+   */
+  mb_per_cart?: number;
 }
 
 /** A store's own settings, held in `store.settings`. */
@@ -405,6 +417,93 @@ export interface OrderPrivateData {
   answers: PrivateAnswer[];
   /** The order's files; download each with `files.get`. */
   files: FileInfo[];
+}
+
+/** Where a text stands. */
+export type TextStatus = "missing" | "stale" | "translated";
+
+/** One text of one resource in a listed language. */
+export interface TranslationEntry {
+  /**
+   * The kind of resource, for example `product`.
+   * @example "product"
+   */
+  resource: string;
+  /**
+   * The key to put it under.
+   * @example "oak-chair"
+   */
+  key: string;
+  /**
+   * The storefront's code when the page or menu is its own.
+   * @example "trade"
+   */
+  storefront: string | null;
+  /**
+   * Which text of the resource, for example `options.colour.label`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+export interface TranslationEntryList {
+  data: TranslationEntry[];
+  page: PageInfo;
+}
+
+/** One translatable text of a resource. */
+export interface TranslationText {
+  /**
+   * Which text, for example `seo.title`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+/** A resource's texts in one language. */
+export interface Translation {
+  /** @example "product" */
+  resource: string;
+  /** @example "oak-chair" */
+  key: string;
+  /**
+   * BCP 47, as stored.
+   * @example "fr"
+   */
+  locale: string;
+  /** Every translatable path of the resource, translated or not, by path. */
+  texts: TranslationText[];
+}
+
+/** The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`. */
+export interface TranslationInput {
+  /**
+   * Path to translated text, for example `title`.
+   * @example {"title":"Chaise en chêne","options.colour.label":"Couleur"}
+   */
+  fields: Record<string, string>;
 }
 
 /** Every `code` a refusal of this server can carry. */
