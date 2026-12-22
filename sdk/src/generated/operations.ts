@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, CodeRequest, CodeSent, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Market, MarketInput, MarketList, Me, MyCart, MyStoreCredit, OrderPrivateData, PersonalData, ProfileChange, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, CodeRequest, CodeSent, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PersonalData, ProfileChange, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -187,6 +187,277 @@ export interface Shop {
      */
     delete(id: string, options?: CallOptions): Promise<void>;
   };
+  companies: {
+    /**
+     * Applies for a company account. The person applying becomes its admin. The shop looks at it
+     * before it gives any price or term. A rejected company applied for again keeps its ID.
+     *
+     * `POST /v1/companies`. Any key of the store. Also reads the customer token.
+     * Refuses: `not_offered` (409 Not offered). This shop or account does not offer it.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    apply(body: CompanyApplication, options?: CallOptions): Promise<Company>;
+    /**
+     * Every company of the store, newest first.
+     *
+     * `GET /v1/admin/companies`. Needs the secret key.
+     */
+    list(query?: {
+      /** `applied`, `approved`, `suspended` or `rejected`. */
+      status?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<CompanyRecordList>;
+    /**
+     * Makes a company with no members yet; invite its first admin next.
+     *
+     * `POST /v1/admin/companies`. Needs the secret key.
+     */
+    create(body: CompanyApplication, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * One company with its members, invites and what it owes on account.
+     *
+     * `GET /v1/admin/companies/{id}`. Needs the secret key.
+     * @param id the company.
+     */
+    get(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Invites an email address into any company. An open invite to the same address is replaced.
+     *
+     * `POST /v1/admin/companies/{id}/invites`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    invite(id: string, body: InviteRequest, options?: CallOptions): Promise<CompanyInvite>;
+    /**
+     * Approves a company; its admins are mailed. Its members get its prices from their next call.
+     *
+     * `POST /v1/admin/companies/{id}/approve`. Needs the secret key.
+     * @param id the company.
+     */
+    approve(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Turns an application down.
+     *
+     * `POST /v1/admin/companies/{id}/reject`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    reject(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Suspends an approved company: from the next call no member sees its prices, opens its carts
+     * or orders on its terms.
+     *
+     * `POST /v1/admin/companies/{id}/suspend`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    suspend(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Replaces the company's terms. The currency stays while the company owes anything on account
+     * or a member or open invite has an order limit. Idempotent.
+     *
+     * `PUT /v1/admin/companies/{id}/terms`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    terms(id: string, body: CompanyTermsInput, options?: CallOptions): Promise<CompanyRecord>;
+  };
+  me: {
+    /**
+     * One of the signed-in person's companies, with its members and invites when they administer
+     * it, and the invites that wait for them.
+     *
+     * `GET /v1/me/company`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    company(query?: {
+      /** which one; left out, the one acted for, else the first by name. */
+      company?: string;
+    }, options?: CallOptions): Promise<MyCompany>;
+    /**
+     * Chooses who the session acts for: one of the person's approved companies, or themselves.
+     * The open cart in hand (`cart`, with its `Cart-Token`) moves to the chosen company when it is
+     * this person's or nobody's and acts for no company yet. A company's cart never moves.
+     *
+     * `POST /v1/me/company/select`. Any key of the store. Needs the customer token. Also reads the cart token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    select_company(body: CompanySelection, options?: CallOptions): Promise<CompanySelected>;
+    /**
+     * Invites an email address into the company acted for. Nobody joins without accepting, and
+     * only a signed-in customer with that address can. The invite lasts 14 days.
+     *
+     * `POST /v1/me/company/members`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    add_member(body: InviteRequest, options?: CallOptions): Promise<CompanyInvite>;
+    /**
+     * Sets a member's role and order limit; both are replaced.
+     *
+     * `PUT /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
+     * @param customer the member's customer ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    set_member(customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    /**
+     * Takes a member out of the company, yourself included. They lose its prices, carts and terms
+     * on their next call.
+     *
+     * `DELETE /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
+     * @param customer the member's customer ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     */
+    remove_member(customer: string, options?: CallOptions): Promise<void>;
+    /**
+     * Joins the company an invite is for.
+     *
+     * `POST /v1/me/invites/{id}/accept`. Any key of the store. Needs the customer token.
+     * @param id the invite.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    accept_invite(id: string, options?: CallOptions): Promise<Company>;
+    /**
+     * Turns an invite down.
+     *
+     * `POST /v1/me/invites/{id}/decline`. Any key of the store. Needs the customer token.
+     * @param id the invite.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    decline_invite(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * Withdraws an invite of the company acted for.
+     *
+     * `DELETE /v1/me/invites/{id}`. Any key of the store. Needs the customer token.
+     * @param id the invite.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    revoke_invite(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * The signed-in customer's store credit: balances and history, newest first.
+     *
+     * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    credit(query?: {
+      /** entries per page, 1 to 100, default 20. */
+      limit?: number;
+      /** `entries.page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<MyStoreCredit>;
+    /**
+     * The signed-in person, their companies and the invites waiting for them.
+     *
+     * `GET /v1/me`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    get(options?: CallOptions): Promise<Me>;
+    /**
+     * Changes name, phone, consent or profile answers.
+     *
+     * `PATCH /v1/me`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    update(body: ProfileChange, options?: CallOptions): Promise<Me>;
+    /**
+     * Erases the account. Orders keep what tax law needs.
+     *
+     * `DELETE /v1/me`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `open_orders` (409 Open orders). Wait until every order is finished.
+     * Refuses: `credit_left` (409 Credit left). Spend the credit, or send forfeit_credit.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     */
+    delete(query?: {
+      /** give up any store credit left. */
+      forfeit_credit?: boolean;
+    }, options?: CallOptions): Promise<Erased>;
+    /**
+     * Everything the shop holds about the signed-in person.
+     *
+     * `GET /v1/me/export`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    export(options?: CallOptions): Promise<PersonalData>;
+    /**
+     * The saved addresses, the default ones first.
+     *
+     * `GET /v1/me/addresses`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    addresses(options?: CallOptions): Promise<SavedAddress[]>;
+    /**
+     * Saves an address.
+     *
+     * `POST /v1/me/addresses`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    add_address(body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Replaces a saved address.
+     *
+     * `PUT /v1/me/addresses/{id}`. Any key of the store. Needs the customer token.
+     * @param id the address ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    set_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Removes a saved address.
+     *
+     * `DELETE /v1/me/addresses/{id}`. Any key of the store. Needs the customer token.
+     * @param id the address ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    remove_address(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * The person's open carts on this storefront.
+     *
+     * `GET /v1/me/carts`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    carts(options?: CallOptions): Promise<MyCart[]>;
+    /**
+     * Mails a code to a new address. Needs a session begun in the last 15 minutes.
+     *
+     * `POST /v1/me/email`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `sign_in_again` (401 Sign in again). Sign in again, then repeat the call.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    change_email(body: EmailChange, options?: CallOptions): Promise<CodeSent>;
+    /**
+     * Takes the new address with its code. Other sessions end.
+     *
+     * `POST /v1/me/email/confirm`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `sign_in_again` (401 Sign in again). Sign in again, then repeat the call.
+     * Refuses: `code_refused` (422 Code refused). Ask for a new code.
+     * Refuses: `email_in_use` (409 Email in use). Use another address.
+     */
+    confirm_email(body: EmailConfirm, options?: CallOptions): Promise<Me>;
+  };
   translations: {
     /**
      * The texts of every resource in one language, with what each still needs. By default the
@@ -317,116 +588,6 @@ export interface Shop {
      */
     erase(id: string, body: Erasure, options?: CallOptions): Promise<Erased>;
   };
-  me: {
-    /**
-     * The signed-in customer's store credit: balances and history, newest first.
-     *
-     * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     */
-    credit(query?: {
-      /** entries per page, 1 to 100, default 20. */
-      limit?: number;
-      /** `entries.page.next_cursor` of the page before. */
-      cursor?: string;
-    }, options?: CallOptions): Promise<MyStoreCredit>;
-    /**
-     * The signed-in person, their companies and the invites waiting for them.
-     *
-     * `GET /v1/me`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     */
-    get(options?: CallOptions): Promise<Me>;
-    /**
-     * Changes name, phone, consent or profile answers.
-     *
-     * `PATCH /v1/me`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     */
-    update(body: ProfileChange, options?: CallOptions): Promise<Me>;
-    /**
-     * Erases the account. Orders keep what tax law needs.
-     *
-     * `DELETE /v1/me`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `open_orders` (409 Open orders). Wait until every order is finished.
-     * Refuses: `credit_left` (409 Credit left). Spend the credit, or send forfeit_credit.
-     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
-     */
-    delete(query?: {
-      /** give up any store credit left. */
-      forfeit_credit?: boolean;
-    }, options?: CallOptions): Promise<Erased>;
-    /**
-     * Everything the shop holds about the signed-in person.
-     *
-     * `GET /v1/me/export`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     */
-    export(options?: CallOptions): Promise<PersonalData>;
-    /**
-     * The saved addresses, the default ones first.
-     *
-     * `GET /v1/me/addresses`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     */
-    addresses(options?: CallOptions): Promise<SavedAddress[]>;
-    /**
-     * Saves an address.
-     *
-     * `POST /v1/me/addresses`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     */
-    add_address(body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
-    /**
-     * Replaces a saved address.
-     *
-     * `PUT /v1/me/addresses/{id}`. Any key of the store. Needs the customer token.
-     * @param id the address ID.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    set_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
-    /**
-     * Removes a saved address.
-     *
-     * `DELETE /v1/me/addresses/{id}`. Any key of the store. Needs the customer token.
-     * @param id the address ID.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    remove_address(id: string, options?: CallOptions): Promise<void>;
-    /**
-     * The person's open carts on this storefront.
-     *
-     * `GET /v1/me/carts`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     */
-    carts(options?: CallOptions): Promise<MyCart[]>;
-    /**
-     * Mails a code to a new address. Needs a session begun in the last 15 minutes.
-     *
-     * `POST /v1/me/email`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `sign_in_again` (401 Sign in again). Sign in again, then repeat the call.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     */
-    change_email(body: EmailChange, options?: CallOptions): Promise<CodeSent>;
-    /**
-     * Takes the new address with its code. Other sessions end.
-     *
-     * `POST /v1/me/email/confirm`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     * Refuses: `sign_in_again` (401 Sign in again). Sign in again, then repeat the call.
-     * Refuses: `code_refused` (422 Code refused). Ask for a new code.
-     * Refuses: `email_in_use` (409 Email in use). Use another address.
-     */
-    confirm_email(body: EmailConfirm, options?: CallOptions): Promise<Me>;
-  };
   auth: {
     /**
      * Mails a 6-digit code and a link to sign in or sign up. The reply does not say whether the
@@ -434,7 +595,6 @@ export interface Shop {
      *
      * `POST /v1/auth/codes`. Any key of the store.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `not_offered` (409 Not offered). This shop or account does not offer it.
      */
     request_code(body: CodeRequest, options?: CallOptions): Promise<CodeSent>;
     /**
@@ -487,6 +647,39 @@ export const operations: Record<string, Record<string, Operation>> = {
     put: {"method":"PUT","path":"/v1/admin/webhooks/{id}","body":"json"},
     delete: {"method":"DELETE","path":"/v1/admin/webhooks/{id}","response":"none"},
   },
+  companies: {
+    apply: {"method":"POST","path":"/v1/companies","body":"json","tokens":["customer"],"idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/companies","query":true},
+    create: {"method":"POST","path":"/v1/admin/companies","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/companies/{id}"},
+    invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","idempotent":true},
+    approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","idempotent":true},
+    reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","idempotent":true},
+    suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","idempotent":true},
+    terms: {"method":"PUT","path":"/v1/admin/companies/{id}/terms","body":"json"},
+  },
+  me: {
+    company: {"method":"GET","path":"/v1/me/company","query":true,"tokens":["customer"],"needs":[["customer"]]},
+    select_company: {"method":"POST","path":"/v1/me/company/select","body":"json","tokens":["cart","customer"],"needs":[["customer"]],"idempotent":true},
+    add_member: {"method":"POST","path":"/v1/me/company/members","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer}","body":"json","tokens":["customer"],"needs":[["customer"]]},
+    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    accept_invite: {"method":"POST","path":"/v1/me/invites/{id}/accept","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    decline_invite: {"method":"POST","path":"/v1/me/invites/{id}/decline","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
+    revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    credit: {"method":"GET","path":"/v1/me/credit","query":true,"tokens":["customer"],"needs":[["customer"]]},
+    get: {"method":"GET","path":"/v1/me","tokens":["customer"],"needs":[["customer"]]},
+    update: {"method":"PATCH","path":"/v1/me","body":"json","tokens":["customer"],"needs":[["customer"]]},
+    delete: {"method":"DELETE","path":"/v1/me","query":true,"tokens":["customer"],"needs":[["customer"]]},
+    export: {"method":"GET","path":"/v1/me/export","tokens":["customer"],"needs":[["customer"]]},
+    addresses: {"method":"GET","path":"/v1/me/addresses","tokens":["customer"],"needs":[["customer"]]},
+    add_address: {"method":"POST","path":"/v1/me/addresses","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    set_address: {"method":"PUT","path":"/v1/me/addresses/{id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
+    remove_address: {"method":"DELETE","path":"/v1/me/addresses/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    carts: {"method":"GET","path":"/v1/me/carts","tokens":["customer"],"needs":[["customer"]]},
+    change_email: {"method":"POST","path":"/v1/me/email","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    confirm_email: {"method":"POST","path":"/v1/me/email/confirm","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+  },
   translations: {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},
     get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
@@ -500,20 +693,6 @@ export const operations: Record<string, Record<string, Operation>> = {
     update: {"method":"PATCH","path":"/v1/admin/customers/{id}","body":"json"},
     export: {"method":"GET","path":"/v1/admin/customers/{id}/export"},
     erase: {"method":"POST","path":"/v1/admin/customers/{id}/erase","body":"json","idempotent":true},
-  },
-  me: {
-    credit: {"method":"GET","path":"/v1/me/credit","query":true,"tokens":["customer"],"needs":[["customer"]]},
-    get: {"method":"GET","path":"/v1/me","tokens":["customer"],"needs":[["customer"]]},
-    update: {"method":"PATCH","path":"/v1/me","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    delete: {"method":"DELETE","path":"/v1/me","query":true,"tokens":["customer"],"needs":[["customer"]]},
-    export: {"method":"GET","path":"/v1/me/export","tokens":["customer"],"needs":[["customer"]]},
-    addresses: {"method":"GET","path":"/v1/me/addresses","tokens":["customer"],"needs":[["customer"]]},
-    add_address: {"method":"POST","path":"/v1/me/addresses","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
-    set_address: {"method":"PUT","path":"/v1/me/addresses/{id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    remove_address: {"method":"DELETE","path":"/v1/me/addresses/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
-    carts: {"method":"GET","path":"/v1/me/carts","tokens":["customer"],"needs":[["customer"]]},
-    change_email: {"method":"POST","path":"/v1/me/email","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
-    confirm_email: {"method":"POST","path":"/v1/me/email/confirm","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
   },
   auth: {
     request_code: {"method":"POST","path":"/v1/auth/codes","body":"json"},

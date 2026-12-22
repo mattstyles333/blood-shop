@@ -1,0 +1,207 @@
+/// Members and invites: the queries behind `me.*` and the admin screens. Every change is made with
+/// the company row locked, so that two changes cannot both pass a rule.
+namespace company
+
+@derive(sql.Row)
+priv struct MemberRow {
+    customer_id: str,
+    email: str,
+    first_name: Option<str>,
+    last_name: Option<str>,
+    role: str,
+    order_limit: Option<i64>,
+    currency: Option<str>,
+}
+
+priv fn money_in(amount: Option<i64>, currency: Option<str>) -> Option<kit.Money> {
+    match (amount, currency) {
+        (.Some(a), .Some(c)) => .Some(kit.money(a, c)),
+        _ => .None,
+    }
+}
+
+/// The members of a company, or the one of `only`.
+priv fn members_of(store: str, company: str, only: str) -> Vec<CompanyMember> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select cm.customer_id, coalesce(c.email::text, '') as email, c.first_name, c.last_name, cm.role, cm.order_limit, co.currency
+        from company_member cm
+        join customer c on c.store_id = cm.store_id and c.id = cm.customer_id
+        join company co on co.store_id = cm.store_id and co.id = cm.company_id
+        where cm.store_id = $store and cm.company_id = $company and ($only = '' or cm.customer_id = $only)
+        order by cm.created_at, cm.customer_id".query_as<MemberRow>()?
+    let out: Vec<CompanyMember> = []
+    for r in rows {
+        out.push(CompanyMember {
+            customer_id: r.customer_id.clone(),
+            email: r.email.clone(),
+            first_name: r.first_name.clone(),
+            last_name: r.last_name.clone(),
+            role: role_named(r.role),
+            order_limit: money_in(r.order_limit, r.currency.clone()),
+        })
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct InviteRow {
+    id: str,
+    email: str,
+    role: str,
+    order_limit: Option<i64>,
+    currency: Option<str>,
+    expires_at: str,
+}
+
+/// The open, unexpired invites of a company, or the one of `only` in any state.
+priv fn invites_of(store: str, company: str, only: str) -> Vec<CompanyInvite> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select i.id, coalesce(i.email::text, '') as email, i.role, i.order_limit, co.currency, to_jsonb(i.expires_at) #>> '{}' as expires_at
+        from company_invite i join company co on co.store_id = i.store_id and co.id = i.company_id
+        where i.store_id = $store and i.company_id = $company
+            and case when $only = '' then i.accepted_at is null and i.revoked_at is null and i.expires_at > now() else i.id = $only end
+        order by i.created_at, i.id".query_as<InviteRow>()?
+    let out: Vec<CompanyInvite> = []
+    for r in rows {
+        out.push(CompanyInvite {
+            id: r.id.clone(),
+            email: r.email.clone(),
+            role: role_named(r.role),
+            order_limit: money_in(r.order_limit, r.currency.clone()),
+            expires_at: r.expires_at.clone(),
+        })
+    }
+    out
+}
+
+/// Whether the company has an active admin other than this customer.
+priv fn other_admin(store: str, company: str, customer: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from company_member cm
+        join customer c on c.store_id = cm.store_id and c.id = cm.customer_id and c.status = 'active'
+        where cm.store_id = $store and cm.company_id = $company and cm.role = 'admin' and cm.customer_id <> $customer)".scalar<bool>()?
+}
+
+priv fn role_in(store: str, company: str, customer: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select role from company_member where store_id = $store and company_id = $company and customer_id = $customer".scalar_opt<str>()?
+}
+
+/// Withdraws the invites a person sent: an admin who is no longer one must not get back in by an
+/// invite they left open.
+priv fn revoke_sent(store: str, company: str, customer: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update company_invite set revoked_at = now()
+        where store_id = $store and company_id = $company and invited_by = $customer and accepted_at is null and revoked_at is null".exec()?
+}
+
+/// The company the signed-in admin acts for, locked. The role is read again under the lock: two
+/// admins removing each other must not both succeed.
+priv fn admin_of_locked(store: str) -> (str, str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let member = kit.need_company(kit.Role.Admin)?
+    let customer = kit.need_customer()?
+    let company = member.company_id.clone()
+    let (status, role) = try {
+        let status = lock_row(store, company)?
+        (status, role_in(store, company, customer)?)
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    if status != .Some("approved") || role != .Some("admin") { fail kit.refuse("forbidden", "Only an admin of an approved company may do this.") }
+    (company, customer)
+}
+
+/// Inserts an invite and queues its mail. The company row is locked, and `replace` says whether an
+/// open invite to the address is withdrawn or refused.
+priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, replace: bool, locale: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let email: str = input.email.trim().clone()
+    if !email_like(email) { fail kit.invalid([kit.field_error("email", "invalid", "Give one email address.")]) }
+    try {
+        let currency = sql"select currency from company where store_id = $store and id = $company".scalar<Option<str>>()?
+        let faults = limit_faults(input.order_limit, currency)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let member = sql"select exists (select 1 from company_member cm join customer c on c.store_id = cm.store_id and c.id = cm.customer_id
+            where cm.store_id = $store and cm.company_id = $company and c.email = $email::citext)".scalar<bool>()?
+        if member { fail kit.refuse("conflict", "This address already belongs to the company.") }
+        let _ = sql"update company_invite set revoked_at = now()
+            where store_id = $store and company_id = $company and email = $email::citext and accepted_at is null and revoked_at is null
+                and (${replace} or expires_at <= now())".exec()?
+        let open = sql"select exists (select 1 from company_invite where store_id = $store and company_id = $company and email = $email::citext
+            and accepted_at is null and revoked_at is null)".scalar<bool>()?
+        if open { fail kit.refuse("conflict", "This address is already invited: withdraw that invite first.") }
+        // Each invite is a mail to an address its owner did not ask for.
+        let lately = sql"select count(*) from company_invite where store_id = $store and company_id = $company and created_at > now() - interval '24 hours'".scalar<i64>()?
+        if lately >= 50 { fail kit.refuse("rate_limited", "This company has sent 50 invites in a day.") }
+        let role = role_text(input.role)
+        let id = sql"insert into company_invite (store_id, company_id, email, role, order_limit, invited_by, expires_at)
+            values ($store, $company, $email, $role, ${input.order_limit}, $invited_by, now() + interval '14 days') returning id".scalar<str>()?
+        let _ = mail.queue(store, mail.Notice {
+            kind: mail.Kind.Invite,
+            to: email.clone(),
+            locale: locale.clone(),
+            storefront_id: storefront_id(),
+            subject_type: "company_invite",
+            subject_id: id.clone(),
+        })?
+        kit.emit("company.invited", "company", company, kit.empty_object())?
+        id
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn storefront_id() -> Option<str> needs { kit.Ctx } {
+    match kit.Ctx.storefront() {
+        .Some(f) => .Some(f.id.clone()),
+        .None => .None,
+    }
+}
+
+@derive(sql.Row)
+priv struct RecordRow {
+    id: str,
+    name: str,
+    status: str,
+    vat_number: Option<str>,
+    registration_number: Option<str>,
+    website: Option<str>,
+    currency: Option<str>,
+    terms_days: Option<i64>,
+    credit_limit: Option<i64>,
+    tax_exempt: bool,
+    note: Option<str>,
+    created_at: str,
+}
+
+priv fn record_of(store: str, row: RecordRow) -> CompanyRecord needs { sql.Db } fails { sql.Error } {
+    let owed: Option<kit.Money> = match row.currency.clone() {
+        .Some(c) => .Some(kit.money(exposure_of(store, row.id)?, c)),
+        .None => .None,
+    }
+    CompanyRecord {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        status: status_named(row.status),
+        vat_number: row.vat_number.clone(),
+        registration_number: row.registration_number.clone(),
+        website: row.website.clone(),
+        currency: row.currency.clone(),
+        terms_days: row.terms_days,
+        credit_limit: money_in(row.credit_limit, row.currency.clone()),
+        tax_exempt: row.tax_exempt,
+        note: row.note.clone(),
+        owed,
+        members: members_of(store, row.id, "")?,
+        invites: invites_of(store, row.id, "")?,
+        created_at: row.created_at.clone(),
+    }
+}
+
+/// Companies newest first: after `after` (an ID), in `status`, or the one of `only`.
+priv fn records(store: str, only: str, status: str, after: str, limit: u64) -> Vec<CompanyRecord> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select id, name, status, vat_number, registration_number, website, currency, terms_days::bigint as terms_days, credit_limit,
+            tax_exempt, note, to_jsonb(created_at) #>> '{}' as created_at
+        from company
+        where store_id = $store and ($only = '' or id = $only) and ($status = '' or status = $status) and ($after = '' or id < $after)
+        order by id desc limit $take".query_as<RecordRow>()?
+    let out: Vec<CompanyRecord> = []
+    for row in rows { out.push(record_of(store, row)?) }
+    out
+}
