@@ -44,9 +44,8 @@ pub struct Caller {
     pub now: str = "",
 }
 
-/// The holder tokens sent with the request, and the secret that checks them. Never log it.
+/// The holder tokens sent with the request, and its idempotency key.
 pub struct Held {
-    pub secret: str = "",
     pub cart: str = "",
     pub order: str = "",
     pub quote: str = "",
@@ -64,8 +63,10 @@ pub service Ctx {
     fn set_market(market: kit.Market)
     /// For `kit.adopt_store`. False when the request already has another store.
     fn adopt_store(store_id: str) -> bool
-    /// For `kit.holds` and `kit.holder_token`. It carries `TOKEN_SECRET`: never log it.
+    /// For `kit.holds` and the idempotency key.
     fn held() -> Held
+    /// `TOKEN_SECRET`, for `src/kit` only (a push hook refuses a call elsewhere). Never log it.
+    fn token_secret() -> str
     /// For `kit.replay()`.
     fn replay() -> Option<str>
     /// Whether the handler asked for the replay.
@@ -86,7 +87,7 @@ pub service Ctx {
     fn clear_busy()
 }
 
-pub layer Request(who: Caller, tokens: Held): Ctx {
+pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
     let resource: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     let busy: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
@@ -163,6 +164,7 @@ pub layer Request(who: Caller, tokens: Held): Ctx {
         ok
     }
     fn held() -> Held { tokens.clone() }
+    fn token_secret() -> str { secret.clone() }
     fn made(resource_id: str) {
         std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = resource_id.clone() })
     }
