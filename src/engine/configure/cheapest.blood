@@ -576,7 +576,10 @@ priv fn walk(
         return
     }
     let sided: bool = doc.sides.is_some()
-    if !sure || !always_needed(doc.steps[at], sided, limits, facts) {
+    // A form needed only for a side that is not in this job may be left out.
+    let off_side: bool = kind == .Form && !needed_in_job(doc, doc.steps[at], s.known, limits)
+        && needs_answer(doc.steps[at], limits)
+    if !sure || off_side || !always_needed(doc.steps[at], sided, limits, facts) {
         take(doc, limits, facts, prices, base, mut s, at, .Absent)
     }
     let answer: Answer = match kind {
@@ -585,6 +588,19 @@ priv fn walk(
         _ => .Written("x"),
     }
     take(doc, limits, facts, prices, base, mut s, at, answer)
+}
+
+/// [[needs_answer]] for the sides of this job alone.
+priv fn needed_in_job(doc: Doc, step: Step, known: Known, limits: engine.ConfiguratorLimits) -> bool {
+    if step.required || pd_required(step, limits) { return true }
+    let (left, right) = sides_in_job(doc, known)
+    for field in step.fields {
+        if field.side is .Some(side) {
+            if (side == .Left && !left) || (side == .Right && !right) { continue }
+        }
+        if field_required(step, field, limits) { return true }
+    }
+    false
 }
 
 /// The lowest `line_total`, at the quantity in `facts`, of any configuration that is complete,
