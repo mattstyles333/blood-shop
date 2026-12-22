@@ -1,0 +1,178 @@
+/// What a signed-in person does with their own account.
+namespace people
+
+priv fn acting_for(companies: Vec<company.Company>) -> Option<company.Company> needs { kit.Ctx } {
+    let .Some(member) = kit.Ctx.caller().company else { return .None }
+    for c in companies {
+        if c.id == member.company_id { return .Some(c.clone()) }
+    }
+    .None
+}
+
+pub fn read_me(store: str, id: str) -> Me needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let .Some(customer) = find_customer(store, id)? else { fail kit.not_found() }
+        let companies = company.memberships(store, id)?
+        let active = acting_for(companies)
+        let email: str = (customer.email ?? "").clone()
+        let invites = company.invites_for(store, email)?
+        let needs_list = profile_needs(store, customer.profile.text)?
+        let approved: u64 = 0u64
+        for c in companies {
+            if c.status is company.CompanyStatus.Approved { approved += 1u64 }
+        }
+        if active is .None && approved > 1u64 {
+            needs_list.push(PersonNeed { code: "choose_company", message: "Choose which company you are buying for.", field: .None, operation: "me.select_company" })
+        }
+        Me { customer, companies, active_company: active, invites, needs: needs_list }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub fn change_me(store: str, id: str, input: ProfileChange) -> Me needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let faults = name_faults("", input.first_name, input.last_name, input.phone)
+    let answers: str = match input.profile {
+        .Some(p) => p.text.clone(),
+        .None => "{}",
+    }
+    try {
+        for f in profile_faults("profile", profile_fields(store)?, answers, true) { faults.push(f.clone()) }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let _ = sql"update customer set first_name = coalesce(${input.first_name}, first_name), last_name = coalesce(${input.last_name}, last_name),
+                phone = case when ${input.phone}::text is null then phone else nullif(${input.phone}::text, '') end,
+                marketing_consent = coalesce(${input.marketing_consent}, marketing_consent),
+                profile = jsonb_strip_nulls(profile || ${answers}::jsonb), updated_at = now()
+            where store_id = $store and id = $id".exec()?
+        kit.emit("customer.updated", "customer", id, kit.empty_object())?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    read_me(store, id)?
+}
+
+@derive(sql.Row)
+priv struct AddressRow {
+    id: str,
+    label: Option<str>,
+    first_name: str,
+    last_name: str,
+    company: Option<str>,
+    line1: str,
+    line2: Option<str>,
+    city: str,
+    r#region: Option<str>,
+    postcode: Option<str>,
+    country: str,
+    phone: Option<str>,
+    is_default_shipping: bool,
+    is_default_billing: bool,
+}
+
+/// One address of the person, or all of them when `id` is empty: the default ones first.
+pub fn addresses(store: str, customer: str, id: str) -> Vec<SavedAddress> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id, label, first_name, last_name, company, line1, line2, city, region, postcode, country, phone, is_default_shipping, is_default_billing
+        from address where store_id = $store and customer_id = $customer and (${id} = '' or id = $id)
+        order by is_default_shipping desc, is_default_billing desc, created_at, id".query_as<AddressRow>()?
+    let out: Vec<SavedAddress> = []
+    for r in rows {
+        out.push(SavedAddress {
+            id: r.id.clone(),
+            label: r.label.clone(),
+            address: company.Address {
+                first_name: r.first_name.clone(), last_name: r.last_name.clone(), company: r.company.clone(), line1: r.line1.clone(),
+                line2: r.line2.clone(), city: r.city.clone(), r#region: r.r#region.clone(), postcode: r.postcode.clone(),
+                country: r.country.clone(), phone: r.phone.clone(),
+            },
+            is_default_shipping: r.is_default_shipping,
+            is_default_billing: r.is_default_billing,
+        })
+    }
+    out
+}
+
+priv fn one_address(store: str, customer: str, id: str) -> SavedAddress needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { addresses(store, customer, id)? } catch { e => fail kit.db_error(e) }
+    if found.len() != 1u64 { fail kit.not_found() }
+    found[0u64].clone()
+}
+
+/// Adds an address when `id` is empty, else replaces that one.
+pub fn save_address(store: str, customer: str, id: str, input: AddressInput) -> SavedAddress needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let faults = address_faults(input)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let a = input.address
+    let saved: str = try {
+        // One default of each kind: writes of one person's addresses go one at a time.
+        let _ = sql"select id from customer where store_id = $store and id = $customer for no key update".scalar_opt<str>()?
+        let row: str = if id.len() == 0u64 {
+            let count = sql"select count(*) from address where store_id = $store and customer_id = $customer".scalar<i64>()?
+            if count >= 50i64 { fail kit.refuse("conflict", "An account keeps at most 50 addresses.") }
+            sql"insert into address (store_id, customer_id, label, first_name, last_name, company, line1, line2, city, region, postcode, country, phone, is_default_shipping, is_default_billing)
+                values ($store, $customer, ${input.label}, ${a.first_name}, ${a.last_name}, ${a.company}, ${a.line1}, ${a.line2}, ${a.city}, ${a.r#region}, ${a.postcode}, ${a.country}, ${a.phone}, ${input.is_default_shipping}, ${input.is_default_billing})
+                returning id".scalar<str>()?
+        } else {
+            let changed = sql"update address set label = ${input.label}, first_name = ${a.first_name}, last_name = ${a.last_name}, company = ${a.company},
+                    line1 = ${a.line1}, line2 = ${a.line2}, city = ${a.city}, region = ${a.r#region}, postcode = ${a.postcode}, country = ${a.country},
+                    phone = ${a.phone}, is_default_shipping = ${input.is_default_shipping}, is_default_billing = ${input.is_default_billing}, updated_at = now()
+                where store_id = $store and customer_id = $customer and id = $id".exec()?
+            if changed != 1i64 { fail kit.not_found() }
+            id.clone()
+        }
+        let _ = sql"update address set is_default_shipping = is_default_shipping and not ${input.is_default_shipping},
+                is_default_billing = is_default_billing and not ${input.is_default_billing}
+            where store_id = $store and customer_id = $customer and id <> $row".exec()?
+        row
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    one_address(store, customer, saved)?
+}
+
+pub fn read_address(store: str, customer: str, id: str) -> SavedAddress needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    one_address(store, customer, id)?
+}
+
+pub fn remove_address(store: str, customer: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let changed = try {
+        sql"delete from address where store_id = $store and customer_id = $customer and id = $id".exec()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    if changed != 1i64 { fail kit.not_found() }
+}
+
+@derive(sql.Row)
+priv struct CartRow {
+    id: str,
+    company_id: Option<str>,
+    currency: str,
+    lines: i64,
+    updated_at: str,
+}
+
+/// The person's open carts on this storefront; a company's only for a member acting for it.
+pub fn my_carts(store: str, customer: str) -> Vec<MyCart> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let front = kit.need_storefront()?.id.clone()
+    let firm: str = match kit.Ctx.caller().company {
+        .Some(m) => m.company_id.clone(),
+        .None => "",
+    }
+    let rows = try {
+        sql"select c.id, c.company_id, c.currency, (select count(*) from cart_line l where l.store_id = c.store_id and l.cart_id = c.id) as lines,
+                to_jsonb(c.updated_at) #>> '{}' as updated_at
+            from cart c where c.store_id = $store and c.customer_id = $customer and c.storefront_id = $front and c.status = 'open'
+                and not c.express and c.expires_at > now() and (c.company_id is null or c.company_id = $firm)
+            order by c.updated_at desc, c.id limit 50".query_as<CartRow>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let out: Vec<MyCart> = []
+    for r in rows {
+        out.push(MyCart { id: r.id.clone(), token: kit.holder_token(kit.Holder.Cart, r.id)?, company_id: r.company_id.clone(), currency: r.currency.clone(), lines: r.lines, updated_at: r.updated_at.clone() })
+    }
+    out
+}

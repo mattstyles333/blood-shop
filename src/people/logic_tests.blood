@@ -1,0 +1,82 @@
+namespace people
+
+priv fn state(attempts: i64, wrong: i64) -> CodeState { CodeState { used: false, expired: false, attempts, wrong_today: wrong } }
+
+test "a code takes five wrong tries and an address twenty a day" {
+    assert code_open(state(4i64, 19i64))
+    assert !code_open(state(5i64, 0i64))
+    assert !code_open(state(0i64, 20i64))
+    assert !code_open(CodeState { used: true, expired: false, attempts: 0i64, wrong_today: 0i64 })
+    assert !code_open(CodeState { used: false, expired: true, attempts: 0i64, wrong_today: 0i64 })
+}
+
+test "five codes an hour" {
+    assert may_send(4i64)
+    assert !may_send(5i64)
+}
+
+test "a link is bound to the browser that asked until typing is shut" {
+    assert link_bound_ok("a", "a", 0i64, 0i64)
+    assert !link_bound_ok("a", "b", 4i64, 19i64)
+    assert !link_bound_ok("a", "", 0i64, 0i64)
+    assert link_bound_ok("a", "", 5i64, 0i64)
+    assert link_bound_ok("a", "b", 0i64, 20i64)
+}
+
+test "an address needs one @ with something on both sides" {
+    assert usable_email("a@b.co")
+    assert !usable_email("a@")
+    assert !usable_email("@b.co")
+    assert !usable_email("a@b@c")
+    assert !usable_email("a b@c.de")
+    assert !usable_email("a@b.co,c@d.co")
+}
+
+test "a return address stays on the storefront" {
+    let origins: Vec<str> = ["https://shop.example"]
+    assert on_storefront("https://shop.example/signin", origins)
+    assert !on_storefront("https://shop.example.evil/signin", origins)
+    assert !on_storefront("https://evil.example/https://shop.example", origins)
+    assert with_link("https://shop.example/s?a=1#top", "t") == "https://shop.example/s?a=1&signin=t"
+    assert with_link("https://shop.example/s", "t") == "https://shop.example/s?signin=t"
+}
+
+priv fn hand(move owner: Option<str>, lines: i64) -> Option<HandCart> {
+    .Some(HandCart { id: "h", usable: true, owner, company_id: .None, lines })
+}
+
+test "the cart in hand stays with lines and is attached when nobody's" {
+    let c = cart_choice(hand(.None, 1i64), "me", .None, .Some("n"))
+    assert c.cart == .Some("h") && c.attach
+    let own = cart_choice(hand(.Some("me"), 1i64), "me", .None, .Some("n"))
+    assert own.cart == .Some("h") && !own.attach
+}
+
+test "an empty cart in hand gives way to the newest one" {
+    assert cart_choice(hand(.None, 0i64), "me", .None, .Some("n")).cart == .Some("n")
+    let only = cart_choice(hand(.None, 0i64), "me", .None, .None)
+    assert only.cart == .Some("h") && only.attach
+}
+
+test "another customer's or company's cart is never kept" {
+    let other = cart_choice(hand(.Some("them"), 3i64), "me", .None, .None)
+    assert other.cart == .None && !other.attach
+    let firm: Option<HandCart> = .Some(HandCart { id: "h", usable: true, owner: .Some("me"), company_id: .Some("c1"), lines: 1i64 })
+    assert cart_choice(firm, "me", .Some("c2"), .None).cart == .None
+    assert cart_choice(.Some(HandCart { id: "h", usable: false, owner: .None, company_id: .None, lines: 2i64 }), "me", .None, .None).cart == .None
+}
+
+priv fn fields() -> Vec<ProfileField> {
+    [ProfileField { name: "trade", kind: "choice", required: true, options: ["optician"] }, ProfileField { name: "since", kind: "date" }]
+}
+
+test "profile answers take only what the storefront asks" {
+    assert profile_faults("p", fields(), "{\"trade\":\"optician\",\"since\":\"2020-01-31\"}", false).len() == 0u64
+    assert profile_faults("p", fields(), "{\"trade\":\"baker\"}", false)[0u64].path == "p.trade"
+    assert profile_faults("p", fields(), "{\"sphere\":\"-2\"}", false)[0u64].code == "unknown"
+    assert profile_faults("p", fields(), "{\"since\":null}", false).len() == 1u64
+    assert profile_faults("p", fields(), "{\"since\":null}", true).len() == 0u64
+    assert profile_faults("p", fields(), "[1]", false).len() == 1u64
+    assert missing_fields(fields(), "{}").len() == 1u64
+    assert missing_fields(fields(), "{\"trade\":\"optician\"}").len() == 0u64
+}

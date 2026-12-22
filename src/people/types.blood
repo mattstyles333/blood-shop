@@ -1,0 +1,256 @@
+/// Customers and signing in, as they go over the wire.
+namespace people
+
+/// What a new person fills in, sent in one go with the request for a code. It changes nothing until
+/// the code or the link is used.
+@derive(std.Json, kit.Shape)
+pub struct SignUp {
+    @kit.Shape(example: "Sam")
+    pub first_name: str,
+    @kit.Shape(example: "Reed")
+    pub last_name: str,
+    @kit.Shape(example: "+44 20 7946 0000")
+    pub phone: Option<str> = .None,
+    /// Whether they asked for news by email. Never assumed.
+    pub marketing_consent: bool = false,
+    /// Answers to the storefront's `profile_fields`, by field name.
+    @kit.Shape(example: "{\"trade\":\"optician\"}")
+    pub fields: Option<kit.Json> = .None,
+    /// Applies for a company account at the same time.
+    pub company: Option<company.CompanyApplication> = .None,
+}
+
+/// The body of `POST /v1/auth/codes`.
+@derive(std.Json, kit.Shape)
+pub struct CodeRequest {
+    /// Where the code goes.
+    @kit.Shape(example: "sam@example.com", format: "email")
+    pub email: str,
+    pub sign_up: Option<SignUp> = .None,
+    /// The page of this storefront that the mailed link opens; no link without it.
+    @kit.Shape(example: "https://shop.example.com/signin")
+    pub return_url: Option<str> = .None,
+    /// BCP 47, the language of the mail; the request's own when left out.
+    @kit.Shape(example: "en-GB")
+    pub locale: Option<str> = .None,
+}
+
+/// The reply to a request for a code. It is the same whether or not the address is known.
+@derive(std.Json, kit.Shape)
+pub struct CodeSent {
+    /// Keep it in the browser that asked: a link signs in only together with it.
+    @kit.Shape(example: "sir_1f0c")
+    pub request_id: str,
+    /// The code itself, only on a demo server (`AUTH_ECHO_CODES=true`).
+    @kit.Shape(example: "123456")
+    pub code: Option<str> = .None,
+    /// What the mailed link carries, only on a demo server.
+    @kit.Shape(example: "sil_9a2b")
+    pub link: Option<str> = .None,
+}
+
+/// The body of `POST /v1/auth/sessions`: `email` with `code`, or `link`.
+@derive(std.Json, kit.Shape)
+pub struct SignInInput {
+    @kit.Shape(example: "sam@example.com", format: "email")
+    pub email: Option<str> = .None,
+    /// The six digits from the mail.
+    @kit.Shape(example: "123456")
+    pub code: Option<str> = .None,
+    /// The `signin` value of the mailed link.
+    @kit.Shape(example: "sil_9a2b")
+    pub link: Option<str> = .None,
+    /// The `request_id` this browser kept; needed with `link`.
+    @kit.Shape(example: "sir_1f0c")
+    pub request_id: Option<str> = .None,
+    /// The cart in hand; send its `Cart-Token` too.
+    @kit.Shape(example: "cart_06c3w8kqjz0000000000000000")
+    pub cart_id: Option<str> = .None,
+}
+
+/// A cart and the token that opens it.
+@derive(std.Json, kit.Shape)
+pub struct CartRef {
+    @kit.Shape(example: "cart_06c3w8kqjz0000000000000000")
+    pub id: str,
+    @kit.Shape(example: "ct_5e1a")
+    pub token: str,
+}
+
+/// Something the person still has to do.
+@derive(std.Json, kit.Shape)
+pub struct PersonNeed {
+    /// `profile_incomplete` or `choose_company`.
+    @kit.Shape(example: "profile_incomplete")
+    pub code: str,
+    @kit.Shape(example: "Tell us your trade.")
+    pub message: str,
+    /// The input to fill, for example `profile.trade`.
+    @kit.Shape(example: "profile.trade")
+    pub field: Option<str> = .None,
+    /// The operation that settles it.
+    @kit.Shape(example: "me.update")
+    pub operation: str,
+}
+
+/// A customer of one store.
+@derive(std.Json, kit.Shape)
+pub struct Customer {
+    @kit.Shape(example: "cus_06c3w8kqjz0000000000000000")
+    pub id: str,
+    /// Null once the person has been erased.
+    @kit.Shape(example: "sam@example.com", format: "email")
+    pub email: Option<str>,
+    @kit.Shape(example: "Sam")
+    pub first_name: Option<str>,
+    @kit.Shape(example: "Reed")
+    pub last_name: Option<str>,
+    @kit.Shape(example: "+44 20 7946 0000")
+    pub phone: Option<str>,
+    @kit.Shape(example: "false")
+    pub marketing_consent: bool,
+    /// Answers to `profile_fields`, by field name.
+    @kit.Shape(example: "{}")
+    pub profile: kit.Json,
+    /// `active`, `disabled` or `deleted`.
+    @kit.Shape(example: "active")
+    pub status: str,
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub created_at: str,
+}
+
+/// What `auth.sign_in` returns.
+@derive(std.Json, kit.Shape)
+pub struct SignedIn {
+    /// Send it as `Customer-Token`. Good for 60 days.
+    @kit.Shape(example: "cust_4d2e")
+    pub token: str,
+    pub customer: Customer,
+    /// Whether the account was made now.
+    @kit.Shape(example: "false")
+    pub created: bool,
+    pub companies: Vec<company.Company>,
+    /// The company this session acts for.
+    pub active_company: Option<company.Company>,
+    /// Invites waiting for this address.
+    pub invites: Vec<company.CompanyInvitation>,
+    pub needs: Vec<PersonNeed>,
+    /// The cart to go on with.
+    pub cart: Option<CartRef>,
+}
+
+/// What `me.get` returns.
+@derive(std.Json, kit.Shape)
+pub struct Me {
+    pub customer: Customer,
+    pub companies: Vec<company.Company>,
+    pub active_company: Option<company.Company>,
+    pub invites: Vec<company.CompanyInvitation>,
+    pub needs: Vec<PersonNeed>,
+}
+
+/// The body of `PATCH /v1/me`. What is left out stays as it is; an empty `phone` removes it.
+@derive(std.Json, kit.Shape)
+pub struct ProfileChange {
+    @kit.Shape(example: "Sam")
+    pub first_name: Option<str> = .None,
+    @kit.Shape(example: "Reed")
+    pub last_name: Option<str> = .None,
+    @kit.Shape(example: "+44 20 7946 0000")
+    pub phone: Option<str> = .None,
+    pub marketing_consent: Option<bool> = .None,
+    /// Profile answers to set, by field name; a null removes one.
+    @kit.Shape(example: "{\"trade\":\"optician\"}")
+    pub profile: Option<kit.Json> = .None,
+}
+
+/// A saved address as it is written.
+@derive(std.Json, kit.Shape)
+pub struct AddressInput {
+    /// The person's own name for it.
+    @kit.Shape(example: "Work")
+    pub label: Option<str> = .None,
+    pub address: company.Address,
+    pub is_default_shipping: bool = false,
+    pub is_default_billing: bool = false,
+}
+
+/// A saved address.
+@derive(std.Json, kit.Shape)
+pub struct SavedAddress {
+    @kit.Shape(example: "addr_06c3w8kqjz0000000000000000")
+    pub id: str,
+    @kit.Shape(example: "Work")
+    pub label: Option<str>,
+    pub address: company.Address,
+    @kit.Shape(example: "true")
+    pub is_default_shipping: bool,
+    @kit.Shape(example: "false")
+    pub is_default_billing: bool,
+}
+
+/// One open cart of the signed-in person on this storefront.
+@derive(std.Json, kit.Shape)
+pub struct MyCart {
+    @kit.Shape(example: "cart_06c3w8kqjz0000000000000000")
+    pub id: str,
+    @kit.Shape(example: "ct_5e1a")
+    pub token: str,
+    /// The company it belongs to.
+    @kit.Shape(example: "comp_06c3w8kqjz0000000000000000")
+    pub company_id: Option<str>,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// How many lines it has.
+    @kit.Shape(example: "2")
+    pub lines: i64,
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub updated_at: str,
+}
+
+/// The body of `POST /v1/me/email`.
+@derive(std.Json, kit.Shape)
+pub struct EmailChange {
+    /// The new address. A code goes to it.
+    @kit.Shape(example: "sam.reed@example.com", format: "email")
+    pub email: str,
+}
+
+/// The body of `POST /v1/me/email/confirm`.
+@derive(std.Json, kit.Shape)
+pub struct EmailConfirm {
+    @kit.Shape(example: "123456")
+    pub code: str,
+}
+
+/// Everything the shop holds about a person.
+@derive(std.Json, kit.Shape)
+pub struct PersonalData {
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub generated_at: str,
+    /// Rows by kind: `customer`, `addresses`, `carts`, `orders`, `quotes`, `messages` and so on.
+    @kit.Shape(example: "{\"customer\":{}}")
+    pub data: kit.Json,
+}
+
+/// The body of `PATCH /v1/admin/customers/{id}`.
+@derive(std.Json, kit.Shape)
+pub struct CustomerChange {
+    /// `disabled` signs the person out and stops new sign-ins; `active` lets them in again.
+    @kit.Shape(example: "disabled")
+    pub status: str,
+}
+
+/// What an erasure gave up.
+@derive(std.Json, kit.Shape)
+pub struct Erased {
+    /// The store credit removed, per currency.
+    pub credit_given_up: Vec<credit.StoreCreditBalance>,
+}
+
+/// The body of `POST /v1/admin/customers/{id}/erase`.
+@derive(std.Json, kit.Shape)
+pub struct Erasure {
+    /// Erase although store credit is left; it is removed.
+    pub forfeit_credit: bool = false,
+}

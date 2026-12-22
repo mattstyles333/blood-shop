@@ -1,0 +1,134 @@
+/// Changing the address of an account: a code to the new one, a notice to the old one.
+namespace people
+
+/// A change needs a session begun in the last 15 minutes.
+priv fn need_fresh_session(store: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let session: str = (kit.Ctx.caller().session_id ?? "").clone()
+    let fresh = try {
+        sql"select exists (select 1 from customer_session where store_id = $store and id = $session and created_at > now() - interval '15 minutes')".scalar<bool>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    if !fresh { fail kit.refuse("sign_in_again", "Sign in again to change the address.") }
+}
+
+priv fn make_change(tx: u64, store: str, customer: str, front: str, email: str, request_id: str) -> Option<mail.Letter> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        try {
+            lock_email(store, email)?
+            drop_old_codes(store, email)?
+            kit.Ctx.made(customer)
+            // The limit holds for the person as well, so that one session cannot mail many strangers.
+            let by_person = sql"select count(*) from sign_in_code where store_id = $store and customer_id = $customer and created_at > now() - interval '1 hour'".scalar<i64>()?
+            if !may_send(by_person) || !may_send(sent_in_the_hour(store, email)?) { return .None }
+            let code = new_code()?
+            let hashed = code_hash(store, front, email, code)?
+            let _ = sql"insert into sign_in_code (store_id, email, code_hash, expires_at, purpose, customer_id, request_id)
+                values ($store, $email, decode($hashed, 'hex'), now() + interval '10 minutes', 'change_email', $customer, $request_id)".exec()?
+            let .Some(me) = find_customer(store, customer)? else { fail kit.not_found() }
+            if me.email is .Some(old) {
+                let _ = mail.queue(store, mail.Notice {
+                    kind: mail.Kind.EmailChange,
+                    to: old.clone(),
+                    locale: kit.Ctx.locale(),
+                    storefront_id: .Some(front.clone()),
+                    subject_type: "customer",
+                    subject_id: customer.clone(),
+                })?
+            }
+            .Some(mail.Letter {
+                kind: mail.Urgent.ChangeEmail,
+                store_id: store.clone(),
+                storefront_id: front.clone(),
+                to: email.clone(),
+                locale: kit.Ctx.locale(),
+                code: .Some(code),
+                link: .None,
+            })
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+pub fn change_email(input: EmailChange) -> CodeSent needs { sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let customer = kit.need_customer()?
+    let front = kit.need_storefront()?.id.clone()
+    need_fresh_session(store)?
+    if !usable_email(input.email) { fail kit.invalid([kit.field_error("email", "invalid", "Give an email address.")]) }
+    let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
+    // A repeat of the request sends no second mail.
+    if kit.replay() is .Some(_) { return CodeSent { request_id, code: .None, link: .None } }
+    let email: str = input.email.clone()
+    let letter: Option<mail.Letter> = kit.tx { tx => try make_change(tx, store, customer, front, email, request_id) }?
+    sent_reply(request_id, letter)
+}
+
+@derive(sql.Row)
+priv struct ChangeRow {
+    id: str,
+    email: str,
+    used: bool,
+    expired: bool,
+    attempts: i64,
+}
+
+priv enum Changed {
+    Done,
+    Refused,
+    Taken,
+}
+
+priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) -> Changed needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        try {
+            let found = sql"select id, email::text as email, used_at is not null as used, expires_at <= now() as expired, attempts::bigint as attempts
+                from sign_in_code where store_id = $store and customer_id = $customer and purpose = 'change_email'
+                order by created_at desc, id desc limit 1".query_opt<ChangeRow>()?
+            let .Some(row) = found else { return Changed.Refused }
+            lock_email(store, row.email)?
+            let used = sql"select used_at is not null from sign_in_code where store_id = $store and id = ${row.id} for update".scalar<bool>()?
+            let attempts = sql"select attempts::bigint from sign_in_code where store_id = $store and id = ${row.id}".scalar<i64>()?
+            if !code_open(CodeState { used, expired: row.expired, attempts, wrong_today: wrong_today(store, row.email)? }) { return Changed.Refused }
+            let hashed = code_hash(store, front, row.email, code)?
+            let matches = sql"select code_hash = decode($hashed, 'hex') from sign_in_code where store_id = $store and id = ${row.id}".scalar<bool>()?
+            if !matches {
+                let _ = sql"update sign_in_code set attempts = attempts + 1 where store_id = $store and id = ${row.id} and attempts < 5".exec()?
+                return Changed.Refused
+            }
+            let _ = sql"update sign_in_code set used_at = now() where store_id = $store and id = ${row.id}".exec()?
+            // Only now does the caller learn that the address has an account: they proved they own it.
+            if customer_by_email(store, row.email)? is .Some(owner) {
+                if owner != customer { return Changed.Taken }
+            }
+            // Codes mailed to the old address must not sign in any more.
+            let _ = sql"update sign_in_code set used_at = now(), sign_up = null
+                where store_id = $store and used_at is null and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+            let _ = sql"update customer set email = ${row.email}, updated_at = now() where store_id = $store and id = $customer and status = 'active'".exec()?
+            let session: str = (kit.Ctx.caller().session_id ?? "").clone()
+            let _ = sql"delete from customer_session where store_id = $store and customer_id = $customer and id <> $session".exec()?
+            kit.emit("customer.updated", "customer", customer, kit.empty_object())?
+            kit.Ctx.made(customer)
+            Changed.Done
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+pub fn confirm_email(input: EmailConfirm) -> Me needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let customer = kit.need_customer()?
+    let front = kit.need_storefront()?.id.clone()
+    need_fresh_session(store)?
+    if kit.replay() is .Some(_) { return read_me(store, customer)? }
+    let code: str = input.code.clone()
+    let changed: Changed = kit.tx { tx => try apply_change(tx, store, customer, front, code) }?
+    match changed {
+        Changed.Done => read_me(store, customer)?,
+        Changed.Refused => fail kit.refuse("code_refused", "The code does not work. Ask for a new one."),
+        Changed.Taken => fail kit.refuse("email_in_use", "Another account has this address."),
+    }
+}

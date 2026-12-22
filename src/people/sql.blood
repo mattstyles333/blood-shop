@@ -1,0 +1,105 @@
+/// Rows and queries that more than one operation uses. Each one filters by the store.
+namespace people
+
+@derive(sql.Row)
+priv struct CustomerRow {
+    id: str,
+    email: Option<str>,
+    first_name: Option<str>,
+    last_name: Option<str>,
+    phone: Option<str>,
+    marketing_consent: bool,
+    profile: kit.Json,
+    status: str,
+    created_at: str,
+}
+
+priv fn customer_of(r: CustomerRow) -> Customer {
+    Customer {
+        id: r.id.clone(),
+        email: r.email.clone(),
+        first_name: r.first_name.clone(),
+        last_name: r.last_name.clone(),
+        phone: r.phone.clone(),
+        marketing_consent: r.marketing_consent,
+        profile: r.profile.clone(),
+        status: r.status.clone(),
+        created_at: r.created_at.clone(),
+    }
+}
+
+pub fn find_customer(store: str, id: str) -> Option<Customer> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select id, email::text as email, first_name, last_name, phone, marketing_consent, profile::text as profile, status,
+            to_jsonb(created_at) #>> '{}' as created_at
+        from customer where store_id = $store and id = $id".query_opt<CustomerRow>()?
+    match row {
+        .Some(r) => .Some(customer_of(r)),
+        .None => .None,
+    }
+}
+
+/// Newest first; `after` is the last ID of the page before, empty for the first.
+pub fn customers_before(store: str, email: str, after: str, limit: u64) -> Vec<Customer> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select id, email::text as email, first_name, last_name, phone, marketing_consent, profile::text as profile, status,
+            to_jsonb(created_at) #>> '{}' as created_at
+        from customer where store_id = $store and (${email} = '' or email = ${email}::citext) and (${after} = '' or id < $after)
+        order by id desc limit $take".query_as<CustomerRow>()?
+    let out: Vec<Customer> = []
+    for r in rows { out.push(customer_of(r)) }
+    out
+}
+
+/// The customer who has this address.
+pub fn customer_by_email(store: str, email: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from customer where store_id = $store and email = ${email}::citext".scalar_opt<str>()?
+}
+
+/// What the request's storefront asks of its customers.
+pub fn profile_fields(store: str) -> Vec<ProfileField> needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let front: str = match kit.Ctx.storefront() {
+        .Some(f) => f.id.clone(),
+        .None => "",
+    }
+    let found = sql"select profile_fields::text from storefront where store_id = $store and id = $front".scalar_opt<str>()?
+    let .Some(text) = found else { return [] }
+    try { std.json.decode<Vec<ProfileField>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// `profile_incomplete` for each required answer that is missing.
+pub fn profile_needs(store: str, profile: str) -> Vec<PersonNeed> needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let needs_list: Vec<PersonNeed> = []
+    for f in missing_fields(profile_fields(store)?, profile) {
+        let label: str = if f.label.len() > 0u64 { f.label.clone() } else { f.name.clone() }
+        needs_list.push(PersonNeed { code: "profile_incomplete", message: "Still needed: $label.", field: .Some("profile.${f.name}"), operation: "me.update" })
+    }
+    needs_list
+}
+
+/// Holds one address until the transaction ends, so that counting its codes and tries is exact.
+pub fn lock_email(store: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(pg_advisory_xact_lock(hashtextextended(${store} || '|' || lower(${email}), 0)))".scalar<i64>()?
+}
+
+pub fn sent_in_the_hour(store: str, email: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from sign_in_code where store_id = $store and email = ${email}::citext and created_at > now() - interval '1 hour'".scalar<i64>()?
+}
+
+pub fn wrong_today(store: str, email: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(attempts), 0)::bigint from sign_in_code where store_id = $store and email = ${email}::citext and created_at > now() - interval '1 day'".scalar<i64>()?
+}
+
+/// Six digits.
+pub fn new_code() -> str needs { sql.Db } fails { sql.Error } {
+    sql"select lpad((('x' || encode(gen_random_bytes(6), 'hex'))::bit(48)::bigint % 1000000)::text, 6, '0')".scalar<str>()?
+}
+
+/// The stored form of a code: it works on the storefront and for the address it was made for.
+pub fn code_hash(store: str, front: str, email: str, code: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select encode(digest(${store} || '|' || ${front} || '|' || lower(${email}) || '|' || ${code}, 'sha256'), 'hex')".scalar<str>()?
+}
+
+/// Rows of an address that no count looks at any more.
+pub fn drop_old_codes(store: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from sign_in_code where store_id = $store and email = ${email}::citext and created_at < now() - interval '1 day'".exec()?
+}

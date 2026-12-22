@@ -47,7 +47,7 @@ priv fn json_response(status: u16, move text: str) -> http.Response {
 /// Collects the routes of every domain. Opens no database connection.
 pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
     let w = kit.Walk {}
-    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, "") } { domains(mut w) }
+    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, ""), mail.LogMailer(false) } { domains(mut w) }
     if w.faults.len() > 0u64 { fail Stop { code: 1u8, message: w.faults[0u64].clone() } }
     w.routes
 }
@@ -104,7 +104,7 @@ priv fn unavailable() -> http.Response { kit.problem_response(kit.problem("unava
 ///
 /// `domains` MUST be called inside the `provide`: a handler's closure takes `sql.Db` from where
 /// `mount` creates it, so a transaction opened later (inside `kit.serve`) would not reach it.
-priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     // A committed request is never run again, whatever a handler saw on the way.
     let committed = false
     for _ in 0u64..4u64 {
@@ -226,7 +226,7 @@ priv fn sent_header(req: http.Request, name: str) -> Option<str> {
 
 /// One request against its own database connections: who is calling, whether they may, whether
 /// the body fits, then the handler.
-priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     try {
         let session: str = sent_header(req, "customer-token") ?? ""
         let api_key: str = ""
@@ -322,7 +322,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     defer close_slots(move slots)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -465,7 +465,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
         },
     }
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"listening\",\"port\":${config.port},\"operations\":${routes.len()}}")
-    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret) } {
+    provide { mail.LogMailer(config.echo_codes), http.SseHub.None, Work(move slots, move plans, config.token_secret) } {
         scope {
             let running = fork { workers.run() }
             defer workers.close()

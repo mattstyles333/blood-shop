@@ -1,0 +1,112 @@
+/// Customers, for staff.
+namespace people
+
+/// Customers of the store, for staff.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Customers")
+pub service AdminApi {
+    /// The store's customers, newest first.
+    /// - `email`: only the customer with this address.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/customers")
+    fn customers_list(email: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Customer> fails { http.Answered }
+
+    /// One customer.
+    ///
+    /// Refuses: not_found.
+    /// - `id`: the customer's ID.
+    @http.get(path: "/customers/{id}")
+    fn customers_get(id: str) -> Customer fails { http.Answered }
+
+    /// Switches a customer off or on. Off ends every session.
+    ///
+    /// Refuses: not_found, invalid_input.
+    /// - `id`: the customer's ID.
+    @http.patch(path: "/customers/{id}")
+    fn customers_update(id: str, input: CustomerChange) -> Customer fails { http.Answered }
+
+    /// Everything held about a customer, for a request made by letter. Needs the `private` scope
+    /// and is written to the access log.
+    ///
+    /// Refuses: forbidden, not_found.
+    /// - `id`: the customer's ID.
+    @http.get(path: "/customers/{id}/export")
+    fn customers_export(id: str) -> PersonalData fails { http.Answered }
+
+    /// Erases a customer, keeping what tax law needs of their orders.
+    ///
+    /// Refuses: not_found, open_orders, credit_left, last_admin.
+    /// - `id`: the customer's ID.
+    @http.post(path: "/customers/{id}/erase")
+    fn customers_erase(id: str, input: Erasure) -> Erased fails { http.Answered }
+}
+
+priv fn one(store: str, id: str) -> Customer needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { find_customer(store, id)? } catch { e => fail kit.db_error(e) }
+    let .Some(c) = found else { fail kit.not_found() }
+    c
+}
+
+priv fn log_access(tx: u64, store: str, id: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        try {
+            let _ = sql"insert into private_access (store_id, actor, subject, reason) values ($store, 'secret_key', $id, 'customer export')".exec()?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        export_data(store, id)?
+    }
+}
+
+pub layer AdminApi.Live: AdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn customers_list(email: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Customer> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let wanted: str = (email ?? "").clone()
+        try {
+            let rows = customers_before(store, wanted, after, size + 1u64)?
+            kit.page(move rows, size, |c: Customer| c.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn customers_get(id: str) -> Customer fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one(store, id)?
+    }
+
+    fn customers_update(id: str, input: CustomerChange) -> Customer fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if input.status != "active" && input.status != "disabled" {
+            fail kit.invalid([kit.field_error("status", "invalid", "Use active or disabled.")])
+        }
+        try {
+            let changed = sql"update customer set status = ${input.status}, updated_at = now() where store_id = $store and id = $id and status <> 'deleted'".exec()?
+            if changed != 1i64 { fail kit.not_found() }
+            if input.status == "disabled" { let _ = sql"delete from customer_session where store_id = $store and customer_id = $id".exec()? }
+            kit.emit("customer.updated", "customer", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        one(store, id)?
+    }
+
+    fn customers_export(id: str) -> PersonalData fails { http.Answered } {
+        let _ = kit.need_scope("read")?
+        let store = kit.need_scope("private")?
+        kit.tx { tx => try log_access(tx, store, id) }?
+    }
+
+    fn customers_erase(id: str, input: Erasure) -> Erased fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        // A repeat removes nothing more, so it reports nothing given up.
+        let given_up: Vec<credit.StoreCreditBalance> = []
+        if kit.replay() == .None { given_up = erase(store, id, input.forfeit_credit)? }
+        kit.Ctx.made(id)
+        Erased { credit_given_up: given_up }
+    }
+}
