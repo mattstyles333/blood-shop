@@ -278,6 +278,252 @@ export interface SettingsInput {
   checkout?: JsonValue;
 }
 
+/** Something that happened. `data` holds IDs and statuses only. */
+export interface Event {
+  /**
+   * The event's own number; a webhook body carries the same one.
+   * @example 41
+   */
+  id: number;
+  /**
+   * Its place in the log. Page and resume by this.
+   * @example 57
+   */
+  seq: number;
+  /**
+   * For example `market.updated`.
+   * @example "market.updated"
+   */
+  kind: string;
+  /**
+   * What it is about.
+   * @example "market"
+   */
+  subject_type: string;
+  /**
+   * The ID of what it is about.
+   * @example "uk"
+   */
+  subject_id: string;
+  /**
+   * IDs and statuses.
+   * @example {}
+   */
+  data: JsonValue;
+  /**
+   * When it was recorded.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface EventList {
+  data: Event[];
+  page: PageInfo;
+}
+
+export type WebhookStatus = "active" | "disabled";
+
+/** A webhook endpoint. */
+export interface Webhook {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** A disabled endpoint is sent nothing; what is waiting stays until it is enabled. */
+  status: WebhookStatus;
+}
+
+export interface WebhookList {
+  data: Webhook[];
+  page: PageInfo;
+}
+
+/** A webhook endpoint and how it is doing. */
+export interface WebhookDetail {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * The first of the unanswered sends it is in now; `null` while it answers.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  failing_since: string | null;
+  /**
+   * The status it last answered with; `null` when nothing answered or nothing was sent.
+   * @example 500
+   */
+  last_response_code: number | null;
+  /**
+   * Deliveries still to be sent.
+   * @example 3
+   */
+  waiting: number;
+  /**
+   * Deliveries given up in the last 30 days.
+   * @example 0
+   */
+  failed: number;
+}
+
+/** The body of `PUT /v1/admin/webhooks/{id}`. */
+export interface WebhookInput {
+  /**
+   * An `https` address on a public host, port 443.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types to send; empty means all.
+   * @example ["market.updated"]
+   */
+  types?: string[];
+  /** Whether it is sent anything. */
+  status?: WebhookStatus;
+  /** Make a new signing secret; what waits is signed with it. */
+  rotate_secret?: boolean;
+}
+
+/** The answer of `PUT`: the endpoint and the secret that signs its deliveries. */
+export interface WebhookWithSecret {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it.
+   * @example "whsec_0123456789abcdef"
+   */
+  secret: string;
+}
+
+/** Where a text stands. */
+export type TextStatus = "missing" | "stale" | "translated";
+
+/** One text of one resource in a listed language. */
+export interface TranslationEntry {
+  /**
+   * The kind of resource, for example `product`.
+   * @example "product"
+   */
+  resource: string;
+  /**
+   * The key to put it under.
+   * @example "oak-chair"
+   */
+  key: string;
+  /**
+   * The storefront's code when the page or menu is its own.
+   * @example "trade"
+   */
+  storefront: string | null;
+  /**
+   * Which text of the resource, for example `options.colour.label`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+export interface TranslationEntryList {
+  data: TranslationEntry[];
+  page: PageInfo;
+}
+
+/** One translatable text of a resource. */
+export interface TranslationText {
+  /**
+   * Which text, for example `seo.title`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+/** A resource's texts in one language. */
+export interface Translation {
+  /** @example "product" */
+  resource: string;
+  /** @example "oak-chair" */
+  key: string;
+  /**
+   * BCP 47, as stored.
+   * @example "fr"
+   */
+  locale: string;
+  /** Every translatable path of the resource, translated or not, by path. */
+  texts: TranslationText[];
+}
+
+/** The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`. */
+export interface TranslationInput {
+  /**
+   * Path to translated text, for example `title`.
+   * @example {"title":"Chaise en chêne","options.colour.label":"Couleur"}
+   */
+  fields: Record<string, string>;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

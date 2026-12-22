@@ -1,0 +1,67 @@
+/// Rules of the overlay and of locale tags.
+namespace text
+
+priv fn one(path: str, value: str) -> Map<str, str> {
+    let fields: Map<str, str> = Map.new()
+    fields.insert(path.clone(), value.clone())
+    fields
+}
+
+priv fn found(locale: str, move fields: Map<str, str>) -> Found {
+    Found { id: "prod_a", locale: locale.clone(), fields }
+}
+
+priv fn joined(tag: str) -> str {
+    let out: str = ""
+    for l in locale_chain(tag) {
+        out.push(l)
+        out.push(";")
+    }
+    out
+}
+
+test "every field falls back by itself: fr-CA, then fr, then the store's own" {
+    let fr = one("title", "Chaise")
+    fr.insert("description", "En bois")
+    let texts = merge([found("fr", move fr), found("fr-CA", one("title", "Chaise d'ici"))], locale_chain("fr-CA"))
+    assert texts.pick("prod_a", "title", "Chair") == "Chaise d'ici"
+    assert texts.pick("prod_a", "description", "Wooden") == "En bois"
+    assert texts.pick("prod_a", "seo.title", "Buy a chair") == "Buy a chair"
+    assert texts.pick("prod_b", "title", "Table") == "Table"
+}
+
+test "an empty translation is no translation" {
+    let texts = merge([found("fr", one("title", ""))], locale_chain("fr"))
+    assert texts.pick("prod_a", "title", "Chair") == "Chair"
+}
+
+test "a text that is not there is not made from a translation" {
+    let texts = merge([found("fr", one("subtitle", "Ancien"))], locale_chain("fr"))
+    assert texts.pick_opt("prod_a", "subtitle", .None).is_none()
+    assert texts.pick("prod_a", "subtitle", "") == ""
+}
+
+test "the chain goes from the closest tag to the language" {
+    assert joined("zh-hant-tw") == "zh-Hant-TW;zh-Hant;zh;"
+    assert joined("FR") == "fr;"
+    assert joined("") == ""
+    assert joined("french") == ""
+}
+
+test "tags are written one way" {
+    assert (canonical_locale("EN-gb") ?? "") == "en-GB"
+    assert (canonical_locale("es-419") ?? "") == "es-419"
+    assert (canonical_locale("sr-LATN-rs") ?? "") == "sr-Latn-RS"
+    assert canonical_locale("en_GB").is_none()
+    assert canonical_locale("e").is_none()
+    assert canonical_locale("en-").is_none()
+}
+
+test "the second menu item with the same url has its own path" {
+    let paths = menu_label_paths(["/frames", "/frames", "/sale", "/frames"])
+    assert paths.len() == 4u64
+    assert paths[0u64] == "items./frames.label"
+    assert paths[1u64] == "items./frames~2.label"
+    assert paths[2u64] == "items./sale.label"
+    assert paths[3u64] == "items./frames~3.label"
+}
