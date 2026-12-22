@@ -1,5 +1,5 @@
 // sdk/src/generated/operations.ts: the `Shop` interface and the table the runtime reads.
-import { comment, objectType, typeOf } from "./ts.mjs";
+import { comment, key, objectType, typeOf } from "./ts.mjs";
 import { HEADER } from "./types.mjs";
 
 const RESERVED = new Set(["body", "query", "options", "default", "delete", "new", "in", "for", "function", "class", "with"]);
@@ -22,10 +22,10 @@ export function operationsFile(doc) {
     }
   }
   const members = [...groups].map(
-    ([group, ops]) => `  ${group}: {\n${ops.map((op) => `${op.doc}    ${op.name}(${op.args}): Promise<${op.result}>;`).join("\n")}\n  };`,
+    ([group, ops]) => `  ${key(group)}: {\n${ops.map((op) => `${op.doc}    ${key(op.name)}(${op.args}): Promise<${op.result}>;`).join("\n")}\n  };`,
   );
   const table = [...groups].map(
-    ([group, ops]) => `  ${group}: {\n${ops.map((op) => `    ${op.name}: ${JSON.stringify(op.entry)},`).join("\n")}\n  },`,
+    ([group, ops]) => `  ${key(group)}: {\n${ops.map((op) => `    ${key(op.name)}: ${JSON.stringify(op.entry)},`).join("\n")}\n  },`,
   );
   const imports = [...used].sort();
   return [
@@ -78,7 +78,8 @@ function operation(doc, method, path, op, used) {
   if (tokens.length) entry.tokens = tokens.map((scheme) => TOKENS[scheme]);
   if (params.some((p) => p.in === "header" && p.name === "Idempotency-Key")) entry.idempotent = true;
 
-  const ok = Object.entries(op.responses).find(([status]) => status.startsWith("2"))[1];
+  // An operation that only redirects has no 2xx: the caller gets what `fetch` ends up with.
+  const ok = Object.entries(op.responses).find(([status]) => status.startsWith("2"))?.[1] ?? { content: { "*/*": {} } };
   let result = "void";
   if (ok.content?.["application/json"]) result = typeOf(ok.content["application/json"].schema, used);
   else if (ok.content) {

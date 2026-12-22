@@ -17,6 +17,8 @@ export interface CallOptions {
   signal?: AbortSignal;
   /** Repeat an earlier write without doing it twice: pass its `ShopProblem.idempotencyKey`. */
   idempotencyKey?: string;
+  /** The media type of a raw upload. Default: the `Blob`'s own, else `application/octet-stream`. */
+  contentType?: string;
   /** Tokens to send instead of the stored ones. */
   tokens?: Partial<Record<TokenKind, string>>;
   /** More query parameters, for example `{ "filter[colour]": "red,blue" }`. */

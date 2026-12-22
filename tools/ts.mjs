@@ -29,7 +29,8 @@ export function typeOf(schema, used = new Set()) {
     }
     case "object":
       if (schema.properties) return objectType(schema, used, "  ");
-      return `Record<string, ${schema.additionalProperties?.type ? typeOf(schema.additionalProperties, used) : "JsonValue"}>`;
+      // `true` or nothing: any JSON value.
+      return `Record<string, ${typeOf(typeof schema.additionalProperties === "object" ? schema.additionalProperties : {}, used)}>`;
     default:
       // A free-form field: any JSON value.
       used.add("JsonValue");
@@ -37,11 +38,12 @@ export function typeOf(schema, used = new Set()) {
   }
 }
 
+export const key = (name) => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name));
+
 export function objectType(schema, used, indent) {
   const required = new Set(schema.required ?? []);
   const lines = Object.entries(schema.properties).map(([name, prop]) => {
-    const key = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
-    return `${comment(fieldDoc(prop), indent)}${indent}${key}${required.has(name) ? "" : "?"}: ${typeOf(prop, used)};`;
+    return `${comment(fieldDoc(prop), indent)}${indent}${key(name)}${required.has(name) ? "" : "?"}: ${typeOf(prop, used)};`;
   });
   return `{\n${lines.join("\n")}\n${indent.slice(2)}}`;
 }

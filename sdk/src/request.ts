@@ -51,53 +51,73 @@ export async function call(
   } else if (operation.body === "form") {
     init.body = new URLSearchParams(body as Record<string, string>);
   } else if (operation.body === "raw") {
-    headers["Content-Type"] = "application/octet-stream";
+    const own = body instanceof Blob ? body.type : "";
+    headers["Content-Type"] = options.contentType ?? (own || "application/octet-stream");
     init.body = body as BodyInit;
   }
 
   const url = shop.url.replace(/\/+$/, "") + path + queryString({ ...query, ...options.query });
   // A write that nothing can recognise as a repeat is not sent again when its fate is unknown.
-  const reply = await send(shop, url, init, operation.method !== "POST" || key !== undefined, key);
-  if (!reply.ok) throw await problemOf(reply, key);
+  const repeatable = operation.method !== "POST" || key !== undefined;
+  const { reply, text } = await send(shop, url, init, operation.response === "raw", repeatable, key);
+  if (!reply.ok) {
+    const problem = problemOf(reply, text, key);
+    // The session we sent has ended: stop sending it.
+    if (problem.code === "sign_in_required" && headers[tokenHeaders.customer]) await storage.set("customer", null);
+    throw problem;
+  }
   if (operation.method === "DELETE" && operation.path === "/v1/auth/sessions") await storage.set("customer", null);
   if (operation.response === "raw") return reply;
   if (operation.response === "none") return undefined;
-  const data: unknown = await reply.json();
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (cause) {
+    throw noAnswer("The reply was not JSON.", key, cause);
+  }
   await keepTokens(storage, group, data);
   return data;
 }
 
-/** Tries again after a 503, which did nothing, and after a network error when a repeat is safe. */
-async function send(shop: ShopOptions, url: string, init: RequestInit, repeatable: boolean, key?: string): Promise<Response> {
+/**
+ * Sends and reads the whole reply, unless the caller wants it raw. Tries again after a 503, which
+ * did nothing, and after a lost connection when a repeat is safe.
+ */
+async function send(
+  shop: ShopOptions,
+  url: string,
+  init: RequestInit,
+  raw: boolean,
+  repeatable: boolean,
+  key?: string,
+): Promise<{ reply: Response; text: string }> {
   const fetcher = shop.fetch ?? ((input: string, request: RequestInit) => fetch(input, request));
   const retries = shop.retries ?? 2;
   for (let attempt = 0; ; attempt++) {
     const last = attempt >= retries;
     try {
       const reply = await fetcher(url, init);
-      if (reply.status !== 503 || last) return reply;
+      if (reply.status !== 503 || last) return { reply, text: raw && reply.ok ? "" : await reply.text() };
     } catch (cause) {
       if (init.signal?.aborted) throw cause;
-      if (last || !repeatable) {
-        const detail = cause instanceof Error ? cause.message : String(cause);
-        throw new ShopProblem(
-          {
-            status: 0,
-            code: "network_error",
-            title: "No answer",
-            detail,
-            fix: "Check the connection, then repeat the call with the same idempotencyKey.",
-            fields: [],
-            request_id: "",
-          },
-          key,
-          cause,
-        );
-      }
+      if (last || !repeatable) throw noAnswer(cause instanceof Error ? cause.message : String(cause), key, cause);
     }
     await new Promise((resolve) => setTimeout(resolve, 200 * 2 ** attempt));
     init.signal?.throwIfAborted();
   }
+}
+
+function noAnswer(detail: string, key: string | undefined, cause: unknown): ShopProblem {
+  const problem = {
+    status: 0,
+    code: "network_error",
+    title: "No answer",
+    detail,
+    fix: "Check the connection, then repeat the call with the same idempotencyKey.",
+    fields: [],
+    request_id: "",
+  };
+  return new ShopProblem(problem, key, cause);
 }
 
 function queryString(query: Query): string {

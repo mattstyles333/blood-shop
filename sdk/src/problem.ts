@@ -31,8 +31,13 @@ export class ShopProblem extends Error {
 }
 
 /** The problem of an error reply, also when something between us and the server wrote it. */
-export async function problemOf(reply: Response, idempotencyKey?: string): Promise<ShopProblem> {
-  const body: unknown = await reply.json().catch(() => null);
+export function problemOf(reply: Response, text: string, idempotencyKey?: string): ShopProblem {
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Not from the server: described by its status below.
+  }
   if (typeof body === "object" && body !== null && "code" in body) return new ShopProblem(body as Problem, idempotencyKey);
   return new ShopProblem(
     {
