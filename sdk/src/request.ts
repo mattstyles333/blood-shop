@@ -73,7 +73,9 @@ export async function call(
   if (!reply.ok) {
     const problem = problemOf(reply, text, key);
     // The stored session has ended: forget it. The call is not repeated as a guest.
-    if (problem.code === "session_ended" && headers[tokenHeaders.customer] && !options.tokens?.customer) {
+    // A sign-in made while this call was out has stored a newer token: that one stays.
+    const sent = headers[tokenHeaders.customer];
+    if (problem.code === "session_ended" && sent && sent === (await storage.get("customer"))) {
       await storage.set("customer", null);
     }
     throw problem;
@@ -121,9 +123,24 @@ async function send(
       if (init.signal?.aborted) throw cause;
       if (last || !repeatable) throw noAnswer(cause instanceof Error ? cause.message : String(cause), key, cause);
     }
-    await new Promise((resolve) => setTimeout(resolve, pause));
-    init.signal?.throwIfAborted();
+    await sleep(pause, init.signal);
   }
+}
+
+/** Waits, and stops waiting as soon as the call is aborted. */
+function sleep(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }
 
 function noAnswer(detail: string, key: string | undefined, cause: unknown): ShopProblem {
