@@ -109,6 +109,7 @@ priv struct Goods {
     /// Index of the cart line.
     line: u64,
     unit: i64,
+    charge: i64,
     quantity: i64,
     amount: i64,
     groups: Vec<str>,
@@ -124,12 +125,13 @@ priv fn covers(d: Discount, item: Goods) -> bool {
 
 /// Why `d` cannot apply to this cart at all, or `None` when it can.
 priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<DiscountRefusal> fails { std.Overflow, BadMoneyInput } {
-    if d.value < 0 { fail BadMoneyInput { what: "negative discount" } }
-    if d.kind is .Percent && d.value > 10_000 { fail BadMoneyInput { what: "discount above 100%" } }
-    if d.kind is .QuantityFree && (d.min_quantity ?? 0) < 1 { fail BadMoneyInput { what: "free units need a group size" } }
+    // A discount that is off or out of date is never validated, so it cannot fail a cart.
     if !d.active { return .Some(.NotActive) }
     if d.starts_at is .Some(from) && now < from { return .Some(.NotActive) }
     if d.ends_at is .Some(until) && now >= until { return .Some(.NotActive) }
+    if d.value < 0 { fail BadMoneyInput { what: "negative discount" } }
+    if d.kind is .Percent && d.value > 10_000 { fail BadMoneyInput { what: "discount above 100%" } }
+    if d.kind is .QuantityFree && (d.min_quantity ?? 0) < 1 { fail BadMoneyInput { what: "free units need a group size" } }
     if d.usage_limit is .Some(limit) && d.used >= limit { return .Some(.UsedUp) }
     if d.per_customer_limit is .Some(limit) && d.used_by_customer >= limit { return .Some(.UsedUp) }
     match d.currency {
@@ -151,12 +153,14 @@ priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<
     .None
 }
 
-/// Where a discount comes in a stack: product discounts, then order discounts, then delivery.
+/// Where a discount comes in a stack: free units, other product discounts, order, delivery. So a
+/// free unit is worth its full price. Example: 3 units at 1000, 50% off the product and 1 free per
+/// 3 come to 1000, whichever id is lower.
 priv fn phase(d: Discount) -> u8 {
     match d.kind {
-        .FreeShipping => 2,
         .QuantityFree => 0,
-        _ => if d.applies_to.is_empty() { 1 } else { 0 },
+        .FreeShipping => 3,
+        _ => if d.applies_to.is_empty() { 2 } else { 1 },
     }
 }
 

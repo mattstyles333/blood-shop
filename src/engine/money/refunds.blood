@@ -9,6 +9,8 @@ pub struct ChargedLine {
     pub quantity: i64,
     /// Units already refunded by earlier calls.
     pub returned: i64,
+    /// Money already given back on the line, by returns or by an amount staff chose.
+    pub refunded: i64,
     /// Discount on the line.
     pub discount: i64,
     /// Tax on the line.
@@ -70,27 +72,22 @@ pub struct Refund {
     pub total: i64,
 }
 
-/// The part of a line that its first `units` units stand for.
-priv fn first_units(line: ChargedLine, units: i64) -> RefundedLine fails { std.Overflow, BadMoneyInput } {
-    let paid = half_up(line.total, units, line.quantity)?
-    let held: i64 = if line.total == 0 { 0 } else { half_up(line.tax, paid, line.total)? }
-    RefundedLine { line: "", quantity: units, goods: 0, discount: half_up(line.discount, units, line.quantity)?, tax: held, total: paid }
-}
-
 /// What to give back for `returns`, and for delivery when `refund_shipping` is true.
 ///
 /// Each line is split by the running count of units returned: the first `k` of `n` units stand for
 /// `total * k / n` rounded half up, and a return is that figure after it less that figure before
-/// it. So the returns of a line add up to exactly what it cost, in any order and size, and never
-/// to more. The once-only line charge is spread over the units like the rest of the total. Tax is
-/// the line's tax in proportion to the money given back, the discount is in proportion to units,
+/// it, but never more than is left (`total - refunded`). So returns alone add up to exactly what
+/// the line cost, in any order and size. The once-only line charge is spread over the units like
+/// the rest of the total. Tax follows the money: the line's tax in proportion to all the money
+/// given back after this return, less the same before it. The discount is in proportion to units,
 /// and `goods` is what makes the three agree.
 ///
 /// Example: 3 units cost 1000 with tax 167. Returned one at a time they give 333 (tax 56), 334
-/// (tax 55) and 333 (tax 56).
+/// (tax 55) and 333 (tax 56). Had staff already given back 900, the next unit gives 100.
 ///
 /// Delivery is given back whole, once. Fails with `BadMoneyInput` for an unknown or repeated line,
-/// more units than are left, or delivery already refunded. The caller records the units returned.
+/// more units than are left, or delivery already refunded. The caller records the units returned
+/// and the money given back.
 pub fn refund_for(order: ChargedOrder, returns: [ReturnQuantity], refund_shipping: bool) -> Refund fails { std.Overflow, BadMoneyInput } {
     let out: Vec<RefundedLine> = []
     let total: i64 = 0
@@ -100,15 +97,16 @@ pub fn refund_for(order: ChargedOrder, returns: [ReturnQuantity], refund_shippin
         for line in order.lines {
             if line.id != wanted.line { continue }
             found = true
-            if line.quantity < 1 || line.returned < 0 || line.returned > line.quantity || line.discount < 0 || line.tax < 0 || line.total < line.tax {
+            if line.quantity < 1 || line.returned < 0 || line.returned > line.quantity || line.discount < 0 || line.tax < 0 || line.total < line.tax || line.refunded < 0 || line.refunded > line.total {
                 fail BadMoneyInput { what: "impossible charged line" }
             }
             if wanted.quantity < 1 || wanted.quantity > line.quantity - line.returned { fail BadMoneyInput { what: "more units than are left to refund" } }
-            let before = first_units(line, line.returned)?
-            let after = first_units(line, line.returned + wanted.quantity)?
-            let paid = after.total - before.total
-            let held = after.tax - before.tax
-            let off = after.discount - before.discount
+            let now = line.returned + wanted.quantity
+            let share = half_up(line.total, now, line.quantity)? - half_up(line.total, line.returned, line.quantity)?
+            let paid = std.num.min(share, line.total - line.refunded)
+            let held: i64 = 0
+            if line.total > 0 { held = half_up(line.tax, line.refunded + paid, line.total)? - half_up(line.tax, line.refunded, line.total)? }
+            let off = half_up(line.discount, now, line.quantity)? - half_up(line.discount, line.returned, line.quantity)?
             let goods = paid.checked_add(off)? - (if order.tax_inclusive { 0 } else { held })
             out.push(RefundedLine { line: wanted.line.clone(), quantity: wanted.quantity, goods: goods, discount: off, tax: held, total: paid })
             total = total.checked_add(paid)?

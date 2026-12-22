@@ -88,7 +88,7 @@ pub struct ListPrice {
     pub status: ListPriceStatus,
     /// Price of one, in minor units. Only when `status` is `Priced`.
     pub unit: Option<i64>,
-    /// Struck-through price of one, in minor units.
+    /// Struck-through price of one, in minor units. Only when `status` is `Priced`.
     pub compare_at: Option<i64>,
     /// Smallest quantity that has a price or is on request, in any list open to the shopper. A
     /// smaller quantity is `Unpriced`. 1 when no quantity has either.
@@ -125,7 +125,7 @@ priv fn open_to(list: PriceList, shopper: PriceShopper) -> bool {
     }
 }
 
-/// The row that prices some quantity of an item: indexes into the lists and that list's rows.
+/// One row of an item in a list open to the shopper: indexes into the lists and that list's rows.
 @derive(Copy)
 priv struct Offer {
     list: u64,
@@ -145,26 +145,30 @@ priv fn beats(a: PriceList, a_row: PriceRow, b: PriceList, b_row: PriceRow) -> b
     a.code.cmp(b.code) is .Less
 }
 
-/// The winning row at `quantity` among the lists in `open`, `None` when no list has one.
-priv fn offer_at(lists: [PriceList], open: [u64], item: str, quantity: i64) -> Option<Offer> {
+/// The winning row at `quantity` among an item's rows, which are grouped by list. `None` when no
+/// list has a row at that quantity.
+priv fn offer_at(lists: [PriceList], rows: [Offer], quantity: i64) -> Option<Offer> {
     let best: Option<Offer> = .None
-    for i in open {
+    let own: Option<Offer> = .None
+    for i in 0..rows.len() {
+        let at = rows[i]
         // The list's own row: its highest tier not above the quantity.
-        let found: bool = false
-        let row: u64 = 0
-        for r in 0..lists[i].rows.len() {
-            if lists[i].rows[r].item != item || lists[i].rows[r].min_quantity > quantity { continue }
-            if !found || lists[i].rows[r].min_quantity > lists[i].rows[row].min_quantity {
-                found = true
-                row = r
+        if lists[at.list].rows[at.row].min_quantity <= quantity {
+            let higher: bool = match own {
+                .None => true,
+                .Some(o) => lists[at.list].rows[at.row].min_quantity > lists[o.list].rows[o.row].min_quantity,
             }
+            if higher { own = .Some(at) }
         }
-        if !found { continue }
-        let wins: bool = match best {
-            .None => true,
-            .Some(b) => beats(lists[i], lists[i].rows[row], lists[b.list], lists[b.list].rows[b.row]),
+        if i + 1 < rows.len() && rows[i + 1].list == at.list { continue }
+        if own is .Some(o) {
+            let wins: bool = match best {
+                .None => true,
+                .Some(b) => beats(lists[o.list], lists[o.list].rows[o.row], lists[b.list], lists[b.list].rows[b.row]),
+            }
+            if wins { best = .Some(o) }
         }
-        if wins { best = .Some(Offer { list: i, row: row }) }
+        own = .None
     }
     best
 }
@@ -177,48 +181,35 @@ priv fn status_of(row: PriceRow) -> ListPriceStatus {
     }
 }
 
-/// Prices `quantity` of `item` for a shopper.
-///
-/// Among the lists open to the shopper (market, active, dates, audience), each offers the row with
-/// its highest `min_quantity` not above `quantity`; a list without one does not count. The highest
-/// priority wins. At equal priority a list for companies beats one for everyone; then the lowest
-/// amount wins, any amount before an on-request row; then the first code.
-///
-/// Example: list A (priority 10) sells 10 or more at 800, list B (priority 0) sells 1 or more at
-/// 1000. At quantity 2 the price is 1000 and at 12 it is 800; `min_quantity` is 1 and the breaks
-/// are 1 at 1000 and 10 at 800.
-pub fn price_line(lists: [PriceList], access: PriceAccess, shopper: PriceShopper, item: str, quantity: i64) -> ListPrice fails { BadMoneyInput } {
-    if quantity < 1 { fail BadMoneyInput { what: "quantity below 1" } }
-    if !may_see(access, shopper) { return no_price(.SignIn) }
-    let open: Vec<u64> = []
+/// The price of one item, given all its rows in lists open to the shopper.
+priv fn price_item(lists: [PriceList], rows: [Offer], quantity: i64) -> ListPrice fails { BadMoneyInput } {
     let tiers: Vec<i64> = []
-    for i in 0..lists.len() {
-        if !open_to(lists[i], shopper) { continue }
-        open.push(i)
-        for row in lists[i].rows {
-            if row.item != item { continue }
-            if row.min_quantity < 1 { fail BadMoneyInput { what: "price tier below 1" } }
-            if row.amount is .Some(a) && a < 0 { fail BadMoneyInput { what: "negative price" } }
-            if !tiers.contains(row.min_quantity) { tiers.push(row.min_quantity) }
-        }
+    for at in rows {
+        if lists[at.list].rows[at.row].min_quantity < 1 { fail BadMoneyInput { what: "price tier below 1" } }
+        if lists[at.list].rows[at.row].amount is .Some(a) && a < 0 { fail BadMoneyInput { what: "negative price" } }
+        tiers.push(lists[at.list].rows[at.row].min_quantity)
     }
     tiers.sort_by { a, b => a.cmp(b) }
 
     let out = no_price(.Unpriced)
-    if offer_at(lists, open.view_of(), item, quantity) is .Some(won) {
-        let status = status_of(lists[won.list].rows[won.row])
-        out.status = status
-        if status is .Priced { out.unit = lists[won.list].rows[won.row].amount }
-        out.compare_at = lists[won.list].rows[won.row].compare_at
+    if offer_at(lists, rows, quantity) is .Some(won) {
+        out.status = status_of(lists[won.list].rows[won.row])
+        if out.status is .Priced {
+            out.unit = lists[won.list].rows[won.row].amount
+            out.compare_at = lists[won.list].rows[won.row].compare_at
+        }
         out.price_list = .Some(lists[won.list].code.clone())
     }
 
     // The price can only change where some list has a tier.
     let last = PriceBreak { min_quantity: 1, status: .Unpriced, unit: .None }
     let sold: bool = false
+    let done: i64 = 0
     for tier in tiers {
+        if tier == done { continue }
+        done = tier
         let next = PriceBreak { min_quantity: tier, status: .Unpriced, unit: .None }
-        if offer_at(lists, open.view_of(), item, tier) is .Some(won) {
+        if offer_at(lists, rows, tier) is .Some(won) {
             next.status = status_of(lists[won.list].rows[won.row])
             if next.status is .Priced { next.unit = lists[won.list].rows[won.row].amount }
         }
@@ -231,4 +222,63 @@ pub fn price_line(lists: [PriceList], access: PriceAccess, shopper: PriceShopper
         last = next
     }
     out
+}
+
+/// One item to price and how many of it.
+pub struct PriceWanted {
+    /// Variant id or configurator price key.
+    pub item: str,
+    /// Units, 1 or more.
+    pub quantity: i64,
+}
+
+/// Prices many items for one shopper, in the order asked.
+///
+/// Among the lists open to the shopper (market, active, dates, audience), each offers the row with
+/// its highest `min_quantity` not above the quantity; a list without one does not count. The
+/// highest priority wins. At equal priority a list for companies beats one for everyone; then the
+/// lowest amount wins, any amount before an on-request row; then the first code.
+///
+/// Example: list A (priority 10) sells 10 or more at 800, list B (priority 0) sells 1 or more at
+/// 1000. At quantity 2 the price is 1000 and at 12 it is 800; `min_quantity` is 1 and the breaks
+/// are 1 at 1000 and 10 at 800.
+///
+/// Cost: the rows of all lists are read once to group them by item; each wanted item then costs
+/// the square of its own number of rows.
+pub fn price_lines(lists: [PriceList], access: PriceAccess, shopper: PriceShopper, wanted: [PriceWanted]) -> Vec<ListPrice> fails { BadMoneyInput } {
+    let out: Vec<ListPrice> = []
+    for w in wanted {
+        if w.quantity < 1 { fail BadMoneyInput { what: "quantity below 1" } }
+    }
+    if !may_see(access, shopper) {
+        for _ in wanted {
+            out.push(no_price(.SignIn))
+        }
+        return out
+    }
+    let slots: Map<str, u64> = Map.new()
+    let rows: Vec<Vec<Offer>> = []
+    for w in wanted {
+        if slots.contains(w.item) { continue }
+        slots.insert(w.item.clone(), rows.len())
+        rows.push([])
+    }
+    for i in 0..lists.len() {
+        if !open_to(lists[i], shopper) { continue }
+        for r in 0..lists[i].rows.len() {
+            if slots.lookup(lists[i].rows[r].item) is .Some(slot) { rows[slot].push(Offer { list: i, row: r }) }
+        }
+    }
+    for w in wanted {
+        let slot: u64 = slots.lookup(w.item) ?? 0
+        out.push(price_item(lists, rows[slot].view_of(), w.quantity)?)
+    }
+    out
+}
+
+/// Prices `quantity` of one item: `price_lines` for one. To price many, call that once instead.
+pub fn price_line(lists: [PriceList], access: PriceAccess, shopper: PriceShopper, item: str, quantity: i64) -> ListPrice fails { BadMoneyInput } {
+    let wanted: Vec<PriceWanted> = [PriceWanted { item: item.clone(), quantity: quantity }]
+    let found = price_lines(lists, access, shopper, wanted.view_of())?
+    found[0].clone()
 }
