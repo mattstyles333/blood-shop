@@ -1,0 +1,244 @@
+/// The writes of the catalogue. A request body goes to Postgres as one JSON document, so a whole
+/// product costs a fixed number of statements. Every update is guarded by `is distinct from`, so
+/// that writing the same body twice changes no row. Each query filters by the store.
+namespace catalog
+
+pub fn upsert_attribute(store: str, code: str, body: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into attribute (store_id, code, label, type, unit, is_facet, position)
+        select $store, $code, d->>'label', d->>'type', d->>'unit', (d->>'is_facet')::bool, (d->>'position')::int
+        from (select ${body}::jsonb as d) x
+        on conflict (store_id, code) do update set label = excluded.label, type = excluded.type, unit = excluded.unit,
+            is_facet = excluded.is_facet, position = excluded.position
+        where (attribute.label, attribute.type, attribute.unit, attribute.is_facet, attribute.position)
+            is distinct from (excluded.label, excluded.type, excluded.unit, excluded.is_facet, excluded.position)".exec()?
+}
+
+pub fn delete_attribute_row(store: str, code: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"delete from attribute where store_id = $store and code = $code".exec()?
+}
+
+/// Locks the product of this handle for the rest of the transaction; none when it is new.
+pub fn lock_product(store: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from product where store_id = $store and handle = $handle for no key update".scalar_opt<str>()?
+}
+
+pub fn configurator_id(store: str, code: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from configurator where store_id = $store and code = $code and archived_at is null".scalar_opt<str>()?
+}
+
+/// The storefront codes of `codes` (a JSON list) that this store does not have, as a JSON list.
+pub fn unknown_storefronts(store: str, codes: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(json_agg(c), '[]')::text from jsonb_array_elements_text(${codes}::jsonb) c
+        where c not in (select code from storefront where store_id = $store)".scalar<str>()?
+}
+
+/// The SKUs of the body that another product has, as a JSON list.
+pub fn taken_skus(store: str, handle: str, body: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(json_agg(v.sku order by v.sku), '[]')::text from variant v
+        join product p on p.store_id = v.store_id and p.id = v.product_id
+        where v.store_id = $store and p.handle <> $handle
+            and v.sku in (select e->>'sku' from jsonb_array_elements(${body}::jsonb->'variants') e)".scalar<str>()?
+}
+
+pub fn upsert_product_row(store: str, handle: str, body: str, configurator: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into product (store_id, handle, title, subtitle, description, brand, kind, status, tax_class,
+            attributes, content, seo, configurator_id, configurator_limits, requires_configuration,
+            lead_min_days, lead_max_days, intake_required, rank, all_storefronts)
+        select $store, $handle, d->>'title', d->>'subtitle', d->>'description', d->>'brand', d->>'kind', d->>'status', d->>'tax_class',
+            d->'attributes', d->'content', d->'seo', ${configurator}::text, nullif(d->'configurator_limits', 'null'::jsonb),
+            (d->>'requires_configuration')::bool, (d->>'lead_min_days')::int, (d->>'lead_max_days')::int,
+            (d->>'intake_required')::bool, (d->>'rank')::int, d->'storefronts' is null or d->'storefronts' = 'null'::jsonb
+        from (select ${body}::jsonb as d) x
+        on conflict (store_id, handle) do update set title = excluded.title, subtitle = excluded.subtitle,
+            description = excluded.description, brand = excluded.brand, kind = excluded.kind, status = excluded.status,
+            tax_class = excluded.tax_class, attributes = excluded.attributes, content = excluded.content, seo = excluded.seo,
+            configurator_id = excluded.configurator_id, configurator_limits = excluded.configurator_limits,
+            requires_configuration = excluded.requires_configuration, lead_min_days = excluded.lead_min_days,
+            lead_max_days = excluded.lead_max_days, intake_required = excluded.intake_required, rank = excluded.rank,
+            all_storefronts = excluded.all_storefronts
+        where (product.title, product.subtitle, product.description, product.brand, product.kind, product.status,
+                product.tax_class, product.attributes, product.content, product.seo, product.configurator_id,
+                product.configurator_limits, product.requires_configuration, product.lead_min_days, product.lead_max_days,
+                product.intake_required, product.rank, product.all_storefronts)
+            is distinct from (excluded.title, excluded.subtitle, excluded.description, excluded.brand, excluded.kind,
+                excluded.status, excluded.tax_class, excluded.attributes, excluded.content, excluded.seo,
+                excluded.configurator_id, excluded.configurator_limits, excluded.requires_configuration,
+                excluded.lead_min_days, excluded.lead_max_days, excluded.intake_required, excluded.rank,
+                excluded.all_storefronts)".exec()?
+}
+
+pub fn write_options(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from product_option where store_id = $store and product_id = $id
+        and code not in (select o->>'code' from jsonb_array_elements(${body}::jsonb->'options') o)".exec()?
+    let _ = sql"insert into product_option (store_id, product_id, code, label, position)
+        select $store, $id, o->>'code', o->>'label', coalesce((o->>'position')::int, n::int - 1)
+        from jsonb_array_elements(${body}::jsonb->'options') with ordinality t(o, n)
+        on conflict (store_id, product_id, code) do update set label = excluded.label, position = excluded.position
+        where (product_option.label, product_option.position) is distinct from (excluded.label, excluded.position)".exec()?
+    let _ = sql"delete from product_option_value v using product_option o
+        where v.store_id = $store and o.store_id = $store and o.id = v.option_id and o.product_id = $id
+            and not exists (select 1 from jsonb_array_elements(${body}::jsonb->'options') io, jsonb_array_elements(io->'values') iv
+                where io->>'code' = o.code and iv->>'code' = v.code)".exec()?
+    let _ = sql"insert into product_option_value (store_id, option_id, code, label, swatch, position)
+        select $store, o.id, iv->>'code', iv->>'label', iv->>'swatch', coalesce((iv->>'position')::int, n::int - 1)
+        from jsonb_array_elements(${body}::jsonb->'options') io
+        join product_option o on o.store_id = $store and o.product_id = $id and o.code = io->>'code'
+        cross join lateral jsonb_array_elements(io->'values') with ordinality t(iv, n)
+        on conflict (store_id, option_id, code) do update set label = excluded.label, swatch = excluded.swatch, position = excluded.position
+        where (product_option_value.label, product_option_value.swatch, product_option_value.position)
+            is distinct from (excluded.label, excluded.swatch, excluded.position)".exec()?
+}
+
+/// Variants are matched by SKU. One that left the body is archived when a cart, an order or a stock
+/// movement names it, else deleted. Stock is not written.
+pub fn write_variants(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update variant v set status = 'archived' where v.store_id = $store and v.product_id = $id and v.status <> 'archived'
+        and v.sku not in (select e->>'sku' from jsonb_array_elements(${body}::jsonb->'variants') e)
+        and (exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
+            or exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
+            or exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id))".exec()?
+    let _ = sql"delete from variant v where v.store_id = $store and v.product_id = $id
+        and v.sku not in (select e->>'sku' from jsonb_array_elements(${body}::jsonb->'variants') e)
+        and not exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
+        and not exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
+        and not exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id)".exec()?
+    let _ = sql"insert into variant (store_id, product_id, sku, gtin, title, options, attributes, weight_g, stock_policy, status, position)
+        select $store, $id, e->>'sku', e->>'gtin', e->>'title', e->'options', e->'attributes', (e->>'weight_g')::int,
+            e->>'stock_policy', e->>'status', coalesce((e->>'position')::int, n::int - 1)
+        from jsonb_array_elements(${body}::jsonb->'variants') with ordinality t(e, n)
+        on conflict (store_id, sku) do update set gtin = excluded.gtin, title = excluded.title, options = excluded.options,
+            attributes = excluded.attributes, weight_g = excluded.weight_g, stock_policy = excluded.stock_policy,
+            status = excluded.status, position = excluded.position
+        where variant.product_id = $id and (variant.gtin, variant.title, variant.options, variant.attributes, variant.weight_g,
+                variant.stock_policy, variant.status, variant.position)
+            is distinct from (excluded.gtin, excluded.title, excluded.options, excluded.attributes, excluded.weight_g,
+                excluded.stock_policy, excluded.status, excluded.position)".exec()?
+}
+
+/// An image keeps its ID, and so its translated `alt`, while its URL and variant stay.
+pub fn write_media(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from media m where m.store_id = $store and m.product_id = $id and not exists (
+        select 1 from jsonb_array_elements(${body}::jsonb->'media') e
+        left join variant v on v.store_id = $store and v.product_id = $id and v.sku = e->>'variant'
+        where e->>'url' = m.url and v.id is not distinct from m.variant_id)".exec()?
+    let _ = sql"update media m set alt = e->>'alt', kind = e->>'kind', role = e->>'role', width = (e->>'width')::int,
+            height = (e->>'height')::int, position = coalesce((e->>'position')::int, n::int - 1)
+        from jsonb_array_elements(${body}::jsonb->'media') with ordinality t(e, n)
+        where m.store_id = $store and m.product_id = $id and e->>'url' = m.url
+            and m.variant_id is not distinct from (select v.id from variant v where v.store_id = $store and v.product_id = $id and v.sku = e->>'variant')
+            and (m.alt, m.kind, m.role, m.width, m.height, m.position) is distinct from
+                (e->>'alt', e->>'kind', e->>'role', (e->>'width')::int, (e->>'height')::int, coalesce((e->>'position')::int, n::int - 1))".exec()?
+    let _ = sql"insert into media (store_id, product_id, variant_id, url, alt, kind, role, width, height, position)
+        select $store, $id, v.id, e->>'url', e->>'alt', e->>'kind', e->>'role', (e->>'width')::int, (e->>'height')::int,
+            coalesce((e->>'position')::int, n::int - 1)
+        from jsonb_array_elements(${body}::jsonb->'media') with ordinality t(e, n)
+        left join variant v on v.store_id = $store and v.product_id = $id and v.sku = e->>'variant'
+        where not exists (select 1 from media m where m.store_id = $store and m.product_id = $id and m.url = e->>'url'
+            and m.variant_id is not distinct from v.id)".exec()?
+}
+
+pub fn write_product_storefronts(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from product_storefront ps using storefront f
+        where ps.store_id = $store and ps.product_id = $id and f.store_id = $store and f.id = ps.storefront_id
+            and not coalesce((${body}::jsonb->'storefronts') ? f.code, false)".exec()?
+    let _ = sql"insert into product_storefront (store_id, product_id, storefront_id)
+        select $store, $id, f.id from storefront f where f.store_id = $store and (${body}::jsonb->'storefronts') ? f.code
+        on conflict do nothing".exec()?
+}
+
+pub fn bump_revision(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update product set revision = revision + 1 where store_id = $store and id = $id".exec()?
+}
+
+/// Writes the search document of each translated language of a product, and only those whose text
+/// changed. Call it when a product or a translation of one is written.
+pub fn reindex(store: str, product_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from product_search s where s.store_id = $store and s.product_id = $product_id
+        and not exists (select 1 from translation t where t.store_id = $store and t.resource_type = 'product'
+            and t.resource_id = $product_id and t.locale = s.locale)".exec()?
+    let _ = sql"insert into product_search (store_id, product_id, locale, document)
+        select $store, p.id, t.locale,
+            setweight(to_tsvector(c.cfg, f_unaccent(coalesce(t.fields->>'title', p.title))), 'A')
+            || setweight(to_tsvector('simple'::regconfig, f_unaccent(coalesce(p.brand, ''))), 'B')
+            || setweight(to_tsvector('simple'::regconfig, p.sku_text), 'B')
+            || setweight(to_tsvector(c.cfg, f_unaccent(coalesce(t.fields->>'description', p.description))), 'D')
+        from translation t
+        join product p on p.store_id = $store and p.id = $product_id
+        cross join lateral (select (case split_part(t.locale, '-', 1)
+            when 'da' then 'danish' when 'de' then 'german' when 'en' then 'english' when 'es' then 'spanish'
+            when 'fi' then 'finnish' when 'fr' then 'french' when 'it' then 'italian' when 'nl' then 'dutch'
+            when 'nb' then 'norwegian' when 'no' then 'norwegian' when 'pt' then 'portuguese' when 'sv' then 'swedish'
+            else 'simple' end)::regconfig as cfg) c
+        where t.store_id = $store and t.resource_type = 'product' and t.resource_id = $product_id
+        on conflict (store_id, product_id, locale) do update set document = excluded.document
+        where product_search.document is distinct from excluded.document".exec()?
+}
+
+/// Removes a product, or archives it when a cart, an order or a stock movement names one of its
+/// variants. False when there is none.
+pub fn remove_product(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let used = sql"select exists (select 1 from variant v where v.store_id = $store and v.product_id = $id and (
+            exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
+            or exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
+            or exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id)))".scalar<bool>()?
+    if used {
+        let _ = sql"update product set status = 'archived', revision = revision + 1 where store_id = $store and id = $id and status <> 'archived'".exec()?
+    } else {
+        let _ = sql"delete from product where store_id = $store and id = $id".exec()?
+    }
+}
+
+pub fn upsert_collection_row(store: str, handle: str, body: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into collection (store_id, handle, title, description, content, seo, media, parent_id, rule, position, status, all_storefronts)
+        select $store, $handle, d->>'title', d->>'description', d->'content', d->'seo', d->'media',
+            (select id from collection where store_id = $store and handle = d->>'parent'),
+            nullif(d->'rule', 'null'::jsonb), (d->>'position')::int, d->>'status',
+            d->'storefronts' is null or d->'storefronts' = 'null'::jsonb
+        from (select ${body}::jsonb as d) x
+        on conflict (store_id, handle) do update set title = excluded.title, description = excluded.description,
+            content = excluded.content, seo = excluded.seo, media = excluded.media, parent_id = excluded.parent_id,
+            rule = excluded.rule, position = excluded.position, status = excluded.status, all_storefronts = excluded.all_storefronts
+        where (collection.title, collection.description, collection.content, collection.seo, collection.media,
+                collection.parent_id, collection.rule, collection.position, collection.status, collection.all_storefronts)
+            is distinct from (excluded.title, excluded.description, excluded.content, excluded.seo, excluded.media,
+                excluded.parent_id, excluded.rule, excluded.position, excluded.status, excluded.all_storefronts)".exec()?
+}
+
+/// The handles of the body that are no product of this store, as a JSON list.
+pub fn unknown_products(store: str, body: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(json_agg(h), '[]')::text from jsonb_array_elements_text(${body}::jsonb->'products') h
+        where h not in (select handle from product where store_id = $store)".scalar<str>()?
+}
+
+/// Whether `parent` is this collection or lies under it.
+pub fn parent_loops(store: str, handle: str, parent: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"with recursive up as (
+            select id, handle, parent_id from collection where store_id = $store and handle = $parent
+            union
+            select c.id, c.handle, c.parent_id from collection c join up on c.id = up.parent_id where c.store_id = $store)
+        select exists (select 1 from up where handle = $handle)".scalar<bool>()?
+}
+
+pub fn write_collection_members(store: str, handle: str, body: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from collection_product cp using collection c, product p
+        where cp.store_id = $store and c.store_id = $store and c.handle = $handle and c.id = cp.collection_id
+            and p.store_id = $store and p.id = cp.product_id and not (${body}::jsonb->'products') ? p.handle".exec()?
+    let _ = sql"insert into collection_product (store_id, collection_id, product_id, position)
+        select $store, c.id, p.id, n::int - 1
+        from jsonb_array_elements_text(${body}::jsonb->'products') with ordinality t(h, n)
+        join collection c on c.store_id = $store and c.handle = $handle
+        join product p on p.store_id = $store and p.handle = t.h
+        on conflict (store_id, collection_id, product_id) do update set position = excluded.position
+        where collection_product.position <> excluded.position".exec()?
+    let _ = sql"delete from collection_storefront cs using storefront f, collection c
+        where cs.store_id = $store and c.store_id = $store and c.handle = $handle and c.id = cs.collection_id
+            and f.store_id = $store and f.id = cs.storefront_id and not coalesce((${body}::jsonb->'storefronts') ? f.code, false)".exec()?
+    let _ = sql"insert into collection_storefront (store_id, collection_id, storefront_id)
+        select $store, c.id, f.id from storefront f join collection c on c.store_id = $store and c.handle = $handle
+        where f.store_id = $store and (${body}::jsonb->'storefronts') ? f.code
+        on conflict do nothing".exec()?
+}
+
+pub fn delete_collection_row(store: str, handle: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"delete from collection where store_id = $store and handle = $handle".exec()?
+}

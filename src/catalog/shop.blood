@@ -1,0 +1,257 @@
+/// The storefront reads: gathers what a reply needs in a fixed number of queries, whatever the
+/// number of rows.
+namespace catalog
+
+@derive(std.Json)
+priv struct ListedRow {
+    id: str,
+    key: str,
+}
+
+@derive(std.Json)
+priv struct Counted {
+    code: str,
+    value: str,
+    count: i64,
+    product: str,
+}
+
+@derive(std.Json)
+priv struct Listed {
+    total: i64,
+    rows: Vec<ListedRow>,
+    facets: Option<Vec<Counted>> = .None,
+}
+
+/// The defined attributes, in the order to show them.
+pub fn all_attributes(store: str) -> Vec<Attribute> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id, json_build_object('id', id, 'code', code, 'label', label, 'type', type, 'unit', unit,
+            'is_facet', is_facet, 'position', position)::text as doc
+        from attribute where store_id = $store order by position, code".query_as<DocRow>()?
+    let out: Vec<Attribute> = []
+    for row in rows {
+        out.push(try { std.json.decode<Attribute>(row.doc)? } catch { _ => fail sql.Error.Decode })
+    }
+    out
+}
+
+priv fn attribute_texts(store: str, defined: Vec<Attribute>, locale: str) -> text.Texts needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = []
+    for a in defined { ids.push(a.id.clone()) }
+    text.overlay(store, text.Kind.Attribute, ids, locale)?
+}
+
+/// The market, currency and price access of this request.
+pub struct At {
+    pub currency: str,
+    pub tax_inclusive: bool,
+    pub hidden: bool,
+}
+
+pub fn at_market(market: Option<str>) -> At needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let found = kit.need_market(market, .None)?
+    let who = kit.Ctx.caller()
+    let secret = who.kind is .Secret
+    let hidden = !secret && match found.price_access {
+        kit.Access.Public => false,
+        kit.Access.SignedIn => who.customer_id == .None,
+        kit.Access.ApprovedCompany => who.company is .None,
+    }
+    At { currency: found.currency.clone(), tax_inclusive: found.tax_inclusive, hidden }
+}
+
+priv fn id_list(products: Vec<AdminProduct>) -> str {
+    let ids: Vec<str> = []
+    for p in products { ids.push(p.id.clone()) }
+    std.json.encode(ids)
+}
+
+priv fn showing(store: str, at: At, locale: str, products: Vec<AdminProduct>, paths: Option<Vec<str>>) -> Showing needs { sql.Db } fails { sql.Error } {
+    let defined = all_attributes(store)?
+    let ids: Vec<str> = []
+    for p in products { ids.push(p.id.clone()) }
+    let texts: text.Texts = match paths {
+        .Some(named) => text.overlay_paths(store, text.Kind.Product, ids, locale, named.clone())?,
+        .None => text.overlay(store, text.Kind.Product, ids, locale)?,
+    }
+    let stock: Map<str, i64> = Map.new()
+    for row in stock_of(store, id_list(products))? { stock.insert(row.variant_id.clone(), row.available) }
+    let labels = attribute_texts(store, defined, locale)?
+    Showing { defined, attribute_texts: labels, texts, stock, currency: at.currency.clone(), tax_inclusive: at.tax_inclusive, hidden: at.hidden }
+}
+
+/// The facets in the order of the attributes, then the options.
+priv fn facet_views(store: str, counted: Vec<Counted>, locale: str) -> Vec<Facet> needs { sql.Db } fails { sql.Error } {
+    let defined = all_attributes(store)?
+    let attribute_words = attribute_texts(store, defined, locale)?
+    let pairs: str = "["
+    let products: Vec<str> = []
+    let paths: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    let first = true
+    for c in counted {
+        if !first { pairs.push(",") }
+        first = false
+        pairs.push("{\"code\":${std.json.encode(c.code)},\"value\":${std.json.encode(c.value)},\"product\":${std.json.encode(c.product)}}")
+        if !seen.contains_str(c.product) {
+            seen.insert(c.product.clone(), true)
+            products.push(c.product.clone())
+        }
+        paths.push("options.${c.code}.label")
+        paths.push("options.${c.code}.values.${c.value}.label")
+    }
+    pairs.push("]")
+    let words = text.overlay_paths(store, text.Kind.Product, products, locale, paths)?
+    let labels = option_labels(store, pairs)?
+    let out: Vec<Facet> = []
+    let used: Map<str, bool> = Map.new()
+    for a in defined {
+        if !a.is_facet { continue }
+        let values: Vec<FacetValue> = []
+        for c in counted {
+            if c.code != a.code { continue }
+            let label: str = if a.r#type == AttributeType.Choice || a.r#type == AttributeType.MultiChoice {
+                attribute_words.pick(a.id, "values.${c.value}", c.value)
+            } else {
+                c.value.clone()
+            }
+            values.push(FacetValue { value: c.value.clone(), label, count: c.count })
+        }
+        used.insert(a.code.clone(), true)
+        if values.len() > 0u64 {
+            out.push(Facet { code: a.code.clone(), label: attribute_words.pick(a.id, "label", a.label), values })
+        }
+    }
+    for head in counted {
+        if used.contains_str(head.code) { continue }
+        used.insert(head.code.clone(), true)
+        let title: str = head.code.clone()
+        let values: Vec<FacetValue> = []
+        let positions: Vec<i64> = []
+        for c in counted {
+            if c.code != head.code { continue }
+            let label: str = c.value.clone()
+            let position: i64 = 0i64
+            for l in labels {
+                if l.code == c.code && l.value == c.value {
+                    title = words.pick(c.product, "options.${c.code}.label", l.option_label)
+                    label = words.pick(c.product, "options.${c.code}.values.${c.value}.label", l.value_label)
+                    position = l.position
+                }
+            }
+            // In the option's own order.
+            let at: u64 = 0u64
+            while at < positions.len() && positions[at] <= position { at += 1u64 }
+            try {
+                positions.insert(at, position)?
+                values.insert(at, FacetValue { value: c.value.clone(), label, count: c.count })?
+            } catch {
+                _ => {},
+            }
+        }
+        out.push(Facet { code: head.code.clone(), label: title, values })
+    }
+    out
+}
+
+/// The page of products that `ask` names.
+pub fn product_page(store: str, storefront: str, at: At, locale: str, ask: Ask, limit: u64) -> ProductList needs { sql.Db } fails { sql.Error } {
+    let sort = ask.sort.clone()
+    let wants_facets = ask.facets
+    let found = list_products(store, storefront, ask)?
+    let listed: Listed = try { std.json.decode<Listed>(found)? } catch { _ => fail sql.Error.Decode }
+    let more = listed.rows.len() > limit
+    let ids: Vec<str> = []
+    let last: str = ""
+    for i in 0u64..listed.rows.len() {
+        if i >= limit { break }
+        ids.push(listed.rows[i].id.clone())
+        last = "$sort\n${listed.rows[i].key}\n${listed.rows[i].id}"
+    }
+    let next: Option<str> = .None
+    if more { next = .Some(cursor_of(last)) }
+    let products = product_docs(store, std.json.encode(ids))?
+    let show = showing(store, at, locale, products, .Some(card_paths(products)))?
+    let data: Vec<ProductCard> = []
+    for p in products { data.push(card(show, p)) }
+    let facets: Option<Vec<Facet>> = .None
+    if wants_facets {
+        let counted: Vec<Counted> = []
+        if listed.facets is .Some(found) { counted = found.clone() }
+        facets = .Some(facet_views(store, counted, locale)?)
+    }
+    ProductList { data, page: kit.PageInfo { next_cursor: next, has_more: more, total: .Some(listed.total) }, facets }
+}
+
+/// A sort key as the cursor `kit.cursor_key` reads back.
+priv fn cursor_of(key: str) -> str {
+    let bytes: [u8] = key
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        out.push(std.enc.hex_digit_lower(bytes[i].to_u64() >> 4u64))
+        out.push(std.enc.hex_digit_lower(bytes[i].to_u64() & 15u64))
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// The collections of the storefront, each with its texts and count.
+pub fn collection_views(store: str, storefront: str, locale: str) -> Vec<Collection> needs { sql.Db } fails { sql.Error } {
+    let held = shown_collections(store, storefront)?
+    let counts: Map<str, i64> = Map.new()
+    for row in collection_counts(store, storefront, held)? { counts.insert(row.id.clone(), row.products) }
+    let ids: Vec<str> = []
+    for c in held { ids.push(c.id.clone()) }
+    let words = text.overlay(store, text.Kind.Collection, ids, locale)?
+    let shown: Map<str, bool> = Map.new()
+    for c in held { shown.insert(c.handle.clone(), true) }
+    let out: Vec<Collection> = []
+    for c in held {
+        let count: i64 = match counts.get_view_str(c.id) {
+            .Some(n) => n + 0i64,
+            .None => 0i64,
+        }
+        // A parent this storefront does not show is no parent.
+        let parent: Option<str> = .None
+        if c.parent is .Some(up) {
+            if shown.contains_str(up) { parent = .Some(up.clone()) }
+        }
+        out.push(Collection {
+            id: c.id.clone(),
+            handle: c.handle.clone(),
+            title: words.pick(c.id, "title", c.title),
+            description: words.pick(c.id, "description", c.description),
+            content: c.content.clone(),
+            seo: c.seo.clone(),
+            media: c.media.clone(),
+            parent,
+            position: c.position,
+            product_count: count,
+        })
+    }
+    out
+}
+
+/// One product of the storefront.
+pub fn product_of(store: str, storefront: str, at: At, locale: str, id: str) -> Option<Product> needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = [id.clone()]
+    let products = product_docs(store, std.json.encode(ids))?
+    if products.len() == 0u64 { return .None }
+    let show = showing(store, at, locale, products, .None)?
+    let held = shown_collections(store, storefront)?
+    let holding: Map<str, bool> = Map.new()
+    for row in collections_holding(store, id, held)? {
+        if row.products > 0i64 { holding.insert(row.id.clone(), true) }
+    }
+    let collection_ids: Vec<str> = []
+    for c in held {
+        if holding.contains_str(c.id) { collection_ids.push(c.id.clone()) }
+    }
+    let words = text.overlay(store, text.Kind.Collection, collection_ids, locale)?
+    let links: Vec<CollectionLink> = []
+    for c in held {
+        if holding.contains_str(c.id) {
+            links.push(CollectionLink { handle: c.handle.clone(), title: words.pick(c.id, "title", c.title) })
+        }
+    }
+    .Some(product_view(show, products[0u64], links))
+}

@@ -1,0 +1,272 @@
+/// The rules of a written catalogue resource: values in, faults out. `logic_tests.blood` beside it.
+namespace catalog
+
+priv const INT_MAX: i64 = 2147483647;
+
+priv fn bytes_all(text: str, ok: u8 -> bool from { ok }) -> bool {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        if !ok(bytes[i]) { return false }
+    }
+    true
+}
+
+/// A handle or a code goes into URLs and query keys: letters, digits, `-` and `_`.
+pub fn is_key(text: str) -> bool {
+    text.len() > 0u64 && text.len() <= 200u64 && bytes_all(text, |b: u8| (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_')
+}
+
+/// Whether the text is a JSON number, `true` or `false`.
+pub fn is_json_scalar(text: str) -> bool {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(text)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else { return false }
+    match value {
+        std.json.Value.Number { value: _ } => true,
+        std.json.Value.Bool { value: _ } => true,
+        _ => false,
+    }
+}
+
+priv fn json_value(text: str) -> std.json.Value {
+    try {
+        std.json.Value.parse(text)?
+    } catch {
+        _ => std.json.Value.Null,
+    }
+}
+
+priv fn is_object(value: std.json.Value) -> bool {
+    match value {
+        std.json.Value.Object { keys: _, values: _ } => true,
+        _ => false,
+    }
+}
+
+priv fn fault(mut faults: Vec<kit.FieldError>, path: str, code: str, message: str) {
+    faults.push(kit.field_error(path, code, message))
+}
+
+priv fn need_text(mut faults: Vec<kit.FieldError>, path: str, value: str) {
+    if value.trim().len() == 0u64 { fault(mut faults, path, "required", "Write something.") }
+    else if value.contains("\0") { fault(mut faults, path, "invalid", "A NUL character cannot be stored.") }
+}
+
+priv fn need_key(mut faults: Vec<kit.FieldError>, path: str, value: str) {
+    if !is_key(value) { fault(mut faults, path, "invalid", "Use 1 to 200 letters, digits, `-` or `_`.") }
+}
+
+priv fn need_count(mut faults: Vec<kit.FieldError>, path: str, value: Option<i64>) {
+    let n = value ?? 0i64
+    if n < 0i64 || n > INT_MAX { fault(mut faults, path, "out_of_range", "Give a whole number from 0 to 2147483647.") }
+}
+
+priv fn need_object(mut faults: Vec<kit.FieldError>, path: str, value: kit.Json) {
+    if !is_object(json_value(value.text)) { fault(mut faults, path, "invalid", "Give a JSON object.") }
+}
+
+priv fn kind_of_value(t: AttributeType) -> str {
+    match t {
+        AttributeType.Text => "Give a string.",
+        AttributeType.Choice => "Give a string.",
+        AttributeType.Number => "Give a number.",
+        AttributeType.Boolean => "Give true or false.",
+        AttributeType.MultiChoice => "Give a list of strings.",
+    }
+}
+
+priv fn fits(t: AttributeType, value: std.json.Value) -> bool {
+    match value {
+        std.json.Value.Str { value: _ } => t == AttributeType.Text || t == AttributeType.Choice,
+        std.json.Value.Number { value: _ } => t == AttributeType.Number,
+        std.json.Value.Bool { value: _ } => t == AttributeType.Boolean,
+        std.json.Value.List { items } => {
+            if t != AttributeType.MultiChoice { return false }
+            for i in 0u64..items.len() {
+                if items[i] is .Str { value: _ } { continue }
+                return false
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// `attributes` is an object, and each defined attribute holds a value of its type.
+priv fn attribute_faults(mut faults: Vec<kit.FieldError>, path: str, attributes: kit.Json, defined: Vec<Attribute>) {
+    match json_value(attributes.text) {
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                for a in defined {
+                    if a.code == keys[i] && !fits(a.r#type, values[i]) {
+                        fault(mut faults, "$path.${a.code}", "wrong_type", kind_of_value(a.r#type))
+                    }
+                }
+            }
+        },
+        _ => fault(mut faults, path, "invalid", "Give a JSON object."),
+    }
+}
+
+pub fn attribute_input_faults(code: str, input: AttributeInput) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    need_key(mut faults, "code", code)
+    need_text(mut faults, "label", input.label)
+    need_count(mut faults, "position", .Some(input.position))
+    faults
+}
+
+priv fn option_faults(mut faults: Vec<kit.FieldError>, options: Vec<OptionInput>) {
+    let codes: Map<str, bool> = Map.new()
+    for i in 0u64..options.len() {
+        need_key(mut faults, "options[$i].code", options[i].code)
+        need_text(mut faults, "options[$i].label", options[i].label)
+        need_count(mut faults, "options[$i].position", options[i].position)
+        if codes.contains_str(options[i].code) { fault(mut faults, "options[$i].code", "duplicate", "Another option has this code.") }
+        codes.insert(options[i].code.clone(), true)
+        let values: Map<str, bool> = Map.new()
+        for j in 0u64..options[i].values.len() {
+            let path = "options[$i].values[$j]"
+            need_text(mut faults, "$path.code", options[i].values[j].code)
+            need_text(mut faults, "$path.label", options[i].values[j].label)
+            need_count(mut faults, "$path.position", options[i].values[j].position)
+            if values.contains_str(options[i].values[j].code) { fault(mut faults, "$path.code", "duplicate", "Another value has this code.") }
+            values.insert(options[i].values[j].code.clone(), true)
+        }
+    }
+}
+
+priv fn has_value(options: Vec<OptionInput>, code: str, value: str) -> bool {
+    for o in options {
+        if o.code != code { continue }
+        for v in o.values {
+            if v.code == value { return true }
+        }
+    }
+    false
+}
+
+priv fn variant_faults(mut faults: Vec<kit.FieldError>, input: ProductInput, defined: Vec<Attribute>) {
+    let skus: Map<str, bool> = Map.new()
+    for i in 0u64..input.variants.len() {
+        let path = "variants[$i]"
+        need_text(mut faults, "$path.sku", input.variants[i].sku)
+        need_text(mut faults, "$path.title", input.variants[i].title)
+        need_count(mut faults, "$path.weight_g", input.variants[i].weight_g)
+        need_count(mut faults, "$path.position", input.variants[i].position)
+        if skus.contains_str(input.variants[i].sku) { fault(mut faults, "$path.sku", "duplicate", "Another variant has this SKU.") }
+        skus.insert(input.variants[i].sku.clone(), true)
+        attribute_faults(mut faults, "$path.attributes", input.variants[i].attributes, defined)
+        let codes = input.variants[i].options.keys_view()
+        let values = input.variants[i].options.values_view()
+        for j in 0u64..codes.len {
+            if !has_value(input.options, codes[j], values[j]) {
+                fault(mut faults, "$path.options.${codes[j]}", "unknown_value", "Name a value of one of this product's `options`.")
+            }
+        }
+        for o in input.options {
+            if !input.variants[i].options.contains_str(o.code) {
+                fault(mut faults, "$path.options.${o.code}", "required", "Each variant has one value of every option.")
+            }
+        }
+    }
+}
+
+priv fn has_intake_instructions(content: kit.Json) -> bool {
+    match json_value(content.text) {
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                if keys[i] == "intake_instructions" {
+                    if values[i] is .Str { value } { return value.trim().len() > 0u64 }
+                }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// Every fault of a product body that can be seen without the database.
+pub fn product_faults(handle: str, input: ProductInput, defined: Vec<Attribute>) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    need_key(mut faults, "handle", handle)
+    need_text(mut faults, "title", input.title)
+    if input.title.contains("\n") { fault(mut faults, "title", "invalid", "A title is one line.") }
+    need_text(mut faults, "tax_class", input.tax_class)
+    attribute_faults(mut faults, "attributes", input.attributes, defined)
+    need_object(mut faults, "content", input.content)
+    need_object(mut faults, "seo", input.seo)
+    if input.configurator_limits is .Some(limits) { need_object(mut faults, "configurator_limits", limits) }
+    if input.requires_configuration && input.configurator == .None {
+        fault(mut faults, "configurator", "required", "`requires_configuration` needs a configurator.")
+    }
+    need_count(mut faults, "lead_min_days", input.lead_min_days)
+    need_count(mut faults, "lead_max_days", input.lead_max_days)
+    if (input.lead_min_days ?? 0i64) > (input.lead_max_days ?? INT_MAX) {
+        fault(mut faults, "lead_max_days", "out_of_range", "It is below `lead_min_days`.")
+    }
+    if input.rank < -INT_MAX || input.rank > INT_MAX { fault(mut faults, "rank", "out_of_range", "The number is too large.") }
+    if input.intake_required && input.status == ProductStatus.Active && !has_intake_instructions(input.content) {
+        fault(mut faults, "content.intake_instructions", "required", "An active product with `intake_required` says how to send the item in.")
+    }
+    option_faults(mut faults, input.options)
+    variant_faults(mut faults, input, defined)
+    let seen: Map<str, bool> = Map.new()
+    for i in 0u64..input.media.len() {
+        let path = "media[$i]"
+        need_text(mut faults, "$path.url", input.media[i].url)
+        need_count(mut faults, "$path.position", input.media[i].position)
+        if (input.media[i].width ?? 1i64) <= 0i64 || (input.media[i].width ?? 1i64) > INT_MAX { fault(mut faults, "$path.width", "out_of_range", "Give pixels above 0.") }
+        if (input.media[i].height ?? 1i64) <= 0i64 || (input.media[i].height ?? 1i64) > INT_MAX { fault(mut faults, "$path.height", "out_of_range", "Give pixels above 0.") }
+        if input.media[i].variant is .Some(sku) {
+            let known = false
+            for v in input.variants {
+                if v.sku == sku { known = true }
+            }
+            if !known { fault(mut faults, "$path.variant", "unknown_value", "Name the SKU of one of this product's variants.") }
+        }
+        let of: str = input.media[i].variant ?? ""
+        let key = "$of\n${input.media[i].url}"
+        if seen.contains_str(key) { fault(mut faults, "$path.url", "duplicate", "The same image is listed twice.") }
+        seen.insert(key, true)
+    }
+    faults
+}
+
+priv fn term_faults(mut faults: Vec<kit.FieldError>, path: str, t: RuleTerm) {
+    let named: u64 = 0u64
+    if t.brand is .Some(_) { named = named + 1u64 }
+    if t.kind is .Some(_) { named = named + 1u64 }
+    if t.attribute is .Some(_) { named = named + 1u64 }
+    if t.option is .Some(_) { named = named + 1u64 }
+    if named != 1u64 {
+        fault(mut faults, path, "invalid", "Give exactly one of `brand`, `kind`, `attribute` or `option`.")
+        return
+    }
+    let listed = t.r#in is .Some(_)
+    let ranged = t.gte is .Some(_) || t.lte is .Some(_)
+    if t.option is .Some(_) && (!listed || ranged) { fault(mut faults, path, "invalid", "An `option` term takes `in`.") }
+    if t.attribute is .Some(_) && listed == ranged { fault(mut faults, path, "invalid", "An `attribute` term takes `in`, or `gte` and `lte`.") }
+}
+
+pub fn collection_faults(handle: str, input: CollectionInput) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    need_key(mut faults, "handle", handle)
+    need_text(mut faults, "title", input.title)
+    need_object(mut faults, "content", input.content)
+    need_object(mut faults, "seo", input.seo)
+    if input.position < -INT_MAX || input.position > INT_MAX { fault(mut faults, "position", "out_of_range", "The number is too large.") }
+    if input.rule is .Some(rule) {
+        for i in 0u64..rule.all.len() { term_faults(mut faults, "rule.all[$i]", rule.all[i]) }
+        for i in 0u64..rule.any.len() { term_faults(mut faults, "rule.any[$i]", rule.any[i]) }
+    }
+    let seen: Map<str, bool> = Map.new()
+    for i in 0u64..input.products.len() {
+        if seen.contains_str(input.products[i]) { fault(mut faults, "products[$i]", "duplicate", "The same product is listed twice.") }
+        seen.insert(input.products[i].clone(), true)
+    }
+    faults
+}
