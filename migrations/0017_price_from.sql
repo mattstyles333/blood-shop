@@ -82,10 +82,22 @@ CREATE FUNCTION price_mark_list(p_store text, p_list text) RETURNS void LANGUAGE
     ) t
 $$;
 
+-- A book is a set of lists, so a change in who is on what moves every product of every list that
+-- shares a company with the changed one, and of the other lists of the company that joined or left.
+CREATE FUNCTION price_mark_books(p_store text, p_list text, p_company text) RETURNS void LANGUAGE sql AS $$
+    SELECT price_mark_list(p_store, t.id) FROM (
+        SELECT p_list AS id
+        UNION
+        SELECT b.price_list_id FROM price_list_company b
+            WHERE b.store_id = p_store AND (b.company_id = p_company OR b.company_id IN
+                (SELECT a.company_id FROM price_list_company a WHERE a.store_id = p_store AND a.price_list_id = p_list))
+    ) t
+$$;
+
 -- A list's market, priority, audience, dates or status. Its rows mark for themselves.
 CREATE FUNCTION price_list_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM price_mark_list(NEW.store_id, NEW.id);
+    PERFORM price_mark_books(NEW.store_id, NEW.id, NULL);
     RETURN NULL;
 END
 $$;
@@ -97,9 +109,9 @@ CREATE TRIGGER price_list_stale AFTER UPDATE ON price_list FOR EACH ROW
 CREATE FUNCTION price_list_company_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        PERFORM price_mark_list(OLD.store_id, OLD.price_list_id);
+        PERFORM price_mark_books(OLD.store_id, OLD.price_list_id, OLD.company_id);
     ELSE
-        PERFORM price_mark_list(NEW.store_id, NEW.price_list_id);
+        PERFORM price_mark_books(NEW.store_id, NEW.price_list_id, NEW.company_id);
     END IF;
     RETURN NULL;
 END

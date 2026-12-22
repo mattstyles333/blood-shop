@@ -1,0 +1,142 @@
+/// Runs the price list operations, and adds them to the server.
+namespace price
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+/// A list holds at most this many rows of each kind.
+priv const MAX_ROWS: u64 = 100000u64
+
+/// Faults seen in the body alone.
+pub fn list_faults(code: str, input: PriceListInput) -> Vec<kit.FieldError> {
+    let out: Vec<kit.FieldError> = []
+    if code.len() == 0u64 || code.len() > 100u64 { out.push(kit.field_error("code", "invalid", "Use 1 to 100 characters.")) }
+    if input.name.len() == 0u64 { out.push(kit.field_error("name", "required", "Give the list a name.")) }
+    if input.priority < -1000000 || input.priority > 1000000 { out.push(kit.field_error("priority", "invalid", "Use -1000000 to 1000000.")) }
+    if input.audience == Audience.Everyone && input.companies.len() > 0u64 {
+        out.push(kit.field_error("companies", "invalid", "A list for everyone names no company."))
+    }
+    if input.prices.len() > MAX_ROWS { out.push(kit.field_error("prices", "too_many", "Use at most 100000 rows.")) }
+    if input.configurator_prices.len() > MAX_ROWS { out.push(kit.field_error("configurator_prices", "too_many", "Use at most 100000 rows.")) }
+    let seen: Map<str, bool> = Map.new()
+    for i in 0u64..input.prices.len() {
+        let row = input.prices[i].clone()
+        let at = "prices[$i]"
+        check_amount(mut out, at, row.amount, row.on_request)
+        check_currency(mut out, at, row.currency.clone())
+        if row.min_quantity < 1 || row.min_quantity > 1000000000 {
+            out.push(kit.field_error("$at.min_quantity", "invalid", "Use 1 to 1000000000."))
+        }
+        if row.compare_at is .Some(c) && c < 0 { out.push(kit.field_error("$at.compare_at", "invalid", "Use 0 or more.")) }
+        let key = "${row.min_quantity} ${row.currency ?? ""} ${row.sku}"
+        if seen.contains(key) { out.push(kit.field_error(at, "duplicate", "Two rows for one SKU, currency and quantity.")) }
+        seen.insert(key, true)
+    }
+    let keys: Map<str, bool> = Map.new()
+    for i in 0u64..input.configurator_prices.len() {
+        let row = input.configurator_prices[i].clone()
+        let at = "configurator_prices[$i]"
+        check_amount(mut out, at, row.amount, row.on_request)
+        check_currency(mut out, at, row.currency.clone())
+        let parts: Vec<str> = [row.configurator.clone(), row.key.clone(), row.currency ?? ""]
+        let key = std.json.encode(parts)
+        if keys.contains(key) { out.push(kit.field_error(at, "duplicate", "Two rows for one key and currency.")) }
+        keys.insert(key, true)
+    }
+    out
+}
+
+priv fn check_amount(mut out: Vec<kit.FieldError>, at: str, amount: Option<i64>, on_request: bool) {
+    match amount {
+        .Some(a) => {
+            if on_request { out.push(kit.field_error("$at.amount", "invalid", "A row on request has no amount.")) }
+            if a < 0 || a > 1000000000000 { out.push(kit.field_error("$at.amount", "invalid", "Use 0 to 1000000000000.")) }
+        },
+        .None => {
+            if !on_request { out.push(kit.field_error("$at.amount", "required", "Give an amount or on_request.")) }
+        },
+    }
+}
+
+priv fn check_currency(mut out: Vec<kit.FieldError>, at: str, currency: Option<str>) {
+    if currency is .Some(c) && c.len() != 3u64 {
+        out.push(kit.field_error("$at.currency", "invalid", "Use an ISO 4217 code."))
+    }
+}
+
+/// Rows written without a currency are in the market's own.
+priv fn fill_currency(mut input: PriceListInput, own: str) {
+    for row in mut input.prices {
+        if row.currency is .None { row.currency = .Some(own.clone()) }
+    }
+    for row in mut input.configurator_prices {
+        if row.currency is .None { row.currency = .Some(own.clone()) }
+    }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn price_lists_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<PriceListSummary> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = summaries_after(store, after, size + 1u64)?
+            kit.page(move rows, size, |l: PriceListSummary| l.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn price_lists_get(code: str) -> PriceListDetail fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { find_list(store, code)? } catch { e => fail kit.db_error(e) }
+        let .Some(list) = found else { fail kit.refuse("not_found", "No price list has this code.") }
+        list
+    }
+
+    fn price_lists_put(code: str, input: PriceListInput) -> PriceListDetail fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = list_faults(code, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            lock_prices(store)?
+            let unknown = unknown_names(store, input)?
+            if unknown.len() > 0u64 {
+                let fields: Vec<kit.FieldError> = []
+                for u in unknown { fields.push(kit.field_error(u.path, "invalid", u.message)) }
+                fail kit.invalid(fields)
+            }
+            let .Some(own) = market_currency_of(store, input.market)? else { fail kit.refuse("internal", "The market is gone.") }
+            let body = input.clone()
+            fill_currency(mut body, own)
+            if write_list(store, code, body)? > 0i64 {
+                settle(store)?
+                kit.emit("price_list.updated", "price_list", code, kit.empty_object())?
+            }
+            let .Some(list) = find_list(store, code)? else { fail kit.refuse("internal", "The list was not saved.") }
+            list
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn price_lists_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            lock_prices(store)?
+            if !delete_list(store, code)? { fail kit.refuse("not_found", "No price list has this code.") }
+            settle(store)?
+            kit.emit("price_list.deleted", "price_list", code, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

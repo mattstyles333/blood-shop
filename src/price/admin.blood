@@ -1,0 +1,161 @@
+/// The queries behind the price list operations. Each one filters by the store.
+namespace price
+
+fn audience_text(a: Audience) -> str {
+    match a {
+        Audience.Everyone => "everyone",
+        Audience.Companies => "companies",
+    }
+}
+
+fn list_status_text(s: PriceListStatus) -> str {
+    match s {
+        PriceListStatus.Draft => "draft",
+        PriceListStatus.Active => "active",
+        PriceListStatus.Archived => "archived",
+    }
+}
+
+/// A list's own columns as one JSON object each, rows of `price_list l` joined to `market m`.
+pub fn summaries_after(store: str, after: str, limit: u64) -> Vec<PriceListSummary> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let text = sql"select coalesce(json_agg(x order by x.code), '[]')::text from (
+            select l.code, l.name, m.code as market, l.priority, l.audience, l.status,
+                to_char(l.starts_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as starts_at,
+                to_char(l.ends_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as ends_at
+            from price_list l join market m on m.store_id = l.store_id and m.id = l.market_id
+            where l.store_id = $store and l.code > $after order by l.code limit $take
+        ) x".scalar<str>()?
+    decoded<Vec<PriceListSummary>>(text)?
+}
+
+pub fn find_list(store: str, code: str) -> Option<PriceListDetail> needs { sql.Db } fails { sql.Error } {
+    let text = sql"select json_build_object('code', l.code, 'name', l.name, 'market', m.code, 'priority', l.priority,
+            'audience', l.audience, 'status', l.status,
+            'starts_at', to_char(l.starts_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+            'ends_at', to_char(l.ends_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+            'companies', (select coalesce(json_agg(c.company_id order by c.company_id), '[]') from price_list_company c
+                where c.store_id = l.store_id and c.price_list_id = l.id),
+            'prices', (select coalesce(json_agg(json_build_object('sku', v.sku, 'currency', p.currency, 'min_quantity', p.min_quantity,
+                    'amount', p.amount, 'compare_at', p.compare_at, 'on_request', p.on_request) order by v.sku, p.currency, p.min_quantity), '[]')
+                from price p join variant v on v.store_id = p.store_id and v.id = p.variant_id
+                where p.store_id = l.store_id and p.price_list_id = l.id),
+            'configurator_prices', (select coalesce(json_agg(json_build_object('configurator', g.code, 'key', p.price_key,
+                    'currency', p.currency, 'amount', p.amount, 'on_request', p.on_request) order by g.code, p.price_key, p.currency), '[]')
+                from config_price p join configurator g on g.store_id = p.store_id and g.id = p.configurator_id
+                where p.store_id = l.store_id and p.price_list_id = l.id))::text
+        from price_list l join market m on m.store_id = l.store_id and m.id = l.market_id
+        where l.store_id = $store and l.code = $code".scalar_opt<str>()?
+    match text {
+        .Some(t) => .Some(decoded<PriceListDetail>(t)?),
+        .None => .None,
+    }
+}
+
+/// A name in the body that nothing in the store carries, or a time that is none.
+@derive(std.Json)
+pub struct Unknown {
+    pub path: str,
+    pub message: str,
+}
+
+/// Faults only the database can see: unknown market, company, SKU and configurator, bad times.
+pub fn unknown_names(store: str, input: PriceListInput) -> Vec<Unknown> needs { sql.Db } fails { sql.Error } {
+    let companies = std.json.encode(input.companies)
+    let prices = std.json.encode(input.prices)
+    let config = std.json.encode(input.configurator_prices)
+    let market = input.market.clone()
+    let starts = input.starts_at.clone()
+    let ends = input.ends_at.clone()
+    let text = sql"with times as (select ${starts}::text as s, ${ends}::text as e)
+        select coalesce(json_agg(x), '[]')::text from (
+            select 'market' as path, 'No market has this code.' as message
+                where not exists (select 1 from market where store_id = $store and code = $market)
+            union all
+            select 'companies[' || (t.n - 1) || ']', 'No company has this ID.'
+                from jsonb_array_elements_text(${companies}::jsonb) with ordinality t(id, n)
+                where not exists (select 1 from company c where c.store_id = $store and c.id = t.id)
+            union all
+            select 'prices[' || (t.n - 1) || '].sku', 'No variant has this SKU.'
+                from jsonb_array_elements(${prices}::jsonb) with ordinality t(row, n)
+                where not exists (select 1 from variant v where v.store_id = $store and v.sku = t.row ->> 'sku')
+            union all
+            select 'configurator_prices[' || (t.n - 1) || '].configurator', 'No configurator has this code.'
+                from jsonb_array_elements(${config}::jsonb) with ordinality t(row, n)
+                where not exists (select 1 from configurator g where g.store_id = $store and g.code = t.row ->> 'configurator')
+            union all
+            select 'starts_at', 'Write a time such as 2027-01-01T00:00:00Z.' from times
+                where s is not null and not pg_input_is_valid(s, 'timestamptz')
+            union all
+            select 'ends_at', 'Write a time such as 2027-01-01T00:00:00Z.' from times
+                where e is not null and not pg_input_is_valid(e, 'timestamptz')
+            union all
+            select 'ends_at', 'End the list after it starts.' from times
+                where case when pg_input_is_valid(s, 'timestamptz') and pg_input_is_valid(e, 'timestamptz')
+                    then e::timestamptz <= s::timestamptz else false end
+        ) x".scalar<str>()?
+    decoded<Vec<Unknown>>(text)?
+}
+
+/// Writes the whole list and returns how many rows changed: 0 for the same body again.
+pub fn write_list(store: str, code: str, input: PriceListInput) -> i64 needs { sql.Db } fails { sql.Error } {
+    let name = input.name.clone()
+    let market = input.market.clone()
+    let priority = input.priority
+    let audience = audience_text(input.audience)
+    let status = list_status_text(input.status)
+    let starts = input.starts_at.clone()
+    let ends = input.ends_at.clone()
+    let n = sql"insert into price_list (store_id, code, name, market_id, priority, audience, starts_at, ends_at, status)
+        select $store, $code, $name, m.id, $priority, $audience, ${starts}::timestamptz, ${ends}::timestamptz, $status
+        from market m where m.store_id = $store and m.code = $market
+        on conflict (store_id, code) do update set name = excluded.name, market_id = excluded.market_id, priority = excluded.priority,
+            audience = excluded.audience, starts_at = excluded.starts_at, ends_at = excluded.ends_at, status = excluded.status, updated_at = now()
+        where (price_list.name, price_list.market_id, price_list.priority, price_list.audience, price_list.starts_at, price_list.ends_at, price_list.status)
+            is distinct from (excluded.name, excluded.market_id, excluded.priority, excluded.audience, excluded.starts_at, excluded.ends_at, excluded.status)".exec()?
+    let changed: i64 = n
+    let id = sql"select id from price_list where store_id = $store and code = $code for update".scalar<str>()?
+
+    let companies = std.json.encode(input.companies)
+    changed += sql"delete from price_list_company where store_id = $store and price_list_id = $id
+        and company_id not in (select jsonb_array_elements_text(${companies}::jsonb))".exec()?
+    changed += sql"insert into price_list_company (store_id, price_list_id, company_id)
+        select distinct $store, $id, x from jsonb_array_elements_text(${companies}::jsonb) x
+        on conflict do nothing".exec()?
+
+    let prices = std.json.encode(input.prices)
+    changed += sql"delete from price p using variant v
+        where p.store_id = $store and p.price_list_id = $id and v.store_id = p.store_id and v.id = p.variant_id
+            and not exists (select 1 from jsonb_to_recordset(${prices}::jsonb) as x(sku text, currency text, min_quantity integer)
+                where x.sku = v.sku and x.currency = p.currency and x.min_quantity = p.min_quantity)".exec()?
+    changed += sql"insert into price (store_id, price_list_id, variant_id, currency, min_quantity, amount, compare_at, on_request)
+        select $store, $id, v.id, x.currency, x.min_quantity, x.amount, x.compare_at, x.on_request
+        from jsonb_to_recordset(${prices}::jsonb) as x(sku text, currency text, min_quantity integer, amount bigint, compare_at bigint, on_request boolean)
+        join variant v on v.store_id = $store and v.sku = x.sku
+        on conflict (store_id, price_list_id, variant_id, currency, min_quantity) do update
+            set amount = excluded.amount, compare_at = excluded.compare_at, on_request = excluded.on_request
+        where (price.amount, price.compare_at, price.on_request) is distinct from (excluded.amount, excluded.compare_at, excluded.on_request)".exec()?
+
+    let config = std.json.encode(input.configurator_prices)
+    changed += sql"delete from config_price p using configurator g
+        where p.store_id = $store and p.price_list_id = $id and g.store_id = p.store_id and g.id = p.configurator_id
+            and not exists (select 1 from jsonb_to_recordset(${config}::jsonb) as x(configurator text, key text, currency text)
+                where x.configurator = g.code and x.key = p.price_key and x.currency = p.currency)".exec()?
+    changed += sql"insert into config_price (store_id, price_list_id, configurator_id, price_key, currency, amount, on_request)
+        select $store, $id, g.id, x.key, x.currency, x.amount, x.on_request
+        from jsonb_to_recordset(${config}::jsonb) as x(configurator text, key text, currency text, amount bigint, on_request boolean)
+        join configurator g on g.store_id = $store and g.code = x.configurator
+        on conflict (store_id, price_list_id, configurator_id, price_key, currency) do update
+            set amount = excluded.amount, on_request = excluded.on_request
+        where (config_price.amount, config_price.on_request) is distinct from (excluded.amount, excluded.on_request)".exec()?
+    changed
+}
+
+/// The market's own currency, for rows written without one.
+pub fn market_currency_of(store: str, market: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select currency from market where store_id = $store and code = $market".scalar_opt<str>()?
+}
+
+pub fn delete_list(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from price_list where store_id = $store and code = $code".exec()? > 0i64
+}
