@@ -44,21 +44,27 @@ pub fn still_needed(
     }
     let nothing: Map<str, FieldValue> = Map.new()
     c.known.answers.insert(step.id.clone(), .Filled(nothing))
-    let needed: Truth = .False
+    rules_hold(step, c.known, facts).negate()
+}
+
+/// Whether the error rules of a form hold for the answer `known` has for it: `False` when one is
+/// broken now, `Unknown` when a value still to come may break one.
+pub fn rules_hold(step: Step, known: Known, facts: engine.ProductFacts) -> Truth {
+    let held: Truth = .True
     for rule in step.rules {
         if rule.warning { continue }
         let applies: Truth = match rule.when {
-            .Some(when) => eval(when.expr, c.known, facts, .Awaiting),
+            .Some(when) => eval(when.expr, known, facts, .Awaiting),
             .None => .True,
         }
-        // A blank in the empty form is unknown too, but breaks nothing: only a value to come does.
-        if applies == .Unknown && !waits_for(rule.when, c.known) { continue }
+        // A blank in an empty form is unknown too, but breaks nothing: only a value to come does.
+        if applies == .Unknown && !waits_for(rule.when, known) { continue }
         if applies != .True && applies != .Unknown { continue }
-        let met: Truth = eval(rule.require.expr, c.known, facts, .Requirement)
-        if applies == .True && met == .False { return .True }
-        if met == .False || (met == .Unknown && reads_to_come(rule.require.expr, c.known)) { needed = .Unknown }
+        let met: Truth = eval(rule.require.expr, known, facts, .Requirement)
+        if applies == .True && met == .False { return .False }
+        if met == .False || (met == .Unknown && reads_to_come(rule.require.expr, known)) { held = .Unknown }
     }
-    needed
+    held
 }
 
 /// True when the condition reads a step whose answer is still to come.
@@ -109,18 +115,17 @@ priv fn reads_to_come(e: Expr, known: Known) -> bool {
 
 pub fn check_rules(
     mut c: Checked, step: Step, path: str, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
-    reading: Reading,
 ) {
-    for rule in step.rules { check_rule(mut c, rule, path, facts, reading) }
+    for rule in step.rules { check_rule(mut c, rule, path, facts) }
     if pd_required(step, limits) {
-        if step.pd_needed is .Some(rule) { check_rule(mut c, rule, path, facts, reading) }
+        if step.pd_needed is .Some(rule) { check_rule(mut c, rule, path, facts) }
     }
 }
 
-priv fn check_rule(mut c: Checked, rule: Rule, path: str, facts: engine.ProductFacts, reading: Reading) {
+priv fn check_rule(mut c: Checked, rule: Rule, path: str, facts: engine.ProductFacts) {
     if reads_refused(rule.require.expr, c.known.refused) { return }
     if rule.when is .Some(when) {
-        if reads_refused(when.expr, c.known.refused) || eval(when.expr, c.known, facts, reading) != .True { return }
+        if reads_refused(when.expr, c.known.refused) || eval(when.expr, c.known, facts, .Awaiting) != .True { return }
     }
     // A rule about a field of a side that is not in the job does not apply.
     if eval(rule.require.expr, c.known, facts, .Requirement) != .False { return }
