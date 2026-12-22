@@ -101,7 +101,7 @@ export interface Shop {
      *
      * `PUT /v1/admin/price_lists/{code}`. Needs the secret key.
      * @param code the list's code.
-     * Refuses: ``invalid_input`` (undefined undefined). undefined
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     lists_put(code: string, body: PriceListInput, options?: CallOptions): Promise<PriceListDetail>;
     /**
