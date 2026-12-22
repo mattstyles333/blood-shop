@@ -50,6 +50,10 @@ pub struct Held {
     pub cart: str = "",
     pub order: str = "",
     pub quote: str = "",
+    /// The idempotency key this request holds.
+    pub claim: Option<kit.Claim> = .None,
+    /// What an earlier request with the same key made; empty on a first run.
+    pub done: str = "",
 }
 
 /// The caller, given to every handler. Add `kit.Ctx` to a layer's `needs` to read it.
@@ -62,7 +66,15 @@ pub service Ctx {
     fn adopt_store(store_id: str) -> bool
     /// For `kit.holds` and `kit.holder_token`. It carries `TOKEN_SECRET`: never log it.
     fn held() -> Held
-    /// Names the resource this request made, for idempotent replay (k1b stores it).
+    /// For `kit.replay()`.
+    fn replay() -> Option<str>
+    /// Whether the handler asked for the replay.
+    fn asked() -> bool
+    /// Whether what was made is committed beside the key.
+    fn recorded() -> bool
+    fn set_recorded()
+    /// Names the resource this POST made (or acted on). It is stored beside the idempotency key in
+    /// the current transaction, so that a repeat of the request is answered from it.
     fn made(resource_id: str)
     fn resource_made() -> str
     /// Marks that the database gave up on a deadlock or serialisation failure.
@@ -83,6 +95,27 @@ pub layer Request(who: Caller, tokens: Held): Ctx {
 
     let chosen: std.sync.Mutex<Option<kit.Market>> = std.sync.Mutex.new(.None)
 
+    let looked: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    let stored: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    fn replay() -> Option<str> {
+        std.sync.Mutex.with<bool, ()>(looked, |mut held: bool| { held = true })
+        if tokens.done.len() == 0u64 { .None } else { .Some(tokens.done.clone()) }
+    }
+    fn asked() -> bool {
+        let out = false
+        std.sync.Mutex.with<bool, ()>(looked, |mut held: bool| { out = held })
+        out
+    }
+    fn recorded() -> bool {
+        let out = false
+        std.sync.Mutex.with<bool, ()>(stored, |mut held: bool| { out = held })
+        out
+    }
+    fn set_recorded() {
+        std.sync.Mutex.with<bool, ()>(stored, |mut held: bool| { held = true })
+    }
     fn mark_busy() {
         std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = true })
     }
@@ -97,6 +130,8 @@ pub layer Request(who: Caller, tokens: Held): Ctx {
     fn reset() {
         std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = false })
         std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = "" })
+        std.sync.Mutex.with<bool, ()>(looked, |mut held: bool| { held = false })
+        std.sync.Mutex.with<bool, ()>(stored, |mut held: bool| { held = false })
         std.sync.Mutex.with<str, ()>(adopted, |mut held: str| { held = "" })
         std.sync.Mutex.with<Option<kit.Market>, ()>(chosen, |mut held: Option<kit.Market>| { held = .None })
     }

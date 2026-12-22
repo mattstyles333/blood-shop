@@ -19,26 +19,54 @@ pub fn tx<T>(
             .Err(e) => fail db_error(e),
         }
         let done = false
+        // What an attempt that rolls back says it made was never made.
+        let before = kit.Ctx.resource_made()
         defer {
             if !done { let _ = (try sql.Db.rollback(tx)).ok() }
         }
         match body(tx) {
             .Ok(out) => {
-                match (try sql.Db.commit(tx)) {
-                    .Ok(_) => {
-                        done = true
-                        return out
+                let record = record_made(tx)
+                match record {
+                    .Ok(wrote) => match (try sql.Db.commit(tx)) {
+                        .Ok(_) => {
+                            done = true
+                            if wrote { kit.Ctx.set_recorded() }
+                            return out
+                        },
+                        .Err(e) => {
+                            let answered = db_error(e)
+                            kit.Ctx.made(before)
+                            if left == 0u64 || !kit.Ctx.was_busy() { fail answered }
+                        },
                     },
-                    .Err(e) => {
-                        let answered = db_error(e)
+                    .Err(answered) => {
+                        kit.Ctx.made(before)
                         if left == 0u64 || !kit.Ctx.was_busy() { fail answered }
                     },
                 }
             },
             .Err(answered) => {
+                kit.Ctx.made(before)
                 if left == 0u64 || !kit.Ctx.was_busy() { fail answered }
             },
         }
         left -= 1u64
+    }
+}
+
+/// Writes the row of this request's idempotency key if the transaction made something. True when
+/// it did.
+priv fn record_made(tx: u64) -> Result<bool, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let .Some(claim) = kit.Ctx.held().claim else { return .Ok(false) }
+    let made = kit.Ctx.resource_made()
+    if made.len() == 0u64 || kit.Ctx.recorded() || !kit.Ctx.asked() { return .Ok(false) }
+    provide { sql.InTx(tx) } {
+        try {
+            if !complete(claim, made, 200u16)? { return .Err(http.Answered { answer: in_flight() }) }
+            .Ok(true)
+        } catch {
+            e => .Err(db_error(e)),
+        }
     }
 }

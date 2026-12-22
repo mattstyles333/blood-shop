@@ -1,0 +1,113 @@
+/// Idempotency keys (contract section 3). The row holds hashes and the ID of what was made, never
+/// a body or a token.
+namespace kit
+
+/// A key this request holds until it records what it made, or lets go.
+pub struct Claim {
+    pub store_id: str,
+    pub operation: str,
+    /// SHA-256 of the holder token, or of the API key when there is none, in hex.
+    pub holder: str,
+    pub key: str,
+    /// Its 60 s lease, which tells this claim from one that took it over.
+    pub lease: str,
+}
+
+/// What became of asking for a key.
+pub enum Claimed {
+    /// First use: run the handler.
+    Fresh(Claim),
+    /// Used before: rebuild the reply from this resource.
+    Done(str),
+    /// Used before for a different request.
+    Mismatch,
+    InFlight,
+}
+
+/// Whether a POST on this route takes a key at all: a provider sends none of ours, a sign-in
+/// cannot be replayed and `configure` saves nothing. The one rule, for the server and the spec.
+pub fn takes_key(path: str) -> bool {
+    !kit.keyless(path) && !path.starts_with("/v1/auth/") && !path.ends_with("/configure")
+}
+
+/// Why a key cannot be used.
+pub fn key_fault(operation: str, key: str) -> Option<str> {
+    let bytes: [u8] = key
+    if bytes.len > 255u64 { return .Some("Use at most 255 characters.") }
+    for i in 0u64..bytes.len {
+        if bytes[i] < ' ' || bytes[i] > '~' { return .Some("Use printable ASCII only.") }
+    }
+    // Nothing else tells two strangers' new carts apart.
+    if operation == "carts.create" && bytes.len < 16u64 { return .Some("Use at least 16 characters for a new cart.") }
+    .None
+}
+
+/// The one token that says whose key it is.
+pub fn holder_of(cart: str, order: str, quote: str, customer: str, api_key: str) -> str {
+    if cart.len() > 0u64 { return cart.clone() }
+    if order.len() > 0u64 { return order.clone() }
+    if quote.len() > 0u64 { return quote.clone() }
+    if customer.len() > 0u64 { return customer.clone() }
+    api_key.clone()
+}
+
+@derive(sql.Row)
+priv struct Row {
+    same: bool,
+    state: str,
+    resource_id: str,
+}
+
+/// Takes the key, in a statement of its own, before the handler. `target` is the path and query.
+pub fn claim(store: str, operation: str, holder: str, key: str, target: str, move body: Vec<u8>) -> Claimed needs { sql.Db } fails { sql.Error } {
+    let holder_hex = kit.hash(holder)?
+    let request = sql"select encode(digest(convert_to(${target} || chr(10), 'UTF8') || ${body}, 'sha256'), 'hex')".scalar<str>()?
+    // A row that goes away between the two statements is asked for again.
+    for _ in 0u64..3u64 {
+        let lease = sql"insert into idempotency (store_id, operation, holder_hash, key, request_hash, leased_until)
+            values (${store}, ${operation}, decode(${holder_hex}, 'hex'), ${key}, decode(${request}, 'hex'), now() + interval '60 seconds')
+            on conflict (store_id, operation, holder_hash, key) do update set request_hash = excluded.request_hash,
+                state = 'in_flight', status = null, resource_id = null, leased_until = excluded.leased_until, created_at = now()
+            where idempotency.created_at < now() - interval '24 hours'
+                or (idempotency.state = 'in_flight' and idempotency.leased_until < now())
+            returning leased_until::text".scalar_opt<str>()?
+        if lease is .Some(until) {
+            return Claimed.Fresh(Claim { store_id: store.clone(), operation: operation.clone(), holder: holder_hex, key: key.clone(), lease: until.clone() })
+        }
+        let found = sql"select request_hash = decode(${request}, 'hex') as same, state, coalesce(resource_id, '') as resource_id
+            from idempotency where store_id = ${store} and operation = ${operation} and holder_hash = decode(${holder_hex}, 'hex') and key = ${key}".query_opt<Row>()?
+        if found is .Some(row) {
+            if !row.same { return Claimed.Mismatch }
+            if row.state == "done" { return Claimed.Done(row.resource_id.clone()) }
+            return Claimed.InFlight
+        }
+    }
+    Claimed.InFlight
+}
+
+/// Records what the claim made, in the current transaction. False when the lease ran out and
+/// another request holds the key now: roll back.
+pub fn complete(held: Claim, resource_id: str, status: u16) -> bool needs { sql.Db } fails { sql.Error } {
+    let code = status.to_i32()
+    let n = sql"update idempotency set state = 'done', status = ${code}, resource_id = ${resource_id}
+        where store_id = ${held.store_id} and operation = ${held.operation} and holder_hash = decode(${held.holder}, 'hex')
+            and key = ${held.key} and state = 'in_flight' and leased_until = ${held.lease}::timestamptz".exec()?
+    n > 0
+}
+
+/// Lets go of a claim that recorded nothing: a refusal is never stored.
+pub fn release(held: Claim) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from idempotency where store_id = ${held.store_id} and operation = ${held.operation}
+        and holder_hash = decode(${held.holder}, 'hex') and key = ${held.key} and state = 'in_flight' and leased_until = ${held.lease}::timestamptz".exec()?
+}
+
+/// THE call of a POST handler that makes something: before anything that looks at the state, and
+/// after the access checks. `.Some(id)` means this request was already done: answer from that
+/// resource and do nothing again. Then, once made, `kit.Ctx.made(id)`.
+///
+/// `if kit.replay() is .Some(id) { return rebuild(id)? }`
+pub fn replay() -> Option<str> needs { kit.Ctx } { kit.Ctx.replay() }
+
+pub fn in_flight() -> http.Response {
+    kit.problem_response(kit.problem("idempotency_in_flight", "A request with this Idempotency-Key is still running.")).with_header("Retry-After", "1")
+}

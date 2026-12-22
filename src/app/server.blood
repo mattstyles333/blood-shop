@@ -110,13 +110,38 @@ priv fn in_transaction(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
                 if !done { let _ = (try sql.Db.rollback(tx)).ok() }
             }
             provide { sql.InTx(tx) } { domains(mut w) }
-            let ok = match w.response {
-                .Some(res) => res.status < 400u16,
-                .None => false,
+            let status: u16 = match w.response {
+                .Some(res) => res.status,
+                .None => 500u16,
             }
-            if ok {
-                sql.Db.commit(tx)?
-                done = true
+            if status < 400u16 {
+                if replay_missed() {
+                    w.response = .Some(unasked())
+                } else {
+                    let wrote = match kit.Ctx.held().claim {
+                        .Some(claim) => {
+                            let made = kit.Ctx.resource_made()
+                            if made.len() == 0u64 {
+                                false
+                            } else {
+                                provide { sql.InTx(tx) } {
+                                    if !kit.complete(claim, made, if status < 300u16 { status } else { 200u16 })? { w.response = .Some(kit.in_flight()) }
+                                }
+                                true
+                            }
+                        },
+                        .None => false,
+                    }
+                    let lost = match w.response {
+                        .Some(res) => res.status >= 400u16,
+                        .None => true,
+                    }
+                    if !lost {
+                        sql.Db.commit(tx)?
+                        done = true
+                        if wrote { kit.Ctx.set_recorded() }
+                    }
+                }
             }
         } catch {
             e => w.response = .Some(kit.db_error(e).answer),
@@ -135,14 +160,47 @@ priv fn refused_key() -> Done {
     Done { res: kit.problem_response(kit.problem("invalid_key", "The key is missing, unknown or revoked.")), store: "" }
 }
 
+/// A handler that names what it made, or is run again for a used key, and never asked
+/// `kit.replay()` would do the work twice.
+priv fn replay_missed() -> bool needs { kit.Ctx } {
+    let held = kit.Ctx.held()
+    !kit.Ctx.asked() && (held.done.len() > 0u64 || (held.claim is .Some(_) && kit.Ctx.resource_made().len() > 0u64))
+}
+
+priv fn unasked() -> http.Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"idempotency\",\"error\":\"the handler does not call kit.replay()\"}")
+    kit.problem_response(kit.problem("internal", "This operation cannot take an Idempotency-Key yet."))
+}
+
+/// After the handler: records what an `own_tx` handler made outside `kit.tx`, and lets go of a key
+/// that recorded nothing. A failure here only leaves the claim to its lease.
+priv fn settle(plan: Plan, status: u16) needs { sql.Db, kit.Ctx } {
+    let .Some(claim) = kit.Ctx.held().claim else { return }
+    if kit.Ctx.recorded() { return }
+    let made = kit.Ctx.resource_made()
+    try {
+        if !plan.wrapped && status < 300u16 && made.len() > 0u64 && kit.Ctx.asked() {
+            let _ = kit.complete(claim, made, status)?
+        } else {
+            kit.release(claim)?
+        }
+    } catch {
+        _ => (),
+    }
+}
+
 /// One request against its own database connections: who is calling, whether they may, whether
 /// the body fits, then the handler.
 priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     try {
         let session: str = req.header("customer-token") ?? ""
+        let api_key: str = ""
         let who: Option<kit.Caller> = match req.header("authorization") {
             .Some(header) => match kit.bearer(header) {
-                .Some(key) => identify(key, session, id)?,
+                .Some(key) => {
+                    api_key = key.clone()
+                    identify(key, session, id)?
+                },
                 .None => .None,
             },
             .None => .Some(anonymous(id)?),
@@ -174,12 +232,40 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
             order: req.header("order-token") ?? "",
             quote: req.header("quote-token") ?? "",
         }
+        let key: str = req.header("idempotency-key") ?? ""
+        if req.head.method is http.Method.Post && key.len() > 0u64 && store.len() > 0u64 && kit.takes_key(plan.path) {
+            if kit.key_fault(plan.operation, key) is .Some(why) {
+                let p = kit.problem("invalid_input", "The Idempotency-Key cannot be used.")
+                p.fields.push(kit.field_error("Idempotency-Key", "invalid", why))
+                return Done { res: kit.problem_response(p), store }
+            }
+            let path: str = std.bytes.to_str(req.path()) ?? ""
+            let query: str = std.bytes.to_str(req.query()) ?? ""
+            let holder = kit.holder_of(held.cart, held.order, held.quote, session, api_key)
+            match kit.claim(store, plan.operation, holder, key, "$path?$query", req.body_bytes().to_vec())? {
+                kit.Claimed.Fresh(claim) => held.claim = .Some(claim.clone()),
+                kit.Claimed.Done(resource) => held.done = resource.clone(),
+                kit.Claimed.Mismatch => {
+                    return Done { res: kit.problem_response(kit.problem("idempotency_mismatch", "This Idempotency-Key was used for a different request.")), store }
+                },
+                kit.Claimed.InFlight => return Done { res: kit.in_flight(), store },
+            }
+        }
         // The worker lane wants `req` back; the router gets the real one.
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let w = kit.Walk { req: .Some(move owned), service: plan.service, base: plan.base }
         provide { kit.Request(who, held) } {
-            if plan.wrapped { in_transaction(mut w) } else { domains(mut w) }
+            if plan.wrapped {
+                in_transaction(mut w)
+            } else {
+                domains(mut w)
+                if replay_missed() && kit.Ctx.held().done.len() > 0u64 { w.response = .Some(unasked()) }
+            }
+            settle(plan, match w.response {
+                .Some(res) => res.status,
+                .None => 500u16,
+            })
         }
         Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store }
     } catch {
