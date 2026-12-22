@@ -2,10 +2,10 @@
 namespace engine.configure
 
 /// True when the step must have an answer.
-pub fn needs_answer(step: Step) -> bool {
+pub fn needs_answer(step: Step, limits: engine.ConfiguratorLimits) -> bool {
     if step.required || (step.kind == .MultiChoice && step.min > 0) { return true }
     for field in step.fields {
-        if field.required { return true }
+        if field_required(step, field, limits) { return true }
     }
     false
 }
@@ -24,11 +24,13 @@ pub fn mark_off_side(mut c: Checked, doc: Doc, step: Step) {
 /// True when a shown step with no answer leaves the configuration incomplete. A form does when it
 /// is required, has a required field for a side in the job, or has an error rule that an empty
 /// form would break, so leaving it out is never better than sending `{}`.
-pub fn still_needed(mut c: Checked, step: Step, facts: engine.ProductFacts) -> bool {
-    if step.kind != .Form { return needs_answer(step) }
+pub fn still_needed(
+    mut c: Checked, step: Step, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+) -> bool {
+    if step.kind != .Form { return needs_answer(step, limits) }
     if step.required { return true }
     for field in step.fields {
-        if field.required && !holds(c.known.off_side, "${step.id}.${field.id}") { return true }
+        if field_required(step, field, limits) && !holds(c.known.off_side, "${step.id}.${field.id}") { return true }
     }
     let nothing: Map<str, FieldValue> = Map.new()
     c.known.answers.insert(step.id.clone(), .Filled(nothing))
@@ -96,8 +98,10 @@ priv fn empty_breaks(step: Step, rule: Rule, off: Option<Side>, facts: engine.Pr
 /// True when whatever the other answers, leaving the step out is incomplete: it needs an answer,
 /// or an unconditional error rule about its own fields fails on an empty form. When the document
 /// has `sides`, a job for either side alone must each break some rule.
-pub fn always_needed(step: Step, sided: bool, facts: engine.ProductFacts) -> bool {
-    if needs_answer(step) { return true }
+pub fn always_needed(
+    step: Step, sided: bool, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+) -> bool {
+    if needs_answer(step, limits) { return true }
     // Each side may be broken by a rule of its own.
     let left: bool = false
     let right: bool = false

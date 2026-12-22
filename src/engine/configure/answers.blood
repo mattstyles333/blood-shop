@@ -62,6 +62,25 @@ pub fn bounds(field: Field, step: str, limits: engine.ConfiguratorLimits) -> (Op
     (min, max)
 }
 
+/// The coarser increment this product sets for a field, if any.
+pub fn limit_step(field: Field, step: str, limits: engine.ConfiguratorLimits) -> Option<i64> {
+    match limits.fields.get_view("$step.${field.id}") {
+        .Some(limit) => limit.step,
+        .None => .None,
+    }
+}
+
+/// True when the document or this product requires the field. The PD of an `optical_rx` form is
+/// not one field, so requiring it is [[Step]]'s `pd_needed` rule instead.
+pub fn field_required(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> bool {
+    if field.required { return true }
+    if step.optical && field.id == "pd" { return false }
+    match limits.fields.get_view("${step.id}.${field.id}") {
+        .Some(limit) => limit.required,
+        .None => false,
+    }
+}
+
 /// The option ids this product does not offer for a step.
 pub fn is_removed(limits: engine.ConfiguratorLimits, step: str, option: str) -> bool {
     match limits.removed_options.get_view(step) {
@@ -213,9 +232,16 @@ priv fn check_number(
         refuse(mut c, "out_of_range", "Outside the allowed range.", path)
         return false
     }
-    if field.step is .Some(by) {
-        if (scaled - (field.min ?? 0)) % by != 0 {
-            refuse(mut c, "wrong_step", "Not one of the allowed increments of ${decimal_text(by)}.", path)
+    // The product's increment is a multiple of the document's, so it is the one to report.
+    let by: Option<i64> = match limit_step(field, step.id, limits) {
+        .Some(n) => .Some(n),
+        .None => field.step,
+    }
+    if by is .Some(n) && n > 0 {
+        let from: i64 = scaled - (field.min ?? 0)
+        let own: i64 = field.step ?? n
+        if from % n != 0 || from % own != 0 {
+            refuse(mut c, "wrong_step", "Not one of the allowed increments of ${decimal_text(n)}.", path)
             return false
         }
     }
@@ -263,7 +289,7 @@ priv fn check_form(
             .None => true,
         }
         if empty {
-            if field.required && !off { missing(mut c, here) }
+            if field_required(step, field, limits) && !off { missing(mut c, here) }
             continue
         }
         if off {
@@ -433,7 +459,7 @@ pub fn check(
         }
         c.visible.push(step.id.clone())
         if !given {
-            if still_needed(mut c, step, facts) { missing(mut c, path) }
+            if still_needed(mut c, step, limits, facts) { missing(mut c, path) }
             c.known.answers.insert(step.id.clone(), .Absent)
             continue
         }

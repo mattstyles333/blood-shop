@@ -38,3 +38,51 @@ test "a refused value is reported once: a CYL out of range does not also say the
     let two = run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2,"right_cylinder":-9,"right_axis":90,"left_sphere":-2,"left_axis":90,"pd":63}}"#)
     assert problems(two) == "[out_of_range answers.rx.right_cylinder][rule_failed answers.rx.left_cylinder]"
 }
+
+fn limits_from(text: str) -> engine.ConfiguratorLimits needs { std.test.Asserts } {
+    try {
+        engine.configure.parse_limits(text)?
+    } catch {
+        engine.configure.DocFault { faults } => {
+            for f in faults { std.test.fail_msg("${f.path} ${f.code}") }
+            engine.ConfiguratorLimits.new()
+        },
+    }
+}
+
+fn limited(doc: engine.configure.Doc, limits: str, answers: str) -> engine.Configuration needs { std.test.Asserts } {
+    engine.configure.configure(doc, limits_from(limits), facts("GBP", 4000, 1), engine.PriceMap.new(), json_of(answers))
+}
+
+fn misfit(doc: engine.configure.Doc, limits: str) -> str needs { std.test.Asserts } {
+    let out: str = ""
+    for x in engine.configure.check_limits(doc, limits_from(limits)) { out.push("[${x.path} ${x.code}]") }
+    out
+}
+
+test "a product may set a coarser step: AO Vantage is made in 0.50 spheres, so -2.25 is refused" {
+    let doc = doc_of(EYEWEAR)
+    let half: str = r#"{"fields":{"rx.right_sphere":{"step":0.5},"rx.left_sphere":{"step":0.5}}}"#
+    let head: str = r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"left_sphere":-2,"pd":63,"right_sphere":"#
+    assert problems(limited(doc, half, "$head-2.25}}")) == "[wrong_step answers.rx.right_sphere]"
+    assert shown(limited(doc, half, "$head-2.5}}")) == "priced unit=4000 line=2000 total=6000 valid=true complete=true"
+    assert misfit(doc, r#"{"fields":{"rx.right_sphere":{"step":0.3}}}"#) == "[limits.fields.rx.right_sphere.step widens]"
+    assert misfit(doc, half) == ""
+}
+
+test "a product may require a field the document leaves optional, never the reverse" {
+    let doc = doc_of(EYEWEAR)
+    let need: str = r#"{"fields":{"rx.right_add":{"required":true}}}"#
+    let c = limited(doc, need, r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2,"left_sphere":-2,"pd":63}}"#)
+    assert problems(c) == "[required answers.rx.right_add]"
+    assert !c.complete
+    assert problems(limited(doc, r#"{"fields":{"rx.pd":{"required":true}}}"#, r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2,"left_sphere":-2,"right_pd":31.5,"left_pd":31.5}}"#)) == ""
+    let loose: str = r#"{"fields":{"rx.right_sphere":{"required":false}}}"#
+    let got: str = try {
+        let _ = engine.configure.parse_limits(loose)?
+        "accepted"
+    } catch {
+        engine.configure.DocFault { faults } => faults[0].code.clone(),
+    }
+    assert got == "widens"
+}

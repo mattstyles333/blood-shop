@@ -31,8 +31,16 @@ pub fn parse_limits(json: str) -> engine.ConfiguratorLimits fails { DocFault } {
                 let path: str = member_key(fields, i)
                 let .Some(bounds) = fields.get_view(path) else { continue }
                 let here: str = "limits.fields.$path"
-                if !check_object(mut f, bounds, here, ["min", "max"]) { continue }
+                if !check_object(mut f, bounds, here, ["min", "max", "step", "required"]) { continue }
+                let step: Option<i64> = decimal_at(mut f, bounds, here, "step")
+                if step is .Some(by) && by <= 0 { f.add("$here.step", "invalid_value", "Must be above 0.") }
+                let required: bool = bool_at(mut f, bounds, here, "required")
+                if member(bounds, "required") is .Some(_) && !required {
+                    f.add("$here.required", "widens", "Limits may require a field, never make it optional.")
+                }
                 out.fields.insert(path, engine.FieldLimit {
+                    step: step,
+                    required: required,
                     min: decimal_at(mut f, bounds, here, "min"),
                     max: decimal_at(mut f, bounds, here, "max"),
                 })
@@ -92,9 +100,12 @@ priv fn check_field_limit(mut f: Faults, doc: Doc, name: str, limit: engine.Fiel
         f.add(here, "unknown_id", "The step has no such field.")
         return
     }
-    if doc.steps[at].fields[i].kind != .Number {
+    if doc.steps[at].fields[i].kind != .Number && (limit.min.is_some() || limit.max.is_some() || limit.step.is_some()) {
         f.add(here, "wrong_kind", "Only a number field has bounds.")
         return
+    }
+    if limit.step is .Some(by) && doc.steps[at].fields[i].step is .Some(own) && by > 0 && by % own != 0 {
+        f.add("$here.step", "widens", "Must be a multiple of the document's increment.")
     }
     let low: Option<i64> = doc.steps[at].fields[i].min
     let high: Option<i64> = doc.steps[at].fields[i].max
