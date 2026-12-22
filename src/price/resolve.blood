@@ -1,0 +1,105 @@
+/// THE price resolver (contract section 4 Prices). Every amount a shopper sees comes from here; no
+/// other domain reads `price` or `config_price`.
+namespace price
+
+/// The context of this request. Call `kit.need_market` and `kit.need_currency` first.
+pub fn context() -> Context needs { kit.Ctx } fails { http.Answered } {
+    let store = kit.need_store()?
+    let .Some(market) = kit.Ctx.market() else { fail kit.refuse("internal", "No market was chosen.") }
+    let caller = kit.Ctx.caller()
+    let company: Option<str> = match caller.company {
+        .Some(member) => .Some(member.company_id.clone()),
+        .None => .None,
+    }
+    Context {
+        store_id: store,
+        market_id: market.id.clone(),
+        currency: kit.Ctx.currency() ?? market.currency.clone(),
+        base_currency: market.currency.clone(),
+        tax_inclusive: market.tax_inclusive,
+        sees: may_see(market.price_access, caller.customer_id.is_some(), company.is_some()),
+        company,
+        now: caller.now.clone(),
+    }
+}
+
+/// The context of a cart: its own company's prices, or the public ones when it has none. Whether
+/// they may be seen stays with the session.
+pub fn cart_context(move ctx: Context, move cart_company: Option<str>) -> Context {
+    ctx.company = cart_company
+    ctx
+}
+
+/// What to show when the caller may not see prices.
+pub fn hidden(ctx: Context) -> kit.Price { bare_price(kit.PriceStatus.SignIn, ctx.tax_inclusive) }
+
+/// The price of each row at its quantity, in the order asked, in one query whatever the number of
+/// rows. A variant no list prices is `unpriced`.
+pub fn rows(ctx: Context, wanted: Vec<Wanted>) -> Vec<kit.Price> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<kit.Price> = []
+    if !ctx.sees {
+        for _ in wanted { out.push(hidden(ctx)) }
+        return out
+    }
+    let ids: Vec<str> = []
+    let items: Vec<engine.PriceWanted> = []
+    for w in wanted {
+        ids.push(w.variant_id.clone())
+        items.push(engine.PriceWanted { item: w.variant_id.clone(), quantity: w.quantity })
+    }
+    let (source, money) = variant_rows(ctx, ids)?
+    try {
+        let lists = price_lists(source, money)?
+        for found in engine.price_lines(lists.view_of(), engine.PriceAccess.Public, shopper(), items.view_of())? {
+            out.push(wire_price(found, ctx.currency, ctx.tax_inclusive))
+        }
+    } catch {
+        _ => fail sql.Error.Decode,
+    }
+    out
+}
+
+/// The stored price of each product, in the order asked: `from` for a product with several prices
+/// or a configurator that must be filled in. One query. The same value `price_listed` sorts by.
+pub fn products(ctx: Context, product_ids: Vec<str>) -> Vec<kit.Price> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<kit.Price> = []
+    if !ctx.sees {
+        for _ in product_ids { out.push(hidden(ctx)) }
+        return out
+    }
+    let slots: Map<str, u64> = Map.new()
+    let held: Vec<ListedRow> = listed_rows(ctx, product_ids)?
+    for i in 0u64..held.len() { slots.insert(held[i].product_id.clone(), i) }
+    for id in product_ids {
+        match slots.lookup(id) {
+            .Some(i) => {
+                let row = held[i].clone()
+                let unit: Option<kit.Money> = match row.amount {
+                    .Some(a) => .Some(kit.money(a, ctx.currency)),
+                    .None => .None,
+                }
+                let compare: Option<kit.Money> = match row.compare_at {
+                    .Some(a) => .Some(kit.money(a, ctx.currency)),
+                    .None => .None,
+                }
+                let price = bare_price(listed_status(row.status), ctx.tax_inclusive)
+                price.unit = unit
+                price.compare_at = compare
+                price.min_quantity = row.min_quantity
+                out.push(price)
+            },
+            .None => out.push(bare_price(kit.PriceStatus.Unpriced, ctx.tax_inclusive)),
+        }
+    }
+    out
+}
+
+fn listed_status(text: str) -> kit.PriceStatus {
+    match text {
+        "priced" => kit.PriceStatus.Priced,
+        "from" => kit.PriceStatus.From,
+        "on_request" => kit.PriceStatus.OnRequest,
+        "sign_in" => kit.PriceStatus.SignIn,
+        _ => kit.PriceStatus.Unpriced,
+    }
+}

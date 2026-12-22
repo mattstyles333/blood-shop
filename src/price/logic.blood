@@ -1,0 +1,214 @@
+/// The rules between the stored rows and `engine`: values in, values out.
+namespace price
+
+/// Who may see the amounts of a market.
+pub fn may_see(access: kit.Access, signed_in: bool, in_company: bool) -> bool {
+    match access {
+        kit.Access.Public => true,
+        kit.Access.SignedIn => signed_in,
+        kit.Access.ApprovedCompany => signed_in && in_company,
+    }
+}
+
+/// One `price` or `config_price` row with its list.
+pub struct SourceRow {
+    /// Variant ID, or configurator price key.
+    pub item: str,
+    pub list: str,
+    pub priority: i64,
+    /// True for a list only companies may use.
+    pub for_companies: bool,
+    pub currency: str,
+    pub min_quantity: i64,
+    pub amount: Option<i64>,
+    pub compare_at: Option<i64>,
+    pub on_request: bool,
+}
+
+/// How the base currency becomes the wanted one.
+pub struct Exchange {
+    pub wanted: str,
+    pub base: str,
+    pub rate: engine.ExchangeRate,
+    pub rounding: engine.Rounding,
+}
+
+/// The market every list here is put in: the rows are already those of one market.
+priv const MARKET: str = "m"
+/// The company every list here is for: the rows are already those open to the buyer.
+priv const COMPANY: str = "c"
+
+/// The buyer the lists of `price_lists` are priced for.
+pub fn shopper() -> engine.PriceShopper {
+    engine.PriceShopper { market: MARKET, signed_in: true, company: .Some(COMPANY), now: 0 }
+}
+
+/// The engine's lists from rows already limited to the lists open to the buyer: each list settles
+/// on one ladder per item in the wanted currency (its own rows, else its base rows converted).
+pub fn price_lists(rows: Vec<SourceRow>, money: Exchange) -> Vec<engine.PriceList> fails { std.Overflow, engine.BadMoneyInput } {
+    let slots: Map<str, u64> = Map.new()
+    let heads: Vec<u64> = []
+    let held: Vec<Vec<engine.CurrencyPrice>> = []
+    for i in 0u64..rows.len() {
+        let slot: u64 = match slots.lookup(rows[i].list) {
+            .Some(s) => s,
+            .None => {
+                slots.insert(rows[i].list.clone(), held.len())
+                heads.push(i)
+                held.push([])
+                held.len() - 1u64
+            },
+        }
+        held[slot].push(engine.CurrencyPrice {
+            currency: rows[i].currency.clone(),
+            price: engine.PriceRow {
+                item: rows[i].item.clone(),
+                min_quantity: rows[i].min_quantity,
+                amount: rows[i].amount,
+                compare_at: rows[i].compare_at,
+                on_request: rows[i].on_request,
+            },
+        })
+    }
+    let out: Vec<engine.PriceList> = []
+    for slot in 0u64..held.len() {
+        let head = heads[slot]
+        out.push(engine.PriceList {
+            code: rows[head].list.clone(),
+            market: MARKET,
+            priority: rows[head].priority,
+            active: true,
+            companies: if rows[head].for_companies { .Some([COMPANY]) } else { .None },
+            starts_at: .None,
+            ends_at: .None,
+            rows: engine.ladder(held[slot].view_of(), money.wanted, money.base, money.rate, money.rounding)?,
+        })
+    }
+    out
+}
+
+pub fn status_of(status: engine.ListPriceStatus) -> kit.PriceStatus {
+    match status {
+        engine.ListPriceStatus.Priced => kit.PriceStatus.Priced,
+        engine.ListPriceStatus.SignIn => kit.PriceStatus.SignIn,
+        engine.ListPriceStatus.OnRequest => kit.PriceStatus.OnRequest,
+        engine.ListPriceStatus.Unpriced => kit.PriceStatus.Unpriced,
+    }
+}
+
+fn tax_of(inclusive: bool) -> kit.PriceTax {
+    if inclusive { kit.PriceTax.Included } else { kit.PriceTax.Excluded }
+}
+
+fn money_in(amount: Option<i64>, currency: str) -> Option<kit.Money> {
+    match amount {
+        .Some(a) => .Some(kit.money(a, currency)),
+        .None => .None,
+    }
+}
+
+/// A price with a status and no number.
+pub fn bare_price(move status: kit.PriceStatus, tax_inclusive: bool) -> kit.Price {
+    kit.Price { status, unit: .None, compare_at: .None, tax: tax_of(tax_inclusive), min_quantity: 1, breaks: [] }
+}
+
+/// What the engine found, as it goes over the wire.
+pub fn wire_price(found: engine.ListPrice, currency: str, tax_inclusive: bool) -> kit.Price {
+    let breaks: Vec<kit.PriceStep> = []
+    for b in found.breaks {
+        breaks.push(kit.PriceStep { min_quantity: b.min_quantity, status: status_of(b.status), unit: money_in(b.unit, currency) })
+    }
+    kit.Price {
+        status: status_of(found.status),
+        unit: money_in(found.unit, currency),
+        compare_at: money_in(found.compare_at, currency),
+        tax: tax_of(tax_inclusive),
+        min_quantity: found.min_quantity,
+        breaks,
+    }
+}
+
+/// The price of a product: what a list shows, sorts and filters by.
+pub struct FromPrice {
+    pub status: kit.PriceStatus,
+    pub amount: Option<i64>,
+    pub compare_at: Option<i64>,
+    pub min_quantity: i64,
+}
+
+/// The `from` of a product sold by its variants, given each variant's price at one unit: the lowest
+/// amount a variant has at its smallest quantity. `from` when variants differ, `priced` when every
+/// one is that amount; without any amount, `on_request` when some variant is, else `unpriced`.
+pub fn lowest(found: Vec<engine.ListPrice>) -> FromPrice {
+    let best: Option<i64> = .None
+    let compare: Option<i64> = .None
+    let smallest: i64 = 1
+    let amounts: u64 = 0u64
+    let differs = false
+    let asked = false
+    for one in found {
+        // A variant sold only from a higher quantity is priced at that quantity.
+        let unit: Option<i64> = one.unit
+        let status = one.status
+        if status is engine.ListPriceStatus.Unpriced && one.breaks.len() > 0u64 {
+            unit = one.breaks[0u64].unit
+            status = one.breaks[0u64].status
+        }
+        if status is engine.ListPriceStatus.OnRequest { asked = true }
+        let .Some(a) = unit else { continue }
+        amounts += 1u64
+        if best is .Some(b) && b != a { differs = true }
+        let wins: bool = match best {
+            .Some(b) => a < b,
+            .None => true,
+        }
+        if wins {
+            best = .Some(a)
+            compare = one.compare_at
+            smallest = one.min_quantity
+        }
+    }
+    match best {
+        .Some(a) => FromPrice {
+            status: if differs || amounts < found.len() { kit.PriceStatus.From } else { kit.PriceStatus.Priced },
+            amount: .Some(a),
+            compare_at: compare,
+            min_quantity: smallest,
+        },
+        .None => FromPrice {
+            status: if asked { kit.PriceStatus.OnRequest } else { kit.PriceStatus.Unpriced },
+            amount: .None,
+            compare_at: .None,
+            min_quantity: 1,
+        },
+    }
+}
+
+/// A list and the moments, in microseconds, it starts and stops applying.
+pub struct Window {
+    pub starts: Option<i64>,
+    pub ends: Option<i64>,
+}
+
+/// Whether a list with this window applies at `at`: its start included, its end not.
+pub fn open_at(window: Window, at: i64) -> bool {
+    if window.starts is .Some(from) && at < from { return false }
+    if window.ends is .Some(until) && at >= until { return false }
+    true
+}
+
+/// The moments after `now` at which some window opens or closes, earliest first, each once. Prices
+/// do not change between two of them.
+pub fn boundaries(windows: Vec<Window>, now: i64) -> Vec<i64> {
+    let all: Vec<i64> = []
+    for w in windows {
+        if w.starts is .Some(at) && at > now { all.push(at) }
+        if w.ends is .Some(at) && at > now { all.push(at) }
+    }
+    all.sort_by { a, b => a.cmp(b) }
+    let out: Vec<i64> = []
+    for at in all {
+        if out.len() == 0u64 || out[out.len() - 1u64] != at { out.push(at) }
+    }
+    out
+}
