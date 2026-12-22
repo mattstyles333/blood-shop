@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, MyStoreCredit, Settings, SettingsInput, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput } from "./types.ts";
+import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -74,47 +74,56 @@ export interface Shop {
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
   };
-  customers: {
+  translations: {
     /**
-     * A customer's store credit: balances and history, newest first.
+     * The texts of every resource in one language, with what each still needs. By default the
+     * missing and the stale ones, ordered by resource, key and path.
      *
-     * `GET /v1/admin/customers/{id}/credit`. Needs the secret key.
-     * @param id the customer's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * `GET /v1/admin/translations`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    credit(id: string, query?: {
-      /** entries per page, 1 to 100, default 20. */
+    list(query: {
+      /** the language, for example `fr` or `fr-CA`. */
+      locale: string;
+      /** only `missing`, `stale` or `translated` texts. */
+      status?: string;
+      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront. */
+      resource?: string;
+      /** page size, 1 to 100, default 20. */
       limit?: number;
-      /** `entries.page.next_cursor` of the page before. */
+      /** `page.next_cursor` of the page before. */
       cursor?: string;
-    }, options?: CallOptions): Promise<StoreCreditHistory>;
+    }, options?: CallOptions): Promise<TranslationEntryList>;
     /**
-     * Gives a customer store credit, or takes it away with a negative amount. Needs an
-     * `Idempotency-Key`: a repeat answers with the entry already made. Removing more than the
-     * balance, or any change for a deleted customer, is a `conflict`.
+     * Every translatable path of one resource, with its source text and translation.
      *
-     * `POST /v1/admin/customers/{id}/credit`. Needs the secret key.
-     * @param id the customer's ID.
+     * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
+     * @param locale the language.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
      */
-    change_credit(id: string, body: StoreCreditInput, options?: CallOptions): Promise<StoreCreditChanged>;
-  };
-  me: {
+    get(resource: string, key: string, locale: string, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
     /**
-     * The signed-in customer's store credit: balances and history, newest first.
+     * Replaces the translation of one resource in one language. Idempotent. A path left out is no
+     * longer translated; an empty `fields` removes the translation. Each text is taken as made from
+     * the source text of this moment. The store's own language is refused: change the resource.
      *
-     * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key as in `translations.get`.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    credit(query?: {
-      /** entries per page, 1 to 100, default 20. */
-      limit?: number;
-      /** `entries.page.next_cursor` of the page before. */
-      cursor?: string;
-    }, options?: CallOptions): Promise<MyStoreCredit>;
+    put(resource: string, key: string, locale: string, body: TranslationInput, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
   };
 }
 
@@ -132,11 +141,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
   },
-  customers: {
-    credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
-    change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
-  },
-  me: {
-    credit: {"method":"GET","path":"/v1/me/credit","query":true,"tokens":["customer"],"needs":[["customer"]]},
+  translations: {
+    list: {"method":"GET","path":"/v1/admin/translations","query":true},
+    get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
+    put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true},
   },
 };

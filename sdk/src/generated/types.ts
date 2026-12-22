@@ -278,151 +278,91 @@ export interface SettingsInput {
   checkout?: JsonValue;
 }
 
-/** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */
-export interface Money {
+/** Where a text stands. */
+export type TextStatus = "missing" | "stale" | "translated";
+
+/** One text of one resource in a listed language. */
+export interface TranslationEntry {
   /**
-   * Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
-   * @example 1999
+   * The kind of resource, for example `product`.
+   * @example "product"
    */
-  amount: number;
+  resource: string;
   /**
-   * ISO 4217.
-   * @example "GBP"
+   * The key to put it under.
+   * @example "oak-chair"
    */
-  currency: string;
+  key: string;
   /**
-   * The amount written for a shopper; show it as it is.
-   * @example "£19.99"
+   * The storefront's code when the page or menu is its own.
+   * @example "trade"
    */
-  display: string;
+  storefront: string | null;
+  /**
+   * Which text of the resource, for example `options.colour.label`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
 }
 
-/** What is left in one currency. */
-export interface StoreCreditBalance {
-  /**
-   * ISO 4217.
-   * @example "GBP"
-   */
-  currency: string;
-  /** Never below 0. */
-  balance: Money;
-}
-
-/** One movement of credit, as staff see it. Entries never change. */
-export interface StoreCreditEntry {
-  /**
-   * The entry's ID.
-   * @example "cent_0123456789abcdef"
-   */
-  id: string;
-  /**
-   * `issue`, `spend`, `return` or `remove`.
-   * @example "issue"
-   */
-  kind: string;
-  /** Always above 0; `kind` says which way. */
-  amount: Money;
-  /**
-   * Who did it: `staff`, `system` (credit given up on leaving) or a customer's ID.
-   * @example "staff"
-   */
-  actor: string;
-  /**
-   * Why.
-   * @example "Goodwill for a late parcel"
-   */
-  reason: string | null;
-  /**
-   * The `store_credit` payment of a spend.
-   * @example "pay_0123456789abcdef"
-   */
-  payment_id: string | null;
-  /**
-   * The refund of a return, or of credit issued instead of money.
-   * @example "rfd_0123456789abcdef"
-   */
-  refund_id: string | null;
-  /**
-   * When.
-   * Format: date-time.
-   * @example "2026-12-22T10:00:00+00:00"
-   */
-  created_at: DateTime;
-}
-
-export interface StoreCreditEntryList {
-  data: StoreCreditEntry[];
+export interface TranslationEntryList {
+  data: TranslationEntry[];
   page: PageInfo;
 }
 
-/** A customer's credit, for staff. */
-export interface StoreCreditHistory {
-  /** One per currency the customer ever had. */
-  balances: StoreCreditBalance[];
-  /** Newest first. */
-  entries: StoreCreditEntryList;
+/** One translatable text of a resource. */
+export interface TranslationText {
+  /**
+   * Which text, for example `seo.title`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
 }
 
-/** The body of `POST /v1/admin/customers/{id}/credit`. */
-export interface StoreCreditInput {
+/** A resource's texts in one language. */
+export interface Translation {
+  /** @example "product" */
+  resource: string;
+  /** @example "oak-chair" */
+  key: string;
   /**
-   * ISO 4217.
-   * @example "GBP"
+   * BCP 47, as stored.
+   * @example "fr"
    */
-  currency: string;
-  /**
-   * Minor units. Above 0 gives credit, below 0 removes it.
-   * @example 500
-   */
-  amount: number;
-  /**
-   * Why, for staff. The customer does not see it.
-   * @example "Goodwill for a late parcel"
-   */
-  reason: string;
+  locale: string;
+  /** Every translatable path of the resource, translated or not, by path. */
+  texts: TranslationText[];
 }
 
-/** What an admin change made. */
-export interface StoreCreditChanged {
-  /** The entry written. */
-  entry: StoreCreditEntry;
-  /** The balance in that currency now. */
-  balance: Money;
-}
-
-/** One movement, as its customer sees it. */
-export interface MyStoreCreditEntry {
+/** The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`. */
+export interface TranslationInput {
   /**
-   * The entry's ID.
-   * @example "cent_0123456789abcdef"
+   * Path to translated text, for example `title`.
+   * @example {"title":"Chaise en chêne","options.colour.label":"Couleur"}
    */
-  id: string;
-  /**
-   * `issue`, `spend`, `return` or `remove`.
-   * @example "spend"
-   */
-  kind: string;
-  /** Always above 0; `kind` says which way. */
-  amount: Money;
-  /**
-   * When.
-   * Format: date-time.
-   * @example "2026-12-22T10:00:00+00:00"
-   */
-  created_at: DateTime;
-}
-
-export interface MyStoreCreditEntryList {
-  data: MyStoreCreditEntry[];
-  page: PageInfo;
-}
-
-/** The signed-in customer's credit. */
-export interface MyStoreCredit {
-  /** One per currency the customer ever had. */
-  balances: StoreCreditBalance[];
-  /** Newest first. */
-  entries: MyStoreCreditEntryList;
+  fields: Record<string, string>;
 }
 
 /** Every `code` a refusal of this server can carry. */
@@ -443,8 +383,6 @@ export type ProblemCode =
   | "method_not_allowed"
   /** 409 Conflict. Read the resource again, then retry. */
   | "conflict"
-  /** 409 Not offered. This is not available here; choose another way. */
-  | "not_offered"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
