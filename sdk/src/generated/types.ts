@@ -44,6 +44,214 @@ export interface Problem {
   request_id: string;
 }
 
+export type StorefrontKind = "retail" | "trade" | "both";
+
+export interface StorefrontRef {
+  /**
+   * The storefront's code.
+   * @example "main"
+   */
+  code: string;
+  /** What it offers. */
+  kind: StorefrontKind;
+}
+
+export interface Logo {
+  /**
+   * An `https` address, or a path of the storefront starting with `/`.
+   * @example "https://shop.example.com/logo.svg"
+   */
+  url: string;
+  /**
+   * What a screen reader says.
+   * @example "Example Shop"
+   */
+  alt: string;
+  /**
+   * Pixels.
+   * @example 160
+   */
+  width: number;
+  /**
+   * Pixels.
+   * @example 40
+   */
+  height: number;
+}
+
+/** A font the device has, or a WOFF2 of the storefront's own. */
+export interface Font {
+  /**
+   * CSS family names.
+   * @example "Inter, system-ui"
+   */
+  family: string;
+  /**
+   * A `.woff2` on one of the storefront's `urls`.
+   * @example "https://shop.example.com/inter.woff2"
+   */
+  url: string | null;
+}
+
+/** A font the device has, or a WOFF2 of the storefront's own. */
+export interface FontInput {
+  /**
+   * CSS family names.
+   * @example "Inter, system-ui"
+   */
+  family: string;
+  /**
+   * A `.woff2` on one of the storefront's `urls`.
+   * @example "https://shop.example.com/inter.woff2"
+   */
+  url?: string | null;
+}
+
+export type CaseHead = "none" | "uppercase";
+
+/**
+ * The look of the pages. The names are the CSS variables; what is left out takes the page's
+ * default. Colours are `#rgb` or `#rrggbb`.
+ */
+export interface Brand {
+  logo: Logo | null;
+  /**
+   * Links and buttons.
+   * @example "#0f5c63"
+   */
+  accent: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#ffffff"
+   */
+  on_accent: string | null;
+  /**
+   * Text.
+   * @example "#1c2430"
+   */
+  ink: string | null;
+  /**
+   * Quieter text.
+   * @example "#535c6b"
+   */
+  muted: string | null;
+  /**
+   * The page.
+   * @example "#ffffff"
+   */
+  paper: string | null;
+  /**
+   * Panels on the page.
+   * @example "#f4f2ee"
+   */
+  wash: string | null;
+  /**
+   * Dividing lines.
+   * @example "#d5d1c9"
+   */
+  line: string | null;
+  /**
+   * Edges of fields.
+   * @example "#767d89"
+   */
+  edge: string | null;
+  /**
+   * The header.
+   * @example "#ffffff"
+   */
+  head_bg: string | null;
+  /**
+   * Text of the header.
+   * @example "#1c2430"
+   */
+  head_ink: string | null;
+  /**
+   * Corner radius.
+   * @example 4
+   */
+  radius_px: number | null;
+  font: Font | null;
+  font_head: Font | null;
+  /**
+   * CSS weight of headings.
+   * @example 700
+   */
+  weight_head: number | null;
+  case_head: CaseHead | null;
+}
+
+/**
+ * The look of the pages. The names are the CSS variables; what is left out takes the page's
+ * default. Colours are `#rgb` or `#rrggbb`.
+ */
+export interface BrandInput {
+  logo?: Logo | null;
+  /**
+   * Links and buttons.
+   * @example "#0f5c63"
+   */
+  accent?: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#ffffff"
+   */
+  on_accent?: string | null;
+  /**
+   * Text.
+   * @example "#1c2430"
+   */
+  ink?: string | null;
+  /**
+   * Quieter text.
+   * @example "#535c6b"
+   */
+  muted?: string | null;
+  /**
+   * The page.
+   * @example "#ffffff"
+   */
+  paper?: string | null;
+  /**
+   * Panels on the page.
+   * @example "#f4f2ee"
+   */
+  wash?: string | null;
+  /**
+   * Dividing lines.
+   * @example "#d5d1c9"
+   */
+  line?: string | null;
+  /**
+   * Edges of fields.
+   * @example "#767d89"
+   */
+  edge?: string | null;
+  /**
+   * The header.
+   * @example "#ffffff"
+   */
+  head_bg?: string | null;
+  /**
+   * Text of the header.
+   * @example "#1c2430"
+   */
+  head_ink?: string | null;
+  /**
+   * Corner radius.
+   * @example 4
+   */
+  radius_px?: number | null;
+  font?: FontInput | null;
+  font_head?: FontInput | null;
+  /**
+   * CSS weight of headings.
+   * @example 700
+   */
+  weight_head?: number | null;
+  case_head?: CaseHead | null;
+}
+
+/** How to reach the store. */
 export interface Contact {
   /**
    * Where shoppers write.
@@ -57,12 +265,18 @@ export interface Contact {
    */
   phone: string | null;
   /**
+   * Opening hours, as text.
+   * @example "Monday to Friday, 9 to 5"
+   */
+  hours: string | null;
+  /**
    * Postal address as one line.
    * @example "1 Example Street, London"
    */
   address: string | null;
 }
 
+/** How to reach the store. */
 export interface ContactInput {
   /**
    * Where shoppers write.
@@ -76,33 +290,340 @@ export interface ContactInput {
    */
   phone?: string | null;
   /**
+   * Opening hours, as text.
+   * @example "Monday to Friday, 9 to 5"
+   */
+  hours?: string | null;
+  /**
    * Postal address as one line.
    * @example "1 Example Street, London"
    */
   address?: string | null;
 }
 
+export type PolicyCode = "returns" | "delivery" | "privacy" | "terms" | "other";
+
+/** A link to one of the store's policy pages. */
 export interface Policy {
+  /** Which policy it is. */
+  code: PolicyCode;
   /**
-   * For example `returns`.
-   * @example "returns"
-   */
-  code: string;
-  /**
-   * Heading of the policy.
+   * Text of the link.
    * @example "Returns"
    */
   title: string;
   /**
-   * The text, in Markdown.
-   * @example "Return unused goods within 30 days."
+   * An `https` address, or a path of the storefront starting with `/`.
+   * @example "/pages/returns"
    */
-  body_markdown: string;
+  url: string;
 }
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
 
+/** A market as a shopper sees it. */
+export interface StoreMarket {
+  /**
+   * The code to send as `market`.
+   * @example "uk"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "United Kingdom"
+   */
+  name: string;
+  /**
+   * The currency of the market's own prices.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Every currency a shopper may choose, the market's own first.
+   * @example ["GBP","EUR"]
+   */
+  currencies: string[];
+  /**
+   * BCP 47 locale for dates and numbers.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Whether shown prices include tax.
+   * @example true
+   */
+  tax_inclusive: boolean;
+  /** Who sees prices. */
+  price_access: PriceAccess;
+  /**
+   * The market of a call that names none.
+   * @example true
+   */
+  is_default: boolean;
+}
+
+export interface StoreLocale {
+  /**
+   * The tag to send as `locale`.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * The language's name in itself.
+   * @example "Français"
+   */
+  name: string;
+  /**
+   * `ltr` or `rtl`.
+   * @example "ltr"
+   */
+  direction: string;
+}
+
+export interface Suggested {
+  /**
+   * A market's code.
+   * @example "fr"
+   */
+  market: string;
+  /**
+   * Its currency.
+   * @example "EUR"
+   */
+  currency: string;
+  /**
+   * The language of this reply.
+   * @example "fr"
+   */
+  locale: string;
+}
+
+export interface EngineRef {
+  /**
+   * Where to load it from.
+   * @example "/engine/0a1b.wasm"
+   */
+  url: string;
+  /**
+   * Its content hash.
+   * @example "0a1b"
+   */
+  hash: string;
+}
+
+/** What the storefront reads first: its own name, look and offer. */
+export interface Store {
+  /**
+   * The storefront's name.
+   * @example "Example Shop"
+   */
+  name: string;
+  /** Which storefront the key is of. */
+  storefront: StorefrontRef;
+  /**
+   * The time zone dates are shown in.
+   * @example "Europe/London"
+   */
+  timezone: string;
+  /** The look of the pages. */
+  brand: Brand;
+  /** How to reach the store. */
+  contact: Contact;
+  /** Links to terms, returns, privacy and the like. */
+  policies: Policy[];
+  /** The storefront's open markets, in its order. */
+  markets: StoreMarket[];
+  /** The languages it offers, its own first. */
+  locales: StoreLocale[];
+  /** What to offer this visitor; only when `country` was sent. */
+  suggested: Suggested | null;
+  /** The cart engine for the page; null while the server serves none. */
+  engine: EngineRef | null;
+  /**
+   * Payment methods the checkout offers.
+   * @example ["test"]
+   */
+  payment_methods: string[];
+  /**
+   * What this store can do.
+   * @example ["configurators"]
+   */
+  capabilities: string[];
+}
+
+export type StorefrontStatus = "active" | "disabled";
+
+export type SignUp = "open" | "invite_only";
+
+/** What a storefront says differently from the store's settings, field by field. */
+export interface StorefrontSettings {
+  contact: Contact | null;
+  /** Replaces the store's links when not empty. */
+  policies: Policy[];
+  brand: Brand | null;
+  /**
+   * Free-form checkout switches.
+   * @example {"enabled":true}
+   */
+  checkout: JsonValue;
+}
+
+/** What a storefront says differently from the store's settings, field by field. */
+export interface StorefrontSettingsInput {
+  contact?: ContactInput | null;
+  /** Replaces the store's links when not empty. */
+  policies?: Policy[];
+  brand?: BrandInput | null;
+  /**
+   * Free-form checkout switches.
+   * @example {"enabled":true}
+   */
+  checkout?: JsonValue;
+}
+
+/** One site or channel of the store. */
+export interface Storefront {
+  /**
+   * The store's own name for it.
+   * @example "trade"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "Example Trade"
+   */
+  name: string;
+  kind: StorefrontKind;
+  /** A disabled one refuses its publishable keys. */
+  status: StorefrontStatus;
+  /**
+   * The origins it is served from, the main one first.
+   * @example ["https://trade.example.com"]
+   */
+  urls: string[];
+  /**
+   * BCP 47, its own language first.
+   * @example ["en-GB","fr"]
+   */
+  locales: string[];
+  /**
+   * Market codes, in the order shown.
+   * @example ["uk"]
+   */
+  markets: string[];
+  /**
+   * The market of a call that names none.
+   * @example "uk"
+   */
+  default_market: string | null;
+  /** Whether anybody may sign up. */
+  sign_up: SignUp;
+  settings: StorefrontSettings;
+}
+
+export interface PageInfo {
+  /** Pass as `cursor` for the next page. */
+  next_cursor: string | null;
+  /** Whether there is a next page. */
+  has_more: boolean;
+  /** How many rows match in all; `null` where the list does not count them. */
+  total: number | null;
+}
+
+export interface StorefrontList {
+  data: Storefront[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/storefronts/{code}`. The whole storefront. */
+export interface StorefrontInput {
+  /**
+   * The name a shopper sees.
+   * @example "Example Trade"
+   */
+  name: string;
+  kind?: StorefrontKind;
+  status?: StorefrontStatus;
+  /**
+   * The origins it is served from, the main one first.
+   * @example ["https://trade.example.com"]
+   */
+  urls?: string[];
+  /**
+   * BCP 47, its own language first.
+   * @example ["en-GB","fr"]
+   */
+  locales?: string[];
+  /**
+   * Market codes, in the order shown.
+   * @example ["uk"]
+   */
+  markets: string[];
+  /**
+   * One of `markets`; the first of them when left out.
+   * @example "uk"
+   */
+  default_market?: string | null;
+  sign_up?: SignUp;
+  settings?: StorefrontSettingsInput;
+}
+
 export type MarketStatus = "active" | "disabled";
+
+/** A further currency of a market, converted from the market's own prices. */
+export interface MarketCurrency {
+  /**
+   * ISO 4217.
+   * @example "EUR"
+   */
+  currency: string;
+  /**
+   * Units of this currency for one of the market's, up to ten decimals.
+   * @example "1.17"
+   */
+  rate: string;
+  /**
+   * Converted prices go to the nearest multiple of this many minor units...
+   * @example 100
+   */
+  round_to: number;
+  /**
+   * ...less this many.
+   * @example 1
+   */
+  ending: number;
+  status: MarketStatus;
+}
+
+/** A further currency of a market, converted from the market's own prices. */
+export interface MarketCurrencyInput {
+  /**
+   * ISO 4217.
+   * @example "EUR"
+   */
+  currency: string;
+  /**
+   * Units of this currency for one of the market's, up to ten decimals.
+   * @example "1.17"
+   */
+  rate: string;
+  /**
+   * Converted prices go to the nearest multiple of this many minor units...
+   * @example 100
+   */
+  round_to?: number;
+  /**
+   * ...less this many.
+   * @example 1
+   */
+  ending?: number;
+  status?: MarketStatus;
+}
 
 /** A market: a currency, its countries and how prices are shown there. */
 export interface Market {
@@ -145,45 +666,8 @@ export interface Market {
   is_default: boolean;
   /** A disabled market is not offered. */
   status: MarketStatus;
-}
-
-/** What the storefront reads first. */
-export interface Store {
-  /**
-   * The store's name.
-   * @example "Example Shop"
-   */
-  name: string;
-  /**
-   * Free-form brand values.
-   * @example {"accent":"#0a6c5b"}
-   */
-  brand: JsonValue;
-  /** How to reach the store. */
-  contact: Contact;
-  /** Terms, returns, privacy and the like. */
-  policies: Policy[];
-  /** The active markets. */
-  markets: Market[];
-  /**
-   * Payment methods the checkout offers.
-   * @example ["test"]
-   */
-  payment_methods: string[];
-  /**
-   * What this store can do.
-   * @example ["configurators"]
-   */
-  capabilities: string[];
-}
-
-export interface PageInfo {
-  /** Pass as `cursor` for the next page. */
-  next_cursor: string | null;
-  /** Whether there is a next page. */
-  has_more: boolean;
-  /** How many rows match in all; `null` where the list does not count them. */
-  total: number | null;
+  /** Further currencies. */
+  currencies: MarketCurrency[];
 }
 
 export interface MarketList {
@@ -230,6 +714,8 @@ export interface MarketInput {
   is_default?: boolean;
   /** A disabled market is not offered. */
   status?: MarketStatus;
+  /** Further currencies; one left out is removed. */
+  currencies?: MarketCurrencyInput[];
 }
 
 /** The store's working week, from which arrival dates are promised. Days are 1 (Monday) to 7. */
@@ -287,15 +773,17 @@ export interface Settings {
    * @example "Example Shop"
    */
   name: string;
+  /**
+   * The time zone dates are shown in, an IANA name.
+   * @example "Europe/London"
+   */
+  timezone: string;
   /** How to reach the store. */
   contact: Contact;
-  /** Terms, returns, privacy and the like. */
+  /** Links to terms, returns, privacy and the like. */
   policies: Policy[];
-  /**
-   * Free-form brand values the storefront reads.
-   * @example {"accent":"#0a6c5b"}
-   */
-  brand: JsonValue;
+  /** The look of the pages. */
+  brand: Brand;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}
@@ -312,15 +800,17 @@ export interface SettingsInput {
    * @example "Example Shop"
    */
   name: string;
+  /**
+   * An IANA time zone name; left out, it stays as it is.
+   * @example "Europe/London"
+   */
+  timezone?: string | null;
   /** How to reach the store. */
   contact?: ContactInput;
-  /** Terms, returns, privacy and the like. */
+  /** Links to terms, returns, privacy and the like. */
   policies?: Policy[];
-  /**
-   * Free-form brand values the storefront reads.
-   * @example {"accent":"#0a6c5b"}
-   */
-  brand?: JsonValue;
+  /** The look of the pages. */
+  brand?: BrandInput | null;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}

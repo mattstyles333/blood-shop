@@ -6,9 +6,28 @@ namespace store
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Store")
 pub service Api {
-    /// The store: name, brand, contact, policies, markets, payment methods and capabilities.
+    /// The storefront: name, brand, contact, policies, markets, languages and payment methods.
+    /// - `country`: the visitor's ISO-3166 alpha-2 country, for `suggested`.
+    /// - `locale`: the language to answer in; else `Accept-Language`.
     @http.get(path: "/store")
-    fn store_get() -> Store fails { http.Answered }
+    fn store_get(country: Option<str>, locale: Option<str>) -> Store fails { http.Answered }
+
+    /// The store's storefronts, by code.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/storefronts")
+    fn storefronts_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Storefront> fails { http.Answered }
+
+    /// One storefront.
+    /// - `code`: the storefront's code.
+    @http.get(path: "/admin/storefronts/{code}")
+    fn storefronts_get(code: str) -> Storefront fails { http.Answered }
+
+    /// Creates or replaces a storefront. Idempotent. 409 when an active one would have no open
+    /// market.
+    /// - `code`: the storefront's code.
+    @http.put(path: "/admin/storefronts/{code}")
+    fn storefronts_put(code: str, input: StorefrontInput) -> Storefront fails { http.Answered }
 
     /// The store's markets, by code.
     /// - `limit`: page size, 1 to 100, default 20.
@@ -21,12 +40,13 @@ pub service Api {
     @http.get(path: "/admin/markets/{code}")
     fn markets_get(code: str) -> Market fails { http.Answered }
 
-    /// Creates or replaces a market. Idempotent.
+    /// Creates or replaces a market. Idempotent. 409 when switching it off would leave an active
+    /// storefront with no open market.
     /// - `code`: the market's code.
     @http.put(path: "/admin/markets/{code}")
     fn markets_put(code: str, input: MarketInput) -> Market fails { http.Answered }
 
-    /// Removes a market.
+    /// Removes a market. 409 while it is a storefront's default, only or last open market.
     /// - `code`: the market's code.
     @http.delete(path: "/admin/markets/{code}")
     fn markets_delete(code: str) fails { http.Answered }
@@ -68,6 +88,8 @@ pub struct Market {
     pub is_default: bool,
     /// A disabled market is not offered.
     pub status: MarketStatus,
+    /// Further currencies.
+    pub currencies: Vec<MarketCurrency> = [],
 }
 
 @derive(std.Json, kit.Shape, Eq)
@@ -111,32 +133,8 @@ pub struct MarketInput {
     pub is_default: bool = false,
     /// A disabled market is not offered.
     pub status: MarketStatus = MarketStatus.Active,
-}
-
-@derive(std.Json, kit.Shape)
-pub struct Contact {
-    /// Where shoppers write.
-    @kit.Shape(example: "hello@example.com", format: "email")
-    pub email: Option<str> = .None,
-    /// As it should be shown.
-    @kit.Shape(example: "+44 20 7946 0000")
-    pub phone: Option<str> = .None,
-    /// Postal address as one line.
-    @kit.Shape(example: "1 Example Street, London")
-    pub address: Option<str> = .None,
-}
-
-@derive(std.Json, kit.Shape)
-pub struct Policy {
-    /// For example `returns`.
-    @kit.Shape(example: "returns")
-    pub code: str,
-    /// Heading of the policy.
-    @kit.Shape(example: "Returns")
-    pub title: str,
-    /// The text, in Markdown.
-    @kit.Shape(example: "Return unused goods within 30 days.")
-    pub body_markdown: str,
+    /// Further currencies; one left out is removed.
+    pub currencies: Vec<MarketCurrency> = [],
 }
 
 /// The store's working week, from which arrival dates are promised. Days are 1 (Monday) to 7.
@@ -162,13 +160,15 @@ pub struct Settings {
     /// The store's name.
     @kit.Shape(example: "Example Shop")
     pub name: str,
+    /// The time zone dates are shown in, an IANA name.
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
     /// How to reach the store.
     pub contact: Contact,
-    /// Terms, returns, privacy and the like.
+    /// Links to terms, returns, privacy and the like.
     pub policies: Vec<Policy> = [],
-    /// Free-form brand values the storefront reads.
-    @kit.Shape(example: "{\"accent\":\"#0a6c5b\"}")
-    pub brand: kit.Json,
+    /// The look of the pages.
+    pub brand: Brand,
     /// Free-form checkout switches.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: kit.Json,
@@ -182,13 +182,15 @@ pub struct SettingsInput {
     /// The store's name.
     @kit.Shape(example: "Example Shop")
     pub name: str,
+    /// An IANA time zone name; left out, it stays as it is.
+    @kit.Shape(example: "Europe/London")
+    pub timezone: Option<str> = .None,
     /// How to reach the store.
     pub contact: Contact = Contact {},
-    /// Terms, returns, privacy and the like.
+    /// Links to terms, returns, privacy and the like.
     pub policies: Vec<Policy> = [],
-    /// Free-form brand values the storefront reads.
-    @kit.Shape(example: "{\"accent\":\"#0a6c5b\"}")
-    pub brand: Option<kit.Json> = .None,
+    /// The look of the pages.
+    pub brand: Option<Brand> = .None,
     /// Free-form checkout switches.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: Option<kit.Json> = .None,
@@ -196,25 +198,216 @@ pub struct SettingsInput {
     pub dispatch: Option<DispatchSettings> = .None,
 }
 
-/// What the storefront reads first.
+/// What the storefront reads first: its own name, look and offer.
 @derive(std.Json, kit.Shape)
 pub struct Store {
-    /// The store's name.
+    /// The storefront's name.
     @kit.Shape(example: "Example Shop")
     pub name: str,
-    /// Free-form brand values.
-    @kit.Shape(example: "{\"accent\":\"#0a6c5b\"}")
-    pub brand: kit.Json,
+    /// Which storefront the key is of.
+    pub storefront: StorefrontRef,
+    /// The time zone dates are shown in.
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    /// The look of the pages.
+    pub brand: Brand,
     /// How to reach the store.
     pub contact: Contact,
-    /// Terms, returns, privacy and the like.
+    /// Links to terms, returns, privacy and the like.
     pub policies: Vec<Policy>,
-    /// The active markets.
-    pub markets: Vec<Market>,
+    /// The storefront's open markets, in its order.
+    pub markets: Vec<StoreMarket>,
+    /// The languages it offers, its own first.
+    pub locales: Vec<StoreLocale>,
+    /// What to offer this visitor; only when `country` was sent.
+    pub suggested: Option<Suggested> = .None,
+    /// The cart engine for the page; null while the server serves none.
+    pub engine: Option<EngineRef> = .None,
     /// Payment methods the checkout offers.
     @kit.Shape(example: "[\"test\"]")
     pub payment_methods: Vec<str>,
     /// What this store can do.
     @kit.Shape(example: "[\"configurators\"]")
     pub capabilities: Vec<str>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct StorefrontRef {
+    /// The storefront's code.
+    @kit.Shape(example: "main")
+    pub code: str,
+    /// What it offers.
+    pub kind: StorefrontKind,
+}
+
+/// A market as a shopper sees it.
+@derive(std.Json, kit.Shape)
+pub struct StoreMarket {
+    /// The code to send as `market`.
+    @kit.Shape(example: "uk")
+    pub code: str,
+    /// The name a shopper sees.
+    @kit.Shape(example: "United Kingdom")
+    pub name: str,
+    /// The currency of the market's own prices.
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Every currency a shopper may choose, the market's own first.
+    @kit.Shape(example: "[\"GBP\",\"EUR\"]")
+    pub currencies: Vec<str>,
+    /// BCP 47 locale for dates and numbers.
+    @kit.Shape(example: "en-GB")
+    pub locale: str,
+    /// ISO-3166 alpha-2 codes.
+    @kit.Shape(example: "[\"GB\"]")
+    pub countries: Vec<str>,
+    /// Whether shown prices include tax.
+    @kit.Shape(example: "true")
+    pub tax_inclusive: bool,
+    /// Who sees prices.
+    pub price_access: PriceAccess,
+    /// The market of a call that names none.
+    @kit.Shape(example: "true")
+    pub is_default: bool,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct StoreLocale {
+    /// The tag to send as `locale`.
+    @kit.Shape(example: "fr")
+    pub locale: str,
+    /// The language's name in itself.
+    @kit.Shape(example: "Français")
+    pub name: str,
+    /// `ltr` or `rtl`.
+    @kit.Shape(example: "ltr")
+    pub direction: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct Suggested {
+    /// A market's code.
+    @kit.Shape(example: "fr")
+    pub market: str,
+    /// Its currency.
+    @kit.Shape(example: "EUR")
+    pub currency: str,
+    /// The language of this reply.
+    @kit.Shape(example: "fr")
+    pub locale: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct EngineRef {
+    /// Where to load it from.
+    @kit.Shape(example: "/engine/0a1b.wasm")
+    pub url: str,
+    /// Its content hash.
+    @kit.Shape(example: "0a1b")
+    pub hash: str,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum StorefrontKind {
+    Retail,
+    Trade,
+    Both,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum StorefrontStatus {
+    Active,
+    Disabled,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum SignUp {
+    Open,
+    InviteOnly,
+}
+
+/// What a storefront says differently from the store's settings, field by field.
+@derive(std.Json, kit.Shape)
+pub struct StorefrontSettings {
+    pub contact: Option<Contact> = .None,
+    /// Replaces the store's links when not empty.
+    pub policies: Vec<Policy> = [],
+    pub brand: Option<Brand> = .None,
+    /// Free-form checkout switches.
+    @kit.Shape(example: "{\"enabled\":true}")
+    pub checkout: Option<kit.Json> = .None,
+}
+
+/// One site or channel of the store.
+@derive(std.Json, kit.Shape)
+pub struct Storefront {
+    /// The store's own name for it.
+    @kit.Shape(example: "trade")
+    pub code: str,
+    /// The name a shopper sees.
+    @kit.Shape(example: "Example Trade")
+    pub name: str,
+    pub kind: StorefrontKind,
+    /// A disabled one refuses its publishable keys.
+    pub status: StorefrontStatus,
+    /// The origins it is served from, the main one first.
+    @kit.Shape(example: "[\"https://trade.example.com\"]")
+    pub urls: Vec<str>,
+    /// BCP 47, its own language first.
+    @kit.Shape(example: "[\"en-GB\",\"fr\"]")
+    pub locales: Vec<str>,
+    /// Market codes, in the order shown.
+    @kit.Shape(example: "[\"uk\"]")
+    pub markets: Vec<str>,
+    /// The market of a call that names none.
+    @kit.Shape(example: "uk")
+    pub default_market: Option<str> = .None,
+    /// Whether anybody may sign up.
+    pub sign_up: SignUp,
+    pub settings: StorefrontSettings,
+}
+
+/// The body of `PUT /v1/admin/storefronts/{code}`. The whole storefront.
+@derive(std.Json, kit.Shape)
+pub struct StorefrontInput {
+    /// The name a shopper sees.
+    @kit.Shape(example: "Example Trade")
+    pub name: str,
+    pub kind: StorefrontKind = StorefrontKind.Both,
+    pub status: StorefrontStatus = StorefrontStatus.Active,
+    /// The origins it is served from, the main one first.
+    @kit.Shape(example: "[\"https://trade.example.com\"]")
+    pub urls: Vec<str> = [],
+    /// BCP 47, its own language first.
+    @kit.Shape(example: "[\"en-GB\",\"fr\"]")
+    pub locales: Vec<str> = [],
+    /// Market codes, in the order shown.
+    @kit.Shape(example: "[\"uk\"]")
+    pub markets: Vec<str>,
+    /// One of `markets`; the first of them when left out.
+    @kit.Shape(example: "uk")
+    pub default_market: Option<str> = .None,
+    pub sign_up: SignUp = SignUp.Open,
+    pub settings: StorefrontSettings = StorefrontSettings {},
+}
+
+/// A further currency of a market, converted from the market's own prices.
+@derive(std.Json, kit.Shape)
+pub struct MarketCurrency {
+    /// ISO 4217.
+    @kit.Shape(example: "EUR")
+    pub currency: str,
+    /// Units of this currency for one of the market's, up to ten decimals.
+    @kit.Shape(example: "1.17")
+    pub rate: str,
+    /// Converted prices go to the nearest multiple of this many minor units...
+    @kit.Shape(example: "100")
+    pub round_to: u32 = 1u32,
+    /// ...less this many.
+    @kit.Shape(example: "1")
+    pub ending: u32 = 0u32,
+    pub status: MarketStatus = MarketStatus.Active,
 }
