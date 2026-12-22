@@ -53,7 +53,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
     for part in details(lang, l) { more.push(part.clone()) }
     if l.reference is .Some(r) { more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(r)])) }
     match v.edit {
-        .Some(post) => more.push(quantity(lang, post, l.id, l.title, l.quantity)),
+        .Some(post) => more.push(quantity(lang, post, l.id, l.title, l.quantity, l.max_quantity)),
         .None => more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")]))])),
     }
     cart.html.el("li", [cart.html.attr("class", "line"), cart.html.attr("id", "line-${l.id}"), cart.html.attr("data-line", l.id)], [
@@ -123,7 +123,7 @@ priv fn details(lang: cart.words.Lang, l: cart.types.Line) -> Vec<cart.html.Html
     out.push(cart.html.el("dl", [cart.html.attr("class", "cfg")], first))
     if n > 2u64 {
         out.push(cart.html.el("details", [], [
-            cart.html.el("summary", [], [cart.html.text(cart.words.filled(lang, .LineMore, [("n", "${n - 2u64}")]))]),
+            cart.html.el("summary", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, (n - 2u64).to_i64(), .LineMoreOne, .LineMore), [("n", "${n - 2u64}")]))]),
             cart.html.el("dl", [cart.html.attr("class", "cfg")], rest),
         ]))
     }
@@ -132,18 +132,22 @@ priv fn details(lang: cart.words.Lang, l: cart.types.Line) -> Vec<cart.html.Html
 
 /// The quantity of one line. Without JavaScript a field and Update; with it − field +, in the
 /// same place and height.
-pub fn quantity(lang: cart.words.Lang, post: Post, line_id: str, title: str, n: i64) -> cart.html.Html {
+pub fn quantity(lang: cart.words.Lang, post: Post, line_id: str, title: str, n: i64, max: Option<i64>) -> cart.html.Html {
     let id: str = "q-$line_id"
     let hidden: Vec<(str, str)> = [("line_id", line_id.clone())]
     for h in post.hidden { hidden.push(h.clone()) }
     let less: Vec<cart.html.Attr> = [cart.html.attr("type", "button"), cart.html.attr("class", "step js"), cart.html.attr("data-step", "-1"), cart.html.attr("aria-label", "${cart.words.word(lang, .QtyLess)}, $title")]
     if n <= 1i64 { less.push(cart.html.attr("aria-disabled", "true")) }
+    let more: Vec<cart.html.Attr> = [cart.html.attr("type", "button"), cart.html.attr("class", "step js"), cart.html.attr("data-step", "1"), cart.html.attr("aria-label", "${cart.words.word(lang, .QtyMore)}, $title")]
+    if max is .Some(most) {
+        if n >= most { more.push(cart.html.attr("aria-disabled", "true")) }
+    }
     form(Post { action: post.action.clone(), operation: post.operation.clone(), hidden: hidden }, "qty", [
         cart.html.el("label", [cart.html.attr("for", id)], [cart.html.text("${cart.words.word(lang, .Qty)} "), spoken(title)]),
         cart.html.el("span", [cart.html.attr("class", "stepper")], [
             cart.html.el("button", less, [cart.html.text("−")]),
             cart.html.el("input", [cart.html.attr("id", id), cart.html.attr("name", "quantity"), cart.html.attr("type", "text"), cart.html.attr("inputmode", "numeric"), cart.html.attr("pattern", "[0-9]*"), cart.html.attr("autocomplete", "off"), cart.html.attr("value", "$n")], []),
-            cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "step js"), cart.html.attr("data-step", "1"), cart.html.attr("aria-label", "${cart.words.word(lang, .QtyMore)}, $title")], [cart.html.text("+")]),
+            cart.html.el("button", more, [cart.html.text("+")]),
         ]),
         cart.html.el("button", [cart.html.attr("class", "mini-b plain"), cart.html.attr("name", "do"), cart.html.attr("value", "update")], [cart.html.text(cart.words.word(lang, .Update)), spoken(" $title")]),
         button(Button { label: cart.words.word(lang, .Remove), look: .Text, sends: .Some(("do", "remove")), object: title.clone() }),
@@ -171,7 +175,7 @@ pub fn line_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
     let long = sample_line("long", "Rowan frame with varifocal lenses")
     long.options.push(cart.types.LineOption { label: "Lens type", value: "Varifocal, wide reading area" })
     long.options.push(cart.types.LineOption { label: "Thickness", value: "1.67 thin" })
-    long.image = .Some(cart.types.Media { url: "data:image/svg+xml,", alt: "", width: .Some(64), height: .Some(40), kind: .Image })
+    long.image = .Some(cart.types.Media { url: "frame.svg", alt: "", width: .Some(128), height: .Some(80), kind: .Image })
     let changed = sample_line("changed", "Lens cloth, pack of 3")
     changed.was = .Some(cart.types.Was { unit: .Some(gbp(500, "£5.00")), subtotal: .Some(gbp(500, "£5.00")) })
     changed.unit = .Some(gbp(600, "£6.00"))
@@ -186,10 +190,14 @@ pub fn line_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
     gated.total = .None
     gated.unit = .None
     let kept = sample_line("kept", "Rowan frame")
+    let most = sample_line("most", "Last two frames")
+    most.quantity = 2
+    most.max_quantity = .Some(2)
     [
         ("configured, long", alone(line(lang, LineView { line: long, edit: .Some(edit.clone()) }))),
         ("price moved", alone(line(lang, LineView { line: changed, edit: .Some(edit.clone()) }))),
         ("sold out", alone(line(lang, LineView { line: sold, edit: .Some(edit.clone()) }))),
+        ("at the most that can be had", alone(line(lang, LineView { line: most, edit: .Some(edit.clone()) }))),
         ("on request", alone(line(lang, LineView { line: asked, edit: .Some(edit) }))),
         ("sign in to see", alone(line(lang, LineView { line: gated, why: .SignIn }))),
         ("on an order", alone(line(lang, LineView { line: kept }))),

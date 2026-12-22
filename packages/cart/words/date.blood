@@ -1,0 +1,80 @@
+/// A date and a time as a shopper reads them. The API's times carry the shop's own offset
+/// (`2026-07-01T15:04:00+01:00`), so both are read from the characters and nothing is converted.
+/// Text that is not such a date is shown as it came.
+namespace cart.words
+
+/// The date of `text`, a date or a time: "1 July 2026". With `today` (a date, `2026-07-01`) that
+/// day and the next are "today" and "tomorrow".
+pub fn date(lang: Lang, text: str, today: Option<str>) -> str {
+    let .Some(d) = read_day(text) else { return text.clone() }
+    if today is .Some(t) {
+        if read_day(t) is .Some(now) {
+            if d == now { return word(lang, .DateToday) }
+            if d == day_after(now) { return word(lang, .DateTomorrow) }
+        }
+    }
+    let (year, month, day) = d
+    let name: str = month_name(lang, month)
+    match lang {
+        .En => "$day $name $year",
+        .Fr => if day == 1u64 { "1er $name $year" } else { "$day $name $year" },
+        .De => "$day. $name $year",
+    }
+}
+
+/// The date and the time of `text`: "1 July 2026 at 15:04".
+pub fn date_time(lang: Lang, text: str, today: Option<str>) -> str {
+    let d: str = date(lang, text, today)
+    let .Some(t) = time(text) else { return d }
+    filled(lang, .DateAt, [("d", d), ("t", t)])
+}
+
+/// The time of `text` as written there, `15:04`.
+pub fn time(text: str) -> Option<str> {
+    if text.len() < 16u64 || text.byte(10) != 84u8 || text.byte(13) != 58u8 { return .None }
+    let .Some(_) = number(text, 11u64, 13u64) else { return .None }
+    let .Some(_) = number(text, 14u64, 16u64) else { return .None }
+    .Some(text[11u64..16u64].clone())
+}
+
+priv fn read_day(text: str) -> Option<(u64, u64, u64)> {
+    if text.len() < 10u64 || text.byte(4) != 45u8 || text.byte(7) != 45u8 { return .None }
+    let .Some(year) = number(text, 0u64, 4u64) else { return .None }
+    let .Some(month) = number(text, 5u64, 7u64) else { return .None }
+    let .Some(day) = number(text, 8u64, 10u64) else { return .None }
+    if month < 1u64 || month > 12u64 || day < 1u64 || day > days_in(year, month) { return .None }
+    .Some((year, month, day))
+}
+
+priv fn number(text: str, from: u64, to: u64) -> Option<u64> {
+    let n: u64 = 0u64
+    for i in from..to {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10u64 + (b - 48u8).to_u64()
+    }
+    .Some(n)
+}
+
+priv fn days_in(year: u64, month: u64) -> u64 {
+    match month {
+        2 => if year % 4u64 == 0u64 && (year % 100u64 != 0u64 || year % 400u64 == 0u64) { 29u64 } else { 28u64 },
+        4 | 6 | 9 | 11 => 30u64,
+        _ => 31u64,
+    }
+}
+
+priv fn day_after(d: (u64, u64, u64)) -> (u64, u64, u64) {
+    let (year, month, day) = d
+    if day < days_in(year, month) { return (year, month, day + 1u64) }
+    if month < 12u64 { return (year, month + 1u64, 1u64) }
+    (year + 1u64, 1u64, 1u64)
+}
+
+priv fn month_name(lang: Lang, month: u64) -> str {
+    let key: Key = match month {
+        1 => .Month1, 2 => .Month2, 3 => .Month3, 4 => .Month4, 5 => .Month5, 6 => .Month6,
+        7 => .Month7, 8 => .Month8, 9 => .Month9, 10 => .Month10, 11 => .Month11, _ => .Month12,
+    }
+    word(lang, key)
+}
