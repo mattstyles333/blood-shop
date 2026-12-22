@@ -1,0 +1,194 @@
+# Running bloodshop
+
+**Read this first.** bloodshop is written in Blood 0.0.19, a pre-alpha language. The compiler,
+its standard library and its TLS and Postgres packages are young and unaudited, and they change
+without backward compatibility. For you that means:
+
+- A fault can stop the whole server process (a panic or a failed overflow check is not caught).
+  Docker starts it again; requests in flight are lost.
+- A newer Blood will not build this code unchanged. The image pins 0.0.19 by checksum.
+- TLS never runs inside the server: Caddy does it, in and out.
+- Do not put money or personal data you cannot afford to lose behind it without your own review.
+
+## What runs
+
+`deploy/compose.yaml` starts these on one machine:
+
+| Service | Does |
+|---|---|
+| `init` | makes the database password and `TOKEN_SECRET` on the first start, then exits |
+| `db` | Postgres 17, on a private network with no published port |
+| `migrate` | applies `migrations/`, then exits; `app` waits for it |
+| `app` | the server, as an unprivileged user with a read-only file system |
+| `caddy` | TLS in front of the server, the only published ports |
+| `egress` | adds TLS to outgoing calls; refuses every host that is not listed |
+| `backup` | one `pg_dump` a day, the newest 14 kept |
+
+`app` is on internal networks only: it cannot reach the internet except through `egress`.
+
+## Start
+
+You need x86-64 Linux (a CPU from about 2009 or later), Docker, and Compose 2.24 or newer. The
+build downloads Blood and its packages from GitHub.
+
+```sh
+deploy/start.sh          # or: deploy/start.sh <store handle>
+```
+
+It builds, starts, waits until every service is healthy and, the first time, creates the store
+(default `demo`) and prints a publishable key once. Then:
+
+```sh
+docker compose -f deploy/compose.yaml cp caddy:/data/caddy/pki/authorities/local/root.crt .
+curl --cacert root.crt -H "Authorization: Bearer pk_..." https://localhost:8443/v1/store
+```
+
+On `localhost`, Caddy signs its own certificate, which is why `curl` is told to trust
+`root.crt`. The commands below run in `deploy/`.
+
+More keys (each printed once; only the hash is stored):
+
+```sh
+docker compose run --rm --no-deps app keys create demo --kind secret
+```
+
+### On a real domain
+
+Point the domain at the machine, open ports 80 and 443, and put this in `deploy/.env`:
+
+```sh
+SITE_ADDRESS=shop.example.com
+PUBLIC_URL=https://shop.example.com
+BIND=0.0.0.0
+HTTP_PORT=80
+HTTPS_PORT=443
+```
+
+Caddy then gets a public certificate by itself. This has only been tried on `localhost`.
+
+## Upgrade
+
+```sh
+git pull
+deploy/upgrade.sh
+```
+
+It takes a backup, builds, runs `migrate` while the old server keeps serving, and only then
+replaces the server (a few seconds without answers). If the build or a migration fails, nothing
+that runs is changed; a failed migration leaves the database as it was.
+
+**Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
+migrates. `start.sh` refuses to run while the server is up for this reason.
+
+To go back to the version before, while its database schema still fits:
+
+```sh
+docker tag bloodshop:previous bloodshop:local && docker compose up -d --wait
+```
+
+This does not undo a migration. If the old version cannot run on the new schema, restore the
+backup `upgrade.sh` took.
+
+## Back up
+
+`backup` writes `shop-<UTC time>.dump` when the newest is a day old, and keeps 14. It turns
+unhealthy when there has been none for 26 hours.
+
+```sh
+docker compose exec backup sh /backup.sh now     # one now
+docker compose exec backup ls -l /backups
+docker compose cp backup:/backups ./backups      # copy them off the volume
+docker compose cp app:/run/shop ./secrets        # keep these somewhere safe, once
+```
+
+The dumps are on the same disk as the database: **copy them to another machine yourself**.
+The dumps do not hold the secrets. Without the old `TOKEN_SECRET`, every cart and order token
+already given out stops working.
+
+## Restore
+
+```sh
+deploy/restore.sh shop-20260101T000000Z.dump     # a dump in the backup volume
+deploy/restore.sh /path/to/shop-....dump         # or a file, also on a new machine
+```
+
+It stops the server, loads the dump into a new empty database and, only when that worked, puts it
+in place of the old one and starts again. When the dump cannot be read, the old database is
+untouched and the server stays stopped: `docker compose up -d --wait`.
+
+On a new machine, run `deploy/start.sh` first, then restore. To keep old tokens working, put the
+saved secret in `deploy/.env` as `TOKEN_SECRET=...` and run `docker compose up -d --wait`.
+
+## When it stops
+
+- A crash: Docker restarts the server at once. In a test on `localhost` under load, a killed
+  server answered again within 2 seconds, and Caddy answered 502 until then. Repeated crashes
+  make Docker wait longer each time, up to a minute.
+- `docker compose stop app` lets requests in flight finish (up to 30 seconds).
+- `docker kill` and `docker stop` count as your own stop: Docker does not restart after them.
+- A server that hangs without exiting shows as `unhealthy`; Docker does not restart it.
+
+Nothing here sends alerts. Watch `docker compose ps` and `https://<your address>/readyz`, which
+answers 200 when the database is reachable.
+
+Logs: `docker compose logs app`, JSON lines without request bodies or tokens, 5 files of 10 MB.
+
+## Outgoing calls
+
+`egress` listens on `egress:3128`, inside the stack only. It takes plain HTTP and calls a listed
+host over HTTPS on port 443:
+
+- by path: `http://egress:3128/api.stripe.com/v1/...`
+- or as an HTTP proxy would be used: the host in the `Host` header.
+
+Anything else gets 403. List hosts in `deploy/.env`, separated by spaces, then
+`docker compose up -d`:
+
+```sh
+EGRESS_HOSTS=api.stripe.com merchant.revolut.com hooks.example.com
+```
+
+Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
+
+## Settings
+
+Put them in `deploy/.env` (not in git), then run `docker compose up -d --wait`.
+
+The stack:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BIND` | `127.0.0.1` | address the two ports are published on |
+| `HTTP_PORT` | `8181` | published port that redirects to HTTPS (to port 443) |
+| `HTTPS_PORT` | `8443` | published HTTPS port |
+| `SITE_ADDRESS` | `localhost` | the name Caddy gets a certificate for |
+| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com` | hosts `egress` may call |
+| `APP_MEMORY` | `512m` | memory limit of the server |
+| `DB_MEMORY` | `1g` | memory limit of Postgres |
+| `IMAGE` | `bloodshop:local` | name of the image built and run |
+
+The server:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TOKEN_SECRET` | made on first start | signs cart, order and quote tokens; 32 characters or more, or the server does not start |
+| `WORKERS` | `8` | request threads, each with up to 2 database connections |
+| `STATEMENT_TIMEOUT_MS` | `10000` | longest database statement |
+| `LOCK_TIMEOUT_MS` | `3000` | longest wait for a lock |
+| `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
+| `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
+| `WEBHOOKS_ENABLED` | `false` | send webhooks |
+| `PAYMENTS_LIVE` | `false` | allow real payment providers |
+
+`PUBLIC_URL`, `WEBHOOKS_ENABLED` and `PAYMENTS_LIVE` are passed on, but the server does not read
+them yet: it has no webhooks or live payments.
+
+Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
+`MIGRATIONS_DIR`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
+password is made once and is not a setting.
+
+## What you still do yourself
+
+- Copy backups and the secrets off the machine.
+- Watch that the services are healthy and the disk is not full.
+- Update the base images (their digests are pinned in `deploy/`) and the machine.
