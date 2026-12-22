@@ -93,3 +93,31 @@ test "a deferred form's rule whose when holds because nothing was asked applies"
     let doc = doc_of(r#"{"steps":[{"id":"g","label":"G","kind":"choice","required":true,"options":[{"id":"yes","label":"Y"},{"id":"no","label":"N"}]},{"id":"a","label":"A","kind":"form","when":{"is":["g","yes"]},"fields":[{"id":"x","label":"X","kind":"number","required":true}]},{"id":"b","label":"B","kind":"form","may_defer":true,"fields":[{"id":"y","label":"Y","kind":"number","required":true}],"rules":[{"id":"r","when":{"not":{"gte":["a.x",6]}},"require":{"is":["g","yes"]},"message":"m"}]}]}"#)
     assert problems(run(doc, facts("GBP", 100, 1), r#"{"g":"no","b":{"defer":true}}"#)) == "[rule_failed answers.b]"
 }
+
+test "a rule about an eye that is not in the job still asks for what the job needs" {
+    let doc = doc_of(r#"{"steps":[{"id":"s","label":"S","kind":"choice","required":true,"options":[{"id":"l","label":"L"},{"id":"r","label":"R"}]},{"id":"z","label":"Z","kind":"form","price":{"GBP":900},"fields":[{"id":"a","label":"A","kind":"text","side":"left"},{"id":"b","label":"B","kind":"text","side":"right"}],"rules":[{"id":"q","when":{"not":{"present":"z.b"}},"require":{"present":"z.a"},"message":"m"}]}],"sides":{"step":"s","left":["l"],"right":["r"]}}"#)
+    let asked = run(doc, facts("GBP", 100, 1), r#"{"s":"l"}"#)
+    assert !asked.complete && problems(asked) == "[required answers.z]"
+    let gone = limited(doc, r#"{"unavailable_steps":{"z":"No."}}"#, r#"{"s":"l"}"#)
+    assert !gone.complete && problems(gone) == "[not_available answers.z]"
+}
+
+test "a form that no rule can need does not make the price wait" {
+    let doc = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"s","label":"S","kind":"number","required":true}]},{"id":"n","label":"N","kind":"form","required":true,"when":{"gte":["rx.s",6]},"price":{"GBP":900},"fields":[{"id":"c","label":"C","kind":"text"}]}]}"#)
+    assert problems(run(doc, facts("GBP", 100, 1), r#"{"rx":{"defer":true}}"#)) == "[needs_confirmation answers.n]"
+    let free = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"s","label":"S","kind":"number","required":true}]},{"id":"n","label":"N","kind":"form","when":{"gte":["rx.s",6]},"fields":[{"id":"c","label":"C","kind":"text"}]}]}"#)
+    assert shown(run(free, facts("GBP", 100, 1), r#"{"rx":{"defer":true}}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+}
+
+test "a number in a left out form that may yet be asked is unknown" {
+    let doc = doc_of(STRONG_FRAME.replace("}]}]}", "}]}],\"fees\":[{\"id\":\"p\",\"label\":\"P\",\"price\":{\"GBP\":500},\"when\":{\"gte\":[\"frame.a\",40]}}]}"))
+    assert run(doc, facts("GBP", 100, 1), r#"{"rx":{"defer":true}}"#).status == .NeedsConfirmation
+}
+
+test "a value given for the other eye does not change what a rule says" {
+    let doc = doc_of(r#"{"steps":[{"id":"s","label":"S","kind":"choice","required":true,"options":[{"id":"l","label":"L"},{"id":"r","label":"R"}]},{"id":"f","label":"F","kind":"form","fields":[{"id":"right_x","label":"X","kind":"number","required":true,"side":"right"},{"id":"left_x","label":"X","kind":"number","blank":"zero","side":"left"}],"rules":[{"id":"q","require":{"gt":[{"sum":["f.left_x","f.right_x"]},6]},"message":"m"}]}],"sides":{"step":"s","left":["l"],"right":["r"]}}"#)
+    let plain = run(doc, facts("GBP", 100, 1), r#"{"s":"r","f":{"right_x":2}}"#)
+    let given = run(doc, facts("GBP", 100, 1), r#"{"s":"r","f":{"right_x":2,"left_x":8}}"#)
+    assert problems(plain) == "[rule_failed answers.f]"
+    assert problems(given) == "[not_applicable answers.f.left_x][rule_failed answers.f]"
+}
