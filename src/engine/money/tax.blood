@@ -1,0 +1,81 @@
+/// Tax rates and the tax on one amount.
+namespace engine
+
+/// One row of a store's tax table.
+pub struct TaxRule {
+    /// ISO 3166 alpha-2 country.
+    pub country: str,
+    /// Region inside the country, `None` for the whole country.
+    pub r#region: Option<str>,
+    /// Tax class the rate is for.
+    pub tax_class: str,
+    /// Rate in parts per million: 200000 is 20%.
+    pub rate_ppm: i64,
+}
+
+/// An amount split into what it is charged as.
+@derive(Copy, Eq)
+pub struct Taxed {
+    /// Amount without tax, in minor units.
+    pub net: i64,
+    /// Tax, in minor units.
+    pub tax: i64,
+    /// `net` plus `tax`.
+    pub gross: i64,
+}
+
+/// The store charges tax in a country but has no rate there for a tax class: a setup fault.
+pub struct TaxRateMissing {
+    /// ISO 3166 alpha-2 country.
+    pub country: str,
+    /// Every class found without a rate.
+    pub tax_classes: Vec<str>,
+}
+
+/// The rate for a class in a country and region: the region's own row, else the country's row with
+/// no region.
+///
+/// With neither, the rate is 0 when the country has no rows at all, or when the class has rows only
+/// for other regions. A country with rows for other classes and none for this one fails with
+/// `TaxRateMissing`. Example: with only a `standard` row for GB, `standard` in FR is 0 and `books`
+/// in GB fails.
+pub fn tax_rate(rules: [TaxRule], country: str, r#region: Option<str>, tax_class: str) -> i64 fails { BadMoneyInput, TaxRateMissing } {
+    let found: i64 = 0
+    let taxed_country: bool = false
+    let has_class: bool = false
+    for rule in rules {
+        if rule.country != country { continue }
+        taxed_country = true
+        if rule.tax_class != tax_class { continue }
+        has_class = true
+        if rule.rate_ppm < 0 || rule.rate_ppm > 10_000_000 { fail BadMoneyInput { what: "tax rate out of range" } }
+        match rule.r#region {
+            .None => { found = rule.rate_ppm },
+            .Some(r) => {
+                if r#region is .Some(wanted) && r == wanted { return rule.rate_ppm }
+            },
+        }
+    }
+    if taxed_country && !has_class { fail TaxRateMissing { country: country.clone(), tax_classes: [tax_class.clone()] } }
+    found
+}
+
+/// Tax on `amount` at `rate_ppm`, rounded half up once, on the whole amount of a line.
+///
+/// With `inclusive` false, `amount` is net: the tax is `amount * rate / 1,000,000` and is added.
+/// Example: 1001 at 20% is tax 200.2, so 200, gross 1201.
+///
+/// With `inclusive` true, `amount` is gross: the tax inside it is
+/// `amount * rate / (1,000,000 + rate)`, and it is this tax that is rounded half up, so on an
+/// exact half the tax gets the extra minor unit and the net does not. `net + tax` is always
+/// `amount`. Example: 999 at 20% holds tax 166.5, so 167, net 832.
+pub fn tax(amount: i64, rate_ppm: i64, inclusive: bool) -> Taxed fails { std.Overflow, BadMoneyInput } {
+    if rate_ppm < 0 || rate_ppm > 10_000_000 { fail BadMoneyInput { what: "tax rate out of range" } }
+    if inclusive {
+        let held = half_up(amount, rate_ppm, 1_000_000 + rate_ppm)?
+        Taxed { net: amount - held, tax: held, gross: amount }
+    } else {
+        let added = half_up(amount, rate_ppm, 1_000_000)?
+        Taxed { net: amount, tax: added, gross: amount.checked_add(added)? }
+    }
+}

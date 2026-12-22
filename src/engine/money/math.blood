@@ -1,0 +1,104 @@
+/// Exact whole-number arithmetic for money.
+///
+/// Rounding is half up, and this is the only rounding in the engine: a result exactly halfway
+/// between two minor units goes to the larger one. Every value rounded here is zero or more, so
+/// "up" is also "away from zero". Nothing wraps or traps: too large is `std.Overflow`.
+namespace engine
+
+/// A request the money engine cannot answer because its input is impossible.
+pub struct BadMoneyInput {
+    /// What is wrong, for a log. Holds no personal data.
+    pub what: str,
+}
+
+/// Quotient and remainder of `a * b / c`, exact even when `a * b` does not fit an `i64`.
+priv struct Division {
+    quotient: i64,
+    remainder: i64,
+}
+
+/// `a * b` divided by `c`, rounded down. `a` and `b` are zero or more, `c` is above zero and at
+/// most half of the largest `i64`. Example: 10 * 1 / 4 is 2, remainder 2.
+///
+/// `b` is taken one bit at a time, so no step holds more than twice `c`.
+priv fn mul_divide(a: i64, b: i64, c: i64) -> Division fails { std.Overflow, BadMoneyInput } {
+    if a < 0 || b < 0 || c <= 0 { fail BadMoneyInput { what: "negative value in a division" } }
+    if c > std.i64.MAX / 2 { fail std.Overflow {} }
+    let whole: i64 = a / c
+    let part: i64 = a % c
+    let q: i64 = 0
+    let r: i64 = 0
+    for i in 0..63 {
+        q = q.checked_add(q)?
+        r += r
+        if r >= c {
+            r -= c
+            q = q.checked_add(1)?
+        }
+        if ((b >> (62 - i).to_i64()) & 1) == 1 {
+            r += part
+            if r >= c {
+                r -= c
+                q = q.checked_add(1)?
+            }
+        }
+    }
+    Division { quotient: whole.checked_mul(b)?.checked_add(q)?, remainder: r }
+}
+
+/// `a * b / c` rounded half up. Example: 5 * 1 / 2 = 2.5 gives 3; 7 * 1 / 3 = 2.33 gives 2.
+priv fn half_up(a: i64, b: i64, c: i64) -> i64 fails { std.Overflow, BadMoneyInput } {
+    let d = mul_divide(a, b, c)?
+    if d.remainder >= c - d.remainder { d.quotient.checked_add(1)? } else { d.quotient }
+}
+
+/// The sum of `values`.
+priv fn total_of(values: [i64]) -> i64 fails { std.Overflow } {
+    let sum: i64 = 0
+    for v in values {
+        sum = sum.checked_add(v)?
+    }
+    sum
+}
+
+/// Splits `pool` in proportion to `weights` by largest remainder: everyone gets the share rounded
+/// down, then the minor units left over go one each to the largest remainders, the earlier entry
+/// first on a tie. The shares add up to `pool`, and none exceeds its weight when `pool` is no more
+/// than the sum of the weights. Example: 100 over 1, 1, 1 gives 34, 33, 33.
+///
+/// All zero weights give all zero shares, which is only right for a `pool` of zero.
+priv fn split(pool: i64, weights: [i64]) -> Vec<i64> fails { std.Overflow, BadMoneyInput } {
+    let whole = total_of(weights)?
+    let shares: Vec<i64> = []
+    let remainders: Vec<i64> = []
+    if whole == 0 {
+        if pool != 0 { fail BadMoneyInput { what: "nothing to split over" } }
+        for _ in weights {
+            shares.push(0)
+        }
+        return shares
+    }
+    let left: i64 = pool
+    for w in weights {
+        let d = mul_divide(w, pool, whole)?
+        left -= d.quotient
+        shares.push(d.quotient)
+        remainders.push(d.remainder)
+    }
+    let order: Vec<u64> = []
+    for i in 0..shares.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        match remainders[b].cmp(remainders[a]) {
+            .Equal => a.cmp(b),
+            other => other,
+        }
+    }
+    for i in order {
+        if left == 0 { break }
+        shares[i] = shares[i] + 1
+        left -= 1
+    }
+    shares
+}
