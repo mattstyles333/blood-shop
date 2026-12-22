@@ -1,0 +1,50 @@
+/// What must be answered before a configuration can be bought, and what may be left for later.
+namespace engine.configure.tests
+
+test "a visible form left out is incomplete, never a way round its fields" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"varifocal","index":"1.50","coating":"none"}"#)) == "priced unit=4000 line=6000 total=10000 valid=true complete=false"
+}
+
+test "an optional multi choice answered with nothing is complete" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"varifocal","index":"1.50","coating":"none","extras":[],"rx":{"defer":true}}"#)) == "priced unit=4000 line=6000 total=10000 valid=true complete=true"
+}
+
+test "a required multi choice answered [] is not complete" {
+    let c = run(doc_of(r#"{"steps":[{"id":"tint","label":"T","kind":"multi_choice","required":true,"options":[{"id":"a","label":"A"}]}]}"#), facts("GBP", 100, 1), r#"{"tint":[]}"#)
+    assert shown(c) == "priced unit=100 line=0 total=100 valid=true complete=false"
+}
+
+test "a form's rules still run when the form is left for later" {
+    let doc = doc_of(r#"{"steps":[{"id":"lens","label":"L","kind":"choice","required":true,"options":[{"id":"thin","label":"T"},{"id":"std","label":"S"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","may_defer":true,"rules":[{"id":"thin","require":{"is":["lens","thin"]},"message":"Thin only."},{"id":"noadd","require":{"not":{"present":"rx.right_add"}},"message":"No right add."}]}]}"#)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"lens":"std","rx":{"defer":true}}"#)) == "priced unit=100 line=0 total=100 valid=false complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"lens":"thin","rx":{"defer":true}}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+}
+
+test "rules ignore the side that is not in the job" {
+    let doc = doc_of(r#"{"sides":{"step":"s","left":["l"],"right":["r"]},"steps":[{"id":"s","label":"S","kind":"choice","required":true,"options":[{"id":"l","label":"L"},{"id":"r","label":"R"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","rules":[{"id":"noadd","require":{"not":{"present":"rx.right_add"}},"message":"No right add."},{"id":"anyadd","require":{"any":[{"present":"rx.right_add"},{"present":"rx.left_add"}]},"message":"An add is needed."}]}]}"#)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"s":"l","rx":{"left_sphere":1,"left_add":2,"left_pd":31}}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"s":"l","rx":{"left_sphere":1,"left_pd":31}}"#)) == "priced unit=100 line=0 total=100 valid=false complete=true"
+}
+
+test "a form that only a rule makes necessary is shown as required" {
+    assert resolved(doc_of(r#"{"steps":[{"id":"c","label":"C","kind":"form","fields":[{"id":"a","label":"A","kind":"text"}],"rules":[{"id":"r","require":{"present":"c.a"},"message":"m"}]}]}"#), engine.PriceMap.new()).contains(r#""required":true"#)
+}
+
+test "a rule about one side does not make a form required for every job" {
+    let tree: str = resolved(doc_of(r#"{"steps":[{"id":"z","label":"Z","kind":"form","fields":[{"id":"a","label":"A","kind":"text","side":"left"}],"rules":[{"id":"r","require":{"present":"z.a"},"message":"m"}]}]}"#), engine.PriceMap.new())
+    assert tree.contains(r#""required":false"#)
+    assert !tree.contains(r#""required":true"#)
+}
+
+test "a form with a required field cannot be left out even when the step is not marked required" {
+    let doc = doc_of(r#"{"steps":[{"id":"c","label":"C","kind":"form","fields":[{"id":"a","label":"A","kind":"text","required":true}]}]}"#)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{}"#)) == "priced unit=100 line=0 total=100 valid=true complete=false"
+}
+
+test "a form that a rule makes necessary cannot be left out" {
+    let doc = doc_of(r#"{"steps":[{"id":"c","label":"C","kind":"form","fields":[{"id":"a","label":"A","kind":"text"}],"rules":[{"id":"r","require":{"present":"c.a"},"message":"m"}]}]}"#)
+    let c = run(doc, facts("GBP", 100, 1), r#"{}"#)
+    assert !(c.complete && c.valid)
+}

@@ -1,0 +1,380 @@
+/// Walks the resolved tree and checks that configure agrees with everything it says.
+namespace engine.configure.tests
+
+struct Walk {
+    checked: u64 = 0,
+    conditional: u64 = 0,
+    failed: u64 = 0,
+    offered: Map<str, bool>,
+    verified: Map<str, bool>,
+}
+
+/// A base answer set: step ids and their JSON.
+struct Base { ids: Vec<str>, vals: Vec<str> }
+
+fn Base.text(b: Base, keys: Vec<str>, with: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..b.ids.len() {
+        let skip: bool = false
+        for k in keys { if k == b.ids[i] { skip = true } }
+        if !skip { parts.push("\"${b.ids[i]}\":${b.vals[i]}") }
+    }
+    for i in 0..keys.len() { parts.push("\"${keys[i]}\":${with[i]}") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// The problem codes that refuse the answer to `step`.
+fn refusal(c: engine.Configuration, step: str) -> str {
+    let found: str = ""
+    for p in c.problems {
+        if (p.field ?? "") != "answers.$step" { continue }
+        if p.code == "not_applicable" { return "conditional" }
+        if p.code == "not_available" || p.code == "unpriced" || p.code == "unknown_option" { found = "refused" }
+    }
+    found
+}
+
+fn line_of(c: engine.Configuration, id: str) -> Option<u64> {
+    for i in 0..c.price_lines.len() {
+        if c.price_lines[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn bad(mut w: Walk, what: str, text: str, c: engine.Configuration) needs { std.test.Asserts } {
+    w.failed += 1
+    std.test.fail_msg("$what $text ${std.json.encode(c)}")
+}
+
+/// The line `id` in `c` must be the price the tree gave.
+fn same_price(mut w: Walk, c: engine.Configuration, id: str, price: engine.configure.PriceState, amount: i64, text: str) needs { std.test.Asserts } {
+    if price == .Unpriced {
+        let money: bool = match line_of(c, id) { .Some(i) => c.price_lines[i].amount.is_some(), .None => false }
+        if money || c.status != .Unavailable { bad(mut w, "unpriced sold $id", text, c) }
+        w.verified.insert(id.clone(), true)
+        return
+    }
+    let .Some(at) = line_of(c, id) else {
+        bad(mut w, "no line $id", text, c)
+        return
+    }
+    let got: i64 = match c.price_lines[at].amount { .Some(m) => m.amount, .None => -1 }
+    let included: bool = c.price_lines[at].included && got == 0
+    let fine: bool = match price {
+        .Priced => got == amount || included || (got == -1 && nothing_shown(c)),
+        .OnRequest => got == -1 || included,
+        .SignIn => got == -1 && (c.status == .SignIn || c.status == .Unavailable),
+        .Unpriced => false,
+    }
+    if !fine { bad(mut w, "price $id want ${std.json.encode(price)} $amount got $got", text, c) }
+    w.verified.insert(id.clone(), true)
+}
+
+/// No amount anywhere: nothing is offered at a price. `sign_in` and `unavailable` outrank the
+/// other statuses, so this is what a hidden price elsewhere looks like.
+fn nothing_shown(c: engine.Configuration) -> bool {
+    for p in c.price_lines { if p.amount.is_some() { return false } }
+    c.unit.is_none() && c.line_total.is_none() && (c.status == .SignIn || c.status == .Unavailable)
+}
+
+fn cents(m: Option<engine.Money>) -> i64 {
+    match m { .Some(x) => x.amount, .None => -1 }
+}
+
+fn walk_once(
+    mut w: Walk, doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, f: engine.ProductFacts,
+    prices: engine.PriceMap, base: Base,
+) needs { std.test.Asserts } {
+    let tree: engine.configure.ResolvedDoc = try {
+        engine.configure.resolve(doc, limits, f, prices, "uk")?
+    } catch {
+        engine.configure.DocFault { faults } => {
+            w.failed += 1
+            for x in faults { std.test.fail_msg("limits ${x.path} ${x.code}") }
+            return
+        },
+    }
+    for s in 0..tree.steps.len() {
+        let sid: str = tree.steps[s].id.clone()
+        if tree.steps[s].kind == .Choice || tree.steps[s].kind == .MultiChoice {
+            for o in 0..tree.steps[s].options.len() {
+                let oid: str = tree.steps[s].options[o].id.clone()
+                let value: str = if tree.steps[s].kind == .MultiChoice { "[\"$oid\"]" } else { "\"$oid\"" }
+                let text: str = base.text([sid.clone()], [value])
+                let c: engine.Configuration = engine.configure.configure(doc, limits, f, prices, json_of(text))
+                w.checked += 1
+                let why: str = refusal(c, sid)
+                let id: str = "$sid.$oid"
+                if !tree.steps[s].options[o].available {
+                    if why.is_empty() || line_of(c, id).is_some() { bad(mut w, "unavailable option sold $id", text, c) }
+                    continue
+                }
+                if why == "conditional" {
+                    w.conditional += 1
+                    continue
+                }
+                if why == "refused" {
+                    bad(mut w, "offered option refused $id", text, c)
+                    continue
+                }
+                match tree.steps[s].options[o].price {
+                    .Some(p) => {
+                        w.offered.insert(id.clone(), true)
+                        same_price(mut w, c, id, p.status, cents(p.amount), text)
+                    },
+                    .None => if line_of(c, id).is_some() { bad(mut w, "free option charged $id", text, c) },
+                }
+            }
+        } else {
+            let kind: engine.configure.StepKind = tree.steps[s].kind
+            let values: Vec<str> = if kind == .Text { ["\"word\""] } else if kind == .File { ["\"file_pdf\""] } else { [RX] }
+            if tree.steps[s].may_defer { values.push("{\"defer\":true}") }
+            for value in values {
+                let text: str = base.text([sid.clone()], [value.clone()])
+                let c: engine.Configuration = engine.configure.configure(doc, limits, f, prices, json_of(text))
+                w.checked += 1
+                let why: str = refusal(c, sid)
+                if !tree.steps[s].available {
+                    if why.is_empty() || line_of(c, sid).is_some() { bad(mut w, "unavailable step sold $sid", text, c) }
+                    continue
+                }
+                if why == "conditional" {
+                    w.conditional += 1
+                    continue
+                }
+                if why == "refused" {
+                    bad(mut w, "offered step refused $sid", text, c)
+                    continue
+                }
+                match tree.steps[s].price {
+                    .Some(p) => {
+                        w.offered.insert(sid.clone(), true)
+                        same_price(mut w, c, sid, p.status, cents(p.amount), text)
+                    },
+                    .None => if line_of(c, sid).is_some() { bad(mut w, "free step charged $sid", text, c) },
+                }
+            }
+        }
+    }
+    // Every combination of every table, listed or not.
+    for t in 0..tree.price_tables.len() {
+        let keys: Vec<str> = tree.price_tables[t].keys.clone()
+        let at_steps: Vec<u64> = []
+        for k in keys {
+            for s in 0..tree.steps.len() { if tree.steps[s].id == k { at_steps.push(s) } }
+        }
+        let combos: u64 = 1
+        for s in at_steps { combos = combos * tree.steps[s].options.len() }
+        for n in 0..combos {
+            let rest: u64 = n
+            let at: Vec<str> = []
+            let values: Vec<str> = []
+            let available: bool = true
+            for s in at_steps {
+                let o: u64 = rest % tree.steps[s].options.len()
+                rest = rest / tree.steps[s].options.len()
+                at.push(tree.steps[s].options[o].id.clone())
+                values.push("\"${tree.steps[s].options[o].id}\"")
+                if !tree.steps[s].options[o].available { available = false }
+            }
+            let text: str = base.text(keys, values)
+            let c: engine.Configuration = engine.configure.configure(doc, limits, f, prices, json_of(text))
+            w.checked += 1
+            let id: str = "tables.${tree.price_tables[t].id}.${std.text.join(at.clone(), ".")}"
+            let why: str = ""
+            for k in keys {
+                let one: str = refusal(c, k)
+                if !one.is_empty() { why = one }
+            }
+            if !available || why == "refused" {
+                if why.is_empty() || line_of(c, id).is_some() { bad(mut w, "unavailable combination sold $id", text, c) }
+                continue
+            }
+            if why == "conditional" {
+                w.conditional += 1
+                continue
+            }
+            let row: Option<u64> = .None
+            for r in 0..tree.price_tables[t].rows.len() {
+                if std.text.join(tree.price_tables[t].rows[r].at.clone(), " ") == std.text.join(at.clone(), " ") { row = .Some(r) }
+            }
+            // Keys all answered: a line, or a status that says why not.
+            if line_of(c, id).is_none() && c.status != .Unavailable && c.status != .NeedsConfirmation && c.status != .OnRequest && !nothing_shown(c) {
+                bad(mut w, "table skipped silently $id", text, c)
+            }
+            match row {
+                .Some(r) => {
+                    w.offered.insert(id.clone(), true)
+                    same_price(mut w, c, id, tree.price_tables[t].rows[r].price.status, cents(tree.price_tables[t].rows[r].price.amount), text)
+                },
+                .None => {
+                    let flagged: bool = c.status == .Unavailable || nothing_shown(c)
+                        || (tree.price_tables[t].needs_confirmation && c.status != .Priced && c.status != .OnRequest)
+                    if line_of(c, id).is_some() || !flagged { bad(mut w, "unlisted combination sold $id", text, c) }
+                },
+            }
+        }
+    }
+}
+
+fn random_price(mut g: std.Tape) -> engine.KeyPrice {
+    let n: u64 = g.pick(10)
+    if n == 0 { .Hidden } else if n == 1 { .OnRequest } else if n == 2 { .Amount(-5) } else { .Amount(g.pick(9000).to_i64()) }
+}
+
+fn walk_trial(mut w: Walk, mut g: std.Tape, doc: engine.configure.Doc, bases: Vec<Base>) needs { std.test.Asserts } {
+        let f: engine.ProductFacts = facts(pick(mut g, ["GBP", "GBP", "GBP", "EUR", "JPY"]), 4000, 1)
+        if g.pick(2) == 0 { f.attributes.insert("rim", ["rimless"]) }
+        let limits: engine.ConfiguratorLimits = engine.ConfiguratorLimits.new()
+        let prices: engine.PriceMap = engine.PriceMap.new()
+        for step in doc.steps {
+            let gone: Vec<str> = []
+            for o in step.options {
+                if g.pick(15) == 0 { gone.push(o.id.clone()) }
+                if g.pick(20) == 0 { prices.keys.insert("${step.id}.${o.id}", random_price(mut g)) }
+            }
+            if !gone.is_empty() { limits.removed_options.insert(step.id.clone(), gone) }
+            if (step.kind == .Text || step.kind == .File || step.kind == .Form) && g.pick(8) == 0 {
+                prices.keys.insert(step.id.clone(), random_price(mut g))
+            }
+            let is_key: bool = false
+            for t in doc.tables { for k in t.keys { if k == step.id { is_key = true } } }
+            if !is_key && g.pick(25) == 0 { limits.unavailable_steps.insert(step.id.clone(), "Not offered.") }
+        }
+        for t in doc.tables {
+            let joined: Vec<str> = [""]
+            for k in t.keys {
+                let next: Vec<str> = []
+                for step in doc.steps {
+                    if step.id != k { continue }
+                    for head in joined { for o in step.options { next.push("$head.${o.id}") } }
+                }
+                joined = next
+            }
+            for combo in joined {
+                if g.pick(6) == 0 { prices.keys.insert("tables.${t.id}$combo", random_price(mut g)) }
+            }
+        }
+        let at: u64 = g.pick(bases.len())
+        walk_once(mut w, doc, limits, f, prices, bases[at])
+}
+
+const SYNTH: str = r#"{"steps":[{"id":"a","label":"A","kind":"choice","required":true,"options":[{"id":"x","label":"X"},{"id":"x.y","label":"XY","price":{"GBP":10,"EUR":12}}]},{"id":"b","label":"B","kind":"choice","required":true,"options":[{"id":"y.z","label":"YZ"},{"id":"z","label":"Z"}]},{"id":"c","label":"C","kind":"choice","required":true,"options":[{"id":"1","label":"1"},{"id":"2","label":"2"}]},{"id":"words","label":"W","kind":"text","price":{"GBP":70}},{"id":"scan","label":"S","kind":"file","may_defer":true,"accept":["application/pdf"]},{"id":"photo","label":"P","kind":"file","price":{"GBP":30},"accept":["application/pdf"]}],"price_tables":[{"id":"t","keys":["a","b","c"],"missing":"needs_confirmation","rows":[{"at":["x","y.z","1"],"price":{"GBP":100}},{"at":["x","z","1"],"status":"on_request"},{"at":["x","z","2"],"price":{"EUR":5}}]},{"id":"u","keys":["b","c"],"rows":[{"at":["z","2"],"price":{"GBP":55}}]}]}"#
+
+/// How many priced things the tree offered that no configuration ever checked.
+fn never_verified(w: Walk) -> u64 {
+    let offered: Vec<str> = []
+    w.offered.for_each { k, _ => offered.push(k.clone()) }
+    let missed: u64 = 0
+    for k in offered { if !w.verified.contains(k) { missed += 1 } }
+    missed
+}
+
+test "keepsake: random answers never break the money, privacy or refusal invariants" {
+    let doc = doc_of(KEEPSAKE)
+    verify.property(seed: 20261222, trials: 300) { mut t =>
+        let bad: str = broken_by(mut t, "keep", doc)
+        if !bad.is_empty() { let _ = dbg(bad.clone()) }
+        bad.is_empty()
+    }
+}
+
+test "keepsake: configure agrees with everything the resolved tree offers" {
+    let doc = doc_of(KEEPSAKE)
+    let bases: Vec<Base> = [
+        Base { ids: ["wood", "engraving", "lettering"], vals: ["\"beech\"", "\"Sam\"", "\"block\""] },
+        Base { ids: ["wood"], vals: ["\"walnut\""] },
+    ]
+    let w: Walk = Walk { offered: Map.new(), verified: Map.new() }
+    verify.property(seed: 20261222, trials: 200) { mut t =>
+        let before: u64 = w.failed
+        walk_trial(mut w, mut t, doc, bases)
+        w.failed == before
+    }
+    assert never_verified(w) == 0
+}
+
+test "eyewear: random answers never break the money, privacy or refusal invariants" {
+    let doc = doc_of(EYEWEAR)
+    verify.property(seed: 20261222, trials: 300) { mut t =>
+        let bad: str = broken_by(mut t, "eye", doc)
+        if !bad.is_empty() { let _ = dbg(bad.clone()) }
+        bad.is_empty()
+    }
+}
+
+test "eyewear: configure agrees with everything the resolved tree offers" {
+    let doc = doc_of(EYEWEAR)
+    let bases: Vec<Base> = [
+        Base { ids: ["lens_use", "index", "coating", "rx"], vals: ["\"distance\"", "\"1.50\"", "\"none\"", RX.clone()] },
+        Base { ids: ["lens_use", "index", "coating", "rx"], vals: ["\"varifocal\"", "\"1.60\"", "\"premium\"", RX_ADD.clone()] },
+        Base { ids: ["lens_use", "index", "coating"], vals: ["\"clear\"", "\"1.50\"", "\"none\""] },
+    ]
+    let w: Walk = Walk { offered: Map.new(), verified: Map.new() }
+    verify.property(seed: 20261222, trials: 200) { mut t =>
+        let before: u64 = w.failed
+        walk_trial(mut w, mut t, doc, bases)
+        w.failed == before
+    }
+    assert never_verified(w) == 0
+}
+
+test "reglazing: random answers never break the money, privacy or refusal invariants" {
+    let doc = doc_of(REGLAZING)
+    verify.property(seed: 20261222, trials: 300) { mut t =>
+        let bad: str = broken_by(mut t, "glaze", doc)
+        if !bad.is_empty() { let _ = dbg(bad.clone()) }
+        bad.is_empty()
+    }
+}
+
+test "reglazing: configure agrees with everything the resolved tree offers" {
+    let doc = doc_of(REGLAZING)
+    let bases: Vec<Base> = [
+        Base { ids: ["frame_kind", "lens", "rx"], vals: ["\"full_rim\"", "\"single_vision\"", RX.clone()] },
+    ]
+    let w: Walk = Walk { offered: Map.new(), verified: Map.new() }
+    verify.property(seed: 20261222, trials: 200) { mut t =>
+        let before: u64 = w.failed
+        walk_trial(mut w, mut t, doc, bases)
+        w.failed == before
+    }
+    assert never_verified(w) == 0
+}
+
+test "trade job: random answers never break the money, privacy or refusal invariants" {
+    let doc = doc_of(TRADE)
+    verify.property(seed: 20261222, trials: 300) { mut t =>
+        let bad: str = broken_by(mut t, "trade", doc)
+        if !bad.is_empty() { let _ = dbg(bad.clone()) }
+        bad.is_empty()
+    }
+}
+
+test "trade job: configure agrees with everything the resolved tree offers" {
+    let doc = doc_of(TRADE)
+    let bases: Vec<Base> = [
+        Base { ids: ["job_sides", "material", "treatment", "rx", "edging"], vals: ["\"both\"", "\"1.50\"", "\"ar\"", RX.clone(), "\"uncut\""] },
+    ]
+    let w: Walk = Walk { offered: Map.new(), verified: Map.new() }
+    verify.property(seed: 20261222, trials: 200) { mut t =>
+        let before: u64 = w.failed
+        walk_trial(mut w, mut t, doc, bases)
+        w.failed == before
+    }
+    assert never_verified(w) == 0
+}
+
+test "three key table: configure agrees with everything the resolved tree offers" {
+    let doc = doc_of(SYNTH)
+    let bases: Vec<Base> = [
+        Base { ids: ["a", "b", "c"], vals: ["\"x\"", "\"y.z\"", "\"1\""] },
+    ]
+    let w: Walk = Walk { offered: Map.new(), verified: Map.new() }
+    verify.property(seed: 20261222, trials: 200) { mut t =>
+        let before: u64 = w.failed
+        walk_trial(mut w, mut t, doc, bases)
+        w.failed == before
+    }
+    assert never_verified(w) == 0
+}
