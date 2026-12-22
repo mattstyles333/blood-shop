@@ -12,6 +12,12 @@ pub struct Config {
     pub statement_timeout_ms: u64,
     pub lock_timeout_ms: u64,
     pub idle_tx_timeout_ms: u64,
+    /// Queue and send webhooks.
+    pub webhooks_enabled: bool = false,
+    /// Development only: webhook addresses may be `http` and private.
+    pub webhooks_allow_private: bool = false,
+    /// The egress proxy webhooks go through; empty to call directly.
+    pub webhook_proxy: str = "",
 }
 
 /// A setting that cannot be used. The command exits with status 2.
@@ -25,6 +31,15 @@ priv fn number(name: str, fallback: u64, least: u64, most: u64) -> u64 needs { s
     let value: u64 = try { std.text.parse_u64(text)? } catch { _ => fail BadConfig { why } }
     if value < least || value > most { fail BadConfig { why } }
     value
+}
+
+/// Off unless `true`.
+priv fn switch(name: str) -> bool needs { std.sys.Env } fails { BadConfig } {
+    match std.sys.Env.var(name) ?? "" {
+        "true" => true,
+        "" | "false" => false,
+        _ => fail BadConfig { why: "$name must be true or false" },
+    }
 }
 
 pub fn load_config() -> Config needs { std.sys.Env } fails { BadConfig } {
@@ -41,5 +56,8 @@ pub fn load_config() -> Config needs { std.sys.Env } fails { BadConfig } {
         statement_timeout_ms: number("STATEMENT_TIMEOUT_MS", 10000u64, 1u64, 3600000u64)?,
         lock_timeout_ms: number("LOCK_TIMEOUT_MS", 3000u64, 1u64, 3600000u64)?,
         idle_tx_timeout_ms: number("IDLE_TX_TIMEOUT_MS", 30000u64, 1u64, 3600000u64)?,
+        webhooks_enabled: switch("WEBHOOKS_ENABLED")?,
+        webhooks_allow_private: switch("WEBHOOKS_ALLOW_PRIVATE")?,
+        webhook_proxy: std.sys.Env.var("WEBHOOK_PROXY") ?? "",
     }
 }
