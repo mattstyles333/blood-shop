@@ -536,3 +536,26 @@ Rows older than 24 hours are no longer used. The runner (slice d12) deletes them
 ```sql
 DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
 ```
+
+## Mail
+
+A mail that tells of a change is queued in the transaction that makes the change. It holds IDs,
+never a code, link or private answer; the words are made when it is sent.
+
+```blood
+    let _ = mail.queue(store, mail.Notice {
+        kind: mail.Kind.Invite,
+        to: email.clone(),
+        locale: kit.Ctx.locale(),
+        storefront_id: .Some(front.id.clone()),
+        subject_type: "company_invite",
+        subject_id: invite_id.clone(),
+    })?
+```
+
+`kit.Ctx.locale()` is right for a mail about the request; a mail about a cart or order takes that
+row's `locale`. A new kind of mail is one variant in `mail.Kind`.
+
+The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
+after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
+`MAIL_MODE=log`.
