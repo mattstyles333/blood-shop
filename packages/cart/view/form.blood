@@ -1,0 +1,86 @@
+/// Forms and buttons. Every action is a `<form method="post">` that works without JavaScript; the
+/// inputs are named as the API's fields, and `data-op` names the operation it stands for.
+namespace cart.view
+
+/// Where a form posts.
+pub struct Post {
+    pub action: str,
+    /// The operation id, for example `carts.update_line`.
+    pub operation: str,
+    /// Sent along unseen: a form token, a version.
+    pub hidden: Vec<(str, str)> = [],
+}
+
+/// The form of `post` around `inside`.
+pub fn form(post: Post, class: str, inside: Vec<cart.html.Html>) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = [
+        cart.html.attr("method", "post"),
+        cart.html.attr("action", post.action),
+        cart.html.attr("data-op", post.operation),
+        cart.html.flag("novalidate"),
+    ]
+    if !class.is_empty() { attrs.push(cart.html.attr("class", class)) }
+    let kids: Vec<cart.html.Html> = []
+    for (name, value) in post.hidden {
+        kids.push(cart.html.el("input", [cart.html.attr("type", "hidden"), cart.html.attr("name", name), cart.html.attr("value", value)], []))
+    }
+    for c in inside { kids.push(c.clone()) }
+    cart.html.el("form", attrs, kids)
+}
+
+/// How a button looks.
+@derive(Copy, Eq)
+pub enum Look {
+    /// The one main action of a page.
+    Go
+    Quiet
+    /// Looks like a link.
+    Text
+}
+
+/// What a button says and sends.
+pub struct Button {
+    pub label: str,
+    pub look: Look = Look.Go,
+    /// Field and value sent when this button submits.
+    pub sends: Option<(str, str)> = .None,
+    /// What the button acts on, said after the label to a screen reader.
+    pub object: str = "",
+    /// Waiting: it keeps its name and stays focusable.
+    pub busy: bool = false,
+}
+
+/// A submit button.
+pub fn button(b: Button) -> cart.html.Html {
+    let class: str = match b.look { .Go => "go", .Quiet => "quiet", .Text => "text" }
+    let attrs: Vec<cart.html.Attr> = [cart.html.attr("class", class)]
+    if b.sends is .Some((name, value)) {
+        attrs.push(cart.html.attr("name", name))
+        attrs.push(cart.html.attr("value", value))
+    }
+    if b.busy { attrs.push(cart.html.attr("aria-disabled", "true")) }
+    let inside: Vec<cart.html.Html> = [cart.html.text(b.label)]
+    if !b.object.is_empty() { inside.push(spoken(" ${b.object}")) }
+    cart.html.el("button", attrs, inside)
+}
+
+/// Text for a screen reader only.
+pub fn spoken(s: str) -> cart.html.Html {
+    cart.html.el("span", [cart.html.attr("class", "vh")], [cart.html.text(s)])
+}
+
+/// The one polite live region of a page. The browser writes every changed amount here.
+pub fn live() -> cart.html.Html {
+    cart.html.el("p", [cart.html.attr("class", "vh"), cart.html.attr("role", "status"), cart.html.flag("data-live")], [])
+}
+
+/// Every state of the button, named.
+pub fn button_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    let post = Post { action: "#", operation: "carts.get" }
+    [
+        ("main", form(post, "", [button(Button { label: cart.words.word(lang, .Checkout) })])),
+        ("quiet", button(Button { label: cart.words.word(lang, .CodeApply), look: .Quiet })),
+        ("text, with its object", button(Button { label: cart.words.word(lang, .Remove), look: .Text, object: "Rowan" })),
+        ("busy", button(Button { label: cart.words.word(lang, .Checkout), busy: true })),
+    ]
+}

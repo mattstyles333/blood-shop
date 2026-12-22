@@ -1,0 +1,110 @@
+/// Discount codes: what each one did, and the box to add one (contract section 19).
+namespace cart.view
+
+/// The codes of a cart.
+pub struct CodesView {
+    pub post: Post,
+    pub discounts: Vec<cart.types.Discount> = [],
+    /// What a line id is called, for "saved you £5 on …".
+    pub titles: Vec<(str, str)> = [],
+    /// What was typed and refused before reaching the cart.
+    pub typed: str = "",
+    pub error: Option<str> = .None,
+    /// Makes the input's id unique in the page.
+    pub id: str = "code",
+}
+
+/// Draws the codes.
+pub fn codes(lang: cart.words.Lang, v: CodesView) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for d in v.discounts { out.push(chip(lang, v.post.clone(), d, v.titles.clone())) }
+    let label: str = if v.discounts.is_empty() { cart.words.word(lang, .CodeAdd) } else { cart.words.word(lang, .CodeAnother) }
+    let attrs: Vec<cart.html.Attr> = [cart.html.attr("class", "addcode")]
+    if v.error is .Some(_) { attrs.push(cart.html.flag("open")) }
+    out.push(cart.html.el("details", attrs, [
+        cart.html.el("summary", [], [cart.html.text(label)]),
+        form(v.post.clone(), "row", [
+            field(lang, Field { id: v.id.clone(), name: "discount_codes", label: cart.words.word(lang, .CodeLabel), value: v.typed.clone(), error: v.error.clone(), capitals: true }),
+            button(Button { label: cart.words.word(lang, .CodeApply), look: .Quiet }),
+        ]),
+    ]))
+    cart.html.el("div", [cart.html.attr("data-part", "codes")], out)
+}
+
+priv fn shown(m: Option<cart.types.Money>) -> str {
+    match m { .Some(x) => x.display.clone(), .None => "" }
+}
+
+/// Why a code did nothing.
+pub fn reason(lang: cart.words.Lang, d: cart.types.Discount, why: cart.types.DiscountReason) -> str {
+    match why {
+        .NotFound => cart.words.word(lang, .CodeRNotFound),
+        .NotActive => cart.words.word(lang, .CodeRNotActive),
+        .UsedUp => cart.words.word(lang, .CodeRUsedUp),
+        .WrongCurrency => cart.words.word(lang, .CodeRWrongCurrency),
+        .NoMatchingLines => cart.words.word(lang, .CodeRNoMatchingLines),
+        .BelowMinimum => cart.words.filled(lang, .CodeRBelowMinimum, [("x", shown(d.min_subtotal))]),
+        .NotCombinable => match d.kept {
+            .Some(k) => cart.words.filled(lang, .CodeRNotCombinable, [("kept", k.code.clone() ?? k.title.clone()), ("more", shown(k.more))]),
+            .None => cart.words.word(lang, .SyncWhy),
+        },
+        .WouldCostMore => cart.words.word(lang, .CodeRWouldCostMore),
+        .NoSaving => cart.words.word(lang, .CodeRNoSaving),
+        .EmailNeeded => cart.words.word(lang, .CodeREmailNeeded),
+    }
+}
+
+/// One code: applied, waiting for a larger basket, or refused.
+priv fn chip(lang: cart.words.Lang, post: Post, d: cart.types.Discount, titles: Vec<(str, str)>) -> cart.html.Html {
+    let name: str = d.code.clone() ?? d.title.clone()
+    let class: str = "code"
+    let said: str = ""
+    let bar: Option<cart.html.Html> = .None
+    if d.applied {
+        let on: str = ""
+        for id in d.line_ids {
+            for (line_id, title) in titles {
+                if line_id == id && on.is_empty() { on = title.clone() }
+            }
+        }
+        if d.amount is .Some(x) {
+            said = if on.is_empty() { "−${x.display}" } else { cart.words.filled(lang, .CodeWon, [("x", x.display.clone()), ("on", on)]) }
+        }
+    } else if waiting(d) {
+        class = "code wait"
+        if d.min_subtotal is .Some(need) {
+            if d.missing is .Some(more) {
+                said = cart.words.filled(lang, .CodeWait, [("x", need.display.clone()), ("more", more.display.clone())])
+                bar = .Some(cart.html.el("progress", [cart.html.attr("max", "${need.amount}"), cart.html.attr("value", "${need.amount - more.amount}"), cart.html.attr("aria-label", cart.words.filled(lang, .CodeProgress, [("code", name.clone())]))], []))
+            }
+        }
+    } else {
+        class = "code no"
+    }
+    if said.is_empty() {
+        if d.reason is .Some(why) { said = reason(lang, d, why) }
+    }
+    let out: Vec<cart.html.Html> = [cart.html.el("p", [], [cart.html.el("b", [], [cart.html.text(name)]), cart.html.text(" $said")])]
+    if d.code is .Some(code) {
+        out.push(form(post, "", [button(Button { label: cart.words.word(lang, .Remove), look: .Text, sends: .Some(("remove_code", code.clone())), object: code.clone() })]))
+    }
+    if bar is .Some(b) { out.push(b.clone()) }
+    cart.html.el("div", [cart.html.attr("class", class)], out)
+}
+
+priv fn waiting(d: cart.types.Discount) -> bool {
+    match d.reason { .Some(.BelowMinimum) => d.missing is .Some(_) && d.min_subtotal is .Some(_), _ => false }
+}
+
+/// Every state of the codes, named.
+pub fn codes_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    let post = Post { action: "#", operation: "carts.update" }
+    let won = cart.types.Discount { code: .Some("AUTUMN10"), title: "Autumn", source: .Typed, applied: true, amount: .Some(gbp(2200, "£22.00")), line_ids: ["a"] }
+    let wait = cart.types.Discount { code: .Some("BIG25"), title: "Big", source: .Link, applied: false, reason: .Some(.BelowMinimum), min_subtotal: .Some(gbp(25000, "£250.00")), missing: .Some(gbp(3000, "£30.00")) }
+    let no = cart.types.Discount { code: .Some("OLD5"), title: "Old", source: .Typed, applied: false, reason: .Some(.NotActive) }
+    [
+        ("closed", codes(lang, CodesView { post: post.clone(), id: "code-closed" })),
+        ("error", codes(lang, CodesView { post: post.clone(), id: "code-error", typed: "AUT", error: .Some("AUT ${cart.words.word(lang, .CodeRNotFound)}") })),
+        ("applied, waiting and refused", codes(lang, CodesView { post: post, id: "code-chips", discounts: [won, wait, no], titles: [("a", "Rowan frame")] })),
+    ]
+}

@@ -1,0 +1,146 @@
+/// A field with its label, help and error, and a list of choices.
+namespace cart.view
+
+/// What is typed or picked.
+pub enum Control {
+    /// An `<input>`: its type and, for phones, its keyboard.
+    Input { kind: str, inputmode: Option<str> }
+    /// A `<select>` of value and label.
+    Select { options: Vec<(str, str)> }
+}
+
+/// A field. The error is tied to the control and listed again by `errors`.
+pub struct Field {
+    /// Unique in the page; `errors` links to it.
+    pub id: str,
+    /// The API field.
+    pub name: str,
+    pub label: str,
+    pub control: Control = Control.Input { kind: "text", inputmode: .None },
+    pub value: str = "",
+    pub autocomplete: str = "off",
+    pub hint: Option<str> = .None,
+    pub error: Option<str> = .None,
+    pub required: bool = true,
+    /// Width in the address grid: `half`, `third`, `two`, `short` or nothing.
+    pub width: str = "",
+    /// Typed in capitals, as a code or a postcode is.
+    pub capitals: bool = false,
+}
+
+/// Draws the field.
+pub fn field(lang: cart.words.Lang, f: Field) -> cart.html.Html {
+    let label: Vec<cart.html.Html> = [cart.html.text(f.label)]
+    if !f.required {
+        label.push(cart.html.text(" "))
+        label.push(cart.html.el("span", [cart.html.attr("class", "opt")], [cart.html.text(cart.words.word(lang, .Opt))]))
+    }
+    let out: Vec<cart.html.Html> = [cart.html.el("label", [cart.html.attr("for", f.id)], label)]
+    let described: Vec<str> = []
+    if f.hint is .Some(h) {
+        described.push("${f.id}-h")
+        out.push(cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("id", "${f.id}-h")], [cart.html.text(h)]))
+    }
+    if f.error is .Some(e) {
+        described.push("${f.id}-e")
+        out.push(cart.html.el("p", [cart.html.attr("class", "err"), cart.html.attr("id", "${f.id}-e")], [cart.html.text(e)]))
+    }
+    let attrs: Vec<cart.html.Attr> = [
+        cart.html.attr("id", f.id),
+        cart.html.attr("name", f.name),
+        cart.html.attr("autocomplete", f.autocomplete),
+    ]
+    if f.required { attrs.push(cart.html.flag("required")) }
+    if f.error is .Some(_) { attrs.push(cart.html.attr("aria-invalid", "true")) }
+    if !described.is_empty() { attrs.push(cart.html.attr("aria-describedby", std.text.join(described, " "))) }
+    match f.control {
+        .Input { kind, inputmode } => {
+            attrs.push(cart.html.attr("type", kind))
+            if inputmode is .Some(m) { attrs.push(cart.html.attr("inputmode", m)) }
+            if f.capitals {
+                attrs.push(cart.html.attr("autocapitalize", "characters"))
+                attrs.push(cart.html.attr("spellcheck", "false"))
+            }
+            if !f.value.is_empty() { attrs.push(cart.html.attr("value", f.value)) }
+            out.push(cart.html.el("input", attrs, []))
+        },
+        .Select { options } => {
+            let items: Vec<cart.html.Html> = []
+            for (value, name) in options {
+                let a: Vec<cart.html.Attr> = [cart.html.attr("value", value)]
+                if value == f.value { a.push(cart.html.flag("selected")) }
+                items.push(cart.html.el("option", a, [cart.html.text(name)]))
+            }
+            out.push(cart.html.el("select", attrs, items))
+        },
+    }
+    let class: str = if f.width.is_empty() { "f" } else { "f ${f.width}" }
+    cart.html.el("div", [cart.html.attr("class", class)], out)
+}
+
+/// One radio button or checkbox with what it costs.
+pub struct Choice {
+    pub name: str,
+    pub value: str,
+    pub title: str,
+    pub sub: Option<str> = .None,
+    /// Written money, or the words that stand for it.
+    pub price: Option<str> = .None,
+    pub checked: bool = false,
+    /// A checkbox.
+    pub multiple: bool = false,
+}
+
+/// One choice as a whole row that can be tapped.
+pub fn choice(c: Choice) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = [
+        cart.html.attr("type", if c.multiple { "checkbox" } else { "radio" }),
+        cart.html.attr("name", c.name),
+        cart.html.attr("value", c.value),
+    ]
+    if c.checked { attrs.push(cart.html.flag("checked")) }
+    let text: Vec<cart.html.Html> = [cart.html.text(c.title)]
+    if c.sub is .Some(s) { text.push(cart.html.el("small", [], [cart.html.text(s)])) }
+    let row: Vec<cart.html.Html> = [cart.html.el("input", attrs, []), cart.html.el("span", [], text)]
+    if c.price is .Some(p) { row.push(cart.html.el("b", [], [cart.html.text(p)])) }
+    cart.html.el("label", [cart.html.attr("class", "pick")], row)
+}
+
+/// A named group of choices. `id` is where an error link lands.
+pub fn choices(id: str, legend: str, error: Option<str>, list: Vec<Choice>) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = [cart.html.attr("id", id)]
+    let out: Vec<cart.html.Html> = [cart.html.el("legend", [], [cart.html.text(legend)])]
+    if error is .Some(e) {
+        attrs.push(cart.html.attr("aria-describedby", "$id-e"))
+        out.push(cart.html.el("p", [cart.html.attr("class", "err"), cart.html.attr("id", "$id-e")], [cart.html.text(e)]))
+    }
+    for c in list { out.push(choice(c)) }
+    cart.html.el("fieldset", attrs, out)
+}
+
+/// Every state of the field, named.
+pub fn field_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    let email: str = cart.words.word(lang, .Email)
+    let mode: Control = Control.Input { kind: "email", inputmode: .Some("email") }
+    [
+        ("empty", field(lang, Field { id: "f-empty", name: "email", label: email.clone(), control: mode, autocomplete: "email" })),
+        ("hint", field(lang, Field { id: "f-hint", name: "email", label: email.clone(), hint: .Some(cart.words.word(lang, .EmailWhy)) })),
+        ("error", field(lang, Field { id: "f-error", name: "email", label: email, value: "sam@example", error: .Some(cart.words.word(lang, .EEmail)) })),
+        ("optional", field(lang, Field { id: "f-optional", name: "po_number", label: cart.words.word(lang, .Po), required: false })),
+        ("select", field(lang, Field { id: "f-select", name: "country", label: cart.words.word(lang, .Country), control: .Select { options: [("GB", cart.words.word(lang, .CGb)), ("DE", cart.words.word(lang, .CDe))] }, value: "DE" })),
+    ]
+}
+
+/// Every state of the choice list, named.
+pub fn choice_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    [
+        ("list", choices("c-list", cart.words.word(lang, .DeliveryH), .None, [
+            Choice { name: "shipping_option", value: "std", title: cart.words.word(lang, .ShipStd), price: .Some("£3.95"), checked: true },
+            Choice { name: "shipping_option", value: "col", title: cart.words.word(lang, .ShipCol), sub: .Some(cart.words.word(lang, .ShipColSub)), price: .Some(cart.words.word(lang, .Free)) },
+        ])),
+        ("error", choices("c-error", cart.words.word(lang, .DeliveryH), .Some(cart.words.word(lang, .EState)), [
+            Choice { name: "c-error-option", value: "std", title: cart.words.word(lang, .ShipStd) },
+        ])),
+        ("checkbox", choice(Choice { name: "marketing_consent", value: "true", title: cart.words.word(lang, .Marketing), multiple: true })),
+    ]
+}
