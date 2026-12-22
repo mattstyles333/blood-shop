@@ -50,3 +50,40 @@ The types are the contract (sections 2, 7, 15, 18, 19): change that first.
 
 `Need`, `Order`, `OrderReply` and `Reopened` have no `kit.Shape` yet: they need the one of
 `engine.configure.ResolvedStep`, which the operation `products.configurator` brings.
+
+## The cart's state
+
+`cart.state.step(state, event) -> (state, effects)` is the whole behaviour of a cart in the page
+(contract section 17, One frame). Whoever runs it sends what it is told to and feeds back what
+happens. Start with `State.new(nonce, cart_id)`, a `Tick`, then `Refresh`.
+
+| Event | When |
+|---|---|
+| `Tick(ms)` | before any other event, and every second while something waits |
+| `Online(bool)` | the connection came or went |
+| `Refresh` | the page was shown, or another tab changed the cart |
+| `SwitchCart(id?)` | sign-in, company change or sign-out gave another cart |
+| `Add(NewLine)` | "add to basket" |
+| `SetQuantity {line, quantity}` | the stepper; 0 asks before removing |
+| `TypedQuantity {line, text}` | a typed quantity field was left |
+| `Remove(line)` | "remove" |
+| `Change(Field)` | email, phone, names, addresses, delivery, codes, credit, market, currency, locale, PO, note, consent |
+| `Pay(PayPress)` | "pay", with the amounts on screen |
+| `CancelPay` | taken back before the checkout was sent |
+| `Sheet(open)` | a wallet sheet opened or closed |
+| `PaymentEnded` | the widget closed or its page came back |
+| `Reopen(order)` | "Change" on an unpaid order, or a payment given up |
+| `Reply {ticket, reply}` | a `Send` came back, or did not (`Unreached`) |
+
+| Effect | What to do |
+|---|---|
+| `Send(Request)` | make the request with its `Idempotency-Key`; answer with its `ticket` |
+| `Say(Notice)` | announce it; `State.notices` keeps it at its place |
+| `SaveCart {cart, token}` | keep the cart's id and token |
+| `ForgetCart` | drop them |
+| `ForgetSession` | drop the `Customer-Token` |
+| `Pay(OrderReply)` | keep the order token; open what `payment.action` says |
+| `ShowOrder(id)` | the order is paid: show it |
+
+A request that gets no answer is `Unreached`, whatever the reason: the machine repeats it with the
+same key and body.

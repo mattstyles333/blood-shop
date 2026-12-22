@@ -1,0 +1,92 @@
+namespace cart.state
+
+
+/// One thing the shopper did that the server has not acknowledged.
+@derive(std.Json)
+pub enum Intent {
+    Add(NewLine)
+    /// `added` names a line still being added (the `seq` of that add); `quantity` is then the
+    /// change to it, not the final number.
+    Set { line: str, added: Option<i64>, quantity: i64 }
+    Remove { line: str }
+    Change(Field)
+}
+
+/// A queued intention.
+@derive(std.Json)
+pub struct Queued {
+    pub seq: i64,
+    pub intent: Intent,
+}
+
+/// The one request in the air.
+@derive(std.Json)
+pub struct Flight {
+    pub request: Request,
+    /// The queued intention it carries.
+    pub seq: Option<i64> = .None,
+    /// Times sent.
+    pub attempts: i64,
+    /// Milliseconds.
+    pub first_sent: i64,
+    /// Milliseconds: the last send.
+    pub sent_at: i64,
+    /// Repeat at this time; null while an answer is still expected.
+    pub retry_at: Option<i64> = .None,
+}
+
+/// Where paying is. In every one but `Idle` the cart cannot be edited.
+@derive(std.Json)
+pub enum Paying {
+    Idle
+    /// A wallet sheet is open.
+    Sheet
+    /// Pressed; the checkout is being sent.
+    Sent(PayPress)
+    /// The order is made and the provider has it.
+    Order(str)
+}
+
+/// Everything the browser knows about one cart.
+@derive(std.Json)
+pub struct State {
+    /// Random, at least 16 characters: the start of every `Idempotency-Key`.
+    pub nonce: str,
+    /// The cart in hand; null until one is made.
+    pub cart_id: Option<str> = .None,
+    /// The last cart the server showed.
+    pub server: Option<cart.types.Cart> = .None,
+    /// The last facts it gave for working out amounts.
+    pub pricing: Option<Pricing> = .None,
+    pub queue: Vec<Queued> = [],
+    pub flight: Option<Flight> = .None,
+    pub paying: Paying,
+    pub notices: Vec<Notice> = [],
+    /// Milliseconds, from the last `Tick`.
+    pub now: i64,
+    pub online: bool,
+    /// The cart must be read before anything is written.
+    pub read_wanted: bool,
+    /// The order to reopen before anything is written.
+    pub reopen_wanted: Option<str> = .None,
+    /// Read again at this time: an earlier attempt of a refused request may still arrive.
+    pub doubt_at: Option<i64> = .None,
+    /// Waiting for the shopper to sign in: nothing is written.
+    pub held: bool,
+    /// Numbers for intentions, keys and tickets.
+    pub next: i64,
+}
+
+/// A machine for a shopper who has `cart_id` (or none yet). Follow with a `Tick`, then `Refresh`.
+pub fn State.new(nonce: str, move cart_id: Option<str>) -> State {
+    State {
+        nonce: nonce.clone(),
+        read_wanted: cart_id.is_some(),
+        cart_id: cart_id,
+        paying: .Idle,
+        now: 0,
+        online: true,
+        held: false,
+        next: 1,
+    }
+}
