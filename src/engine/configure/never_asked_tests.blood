@@ -1,0 +1,152 @@
+/// Every place a number is read, against the three ways it can have no value: never asked, asked
+/// and blank, and not known yet.
+namespace engine.configure.tests
+
+/// Form `a` is asked when `g` is yes, and `g` itself waits for `d`; form `b` is always asked.
+fn three_states(a_field: str, extra: str, rule: str) -> engine.configure.Doc needs { std.test.Asserts } {
+    let head: str = r#"{"steps":[{"id":"d","label":"D","kind":"form","may_defer":true,"fields":[{"id":"z","label":"Z","kind":"number","required":true}]},{"id":"a","label":"A","kind":"form","when":{"gte":["d.z",1]},"fields":[{"id":"x","label":"X","kind":"number","#
+    let b: str = r#"}]},{"id":"b","label":"B","kind":"form","required":true,"fields":[{"id":"y","label":"Y","kind":"number","required":true}],"rules":["#
+    doc_of("$head$a_field$b$rule]}]$extra}")
+}
+
+/// Holds when the sum is over 5.
+const OVER: str = r#"{"gt":[{"sum":["a.x","b.y"]},5]}"#
+/// Holds when `a.x` alone is at least 0; nothing to compare when it was never asked.
+const ALONE: str = r#"{"gte":["a.x",0]}"#
+
+const ZERO: str = r#""blank":"zero""#
+const REQUIRED: str = r#""required":true"#
+
+/// The guard, the table row, the `price_when` and the rule, each reading `cond`: what `b.y` and
+/// the rest of `answers` then give.
+fn reading(place: str, cond: str, a_field: str, limits: str, answers: str) -> str needs { std.test.Asserts } {
+    let doc: engine.configure.Doc = if place == "guard" {
+        three_states(a_field, ",\"fees\":[{\"id\":\"f\",\"label\":\"F\",\"price\":{\"GBP\":500},\"when\":$cond}]", "")
+    } else if place == "row" {
+        let lens: str = "},{\"id\":\"m\",\"label\":\"M\",\"kind\":\"choice\",\"required\":true,\"options\":[{\"id\":\"o\",\"label\":\"O\"}]}],\"price_tables\":[{\"id\":\"t\",\"keys\":[\"m\"],\"rows\":[{\"at\":[\"o\"],\"price\":{\"GBP\":500},\"when\":$cond},{\"at\":[\"o\"],\"price\":{\"GBP\":0}}]}]"
+        doc_of(table_doc(a_field, lens))
+    } else if place == "price_when" {
+        let option: str = "},{\"id\":\"m\",\"label\":\"M\",\"kind\":\"choice\",\"required\":true,\"options\":[{\"id\":\"o\",\"label\":\"O\",\"price\":{\"GBP\":0},\"price_when\":[{\"id\":\"w\",\"when\":$cond,\"price\":{\"GBP\":500}}]}]}]"
+        doc_of(table_doc(a_field, option))
+    } else {
+        three_states(a_field, "", "{\"id\":\"r\",\"require\":{\"not\":$cond},\"message\":\"m\"}")
+    }
+    let c = engine.configure.configure(doc, limits_from(limits), facts("GBP", 100, 1), engine.PriceMap.new(), json_of(answers))
+    if place == "rule" {
+        let failed: str = if problems(c).contains("rule_failed") { "fails" } else { "passes" }
+        return failed
+    }
+    if c.line_total is .Some(money) { return "${money.amount}" }
+    "waits"
+}
+
+fn table_doc(a_field: str, tail: str) -> str {
+    let head: str = r#"{"steps":[{"id":"d","label":"D","kind":"form","may_defer":true,"fields":[{"id":"z","label":"Z","kind":"number","required":true}]},{"id":"a","label":"A","kind":"form","when":{"gte":["d.z",1]},"fields":[{"id":"x","label":"X","kind":"number","#
+    let b: str = r#"}]},{"id":"b","label":"B","kind":"form","required":true,"fields":[{"id":"y","label":"Y","kind":"number","required":true}]"#
+    "$head$a_field$b$tail}"
+}
+
+/// The chosen option `m.o` where the document has it.
+fn answers(place: str, d: str, a: str, y: str) -> str {
+    let m: str = if place == "row" || place == "price_when" { ",\"m\":\"o\"" } else { "" }
+    "{\"d\":$d$a,\"b\":{\"y\":$y}$m}"
+}
+
+const HIDDEN: str = r#"{"z":0}"#
+const SHOWN: str = r#"{"z":1}"#
+const LATER: str = r#"{"defer":true}"#
+const PLACES: [str; 4] = ["guard", "row", "price_when", "rule"]
+
+/// What the four places give when the condition holds, and when it does not.
+fn expect(place: str, holds: bool) -> str {
+    if place == "rule" {
+        if holds { "fails" } else { "passes" }
+    } else if holds { "600" } else { "100" }
+}
+
+test "never asked: a sum adds the rest and a comparison with nothing left does nothing" {
+    let gone: str = r#"{"unavailable_steps":{"a":"Not for this product."}}"#
+    for place in PLACES {
+        for (d, limits) in [(HIDDEN, "{}"), (SHOWN, gone.clone())] {
+            assert reading(place, OVER, ZERO, limits, answers(place, d, "", "8")) == expect(place, true)
+            assert reading(place, OVER, ZERO, limits, answers(place, d, "", "2")) == expect(place, false)
+            // Were `a.x` read as 0, this would hold.
+            assert reading(place, ALONE, ZERO, limits, answers(place, d, "", "8")) == expect(place, false)
+        }
+    }
+}
+
+test "asked and blank: blank zero reads 0, and a required blank is unknown in any sum" {
+    for place in PLACES {
+        let sent: str = ",\"a\":{}"
+        assert reading(place, ALONE, ZERO, "{}", answers(place, SHOWN, sent, "8")) == expect(place, true)
+        assert reading(place, OVER, ZERO, "{}", answers(place, SHOWN, "", "2")) == expect(place, false)
+        // A required blank: the price waits, never the lower one, and a rule waits too.
+        let waiting: str = if place == "rule" { "passes" } else { "waits" }
+        assert reading(place, OVER, REQUIRED, "{}", answers(place, SHOWN, sent, "8")) == waiting
+    }
+}
+
+test "not known yet: a form that may still be asked is unknown, never left out" {
+    for place in PLACES {
+        let waiting: str = if place == "rule" { "passes" } else { "waits" }
+        assert reading(place, OVER, ZERO, "{}", answers(place, LATER, "", "8")) == waiting
+        assert reading(place, ALONE, ZERO, "{}", answers(place, LATER, "", "8")) == waiting
+    }
+}
+
+fn included(doc: engine.configure.Doc, d: str) -> str needs { std.test.Asserts } {
+    shown(run(doc, facts("GBP", 100, 1), answers("row", d, "", "8")))
+}
+
+test "included_when reads never asked, blank and not known yet the same way" {
+    let option: str = "},{\"id\":\"m\",\"label\":\"M\",\"kind\":\"choice\",\"required\":true,\"options\":[{\"id\":\"o\",\"label\":\"O\",\"price\":{\"GBP\":500},\"included_when\":$ALONE}]}]"
+    let doc = doc_of(table_doc(ZERO, option))
+    assert included(doc, HIDDEN) == "priced unit=100 line=500 total=600 valid=true complete=true"
+    assert included(doc, SHOWN) == "priced unit=100 line=0 total=100 valid=true complete=true"
+    assert included(doc, LATER) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+}
+
+/// A fee per eye on prism plus `b.y` over 5, a rule on the prisms of both eyes together, and a
+/// difference of the two.
+const EYES: str = r#"{"steps":[{"id":"eye","label":"E","kind":"choice","required":true,"options":[{"id":"both","label":"B"},{"id":"left","label":"L"}]},{"id":"d","label":"D","kind":"form","may_defer":true,"fields":[{"id":"z","label":"Z","kind":"number","required":true}]},{"id":"a","label":"A","kind":"form","when":{"gte":["d.z",1]},"fields":[{"id":"right_x","label":"X","kind":"number","side":"right","blank":"zero"},{"id":"left_x","label":"X","kind":"number","side":"left","blank":"zero"}]},{"id":"b","label":"B","kind":"form","required":true,"fields":[{"id":"y","label":"Y","kind":"number","required":true}],"rules":[{"id":"both","require":{"lte":[{"sum":["a.right_x","a.left_x"]},10]},"message":"Too much prism."},{"id":"gap","require":{"lte":[{"abs_diff":["a.right_x","a.left_x"]},2]},"message":"Too uneven."}]}],"sides":{"step":"eye","left":["both","left"],"right":["both"]},"fees":[{"id":"p","label":"P","charge":"side","price":{"GBP":500},"when":{"gt":[{"sum":["side.x","b.y"]},5]}}]}"#
+
+fn eyes(eye: str, d: str, a: str, y: str) -> engine.Configuration needs { std.test.Asserts } {
+    run(doc_of(EYES), facts("GBP", 100, 1), "{\"eye\":\"$eye\",\"d\":$d$a,\"b\":{\"y\":$y}}")
+}
+
+test "a per eye fee: never asked, blank and not known yet" {
+    // Never asked: the form is hidden, so each eye in the job is charged on `b.y` alone.
+    assert shown(eyes("both", HIDDEN, "", "8")) == "priced unit=1100 line=0 total=1100 valid=true complete=true"
+    assert shown(eyes("left", HIDDEN, "", "8")) == "priced unit=600 line=0 total=600 valid=true complete=true"
+    // Asked and blank reads 0.
+    assert shown(eyes("both", SHOWN, "", "2")) == "priced unit=100 line=0 total=100 valid=true complete=true"
+    assert shown(eyes("both", SHOWN, "", "8")) == "priced unit=1100 line=0 total=1100 valid=true complete=true"
+    assert shown(eyes("both", LATER, "", "8")) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+}
+
+test "a rule that sums both eyes is tested on a one eye job with that eye alone" {
+    let c = eyes("left", SHOWN, ",\"a\":{\"left_x\":12}", "0")
+    assert problems(c) == "[rule_failed answers.b]"
+    assert c.problems[0].message == "Too much prism."
+    // A difference needs both eyes, so it does not apply to one.
+    assert problems(eyes("left", SHOWN, ",\"a\":{\"left_x\":8}", "0")) == ""
+    assert problems(eyes("both", SHOWN, ",\"a\":{\"left_x\":8}", "0")) == "[rule_failed answers.b]"
+}
+
+fn made(doc: engine.configure.Doc, limits: str, d: str) -> engine.Configuration needs { std.test.Asserts } {
+    limited(doc, limits, "{\"d\":$d,\"b\":{\"y\":1}}")
+}
+
+test "a product cannot be made when a step it needs is unavailable for it" {
+    let gone: str = r#"{"unavailable_steps":{"a":"No prescriptions on this frame."}}"#
+    let doc = doc_of(table_doc(REQUIRED, "}]"))
+    let c = made(doc, gone, SHOWN)
+    assert !c.valid && !c.complete
+    assert problems(c) == "[not_available answers.a]" && c.problems[0].message == "No prescriptions on this frame."
+    // Never needed: the form would not have been asked.
+    let hidden = made(doc, gone, HIDDEN)
+    assert hidden.valid && hidden.complete
+    // It may yet be needed: staff see it first.
+    assert shown(made(doc, gone, LATER)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+}

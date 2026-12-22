@@ -74,6 +74,44 @@ pub enum Side {
     Right
 }
 
+/// A part whose price the document leaves to staff. A catalogue price for its key overrides it.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Ask {
+    /// No set price: staff price it.
+    OnRequest
+    /// Staff approve it before it is sold.
+    NeedsConfirmation
+}
+
+/// How a comparison reads its two sides.
+@derive(Copy, Eq)
+pub enum CmpOp {
+    Gte
+    Lte
+    Gt
+    Lt
+    Eq
+}
+
+/// A number field, as `step.field`.
+pub struct Path {
+    pub step: str,
+    pub field: str,
+}
+
+/// One side of a comparison, in ten-thousandths.
+pub enum Operand {
+    Number(i64)
+    /// The fields added together; one path is a sum of one.
+    Sum(Vec<Path>)
+    /// The size of the difference of two fields.
+    AbsDiff(Vec<Path>)
+}
+
+/// Most fields one `sum` may add.
+pub const MAX_SUM: u64 = 10
+
 /// One node of a condition. `step` is a step id; `field` is empty for the step itself.
 pub enum Expr {
     /// The step's choice is one of `options` (`is` and `in`).
@@ -86,6 +124,8 @@ pub enum Expr {
     Gte { step: str, field: str, bound: i64 }
     /// The number field is at most `bound` ten-thousandths.
     Lte { step: str, field: str, bound: i64 }
+    /// Two numbers, added or subtracted from fields, compared.
+    Compare { op: CmpOp, left: Operand, right: Operand }
     /// The product attribute has this value.
     Product { attribute: str, value: str }
     /// Every part holds.
@@ -108,6 +148,18 @@ pub struct DocPrice {
 }
 
 /// One option of a choice step.
+/// Another price for an option when its condition holds.
+pub struct PriceWhen {
+    /// Names the price key `step.option.id`.
+    pub id: str,
+    pub when: Cond,
+    pub price: Option<DocPrice>,
+    pub status: Option<Ask>,
+}
+
+/// Most `price_when` entries of one option.
+pub const MAX_PRICE_WHEN: u64 = 10
+
 pub struct Choice {
     pub id: str,
     pub label: str,
@@ -115,10 +167,21 @@ pub struct Choice {
     /// Passed through to the browser as written.
     pub media: std.json.Value,
     pub when: Option<Cond>,
-    /// `.None` is free. A price without the caller's currency is unpriced.
+    /// `.None` is free unless `status` is set. A price without the caller's currency is unpriced.
     pub price: Option<DocPrice>,
+    /// Set instead of `price`.
+    pub status: Option<Ask>,
     pub charge: engine.Charge,
     pub included_when: Option<Cond>,
+    /// Tried in order; the first that holds replaces `price`.
+    pub price_when: Vec<PriceWhen>,
+    /// The option is shown but cannot be chosen, for this reason.
+    pub unavailable: Option<str>,
+    /// The reason to give when `when` or a limit rules the option out.
+    pub unavailable_message: Option<str>,
+    /// `null`, `true` or a condition: preselect it. Advice for the storefront only; the engine
+    /// never answers for the shopper.
+    pub preselect: std.json.Value,
     pub lead_days: Option<engine.LeadDays>,
 }
 
@@ -146,8 +209,8 @@ pub struct Field {
     pub max_length: u64,
     /// The field applies only when this side is in the job.
     pub side: Option<Side>,
-    /// Field whose value plus this one must also be within that field's range (preset only).
-    pub sum_with: Option<str>,
+    /// `"blank":"zero"`: a number field left blank is read as 0 by conditions.
+    pub blank_zero: bool,
 }
 
 /// A check across the answers, run when its form is answered.
@@ -172,6 +235,8 @@ pub struct Step {
     pub may_defer: bool,
     /// Price of answering a text, form or file step.
     pub price: Option<DocPrice>,
+    /// Set instead of `price`.
+    pub status: Option<Ask>,
     pub charge: engine.Charge,
     pub lead_days: Option<engine.LeadDays>,
     pub options: Vec<Choice>,
@@ -188,6 +253,10 @@ pub struct Step {
     pub accept: Vec<str>,
     /// True when the form came from the `optical_rx` preset, so cylinders are made minus.
     pub optical: bool,
+    /// What each eye's sphere plus cylinder must be within; unchecked when `.None`.
+    pub sph_cyl: Option<engine.Range>,
+    /// Asks for a PD when a product requires one of a form whose PD is optional.
+    pub pd_needed: Option<Rule>,
 }
 
 /// One priced combination.
@@ -195,6 +264,8 @@ pub struct Row {
     pub at: Vec<str>,
     pub price: Option<DocPrice>,
     pub on_request: bool,
+    /// Rows of one combination are tried in document order; one without `when` is their default.
+    pub when: Option<Cond>,
 }
 
 /// A price looked up by the choices of several steps.
@@ -213,9 +284,14 @@ pub struct Table {
 pub struct Fee {
     pub id: str,
     pub label: str,
+    /// A fee has a `price` or a `status`, never neither.
     pub price: Option<DocPrice>,
+    pub status: Option<Ask>,
     pub charge: engine.Charge,
     pub when: Option<Cond>,
+    /// The right and the left eye's condition, for a `side` fee whose `when` reads `side.field`:
+    /// it is then tested and charged for each eye.
+    pub each: Option<(Cond, Cond)>,
     pub lead_days: Option<engine.LeadDays>,
 }
 

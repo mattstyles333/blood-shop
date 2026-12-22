@@ -1,0 +1,94 @@
+/// Where a document's price waits on answers that may be sent later.
+namespace engine.configure
+
+/// Most places [[deferred_reads]] names.
+pub const MAX_DEFERRED_READS: u64 = 200
+
+/// The conditions on a price, a limit or a rule that read `present` or a number of a `may_defer`
+/// step, one entry each with the condition's path. While such a step is deferred they are unknown,
+/// so the price can wait for staff: a fee `when` `{"present":"rx"}` is not charged and the line
+/// needs confirmation, where `{"answered":"rx"}` charges it at once. For warnings at publish; a
+/// document with them is valid.
+pub fn deferred_reads(doc: Doc) -> Vec<engine.ProblemField> {
+    let later: Map<str, bool> = Map.new()
+    for step in doc.steps {
+        if step.may_defer { later.insert(step.id.clone(), true) }
+    }
+    let out: Vec<engine.ProblemField> = []
+    if later.is_empty() { return out }
+    for i in 0..doc.steps.len() {
+        let at: str = "steps[$i]"
+        note_read(mut out, later, doc.steps[i].when, "$at.when")
+        for o in 0..doc.steps[i].options.len() {
+            let here: str = "$at.options[$o]"
+            note_read(mut out, later, doc.steps[i].options[o].when, "$here.when")
+            note_read(mut out, later, doc.steps[i].options[o].included_when, "$here.included_when")
+            for p in 0..doc.steps[i].options[o].price_when.len() {
+                let when: Option<Cond> = .Some(doc.steps[i].options[o].price_when[p].when.clone())
+                note_read(mut out, later, when, "$here.price_when[$p].when")
+            }
+        }
+        for r in 0..doc.steps[i].rules.len() {
+            let require: Option<Cond> = .Some(doc.steps[i].rules[r].require.clone())
+            note_read(mut out, later, doc.steps[i].rules[r].when, "$at.rules[$r].when")
+            note_read(mut out, later, require, "$at.rules[$r].require")
+        }
+    }
+    for t in 0..doc.tables.len() {
+        for r in 0..doc.tables[t].rows.len() {
+            note_read(mut out, later, doc.tables[t].rows[r].when, "price_tables[$t].rows[$r].when")
+        }
+    }
+    for i in 0..doc.fees.len() {
+        // A fee charged per eye is read once for each; both name the same place.
+        match doc.fees[i].each {
+            .Some(each) => note_read(mut out, later, .Some(each.0.clone()), "fees[$i].when"),
+            .None => note_read(mut out, later, doc.fees[i].when, "fees[$i].when"),
+        }
+    }
+    out
+}
+
+priv fn note_read(mut out: Vec<engine.ProblemField>, later: Map<str, bool>, when: Option<Cond>, path: str) {
+    let .Some(cond) = when else { return }
+    if out.len() >= MAX_DEFERRED_READS || !reads_later(cond.expr, later) { return }
+    out.push(engine.ProblemField {
+        path: path.clone(),
+        code: "waits_for_deferred",
+        message: "Reads an answer that may be sent later, so the price can wait for staff.",
+    })
+}
+
+/// True when the condition reads `present` or a number of one of these steps. `answered` is true of
+/// a deferred step, so it never waits.
+priv fn reads_later(e: Expr, later: Map<str, bool>) -> bool {
+    match e {
+        .Present { step, field: _ } => later.get_view(step).is_some(),
+        .Gte { step, field: _, bound: _ } => later.get_view(step).is_some(),
+        .Lte { step, field: _, bound: _ } => later.get_view(step).is_some(),
+        .Compare { op: _, left, right } => operand_later(left, later) || operand_later(right, later),
+        .All(parts) => any_later(parts, later),
+        .Any(parts) => any_later(parts, later),
+        .Not(parts) => any_later(parts, later),
+        _ => false,
+    }
+}
+
+priv fn any_later(parts: Vec<Expr>, later: Map<str, bool>) -> bool {
+    for part in parts {
+        if reads_later(part, later) { return true }
+    }
+    false
+}
+
+priv fn operand_later(operand: Operand, later: Map<str, bool>) -> bool {
+    let paths: Vec<Path> = match operand {
+        .Number(_) => [],
+        .Sum(paths) => paths.clone(),
+        .AbsDiff(paths) => paths.clone(),
+    }
+    for path in paths {
+        if later.get_view(path.step).is_some() { return true }
+    }
+    false
+}
