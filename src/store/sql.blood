@@ -81,6 +81,9 @@ pub fn find_market(store: str, code: str) -> Option<Market> needs { sql.Db } fai
 pub fn upsert_market(store: str, code: str, m: MarketInput) needs { sql.Db } fails { sql.Error } {
     // Two new defaults would otherwise deadlock.
     lock_store(store)?
+    let was_default = sql"select is_default from market where store_id = $store and code = $code".scalar_opt<bool>()?
+    let added = was_default == .None
+    let made_default = m.is_default && was_default != .Some(true)
     if m.is_default {
         let _ = sql"update market set is_default = false where store_id = $store and code <> $code and is_default".exec()?
     }
@@ -94,7 +97,7 @@ pub fn upsert_market(store: str, code: str, m: MarketInput) needs { sql.Db } fai
             countries = excluded.countries, tax_inclusive = excluded.tax_inclusive, price_access = excluded.price_access,
             is_default = excluded.is_default, status = excluded.status".exec()?
     save_currencies(store, code, m.currencies)?
-    list_on_only_storefront(store, code, m.is_default)?
+    list_on_only_storefront(store, code, added, made_default)?
 }
 
 /// The further currencies of a market, replaced as one list. `rate_at` moves only with the rate.
@@ -112,25 +115,29 @@ priv fn save_currencies(store: str, code: str, currencies: Vec<MarketCurrency>) 
             rate_at = case when market_currency.rate = excluded.rate then market_currency.rate_at else now() end".exec()?
 }
 
-/// A store with one storefront lists every market on it; its first market, and a new default,
-/// become the storefront's default. With more storefronts, each one names its own markets.
-priv fn list_on_only_storefront(store: str, code: str, is_default: bool) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into storefront_market (store_id, storefront_id, market_id, position)
-        select m.store_id, f.id, m.id, (select coalesce(max(position), 0) + 1 from storefront_market where store_id = $store and storefront_id = f.id)
-        from market m join storefront f on f.store_id = m.store_id
-        where m.store_id = $store and m.code = $code and (select count(*) from storefront where store_id = $store) = 1
-        on conflict do nothing".exec()?
+/// A store with one storefront lists each NEW market on it. Its default moves only when it has none
+/// or `is_default` turned true, and only to an open market it lists. So a repeated `PUT` never undoes
+/// what a storefront `PUT` chose. With more storefronts, each one names its own markets.
+priv fn list_on_only_storefront(store: str, code: str, added: bool, made_default: bool) needs { sql.Db } fails { sql.Error } {
+    if added {
+        let _ = sql"insert into storefront_market (store_id, storefront_id, market_id, position)
+            select m.store_id, f.id, m.id, (select coalesce(max(position), 0) + 1 from storefront_market where store_id = $store and storefront_id = f.id)
+            from market m join storefront f on f.store_id = m.store_id
+            where m.store_id = $store and m.code = $code and (select count(*) from storefront where store_id = $store) = 1
+            on conflict do nothing".exec()?
+    }
     let _ = sql"update storefront f set default_market_id = m.id from market m
-        where f.store_id = $store and m.store_id = $store and m.code = $code and (f.default_market_id is null or ${is_default})
+        where f.store_id = $store and m.store_id = $store and m.code = $code and m.status = 'active'
+            and (f.default_market_id is null or ${made_default})
+            and exists (select 1 from storefront_market sm where sm.store_id = f.store_id and sm.storefront_id = f.id and sm.market_id = m.id)
             and (select count(*) from storefront where store_id = $store) = 1".exec()?
 }
 
-/// The codes of the active storefronts that list an open market.
+/// The codes of the active storefronts whose default market is open.
 pub fn open_storefronts(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let all = sql"select coalesce(json_agg(f.code order by f.code), '[]')::text from storefront f
-        where f.store_id = $store and f.status = 'active' and exists (select 1 from storefront_market sm
-            join market m on m.store_id = sm.store_id and m.id = sm.market_id
-            where sm.store_id = f.store_id and sm.storefront_id = f.id and m.status = 'active')".scalar<str>()?
+        join market m on m.store_id = f.store_id and m.id = f.default_market_id and m.status = 'active'
+        where f.store_id = $store and f.status = 'active'".scalar<str>()?
     try { std.json.decode<Vec<str>>(all)? } catch { _ => fail sql.Error.Decode }
 }
 

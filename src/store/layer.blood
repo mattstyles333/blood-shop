@@ -32,7 +32,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 name: shown.name.clone(),
                 storefront: StorefrontRef { code: front.code.clone(), kind: kind_of_text(shown.kind) },
                 timezone: shown.timezone.clone(),
-                brand: shown.brand.clone(),
+                brand: fitted(shown.brand, front.urls),
                 contact: shown.contact.clone(),
                 policies: shown.policies.clone(),
                 markets,
@@ -53,7 +53,9 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
         try {
+            let look = store_brand(store)?
             let rows = storefronts_after(store, after, size + 1u64)?
+            for i in 0u64..rows.len() { rows[i].warnings = font_warnings(rows[i], look) }
             kit.page(move rows, size, |f: Storefront| f.code.clone())
         } catch {
             e => fail kit.db_error(e),
@@ -64,6 +66,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let store = kit.need_scope("read")?
         let found = try { find_storefront(store, code)? } catch { e => fail kit.db_error(e) }
         let .Some(f) = found else { fail kit.refuse("not_found", "No storefront has this code.") }
+        let look = try { store_brand(store)? } catch { e => fail kit.db_error(e) }
+        f.warnings = font_warnings(f, look)
         f
     }
 
@@ -85,6 +89,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             }
             kit.emit("storefront.updated", "storefront", code, kit.empty_object())?
             let .Some(f) = find_storefront(store, code)? else { fail kit.refuse("internal", "The storefront was not saved.") }
+            f.warnings = font_warnings(f, store_brand(store)?)
             f
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -159,6 +164,10 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         try {
             lock_store(store)?
             let faults = section19_faults(input, store_origins(store)?)
+            // The store's colours lie under every storefront's own, so each pair is checked too.
+            if faults.len() == 0u64 {
+                for fault in override_faults(input.brand.clone() ?? Brand {}, storefronts_after(store, "", 1000u64)?) { faults.push(fault.clone()) }
+            }
             if input.timezone is .Some(zone) {
                 if !known_timezone(zone)? { faults.push(kit.field_error("timezone", "unknown", "Use an IANA name such as Europe/London.")) }
             }

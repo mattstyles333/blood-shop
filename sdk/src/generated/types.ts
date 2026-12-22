@@ -524,6 +524,11 @@ export interface Storefront {
   /** Whether anybody may sign up. */
   sign_up: SignUp;
   settings: StorefrontSettings;
+  /**
+   * What the pages do otherwise than asked, such as a store-wide web font that is not on this
+   * storefront's `urls`.
+   */
+  warnings: FieldError[];
 }
 
 export interface PageInfo {
@@ -548,7 +553,7 @@ export interface StorefrontInput {
    */
   name: string;
   kind?: StorefrontKind;
-  status?: StorefrontStatus;
+  status: StorefrontStatus;
   /**
    * The origins it is served from, the main one first.
    * @example ["https://trade.example.com"]
@@ -569,7 +574,7 @@ export interface StorefrontInput {
    * @example "uk"
    */
   default_market?: string | null;
-  sign_up?: SignUp;
+  sign_up: SignUp;
   settings?: StorefrontSettingsInput;
 }
 

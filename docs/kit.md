@@ -173,13 +173,15 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
 | `kit.need_customer()` | customer ID | 401 `sign_in_required` |
 | `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
-| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
+| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404, 401, 403 |
 | `kit.open_to(..)`, the same arguments | the same as a `bool` | |
-| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404 |
+| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404, 401, 403 |
 | `kit.holds(kit.Holder.Order, id)` | `bool` | |
 | `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
 | `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` of this storefront | 422, 409 |
-| `kit.need_currency(currency_parameter, cart_currency)` | the currency, `str` | 422 |
+| `kit.need_currency(currency_parameter, cart_currency)` | the currency, `str`, never another than the one named; not for a cart | 422, 409 |
+| `kit.need_cart_currency(currency_parameter, cart.currency)` | `kit.CartCurrency { code, open }` | 422 |
+| `kit.adopt_storefront(body_storefront, row_storefront_id)` | nothing: a secret key takes that storefront | 422 |
 | `kit.need_locale(body_locale, cart_locale)` | the language of a resource that keeps its own | |
 | `kit.need_storefront()` | `kit.Storefront` | 401 |
 | `kit.Ctx.storefront()` | `Option<kit.Storefront>`; none without a key | |
@@ -233,11 +235,25 @@ ID, method, operation, status, time and store, never a path, header or body.
 - **Market:** `need_market` offers only the storefront's markets. A cart's own market comes back even
   when it has been switched off or taken off, with `open` false: show the cart with the blocker
   `market_closed` and refuse its checkout.
-- **Currency:** the asked one if the market offers it, else the cart's while it is still offered,
-  else the market's own. When it differs from `cart.currency`, the cart cannot be paid in that one.
+- **Currency:** the asked one if the market offers it, else the market's own. A cart keeps its own:
+  `need_cart_currency` gives it even when the market no longer offers it, with `open` false: show the
+  cart with the blocker `currency_closed` and refuse its checkout. It changes only when the shopper
+  chooses.
 - **Carts:** `need_open` and `need_holder` open no cart of another storefront to a publishable key
   (404). A cart of a company opens only to a member acting for that company: with its token alone,
-  401 `sign_in_required`. So pass the cart's `company_id`, always.
+  `holds` is false and `need_open` and `need_holder` answer 401 `sign_in_required`. So pass the
+  cart's `company_id`, always.
+- **Orders and quotes** open with any storefront's key, to read. A POST on a path ending `/pay`,
+  `/cancel`, `/accept` or `/decline` under `/v1/orders/` or `/v1/quotes/` needs a key of the row's
+  own storefront: `need_open` and `need_holder` answer 403 `forbidden` naming it. `open_to` and
+  `holds` do not, so an operation that changes something uses `need_open`.
+- **A secret key** belongs to no storefront and starts on `main`. `need_open` moves it to the row's.
+  Where a body names one, or an admin operation reads a row without `need_open`, call
+  `adopt_storefront` before `need_market`.
+- **`need_open` decides who may see the resource, not who may see prices.** That is the market's
+  `price_access` and the caller's session.
+- **Caches:** a reply to a request with a session or a holder token, or in a market that gates
+  prices, carries `Cache-Control: private, no-store` by itself.
 
 A storefront read:
 
@@ -259,13 +275,35 @@ A cart write (the row is read by store first, with the columns named here):
     let found = try { read_cart(store, id)? } catch { e => fail kit.db_error(e) }
     let .Some(cart) = found else { fail kit.not_found() }
     kit.need_open(kit.Holder.Cart, .Some(cart.id.clone()), cart.customer_id.clone(), cart.company_id.clone())?
-    let done = kit.replay()
-    let market = kit.need_market(.None, .Some(cart.market_id.clone()))?
-    if !market.open { fail kit.refuse("conflict", "The cart's market has closed.") }
-    let currency = kit.need_currency(input.currency, .Some(cart.currency.clone()))?
-    let locale = kit.need_locale(input.locale, .Some(cart.locale.clone()))
-    if done == .None { save(store, cart.id, currency, locale)? }
+    // A repeat is answered from what the first call did, before anything can refuse it.
+    if kit.replay() == .None {
+        // A closed market or currency does not refuse a change: it is the way out of one.
+        let market = kit.need_market(input.market, .Some(cart.market_id.clone()))?
+        let money = kit.need_cart_currency(input.currency, cart.currency.clone())?
+        // The shopper chose another market, which does not have the cart's currency.
+        let currency: str = if !money.open && input.market is .Some(_) { kit.need_currency(.Some(market.currency), .None)? } else { money.code.clone() }
+        let locale = kit.need_locale(input.locale, .Some(cart.locale.clone()))
+        save(store, cart.id, market.id, currency, locale)?
+    }
     kit.Ctx.made(cart.id)
+```
+
+Only checkout refuses a closed one, again after `need_open` and `replay`:
+
+```blood
+    let market = kit.need_market(.None, .Some(cart.market_id.clone()))?
+    if !market.open { fail kit.refuse("conflict", "The cart's market has closed: choose another.") }
+    let money = kit.need_cart_currency(.None, cart.currency.clone())?
+    if !money.open { fail kit.refuse("conflict", "The cart's currency is no longer offered: choose another.") }
+```
+
+A secret key that names the storefront in the body:
+
+```blood
+    let store = kit.need_scope("write")?
+    kit.adopt_storefront(input.storefront, .None)?
+    let front = kit.need_storefront()?
+    let market = kit.need_market(input.market, .None)?
 ```
 
 A company cart: `need_open` above already asks for a member acting for the cart's company. A change

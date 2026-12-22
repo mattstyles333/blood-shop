@@ -16,13 +16,17 @@ priv fn asked_locale(req: http.Request) -> Option<str> {
 }
 
 /// Settles `caller.locale`, which `kit.Ctx.locale()` answers with.
-fn speak(mut who: kit.Caller, req: http.Request) {
+/// `pattern` is the route's path, for what the operation does to an order or quote.
+fn speak(mut who: kit.Caller, req: http.Request, pattern: str) {
     let offered: Vec<str> = match who.storefront {
         .Some(front) => front.locales.clone(),
         .None => [],
     }
     let accept: str = req.header("accept-language") ?? ""
-    who.locale = kit.choose_locale(asked_locale(req), accept, offered, who.store_locale)
+    who.asked_locale = asked_locale(req)
+    who.accept_language = accept.clone()
+    who.acts_on_holder = kit.acts_on_holder(req.head.method is http.Method.Post, pattern)
+    who.locale = kit.choose_locale(who.asked_locale.clone(), accept, offered, who.store_locale)
 }
 
 /// Whether the request's publishable key is of a disabled storefront. A secret key covers the
@@ -35,9 +39,22 @@ fn closed_storefront(who: kit.Caller) -> bool {
     }
 }
 
-/// Says which language a storefront answer is in, and what it varies by.
+/// Whether this answer is for this caller alone: it holds a token or a session, or the market
+/// shows prices only to some. A shared cache must not keep it.
+fn personal() -> bool needs { kit.Ctx } {
+    let held = kit.Ctx.held()
+    let gated: bool = match kit.Ctx.market() {
+        .Some(m) => m.price_access != kit.Access.Public,
+        .None => false,
+    }
+    gated || held.cart.len() > 0u64 || held.order.len() > 0u64 || held.quote.len() > 0u64 || kit.Ctx.caller().session_id is .Some(_)
+}
+
+/// Says which language a storefront answer is in, what it varies by and who may keep it.
 fn localise(mut w: kit.Walk) needs { kit.Ctx } {
     if w.response.take() is .Some(res) {
-        w.response = .Some(res.with_header("Content-Language", kit.Ctx.locale()).with_header("Vary", "Accept-Language, Authorization"))
+        let out = res.with_header("Content-Language", kit.Ctx.locale())
+            .with_header("Vary", "Accept-Language, Authorization, Customer-Token, Cart-Token, Order-Token, Quote-Token")
+        w.response = .Some(if personal() { out.with_header("Cache-Control", "private, no-store") } else { move out })
     }
 }
