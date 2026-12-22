@@ -291,82 +291,269 @@ stay as they were, but the order is not checked again if it changes afterwards.
 
 ### Using it (`src/credit`)
 
-Only `credit.lock(store, customer, currency)` and `credit.lock_order(store, order)` give a
-`LockedAccount`, and `spend`, `give_back` and `issue_from_refund` take one. It works only in the
-transaction that locked it. They write the payment or refund row, the credit entry and that row's
-own ledger entry (`payment` or `refund`); `charge`, `credit_note`, order statuses and events are
-the caller's. A failure ends the transaction (or rolls back to a savepoint). `available` reads
-without a lock, for the cart view. Lock order: quote, cart, order, payment, company, credit
-account, discounts, codes, stock.
+For d8 (checkout, `orders.pay`, expiry) and d9a (refunds, late payments).
 
-**1. Paying with credit, in part or in full** (checkout, `orders.pay`, `quotes.accept`):
+| Call | Does |
+|---|---|
+| `lock(store, customer, currency)` | locks the account (made on first use) and gives a `LockedAccount`; checkout |
+| `lock_order(store, order)` | order, its payments, account; `orders.pay`, refunds, expiry, late payments |
+| `locked_balance(held, who)` | the balance to split with; 0 for another customer's account |
+| `spend(held, who, order, amount)` | the signed-in customer pays their own order |
+| `retake(held, order)` | a late payment takes back what the order gave back |
+| `give_back(held, payment, amount, key, reason, actor)` | spent credit returns |
+| `issue_from_refund(held, payment, amount, key, reason, actor)` | provider or `manual` money becomes credit |
+| `available(store, who, cart_customer, company, currency)` | what a cart view may offer, without a lock |
+| `owed(store, order, currency)`, `note_due(owed, amount)` | the ledger's balance; a refund part's `credit_note` |
 
-1. Lock the cart; insert the order and lines (`orders.pay`: `lock_order` instead of step 2).
-2. `held = credit.lock(..)`, then count discounts and reserve stock.
-3. `t = engine.split_tender(owed, credit.locked_balance(held), smallest)`; compare `t.due` with
-   `expected_due`. Write the `charge` entry.
-4. `t.applied > 0`: `credit.spend(held, order, t.applied)` inserts the `store_credit` payment
-   (`paid`), the `spend` and the `payment` entry. At 0 do not call.
-5. `t.due == 0`: order `confirmed`, `paid`, no provider. Else insert the provider payment for
-   `t.due`, commit, then call the provider.
+**Who spends.** `who` is a `kit.SignedIn`, which only `kit.signed_in()` makes, from a live
+`Customer-Token`. A cart or order token opens the cart or order and never spends its owner's
+credit. A `LockedAccount` works only in the transaction that locked it. The functions write the
+payment or refund row, the credit entry and that row's own ledger entry (`payment` or `refund`);
+`charge`, `credit_note`, order statuses and events are the caller's. A refusal ends the
+transaction, or rolls back to a savepoint.
 
-```text
-in full, order 800   before: pending_payment unpaid, balance 1000
-                     after:  confirmed paid, balance 200, payments store_credit:800,
-                             entries spend:800, ledger charge:800 payment:800
-in part, order 1000  before: pending_payment unpaid, balance 200
-                     after:  pending_payment, balance 0, payments store_credit:200,
-                             ledger charge:1000 payment:200
-  provider takes 800 after:  confirmed paid, payments store_credit:200 test:800
+**Lock order:** quote, cart, order, payment, company, **customer**, credit account, discounts,
+codes, stock. Lock the quote, cart, order and payments first. `lock` holds the customer row
+`FOR SHARE`: a transaction that also updates that row locks it `FOR NO KEY UPDATE` before
+`lock`. Release, too, in the order discounts, codes, stock.
+
+**`owed`** = charges - credit notes - payments + refunds, in one currency. `spend` never takes
+more. It also refuses a held order and one with a live provider payment, so insert the provider
+payment for the rest after it.
+
+**Credit notes.** Each refund part has its own: the part less any overpayment, where the
+overpayment is `-owed` (never below 0) read **before** that part's `refund` entry. Charge 100,
+captured 120: owed -20, refunding 120 writes a note of 100 and ends at 0.
+
+The blocks below are the script that was run, call for call. `lock_rows` (lock cart, order,
+payments, and read the order), `ledger` (insert one `money_entry` above 0), `confirm_paid`,
+`provider_payment` (a `created` payment), `spent_credit` (has a `store_credit` payment) and
+`payments_of` (paid payments of one captured currency with what they gave back) are one statement
+each and stand for what d8 and d9a own. 30 stands for `engine.smallest_on_offer`; checkout also
+compares `due` with `expected_due`.
+
+#### 1. Checkout and `quotes.accept`: credit in full or in part
+
+```blood
+/// d8, `carts.checkout` and `quotes.accept`, after the cart is locked and the order inserted.
+priv fn flow_checkout(store: str, order: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+    let o = lock_rows(store, order)?
+    ledger(store, order, "charge", o.total, o.currency)?
+    let applied: i64 = 0
+    // Credit needs the signed-in customer, and theirs must be the order. A cart token is not enough.
+    if kit.signed_in() is .Some(who) {
+        if o.company_id == .None && (o.customer_id ?? "") == who.id() {
+            let held = lock(store, who.id(), o.currency)?
+            let t = engine.split_tender(owed(store, order, o.currency)?, locked_balance(held, who)?, 30)?
+            if t.applied > 0 { let _ = spend(held, who, order, t.applied)? }
+            applied = t.applied
+        }
+    }
+    // count discounts, then codes, then reserve stock
+    let due = owed(store, order, o.currency)?
+    if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency)? }
+    "applied $applied due $due"
+}
 ```
 
-**2. A refund** (`to: store_credit`; the `original` credit part is the same `give_back`):
-
-1. `held = credit.lock_order(store, order)`: order, its payments, account.
-2. Per part, all under one key: provider or `manual` money `credit.issue_from_refund(held,
-   payment, amount, key, reason, actor)`; spent credit `credit.give_back(..)`. Each inserts the
-   `done` refund, the `refund` entry, then the `issue` or `return`.
-3. Write `credit_note` entries and the order's `refunded_total` and `payment_status`.
-
-A `manual` refund that staff sent is instead a `done` row with `sent_at`, written without this
-module. One or the other: neither, or both, is refused by the database.
+`awaiting_confirmation` takes nothing. Call the provider after the commit.
 
 ```text
-order 1000 = 200 credit + 800 card; refund 500 of the card to credit and 200 of credit
-  before: balance 0,   ledger charge:1000 payment:200 payment:800
-  after:  balance 700, refunds 500:done 200:done, entries issue:500 return:200,
-          ledger .. refund:500 refund:200
+in full, total 800, balance 1000   charge 800, payment 800; confirmed, owed 0, balance 200
+in part, total 1000, balance 200   charge 1000, payment 200; owed 800, balance 0
+  the provider captures 800        payment 800; confirmed, owed 0
 ```
 
-**3. An expired (or cancelled) order:**
+#### 2. `orders.pay`
 
-1. Close the live payment at the provider (outside any transaction).
-2. `held = credit.lock_order(..)`; recheck the order; set it `cancelled`; write the
-   `credit_note`.
-3. `credit.give_back(held, payment, amount, "expiry", ..)` per `store_credit` payment that is
-   not yet given back; then stock, discount uses, the cart.
+No `charge`: the order already has one. A guest may call it, and pays without credit.
 
-```text
-order 900, 700 of it credit, unpaid
-  before: pending_payment, balance 0,   payments store_credit:700, ledger charge:900 payment:700
-  after:  cancelled,       balance 700, refunds 700:done, entries return:700,
-          ledger .. credit_note:900 refund:700
+```blood
+/// d8, `orders.pay`. The order was charged at checkout (or `confirm`): no `charge` here.
+/// The live payment has been closed at the provider and marked `cancelled` before this.
+priv fn flow_pay(store: str, order: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+    let o = lock_rows(store, order)?
+    if o.status != "pending_payment" { fail kit.refuse("conflict", "This order is not waiting for payment.") }
+    let applied: i64 = 0
+    if kit.signed_in() is .Some(who) {
+        if o.company_id == .None && (o.customer_id ?? "") == who.id() {
+            let held = lock_order(store, order)?
+            let t = engine.split_tender(owed(store, order, o.currency)?, locked_balance(held, who)?, 30)?
+            if t.applied > 0 { let _ = spend(held, who, order, t.applied)? }
+            applied = t.applied
+        }
+    }
+    let due = owed(store, order, o.currency)?
+    if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency)? }
+    "applied $applied due $due"
+}
 ```
 
-**4. A late payment** (the provider's 200 is already recorded as `paid`):
+```text
+order 700, credit arrived after a declined card
+  balance 900   spend 700; confirmed, owed 0, balance 200
+  balance 250   spend 250; owed 450, balance 0; the provider captures 450, owed 0
+order 600, order token alone, or with another customer's session: applied 0, owed 600,
+  the owner's balance untouched
+```
 
-1. `held = credit.lock_order(..)`; recheck that the order may revive; savepoint.
-2. Order `confirmed`, `cancelled_at` cleared (`spend` refuses a cancelled order); the `charge`
-   again; stock and discount uses.
-3. `credit.spend(held, order, amount)`: a new `store_credit` payment. Check
-   `locked_balance(held) >= amount` first; if not, roll the revival back and set
-   `hold = late_payment`.
+#### 3. A refund
+
+```blood
+/// d9a, `orders.refund {amount, to}` for money in the order's currency.
+priv fn flow_refund(store: str, order: str, amount: i64, to: str, key: str) -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+    let o = lock_rows(store, order)?
+    let paid: Vec<engine.CapturedPayment> = []
+    for p in payments_of(store, order, o.currency)? {
+        let tender: engine.TenderKind = if p.provider == "store_credit" { .StoreCredit } else { .Provider }
+        paid.push(engine.CapturedPayment { payment: p.id.clone(), tender, captured: p.captured, refunded: p.refunded })
+    }
+    let way: engine.RefundTo = if to == "store_credit" { .StoreCredit } else { .Original }
+    let parts = engine.split_refund(paid.view_of(), amount, way)?
+    // The account is locked only when a part touches credit: a card refund needs none, also for a
+    // guest, a company or a deleted customer.
+    let held: Option<LockedAccount> = .None
+    for part in parts {
+        if part.route != .Provider && held is .None { held = .Some(lock_order(store, order)?) }
+    }
+    let said: str = ""
+    for part in parts {
+        let payment = part.payment.clone()
+        // Read BEFORE this part's refund entry.
+        let before = owed(store, order, o.currency)?
+        match part.route {
+            // Here the provider has answered "done"; until then the row is `pending` and nothing is written.
+            .Provider => {
+                let refund = sql"insert into refund (store_id, payment_id, order_id, amount, status, idempotency_key)
+                    values ($store, $payment, $order, ${part.amount}, 'done', $key) returning id".scalar<str>()?
+                let _ = sql"insert into money_entry (store_id, order_id, payment_id, refund_id, kind, amount, currency)
+                    values ($store, $order, $payment, $refund, 'refund', ${part.amount}, ${o.currency})".exec()?
+            },
+            .IssueCredit => {
+                let .Some(h) = held else { fail kit.refuse("internal", "No account locked.") }
+                let _ = issue_from_refund(h, payment, part.amount, key, "refund", "staff")?
+            },
+            .ReturnCredit => {
+                let .Some(h) = held else { fail kit.refuse("internal", "No account locked.") }
+                let _ = give_back(h, payment, part.amount, key, "refund", "staff")?
+            },
+        }
+        let note = note_due(before, part.amount)
+        ledger(store, order, "credit_note", note, o.currency)?
+        said = "$said part ${part.amount} note $note;"
+    }
+    let _ = sql"update orders set refunded_total = refunded_total + $amount,
+        payment_status = case when refunded_total + $amount >= total then 'refunded' else 'part_refunded' end
+        where store_id = $store and id = $order".exec()?
+    said
+}
+```
+
+`split_refund` knows one currency: an order with captures in two currencies never goes through one
+call. A `manual` refund that staff sent is instead a `done` row with `sent_at`, written without
+this module; neither `sent_at` nor `issue`, or both, is refused by the database.
 
 ```text
-  before: cancelled, balance 700, payments store_credit:700 test:200, refunds 700:done
-  after:  confirmed paid, balance 0, payments .. store_credit:700, entries spend:700,
-          ledger .. charge:900 payment:700
-  credit gone meanwhile: spend refuses (409 conflict), the order stays cancelled, nothing written
+order 1000 = 200 credit + 800 card, settled (owed 0); every case ends at owed 0
+  900 to the card first   refund 800, note 800, return 100, note 100; balance 100
+  700 to credit           issue 700, note 700; balance 700
+  300 to the card         refund 300, note 300
+  then 700 to credit      issue 500, note 500, return 200, note 200; balance 700, refunded
+```
+
+A deleted customer's finished order: the card or `manual` part still goes back (800 above); the
+credit part is refused (409).
+
+#### 4. An expired (or cancelled) order
+
+First close the live payment at the provider, outside any transaction.
+
+```blood
+/// d8, the expiry runner (and `cancel` with a full refund of an unpaid order), after the live
+/// payment was closed at the provider.
+priv fn flow_expire(store: str, order: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    if o.status != "pending_payment" { return "not pending" }
+    let _ = sql"update orders set status = 'cancelled', cancelled_at = now() where store_id = $store and id = $order".exec()?
+    // First note: what was never paid (charge less what was captured in the order's currency).
+    let captured: i64 = 0
+    for p in payments_of(store, order, o.currency)? { captured += p.captured }
+    let unpaid = std.num.max(o.total - captured, 0)
+    ledger(store, order, "credit_note", unpaid, o.currency)?
+    let said: str = "note $unpaid;"
+    // Only an order with a store_credit payment has an account to lock. A guest's or a company's
+    // order has none, and `lock_order` would refuse it.
+    if spent_credit(store, order)? {
+        let held = lock_order(store, order)?
+        for p in payments_of(store, order, o.currency)? {
+            let left = p.captured - p.refunded
+            if p.provider != "store_credit" || left == 0 { continue }
+            let before = owed(store, order, o.currency)?
+            let _ = give_back(held, p.id, left, "expiry", "expired", "runner")?
+            // Its own note: the returned credit is no longer charged either.
+            let note = note_due(before, left)
+            ledger(store, order, "credit_note", note, o.currency)?
+            said = "$said returned $left note $note;"
+        }
+    }
+    // release discount uses, then codes, then stock; reopen the cart
+    said
+}
+```
+
+```text
+order 900, 700 of it credit, unpaid   owed 200
+  note 200 (never paid), return 700, note 700 (returned): cancelled, owed 0, balance 700
+guest's order 500                     note 500; owed 0, no account locked
+company's order 600                   note 600; owed 0, no account locked
+```
+
+#### 5. A late payment
+
+```blood
+/// d9a, a late payment: the provider's money is already recorded `paid` with its `payment` entry.
+priv fn flow_late(store: str, order: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    if o.status != "cancelled" { return "not cancelled" }
+    // (the contract's other conditions: the cart reopened by expiry and unchanged, ...)
+    let _ = sql"savepoint revive".exec()?
+    try {
+        let _ = sql"update orders set status = 'confirmed', payment_status = 'paid', cancelled_at = null,
+            number = coalesce(number, (select coalesce(max(number), 1000) + 1 from orders where store_id = $store))
+            where store_id = $store and id = $order".exec()?
+        ledger(store, order, "charge", o.total, o.currency)?
+        let held: Option<LockedAccount> = .None
+        if spent_credit(store, order)? { held = .Some(lock_order(store, order)?) }
+        // retake discount uses, then codes, then stock
+        let said: str = "no credit needed"
+        if held is .Some(h) {
+            if retake(h, order)? is .Some(_) { said = "credit taken again" }
+        }
+        if owed(store, order, o.currency)? != 0 { fail kit.refuse("conflict", "The revival does not end at 0.") }
+        said
+    } catch {
+        http.Answered { answer } => {
+            // Everything of the revival is undone; the payment stays recorded for staff to refund.
+            let _ = sql"rollback to savepoint revive".exec()?
+            let _ = sql"update orders set hold = 'late_payment' where store_id = $store and id = $order".exec()?
+            // and write the event `payment.late`
+            "held: late_payment"
+        },
+        e => fail e,
+    }
+}
+```
+
+`retake` takes exactly what is owed after the new charge, so a revival ends at 0, and never more
+than the order's credit refunds gave back. A refusal, `lock_order`'s too, is a failed revival:
+it sets the hold, so staff see the money.
+
+```text
+order 900 (700 credit), expired, the card then captured 200   owed -200, balance 700
+  revives: charge 900, spend 700; confirmed, owed 0, balance 0
+credit spent elsewhere, balance 300     cancelled, hold late_payment, owed -200, balance 300
+deleted customer                        cancelled, hold late_payment, owed -200
+guest's order 500, the card captured 500   charge 500; confirmed, owed 0, no credit
 ```
 
 ### A customer who leaves (`me.delete`, admin erase)
