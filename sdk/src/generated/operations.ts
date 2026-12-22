@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
+import type { Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, InviteRequest, Market, MarketInput, MarketList, MemberChange, MyCompany, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -74,6 +74,169 @@ export interface Shop {
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
   };
+  companies: {
+    /**
+     * Applies for a company account. The person applying becomes its admin. The shop looks at it
+     * before it gives any price or term. A rejected company applied for again keeps its ID.
+     *
+     * `POST /v1/companies`. Any key of the store. Also reads the customer token.
+     * Refuses: `not_offered` (409 Not offered). This shop or account does not offer it.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    apply(body: CompanyApplication, options?: CallOptions): Promise<Company>;
+    /**
+     * Every company of the store, newest first.
+     *
+     * `GET /v1/admin/companies`. Needs the secret key.
+     */
+    list(query?: {
+      /** `applied`, `approved`, `suspended` or `rejected`. */
+      status?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<CompanyRecordList>;
+    /**
+     * Makes a company with no members yet; invite its first admin next.
+     *
+     * `POST /v1/admin/companies`. Needs the secret key.
+     */
+    create(body: CompanyApplication, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * One company with its members, invites and what it owes on account.
+     *
+     * `GET /v1/admin/companies/{id}`. Needs the secret key.
+     * @param id the company.
+     */
+    get(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Invites an email address into any company. An open invite to the same address is replaced.
+     *
+     * `POST /v1/admin/companies/{id}/invites`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    invite(id: string, body: InviteRequest, options?: CallOptions): Promise<CompanyInvite>;
+    /**
+     * Approves a company; its admins are mailed. Its members get its prices from their next call.
+     *
+     * `POST /v1/admin/companies/{id}/approve`. Needs the secret key.
+     * @param id the company.
+     */
+    approve(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Turns an application down.
+     *
+     * `POST /v1/admin/companies/{id}/reject`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    reject(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Suspends an approved company: from the next call no member sees its prices, opens its carts
+     * or orders on its terms.
+     *
+     * `POST /v1/admin/companies/{id}/suspend`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    suspend(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Replaces the company's terms. The currency stays while the company owes anything on account
+     * or a member or open invite has an order limit. Idempotent.
+     *
+     * `PUT /v1/admin/companies/{id}/terms`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    terms(id: string, body: CompanyTermsInput, options?: CallOptions): Promise<CompanyRecord>;
+  };
+  me: {
+    /**
+     * One of the signed-in person's companies, with its members and invites when they administer
+     * it, and the invites that wait for them.
+     *
+     * `GET /v1/me/company`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    company(query?: {
+      /** which one; left out, the one acted for, else the first by name. */
+      company?: string;
+    }, options?: CallOptions): Promise<MyCompany>;
+    /**
+     * Chooses who the session acts for: one of the person's approved companies, or themselves.
+     * The open cart in hand (`cart`, with its `Cart-Token`) moves to the chosen company when it is
+     * this person's or nobody's and acts for no company yet. A company's cart never moves.
+     *
+     * `POST /v1/me/company/select`. Any key of the store. Needs the customer token. Also reads the cart token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    select_company(body: CompanySelection, options?: CallOptions): Promise<CompanySelected>;
+    /**
+     * Invites an email address into the company acted for. Nobody joins without accepting, and
+     * only a signed-in customer with that address can. The invite lasts 14 days.
+     *
+     * `POST /v1/me/company/members`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    add_member(body: InviteRequest, options?: CallOptions): Promise<CompanyInvite>;
+    /**
+     * Sets a member's role and order limit; both are replaced.
+     *
+     * `PUT /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
+     * @param customer the member's customer ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    set_member(customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    /**
+     * Takes a member out of the company, yourself included. They lose its prices, carts and terms
+     * on their next call.
+     *
+     * `DELETE /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
+     * @param customer the member's customer ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     */
+    remove_member(customer: string, options?: CallOptions): Promise<void>;
+    /**
+     * Joins the company an invite is for.
+     *
+     * `POST /v1/me/invites/{id}/accept`. Any key of the store. Needs the customer token.
+     * @param id the invite.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    accept_invite(id: string, options?: CallOptions): Promise<Company>;
+    /**
+     * Turns an invite down.
+     *
+     * `POST /v1/me/invites/{id}/decline`. Any key of the store. Needs the customer token.
+     * @param id the invite.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    decline_invite(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * Withdraws an invite of the company acted for.
+     *
+     * `DELETE /v1/me/invites/{id}`. Any key of the store. Needs the customer token.
+     * @param id the invite.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    revoke_invite(id: string, options?: CallOptions): Promise<void>;
+  };
   translations: {
     /**
      * The texts of every resource in one language, with what each still needs. By default the
@@ -140,6 +303,27 @@ export const operations: Record<string, Record<string, Operation>> = {
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+  },
+  companies: {
+    apply: {"method":"POST","path":"/v1/companies","body":"json","tokens":["customer"],"idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/companies","query":true},
+    create: {"method":"POST","path":"/v1/admin/companies","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/companies/{id}"},
+    invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","idempotent":true},
+    approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","idempotent":true},
+    reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","idempotent":true},
+    suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","idempotent":true},
+    terms: {"method":"PUT","path":"/v1/admin/companies/{id}/terms","body":"json"},
+  },
+  me: {
+    company: {"method":"GET","path":"/v1/me/company","query":true,"tokens":["customer"],"needs":[["customer"]]},
+    select_company: {"method":"POST","path":"/v1/me/company/select","body":"json","tokens":["cart","customer"],"needs":[["customer"]],"idempotent":true},
+    add_member: {"method":"POST","path":"/v1/me/company/members","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer}","body":"json","tokens":["customer"],"needs":[["customer"]]},
+    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    accept_invite: {"method":"POST","path":"/v1/me/invites/{id}/accept","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    decline_invite: {"method":"POST","path":"/v1/me/invites/{id}/decline","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
+    revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
   },
   translations: {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},
