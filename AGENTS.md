@@ -35,9 +35,10 @@ exists so far; the others are the planned places.
 - Every query filters by `store_id`.
 - Doc comment on every public item; say what the value means and give its unit.
 - Never log or return secrets, tokens, request bodies or personal data.
-- No test code. Prove behaviour by running the server and calling it.
+- Pure code (`engine`, `logic`, `kit`) has tests in `*_tests.blood`; work expected values by hand,
+  never copy them from output. Prove database and HTTP behaviour on a running server.
 
 ## Checks
 
-The push hook runs `blood check .`; install it with `prek install -t pre-push` and never skip
+The push hook runs `blood check .` and `blood test`; install it with `prek install -t pre-push` and never skip
 it. Blood 0.0.19 has no formatter.
