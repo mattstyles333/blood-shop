@@ -14,7 +14,10 @@ pub struct Prop {
 /// One named schema, listed under `components.schemas`.
 pub struct SchemaDef {
     pub name: str,
+    /// The schema as a request body: what has a default or is an `Option` may be left out.
     pub json: str,
+    /// The schema as a response, where every field is always sent; empty when it equals `json`.
+    pub response: str = "",
     pub props: Vec<Prop>,
 }
 
@@ -38,6 +41,7 @@ pub trait Shape {
 }
 
 /// Field attributes: `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`.
+/// An `example` of a field that is not a string is written as JSON text: `example: "[\"GB\"]"`.
 pub struct ShapeAttrs {
     pub example: str = "",
     pub format: str = "",
@@ -112,12 +116,33 @@ pub struct SchemaField {
     pub defaulted: bool,
     /// Extra JSON keywords from the field's attributes, each starting with a comma.
     pub extra: str,
+    /// The `example` attribute as written; empty when there is none.
+    pub example: str,
     pub node: SchemaNode,
 }
 
 /// Used by the deriver.
-pub fn schema_field(name: str, doc: str, defaulted: bool, extra: str, move node: SchemaNode) -> SchemaField {
-    SchemaField { name: name.clone(), doc: doc.clone(), defaulted, extra: extra.clone(), node }
+pub fn schema_field(name: str, doc: str, defaulted: bool, extra: str, example: str, move node: SchemaNode) -> SchemaField {
+    SchemaField { name: name.clone(), doc: doc.clone(), defaulted, extra: extra.clone(), example: example.clone(), node }
+}
+
+/// Whether the node is a string on the wire: plain, nullable, or a string enum.
+priv fn is_string(node: SchemaNode) -> bool {
+    if node.json.starts_with("{\"type\":\"string\"") || node.json.starts_with("{\"anyOf\":[{\"type\":\"string\"") { return true }
+    if node.defs.len() != 1u64 || node.target.len() > 0u64 { return false }
+    node.defs[0u64].json.starts_with("{\"type\":\"string\"")
+}
+
+/// The example as a JSON value: quoted for a string, else as written when it is JSON itself.
+priv fn example_json(text: str, node: SchemaNode) -> str {
+    if is_string(node) { return std.json.encode(text) }
+    let parsed: bool = try {
+        let _ = std.json.decode<std.json.Value>(text)?
+        true
+    } catch {
+        _ => false,
+    }
+    if parsed { text.clone() } else { std.json.encode(text) }
 }
 
 priv fn with_keywords(json: str, extra: str) -> str {
@@ -137,16 +162,20 @@ pub fn schema_object(name: str, doc: str, move fields: Vec<SchemaField>) -> Sche
     let props: Vec<Prop> = []
     let body: str = ""
     let required: str = ""
+    let always: str = ""
     let defs: Vec<SchemaDef> = []
     for f in fields {
         if body.len() > 0u64 { body.push(",") }
         let extra: str = f.extra.clone()
+        if f.example.len() > 0u64 { extra.push(",\"example\":${example_json(f.example, f.node)}") }
         if f.doc.len() > 0u64 { extra.push(",\"description\":${std.json.encode(f.doc)}") }
         let inline: str = f.node.json.clone()
         // A bare `$$ref` takes no siblings in every reader, so only that case is wrapped.
         let is_ref = inline.starts_with("{\"$$ref\"")
         let value: str = if is_ref && extra.len() > 0u64 { "{\"allOf\":[$inline]$extra}" } else { with_keywords(inline, extra) }
         body.push("${std.json.encode(f.name)}:$value")
+        if always.len() > 0u64 { always.push(",") }
+        always.push(std.json.encode(f.name))
         if !f.defaulted && !f.node.optional {
             if required.len() > 0u64 { required.push(",") }
             required.push(std.json.encode(f.name))
@@ -155,10 +184,14 @@ pub fn schema_object(name: str, doc: str, move fields: Vec<SchemaField>) -> Sche
         for d in f.node.defs { defs.push(d.clone()) }
     }
     let about: str = if doc.len() > 0u64 { ",\"description\":${std.json.encode(doc)}" } else { "" }
+    let head: str = "{\"type\":\"object\"$about,\"additionalProperties\":false,\"properties\":{$body}"
     let req: str = if required.len() > 0u64 { ",\"required\":[$required]" } else { "" }
+    let all: str = if always.len() > 0u64 { ",\"required\":[$always]" } else { "" }
+    let response: str = if all == req { "" } else { "$head$all}" }
     defs.push(SchemaDef {
         name: name.clone(),
-        json: "{\"type\":\"object\"$about,\"additionalProperties\":false,\"properties\":{$body}$req}",
+        json: "$head$req}",
+        response,
         props,
     })
     SchemaNode { json: "{\"$$ref\":\"#/components/schemas/$name\"}", target: name.clone(), defs }
@@ -181,9 +214,10 @@ pub fn schema_enum(name: str, doc: str, wire: Vec<str>) -> SchemaNode {
 priv fn keywords(attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
     let out: str = ""
     for a in attrs {
+        if a.key == "example" { continue }
         match a.value {
             std.meta.AttrValue.Str { value } => {
-                if a.key != "example" && a.key != "format" {
+                if a.key != "format" {
                     fail std.meta.Refused { field: a.key.clone(), reason: "kit.Shape: this attribute takes a number" }
                 }
                 out.push(",\"${a.key}\":${std.json.encode(value)}")
@@ -193,6 +227,17 @@ priv fn keywords(attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused }
         }
     }
     out
+}
+
+priv fn example_of(attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
+    for a in attrs {
+        if a.key != "example" { continue }
+        let std.meta.AttrValue.Str { value } = a.value else {
+            fail std.meta.Refused { field: "example", reason: "kit.Shape: `example` is a string" }
+        }
+        return value.clone()
+    }
+    ""
 }
 
 priv fn plan_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
@@ -210,7 +255,8 @@ priv fn plan_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             for f in fields {
                 let dflt = std.meta.bool_lit(mut b, !(f.default is std.meta.Default.Required))
                 let extra: str = keywords(f.attrs.clone())?
-                items.push(quote { $mk_field($(f.name), $(f.doc), $dflt, $extra, $tr.shape::<$(f.ty)>(mut $seen)) })
+                let example: str = example_of(f.attrs.clone())?
+                items.push(quote { $mk_field($(f.name), $(f.doc), $dflt, $extra, $example, $tr.shape::<$(f.ty)>(mut $seen)) })
             }
             let again = std.meta.param(mut b, 0u32)
             quote {

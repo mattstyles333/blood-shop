@@ -1,0 +1,69 @@
+/// Request and response forms of the components.
+///
+/// One Blood type can be read and sent. In a request a field with a default or an `Option` may be
+/// left out; in a response every field is there. A type whose two forms differ and that is used
+/// both ways is listed twice: `Name` as sent back, `NameInput` as sent in.
+namespace app
+
+/// One entry of `components.schemas`.
+pub struct Component {
+    pub name: str,
+    pub json: str,
+}
+
+priv fn refers_to(json: str, name: str) -> bool { json.contains("#/components/schemas/$name\"") }
+
+/// The names listed twice: used in both directions, and their request form differs, itself or
+/// through a type they hold.
+pub fn split_names(defs: Vec<kit.SchemaDef>, sent: Vec<str>, got: Vec<str>) -> Vec<str> {
+    let split: Vec<str> = []
+    loop {
+        let grew = false
+        for d in defs {
+            if split.contains(d.name) || !sent.contains(d.name) || !got.contains(d.name) { continue }
+            let differs = d.response.len() > 0u64
+            for name in split {
+                if refers_to(d.json, name) { differs = true }
+            }
+            if differs {
+                split.push(d.name.clone())
+                grew = true
+            }
+        }
+        if !grew { break }
+    }
+    split
+}
+
+/// Points every reference to a split type at its request form.
+pub fn request_refs(json: str, split: Vec<str>) -> str {
+    let out: str = json.clone()
+    for name in split {
+        out = out.replace("#/components/schemas/$name\"", "#/components/schemas/${name}Input\"")
+    }
+    out
+}
+
+/// The components to list. `sent` names the types requests use, `got` those responses use.
+pub fn components(defs: Vec<kit.SchemaDef>, sent: Vec<str>, got: Vec<str>) -> Vec<Component> fails { BadRoutes } {
+    let split = split_names(defs, sent, got)
+    let out: Vec<Component> = []
+    for d in defs {
+        let answered = got.contains(d.name)
+        if answered {
+            let json: str = if d.response.len() > 0u64 { d.response.clone() } else { d.json.clone() }
+            out.push(Component { name: d.name.clone(), json })
+        }
+        if !sent.contains(d.name) { continue }
+        if split.contains(d.name) {
+            let twin = "${d.name}Input"
+            for other in defs {
+                if other.name == twin { fail BadRoutes { why: "${d.name} is read and sent, so $twin is needed for its request form, but a type has that name" } }
+            }
+            out.push(Component { name: twin, json: request_refs(d.json, split) })
+        } else if !answered {
+            out.push(Component { name: d.name.clone(), json: request_refs(d.json, split) })
+        }
+    }
+    out
+}
