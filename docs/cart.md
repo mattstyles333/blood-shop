@@ -2,6 +2,8 @@
 
 What a cart and a checkout show, as pure Blood: no clock, file or socket (`caps: []`), so the same
 code runs in the server and in WebAssembly. It depends on `engine` only and never on `src/`.
+`caps: []` refuses a clock, file or socket wired inside, and a push hook (`tools/pure.sh`) refuses
+a `needs` that would ask the caller for one.
 
 ## What to import
 
