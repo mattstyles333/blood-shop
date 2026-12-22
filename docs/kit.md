@@ -387,7 +387,11 @@ validate, so check the value in `logic`.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
-- Money: `kit.money(1999, "GBP")`, or `kit.money_of(engine_money)`.
+- Money: `kit.money(1999, "GBP", locale)`, or `kit.money_of(engine_money, locale)`, with the shopper's
+  language. The text is `engine.money_display`, from CLDR (`node tools/money.mjs` rewrites its data).
+- Times: an admin reply or event is UTC, `to_jsonb(col) #>> '{}'`. A storefront reply carries the
+  shop's own offset: `shop_time(col, ${zone})` in the query, with `let zone = kit.Ctx.zone()`. It
+  gives `2026-07-01T15:04:00+01:00` and null for null.
 - A `jsonb` column or free-form field: `kit.Json`; select `col::text`, bind `${value}::jsonb`.
 - Lists: `kit.List<T>` with `kit.page_limit`, `kit.cursor_key` and `kit.page`, as above. Query
   `size + 1` rows ordered by the cursor's key.
