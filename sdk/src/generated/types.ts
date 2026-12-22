@@ -284,6 +284,8 @@ export type ProblemCode =
   | "bad_request"
   /** 401 Sign in required. Send a customer token. */
   | "sign_in_required"
+  /** 401 Session ended. Forget the Customer-Token and repeat the call as a guest, or sign in again. */
+  | "session_ended"
   /** 401 Invalid key. Send Authorization: Bearer with a key of this store. */
   | "invalid_key"
   /** 403 Forbidden. Use a key or account with the needed scope. */
@@ -294,6 +296,10 @@ export type ProblemCode =
   | "method_not_allowed"
   /** 409 Conflict. Read the resource again, then retry. */
   | "conflict"
+  /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
+  | "idempotency_mismatch"
+  /** 409 Request in progress. Wait, then repeat the call with the same key. */
+  | "idempotency_in_flight"
   /** 413 Payload too large. Send a smaller body. */
   | "payload_too_large"
   /** 422 Unknown field. Remove the field, or check its spelling in /openapi.json. */

@@ -14,11 +14,6 @@ priv fn holders(method: str, path: str) -> Vec<Vec<str>> {
     [[], ["customerToken"]]
 }
 
-/// Paths called with no key: providers, and the pages a browser is sent to.
-priv fn keyless(path: str) -> bool {
-    path == "/llms.txt" || path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/")
-}
-
 priv fn requirement(key: str, tokens: Vec<str>) -> str {
     let out: str = "{\"$key\":[]"
     for t in tokens { out.push(",\"$t\":[]") }
@@ -28,7 +23,8 @@ priv fn requirement(key: str, tokens: Vec<str>) -> str {
 
 /// The operation's `security` list. `method` is lower case.
 pub fn security_of(method: str, path: str) -> str {
-    if keyless(path) { return "[]" }
+    // The generic guide is keyless too, but says more with a key.
+    if path != "/v1/guide" && kit.keyless(path) { return "[]" }
     if path.starts_with("/v1/admin/") { return "[{\"secretKey\":[]}]" }
     let items: Vec<str> = []
     // The generic guide needs no key.
@@ -45,13 +41,22 @@ pub fn security_of(method: str, path: str) -> str {
     "[$out]"
 }
 
+/// Whether a route takes this holder token. Never under `/v1/admin`.
+pub fn takes_token(method: str, path: str, scheme: str) -> bool {
+    if path.starts_with("/v1/admin/") { return false }
+    for tokens in holders(method, path) {
+        if tokens.contains(scheme) { return true }
+    }
+    false
+}
+
 /// Whether a POST takes `Idempotency-Key` (contract section 3).
 pub fn takes_idempotency_key(method: str, path: str) -> bool {
-    method == "post" && !keyless(path) && !path.starts_with("/v1/auth/") && !path.ends_with("/configure")
+    method == "post" && kit.takes_key(path)
 }
 
 /// `components.securitySchemes`.
 pub const SCHEMES: str = "{\"publishableKey\":{\"type\":\"http\",\"scheme\":\"bearer\",\"description\":\"A publishable key, pk_..., of one store: storefront operations. Safe in a browser.\"},\"secretKey\":{\"type\":\"http\",\"scheme\":\"bearer\",\"description\":\"A secret key, sk_..., of one store: everything. Keep it on a server.\"},\"cartToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Cart-Token\",\"description\":\"The token carts.create returned.\"},\"orderToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Order-Token\",\"description\":\"The token checkout returned for the order.\"},\"quoteToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Quote-Token\",\"description\":\"The token of a requested quote.\"},\"customerToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Customer-Token\",\"description\":\"The session token of a signed-in customer.\"}}"
 
 /// The header parameter of a POST that writes.
-pub const IDEMPOTENCY_PARAMETER: str = "{\"name\":\"Idempotency-Key\",\"in\":\"header\",\"required\":false,\"schema\":{\"type\":\"string\"},\"description\":\"Send the same key again to repeat a call without doing it twice. Use a random key of 16 characters or more.\"}"
+pub const IDEMPOTENCY_PARAMETER: str = "{\"name\":\"Idempotency-Key\",\"in\":\"header\",\"required\":false,\"schema\":{\"type\":\"string\",\"minLength\":16,\"maxLength\":200},\"description\":\"Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters.\"}"

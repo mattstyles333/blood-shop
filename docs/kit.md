@@ -160,6 +160,61 @@ test "an empty note is refused on its field" {
 }
 ```
 
+## Callers
+
+The server has checked the key before a handler runs: every operation needs one (401
+`invalid_key`), and a path under `/v1/admin` needs a secret key (403 `forbidden`). The only
+exceptions are the paths in `kit.keyless` (`src/kit/access.blood`). The store comes from the key
+alone. A handler never reads it, or a token, from the request.
+
+| Call | Gives | Fails |
+|---|---|---|
+| `kit.need_store()` | the store every query filters by | 401 |
+| `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
+| `kit.need_customer()` | customer ID | 401 `sign_in_required` |
+| `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
+| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
+| `kit.open_to(..)`, the same arguments | the same as a `bool` | |
+| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404 |
+| `kit.holds(kit.Holder.Order, id)` | `bool` | |
+| `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
+| `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
+| `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
+| `kit.Ctx.market()` | the market `need_market` chose | |
+| `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
+
+- **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
+  same.
+- **Who may see a resource is `kit.need_open`, never a comparison of your own.** `customer_id`,
+  `session_id` and `store_id` of the caller are `Option<str>`, and none equals none: a guest
+  compared with a guest's order would match. Read the row, then pass its columns:
+
+  ```text
+  select id, customer_id, company_id, .. from orders where store_id = $store and number = $number
+  kit.need_open(kit.Holder.Order, .Some(row.id), row.customer_id, row.company_id)?
+  ```
+
+  The holder ID is the cart, order or quote the row is or belongs to: a payment passes its
+  order's. Any role of the company passes; ask `need_company(role)` too before a change.
+- `kit.Ctx.held()` and `kit.Ctx.token_secret()` are for `src/kit` only; a push hook refuses the second
+  anywhere else.
+- **Holder calls take the row's ID only** (`cart_..`, `ord_..`, `quo_..`). A handler that accepts
+  a number or a handle reads the row first. Anything else is answered `internal` and logged.
+- A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
+  server checks it before the handler. `private` is yours: `kit.need_scope("private")`.
+- `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
+- `company` is the one company the request acts for: only an approved one, for now the oldest
+  such membership. A person may belong to several. `need_open` passes members of that one. A
+  secret key does not stand in for a customer or a holder token.
+- A `Customer-Token` that is not live (unknown, expired, signed out, customer disabled) is 401
+  `session_ended` on every operation, never a guest; only paths under `/v1/auth/` ignore it.
+- Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
+  `decode(${kit.hash(token)}, 'hex')` in `customer_session.token_hash`.
+
+Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
+a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
+ID, method, operation, status, time and store, never a path, header or body.
+
 ## Operations that own their transactions
 
 Name a function in `own_tx` (the last list given to `kit.serve`) when the server must not wrap it:
@@ -174,40 +229,49 @@ service has no such function. The handler uses `kit.tx`:
 ```
 
 ```blood
-/// First transaction: claim the work, so that a crash after it leaves a state that can be resumed.
-priv fn start_pay(tx: u64, id: str) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// First transaction: the row and, with it, the key. No provider has been called yet.
+priv fn start_refund(tx: u64, store: str, payment: str, amount: i64, key: str) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
-            let n = sql"update payment set state = 'pending' where id = $id and state <> 'paid'".exec()?
-            if n == 0i64 { return .Err(kit.refuse("conflict", "Nothing to pay.")) }
-            .Ok(n)
+            // Lock the order, then the payment, and check the amount still left, here.
+            let id = sql"insert into refund (store_id, payment_id, order_id, amount, idempotency_key)
+                select store_id, id, order_id, ${amount}, ${key} from payment where store_id = ${store} and id = ${payment}
+                returning id".scalar<str>()?
+            kit.Ctx.made(id)
+            .Ok(id)
         } catch {
             e => .Err(kit.db_error(e)),
         }
     }
 }
 
-/// Second transaction: the world moved on while the provider answered, so look again under the lock.
-priv fn finish_pay(tx: u64, id: str) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// The lease: one caller at a time. 1 when this request may call the provider. The lease is longer
+/// than the call's deadline.
+priv fn lease_refund(tx: u64, store: str, id: str) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
-            let state = sql"select state from payment where id = $id for update".scalar<str>()?
-            if state != "pending" { return .Err(kit.refuse("conflict", "The payment changed while the provider answered.")) }
-            let _ = sql"update payment set state = 'paid' where id = $id".exec()?
-            .Ok("paid")
+            .Ok(sql"update refund set leased_until = now() + interval '60 seconds'
+                where store_id = ${store} and id = ${id} and status = 'pending'
+                    and (leased_until is null or leased_until < now())".exec()?)
         } catch {
             e => .Err(kit.db_error(e)),
         }
     }
 }
 
-// In the layer:
-    fn orders_pay(id: str) -> Paid fails { http.Answered } {
-        let _ = kit.tx { tx => start_pay(tx, id) }?
-        // Call the provider here: no transaction is open, and no lock is held.
-        let state = kit.tx { tx => finish_pay(tx, id) }?
-        Paid { id: id.clone(), state }
+// In the layer, after the access checks:
+    let key = kit.need_key()?
+    let id: str = match kit.replay() {
+        .Some(made) => made.clone(),
+        .None => kit.tx { tx => try start_refund(tx, store, payment, amount, key) }?,
     }
+    // The kit's key guards our own rows, never the provider; the domain that calls a provider owns
+    // the rule for sending again. Only the holder of the lease calls it.
+    let leased = kit.tx { tx => try lease_refund(tx, store, id) }?
+    if leased == 1i64 {
+        // Call the provider here (no transaction is open), then record the result in a `kit.tx`.
+    }
+    read_refund(store, id)?
 ```
 
 A process that dies between the two keeps the first commit, so there must be a way to resume or
@@ -340,21 +404,58 @@ validate, so check the value in `logic`.
 - Writes that touch several rows of one store can deadlock. It is retried, but each one costs a
   second of waiting; lock one parent row first, as `store.upsert_market` does.
 - A connection that breaks during a request is reopened without the timeouts until the next request.
-- Past 256 requests waiting for a worker the server answers 503 itself.
+- Past 256 requests waiting for a worker the server answers 503 itself, as plain text.
 - A body over eight times the limit is refused by the transport, in plain text.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
 
-## For k1b: callers and idempotency
+## Idempotency keys
 
-- `app.identify` (`src/app/caller.blood`) returns the `kit.Caller` of a request. Replace it with
-  key and token checks, and delete `DEV_STORE` (config, `serve`'s listen address, README).
-- A POST handler names what it made with `kit.Ctx.made(id)`, inside its own transaction.
-- `app.in_transaction` (`src/app/server.blood`) is where the idempotency row belongs: claim the
-  key after `begin` and before `domains(mut w)`, and before `commit` store
-  `kit.Ctx.resource_made()` and the status. It is inside the retry loop, so a retry claims again.
-- An `own_tx` operation is not wrapped, so it needs a `kit` call that claims the key in its first
-  `kit.tx` and records the result in its last.
-- Replay rebuilds the reply from the resource ID: add to `kit.serve` a domain function
-  `(operation: str, resource_id: str) -> http.Response`, called instead of `run` when the key was
-  already used. It is a plain function of the domain, built from the same queries as its GET.
+The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
+(`kit.takes_key`) and a POST whose doc comment says `Reads only.`. A key is 16 to 200 visible ASCII
+characters; a header that is empty or not that is 422, never ignored. A handler that makes something
+does two things:
+
+```text
+if kit.replay() is .Some(id) { return read_it(id)? }   // after the access checks, before any state check
+let id = insert_it()?
+kit.Ctx.made(id)                                       // in the transaction that makes it
+```
+
+- The row is completed in that same transaction (the server's, or the `kit.tx` of an `own_tx`
+  operation), so the work and the key are saved together or not at all. A repeat gets `.Some(id)`,
+  runs the access checks again and builds the reply from the resource as it is now; a holder token
+  in it is the same as before. No key, reply body or token is stored, only hashes.
+- **Every POST that takes a key does both**, also one that only acts on a resource. It names what it
+  made: a refund names the refund, not the order.
+- In a wrapped handler, one that did not ask or named nothing is answered `internal` and rolled back.
+- In an `own_tx` operation, `kit.tx` refuses before its body when `replay()` was not asked. A success
+  that recorded nothing is answered `internal` and **keeps the key** for 24 hours (repeats get
+  `idempotency_in_flight`), because what it wrote cannot be taken back. So does a refusal after a
+  `kit.tx` committed a write and nothing was named.
+- **`own_tx`: call `made` in the first `kit.tx` that writes**, which with a provider is the one that
+  creates the row, before any provider call. A replay then **resumes** what is unfinished for that
+  row.
+- Write only inside `kit.tx`. A server that dies, or a run over 60 seconds, before `made` is committed
+  lets a repeat run the handler again.
+- A refusal is never stored: while nothing is committed, the key is free again.
+- A POST marked `Reads only.` runs in a read-only transaction, so Postgres refuses its first write.
+  The server does not start if it is also in `own_tx`.
+- `kit.need_key()?` gives the SHA-256 of the key, also on a repeat, for an operation that must have
+  one (422 without) and stores it.
+- What may no longer be handed to whoever holds the key is `kit.key_mismatch()`. **`carts.create`**:
+  without a holder token the key is shared by everyone using the publishable key, so a replay must
+  not return a cart that has since got a customer, an email or an address.
+- The same key with another path, query or body is 409 `idempotency_mismatch`. While the first
+  call runs it is 409 `idempotency_in_flight` with `Retry-After`. A claim left by a crash is free
+  after 60 seconds. Keys are kept 24 hours.
+- A key belongs to the store, the operation and the holder: the cart, order, quote or customer token
+  **that the route takes** (always the API key under `/v1/admin`), else the API key.
+
+### Purge
+
+Rows older than 24 hours are no longer used. The runner (slice d12) deletes them:
+
+```sql
+DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
+```
