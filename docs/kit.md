@@ -262,6 +262,60 @@ After changing an operation or a type run `tools/generate.sh` and commit `sdk/`.
 refuses stale files, a field with no example, and a new code missing from `kit.code_names`.
 Which key and tokens an operation takes follows from its path (`src/app/security.blood`).
 
+### Unions
+
+A value that may take several shapes has a hand-written `Shape` on a transparent wrapper, and the
+domain reads the value itself. The builders are `kit.union_schema`, `object_schema` (closed, every
+key required; a `literal_schema` key makes a tagged variant), `tuple_schema`, `literal_schema` and
+`plain_schema`; a `Map<str, T>` field needs nothing. Here the configurator's condition,
+`{"is":["use","varifocal"]}`, `{"not":…}` and so on, which holds itself:
+
+```blood
+@derive(std.Json)
+@std.Json(transparent)
+pub struct Condition { pub value: std.json.Value }
+
+impl kit.Shape for Condition {
+    fn shape(mut seen: Vec<str>) -> kit.SchemaNode {
+        if kit.schema_seen(mut seen, "engine.Condition") { return kit.union_ref("Condition") }
+        let id = kit.plain_schema("{\"type\":\"string\"}")
+        let list = kit.Shape.shape<Vec<Condition>>(mut seen)
+        kit.union_schema("Condition", "When something applies.", "{\"is\":[\"use\",\"varifocal\"]}", [
+            kit.object_schema([("is", kit.tuple_schema([id.clone(), id.clone()]))]),
+            kit.object_schema([("all", list)]),
+            kit.object_schema([("not", kit.Shape.shape<Condition>(mut seen))]),
+        ])
+    }
+}
+```
+
+In TypeScript that is `{ is: [string, string] } | { all: Condition[] } | { not: Condition }`.
+Exactly one branch must match a value, so give two branches of one JSON type as one. The
+unknown-field check does not look inside a union: the domain refuses what it does not know.
+
+### Refusals and filters
+
+Two sentences in an operation's doc comment are read:
+
+```blood
+    /// Places the order.
+    /// Refuses: credit_limit, cart_changed.
+    @http.post(path: "/carts/{id}/checkout")
+```
+
+`Refuses:` lists the codes this operation can answer beyond the common ones (`bad_request`,
+`invalid_key`, `unavailable`, …: see `common_codes` in `src/app/openapi.blood`). Each must be in
+`kit.codes` and `kit.code_names`, or the push hook fails.
+
+`Filters: attributes and options.` declares `filter[code]=a,b`. The operation reads it itself:
+
+```blood
+    @http.get(path: "/products")
+    @http.request(req)
+    fn products_list(req: http.Request, q: Option<str>) -> kit.List<Product> fails { http.Answered }
+    // in the layer: for (code, values) in kit.filters(req)? { … }
+```
+
 `@derive(kit.Shape)` takes structs and enums without fields. A type may contain itself. Field names are the wire names. A
 field with a default, or an `Option`, may be left out of a request. Field attributes:
 `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
