@@ -7,26 +7,57 @@ export type DateTime = string;
 /** A calendar day, `2026-01-31`. */
 export type IsoDate = string;
 
-/** One field that was refused. */
-export interface FieldError {
-  /**
-   * Where, for example `lines[0].answers.sphere`.
-   * @example "currency"
-   */
+/** One refused input: an item of the `fields` list in an error reply. */
+export interface ProblemField {
+  /** Path of the input, for example `lines[0].answers.width`. */
   path: string;
-  /**
-   * A stable machine-readable value, for example `required`.
-   * @example "invalid_input"
-   */
+  /** Stable machine code, for example `out_of_range`. */
   code: string;
-  /**
-   * Why, in words for a person.
-   * @example "Use an ISO 4217 code."
-   */
+  /** Plain sentence for a person. Never repeats a private answer. */
   message: string;
 }
 
-/** `application/problem+json`. */
+/** An amount with the text a shopper reads (contract section 2). */
+export interface Money {
+  /** Minor units: 1999 is 19.99 in GBP, 1999 yen in JPY. */
+  amount: number;
+  /** ISO 4217. */
+  currency: string;
+  /** The amount written for a shopper; show it as it is. */
+  display: string;
+}
+
+/** The sums of a cart, order or quote (contract sections 7 and 15). */
+export interface Totals {
+  subtotal: Money | null;
+  discount: Money | null;
+  shipping: Money | null;
+  tax: Money | null;
+  /** What the goods cost. */
+  total: Money | null;
+  /** What is left to pay; on an order, what is owed now. */
+  due: Money | null;
+}
+
+/** One line of a `price_changed` refusal: unit amounts (contract section 19). */
+export interface LinePriceChange {
+  line_id: string;
+  /** What the shopper last saw. */
+  was: Money | null;
+  now: Money | null;
+}
+
+/** The `price` member of a `price_changed` problem (contract section 19). */
+export interface PriceChange {
+  /** What the caller sent. */
+  expected_total: Money | null;
+  expected_due: Money | null;
+  totals: Totals;
+  currency: string;
+  lines: LinePriceChange[];
+}
+
+/** The one refusal object, `application/problem+json` (contract sections 2 and 19). */
 export interface Problem {
   /** The HTTP status. */
   status: number;
@@ -39,9 +70,11 @@ export interface Problem {
   /** What the caller can do about it. */
   fix: string;
   /** The refused fields; empty when the refusal is not about a field. */
-  fields: FieldError[];
+  fields: ProblemField[];
   /** Quote it when asking for help; also the `X-Request-Id` header. */
   request_id: string;
+  /** With `price_changed` only. */
+  price: PriceChange | null;
 }
 
 /** How to reach the store (contract section 19, Store). */
