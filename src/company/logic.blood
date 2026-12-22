@@ -149,3 +149,57 @@ pub fn credit_left(limit: Option<i64>, exposure: i64) -> Option<i64> {
     let left = limit.checked_sub(exposure) ?? 0
     .Some(if left < 0 { 0 } else { left })
 }
+
+/// Whether this looks like one email address. Sending is what proves it.
+pub fn email_like(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() > 254u64 { return false }
+    let at: u64 = 0u64
+    let ats: u64 = 0u64
+    for i in 0u64..bytes.len() {
+        if bytes[i] <= ' ' { return false }
+        if bytes[i] == '@' {
+            at = i
+            ats += 1u64
+        }
+    }
+    ats == 1u64 && at > 0u64 && at + 1u64 < bytes.len()
+}
+
+/// What is wrong with an order limit: it needs the company's currency to mean anything.
+pub fn limit_faults(limit: Option<i64>, currency: Option<str>) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    if limit is .Some(amount) {
+        if amount < 0 { faults.push(kit.field_error("order_limit", "invalid", "Use 0 or more.")) }
+        if currency == .None { faults.push(kit.field_error("order_limit", "no_currency", "The company has no currency yet: the shop sets it with its terms.")) }
+    }
+    faults
+}
+
+priv fn currency_code(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() != 3u64 { return false }
+    for i in 0u64..3u64 {
+        if bytes[i] < 'A' || bytes[i] > 'Z' { return false }
+    }
+    true
+}
+
+pub fn terms_faults(input: CompanyTermsInput) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    if input.currency is .Some(c) {
+        if !currency_code(c) { faults.push(kit.field_error("currency", "invalid", "Use an ISO 4217 code, such as GBP.")) }
+    }
+    if input.terms_days is .Some(days) {
+        if days < 0 || days > 365 { faults.push(kit.field_error("terms_days", "invalid", "Use 0 to 365.")) }
+        if input.currency == .None { faults.push(kit.field_error("currency", "required", "Terms need a currency.")) }
+    }
+    if input.credit_limit is .Some(limit) {
+        if limit < 0 { faults.push(kit.field_error("credit_limit", "invalid", "Use 0 or more.")) }
+        if input.currency == .None { faults.push(kit.field_error("currency", "required", "A credit limit needs a currency.")) }
+    }
+    if input.note is .Some(note) {
+        if note.len() > 2000u64 { faults.push(kit.field_error("note", "too_long", "This is too long.")) }
+    }
+    faults
+}

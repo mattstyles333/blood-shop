@@ -1,0 +1,415 @@
+/// Runs the company operations, and adds them to the server.
+namespace company
+
+priv fn answer(mut at: http.At<Accounts.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Accounts.Live } { Accounts.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Accounts.Routes>(mut w, { () -> http.ApiContract => Accounts.contract() }, { () -> Vec<kit.OpDoc> => Accounts.docs() }, []) { mut at => answer(mut at) }
+}
+
+/// The customer's membership of one company, or 404.
+priv fn mine(store: str, customer: str, company: str) -> Company needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { memberships_of(store, customer, company)? } catch { e => fail kit.db_error(e) }
+    if found.len() == 0u64 { fail kit.not_found() }
+    found[0u64].clone()
+}
+
+priv fn record(store: str, id: str) -> CompanyRecord needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { records(store, id, "", "", 1u64)? } catch { e => fail kit.db_error(e) }
+    // An empty `only` would list instead.
+    if id.len() == 0u64 || found.len() == 0u64 { fail kit.not_found() }
+    found[0u64].clone()
+}
+
+/// Approves, rejects or suspends.
+priv fn decide(id: str, to: CompanyStatus) -> CompanyRecord needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("write")?
+    if kit.replay() is .Some(_) { return record(store, id)? }
+    try {
+        let .Some(now) = lock_row(store, id)? else { fail kit.not_found() }
+        let from = status_named(now)
+        let .Some(next) = staff_step(from.clone(), to.clone()) else {
+            fail kit.refuse("conflict", "A company that is $now cannot be moved there.")
+        }
+        if next != from {
+            let text = status_text(next.clone())
+            let _ = sql"update company set status = $text, updated_at = now() where store_id = $store and id = $id".exec()?
+            // Nobody acts for a company that is not approved, and approving it again chooses nothing.
+            if next != CompanyStatus.Approved {
+                let _ = sql"update customer_session set company_id = null where store_id = $store and company_id = $id".exec()?
+            }
+            if next == CompanyStatus.Approved { tell_approved(store, id)? }
+            kit.emit("company.$text", "company", id, kit.empty_object())?
+        }
+        kit.Ctx.made(id)
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    record(store, id)?
+}
+
+/// Queues the approval mail to each admin.
+priv fn tell_approved(store: str, company: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let locale = kit.Ctx.caller().store_locale.clone()
+    for m in members_of(store, company, "")? {
+        if m.role == CompanyRole.Admin && m.email.len() > 0u64 {
+            let _ = mail.queue(store, mail.Notice {
+                kind: mail.Kind.CompanyApproved,
+                to: m.email.clone(),
+                locale: locale.clone(),
+                storefront_id: storefront_id(),
+                subject_type: "company",
+                subject_id: company.clone(),
+            })?
+        }
+    }
+}
+
+@derive(sql.Row)
+priv struct InviteTarget {
+    company_id: str,
+}
+
+/// The company of an invite to the signed-in customer's own address; anything else is 404, so that
+/// a forwarded mail gives nothing, not even whether the invite exists.
+priv fn invited_company(store: str, customer: str, invite: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try {
+        sql"select i.company_id from company_invite i
+            join customer c on c.store_id = i.store_id and c.id = $customer and c.email = i.email
+            where i.store_id = $store and i.id = $invite".query_opt<InviteTarget>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(f) = found else { fail kit.not_found() }
+    f.company_id.clone()
+}
+
+@derive(sql.Row)
+priv struct Accepted {
+    role: str,
+    order_limit: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct CartFound {
+    id: str,
+}
+
+pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn companies_apply(input: CompanyApplication) -> Company fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        if kit.replay() is .Some(id) { return mine(store, customer, id)? }
+        need_offered()?
+        let faults = application_faults("", input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let id: str = match apply_company(store, customer, input)? {
+            Applied.New(id) | Applied.Reopened(id) => id.clone(),
+            Applied.Already(_) => fail kit.refuse("conflict", "You already belong to a company of this name."),
+        }
+        kit.Ctx.made(id)
+        mine(store, customer, id)?
+    }
+
+    fn me_company(company: Option<str>) -> MyCompany fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let asked: str = (company ?? "").clone()
+        let acting: str = match kit.Ctx.caller().company {
+            .Some(m) => m.company_id.clone(),
+            .None => "",
+        }
+        try {
+            let shown = if asked.len() > 0u64 { asked.clone() } else { acting }
+            let found = memberships_of(store, customer, shown)?
+            if asked.len() > 0u64 && found.len() == 0u64 { fail kit.not_found() }
+            let chosen: Option<Company> = if found.len() > 0u64 { .Some(found[0u64].clone()) } else { .None }
+            let members: Vec<CompanyMember> = []
+            let invites: Vec<CompanyInvite> = []
+            if chosen is .Some(c) {
+                if c.role == CompanyRole.Admin && c.status == CompanyStatus.Approved {
+                    members = members_of(store, c.id, "")?
+                    invites = invites_of(store, c.id, "")?
+                }
+            }
+            let email = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $customer".scalar<str>()?
+            MyCompany { company: chosen, members, invites, my_invites: invites_for(store, email)? }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn me_select_company(input: CompanySelection) -> CompanySelected fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let session: str = (kit.Ctx.caller().session_id ?? "").clone()
+        let repeat = kit.replay() is .Some(_)
+        let wanted: str = (input.company ?? "").clone()
+        let in_hand: str = (input.cart ?? "").clone()
+        // A repeat reads what the session acts for now; it does not choose again.
+        let target: str = if repeat {
+            match kit.Ctx.caller().company {
+                .Some(m) => m.company_id.clone(),
+                .None => "",
+            }
+        } else {
+            wanted.clone()
+        }
+        if target.len() > 0u64 {
+            let found = mine(store, customer, target)?
+            if found.status != CompanyStatus.Approved { fail kit.refuse("conflict", "This company is not approved.") }
+        }
+        let moved = false
+        if !repeat {
+            let cart: str = if in_hand.len() == 0u64 {
+                ""
+            } else {
+                let row = try {
+                    sql"select id from cart where store_id = $store and id = $in_hand for no key update".query_opt<CartFound>()?
+                } catch {
+                    e => fail kit.db_error(e),
+                }
+                let .Some(row) = row else { fail kit.not_found() }
+                kit.need_holder(kit.Holder.Cart, row.id)?
+                row.id.clone()
+            }
+            try {
+                // Holds off a suspension until the session and cart are written.
+                if target.len() > 0u64 && lock_row(store, target)? != .Some("approved") { fail kit.refuse("conflict", "This company is not approved.") }
+                let _ = sql"update customer_session set company_id = nullif($target, '') where store_id = $store and id = $session and customer_id = $customer".exec()?
+                if cart.len() > 0u64 && target.len() > 0u64 { moved = take_cart(store, cart, customer, target)? }
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+            kit.Ctx.made(customer)
+        }
+        let front: str = match kit.Ctx.storefront() {
+            .Some(f) => f.id.clone(),
+            .None => "",
+        }
+        let next: Option<str> = if moved {
+            .Some(in_hand.clone())
+        } else {
+            let found = try {
+                sql"select id from cart where store_id = $store and customer_id = $customer and storefront_id = $front and status = 'open' and not express
+                    and company_id is not distinct from nullif($target, '') order by updated_at desc, id desc limit 1".query_opt<CartFound>()?
+            } catch {
+                e => fail kit.db_error(e),
+            }
+            match found {
+                .Some(f) => .Some(f.id.clone()),
+                .None => .None,
+            }
+        }
+        let cart: Option<CompanyCart> = match next {
+            .Some(id) => .Some(CompanyCart { id: id.clone(), token: kit.holder_token(kit.Holder.Cart, id)? }),
+            .None => .None,
+        }
+        let active_company: Option<Company> = if target.len() > 0u64 { .Some(mine(store, customer, target)?) } else { .None }
+        CompanySelected { active_company, cart }
+    }
+
+    fn me_add_member(input: InviteRequest) -> CompanyInvite fails { http.Answered } {
+        let store = kit.need_store()?
+        let (company, customer) = admin_of_locked(store)?
+        let id: str = match kit.replay() {
+            .Some(made) => made.clone(),
+            .None => {
+                let made = invite(store, company, input, customer, false, kit.Ctx.locale())?
+                kit.Ctx.made(made)
+                made
+            },
+        }
+        let found = try { invites_of(store, company, id)? } catch { e => fail kit.db_error(e) }
+        if found.len() == 0u64 { fail kit.not_found() }
+        found[0u64].clone()
+    }
+
+    fn me_set_member(customer: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
+        let store = kit.need_store()?
+        let (company, _) = admin_of_locked(store)?
+        try {
+            let .Some(was) = role_in(store, company, customer)? else { fail kit.not_found() }
+            let currency = sql"select currency from company where store_id = $store and id = $company".scalar<Option<str>>()?
+            let faults = limit_faults(input.order_limit, currency)
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            let role = role_text(input.role)
+            if was == "admin" && role != "admin" {
+                if !other_admin(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
+                revoke_sent(store, company, customer)?
+            }
+            let _ = sql"update company_member set role = $role, order_limit = ${input.order_limit}, updated_at = now()
+                where store_id = $store and company_id = $company and customer_id = $customer".exec()?
+            kit.emit("company.member_changed", "company", company, kit.empty_object())?
+            let found = members_of(store, company, customer)?
+            if found.len() == 0u64 { fail kit.not_found() }
+            found[0u64].clone()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn me_remove_member(customer: str) fails { http.Answered } {
+        let store = kit.need_store()?
+        let (company, _) = admin_of_locked(store)?
+        try {
+            let .Some(was) = role_in(store, company, customer)? else { fail kit.not_found() }
+            if was == "admin" && !other_admin(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
+            revoke_sent(store, company, customer)?
+            // The session's company is cleared by the foreign key.
+            let _ = sql"delete from company_member where store_id = $store and company_id = $company and customer_id = $customer".exec()?
+            kit.emit("company.member_removed", "company", company, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn me_accept_invite(id: str) -> Company fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let company = invited_company(store, customer, id)?
+        if kit.replay() is .Some(_) { return mine(store, customer, company)? }
+        try {
+            let _ = lock_row(store, company)?
+            let taken = sql"update company_invite set accepted_at = now()
+                where store_id = $store and id = $id and accepted_at is null and revoked_at is null and expires_at > now()
+                    and email = (select email from customer where store_id = $store and id = $customer)
+                returning role, order_limit".query_opt<Accepted>()?
+            let .Some(a) = taken else { fail kit.refuse("conflict", "This invite has been used, withdrawn or has expired.") }
+            // A member already keeps the role they have: an old invite never changes it.
+            let _ = sql"insert into company_member (store_id, company_id, customer_id, role, order_limit)
+                values ($store, $company, $customer, ${a.role}, ${a.order_limit})
+                on conflict (store_id, company_id, customer_id) do nothing".exec()?
+            kit.emit("company.member_joined", "company", company, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        mine(store, customer, company)?
+    }
+
+    fn me_decline_invite(id: str) fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        let company = invited_company(store, customer, id)?
+        if kit.replay() is .Some(_) { return }
+        try {
+            let _ = lock_row(store, company)?
+            let closed = sql"update company_invite set revoked_at = now()
+                where store_id = $store and id = $id and accepted_at is null and revoked_at is null".exec()?
+            if closed == 0i64 { fail kit.refuse("conflict", "This invite has already been used or withdrawn.") }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+    }
+
+    fn me_revoke_invite(id: str) fails { http.Answered } {
+        let store = kit.need_store()?
+        let (company, _) = admin_of_locked(store)?
+        try {
+            let accepted = sql"select accepted_at is not null from company_invite where store_id = $store and company_id = $company and id = $id".scalar_opt<bool>()?
+            let .Some(used) = accepted else { fail kit.not_found() }
+            if used { fail kit.refuse("conflict", "This invite has been accepted: remove the member instead.") }
+            let _ = sql"update company_invite set revoked_at = now() where store_id = $store and company_id = $company and id = $id and revoked_at is null".exec()?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn companies_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<CompanyRecord> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let wanted: str = (status ?? "").clone()
+        try {
+            let rows = records(store, "", wanted, after, size + 1u64)?
+            kit.page(move rows, size, |c: CompanyRecord| c.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn companies_get(id: str) -> CompanyRecord fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        record(store, id)?
+    }
+
+    fn companies_create(input: CompanyApplication) -> CompanyRecord fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(id) { return record(store, id)? }
+        let faults = application_faults("", input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let name: str = input.name.trim().clone()
+        let id: str = try {
+            let id = sql"insert into company (store_id, name, vat_number, registration_number, website)
+                values ($store, $name, ${input.vat_number}, ${input.registration_number}, ${input.website}) returning id".scalar<str>()?
+            if input.address is .Some(address) { save_address(store, id, address)? }
+            kit.emit("company.created", "company", id, kit.empty_object())?
+            id
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        record(store, id)?
+    }
+
+    fn companies_invite(id: str, input: InviteRequest) -> CompanyInvite fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let made: str = match kit.replay() {
+            .Some(done) => done.clone(),
+            .None => {
+                let found = try { lock_row(store, id)? } catch { e => fail kit.db_error(e) }
+                if found == .None { fail kit.not_found() }
+                let made = invite(store, id, input, "staff", true, kit.Ctx.caller().store_locale.clone())?
+                kit.Ctx.made(made)
+                made
+            },
+        }
+        let found = try { invites_of(store, id, made)? } catch { e => fail kit.db_error(e) }
+        if found.len() == 0u64 { fail kit.not_found() }
+        found[0u64].clone()
+    }
+
+    fn companies_approve(id: str) -> CompanyRecord fails { http.Answered } { decide(id, CompanyStatus.Approved)? }
+
+    fn companies_reject(id: str) -> CompanyRecord fails { http.Answered } { decide(id, CompanyStatus.Rejected)? }
+
+    fn companies_suspend(id: str) -> CompanyRecord fails { http.Answered } { decide(id, CompanyStatus.Suspended)? }
+
+    fn companies_terms(id: str, input: CompanyTermsInput) -> CompanyRecord fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = terms_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            if lock_row(store, id)? == .None { fail kit.not_found() }
+            let was = sql"select currency from company where store_id = $store and id = $id".scalar<Option<str>>()?
+            if was is .Some(_) && was != input.currency {
+                let limited = sql"select exists (select 1 from company_member where store_id = $store and company_id = $id and order_limit is not null)
+                    or exists (select 1 from company_invite where store_id = $store and company_id = $id and order_limit is not null and accepted_at is null and revoked_at is null)".scalar<bool>()?
+                if limited || exposure_of(store, id)? != 0 {
+                    fail kit.refuse("conflict", "The currency stays while the company owes anything or has order limits.")
+                }
+            }
+            let _ = sql"update company set currency = ${input.currency}, terms_days = ${input.terms_days}::integer, credit_limit = ${input.credit_limit},
+                    tax_exempt = ${input.tax_exempt}, note = ${input.note}, updated_at = now()
+                where store_id = $store and id = $id".exec()?
+            kit.emit("company.terms_changed", "company", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        record(store, id)?
+    }
+}
