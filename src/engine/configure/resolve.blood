@@ -52,6 +52,8 @@ pub struct ResolvedOption {
     /// What to tell the shopper when it is not available or `when` rules it out; `null` leaves the
     /// wording to the storefront.
     pub unavailable_message: Option<str>,
+    /// Other prices of this option, tried in order; `price` applies when none holds.
+    pub price_when: Vec<ResolvedPriceWhen>,
     /// `true` or a condition: preselect it, the first that holds in a choice step. `null` if not.
     pub default: std.json.Value,
     /// Extra days this choice needs.
@@ -109,6 +111,15 @@ pub struct ResolvedRange {
     pub max: std.json.Value,
 }
 
+/// A price an option has under a condition.
+@derive(std.Json)
+pub struct ResolvedPriceWhen {
+    /// Condition for this price.
+    pub when: std.json.Value,
+    /// The price; `null` when free.
+    pub price: Option<ResolvedPrice>,
+}
+
 /// One step.
 @derive(std.Json)
 pub struct ResolvedStep {
@@ -161,6 +172,9 @@ pub struct ResolvedRow {
     pub at: Vec<str>,
     /// Its price.
     pub price: ResolvedPrice,
+    /// Rows of one combination are tried in order and the first that holds counts; `null` always
+    /// holds.
+    pub when: std.json.Value,
 }
 
 /// A price looked up by several choices.
@@ -277,7 +291,7 @@ priv fn option_of(
         .Some("removed_for_product")
     } else if greyed_out(step.id, o, limits).is_some() {
         .Some("unavailable")
-    } else if price is .Some(p) && p.status == .Unpriced {
+    } else if o.price_when.is_empty() && price is .Some(p) && p.status == .Unpriced {
         .Some("unpriced")
     } else {
         .None
@@ -286,7 +300,15 @@ priv fn option_of(
         .Some(text) => .Some(text),
         .None => o.unavailable_message.clone(),
     }
+    let price_when: Vec<ResolvedPriceWhen> = []
+    for w in o.price_when {
+        price_when.push(ResolvedPriceWhen {
+            when: w.when.source.clone(),
+            price: price_of("${step.id}.${o.id}.${w.id}", w.price, w.status, o.charge, facts, prices),
+        })
+    }
     ResolvedOption {
+        price_when: price_when,
         unavailable_message: message,
         default: if reason.is_none() { o.preselect.clone() } else { std.json.Value.Null },
         id: o.id.clone(),
@@ -436,13 +458,19 @@ priv fn rows_of(
     let rows: Vec<ResolvedRow> = []
     let seen: Map<str, bool> = Map.new()
     let prefix: str = "tables.${t.id}."
+    let priced: Map<str, bool> = Map.new()
     for r in t.rows {
         seen.insert(std.text.join(r.at.clone(), " "), true)
         if !offered(doc, t, r.at, limits) { continue }
         let key: str = "$prefix${std.text.join(r.at.clone(), ".")}"
         let status: Option<Ask> = if r.on_request { .Some(.OnRequest) } else { .None }
+        // A catalogue price replaces every conditional row of the combination with one.
+        let listed_here: bool = prices.keys.contains(key)
+        if listed_here && priced.contains(key) { continue }
+        priced.insert(key.clone(), true)
         if price_of(key, r.price, status, t.charge, facts, prices) is .Some(price) {
-            rows.push(ResolvedRow { at: r.at.clone(), price: move price })
+            let when: std.json.Value = if listed_here { std.json.Value.Null } else { source(r.when) }
+            rows.push(ResolvedRow { at: r.at.clone(), price: move price, when: when })
         }
     }
     let ids: Vec<Map<str, bool>> = []
@@ -458,7 +486,7 @@ priv fn rows_of(
         for at in found {
             if seen.contains(std.text.join(at.clone(), " ")) || !offered(doc, t, at, limits) { continue }
             if price_of(key, .None, .None, t.charge, facts, prices) is .Some(price) {
-                rows.push(ResolvedRow { at: at.clone(), price: move price })
+                rows.push(ResolvedRow { at: at.clone(), price: move price, when: std.json.Value.Null })
             }
         }
     }

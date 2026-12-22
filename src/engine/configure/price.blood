@@ -133,6 +133,34 @@ priv fn part(
     })
 }
 
+/// True when something prices the option, under any condition.
+pub fn option_priced(step: str, option: Choice, prices: engine.PriceMap) -> bool {
+    !option.price_when.is_empty() || option.price.is_some() || option.status.is_some()
+        || prices.keys.contains("$step.${option.id}")
+}
+
+/// Prices a chosen option at its first `price_when` entry that holds, else at its own price.
+priv fn price_option(
+    mut s: Sum, step: str, option: Choice, included: bool, checked: Checked,
+    facts: engine.ProductFacts, prices: engine.PriceMap,
+) {
+    let key: str = "$step.${option.id}"
+    for entry in option.price_when {
+        let when: Option<Cond> = .Some(entry.when.clone())
+        // Until this entry is ruled out, a later or base price could be too low.
+        if !included && (guard(when, checked.known, facts) == .Unknown || awaits(when, checked.known, facts)) {
+            waits_on(mut s, key, option.label, option.charge, "answers.$step")
+            return
+        }
+        if guard(when, checked.known, facts) == .True {
+            part(mut s, "$key.${entry.id}", option.label, option.charge, entry.price, entry.status,
+                included, facts, prices)
+            return
+        }
+    }
+    part(mut s, key, option.label, option.charge, option.price, option.status, included, facts, prices)
+}
+
 pub fn price_step(
     mut s: Sum, step: Step, checked: Checked, facts: engine.ProductFacts, prices: engine.PriceMap,
 ) {
@@ -146,14 +174,13 @@ pub fn price_step(
                     .Some(cond) => eval(cond.expr, checked.known, facts, .Guard) == .True,
                     .None => false,
                 }
-                let priced: bool = option.price.is_some() || option.status.is_some() || prices.keys.contains("${step.id}.${option.id}")
+                let priced: bool = option_priced(step.id, option, prices)
                 // A free choice waits too: other conditions read it as settled.
                 if awaits(option.when, checked.known, facts) || (priced && awaits(option.included_when, checked.known, facts)) {
                     wait_for_staff(mut s, "answers.${step.id}")
                 }
                 add_lead(mut s, option.lead_days)
-                part(mut s, "${step.id}.${option.id}", option.label, option.charge, option.price,
-                    option.status, included, facts, prices)
+                price_option(mut s, step.id, option, included, checked, facts, prices)
             }
         },
         .Written(_) => {
@@ -178,6 +205,14 @@ pub fn price_step(
     }
 }
 
+/// A priced part whose price an answer still to come decides: its line has no amount.
+priv fn waits_on(mut s: Sum, key: str, label: str, charge: engine.Charge, field: str) {
+    wait_for_staff(mut s, field)
+    s.lines.push(engine.PriceLine {
+        id: key.clone(), label: label.clone(), charge: charge, amount: .None, included: false,
+    })
+}
+
 /// Something with a price may apply once a deferred answer is given, so staff must confirm before
 /// it is sold: otherwise the line would be charged without it.
 pub fn wait_for_staff(mut s: Sum, field: str) {
@@ -190,7 +225,7 @@ pub fn wait_for_staff(mut s: Sum, field: str) {
 pub fn step_priced(doc: Doc, step: Step, prices: engine.PriceMap) -> bool {
     if step.price.is_some() || step.status.is_some() || prices.keys.contains(step.id) { return true }
     for o in step.options {
-        if o.price.is_some() || o.status.is_some() || prices.keys.contains("${step.id}.${o.id}") { return true }
+        if option_priced(step.id, o, prices) { return true }
     }
     for t in doc.tables {
         if holds(t.keys, step.id) { return true }
@@ -232,6 +267,7 @@ pub fn price_table(
         .None => std.text.join(names, " / "),
     }
     let id: str = "tables.${table.id}.${std.text.join(at.clone(), ".")}"
+    let conditional: bool = false
     for row in table.rows {
         let same: bool = row.at.len() == at.len()
         if same {
@@ -239,18 +275,28 @@ pub fn price_table(
                 if row.at[i] != at[i] { same = false }
             }
         }
-        if same {
-            let status: Option<Ask> = if row.on_request { .Some(.OnRequest) } else { .None }
-            part(mut s, id, label, table.charge, row.price, status, false, facts, prices)
-            return
+        if !same { continue }
+        conditional = true
+        // A catalogue price is for the whole combination, whatever its conditions.
+        if !prices.keys.contains(id) {
+            // Until an earlier row is ruled out, a later or default price could be too low.
+            if guard(row.when, checked.known, facts) == .Unknown || awaits(row.when, checked.known, facts) {
+                waits_on(mut s, id, label, table.charge, "answers.${table.keys[0]}")
+                return
+            }
+            if guard(row.when, checked.known, facts) != .True { continue }
         }
+        let status: Option<Ask> = if row.on_request { .Some(.OnRequest) } else { .None }
+        part(mut s, id, label, table.charge, row.price, status, false, facts, prices)
+        return
     }
     // A catalogue price for a combination the document does not list makes it buyable.
     if prices.keys.contains(id) {
         part(mut s, id, label, table.charge, .None, .None, false, facts, prices)
         return
     }
-    if table.needs_confirmation {
+    // Rows for this combination exist, so it can be made; none of them says at what price.
+    if table.needs_confirmation || conditional {
         s.needs_confirmation = true
         trouble(mut s, "needs_confirmation", "Staff need to confirm this combination.", "answers.${table.keys[0]}")
     } else {

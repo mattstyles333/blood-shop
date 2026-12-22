@@ -35,7 +35,7 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
     for i in 0..list_len(mut f, v, path, "rows", MAX_ROWS) {
         let entry: std.json.Value = item(v, "rows", i)
         let here: str = "$path.rows[$i]"
-        check_object(mut f, entry, here, ["at", "price", "status"])
+        check_object(mut f, entry, here, ["at", "price", "status", "when"])
         let at: Vec<str> = texts_at(mut f, entry, here, "at", 3)
         if at.len() != keys.len() {
             f.add("$here.at", "invalid_value", "One option id for each key.")
@@ -47,8 +47,9 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
             }
         }
         let joined: str = std.text.join(at.clone(), " ")
-        if seen.contains(joined) { f.add("$here.at", "duplicate", "Combination listed twice.") }
-        seen.insert(joined, true)
+        // A row after the unconditional one of its combination could never be read.
+        if seen.contains(joined) { f.add("$here.at", "duplicate", "Listed after its row without when.") }
+        if member(entry, "when").is_none() { seen.insert(joined, true) }
         let status: str = text_at(mut f, entry, here, "status", 20)
         if !status.is_empty() && status != "on_request" {
             f.add("$here.status", "invalid_value", "Must be on_request.")
@@ -58,7 +59,10 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
         if on_request == price.is_some() {
             f.add(here, "invalid_value", "A row has a price or the status on_request.")
         }
-        rows.push(Row { at: at, price: price, on_request: on_request })
+        rows.push(Row {
+            at: at, price: price, on_request: on_request,
+            when: read_cond(mut f, entry, here, "when", steps),
+        })
     }
     Table {
         id: id,
@@ -131,18 +135,63 @@ priv fn check_keys(mut f: Faults, doc: Doc) {
     let keys: Vec<str> = []
     for s in doc.steps {
         if s.kind == .Choice || s.kind == .MultiChoice {
-            for o in s.options { keys.push("${s.id}.${o.id}") }
+            for o in s.options {
+                keys.push("${s.id}.${o.id}")
+                for w in o.price_when { keys.push("${s.id}.${o.id}.${w.id}") }
+            }
         } else {
             keys.push(s.id.clone())
         }
     }
     for x in doc.fees { keys.push("fees.${x.id}") }
     for t in doc.tables {
-        for r in t.rows { keys.push("tables.${t.id}.${std.text.join(r.at.clone(), ".")}") }
+        let combos: Map<str, bool> = Map.new()
+        for r in t.rows {
+            let joined: str = std.text.join(r.at.clone(), " ")
+            if !combos.contains(joined) { keys.push("tables.${t.id}.${std.text.join(r.at.clone(), ".")}") }
+            combos.insert(joined, true)
+        }
     }
     for key in keys {
         if seen.contains(key) { f.add(key, "duplicate", "Two prices would share this price key.") }
         seen.insert(key.clone(), true)
+    }
+}
+
+/// Reads each option's `price_when`, whose conditions may read any step.
+priv fn add_price_when(mut f: Faults, v: std.json.Value, mut steps: Vec<Step>) {
+    for i in 0..list_len(mut f, v, "doc", "steps", MAX_STEPS) {
+        let written: std.json.Value = item(v, "steps", i)
+        let .Some(id) = written.get_view("id") else { continue }
+        let .Some(at) = find_step(steps, id.as_str() ?? "") else { continue }
+        for j in 0..steps[at].options.len() {
+            let option: std.json.Value = item(written, "options", j)
+            if member(option, "price_when").is_none() { continue }
+            let path: str = "steps[$i].options[$j]"
+            let entries: Vec<PriceWhen> = []
+            let ids: Map<str, bool> = Map.new()
+            for k in 0..list_len(mut f, option, path, "price_when", MAX_PRICE_WHEN) {
+                let entry: std.json.Value = item(option, "price_when", k)
+                let here: str = "$path.price_when[$k]"
+                check_object(mut f, entry, here, ["id", "when", "price", "status"])
+                let name: str = required_text(mut f, entry, here, "id")
+                if !name.is_empty() && !valid_id(name, false) {
+                    f.add("$here.id", "invalid_value", "Lower case letters, digits and `_`.")
+                }
+                if ids.contains(name) { f.add("$here.id", "duplicate", "Listed twice.") }
+                ids.insert(name.clone(), true)
+                if member(entry, "price").is_none() && member(entry, "status").is_none() {
+                    f.add(here, "required", "Give a price or a status.")
+                }
+                let price: Option<DocPrice> = read_price(mut f, entry, here)
+                let status: Option<Ask> = read_status(mut f, entry, here)
+                match read_cond(mut f, entry, here, "when", steps) {
+                    .Some(when) => entries.push(PriceWhen { id: name, when: when, price: price, status: status }),
+                    .None => f.add("$here.when", "required", "Say when this price applies."),
+                }
+            }
+            steps[at].options[j].price_when = entries
+        }
     }
 }
 
@@ -195,6 +244,7 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
     }
     if steps.is_empty() { f.add("steps", "required", "A document needs steps.") }
     check_defaults(mut f, v, steps)
+    add_price_when(mut f, v, mut steps)
     for i in 0..list_len(mut f, v, "doc", "price_tables", MAX_TABLES) {
         let table: Table = read_table(mut f, item(v, "price_tables", i), "price_tables[$i]", steps)
         for t in tables {

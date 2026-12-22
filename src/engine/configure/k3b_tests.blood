@@ -174,3 +174,43 @@ test "a sum with an unknown part is unknown: nothing is priced until staff see i
     // No form at all: nothing to compare.
     assert shown(run(doc, facts("GBP", 100, 1), r#"{}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
 }
+
+const POWERS: str = r#"{"steps":[{"id":"mat","label":"M","kind":"choice","required":true,"options":[{"id":"cr","label":"CR39"}]},{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"s","label":"SPH","kind":"number"}]}],"price_tables":[{"id":"lens","keys":["mat"],"rows":[{"at":["cr"],"price":{"GBP":900},"when":{"gte":["rx.s",10]}},{"at":["cr"],"price":{"GBP":600},"when":{"gte":["rx.s",6]}},{"at":["cr"],"price":{"GBP":200}}]}]}"#
+
+test "the first row whose when holds prices a combination, and an unknown power waits" {
+    let doc = doc_of(POWERS)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":12}}"#)) == "priced unit=100 line=900 total=1000 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":7}}"#)) == "priced unit=100 line=600 total=700 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":1}}"#)) == "priced unit=100 line=200 total=300 valid=true complete=true"
+    // Sent later, the power is unknown: never the cheaper default.
+    let c = run(doc, f, r#"{"mat":"cr","rx":{"defer":true}}"#)
+    assert shown(c) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert c.price_lines.len() == 1 && c.price_lines[0].amount.is_none()
+    assert shown(priced(doc, f, "tables.lens.cr", .Amount(50), r#"{"mat":"cr","rx":{"defer":true}}"#)) == "priced unit=100 line=50 total=150 valid=true complete=true"
+    assert faults_of(POWERS.replace("{\"gte\":[\"rx.s\",10]}", "{\"gte\":[\"rx.s\",10]}},{\"at\":[\"cr\"],\"price\":{\"GBP\":1}},{\"at\":[\"cr\"],\"price\":{\"GBP\":1},\"when\":{\"gte\":[\"rx.s\",11]}")) != "[]"
+}
+
+/// A reglazing shop: clear lenses cost 4 alone and 9 with extras; a frame shop: a blue-light coating costs 30, or 15
+/// on a thinner lens.
+const BY_CONTEXT: str = r#"{"steps":[{"id":"lens","label":"L","kind":"choice","required":true,"options":[{"id":"clear","label":"Clear","price":{"GBP":400},"price_when":[{"id":"with_extras","when":{"is":["extra","tint"]},"price":{"GBP":900}}]}]},{"id":"index","label":"I","kind":"choice","required":true,"options":[{"id":"std","label":"1.5"},{"id":"thin","label":"1.6"}]},{"id":"coat","label":"C","kind":"choice","options":[{"id":"blue","label":"Blue","price":{"GBP":3000},"price_when":[{"id":"thin","when":{"is":["index","thin"]},"price":{"GBP":1500}}]}]},{"id":"extra","label":"E","kind":"choice","options":[{"id":"tint","label":"Tint"}]}]}"#
+
+test "an option has another price by context: A reglazing shop's clear lens with extras" {
+    let doc = doc_of(BY_CONTEXT)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std"}"#)) == "priced unit=100 line=400 total=500 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std","extra":"tint"}"#)) == "priced unit=100 line=900 total=1000 valid=true complete=true"
+    assert shown(priced(doc, f, "lens.clear.with_extras", .Amount(50), r#"{"lens":"clear","index":"std","extra":"tint"}"#)) == "priced unit=100 line=50 total=150 valid=true complete=true"
+}
+
+test "an option has another price by context: frame shop's blue-light coating on thinner lenses" {
+    let doc = doc_of(BY_CONTEXT)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std","coat":"blue"}"#)) == "priced unit=100 line=3400 total=3500 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"thin","coat":"blue"}"#)) == "priced unit=100 line=1900 total=2000 valid=true complete=true"
+    // An unknown condition never takes the lower price.
+    let later = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"s","label":"S","kind":"number"}]},{"id":"c","label":"C","kind":"choice","options":[{"id":"a","label":"A","price":{"GBP":1},"price_when":[{"id":"x","when":{"gte":["rx.s",6]},"price":{"GBP":2}}]}]}]}"#)
+    let c = run(later, f, r#"{"rx":{"defer":true},"c":"a"}"#)
+    assert shown(c) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert c.price_lines[0].id == "c.a" && c.price_lines[0].amount.is_none()
+}
