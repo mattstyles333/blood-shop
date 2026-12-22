@@ -51,11 +51,22 @@ priv fn location(at: http.ParamIn) -> str {
     }
 }
 
-priv fn json_content(schema: str) -> str {
-    "\"content\":{\"application/json\":{\"schema\":$schema}}"
+priv fn json_content(schema: str, example: str) -> str {
+    "\"content\":{\"application/json\":{\"schema\":$schema,\"example\":$example}}"
 }
 
-priv fn operation_json(route: kit.Route) -> str {
+priv fn method_name(method: http.Method) -> str {
+    match method {
+        http.Method.Get => "get",
+        http.Method.Post => "post",
+        http.Method.Put => "put",
+        http.Method.Patch => "patch",
+        http.Method.Delete => "delete",
+        _ => "options",
+    }
+}
+
+priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -> str {
     let (about, notes) = split_doc(route.doc.doc)
     let lines: Vec<str> = []
     for line in about.split("\n") { lines.push(line.clone()) }
@@ -71,10 +82,10 @@ priv fn operation_json(route: kit.Route) -> str {
         let schema: str = "{\"type\":\"string\"}"
         for d in route.doc.params {
             // A query or path parameter is never `null` on the wire: use the inner schema.
-            if d.name == p.name { schema = non_null(d.node.json) }
+            if d.name == p.name { schema = request_refs(non_null(d.node.json), split) }
         }
         if p.location is http.ParamIn.Body {
-            body = ",\"requestBody\":{\"required\":true,${json_content(schema)}}"
+            body = ",\"requestBody\":{\"required\":true,${json_content(schema, example_of(schema, all, true))}}"
             continue
         }
         if p.location is http.ParamIn.Form {
@@ -94,11 +105,16 @@ priv fn operation_json(route: kit.Route) -> str {
 
     let ok: str = match route.doc.response {
         .Some(node) if node.media.len() > 0u64 => "{\"description\":\"OK\",\"content\":{${quoted(node.media)}:{}}}",
-        .Some(node) => "{\"description\":\"OK\",${json_content(node.json)}}",
+        .Some(node) => "{\"description\":\"OK\",${json_content(node.json, example_of(node.json, all, false))}}",
         .None => "{\"description\":\"Done, with no body.\"}",
     }
     let refusal: str = "{\"description\":\"Refused.\",\"content\":{\"application/problem+json\":{\"schema\":{\"$$ref\":\"#/components/schemas/Problem\"}}}}"
-    "{\"operationId\":${quoted(route.operation)},\"summary\":${quoted(summary)},\"description\":${quoted(about)},\"tags\":[${quoted(tag_of(route.operation))}],\"parameters\":[$params]$body,\"responses\":{\"${route.ep.status}\":$ok,\"4XX\":$refusal,\"default\":$refusal}}"
+    let method = method_name(route.ep.method)
+    if takes_idempotency_key(method, route.ep.path) {
+        if params.len() > 0u64 { params.push(",") }
+        params.push(IDEMPOTENCY_PARAMETER)
+    }
+    "{\"security\":${security_of(method, route.ep.path)},\"operationId\":${quoted(route.operation)},\"summary\":${quoted(summary)},\"description\":${quoted(about)},\"tags\":[${quoted(tag_of(route.operation))}],\"parameters\":[$params]$body,\"responses\":{\"${route.ep.status}\":$ok,\"4XX\":$refusal,\"default\":$refusal}}"
 }
 
 /// `{"anyOf":[X,{"type":"null"}]}` back to `X`.
@@ -113,7 +129,7 @@ priv fn non_null(schema: str) -> str {
 priv fn add_def(def: kit.SchemaDef, mut defs: Vec<kit.SchemaDef>) fails { BadRoutes } {
     for held in defs {
         if held.name != def.name { continue }
-        if held.json != def.json { fail BadRoutes { why: "two different types are both named ${def.name}" } }
+        if held.json != def.json || held.response != def.response { fail BadRoutes { why: "two different types are both named ${def.name}" } }
         return
     }
     defs.push(def.clone())
@@ -124,10 +140,31 @@ pub struct BadRoutes {
     pub why: str,
 }
 
+priv fn note(name: str, mut names: Vec<str>) {
+    if !names.contains(name) { names.push(name.clone()) }
+}
+
+/// Every refusal code with its status, title and what to do.
+priv fn problem_codes() -> str {
+    let out: str = ""
+    for code in kit.code_names() {
+        let row = kit.codes(code)
+        if out.len() > 0u64 { out.push(",") }
+        out.push("${quoted(code)}:{\"status\":${row.status},\"title\":${quoted(row.title)},\"fix\":${quoted(row.fix)}}")
+    }
+    "{$out}"
+}
+
 /// The OpenAPI 3.1 document of `routes`.
 pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
     let defs: Vec<kit.SchemaDef> = []
-    for d in kit.shape_of<kit.Problem>().defs { add_def(d, mut defs)? }
+    // The names requests use, and the names responses use.
+    let sent: Vec<str> = []
+    let got: Vec<str> = []
+    for d in kit.shape_of<kit.Problem>().defs {
+        add_def(d, mut defs)?
+        note(d.name, mut got)
+    }
     let paths: Vec<str> = []
     let tags: Vec<str> = []
     for route in routes {
@@ -135,40 +172,40 @@ pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
         let tag = tag_of(route.operation)
         if !tags.contains(tag) { tags.push(tag) }
         for p in route.doc.params {
-            for d in p.node.defs { add_def(d, mut defs)? }
+            for d in p.node.defs {
+                add_def(d, mut defs)?
+                note(d.name, mut sent)
+            }
         }
         if route.doc.response is .Some(node) {
-            for d in node.defs { add_def(d, mut defs)? }
+            for d in node.defs {
+                add_def(d, mut defs)?
+                note(d.name, mut got)
+            }
         }
     }
+    let split = split_names(defs, sent, got)
+    let all = components(defs, sent, got)?
     let path_json: str = ""
     for path in paths {
         let ops: str = ""
         for route in routes {
             if route.ep.path != path { continue }
             if ops.len() > 0u64 { ops.push(",") }
-            let method: str = match route.ep.method {
-                http.Method.Get => "get",
-                http.Method.Post => "post",
-                http.Method.Put => "put",
-                http.Method.Patch => "patch",
-                http.Method.Delete => "delete",
-                _ => "options",
-            }
-            ops.push("\"$method\":${operation_json(route)}")
+            ops.push("\"${method_name(route.ep.method)}\":${operation_json(route, all, split)}")
         }
         if path_json.len() > 0u64 { path_json.push(",") }
         path_json.push("${quoted(path)}:{$ops}")
     }
     let schemas: str = ""
-    for d in defs {
+    for c in all {
         if schemas.len() > 0u64 { schemas.push(",") }
-        schemas.push("${quoted(d.name)}:${d.json}")
+        schemas.push("${quoted(c.name)}:${c.json}")
     }
     let tag_json: str = ""
     for tag in tags {
         if tag_json.len() > 0u64 { tag_json.push(",") }
         tag_json.push("{\"name\":${quoted(tag)},\"description\":${quoted(tag)}}")
     }
-    "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Bloodshop\",\"version\":\"0.1.0\",\"license\":{\"name\":\"Proprietary\",\"identifier\":\"LicenseRef-Proprietary\"}},\"servers\":[{\"url\":\"/\"}],\"security\":[{\"bearer\":[]}],\"tags\":[$tag_json],\"paths\":{$path_json},\"components\":{\"securitySchemes\":{\"bearer\":{\"type\":\"http\",\"scheme\":\"bearer\"}},\"schemas\":{$schemas}}}"
+    "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Bloodshop\",\"version\":\"0.1.0\",\"license\":{\"name\":\"Proprietary\",\"identifier\":\"LicenseRef-Proprietary\"}},\"servers\":[{\"url\":\"/\"}],\"tags\":[$tag_json],\"x-problem-codes\":${problem_codes()},\"paths\":{$path_json},\"components\":{\"securitySchemes\":$SCHEMES,\"schemas\":{$schemas}}}"
 }

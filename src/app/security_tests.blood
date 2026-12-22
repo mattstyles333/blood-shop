@@ -1,0 +1,30 @@
+/// Keys and tokens by path, expected values from contract section 3.
+namespace app
+
+test "admin takes only the secret key" {
+    assert security_of("get", "/v1/admin/markets") == "[{\"secretKey\":[]}]"
+}
+
+test "a public read takes either key, with a customer token or without" {
+    assert security_of("get", "/v1/store") == "[{\"publishableKey\":[]},{\"secretKey\":[]},{\"publishableKey\":[],\"customerToken\":[]},{\"secretKey\":[],\"customerToken\":[]}]"
+}
+
+test "a cart needs its token" {
+    assert security_of("get", "/v1/carts/{id}").starts_with("[{\"publishableKey\":[],\"cartToken\":[]},{\"secretKey\":[],\"cartToken\":[]},")
+}
+
+test "signing out needs the session, asking for a code does not" {
+    assert security_of("delete", "/v1/auth/sessions").contains("customerToken")
+    assert !security_of("post", "/v1/auth/sessions").contains("customerToken")
+}
+
+test "webhooks take no key" {
+    assert security_of("post", "/v1/webhooks/stripe") == "[]"
+}
+
+test "writes by POST take an idempotency key, sign-in and configure do not" {
+    assert takes_idempotency_key("post", "/v1/carts")
+    assert !takes_idempotency_key("put", "/v1/admin/settings")
+    assert !takes_idempotency_key("post", "/v1/auth/codes")
+    assert !takes_idempotency_key("post", "/v1/products/{handle}/configure")
+}

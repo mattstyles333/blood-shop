@@ -5,22 +5,32 @@ namespace kit
 @derive(std.Json, kit.Shape)
 pub struct FieldError {
     /// Where, for example `lines[0].answers.sphere`.
+    @kit.Shape(example: "currency")
     pub path: str,
+    /// A stable machine-readable value, for example `required`.
+    @kit.Shape(example: "invalid_input")
     pub code: str,
+    /// Why, in words for a person.
+    @kit.Shape(example: "Use an ISO 4217 code.")
     pub message: str,
 }
 
 /// `application/problem+json`.
 @derive(std.Json, kit.Shape)
 pub struct Problem {
+    /// The HTTP status.
     pub status: u16,
-    /// A stable machine-readable value from the kit's code table.
+    /// A stable machine-readable value from the kit's code table: switch on this.
     pub code: str,
+    /// A short name of the refusal.
     pub title: str,
+    /// What happened this time.
     pub detail: str,
     /// What the caller can do about it.
     pub fix: str,
+    /// The refused fields; empty when the refusal is not about a field.
     pub fields: Vec<FieldError> = [],
+    /// Quote it when asking for help; also the `X-Request-Id` header.
     pub request_id: str = "",
 }
 
@@ -32,6 +42,12 @@ pub struct CodeRow {
 }
 
 priv fn row(status: u16, title: str, fix: str) -> CodeRow { CodeRow { status, title: title.clone(), fix: fix.clone() } }
+
+/// The codes of the table below, for `/openapi.json` and the SDK. A new code goes in both; the
+/// SDK check refuses a table row that is missing here.
+pub fn code_names() -> Vec<str> {
+    ["bad_request", "sign_in_required", "invalid_key", "forbidden", "not_found", "method_not_allowed", "conflict", "payload_too_large", "unknown_field", "invalid_input", "rate_limited", "unavailable", "internal"]
+}
 
 /// THE code table. A domain that needs a new code adds one line here.
 pub fn codes(code: str) -> CodeRow {
@@ -48,7 +64,8 @@ pub fn codes(code: str) -> CodeRow {
         "invalid_input" => row(422u16, "Invalid input", "Correct the listed fields and send again."),
         "rate_limited" => row(429u16, "Too many requests", "Wait, then retry."),
         "unavailable" => row(503u16, "Unavailable", "Retry shortly."),
-        _ => row(500u16, "Internal error", "Retry. If it happens again, quote the request_id."),
+        // Also what an unlisted code falls back to.
+        "internal" | _ => row(500u16, "Internal error", "Retry. If it happens again, quote the request_id."),
     }
 }
 
