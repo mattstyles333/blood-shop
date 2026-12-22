@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store, Storefront, StorefrontInput, StorefrontList } from "./types.ts";
+import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -20,44 +20,11 @@ import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store, S
 export interface Shop {
   store: {
     /**
-     * The storefront: name, brand, contact, policies, markets, languages and payment methods.
+     * The store: name, brand, contact, policies, markets, payment methods and capabilities.
      *
      * `GET /v1/store`. Any key of the store. Also reads the customer token.
      */
-    get(query?: {
-      /** the visitor's ISO-3166 alpha-2 country, for `suggested`. */
-      country?: string;
-      /** the language to answer in; else `Accept-Language`. */
-      locale?: string;
-    }, options?: CallOptions): Promise<Store>;
-  };
-  storefronts: {
-    /**
-     * The store's storefronts, by code.
-     *
-     * `GET /v1/admin/storefronts`. Needs the secret key.
-     */
-    list(query?: {
-      /** page size, 1 to 100, default 20. */
-      limit?: number;
-      /** `page.next_cursor` of the page before. */
-      cursor?: string;
-    }, options?: CallOptions): Promise<StorefrontList>;
-    /**
-     * One storefront.
-     *
-     * `GET /v1/admin/storefronts/{code}`. Needs the secret key.
-     * @param code the storefront's code.
-     */
-    get(code: string, options?: CallOptions): Promise<Storefront>;
-    /**
-     * Creates or replaces a storefront. Idempotent. 409 when an active one would have no open
-     * market.
-     *
-     * `PUT /v1/admin/storefronts/{code}`. Needs the secret key.
-     * @param code the storefront's code.
-     */
-    put(code: string, body: StorefrontInput, options?: CallOptions): Promise<Storefront>;
+    get(options?: CallOptions): Promise<Store>;
   };
   markets: {
     /**
@@ -79,15 +46,14 @@ export interface Shop {
      */
     get(code: string, options?: CallOptions): Promise<Market>;
     /**
-     * Creates or replaces a market. Idempotent. 409 when switching it off would leave an active
-     * storefront with no open market.
+     * Creates or replaces a market. Idempotent.
      *
      * `PUT /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.
      */
     put(code: string, body: MarketInput, options?: CallOptions): Promise<Market>;
     /**
-     * Removes a market. 409 while it is a storefront's default, only or last open market.
+     * Removes a market.
      *
      * `DELETE /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.
@@ -108,16 +74,62 @@ export interface Shop {
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
   };
+  translations: {
+    /**
+     * The texts of every resource in one language, with what each still needs. By default the
+     * missing and the stale ones, ordered by resource, key and path.
+     *
+     * `GET /v1/admin/translations`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query: {
+      /** the language, for example `fr` or `fr-CA`. */
+      locale: string;
+      /** only `missing`, `stale` or `translated` texts. */
+      status?: string;
+      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront. */
+      resource?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<TranslationEntryList>;
+    /**
+     * Every translatable path of one resource, with its source text and translation.
+     *
+     * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(resource: string, key: string, locale: string, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+    /**
+     * Replaces the translation of one resource in one language. Idempotent. A path left out is no
+     * longer translated; an empty `fields` removes the translation. Each text is taken as made from
+     * the source text of this moment. The store's own language is refused: change the resource.
+     *
+     * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key as in `translations.get`.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    put(resource: string, key: string, locale: string, body: TranslationInput, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
   store: {
-    get: {"method":"GET","path":"/v1/store","query":true,"tokens":["customer"]},
-  },
-  storefronts: {
-    list: {"method":"GET","path":"/v1/admin/storefronts","query":true},
-    get: {"method":"GET","path":"/v1/admin/storefronts/{code}"},
-    put: {"method":"PUT","path":"/v1/admin/storefronts/{code}","body":"json"},
+    get: {"method":"GET","path":"/v1/store","tokens":["customer"]},
   },
   markets: {
     list: {"method":"GET","path":"/v1/admin/markets","query":true},
@@ -128,5 +140,10 @@ export const operations: Record<string, Record<string, Operation>> = {
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+  },
+  translations: {
+    list: {"method":"GET","path":"/v1/admin/translations","query":true},
+    get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
+    put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true},
   },
 };
