@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, InviteRequest, Market, MarketInput, MarketList, MemberChange, MyCompany, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
+import type { Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, EventList, InviteRequest, Market, MarketInput, MarketList, MemberChange, MyCompany, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -122,6 +122,17 @@ export interface Shop {
      */
     invite(id: string, body: InviteRequest, options?: CallOptions): Promise<CompanyInvite>;
     /**
+     * Sets a member's role and order limit; both are replaced. This is how a company whose only
+     * admin has gone gets a new one.
+     *
+     * `PUT /v1/admin/companies/{id}/members/{customer}`. Needs the secret key.
+     * @param id the company.
+     * @param customer the member's customer ID.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    set_member(id: string, customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    /**
      * Approves a company; its admins are mailed. Its members get its prices from their next call.
      *
      * `POST /v1/admin/companies/{id}/approve`. Needs the secret key.
@@ -200,15 +211,19 @@ export interface Shop {
      */
     set_member(customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
     /**
-     * Takes a member out of the company, yourself included. They lose its prices, carts and terms
-     * on their next call.
+     * Takes a member out of the company. Only admins remove others; anyone may remove themself.
+     * The last admin of a company with other members cannot go. The member loses its prices,
+     * carts and terms on their next call.
      *
      * `DELETE /v1/me/company/members/{customer}`. Any key of the store. Needs the customer token.
      * @param customer the member's customer ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      */
-    remove_member(customer: string, options?: CallOptions): Promise<void>;
+    remove_member(customer: string, query?: {
+      /** when leaving a company you do not act for; else the one acted for. */
+      company?: string;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Joins the company an invite is for.
      *
@@ -236,6 +251,58 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     revoke_invite(id: string, options?: CallOptions): Promise<void>;
+  };
+  events: {
+    /**
+     * What happened in the store, oldest first.
+     *
+     * `GET /v1/admin/events`. Needs the secret key.
+     */
+    list(query?: {
+      /** only events whose `seq` is greater: the last one you have handled. */
+      after?: number;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before; it wins over `after`. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<EventList>;
+  };
+  webhooks: {
+    /**
+     * The webhook endpoints, by ID.
+     *
+     * `GET /v1/admin/webhooks`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<WebhookList>;
+    /**
+     * One webhook endpoint, without its secret, and how it is doing.
+     *
+     * `GET /v1/admin/webhooks/{id}`. Needs the secret key.
+     * @param id the endpoint's ID.
+     */
+    get(id: string, options?: CallOptions): Promise<WebhookDetail>;
+    /**
+     * Creates or replaces a webhook endpoint. Idempotent. The answer holds the signing secret.
+     *
+     * `PUT /v1/admin/webhooks/{id}`. Needs the secret key.
+     * @param id `whk_` and 8 to 60 of a-z, 0-9, `_` and `-`, chosen by you.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    put(id: string, body: WebhookInput, options?: CallOptions): Promise<WebhookWithSecret>;
+    /**
+     * Removes a webhook endpoint and what is still to be sent to it. A call that did not finish
+     * is repeated.
+     *
+     * `DELETE /v1/admin/webhooks/{id}`. Needs the secret key.
+     * @param id the endpoint's ID.
+     */
+    delete(id: string, options?: CallOptions): Promise<void>;
   };
   translations: {
     /**
@@ -310,6 +377,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     create: {"method":"POST","path":"/v1/admin/companies","body":"json","idempotent":true},
     get: {"method":"GET","path":"/v1/admin/companies/{id}"},
     invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","idempotent":true},
+    set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer}","body":"json"},
     approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","idempotent":true},
     reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","idempotent":true},
     suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","idempotent":true},
@@ -320,10 +388,19 @@ export const operations: Record<string, Record<string, Operation>> = {
     select_company: {"method":"POST","path":"/v1/me/company/select","body":"json","tokens":["cart","customer"],"needs":[["customer"]],"idempotent":true},
     add_member: {"method":"POST","path":"/v1/me/company/members","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     set_member: {"method":"PUT","path":"/v1/me/company/members/{customer}","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer}","query":true,"tokens":["customer"],"needs":[["customer"]],"response":"none"},
     accept_invite: {"method":"POST","path":"/v1/me/invites/{id}/accept","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     decline_invite: {"method":"POST","path":"/v1/me/invites/{id}/decline","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+  },
+  events: {
+    list: {"method":"GET","path":"/v1/admin/events","query":true},
+  },
+  webhooks: {
+    list: {"method":"GET","path":"/v1/admin/webhooks","query":true},
+    get: {"method":"GET","path":"/v1/admin/webhooks/{id}"},
+    put: {"method":"PUT","path":"/v1/admin/webhooks/{id}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/webhooks/{id}","response":"none"},
   },
   translations: {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},

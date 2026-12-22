@@ -106,6 +106,55 @@ priv fn admin_of_locked(store: str) -> (str, str) needs { sql.Db, sql.pg.Pg, kit
     (company, customer)
 }
 
+/// Sets a member's role and limit, for a company admin or staff. The company row is locked.
+priv fn change_member(store: str, company: str, customer: str, input: MemberChange) -> CompanyMember needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let .Some(was) = role_in(store, company, customer)? else { fail kit.not_found() }
+        let currency = sql"select currency from company where store_id = $store and id = $company".scalar<Option<str>>()?
+        let faults = limit_faults(input.order_limit, currency)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let role = role_text(input.role)
+        if was == "admin" && role != "admin" {
+            if !other_admin(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
+            revoke_sent(store, company, customer)?
+        }
+        let _ = sql"update company_member set role = $role, order_limit = ${input.order_limit}, updated_at = now()
+            where store_id = $store and company_id = $company and customer_id = $customer".exec()?
+        kit.emit("company.member_changed", "company", company, kit.empty_object())?
+        let found = members_of(store, company, customer)?
+        if found.len() == 0u64 { fail kit.not_found() }
+        found[0u64].clone()
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Takes a member out, under the `last_admin` rule. The company row is locked.
+priv fn drop_member(store: str, company: str, customer: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        if role_in(store, company, customer)? == .None { fail kit.not_found() }
+        if must_hand_over(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
+        revoke_sent(store, company, customer)?
+        // The session's company is cleared by the foreign key.
+        let _ = sql"delete from company_member where store_id = $store and company_id = $company and customer_id = $customer".exec()?
+        blank_if_empty(store, company)?
+        kit.emit("company.member_removed", "company", company, kit.empty_object())?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The storefront mail about a company names: the one it applied on, else `main`.
+priv fn mail_front(store: str, company: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(
+        (select f.id from event e join storefront f on f.store_id = e.store_id and f.id = e.data ->> 'storefront_id'
+            where e.store_id = $store and e.type = 'company.applied' and e.subject_type = 'company' and e.subject_id = $company
+            order by e.id desc limit 1),
+        (select id from storefront where store_id = $store and code = 'main'))".scalar<Option<str>>()?
+}
+
 /// Inserts an invite and queues its mail. The company row is locked, and `replace` says whether an
 /// open invite to the address is withdrawn or refused.
 priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, replace: bool, locale: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
@@ -124,9 +173,13 @@ priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, 
         let open = sql"select exists (select 1 from company_invite where store_id = $store and company_id = $company and email = $email::citext
             and accepted_at is null and revoked_at is null)".scalar<bool>()?
         if open { fail kit.refuse("conflict", "This address is already invited: withdraw that invite first.") }
-        // Each invite is a mail to an address its owner did not ask for.
-        let lately = sql"select count(*) from company_invite where store_id = $store and company_id = $company and created_at > now() - interval '24 hours'".scalar<i64>()?
-        if lately >= 50 { fail kit.refuse("rate_limited", "This company has sent 50 invites in a day.") }
+        // Each invite is a mail to an address its owner did not ask for. The limit is for people: a
+        // secret key is the shop's own.
+        if !(kit.Ctx.caller().kind is kit.Kind.Secret) {
+            let lately = sql"select count(*) from company_invite where store_id = $store and company_id = $company
+                and invited_by <> 'staff' and created_at > now() - interval '24 hours'".scalar<i64>()?
+            if lately >= 50 { fail kit.refuse("rate_limited", "This company has sent 50 invites in a day.") }
+        }
         let role = role_text(input.role)
         let id = sql"insert into company_invite (store_id, company_id, email, role, order_limit, invited_by, expires_at)
             values ($store, $company, $email, $role, ${input.order_limit}, $invited_by, now() + interval '14 days') returning id".scalar<str>()?
@@ -134,7 +187,7 @@ priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, 
             kind: mail.Kind.Invite,
             to: email.clone(),
             locale: locale.clone(),
-            storefront_id: storefront_id(),
+            storefront_id: mail_front(store, company)?,
             subject_type: "company_invite",
             subject_id: id.clone(),
         })?
@@ -167,11 +220,69 @@ priv struct RecordRow {
     tax_exempt: bool,
     note: Option<str>,
     created_at: str,
+    owed: i64,
+    members: str,
+    invites: str,
+    same_tax_id: str,
 }
 
-priv fn record_of(store: str, row: RecordRow) -> CompanyRecord needs { sql.Db } fails { sql.Error } {
+@derive(std.Json)
+priv struct MemberJson {
+    customer_id: str,
+    email: str,
+    first_name: Option<str>,
+    last_name: Option<str>,
+    role: str,
+    order_limit: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct InviteJson {
+    id: str,
+    email: str,
+    role: str,
+    order_limit: Option<i64>,
+    expires_at: str,
+}
+
+@derive(std.Json)
+priv struct SameJson {
+    id: str,
+    name: str,
+    status: str,
+}
+
+priv fn record_of(row: RecordRow) -> CompanyRecord fails { sql.Error } {
+    let (members_json, invites_json, same_json) = try {
+        (std.json.decode<Vec<MemberJson>>(row.members)?, std.json.decode<Vec<InviteJson>>(row.invites)?, std.json.decode<Vec<SameJson>>(row.same_tax_id)?)
+    } catch {
+        _ => fail sql.Error.Decode,
+    }
+    let members: Vec<CompanyMember> = []
+    for m in members_json {
+        members.push(CompanyMember {
+            customer_id: m.customer_id.clone(),
+            email: m.email.clone(),
+            first_name: m.first_name.clone(),
+            last_name: m.last_name.clone(),
+            role: role_named(m.role),
+            order_limit: money_in(m.order_limit, row.currency.clone()),
+        })
+    }
+    let invites: Vec<CompanyInvite> = []
+    for i in invites_json {
+        invites.push(CompanyInvite {
+            id: i.id.clone(),
+            email: i.email.clone(),
+            role: role_named(i.role),
+            order_limit: money_in(i.order_limit, row.currency.clone()),
+            expires_at: i.expires_at.clone(),
+        })
+    }
+    let same_tax_id: Vec<SameTaxId> = []
+    for c in same_json { same_tax_id.push(SameTaxId { id: c.id.clone(), name: c.name.clone(), status: status_named(c.status) }) }
     let owed: Option<kit.Money> = match row.currency.clone() {
-        .Some(c) => .Some(kit.money(exposure_of(store, row.id)?, c)),
+        .Some(c) => .Some(kit.money(row.owed, c)),
         .None => .None,
     }
     CompanyRecord {
@@ -187,21 +298,41 @@ priv fn record_of(store: str, row: RecordRow) -> CompanyRecord needs { sql.Db } 
         tax_exempt: row.tax_exempt,
         note: row.note.clone(),
         owed,
-        members: members_of(store, row.id, "")?,
-        invites: invites_of(store, row.id, "")?,
+        members,
+        invites,
+        same_tax_id,
         created_at: row.created_at.clone(),
     }
 }
 
-/// Companies newest first: after `after` (an ID), in `status`, or the one of `only`.
+/// Companies newest first: after `after` (an ID), in `status`, or the one of `only`. One query for
+/// the whole page. `owed` is the sum `exposure_of` makes.
 priv fn records(store: str, only: str, status: str, after: str, limit: u64) -> Vec<CompanyRecord> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select id, name, status, vat_number, registration_number, website, currency, terms_days::bigint as terms_days, credit_limit,
-            tax_exempt, note, to_jsonb(created_at) #>> '{}' as created_at
-        from company
-        where store_id = $store and ($only = '' or id = $only) and ($status = '' or status = $status) and ($after = '' or id < $after)
-        order by id desc limit $take".query_as<RecordRow>()?
+    let rows = sql"select co.id, co.name, co.status, co.vat_number, co.registration_number, co.website, co.currency,
+            co.terms_days::bigint as terms_days, co.credit_limit, co.tax_exempt, co.note, to_jsonb(co.created_at) #>> '{}' as created_at,
+            (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint
+                from orders o join money_entry m on m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency
+                where o.store_id = $store and o.company_id = co.id and o.currency = co.currency
+                    and (o.terms_due_at is not null or o.payment_status = 'on_account')) as owed,
+            (select coalesce(jsonb_agg(jsonb_build_object('customer_id', cm.customer_id, 'email', coalesce(c.email::text, ''),
+                    'first_name', c.first_name, 'last_name', c.last_name, 'role', cm.role, 'order_limit', cm.order_limit)
+                    order by cm.created_at, cm.customer_id), '[]')::text
+                from company_member cm join customer c on c.store_id = cm.store_id and c.id = cm.customer_id
+                where cm.store_id = $store and cm.company_id = co.id) as members,
+            (select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'email', coalesce(i.email::text, ''), 'role', i.role,
+                    'order_limit', i.order_limit, 'expires_at', i.expires_at) order by i.created_at, i.id), '[]')::text
+                from company_invite i
+                where i.store_id = $store and i.company_id = co.id and i.accepted_at is null and i.revoked_at is null and i.expires_at > now()) as invites,
+            (select coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'status', s.status) order by s.created_at, s.id), '[]')::text
+                from company s
+                where s.store_id = $store and s.id <> co.id
+                    and (upper(replace(s.vat_number, ' ', '')) = nullif(upper(replace(co.vat_number, ' ', '')), '')
+                        or upper(replace(s.registration_number, ' ', '')) = nullif(upper(replace(co.registration_number, ' ', '')), ''))) as same_tax_id
+        from company co
+        where co.store_id = $store and ($only = '' or co.id = $only) and ($status = '' or co.status = $status) and ($after = '' or co.id < $after)
+        order by co.id desc limit $take".query_as<RecordRow>()?
     let out: Vec<CompanyRecord> = []
-    for row in rows { out.push(record_of(store, row)?) }
+    for row in rows { out.push(record_of(row)?) }
     out
 }

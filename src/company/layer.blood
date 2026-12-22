@@ -61,7 +61,7 @@ priv fn tell_approved(store: str, company: str) needs { sql.Db, kit.Ctx } fails 
                 kind: mail.Kind.CompanyApproved,
                 to: m.email.clone(),
                 locale: locale.clone(),
-                storefront_id: storefront_id(),
+                storefront_id: mail_front(store, company)?,
                 subject_type: "company",
                 subject_id: company.clone(),
             })?
@@ -234,42 +234,37 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
     fn me_set_member(customer: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
         let store = kit.need_store()?
         let (company, _) = admin_of_locked(store)?
-        try {
-            let .Some(was) = role_in(store, company, customer)? else { fail kit.not_found() }
-            let currency = sql"select currency from company where store_id = $store and id = $company".scalar<Option<str>>()?
-            let faults = limit_faults(input.order_limit, currency)
-            if faults.len() > 0u64 { fail kit.invalid(faults) }
-            let role = role_text(input.role)
-            if was == "admin" && role != "admin" {
-                if !other_admin(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
-                revoke_sent(store, company, customer)?
-            }
-            let _ = sql"update company_member set role = $role, order_limit = ${input.order_limit}, updated_at = now()
-                where store_id = $store and company_id = $company and customer_id = $customer".exec()?
-            kit.emit("company.member_changed", "company", company, kit.empty_object())?
-            let found = members_of(store, company, customer)?
-            if found.len() == 0u64 { fail kit.not_found() }
-            found[0u64].clone()
-        } catch {
-            http.Answered { answer } => fail http.Answered { answer },
-            e => fail kit.db_error(e),
-        }
+        change_member(store, company, customer, input)?
     }
 
-    fn me_remove_member(customer: str) fails { http.Answered } {
+    fn me_remove_member(customer: str, company: Option<str>) fails { http.Answered } {
         let store = kit.need_store()?
-        let (company, _) = admin_of_locked(store)?
-        try {
-            let .Some(was) = role_in(store, company, customer)? else { fail kit.not_found() }
-            if was == "admin" && !other_admin(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
-            revoke_sent(store, company, customer)?
-            // The session's company is cleared by the foreign key.
-            let _ = sql"delete from company_member where store_id = $store and company_id = $company and customer_id = $customer".exec()?
-            kit.emit("company.member_removed", "company", company, kit.empty_object())?
-        } catch {
-            http.Answered { answer } => fail http.Answered { answer },
-            e => fail kit.db_error(e),
+        let me = kit.need_customer()?
+        let asked: str = (company ?? "").clone()
+        if customer != me {
+            let (acting, _) = admin_of_locked(store)?
+            if asked.len() > 0u64 && asked != acting { fail kit.not_found() }
+            drop_member(store, acting, customer)?
+            return
         }
+        // Leaving needs no role, and no approval of the company.
+        let left: str = if asked.len() > 0u64 {
+            asked
+        } else {
+            match kit.Ctx.caller().company {
+                .Some(m) => m.company_id.clone(),
+                .None => "",
+            }
+        }
+        try { let _ = lock_row(store, left)? } catch { e => fail kit.db_error(e) }
+        drop_member(store, left, customer)?
+    }
+
+    fn companies_set_member(id: str, customer: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let found = try { lock_row(store, id)? } catch { e => fail kit.db_error(e) }
+        if found == .None { fail kit.not_found() }
+        change_member(store, id, customer, input)?
     }
 
     fn me_accept_invite(id: str) -> Company fails { http.Answered } {
@@ -397,7 +392,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             let was = sql"select currency from company where store_id = $store and id = $id".scalar<Option<str>>()?
             if was is .Some(_) && was != input.currency {
                 let limited = sql"select exists (select 1 from company_member where store_id = $store and company_id = $id and order_limit is not null)
-                    or exists (select 1 from company_invite where store_id = $store and company_id = $id and order_limit is not null and accepted_at is null and revoked_at is null)".scalar<bool>()?
+                    or exists (select 1 from company_invite where store_id = $store and company_id = $id and order_limit is not null and accepted_at is null and revoked_at is null and expires_at > now())".scalar<bool>()?
                 if limited || exposure_of(store, id)? != 0 {
                     fail kit.refuse("conflict", "The currency stays while the company owes anything or has order limits.")
                 }

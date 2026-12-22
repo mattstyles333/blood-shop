@@ -16,11 +16,21 @@ pub struct Slots {
     pub settled: std.sync.Mutex<Vec<u64>>,
 }
 
-pub fn open_slots(config: Config) -> Slots needs { std.sys.Net, std.sys.Poll } fails { Stop } {
+/// What every new backend is told: the timeouts, and the webhook switches that `kit.emit` and
+/// the webhook operations read.
+priv fn settings_of(config: Config) -> str {
+    let out: str = "set statement_timeout = ${config.statement_timeout_ms}; set lock_timeout = ${config.lock_timeout_ms}; set idle_in_transaction_session_timeout = ${config.idle_tx_timeout_ms}"
+    if config.webhooks_enabled { out.push("; set bloodshop.webhooks = on") }
+    if config.webhooks_allow_private { out.push("; set bloodshop.webhooks_private = on") }
+    out
+}
+
+/// `count` pools: one per request worker, or one for the background runner.
+pub fn open_slots(config: Config, count: u64) -> Slots needs { std.sys.Net, std.sys.Poll } fails { Stop } {
     let pools: Vec<sql.pg.Pool> = []
     let free: Vec<u64> = []
     let settled: Vec<u64> = []
-    for i in 0u64..config.workers {
+    for i in 0u64..count {
         match (try open_pool(config, PER_SLOT)) {
             .Ok(pool) => pools.push(move pool),
             .Err(stop) => {
@@ -33,7 +43,7 @@ pub fn open_slots(config: Config) -> Slots needs { std.sys.Net, std.sys.Poll } f
     }
     Slots {
         pools,
-        settings: "set statement_timeout = ${config.statement_timeout_ms}; set lock_timeout = ${config.lock_timeout_ms}; set idle_in_transaction_session_timeout = ${config.idle_tx_timeout_ms}",
+        settings: settings_of(config),
         free: std.sync.Mutex.new(free),
         settled: std.sync.Mutex.new(settled),
     }
