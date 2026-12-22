@@ -88,7 +88,25 @@ priv struct TranslationRow {
 /// The texts of the resources `ids` of one kind in the caller's language. One query whatever the
 /// number of rows, and none when `locale` or `ids` is empty. In the store's own language the query
 /// finds nothing: its own text always wins there.
+///
+/// It reads every translated path of each resource. A list that shows only some of them (cards
+/// show no description) calls [[overlay_paths]].
 pub fn overlay(store: str, kind: Kind, ids: Vec<str>, locale: str) -> Texts needs { sql.Db } fails { sql.Error } {
+    let every: Vec<str> = []
+    read_texts(store, kind, ids, locale, every)?
+}
+
+/// [[overlay]] for only the paths a reply shows, matched exactly. An empty `paths` gives nothing.
+pub fn overlay_paths(store: str, kind: Kind, ids: Vec<str>, locale: str, paths: Vec<str>) -> Texts needs { sql.Db } fails { sql.Error } {
+    if paths.len() == 0u64 {
+        let found: Vec<Found> = []
+        return merge(found, locale_chain(locale))
+    }
+    read_texts(store, kind, ids, locale, paths)?
+}
+
+/// An empty `paths` means every path.
+priv fn read_texts(store: str, kind: Kind, ids: Vec<str>, locale: str, paths: Vec<str>) -> Texts needs { sql.Db } fails { sql.Error } {
     let chain = locale_chain(locale)
     let found: Vec<Found> = []
     if chain.len() == 0u64 || ids.len() == 0u64 { return merge(found, chain) }
@@ -96,7 +114,12 @@ pub fn overlay(store: str, kind: Kind, ids: Vec<str>, locale: str) -> Texts need
     let id_list = std.json.encode(ids)
     let locale_list = std.json.encode(chain)
     let full = chain[0u64].clone()
-    let rows = sql"select resource_id, locale, fields::text as fields from translation
+    let path_list = std.json.encode(paths)
+    let rows = sql"select resource_id, locale,
+            case when ${path_list}::jsonb = '[]' then fields::text else
+                (select coalesce(jsonb_object_agg(p, fields -> p) filter (where fields ? p), '{}')::text
+                 from jsonb_array_elements_text(${path_list}::jsonb) p) end as fields
+        from translation
         where store_id = $store and resource_type = $kind_text
             and resource_id in (select jsonb_array_elements_text(${id_list}::jsonb))
             and locale in (select jsonb_array_elements_text(${locale_list}::jsonb))
