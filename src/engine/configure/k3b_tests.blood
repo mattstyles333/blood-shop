@@ -1,0 +1,31 @@
+/// One hand-worked case for each gap the shop seeds reported.
+namespace engine.configure.tests
+
+/// A trade shop's fee for a power the list prices only for trade: a lens of 1000 on a base of 100.
+const POWER_FEE: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","fields":[{"id":"s","label":"SPH","kind":"number"}]}],"fees":[{"id":"power_check","label":"Power check","status":"on_request","when":{"gte":["rx.s",10]}}]}"#
+
+test "a fee must carry a price or a status, so no caller gets it free for lack of a price list" {
+    let bare: str = POWER_FEE.replace("\"status\":\"on_request\",", "")
+    assert faults_of(bare) == "[fees[0] required]"
+    let doc = doc_of(POWER_FEE)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"s":12}}"#)) == "on_request unit=- line=- total=- valid=true complete=true"
+    assert shown(priced(doc, facts("GBP", 100, 1), "fees.power_check", .Amount(250), r#"{"rx":{"s":12}}"#)) == "priced unit=100 line=250 total=350 valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"s":2}}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+}
+
+test "an option or step with a status waits for staff unless a price list prices it" {
+    let doc = doc_of(r#"{"steps":[{"id":"coat","label":"C","kind":"choice","options":[{"id":"oil","label":"Oil","status":"needs_confirmation"},{"id":"ask","label":"Ask","status":"on_request"},{"id":"none","label":"None"}]},{"id":"note","label":"N","kind":"text","status":"needs_confirmation"}]}"#)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"coat":"oil"}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"coat":"ask"}"#)) == "on_request unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"note":"hello"}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"coat":"none"}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+    assert shown(priced(doc, facts("GBP", 100, 1), "coat.oil", .Amount(30), r#"{"coat":"oil"}"#)) == "priced unit=100 line=30 total=130 valid=true complete=true"
+    assert faults_of(r#"{"steps":[{"id":"c","label":"C","kind":"choice","options":[{"id":"a","label":"A","status":"on_request","price":{"GBP":1}}]}]}"#) == "[steps[0].options[0].status invalid_value]"
+}
+
+test "a price list key the document neither prices nor marks is a fault" {
+    let doc = doc_of(r#"{"steps":[{"id":"coat","label":"C","kind":"choice","options":[{"id":"oil","label":"Oil"},{"id":"ar","label":"AR","price":{"GBP":5}},{"id":"ask","label":"Ask","status":"on_request"}]},{"id":"note","label":"N","kind":"text"}]}"#)
+    let got: str = ""
+    for x in engine.configure.check_prices(doc, ["coat.oil", "coat.ar", "coat.ask", "note", "tables.t.a", "fees.x"]) { got.push("[${x.path} ${x.code}]") }
+    assert got == "[coat.oil unpriced_in_document][note unpriced_in_document]"
+}

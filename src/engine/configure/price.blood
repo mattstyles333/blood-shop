@@ -62,11 +62,27 @@ priv fn add_amount(mut s: Sum, charge: engine.Charge, amount: i64) {
 /// document's; `included` makes a visible price 0.
 priv fn part(
     mut s: Sum, key: str, label: str, charge: engine.Charge, price: Option<DocPrice>,
-    on_request: bool, included: bool, facts: engine.ProductFacts, prices: engine.PriceMap,
+    status: Option<Ask>, included: bool, facts: engine.ProductFacts, prices: engine.PriceMap,
 ) {
-    let found: Option<engine.KeyPrice> = match prices.keys.get_view(key) {
+    let listed: Option<engine.KeyPrice> = match prices.keys.get_view(key) {
         .Some(p) => .Some(p.to_owned()),
-        .None => if on_request {
+        .None => .None,
+    }
+    if listed.is_none() && status is .Some(ask) {
+        if ask == .NeedsConfirmation {
+            s.needs_confirmation = true
+            trouble(mut s, "needs_confirmation", "Staff need to confirm this.", "answers")
+            s.lines.push(engine.PriceLine {
+                id: key.clone(), label: label.clone(), charge: charge,
+                amount: if included { .Some(engine.Money.new(0, facts.currency)) } else { .None },
+                included: included,
+            })
+            return
+        }
+    }
+    let found: Option<engine.KeyPrice> = match listed {
+        .Some(p) => .Some(p),
+        .None => if status.is_some() {
             .Some(.OnRequest)
         } else {
             match price {
@@ -130,32 +146,32 @@ pub fn price_step(
                     .Some(cond) => eval(cond.expr, checked.known, facts, .Guard) == .True,
                     .None => false,
                 }
-                let priced: bool = option.price.is_some() || prices.keys.contains("${step.id}.${option.id}")
+                let priced: bool = option.price.is_some() || option.status.is_some() || prices.keys.contains("${step.id}.${option.id}")
                 // A free choice waits too: other conditions read it as settled.
                 if awaits(option.when, checked.known, facts) || (priced && awaits(option.included_when, checked.known, facts)) {
                     wait_for_staff(mut s, "answers.${step.id}")
                 }
                 add_lead(mut s, option.lead_days)
                 part(mut s, "${step.id}.${option.id}", option.label, option.charge, option.price,
-                    false, included, facts, prices)
+                    option.status, included, facts, prices)
             }
         },
         .Written(_) => {
             add_lead(mut s, step.lead_days)
-            part(mut s, step.id, step.label, step.charge, step.price, false, false, facts, prices)
+            part(mut s, step.id, step.label, step.charge, step.price, step.status, false, facts, prices)
         },
         .Filled(_) => {
             add_lead(mut s, step.lead_days)
-            part(mut s, step.id, step.label, step.charge, step.price, false, false, facts, prices)
+            part(mut s, step.id, step.label, step.charge, step.price, step.status, false, facts, prices)
         },
         .Attached => {
             add_lead(mut s, step.lead_days)
-            part(mut s, step.id, step.label, step.charge, step.price, false, false, facts, prices)
+            part(mut s, step.id, step.label, step.charge, step.price, step.status, false, facts, prices)
         },
         // A document cannot price a deferrable step, but the catalogue can, and it is owed now.
         .Deferred => {
             add_lead(mut s, step.lead_days)
-            part(mut s, step.id, step.label, step.charge, step.price, false, false, facts, prices)
+            part(mut s, step.id, step.label, step.charge, step.price, step.status, false, facts, prices)
         },
         .Absent => {},
         .Pending => {},
@@ -172,9 +188,9 @@ pub fn wait_for_staff(mut s: Sum, field: str) {
 
 /// True when the step has a price of its own, on an option, or in a table.
 pub fn step_priced(doc: Doc, step: Step, prices: engine.PriceMap) -> bool {
-    if step.price.is_some() || prices.keys.contains(step.id) { return true }
+    if step.price.is_some() || step.status.is_some() || prices.keys.contains(step.id) { return true }
     for o in step.options {
-        if o.price.is_some() || prices.keys.contains("${step.id}.${o.id}") { return true }
+        if o.price.is_some() || o.status.is_some() || prices.keys.contains("${step.id}.${o.id}") { return true }
     }
     for t in doc.tables {
         if holds(t.keys, step.id) { return true }
@@ -224,13 +240,14 @@ pub fn price_table(
             }
         }
         if same {
-            part(mut s, id, label, table.charge, row.price, row.on_request, false, facts, prices)
+            let status: Option<Ask> = if row.on_request { .Some(.OnRequest) } else { .None }
+            part(mut s, id, label, table.charge, row.price, status, false, facts, prices)
             return
         }
     }
     // A catalogue price for a combination the document does not list makes it buyable.
     if prices.keys.contains(id) {
-        part(mut s, id, label, table.charge, .None, false, false, facts, prices)
+        part(mut s, id, label, table.charge, .None, .None, false, facts, prices)
         return
     }
     if table.needs_confirmation {
@@ -248,11 +265,11 @@ pub fn price_fees(
 ) {
     for fee in doc.fees {
         let due: Truth = guard(fee.when, checked.known, facts)
-        if (due == .Unknown || awaits(fee.when, checked.known, facts)) && (fee.price.is_some() || prices.keys.contains("fees.${fee.id}")) {
+        if due == .Unknown || awaits(fee.when, checked.known, facts) {
             wait_for_staff(mut s, "answers")
         }
         if due != .True { continue }
         add_lead(mut s, fee.lead_days)
-        part(mut s, "fees.${fee.id}", fee.label, fee.charge, fee.price, false, false, facts, prices)
+        part(mut s, "fees.${fee.id}", fee.label, fee.charge, fee.price, fee.status, false, facts, prices)
     }
 }

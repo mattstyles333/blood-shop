@@ -32,6 +32,19 @@ pub fn read_price(mut f: Faults, v: std.json.Value, path: str) -> Option<DocPric
     .Some(DocPrice { amounts: amounts })
 }
 
+/// The `status` member of a priced part, which stands instead of its `price`.
+pub fn read_status(mut f: Faults, v: std.json.Value, path: str) -> Option<Ask> {
+    let text: str = text_at(mut f, v, path, "status", 30)
+    if text.is_empty() { return .None }
+    if member(v, "price").is_some() {
+        f.add("$path.status", "invalid_value", "Give a price or a status, not both.")
+    }
+    if text == "on_request" { return .Some(.OnRequest) }
+    if text == "needs_confirmation" { return .Some(.NeedsConfirmation) }
+    f.add("$path.status", "invalid_value", "Must be on_request or needs_confirmation.")
+    .None
+}
+
 /// The `charge` member, `line` when absent.
 pub fn read_charge(mut f: Faults, v: std.json.Value, path: str) -> engine.Charge {
     let text: str = text_at(mut f, v, path, "charge", 20)
@@ -56,7 +69,7 @@ pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.L
 
 priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Choice {
     check_object(mut f, v, path, [
-        "id", "label", "help", "media", "when", "price", "charge", "included_when", "lead_days",
+        "id", "label", "help", "media", "when", "price", "status", "charge", "included_when", "lead_days",
     ])
     let id: str = required_text(mut f, v, path, "id")
     if !id.is_empty() && !valid_id(id, true) {
@@ -72,6 +85,7 @@ priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step
         },
         when: read_cond(mut f, v, path, "when", steps),
         price: read_price(mut f, v, path),
+        status: read_status(mut f, v, path),
         charge: read_charge(mut f, v, path),
         included_when: read_cond(mut f, v, path, "included_when", steps),
         lead_days: read_lead(mut f, v, path),
@@ -199,9 +213,9 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
     match kind {
         .Choice => ["options"],
         .MultiChoice => ["options", "min", "max"],
-        .Text => ["max_length", "price", "charge"],
-        .Form => ["fields", "rules", "preset", "price", "charge", "may_defer", "private"],
-        .File => ["accept", "price", "charge", "may_defer", "private"],
+        .Text => ["max_length", "price", "status", "charge"],
+        .Form => ["fields", "rules", "preset", "price", "status", "charge", "may_defer", "private"],
+        .File => ["accept", "price", "status", "charge", "may_defer", "private"],
     }
 }
 
@@ -211,7 +225,7 @@ priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
     f.broken.push(id.clone())
     steps.push(Step {
         id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
-        private: false, may_defer: false, price: .None, charge: .Line, lead_days: .None,
+        private: false, may_defer: false, price: .None, status: .None, charge: .Line, lead_days: .None,
         options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
         optical: false,
     })
@@ -262,7 +276,8 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
     }
     let price: Option<DocPrice> = read_price(mut f, v, path)
     let may_defer: bool = bool_at(mut f, v, path, "may_defer")
-    if may_defer && price.is_some() {
+    let status: Option<Ask> = read_status(mut f, v, path)
+    if may_defer && (price.is_some() || status.is_some()) {
         f.add("$path.may_defer", "invalid_value", "A priced step cannot be deferred.")
     }
     let accept: Vec<str> = texts_at(mut f, v, path, "accept", 20)
@@ -283,6 +298,7 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         private: bool_at(mut f, v, path, "private"),
         may_defer: may_defer,
         price: price,
+        status: status,
         charge: read_charge(mut f, v, path),
         lead_days: read_lead(mut f, v, path),
         options: options,

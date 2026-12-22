@@ -71,15 +71,20 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
 }
 
 priv fn read_fee(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Fee {
-    check_object(mut f, v, path, ["id", "label", "price", "charge", "when", "lead_days"])
+    check_object(mut f, v, path, ["id", "label", "price", "status", "charge", "when", "lead_days"])
     let id: str = required_text(mut f, v, path, "id")
     if !id.is_empty() && !valid_id(id, false) {
         f.add("$path.id", "invalid_value", "Lower case letters, digits and `_`.")
+    }
+    // With neither, a price only a price list gives would be free for everyone without that list.
+    if member(v, "price").is_none() && member(v, "status").is_none() {
+        f.add(path, "required", "A fee has a price or a status.")
     }
     Fee {
         id: id,
         label: required_text(mut f, v, path, "label"),
         price: read_price(mut f, v, path),
+        status: read_status(mut f, v, path),
         charge: read_charge(mut f, v, path),
         when: read_cond(mut f, v, path, "when", steps),
         lead_days: read_lead(mut f, v, path),
@@ -177,6 +182,30 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
     let doc: Doc = Doc { steps: steps, tables: tables, fees: fees, sides: sides }
     check_keys(mut f, doc)
     doc
+}
+
+/// Every price list key of `keys` that names an option or step the document gives no `price` or
+/// `status`: callers without that list would get it free. Call it with the keys of every price list
+/// for the configurator whenever the document or a list is saved.
+pub fn check_prices(doc: Doc, keys: Vec<str>) -> Vec<engine.ProblemField> {
+    let free: Map<str, bool> = Map.new()
+    for s in doc.steps {
+        if s.kind == .Choice || s.kind == .MultiChoice {
+            for o in s.options {
+                if o.price.is_none() && o.status.is_none() { free.insert("${s.id}.${o.id}", true) }
+            }
+        } else if s.price.is_none() && s.status.is_none() {
+            free.insert(s.id.clone(), true)
+        }
+    }
+    let f: Faults = Faults { list: [], broken: [] }
+    for key in keys {
+        if free.contains(key) {
+            f.add(key, "unpriced_in_document",
+                "A price list prices this, so the document must give it a price or a status.")
+        }
+    }
+    f.list
 }
 
 /// Reads and checks a document. A refusal lists every fault found, not only the first.

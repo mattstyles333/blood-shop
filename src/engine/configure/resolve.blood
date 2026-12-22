@@ -13,6 +13,8 @@ pub enum PriceState {
     SignIn
     /// No price in this currency: it cannot be chosen.
     Unpriced
+    /// Staff approve it before it is sold.
+    NeedsConfirmation
 }
 
 /// The price of one option, step, fee or table row.
@@ -223,12 +225,15 @@ priv fn number(x: Option<i64>) -> std.json.Value {
 
 /// The price of `key` for this caller, or `.None` when nothing prices it.
 priv fn price_of(
-    key: str, price: Option<DocPrice>, on_request: bool, charge: engine.Charge,
+    key: str, price: Option<DocPrice>, status: Option<Ask>, charge: engine.Charge,
     facts: engine.ProductFacts, prices: engine.PriceMap,
 ) -> Option<ResolvedPrice> {
     let value: engine.KeyPrice = match prices.keys.get_view(key) {
         .Some(p) => p.to_owned(),
-        .None => if on_request {
+        .None => if status is .Some(ask) {
+            if ask == .NeedsConfirmation {
+                return .Some(ResolvedPrice { status: .NeedsConfirmation, amount: .None, charge: charge })
+            }
             .OnRequest
         } else {
             let .Some(p) = price else { return .None }
@@ -253,7 +258,7 @@ priv fn option_of(
     step: Step, o: Choice, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
     prices: engine.PriceMap,
 ) -> ResolvedOption {
-    let price: Option<ResolvedPrice> = price_of("${step.id}.${o.id}", o.price, false, o.charge, facts, prices)
+    let price: Option<ResolvedPrice> = price_of("${step.id}.${o.id}", o.price, o.status, o.charge, facts, prices)
     let reason: Option<str> = if limits.unavailable_steps.contains(step.id) {
         .Some("step_unavailable")
     } else if is_removed(limits, step.id, o.id) {
@@ -319,7 +324,7 @@ priv fn step_of(
     let price: Option<ResolvedPrice> = if step.kind == .Choice || step.kind == .MultiChoice {
         .None
     } else {
-        price_of(step.id, step.price, false, step.charge, facts, prices)
+        price_of(step.id, step.price, step.status, step.charge, facts, prices)
     }
     let reason: Option<str> = match limits.unavailable_steps.get_view(step.id) {
         .Some(text) => .Some(text.to_owned()),
@@ -396,7 +401,8 @@ priv fn rows_of(
         seen.insert(std.text.join(r.at.clone(), " "), true)
         if !offered(t, r.at, limits) { continue }
         let key: str = "$prefix${std.text.join(r.at.clone(), ".")}"
-        if price_of(key, r.price, r.on_request, t.charge, facts, prices) is .Some(price) {
+        let status: Option<Ask> = if r.on_request { .Some(.OnRequest) } else { .None }
+        if price_of(key, r.price, status, t.charge, facts, prices) is .Some(price) {
             rows.push(ResolvedRow { at: r.at.clone(), price: move price })
         }
     }
@@ -412,7 +418,7 @@ priv fn rows_of(
         split_key(ids, 0, key[prefix.len()..].clone(), chosen, mut found)
         for at in found {
             if seen.contains(std.text.join(at.clone(), " ")) || !offered(t, at, limits) { continue }
-            if price_of(key, .None, false, t.charge, facts, prices) is .Some(price) {
+            if price_of(key, .None, .None, t.charge, facts, prices) is .Some(price) {
                 rows.push(ResolvedRow { at: at.clone(), price: move price })
             }
         }
@@ -452,7 +458,7 @@ pub fn resolve(
             id: fee.id.clone(),
             label: fee.label.clone(),
             when: source(fee.when),
-            price: price_of("fees.${fee.id}", fee.price, false, fee.charge, facts, prices),
+            price: price_of("fees.${fee.id}", fee.price, fee.status, fee.charge, facts, prices),
         })
     }
     ResolvedDoc {
