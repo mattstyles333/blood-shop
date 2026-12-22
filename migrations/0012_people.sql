@@ -2,6 +2,10 @@ SET LOCAL lock_timeout = '5s';
 
 -- Sign-up, acting for a company, invites, outgoing mail.
 
+-- The answers to storefront.profile_fields: one object per person. Never health data.
+ALTER TABLE customer ADD COLUMN profile jsonb NOT NULL DEFAULT '{}'
+    CONSTRAINT customer_profile_check CHECK (jsonb_typeof(profile) = 'object');
+
 -- A deleted customer keeps the row, for the orders that tax law keeps, and loses the email.
 ALTER TABLE customer
     ALTER COLUMN email DROP NOT NULL,

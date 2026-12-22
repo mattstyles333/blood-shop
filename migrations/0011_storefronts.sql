@@ -26,7 +26,8 @@ CREATE TABLE storefront (
     status text NOT NULL DEFAULT 'active' CONSTRAINT storefront_status_check CHECK (status IN ('active', 'disabled')),
     -- The origins it is served from, the main one first.
     urls text[] NOT NULL DEFAULT '{}',
-    -- Null until the store has a market.
+    -- One of this storefront's own markets; null until it has one. So it is written last: the
+    -- storefront, its storefront_market rows, then this.
     default_market_id text,
     locales text[] NOT NULL DEFAULT '{}',
     sign_up text NOT NULL DEFAULT 'open' CONSTRAINT storefront_sign_up_check CHECK (sign_up IN ('open', 'invite_only')),
@@ -36,9 +37,7 @@ CREATE TABLE storefront (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT storefront_store_id_key UNIQUE (store_id, id),
-    CONSTRAINT storefront_code_key UNIQUE (store_id, code),
-    CONSTRAINT storefront_default_market_fkey FOREIGN KEY (store_id, default_market_id)
-        REFERENCES market (store_id, id) ON DELETE SET NULL (default_market_id)
+    CONSTRAINT storefront_code_key UNIQUE (store_id, code)
 );
 CREATE TRIGGER storefront_updated_at BEFORE UPDATE ON storefront FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
@@ -54,16 +53,19 @@ CREATE TABLE storefront_market (
 -- Query: the storefronts of a market, and the market's deletion.
 CREATE INDEX storefront_market_market_idx ON storefront_market (store_id, market_id);
 
-INSERT INTO storefront (store_id, code, name, default_market_id, locales)
+ALTER TABLE storefront ADD CONSTRAINT storefront_default_market_fkey FOREIGN KEY (store_id, id, default_market_id)
+    REFERENCES storefront_market (store_id, storefront_id, market_id) ON DELETE SET NULL (default_market_id);
+
+INSERT INTO storefront (store_id, code, name, locales)
 SELECT s.id, 'main', s.name,
-    (SELECT m.id FROM market m WHERE m.store_id = s.id
-        ORDER BY m.is_default DESC, m.status = 'active' DESC, m.code LIMIT 1),
     ARRAY(SELECT DISTINCT m.locale FROM market m WHERE m.store_id = s.id ORDER BY 1)
 FROM store s;
 
 INSERT INTO storefront_market (store_id, storefront_id, market_id, position)
 SELECT m.store_id, f.id, m.id, row_number() OVER (PARTITION BY m.store_id ORDER BY m.is_default DESC, m.code)
 FROM market m JOIN storefront f ON f.store_id = m.store_id AND f.code = 'main';
+UPDATE storefront f SET default_market_id = (SELECT m.id FROM market m WHERE m.store_id = f.store_id
+    ORDER BY m.is_default DESC, m.status = 'active' DESC, m.code LIMIT 1);
 
 -- A publishable key belongs to one storefront; a secret key covers the store.
 ALTER TABLE api_key ADD COLUMN storefront_id text;

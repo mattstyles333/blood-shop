@@ -66,8 +66,11 @@ INSERT INTO cart_discount (store_id, cart_id, code, source, position)
     ORDER BY c.store_id, c.id, t.code::citext, t.n;
 ALTER TABLE cart DROP COLUMN discount_codes;
 
--- A credit entry names its refund.
-ALTER TABLE refund ADD CONSTRAINT refund_store_id_key UNIQUE (store_id, id);
+-- A credit entry names its refund. sent_at says a refund was sent to the provider; it is here
+-- because credit is refused for one that was.
+ALTER TABLE refund
+    ADD COLUMN sent_at timestamptz,
+    ADD CONSTRAINT refund_store_id_key UNIQUE (store_id, id);
 
 -- Store credit: money the shop owes a customer. The balance is the sum of the entries, and only
 -- inserting an entry moves it.
@@ -124,7 +127,8 @@ CREATE TABLE credit_entry (
         WHEN 'spend' THEN payment_id IS NOT NULL AND refund_id IS NULL
         WHEN 'return' THEN refund_id IS NOT NULL
         WHEN 'remove' THEN payment_id IS NULL AND refund_id IS NULL
-        ELSE true END),
+        -- An issue names a payment only as its refund's.
+        ELSE refund_id IS NOT NULL OR payment_id IS NULL END),
     CONSTRAINT credit_entry_account_fkey FOREIGN KEY (store_id, account_id) REFERENCES credit_account (store_id, id),
     CONSTRAINT credit_entry_payment_fkey FOREIGN KEY (store_id, payment_id) REFERENCES payment (store_id, id),
     CONSTRAINT credit_entry_refund_fkey FOREIGN KEY (store_id, refund_id) REFERENCES refund (store_id, id)
@@ -159,13 +163,16 @@ BEGIN
                 USING ERRCODE = 'check_violation', CONSTRAINT = 'credit_spend_matches_payment';
         END IF;
     ELSIF NEW.refund_id IS NOT NULL THEN
+        -- The refund is locked, so it cannot be sent or changed while this entry is written.
         SELECT p.id, p.provider, p.captured_amount INTO paid
             FROM refund r
             JOIN payment p ON p.store_id = r.store_id AND p.id = r.payment_id
             JOIN orders o ON o.store_id = p.store_id AND o.id = p.order_id
-            WHERE r.store_id = NEW.store_id AND r.id = NEW.refund_id AND r.status <> 'failed' AND r.amount = NEW.amount
+            WHERE r.store_id = NEW.store_id AND r.id = NEW.refund_id AND r.status = 'done' AND r.amount = NEW.amount
+                AND (NEW.kind <> 'issue' OR (r.sent_at IS NULL AND r.provider_ref IS NULL))
                 AND coalesce(p.captured_currency, p.currency) = account.currency
-                AND o.customer_id = account.customer_id AND o.company_id IS NULL;
+                AND o.customer_id = account.customer_id AND o.company_id IS NULL
+            FOR NO KEY UPDATE OF r;
         -- A return gives back credit that was spent; an issue turns a provider's money into credit.
         IF NOT FOUND OR (NEW.kind = 'return') <> (paid.provider = 'store_credit')
             OR (NEW.kind = 'return' AND NOT EXISTS (SELECT 1 FROM credit_entry
@@ -173,6 +180,18 @@ BEGIN
         THEN
             RAISE EXCEPTION 'the entry does not match its refund'
                 USING ERRCODE = 'check_violation', CONSTRAINT = 'credit_entry_matches_refund';
+        END IF;
+        IF NEW.payment_id <> paid.id THEN
+            RAISE EXCEPTION 'the entry names another payment than its refund''s'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'credit_entry_payment_of_refund';
+        END IF;
+        IF NEW.kind = 'return' AND NEW.amount + (SELECT coalesce(sum(e.amount), 0)
+                FROM refund r JOIN credit_entry e ON e.store_id = r.store_id AND e.refund_id = r.id AND e.kind = 'return'
+                WHERE r.store_id = NEW.store_id AND r.payment_id = paid.id AND e.id <> NEW.id)
+            > (SELECT amount FROM credit_entry WHERE store_id = NEW.store_id AND payment_id = paid.id AND kind = 'spend')
+        THEN
+            RAISE EXCEPTION 'more would be returned than was spent'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'credit_return_within_spent';
         END IF;
         SELECT coalesce(sum(e.amount), 0) INTO given
             FROM refund r JOIN credit_entry e
@@ -193,8 +212,8 @@ $$;
 CREATE TRIGGER credit_entry_apply AFTER INSERT ON credit_entry
     FOR EACH ROW EXECUTE FUNCTION apply_credit_entry();
 
--- A refund that credit was given for stays that refund: failing or changing it would free its
--- amount to be given back again.
+-- A refund that credit was given for stays as it is: sending, failing or changing it would pay
+-- the same money twice.
 CREATE FUNCTION guard_credited_refund() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM credit_entry
@@ -206,7 +225,13 @@ BEGIN
     RETURN NEW;
 END
 $$;
-CREATE TRIGGER refund_credited_fixed BEFORE UPDATE OF amount, status, payment_id ON refund
-    FOR EACH ROW WHEN (NEW.amount <> OLD.amount OR NEW.payment_id <> OLD.payment_id
-        OR (NEW.status = 'failed' AND OLD.status <> 'failed'))
+CREATE TRIGGER refund_credited_fixed BEFORE UPDATE OF amount, status, payment_id, sent_at, provider_ref ON refund
+    FOR EACH ROW WHEN ((NEW.amount, NEW.status, NEW.payment_id, NEW.sent_at, NEW.provider_ref)
+        IS DISTINCT FROM (OLD.amount, OLD.status, OLD.payment_id, OLD.sent_at, OLD.provider_ref))
     EXECUTE FUNCTION guard_credited_refund();
+
+-- What was sent to a provider stays recorded as sent.
+CREATE TRIGGER refund_sent_kept BEFORE UPDATE OF sent_at ON refund
+    FOR EACH ROW WHEN (OLD.sent_at IS NOT NULL AND NEW.sent_at IS NULL) EXECUTE FUNCTION refuse_fixed('refund_sent_kept');
+CREATE TRIGGER refund_sent_undeletable BEFORE DELETE ON refund
+    FOR EACH ROW WHEN (OLD.sent_at IS NOT NULL) EXECUTE FUNCTION refuse_fixed('refund_sent_undeletable');

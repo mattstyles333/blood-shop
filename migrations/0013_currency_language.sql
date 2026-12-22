@@ -74,8 +74,10 @@ CREATE TABLE product_search (
     CONSTRAINT product_search_pkey PRIMARY KEY (store_id, product_id, locale),
     CONSTRAINT product_search_product_fkey FOREIGN KEY (store_id, product_id) REFERENCES product (store_id, id) ON DELETE CASCADE
 );
--- Query: products.list q= in a locale.
-CREATE INDEX product_search_document_idx ON product_search USING gin (document);
+-- Query: products.list q= in a locale. The index carries store and locale, so that other stores'
+-- matches are never read. Ranking still costs by the number of matches: cap them first.
+CREATE EXTENSION IF NOT EXISTS btree_gin;
+CREATE INDEX product_search_document_idx ON product_search USING gin (store_id, locale, document);
 
 -- A cart's storefront, market and currency. Existing carts are on `main`, in their market's
 -- currency and language.

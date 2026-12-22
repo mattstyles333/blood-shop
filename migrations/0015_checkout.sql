@@ -9,12 +9,14 @@ ALTER TABLE orders
     ADD COLUMN base_currency text CONSTRAINT orders_base_currency_check CHECK (base_currency ~ '^[A-Z]{3}$'),
     ADD COLUMN base_rate numeric(20, 10) CONSTRAINT orders_base_rate_check CHECK (base_rate > 0),
     ADD COLUMN created_at timestamptz,
+    ADD COLUMN completed_at timestamptz,
     -- Made by an express wallet. Set at insert.
     ADD COLUMN express boolean NOT NULL DEFAULT false;
 ALTER TABLE orders DISABLE TRIGGER orders_updated_at;
 UPDATE orders o SET storefront_id = c.storefront_id, locale = c.locale,
         base_currency = o.currency, base_rate = 1, created_at = o.placed_at
     FROM cart c WHERE c.store_id = o.store_id AND c.id = o.cart_id;
+UPDATE orders SET completed_at = updated_at WHERE status = 'completed';
 ALTER TABLE orders ENABLE TRIGGER orders_updated_at;
 ALTER TABLE orders
     ALTER COLUMN storefront_id SET NOT NULL,
@@ -29,9 +31,36 @@ ALTER TABLE orders
     ALTER COLUMN number DROP NOT NULL,
     ADD CONSTRAINT orders_number_needed_check
         CHECK (number IS NOT NULL OR status NOT IN ('awaiting_confirmation', 'confirmed', 'completed')),
+    ADD CONSTRAINT orders_completed_at_check CHECK (status <> 'completed' OR completed_at IS NOT NULL),
     ADD CONSTRAINT orders_storefront_pair_key UNIQUE (store_id, id, storefront_id),
     ADD CONSTRAINT orders_storefront_fkey FOREIGN KEY (store_id, cart_id, storefront_id)
         REFERENCES cart (store_id, id, storefront_id);
+-- A partial index, not a constraint: a column in a full unique key takes the strongest row lock
+-- when set, which would wait for every open insert that references the order, with the store's
+-- counter held.
+ALTER TABLE orders DROP CONSTRAINT orders_number_key;
+CREATE UNIQUE INDEX orders_number_key ON orders (store_id, number) WHERE number IS NOT NULL;
+CREATE TRIGGER orders_created_at_fixed BEFORE UPDATE OF created_at ON orders
+    FOR EACH ROW WHEN (NEW.created_at IS DISTINCT FROM OLD.created_at) EXECUTE FUNCTION refuse_fixed('orders_created_at_fixed');
+CREATE TRIGGER orders_placed_at_fixed BEFORE UPDATE OF placed_at ON orders
+    FOR EACH ROW WHEN (OLD.placed_at IS NOT NULL AND NEW.placed_at IS DISTINCT FROM OLD.placed_at)
+    EXECUTE FUNCTION refuse_fixed('orders_placed_at_fixed');
+-- completed_at is set by the statement that completes the order, and stays.
+CREATE TRIGGER orders_completed_at_fixed BEFORE UPDATE OF completed_at ON orders
+    FOR EACH ROW WHEN (NEW.completed_at IS DISTINCT FROM OLD.completed_at
+        AND (OLD.completed_at IS NOT NULL OR NEW.status <> 'completed'))
+    EXECUTE FUNCTION refuse_fixed('orders_completed_at_fixed');
+CREATE TRIGGER orders_completed_at_new BEFORE INSERT ON orders
+    FOR EACH ROW WHEN (NEW.completed_at IS NOT NULL AND NEW.status <> 'completed')
+    EXECUTE FUNCTION refuse_fixed('orders_completed_at_fixed');
+-- orders_cancelled_at_check already ties cancelled_at to the status, so a revival clears it;
+-- while the order stays cancelled it does not change.
+CREATE TRIGGER orders_cancelled_at_fixed BEFORE UPDATE OF cancelled_at ON orders
+    FOR EACH ROW WHEN (OLD.cancelled_at IS NOT NULL AND NEW.cancelled_at IS NOT NULL AND NEW.cancelled_at <> OLD.cancelled_at)
+    EXECUTE FUNCTION refuse_fixed('orders_cancelled_at_fixed');
+-- Query: the purge of private data, so many days after completion or cancellation.
+CREATE INDEX orders_closed_idx ON orders (greatest(completed_at, cancelled_at))
+    WHERE completed_at IS NOT NULL OR cancelled_at IS NOT NULL;
 CREATE TRIGGER orders_number_fixed BEFORE UPDATE OF number ON orders
     FOR EACH ROW WHEN (OLD.number IS NOT NULL AND NEW.number IS DISTINCT FROM OLD.number)
     EXECUTE FUNCTION refuse_fixed('orders_number_fixed');
@@ -128,9 +157,42 @@ ALTER TABLE payment
 -- Query: the runner reading live payments.
 CREATE INDEX payment_due_idx ON payment (next_at) WHERE status IN ('created', 'requires_action', 'authorised');
 
+-- A store_credit payment is what was spent: nothing about its money changes.
+CREATE TRIGGER payment_store_credit_fixed
+    BEFORE UPDATE OF store_id, provider, order_id, amount, captured_amount, currency, captured_currency ON payment
+    FOR EACH ROW WHEN ((OLD.provider = 'store_credit' OR NEW.provider = 'store_credit')
+        AND (NEW.store_id, NEW.provider, NEW.order_id, NEW.amount, NEW.captured_amount, NEW.currency, NEW.captured_currency)
+            IS DISTINCT FROM (OLD.store_id, OLD.provider, OLD.order_id, OLD.amount, OLD.captured_amount, OLD.currency, OLD.captured_currency))
+    EXECUTE FUNCTION refuse_fixed('payment_store_credit_fixed');
+
+-- At commit: a store_credit payment has its spend, and a done refund of one its return.
+CREATE FUNCTION check_credit_written() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'payment' THEN
+        IF NOT EXISTS (SELECT 1 FROM credit_entry
+            WHERE store_id = NEW.store_id AND payment_id = NEW.id AND kind = 'spend')
+        THEN
+            RAISE EXCEPTION 'a store_credit payment has no spend'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_credit_spent';
+        END IF;
+    ELSIF EXISTS (SELECT 1 FROM refund r JOIN payment p ON p.store_id = r.store_id AND p.id = r.payment_id
+            WHERE r.store_id = NEW.store_id AND r.id = NEW.id AND r.status = 'done' AND p.provider = 'store_credit')
+        AND NOT EXISTS (SELECT 1 FROM credit_entry
+            WHERE store_id = NEW.store_id AND refund_id = NEW.id AND kind = 'return')
+    THEN
+        RAISE EXCEPTION 'a done refund of store credit has no return'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'refund_credit_returned';
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE CONSTRAINT TRIGGER payment_credit_spent AFTER INSERT ON payment DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW WHEN (NEW.provider = 'store_credit') EXECUTE FUNCTION check_credit_written();
+CREATE CONSTRAINT TRIGGER refund_credit_returned AFTER INSERT OR UPDATE OF status ON refund DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW WHEN (NEW.status = 'done') EXECUTE FUNCTION check_credit_written();
+
 -- One request's key may refund both parts of an order: a row per payment.
 ALTER TABLE refund
-    ADD COLUMN sent_at timestamptz,
     DROP CONSTRAINT refund_idempotency_key_key,
     ADD CONSTRAINT refund_idempotency_key_key UNIQUE (store_id, payment_id, idempotency_key);
 -- Query: the refunds of an order made under a key (a repeat of the request).
@@ -161,6 +223,9 @@ CREATE TABLE handoff (
     ends_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT handoff_code_key UNIQUE (store_id, code_hash),
+    CONSTRAINT handoff_target_check CHECK (num_nonnulls(cart_id, order_id) >= 1),
+    -- With both, the order is that cart's.
+    CONSTRAINT handoff_order_cart_fkey FOREIGN KEY (store_id, order_id, cart_id) REFERENCES orders (store_id, id, cart_id),
     CONSTRAINT handoff_storefront_fkey FOREIGN KEY (store_id, storefront_id) REFERENCES storefront (store_id, id) ON DELETE CASCADE,
     CONSTRAINT handoff_cart_fkey FOREIGN KEY (store_id, cart_id, storefront_id) REFERENCES cart (store_id, id, storefront_id) ON DELETE CASCADE,
     CONSTRAINT handoff_order_fkey FOREIGN KEY (store_id, order_id, storefront_id) REFERENCES orders (store_id, id, storefront_id),
@@ -169,9 +234,33 @@ CREATE TABLE handoff (
 );
 CREATE INDEX handoff_cart_idx ON handoff (store_id, cart_id) WHERE cart_id IS NOT NULL;
 CREATE INDEX handoff_order_idx ON handoff (store_id, order_id) WHERE order_id IS NOT NULL;
+-- Query: clearing checkouts that have ended.
+CREATE INDEX handoff_ends_idx ON handoff (ends_at) WHERE ends_at IS NOT NULL;
 CREATE INDEX handoff_session_idx ON handoff (store_id, customer_session_id) WHERE customer_session_id IS NOT NULL;
 -- A used code stays used, and a handoff cannot be given a new one.
 CREATE TRIGGER handoff_used_once BEFORE UPDATE OF used_at, code_hash ON handoff
     FOR EACH ROW WHEN (NEW.code_hash IS DISTINCT FROM OLD.code_hash
         OR (OLD.used_at IS NOT NULL AND NEW.used_at IS DISTINCT FROM OLD.used_at))
     EXECUTE FUNCTION refuse_fixed('handoff_used_once');
+
+-- Query: the store's uploads of the last hour.
+CREATE INDEX file_store_created_idx ON file (store_id, created_at);
+
+-- When a quote was declined or expired; the purge of its private data counts from it. Set by the
+-- statement that sets the status. A late payment can revive an expired quote, which clears it; a
+-- declined one does not open again.
+ALTER TABLE quote ADD COLUMN ended_at timestamptz;
+ALTER TABLE quote DISABLE TRIGGER quote_updated_at;
+UPDATE quote SET ended_at = updated_at WHERE status IN ('declined', 'expired');
+ALTER TABLE quote ENABLE TRIGGER quote_updated_at;
+ALTER TABLE quote ADD CONSTRAINT quote_ended_at_check
+    CHECK ((status IN ('declined', 'expired')) = (ended_at IS NOT NULL));
+CREATE TRIGGER quote_ended_at_fixed BEFORE UPDATE OF ended_at, status ON quote
+    FOR EACH ROW WHEN (OLD.ended_at IS NOT NULL AND NEW.ended_at IS DISTINCT FROM OLD.ended_at
+        AND (NEW.ended_at IS NOT NULL OR OLD.status = 'declined'))
+    EXECUTE FUNCTION refuse_fixed('quote_ended_at_fixed');
+-- Query: the purge of private data, so many days after a quote ended.
+CREATE INDEX quote_ended_idx ON quote (ended_at) WHERE ended_at IS NOT NULL;
+
+-- Uploads are photos and PDFs, compressed already: stored as they are.
+ALTER TABLE file ALTER COLUMN content SET STORAGE EXTERNAL;
