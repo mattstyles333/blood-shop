@@ -1,0 +1,199 @@
+/**
+ * Prices in the browser: the server's own engine as WebAssembly, so a shopper sees the new price
+ * in the same frame. When it cannot be used (blocked file, wrong hash, a policy without
+ * `'wasm-unsafe-eval'`, a browser without SIMD, a trap, no memory) the same calls answer from the
+ * server. A number worked out here is a preview and never goes into an order.
+ *
+ * ```ts
+ * import { createEngine } from "@bloodshop/sdk/engine";
+ * const engine = createEngine({ url, key, engine: store.engine });
+ * const cart = await shop.carts.get(id, { include: "pricing" });
+ * const preview = await engine.totals(cart);
+ * ```
+ *
+ * Exported apart from the main entry: a storefront that does not import it does not ship it.
+ */
+import type { ShopOptions } from "./options.ts";
+import { call } from "./request.ts";
+import { defaultStorage } from "./tokens.ts";
+
+/** `store.get.engine`. */
+export interface EngineFile {
+  url: string;
+  /** SHA-256 of the file, hex. */
+  hash: string;
+}
+
+/** What the engine configures from, and what to ask the server for when it cannot. */
+export interface ConfigureInput {
+  /** The product's handle. */
+  handle: string;
+  market: string;
+  variant?: string;
+  quantity: number;
+  answers: Record<string, unknown>;
+  /** The configurator document and the product's limits, as the server's own JSON text. */
+  doc: string;
+  limits?: string;
+  currency: string;
+  /** The variant's price in minor units; null when it has none. */
+  base: number | "on_request" | "hidden" | null;
+  attributes: Record<string, string[]>;
+  files: Record<string, string>;
+  prices: Record<string, number | "on_request" | "hidden">;
+}
+
+/** The parts of a cart the preview reads: `GET /v1/carts/{id}?include=pricing`. */
+export interface PricedCart {
+  id: string;
+  currency: string;
+  prices_hidden: boolean;
+  pricing?: unknown;
+  lines: { id: string; line_total?: { amount: number } | null }[];
+  totals: Record<"subtotal" | "discount" | "shipping" | "tax" | "total", { amount: number } | null>;
+  total_is_partial: boolean;
+}
+
+/** Amounts in minor units, the same shape whoever worked them out. */
+export interface Preview {
+  from: "browser" | "server";
+  subtotal: number | null;
+  discount: number | null;
+  shipping: number | null;
+  tax: number | null;
+  total: number | null;
+  total_is_partial: boolean;
+  lines: { id: string; total: number | null }[];
+}
+
+export interface EngineOptions extends ShopOptions {
+  /** Absent when the server carries no engine. */
+  engine?: EngineFile | null | undefined;
+  /** How long to wait for the file before asking the server instead. */
+  timeoutMs?: number;
+}
+
+export interface Engine {
+  /** Starts loading; resolves to whether the browser can price by itself. */
+  ready(): Promise<boolean>;
+  /** An `engine.Configuration`, as `products.configure` answers it. */
+  configure(input: ConfigureInput): Promise<unknown>;
+  totals(cart: PricedCart): Promise<Preview>;
+}
+
+/** Room for one input and one answer. A larger one goes to the server. */
+const ROOM = 1 << 20;
+
+interface Exports {
+  memory: WebAssembly.Memory;
+  __wasm_call_ctors(): void;
+  blood_alloc(length: number, align: number): number;
+  bs_configure(input: number, length: number, doc: number, limits: number, out: number, room: number): number;
+  bs_totals(input: number, length: number, out: number, room: number): number;
+}
+
+interface Machine {
+  exports: Exports;
+  input: number;
+  output: number;
+}
+
+export function createEngine(options: EngineOptions): Engine {
+  const storage = options.storage ?? defaultStorage();
+  let loading: Promise<Machine | null> | undefined;
+  // A trap can leave the instance's memory half written: it is never used again.
+  let broken = false;
+
+  async function load(): Promise<Machine | null> {
+    const file = options.engine;
+    if (!file) return null;
+    try {
+      const digest = btoa(String.fromCharCode(...(file.hash.match(/../g) ?? []).map((h) => Number.parseInt(h, 16))));
+      const response = await (options.fetch ?? fetch)(new URL(file.url, options.url).toString(), {
+        integrity: `sha256-${digest}`,
+        signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+      });
+      if (!response.ok) return null;
+      const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+      const exports = instance.exports as unknown as Exports;
+      exports.__wasm_call_ctors();
+      // Taken once and kept: nothing here is ever freed, so nothing can be freed twice or leak.
+      const input = exports.blood_alloc(ROOM, 8) >>> 0;
+      const output = exports.blood_alloc(ROOM, 8) >>> 0;
+      return input && output ? { exports, input, output } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const machine = () => (loading ??= load());
+
+  /** Writes the parts one after another, runs, and reads the answer; null asks the server. */
+  async function run(parts: string[], go: (m: Machine, lengths: number[]) => number): Promise<unknown> {
+    const m = await machine();
+    if (!m || broken) return null;
+    try {
+      const into = new Uint8Array(m.exports.memory.buffer, m.input, ROOM);
+      const lengths: number[] = [];
+      let at = 0;
+      for (const part of parts) {
+        const { read, written } = new TextEncoder().encodeInto(part, into.subarray(at));
+        if (read < part.length) return null;
+        lengths.push(written);
+        at += written;
+      }
+      const length = go(m, lengths);
+      if (length < 0) return null;
+      // The memory may have grown, so its buffer is read again.
+      const bytes = new Uint8Array(m.exports.memory.buffer, m.output, length);
+      const answer = JSON.parse(new TextDecoder().decode(bytes)) as { error?: unknown };
+      return answer.error ? null : answer;
+    } catch {
+      broken = true;
+      return null;
+    }
+  }
+
+  const total = (lengths: number[]) => lengths.reduce((a, b) => a + b, 0);
+
+  return {
+    ready: async () => (await machine()) !== null && !broken,
+
+    async configure(input) {
+      const { handle, market, variant, quantity, answers, doc, limits, currency, base, attributes, files, prices } = input;
+      const request = JSON.stringify({ currency, quantity, base, attributes, files, prices, answers });
+      const local = await run([doc, limits ?? "", request], (m, lengths) =>
+        m.exports.bs_configure(m.input, total(lengths), lengths[0] ?? 0, lengths[1] ?? 0, m.output, ROOM),
+      );
+      if (local) return local;
+      const operation = { method: "POST", path: "/v1/products/{handle}/configure", body: "json" as const, tokens: ["customer" as const] };
+      return call(options, storage, "products", operation, [handle, { market, variant, quantity, answers }]);
+    },
+
+    async totals(cart) {
+      if (cart.pricing) {
+        const { currency, prices_hidden, pricing } = cart;
+        const local = (await run([JSON.stringify({ currency, prices_hidden, pricing })], (m, lengths) =>
+          m.exports.bs_totals(m.input, total(lengths), m.output, ROOM),
+        )) as (Omit<Preview, "from" | "total_is_partial"> & { total_is_partial: boolean }) | null;
+        if (local) {
+          const { subtotal, discount, shipping, tax, total: sum, total_is_partial, lines } = local;
+          return { from: "browser", subtotal, discount, shipping, tax, total: sum, total_is_partial, lines: lines.map((l) => ({ id: l.id, total: l.total })) };
+        }
+      }
+      const operation = { method: "GET", path: "/v1/carts/{id}", tokens: ["cart" as const, "customer" as const] };
+      const now = (await call(options, storage, "carts", operation, [cart.id])) as PricedCart;
+      const amount = (m: { amount: number } | null | undefined) => m?.amount ?? null;
+      return {
+        from: "server",
+        subtotal: amount(now.totals.subtotal),
+        discount: amount(now.totals.discount),
+        shipping: amount(now.totals.shipping),
+        tax: amount(now.totals.tax),
+        total: amount(now.totals.total),
+        total_is_partial: now.total_is_partial,
+        lines: now.lines.map((l) => ({ id: l.id, total: amount(l.line_total) })),
+      };
+    },
+  };
+}

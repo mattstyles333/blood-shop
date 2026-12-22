@@ -33,6 +33,19 @@ Inside a linked worktree, Git older than 2.54 makes prek refuse; use
 The first `blood check` in a new checkout or worktree takes longer than later ones. Do not run
 two at once in the same worktree.
 
+## The browser's engine
+
+`src/browser` compiles the pricing engine to WebAssembly. Only that build needs Clang and LLD 23
+(Blood's WebAssembly link asks for them); native builds keep the Clang above.
+
+```sh
+BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
+```
+
+It writes the compressed file into `src/app/engine_file.blood`, so the next
+`blood build shop.main` serves it at `/engine/<hash>.wasm`. Do not commit that change:
+`git checkout src/app/engine_file.blood`. The image build does the same itself.
+
 ## Formatting
 
 Blood 0.0.19 has no formatter (`blood fmt` answers "formatting is not implemented yet"), so the

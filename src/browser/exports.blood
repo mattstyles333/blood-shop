@@ -1,0 +1,32 @@
+/// What the browser can call. The loader is `sdk/src/engine.ts`.
+///
+/// Memory: the caller takes one region with `blood_alloc` when it starts and writes every input
+/// and reads every answer there, for as long as the instance lives. It never calls `blood_free`,
+/// so nothing can be freed twice or forgotten; what a call allocates inside is freed by the call.
+///
+/// Each export returns the bytes written to `out`, or -1 when the answer does not fit. A refused
+/// input is an answer too: `{"error":{…}}`.
+namespace browser
+
+priv fn put(text: str, mut out: [u8]) -> i32 {
+    let bytes: [u8] = text
+    if bytes.len > out.len { return -1i32 }
+    for i in 0u64..bytes.len { out[i] = bytes[i] }
+    bytes.len.to_i32()
+}
+
+/// `input` is the configurator document (`doc_len` bytes), then the product's limits (`limits_len`
+/// bytes, may be 0), then the request.
+@export("bs_configure")
+pub fn bs_configure(input: [u8], doc_len: u32, limits_len: u32, mut out: [u8]) -> i32 {
+    let doc: u64 = doc_len.to_u64()
+    let split: u64 = doc + limits_len.to_u64()
+    if split > input.len { return put(refusal("bad_input", "lengths"), mut out) }
+    put(configure_json(input[0u64..doc], input[doc..split], input[split..input.len]), mut out)
+}
+
+/// `input` is what a cart is priced from.
+@export("bs_totals")
+pub fn bs_totals(input: [u8], mut out: [u8]) -> i32 {
+    put(totals_json(input), mut out)
+}
