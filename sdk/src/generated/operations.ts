@@ -51,7 +51,8 @@ export interface Shop {
      */
     get(code: string, options?: CallOptions): Promise<Storefront>;
     /**
-     * Creates or replaces a storefront. Idempotent.
+     * Creates or replaces a storefront. Idempotent. 409 when an active one would have no open
+     * market.
      *
      * `PUT /v1/admin/storefronts/{code}`. Needs the secret key.
      * @param code the storefront's code.
@@ -78,14 +79,15 @@ export interface Shop {
      */
     get(code: string, options?: CallOptions): Promise<Market>;
     /**
-     * Creates or replaces a market. Idempotent.
+     * Creates or replaces a market. Idempotent. 409 when switching it off would leave an active
+     * storefront with no open market.
      *
      * `PUT /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.
      */
     put(code: string, body: MarketInput, options?: CallOptions): Promise<Market>;
     /**
-     * Removes a market.
+     * Removes a market. 409 while it is a storefront's default, only or last open market.
      *
      * `DELETE /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.

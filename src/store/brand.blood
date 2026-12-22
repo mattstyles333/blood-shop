@@ -161,20 +161,68 @@ priv fn channel(value: u8) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
 }
 
-/// The relative luminance of WCAG 2.2, or `None` when `colour` is not `#rgb` or `#rrggbb`.
-pub fn luminance(colour: str) -> Option<f64> {
+/// The red, green and blue of `#rgb` or `#rrggbb`.
+priv fn channels(colour: str) -> Option<Vec<u8>> {
     let b: [u8] = colour
     if !(b.len == 4u64 || b.len == 7u64) || b[0u64] != '#' { return .None }
     let wide = b.len == 7u64
-    let parts: Vec<f64> = []
+    let parts: Vec<u8> = []
     for i in 0u64..3u64 {
         let first: u64 = if wide { 1u64 + 2u64 * i } else { 1u64 + i }
         let second: u64 = if wide { first + 1u64 } else { first }
         let .Some(high) = hex(b[first]) else { return .None }
         let .Some(low) = hex(b[second]) else { return .None }
-        parts.push(channel(high * 16u8 + low))
+        parts.push(high * 16u8 + low)
     }
-    .Some(0.2126 * parts[0u64] + 0.7152 * parts[1u64] + 0.0722 * parts[2u64])
+    .Some(parts)
+}
+
+/// The relative luminance of WCAG 2.2, or `None` when `colour` is not `#rgb` or `#rrggbb`.
+pub fn luminance(colour: str) -> Option<f64> {
+    let .Some(parts) = channels(colour) else { return .None }
+    .Some(0.2126 * channel(parts[0u64]) + 0.7152 * channel(parts[1u64]) + 0.0722 * channel(parts[2u64]))
+}
+
+priv fn written(parts: Vec<u8>) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let out: str = "#"
+    for part in parts {
+        out.push_byte(digits[(part / 16u8).to_u64()])
+        out.push_byte(digits[(part % 16u8).to_u64()])
+    }
+    out
+}
+
+/// `colour` mixed `step`/255 of the way to black, or to white with `lighter`; the hue stays.
+priv fn shade(parts: Vec<u8>, step: u64, lighter: bool) -> str {
+    let out: Vec<u8> = []
+    for part in parts {
+        let value: u64 = part.to_u64()
+        let mixed: u64 = if lighter { value + ((255u64 - value) * step + 127u64) / 255u64 } else { (value * (255u64 - step) + 127u64) / 255u64 }
+        out.push(mixed.to_u8())
+    }
+    written(out)
+}
+
+priv fn passes(colour: str, others: Vec<str>, least: f64) -> bool {
+    for other in others {
+        if (contrast(colour, other) ?? 0.0) < least { return false }
+    }
+    true
+}
+
+/// The nearest darker or lighter shade of `colour` with a contrast of `least` against every one of
+/// `others`; `colour` itself when it already has it.
+pub fn nearest_passing(colour: str, others: Vec<str>, least: f64) -> Option<str> {
+    if passes(colour, others, least) { return .Some(colour.clone()) }
+    let .Some(parts) = channels(colour) else { return .None }
+    for step in 1u64..256u64 {
+        let darker = shade(parts, step, false)
+        if passes(darker, others, least) { return .Some(darker) }
+        let lighter = shade(parts, step, true)
+        if passes(lighter, others, least) { return .Some(lighter) }
+    }
+    .None
 }
 
 /// The contrast ratio of two colours, 1 to 21.
@@ -266,6 +314,55 @@ priv fn shown(colour: Option<str>, fallback: str) -> str {
     }
 }
 
+priv fn needs_contrast(path: str, name: str, on: str, ratio: str, better: str) -> kit.FieldError {
+    kit.field_error("$path.$name", "contrast", "$name needs a contrast of $ratio:1 on $on; the nearest colour that passes is $better.")
+}
+
+/// Text needs 4.5:1, the edge of a field 3:1 (contract section 19). Each colour named is given the
+/// nearest shade that passes, and all the shades given pass together. `colours` are in the order
+/// `brand_faults` lists them.
+priv fn contrast_faults(path: str, colours: Vec<(str, str)>) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    let accent: str = colours[0u64].1.clone()
+    let paper: str = colours[4u64].1.clone()
+    let wash: str = colours[5u64].1.clone()
+    let new_wash: str = wash.clone()
+    // The text on paper and wash. Where no shade passes on both, the wash gives way.
+    let texts: Vec<str> = []
+    for i in [2u64, 3u64] {
+        let name: str = colours[i].0.clone()
+        let colour: str = colours[i].1.clone()
+        match nearest_passing(colour, [paper.clone(), new_wash.clone()], 4.5) {
+            .Some(better) => {
+                if better != colour { faults.push(needs_contrast(path, name, "paper and wash", "4.5", better)) }
+                texts.push(better)
+            },
+            .None => {
+                let better: str = nearest_passing(colour, [paper.clone()], 4.5) ?? "#000000"
+                if better != colour { faults.push(needs_contrast(path, name, "paper", "4.5", better)) }
+                texts.push(better)
+                new_wash = nearest_passing(new_wash, texts.clone(), 4.5) ?? paper.clone()
+            },
+        }
+    }
+    if new_wash != wash { faults.push(needs_contrast(path, "wash", "the text", "4.5", new_wash)) }
+    // Accent is settled before the text that stands on it.
+    let new_accent: str = nearest_passing(accent, [paper.clone()], 4.5) ?? accent.clone()
+    if new_accent != accent { faults.push(needs_contrast(path, "accent", "paper", "4.5", new_accent)) }
+    let pairs: Vec<(u64, str, str, f64, str)> = [
+        (1u64, new_accent.clone(), "accent", 4.5, "4.5"),
+        (9u64, colours[8u64].1.clone(), "head_bg", 4.5, "4.5"),
+        (7u64, paper.clone(), "paper", 3.0, "3"),
+    ]
+    for (i, back, on, least, ratio) in pairs {
+        let name: str = colours[i].0.clone()
+        let colour: str = colours[i].1.clone()
+        let better: str = nearest_passing(colour, [back.clone()], least) ?? colour.clone()
+        if better != colour { faults.push(needs_contrast(path, name, on, ratio, better)) }
+    }
+    faults
+}
+
 /// What is refused in `look`, the brand as a page will show it. `origins` are those a font may be
 /// loaded from; `path` is where the brand stands in the body.
 pub fn brand_faults(path: str, look: Brand, origins: Vec<str>) -> Vec<kit.FieldError> {
@@ -288,17 +385,7 @@ pub fn brand_faults(path: str, look: Brand, origins: Vec<str>) -> Vec<kit.FieldE
         }
     }
     if faults.len() == 0u64 {
-        // Text needs 4.5:1, the edge of a field 3:1 (contract section 19).
-        let pairs: Vec<(u64, u64, f64)> = [(2u64, 4u64, 4.5), (3u64, 4u64, 4.5), (2u64, 5u64, 4.5), (3u64, 5u64, 4.5), (1u64, 0u64, 4.5), (0u64, 4u64, 4.5), (9u64, 8u64, 4.5), (7u64, 4u64, 3.0)]
-        for (fore, back, least) in pairs {
-            let ratio = contrast(colours[fore].1, colours[back].1) ?? 0.0
-            if ratio < least {
-                let first: str = colours[fore].0.clone()
-                let second: str = colours[back].0.clone()
-                let needed: str = if least > 3.0 { "4.5" } else { "3" }
-                faults.push(kit.field_error("$path.$first", "contrast", "$first on $second needs a contrast of $needed:1."))
-            }
-        }
+        for fault in contrast_faults(path, colours) { faults.push(fault.clone()) }
     }
     if look.logo is .Some(logo) {
         if !link_ok(logo.url) { faults.push(kit.field_error("$path.logo.url", "invalid", "Use an https address or a path.")) }

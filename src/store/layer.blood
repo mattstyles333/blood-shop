@@ -80,6 +80,9 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             }
             if faults.len() > 0u64 { fail kit.invalid(faults) }
             upsert_storefront(store, code, input)?
+            if input.status == StorefrontStatus.Active && !open_storefronts(store)?.contains(code.clone()) {
+                fail kit.refuse("conflict", storefronts_in_the_way([code.clone()]))
+            }
             kit.emit("storefront.updated", "storefront", code, kit.empty_object())?
             let .Some(f) = find_storefront(store, code)? else { fail kit.refuse("internal", "The storefront was not saved.") }
             f
@@ -113,7 +116,11 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let faults = market_faults(code, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         try {
+            lock_store(store)?
+            let open = open_storefronts(store)?
             upsert_market(store, code, input)?
+            let closed = lost(open, open_storefronts(store)?)
+            if closed.len() > 0u64 { fail kit.refuse("conflict", storefronts_in_the_way(closed)) }
             kit.emit("market.updated", "market", code, kit.empty_object())?
             let .Some(m) = find_market(store, code)? else { fail kit.refuse("internal", "The market was not saved.") }
             m
@@ -126,7 +133,13 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn markets_delete(code: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         try {
+            lock_store(store)?
+            let needing = storefronts_needing(store, code)?
+            if needing.len() > 0u64 { fail kit.refuse("conflict", storefronts_in_the_way(needing)) }
+            let open = open_storefronts(store)?
             if !delete_market(store, code)? { fail kit.refuse("not_found", "No market has this code.") }
+            let closed = lost(open, open_storefronts(store)?)
+            if closed.len() > 0u64 { fail kit.refuse("conflict", storefronts_in_the_way(closed)) }
             kit.emit("market.deleted", "market", code, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

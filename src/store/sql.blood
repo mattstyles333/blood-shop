@@ -125,6 +125,25 @@ priv fn list_on_only_storefront(store: str, code: str, is_default: bool) needs {
             and (select count(*) from storefront where store_id = $store) = 1".exec()?
 }
 
+/// The codes of the active storefronts that list an open market.
+pub fn open_storefronts(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"select coalesce(json_agg(f.code order by f.code), '[]')::text from storefront f
+        where f.store_id = $store and f.status = 'active' and exists (select 1 from storefront_market sm
+            join market m on m.store_id = sm.store_id and m.id = sm.market_id
+            where sm.store_id = f.store_id and sm.storefront_id = f.id and m.status = 'active')".scalar<str>()?
+    try { std.json.decode<Vec<str>>(all)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// The codes of the storefronts whose default or only market this is.
+pub fn storefronts_needing(store: str, code: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"select coalesce(json_agg(f.code order by f.code), '[]')::text from storefront f
+        join market m on m.store_id = f.store_id and m.code = $code
+        join storefront_market sm on sm.store_id = f.store_id and sm.storefront_id = f.id and sm.market_id = m.id
+        where f.store_id = $store and (f.default_market_id = m.id
+            or not exists (select 1 from storefront_market o where o.store_id = f.store_id and o.storefront_id = f.id and o.market_id <> m.id))".scalar<str>()?
+    try { std.json.decode<Vec<str>>(all)? } catch { _ => fail sql.Error.Decode }
+}
+
 /// Whether a market was there to remove.
 pub fn delete_market(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
     let gone = sql"delete from market where store_id = $store and code = $code".exec()?
