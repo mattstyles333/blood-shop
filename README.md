@@ -4,7 +4,7 @@ A headless ecommerce server written in [Blood](https://github.com/anomalyco/bloo
 one binary and one Postgres 17 database.
 
 So far it has the kit every domain is written on, API keys and callers, and the store domain
-(store, markets, settings). Idempotency is not built yet.
+(store, markets, settings), and idempotency keys ([docs/kit.md](docs/kit.md)).
 The shared types of the pricing engines are in `src/engine/types.blood`.
 
 No licence has been chosen, so the repository is private.

@@ -425,6 +425,10 @@ export type ProblemCode =
   | "method_not_allowed"
   /** 409 Conflict. Read the resource again, then retry. */
   | "conflict"
+  /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
+  | "idempotency_mismatch"
+  /** 409 Request in progress. Wait, then repeat the call with the same key. */
+  | "idempotency_in_flight"
   /** 413 Payload too large. Send a smaller body. */
   | "payload_too_large"
   /** 422 Unknown field. Remove the field, or check its spelling in /openapi.json. */

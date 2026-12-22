@@ -95,6 +95,14 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             .None => Parent.Order((order ?? "").clone()),
         }
         let row = need_parent(mine, parent, false)?
+        // A repeat under the same `Idempotency-Key`: the file made the first time, as it is now.
+        if kit.replay() is .Some(made) {
+            let held = try { files_of(mine, row.id)? } catch { e => fail kit.db_error(e) }
+            for f in held {
+                if f.id == made { return f.clone() }
+            }
+            fail kit.not_found()
+        }
         let open: bool = match parent {
             Parent.Cart(_) => row.status == "open",
             Parent.Order(_) => row.status != "cancelled",
