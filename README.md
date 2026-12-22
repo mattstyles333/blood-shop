@@ -34,7 +34,8 @@ curl -H "Authorization: Bearer pk_..." http://127.0.0.1:8080/v1/store
 
 A publishable key is safe in a browser and reaches the storefront routes only; a secret key
 reaches everything. The server does not start without `TOKEN_SECRET` of at least 32 characters.
-It serves plain HTTP: put TLS in front of it. `./shop openapi` prints the API description. Other
+It serves plain HTTP: put TLS in front of it. `TOKEN_SECRET` reaches Postgres as a query
+parameter, so do not log statement parameters there. `./shop openapi` prints the API description. Other
 settings: `WORKERS` (request threads, each with up to 2 database connections, 8),
 `STATEMENT_TIMEOUT_MS` (10000), `LOCK_TIMEOUT_MS` (3000) and `IDLE_TX_TIMEOUT_MS` (30000). A bad
 setting exits with status 2.

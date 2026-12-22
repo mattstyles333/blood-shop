@@ -188,6 +188,9 @@ alone. A handler never reads it, or a token, from the request.
 - `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
 - `company` is set only for an approved company, and is the customer's oldest such membership. A
   secret key does not stand in for a customer or a holder token.
+- A request knows one company. An operation about another one the customer belongs to (an order
+  of that company, a cart's `company`) reads `company_member` itself, joined to a company with
+  `status = 'approved'`.
 - A session that has ended, or whose customer is disabled, is as if no token was sent.
 - Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
   `decode(${kit.hash(token)}, 'hex')` in `customer_session.token_hash`.
