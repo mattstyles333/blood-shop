@@ -1,13 +1,54 @@
-/// Who a request is from. THE seam for k1b: replace the body with key and token checks, delete
-/// `dev_store`, and add idempotency around the call to `domains` in server.blood.
+/// Who a request is from: one read for the key, its store, the session and the membership.
 namespace app
 
-/// Until k1b: every request acts on the store named by `DEV_STORE`, with every scope.
-pub fn identify(req: http.Request, dev_store: str, request_id: str) -> kit.Caller needs { sql.Db } fails { sql.Error } {
-    let _ = req
-    let who = kit.Caller { request_id: request_id.clone() }
-    if dev_store.len() == 0u64 { return who }
-    who.store_id = sql"select id from store where handle = ${dev_store}".scalar_opt<str>()? ?? ""
-    who.scopes = ["read", "write", "private"]
-    who
+@derive(sql.Row)
+priv struct Found {
+    store_id: str,
+    kind: str,
+    scopes: str,
+    customer_id: str,
+    session_id: str,
+    company_id: str,
+    role: str,
+    now: str,
+}
+
+/// Nothing when the key is unknown or revoked. A session that has ended, or whose customer is
+/// disabled, is as if no token was sent. Which store it is comes from the key alone.
+pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select k.store_id, k.kind, array_to_json(k.scopes)::text as scopes,
+            coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
+            coalesce(m.company_id, '') as company_id, coalesce(m.role, '') as role, to_jsonb(now()) #>> '{}' as now
+        from api_key k
+        left join lateral (select cs.id, cs.customer_id from customer_session cs
+            join customer c on c.store_id = cs.store_id and c.id = cs.customer_id and c.status = 'active'
+            where cs.store_id = k.store_id and cs.token_hash = digest(${session}, 'sha256') and cs.expires_at > now()) s on true
+        left join lateral (select cm.company_id, cm.role from company_member cm
+            join company co on co.store_id = cm.store_id and co.id = cm.company_id and co.status = 'approved'
+            where cm.store_id = k.store_id and cm.customer_id = s.customer_id
+            order by cm.created_at, cm.company_id limit 1) m on true
+        where k.token_hash = digest(${key}, 'sha256') and k.revoked_at is null".query_opt<Found>()?
+    let .Some(f) = row else { return .None }
+    let scopes: Vec<str> = try { std.json.decode<Vec<str>>(f.scopes)? } catch { _ => fail sql.Error.Decode }
+    let company: Option<kit.Membership> = if f.company_id.len() == 0u64 {
+        .None
+    } else {
+        .Some(kit.Membership { company_id: f.company_id.clone(), role: kit.role_of(f.role) })
+    }
+    .Some(kit.Caller {
+        store_id: f.store_id.clone(),
+        request_id: request_id.clone(),
+        kind: if f.kind == "secret" { kit.Kind.Secret } else { kit.Kind.Publishable },
+        scopes,
+        customer_id: f.customer_id.clone(),
+        session_id: f.session_id.clone(),
+        company,
+        now: f.now.clone(),
+    })
+}
+
+/// The caller of a request without a key.
+pub fn anonymous(request_id: str) -> kit.Caller needs { sql.Db } fails { sql.Error } {
+    let now = sql"select to_jsonb(now()) #>> '{}'".scalar<str>()?
+    kit.Caller { request_id: request_id.clone(), now }
 }

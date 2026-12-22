@@ -1,0 +1,60 @@
+/// The rules about who reaches what. Values in, values out; `access_tests.blood` beside it.
+namespace kit
+
+/// The holder token headers, `Idempotency-Key` and the rest a browser may send.
+pub const ALLOWED_HEADERS: str = "Authorization, Content-Type, Cart-Token, Order-Token, Quote-Token, Customer-Token, Idempotency-Key"
+
+pub fn admin_path(path: str) -> bool {
+    path == "/v1/admin" || path.starts_with("/v1/admin/")
+}
+
+/// THE list of operations reached without a key: a provider cannot send one, a payment page is
+/// opened by a browser, and the guide has a generic form. A key sent anyway must be good.
+pub fn keyless(path: str) -> bool {
+    path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/") || path == "/v1/guide" || path == "/llms.txt"
+}
+
+/// The code that refuses a caller of this kind on this route, before the handler runs.
+pub fn route_refusal(path: str, kind: Kind) -> Option<str> {
+    if admin_path(path) {
+        return match kind {
+            Kind.Secret => .None,
+            Kind.Publishable => .Some("forbidden"),
+            Kind.Anonymous => .Some("invalid_key"),
+        }
+    }
+    if kind == Kind.Anonymous && !keyless(path) { return .Some("invalid_key") }
+    .None
+}
+
+/// The key in `Authorization: Bearer <key>`, or nothing when the header is anything else.
+pub fn bearer(header: str) -> Option<str> {
+    let bytes: [u8] = header
+    if bytes.len < 8u64 || bytes.len > 207u64 { return .None }
+    let scheme: str = std.bytes.to_str(bytes[0u64..7u64]) ?? ""
+    if !scheme.eq_ignore_ascii_case("bearer ") { return .None }
+    for i in 7u64..bytes.len {
+        if bytes[i] <= ' ' || bytes[i] > '~' { return .None }
+    }
+    .Some(std.bytes.to_str(bytes[7u64..bytes.len]) ?? "")
+}
+
+priv fn rank(role: Role) -> u8 {
+    match role {
+        Role.Viewer => 1u8,
+        Role.Buyer => 2u8,
+        Role.Admin => 3u8,
+    }
+}
+
+/// Whether someone with `held` may do what needs `needed`.
+pub fn role_allows(held: Role, needed: Role) -> bool { rank(held) >= rank(needed) }
+
+/// The `company_member.role` column. An unknown value is the least.
+pub fn role_of(text: str) -> Role {
+    match text {
+        "admin" => Role.Admin,
+        "buyer" => Role.Buyer,
+        _ => Role.Viewer,
+    }
+}

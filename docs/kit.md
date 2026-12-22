@@ -160,6 +160,42 @@ test "an empty note is refused on its field" {
 }
 ```
 
+## Callers
+
+The server has checked the key before a handler runs: every operation needs one (401
+`invalid_key`), and a path under `/v1/admin` needs a secret key (403 `forbidden`). The only
+exceptions are the paths in `kit.keyless` (`src/kit/access.blood`). The store comes from the key
+alone. A handler never reads it, or a token, from the request.
+
+| Call | Gives | Fails |
+|---|---|---|
+| `kit.need_store()` | the store every query filters by | 401 |
+| `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
+| `kit.need_customer()` | customer ID | 401 `sign_in_required` |
+| `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
+| `kit.need_holder(kit.Holder.Cart, id)` | nothing | 404, as `kit.not_found()` |
+| `kit.holds(kit.Holder.Order, id)` | `bool`, when a customer may be let in instead | `sql.Error` |
+| `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | `sql.Error` |
+| `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
+| `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
+| `kit.Ctx.market()` | the market `need_market` chose | |
+| `kit.Ctx.adopt_store(id)` | keyless operations only: the store of the row they found | |
+
+- **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
+  same. `need_holder` proves the token fits the ID; the query still filters by the store.
+- A holder's operation: `kit.need_holder(kit.Holder.Cart, id)?`, then `where store_id = $store
+  and id = $id`.
+- `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
+- `company` is set only for an approved company, and is the customer's oldest such membership. A
+  secret key does not stand in for a customer or a holder token.
+- A session that has ended, or whose customer is disabled, is as if no token was sent.
+- Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
+  `decode(${kit.hash(token)}, 'hex')` in `customer_session.token_hash`.
+
+Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` exposed) and
+a preflight needs no key. Admin routes send no CORS headers. The server logs one line per request:
+ID, method, operation, status, time and store, never a path, header or body.
+
 ## Operations that own their transactions
 
 Name a function in `own_tx` (the last list given to `kit.serve`) when the server must not wrap it:
@@ -268,16 +304,7 @@ validate, so check the value in `logic`.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
 
-## For k1b: callers and idempotency
+## Part 2: idempotency
 
-- `app.identify` (`src/app/caller.blood`) returns the `kit.Caller` of a request. Replace it with
-  key and token checks, and delete `DEV_STORE` (config, `serve`'s listen address, README).
-- A POST handler names what it made with `kit.Ctx.made(id)`, inside its own transaction.
-- `app.in_transaction` (`src/app/server.blood`) is where the idempotency row belongs: claim the
-  key after `begin` and before `domains(mut w)`, and before `commit` store
-  `kit.Ctx.resource_made()` and the status. It is inside the retry loop, so a retry claims again.
-- An `own_tx` operation is not wrapped, so it needs a `kit` call that claims the key in its first
-  `kit.tx` and records the result in its last.
-- Replay rebuilds the reply from the resource ID: add to `kit.serve` a domain function
-  `(operation: str, resource_id: str) -> http.Response`, called instead of `run` when the key was
-  already used. It is a plain function of the domain, built from the same queries as its GET.
+`kit.Ctx.made(id)` already names what a POST made; call it inside the transaction that makes it.
+The server does not store it yet. `app.in_transaction` is where the row will belong.

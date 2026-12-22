@@ -1,7 +1,7 @@
 /// The `bloodshop` executable.
 namespace shop
 
-priv const USAGE: str = "usage: bloodshop serve | migrate | store create <handle> | openapi"
+priv const USAGE: str = "usage: bloodshop serve | migrate | store create <handle> | keys create <store> --kind publishable|secret | openapi"
 
 priv fn usable_handle(handle: str) -> bool {
     let bytes: [u8] = handle
@@ -30,11 +30,37 @@ priv fn create_store(config: app.Config, handle: str) needs { std.sys.Net, std.s
     std.sys.Stdio.eprintln("created $handle $id")
 }
 
+/// Makes a key and prints it on stdout. Only its hash is stored, so it is never seen again.
+priv fn create_key(config: app.Config, handle: str, kind: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+    if kind != "publishable" && kind != "secret" {
+        fail app.Stop { code: 2u8, message: "--kind is publishable or secret" }
+    }
+    let prefix: str = if kind == "secret" { "sk" } else { "pk" }
+    let scopes: str = if kind == "secret" { "{read,write,private}" } else { "{}" }
+    let pool = app.open_pool(config, 1u64)?
+    defer pool.close()
+    let made: Option<str> = provide { sql.pg.Pooled(pool) } {
+        try {
+            sql"with made as (select ${prefix} || '_' || encode(gen_random_bytes(24), 'hex') as token),
+                    kept as (insert into api_key (store_id, kind, name, token_hash, last4, scopes)
+                        select s.id, ${kind}, ${kind}, digest(made.token, 'sha256'), right(made.token, 4), ${scopes}::text[]
+                        from store s, made where s.handle = ${handle} returning 1)
+                select made.token from made, kept".scalar_opt<str>()?
+        } catch {
+            e => fail app.Stop { code: 1u8, message: "database: $e" },
+        }
+    }
+    let .Some(token) = made else { fail app.Stop { code: 1u8, message: "no store has the handle $handle" } }
+    try { std.sys.Stdio.write_out("$token\n")? } catch {
+        e => fail app.Stop { code: 1u8, message: "stdout: $e" },
+    }
+}
+
 priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { app.Stop } {
     let command: str = if args.len() > 0u64 { args[0u64].clone() } else { "" }
     // `openapi` needs no database, so it needs no settings either.
     let config: app.Config = if command == "openapi" {
-        app.Config { database_url: "postgres://none:none@127.0.0.1:1/none", port: 0u16, dev_store: "", migrations_dir: "", workers: 1u64, statement_timeout_ms: 0u64, lock_timeout_ms: 0u64, idle_tx_timeout_ms: 0u64 }
+        app.Config { database_url: "postgres://none:none@127.0.0.1:1/none", port: 0u16, token_secret: "", migrations_dir: "", workers: 1u64, statement_timeout_ms: 0u64, lock_timeout_ms: 0u64, idle_tx_timeout_ms: 0u64 }
     } else {
         try { app.load_config()? } catch { app.BadConfig { why } => fail app.Stop { code: 2u8, message: why } }
     }
@@ -42,6 +68,7 @@ priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, s
         "serve" if args.len() == 1u64 => app.serve(config)?,
         "migrate" if args.len() == 1u64 => app.migrate(config)?,
         "store" if args.len() == 3u64 && args[1u64] == "create" => create_store(config, args[2u64])?,
+        "keys" if args.len() == 5u64 && args[1u64] == "create" && args[3u64] == "--kind" => create_key(config, args[2u64], args[4u64])?,
         "openapi" if args.len() == 1u64 => {
             let pool = app.open_pool(config, 1u64)?
             defer pool.close()

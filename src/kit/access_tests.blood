@@ -1,0 +1,35 @@
+namespace kit
+
+test "a publishable key never reaches admin" {
+    assert route_refusal("/v1/admin/markets", Kind.Publishable) == .Some("forbidden")
+    assert route_refusal("/v1/admin", Kind.Publishable) == .Some("forbidden")
+    assert route_refusal("/v1/admin/webhooks/{id}", Kind.Anonymous) == .Some("invalid_key")
+    assert route_refusal("/v1/admin/markets", Kind.Secret) == .None
+}
+
+test "storefront routes need a key, except the keyless ones" {
+    assert route_refusal("/v1/store", Kind.Anonymous) == .Some("invalid_key")
+    assert route_refusal("/v1/store", Kind.Publishable) == .None
+    assert route_refusal("/v1/store", Kind.Secret) == .None
+    assert route_refusal("/v1/webhooks/{provider}", Kind.Anonymous) == .None
+    assert route_refusal("/v1/test_payments/{id}", Kind.Anonymous) == .None
+    assert route_refusal("/v1/administrators", Kind.Anonymous) == .Some("invalid_key")
+}
+
+test "only a well formed bearer header gives a key" {
+    assert bearer("Bearer pk_abc") == .Some("pk_abc")
+    assert bearer("bearer sk_1") == .Some("sk_1")
+    assert bearer("Basic cGs6") == .None
+    assert bearer("Bearer ") == .None
+    assert bearer("Bearer pk_a pk_b") == .None
+    assert bearer("pk_abc") == .None
+}
+
+test "roles are ordered viewer, buyer, admin" {
+    assert role_allows(Role.Admin, Role.Buyer)
+    assert role_allows(Role.Buyer, Role.Buyer)
+    assert !role_allows(Role.Viewer, Role.Buyer)
+    assert !role_allows(Role.Buyer, Role.Admin)
+    assert role_of("buyer") == Role.Buyer
+    assert role_of("owner") == Role.Viewer
+}
