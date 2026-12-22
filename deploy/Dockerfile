@@ -1,0 +1,31 @@
+# Built from the repository root. x86-64 only.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git
+
+# Blood 0.0.19, checked against the release's SHA256SUMS.txt.
+ARG BLOOD_SHA256=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+RUN curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz \
+    && echo "$BLOOD_SHA256  /tmp/blood.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/blood \
+    && tar -xzf /tmp/blood.tar.gz -C /opt/blood
+
+# The CPU the binary is compiled for. Blood's own default is x86-64-v3 (AVX2), which older
+# and some virtual servers do not have.
+ARG BLOOD_CPU=x86-64-v2
+ENV BLOOD_CPU=$BLOOD_CPU
+
+WORKDIR /src
+COPY package.blood package.lock ./
+RUN /opt/blood/blood pkg fetch
+COPY src src
+RUN /opt/blood/blood build shop.main -o /out/bloodshop
+
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+COPY --from=build /out/bloodshop /app/bloodshop
+COPY migrations /app/migrations
+COPY --chmod=755 deploy/shop.sh /app/shop
+ENV MIGRATIONS_DIR=/app/migrations
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["/app/shop"]
+CMD ["serve"]

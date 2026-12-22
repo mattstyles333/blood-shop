@@ -47,7 +47,7 @@ priv fn json_response(status: u16, move text: str) -> http.Response {
 /// Collects the routes of every domain. Opens no database connection.
 pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
     let w = kit.Walk {}
-    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}) } { domains(mut w) }
+    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, "") } { domains(mut w) }
     if w.faults.len() > 0u64 { fail Stop { code: 1u8, message: w.faults[0u64].clone() } }
     w.routes
 }
@@ -61,6 +61,10 @@ pub struct Plan {
     pub base: u32,
     /// Whether the server wraps the handler in a transaction.
     pub wrapped: bool,
+    /// Whether a POST here takes an `Idempotency-Key`.
+    pub keyed: bool,
+    /// A POST marked `Reads only.`: its transaction refuses every write.
+    pub read_only: bool,
     /// The largest body in bytes.
     pub limit: u64,
     pub check: Option<kit.BodyCheck>,
@@ -75,6 +79,8 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             service: route.service,
             base: route.base,
             wrapped: !(route.ep.method is http.Method.Get) && !route.own_tx,
+            keyed: kit.takes_key(route.ep.path) && !kit.reads_only(route.doc.doc),
+            read_only: route.ep.method is http.Method.Post && kit.reads_only(route.doc.doc),
             limit: route.ep.max_body ?? kit.MAX_BODY,
             check: kit.body_check(route),
         })
@@ -98,7 +104,9 @@ priv fn unavailable() -> http.Response { kit.problem_response(kit.problem("unava
 ///
 /// `domains` MUST be called inside the `provide`: a handler's closure takes `sql.Db` from where
 /// `mount` creates it, so a transaction opened later (inside `kit.serve`) would not reach it.
-priv fn in_transaction(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    // A committed request is never run again, whatever a handler saw on the way.
+    let committed = false
     for _ in 0u64..4u64 {
         kit.Ctx.reset()
         w.services = 0u32
@@ -109,19 +117,48 @@ priv fn in_transaction(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
             defer {
                 if !done { let _ = (try sql.Db.rollback(tx)).ok() }
             }
-            provide { sql.InTx(tx) } { domains(mut w) }
-            let ok = match w.response {
-                .Some(res) => res.status < 400u16,
-                .None => false,
+            provide { sql.InTx(tx) } {
+                if read_only { let _ = sql"set transaction read only".exec()? }
+                domains(mut w)
             }
-            if ok {
-                sql.Db.commit(tx)?
-                done = true
+            let status: u16 = match w.response {
+                .Some(res) => res.status,
+                .None => 500u16,
+            }
+            if status < 400u16 {
+                if replay_missed() {
+                    w.response = .Some(kit.unasked())
+                } else {
+                    let wrote = match kit.Ctx.held().claim {
+                        .Some(claim) => {
+                            let made = kit.Ctx.resource_made()
+                            if made.len() == 0u64 {
+                                false
+                            } else {
+                                provide { sql.InTx(tx) } {
+                                    if !kit.complete(claim, made, if status < 300u16 { status } else { 200u16 })? { w.response = .Some(kit.in_flight()) }
+                                }
+                                true
+                            }
+                        },
+                        .None => false,
+                    }
+                    let lost = match w.response {
+                        .Some(res) => res.status >= 400u16,
+                        .None => true,
+                    }
+                    if !lost {
+                        sql.Db.commit(tx)?
+                        done = true
+                        committed = true
+                        if wrote { kit.Ctx.set_recorded() }
+                    }
+                }
             }
         } catch {
             e => w.response = .Some(kit.db_error(e).answer),
         }
-        if !kit.Ctx.was_busy() { break }
+        if committed || !kit.Ctx.was_busy() { break }
     }
 }
 
@@ -135,15 +172,55 @@ priv fn refused_key() -> Done {
     Done { res: kit.problem_response(kit.problem("invalid_key", "The key is missing, unknown or revoked.")), store: "" }
 }
 
-/// The `Customer-Token` sent, or "". One that is there but is not text reads as "?", which names no
-/// session: it is refused like any dead token, never taken for a guest.
-priv fn customer_token(req: http.Request) -> str {
-    if req.header("customer-token") is .Some(token) { return token.clone() }
+/// A repeat, run by a handler that never asked `kit.replay()`, would do the work twice.
+priv fn repeat_missed() -> bool needs { kit.Ctx } {
+    !kit.Ctx.asked() && kit.Ctx.held().done.len() > 0u64
+}
+
+/// Also a first run under a key whose handler did not ask, or named nothing with `kit.Ctx.made`:
+/// the key would be free again and a repeat would do the work twice.
+priv fn replay_missed() -> bool needs { kit.Ctx } {
+    repeat_missed() || (kit.Ctx.held().claim is .Some(_) && (!kit.Ctx.asked() || kit.Ctx.resource_made().len() == 0u64))
+}
+
+priv fn log_idempotency(error: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"idempotency\",\"error\":\"$error\"}")
+}
+
+/// After the handler: records what an `own_tx` handler named outside `kit.tx`, and lets go of the
+/// key only when nothing was committed. Otherwise the key is kept, whatever the answer is. True for
+/// an `own_tx` success that recorded nothing: that answer must not read as done.
+priv fn settle(plan: Plan, status: u16) -> bool needs { sql.Db, kit.Ctx, std.sys.Stdio } {
+    let .Some(claim) = kit.Ctx.held().claim else { return false }
+    if kit.Ctx.recorded() { return false }
+    let made = kit.Ctx.resource_made()
+    let succeeded = !plan.wrapped && status < 400u16
+    let unrecorded = succeeded && (!kit.Ctx.asked() || made.len() == 0u64)
     try {
-        let _ = http.header(req.rx.view_of(), req.head, "customer-token")?
-        "?"
+        if succeeded && !unrecorded {
+            if !kit.complete(claim, made, if status < 300u16 { status } else { 200u16 })? { log_idempotency("another request took over the key") }
+        } else if unrecorded {
+            kit.keep(claim)?
+        } else if !plan.wrapped && kit.Ctx.committed() {
+            log_idempotency("an own_tx handler committed, named nothing and refused; the key is kept")
+            kit.keep(claim)?
+        } else {
+            kit.release(claim)?
+        }
     } catch {
-        NotFound {} => "",
+        _ => log_idempotency("the key was left to its lease"),
+    }
+    unrecorded
+}
+
+/// A header's text; one that is there but is not text reads as "?", which is no token and no key.
+priv fn sent_header(req: http.Request, name: str) -> Option<str> {
+    if req.header(name) is .Some(value) { return .Some(value.clone()) }
+    try {
+        let _ = http.header(req.rx.view_of(), req.head, name)?
+        .Some("?")
+    } catch {
+        NotFound {} => .None,
     }
 }
 
@@ -151,10 +228,14 @@ priv fn customer_token(req: http.Request) -> str {
 /// the body fits, then the handler.
 priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     try {
-        let session: str = customer_token(req)
+        let session: str = sent_header(req, "customer-token") ?? ""
+        let api_key: str = ""
         let who: Option<kit.Caller> = match req.header("authorization") {
             .Some(header) => match kit.bearer(header) {
-                .Some(key) => identify(key, session, id)?,
+                .Some(key) => {
+                    api_key = key.clone()
+                    identify(key, session, id)?
+                },
                 .None => .None,
             },
             .None => .Some(anonymous(id)?),
@@ -181,21 +262,57 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
             }
         }
         let held = kit.Held {
-            secret: secret.clone(),
             cart: req.header("cart-token") ?? "",
             order: req.header("order-token") ?? "",
             quote: req.header("quote-token") ?? "",
+        }
+        let sent: Option<str> = sent_header(req, "idempotency-key")
+        if sent is .Some(key) && req.head.method is http.Method.Post && store.len() > 0u64 && plan.keyed {
+            if kit.key_fault(key) is .Some(why) {
+                let p = kit.problem("invalid_input", "The Idempotency-Key cannot be used.")
+                p.fields.push(kit.field_error("Idempotency-Key", "invalid", why))
+                return Done { res: kit.problem_response(p), store }
+            }
+            held.key = kit.hash(key)?
+            let path: str = std.bytes.to_str(req.path()) ?? ""
+            let query: str = std.bytes.to_str(req.query()) ?? ""
+            // Only a token this route takes says whose key it is.
+            let holder = kit.holder_of(
+                if takes_token("post", plan.path, "cartToken") { held.cart.clone() } else { "" },
+                if takes_token("post", plan.path, "orderToken") { held.order.clone() } else { "" },
+                if takes_token("post", plan.path, "quoteToken") { held.quote.clone() } else { "" },
+                if takes_token("post", plan.path, "customerToken") { session.clone() } else { "" },
+                api_key,
+            )
+            match kit.claim(store, plan.operation, holder, held.key, "$path?$query", req.body_bytes().to_vec())? {
+                kit.Claimed.Fresh(claim) => held.claim = .Some(claim.clone()),
+                kit.Claimed.Done(resource) => held.done = resource.clone(),
+                kit.Claimed.Mismatch => {
+                    return Done { res: kit.key_mismatch().answer, store }
+                },
+                kit.Claimed.InFlight => return Done { res: kit.in_flight(), store },
+            }
         }
         // The worker lane wants `req` back; the router gets the real one.
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let w = kit.Walk { req: .Some(move owned), service: plan.service, base: plan.base }
-        provide { kit.Request(who, held) } {
-            if plan.wrapped { in_transaction(mut w) } else { domains(mut w) }
+        provide { kit.Request(who, held, secret.clone()) } {
+            if plan.wrapped {
+                in_transaction(mut w, plan.read_only)
+            } else {
+                domains(mut w)
+                if repeat_missed() { w.response = .Some(kit.unasked()) }
+            }
+            let status: u16 = match w.response {
+                .Some(res) => res.status,
+                .None => 500u16,
+            }
+            if settle(plan, status) { w.response = .Some(kit.unrecorded()) }
         }
         Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store }
     } catch {
-        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}) } { kit.db_error(e).answer }, store: "" },
+        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "") } { kit.db_error(e).answer }, store: "" },
     }
 }
 
