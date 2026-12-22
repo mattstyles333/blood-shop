@@ -186,16 +186,15 @@ alone. A handler never reads it, or a token, from the request.
 - A holder's operation: `kit.need_holder(kit.Holder.Cart, id)?`, then `where store_id = $store
   and id = $id`.
 - `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
-- `company` is set only for an approved company, and is the customer's oldest such membership. A
-  secret key does not stand in for a customer or a holder token.
-- A request knows one company. An operation about another one the customer belongs to (an order
-  of that company, a cart's `company`) reads `company_member` itself, joined to a company with
-  `status = 'approved'`.
-- A session that has ended, or whose customer is disabled, is as if no token was sent.
+- `company` is set only for an approved company; a member of another one is a customer without
+  one. A customer belongs to at most one company (`company_member_customer_key`). A secret key
+  does not stand in for a customer or a holder token.
+- A `Customer-Token` that is not live (unknown, expired, signed out, customer disabled) is 401
+  `session_ended` on every operation, never a guest; only paths under `/v1/auth/` ignore it.
 - Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
   `decode(${kit.hash(token)}, 'hex')` in `customer_session.token_hash`.
 
-Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` exposed) and
+Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
 a preflight needs no key. Admin routes send no CORS headers. The server logs one line per request:
 ID, method, operation, status, time and store, never a path, header or body.
 

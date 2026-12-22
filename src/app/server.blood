@@ -17,7 +17,7 @@ priv fn request_id(meta: http.RequestMeta) -> str { "req_${meta.start_ns}_${meta
 priv fn answer(move res: http.Response, id: str, cors: bool) -> http.Outcome {
     let out = kit.finish_problem(move res, id).with_header("X-Request-Id", id)
     if !cors { return http.Outcome.Reply(move out) }
-    http.Outcome.Reply(out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id"))
+    http.Outcome.Reply(out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After"))
 }
 
 priv fn method_name(method: http.Method) -> str {
@@ -151,6 +151,9 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
         if kit.route_refusal(plan.path, who.kind) is .Some(code) {
             let why: str = if code == "forbidden" { "Admin operations need a secret key." } else { "Send Authorization: Bearer with a key of this store." }
             return Done { res: kit.problem_response(kit.problem(code, why)), store: who.store_id.clone() }
+        }
+        if kit.dead_session(plan.path, session, who.session_id) {
+            return Done { res: kit.problem_response(kit.problem("session_ended", "The customer session is not live.")), store: who.store_id.clone() }
         }
         if plan.check is .Some(check) {
             if kit.check_body(req.body_bytes(), check) is .Some(refused) {
