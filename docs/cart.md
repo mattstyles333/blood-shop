@@ -11,7 +11,7 @@ a `needs` that would ask the caller for one.
 |---|---|
 | `cart.types.*` | the wire shapes: `Cart`, `Line`, `Order`, `Quote`, `Company`, `Brand`, `Country`, `PaymentMethod`, `Need`, `Problem` and their parts. Field names are the wire names (`r#region`, `r#type` in code) |
 | `engine.Next`, `engine.configure.*` | what has to happen next; configurator steps |
-| `cart.html` | `el`, `attr`, `flag`, `text`, `join`, `none`, `document`, `script_src`, `css_variables`, `safe_url`, `Html.render` |
+| `cart.html` | `el`, `attr`, `flag`, `text`, `join`, `none`, `document`, `script_src`, `css_variables`, `font_faces` (the brand's `@font-face`), `safe_url`, `safe_link` (also `mailto:`, `tel:`; what `href` uses), `Html.render` |
 | `cart.words` | `Lang` (`Lang.of(locale)`), `Key`, `word`, `filled`, `filled_html` |
 | `cart.view` | the parts; `price` is the pattern |
 
@@ -19,6 +19,9 @@ A package that imports them lists `Dep { name: "cart", source: .Path { path: "..
 inside `packages/cart` (parts, state, the address table) needs nothing. Money arrives written
 (`Money.display`): show it, do not format it again. An amount that is `null` is one the caller may
 not see or nobody knows; never show it as 0.
+
+An enum value that this build of the code does not know makes the whole decode fail: the server is
+newer than the page. Treat it as "reload the page, once".
 
 ## How a part is written
 
@@ -45,7 +48,7 @@ The types are the contract (sections 2, 7, 15, 18, 19): change that first.
 2. For a new type, add `@derive impl kit.Shape for cart.types.X;` to `src/kit/cart_shapes.blood`,
    which gives it its OpenAPI shape. An example for a field is put on the server's field that
    holds the type (`@kit.Shape(example: …)`), as `cart` cannot name `kit`.
-3. Add the field or variant to its sample in `packages/cart/types/wire_tests.blood`.
+3. Add the field or variant to its sample in `packages/cart/types/wire_<file>_tests.blood`.
 4. Run `tools/generate.sh` and commit `sdk/`.
 
 `Need`, `Order`, `OrderReply` and `Reopened` have no `kit.Shape` yet: they need the one of

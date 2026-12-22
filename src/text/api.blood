@@ -1,0 +1,111 @@
+/// Translations: the shop's texts in other languages, over its own (contract section 14).
+namespace text
+
+/// Translations of what shoppers read.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Translations")
+pub service Translations {
+    /// The texts of every resource in one language, with what each still needs. By default the
+    /// missing and the stale ones, ordered by resource, key and path.
+    /// Refuses: invalid_input.
+    /// - `locale`: the language, for example `fr` or `fr-CA`.
+    /// - `status`: only `missing`, `stale` or `translated` texts.
+    /// - `resource`: only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/translations")
+    fn translations_list(locale: str, status: Option<str>, resource: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<TranslationEntry> fails { http.Answered }
+
+    /// Every translatable path of one resource, with its source text and translation.
+    /// Refuses: invalid_input, not_found.
+    /// - `resource`: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+    /// - `key`: the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
+    /// - `locale`: the language.
+    /// - `storefront`: the storefront's own page or menu; without it the shared one.
+    @http.get(path: "/admin/translations/{resource}/{key}/{locale}")
+    fn translations_get(resource: str, key: str, locale: str, storefront: Option<str>) -> Translation fails { http.Answered }
+
+    /// Replaces the translation of one resource in one language. Idempotent. A path left out is no
+    /// longer translated; an empty `fields` removes the translation. Each text is taken as made from
+    /// the source text of this moment. The store's own language is refused: change the resource.
+    /// Refuses: invalid_input, not_found.
+    /// - `resource`: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+    /// - `key`: as in `translations.get`.
+    /// - `locale`: the language.
+    /// - `storefront`: the storefront's own page or menu; without it the shared one.
+    @http.put(path: "/admin/translations/{resource}/{key}/{locale}")
+    @http.query_params(storefront)
+    fn translations_put(resource: str, key: str, locale: str, storefront: Option<str>, input: TranslationInput) -> Translation fails { http.Answered }
+}
+
+/// Where a text stands.
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum TextStatus {
+    /// Not translated: shoppers read the store's own text.
+    Missing,
+    /// The source changed after it was translated. The translation is still served.
+    Stale,
+    Translated,
+}
+
+/// One text of one resource in a listed language.
+@derive(std.Json, kit.Shape)
+pub struct TranslationEntry {
+    /// The kind of resource, for example `product`.
+    @kit.Shape(example: "product")
+    pub resource: str,
+    /// The key to put it under.
+    @kit.Shape(example: "oak-chair")
+    pub key: str,
+    /// The storefront's code when the page or menu is its own.
+    @kit.Shape(example: "trade")
+    pub storefront: Option<str> = .None,
+    /// Which text of the resource, for example `options.colour.label`.
+    @kit.Shape(example: "title")
+    pub path: str,
+    /// The text in the store's language.
+    @kit.Shape(example: "Oak chair")
+    pub source: str,
+    /// The translation; `null` when missing.
+    @kit.Shape(example: "Chaise en chêne")
+    pub text: Option<str> = .None,
+    pub status: TextStatus,
+}
+
+/// One translatable text of a resource.
+@derive(std.Json, kit.Shape)
+pub struct TranslationText {
+    /// Which text, for example `seo.title`.
+    @kit.Shape(example: "title")
+    pub path: str,
+    /// The text in the store's language.
+    @kit.Shape(example: "Oak chair")
+    pub source: str,
+    /// The translation; `null` when missing.
+    @kit.Shape(example: "Chaise en chêne")
+    pub text: Option<str> = .None,
+    pub status: TextStatus,
+}
+
+/// A resource's texts in one language.
+@derive(std.Json, kit.Shape)
+pub struct Translation {
+    @kit.Shape(example: "product")
+    pub resource: str,
+    @kit.Shape(example: "oak-chair")
+    pub key: str,
+    /// BCP 47, as stored.
+    @kit.Shape(example: "fr")
+    pub locale: str,
+    /// Every translatable path of the resource, translated or not, by path.
+    pub texts: Vec<TranslationText>,
+}
+
+/// The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`.
+@derive(std.Json, kit.Shape)
+pub struct TranslationInput {
+    /// Path to translated text, for example `title`.
+    @kit.Shape(example: "{\"title\":\"Chaise en chêne\",\"options.colour.label\":\"Couleur\"}")
+    pub fields: Map<str, str>,
+}
