@@ -1,0 +1,253 @@
+/// Cart totals with a given set of discounts. The order of the sum: goods, then discounts, then
+/// delivery, then tax. `total_cart` in `choose.blood` picks the set.
+namespace engine
+
+/// Goods of one line: `unit_amount * quantity + line_charge`. Example: 3 units at 1000 with a
+/// once-only charge of 500 is 3500.
+pub fn line_goods(unit_amount: i64, line_charge: i64, quantity: i64) -> i64 fails { std.Overflow, BadMoneyInput } {
+    if unit_amount < 0 || line_charge < 0 { fail BadMoneyInput { what: "negative price" } }
+    if quantity < 1 { fail BadMoneyInput { what: "quantity below 1" } }
+    unit_amount.checked_mul(quantity)?.checked_add(line_charge)?
+}
+
+/// Everything about a cart that no discount changes. For a tax-exempt company its amounts are
+/// already net and its rates 0, so that nothing later needs to know about exemption.
+priv struct Basis {
+    /// True when the amounts here contain tax.
+    inclusive: bool,
+    /// The lines whose price is known.
+    goods: Vec<Goods>,
+    /// The tax rate of each entry of `goods`.
+    rates: Vec<i64>,
+    /// The delivery rates on offer.
+    offered: Vec<DeliveryRate>,
+    delivery_rate: i64,
+    not_deliverable: bool,
+}
+
+/// The amount without the tax inside it.
+priv fn net_of(amount: i64, rate_ppm: i64) -> i64 fails { std.Overflow, BadMoneyInput } {
+    let split_tax = tax(amount, rate_ppm, true)?
+    split_tax.net
+}
+
+/// Looks up every rate the cart needs, failing once with all the classes that have none, and for
+/// a tax-exempt company in an inclusive market takes the tax out of each unit amount, line charge
+/// and delivery price at its own rate.
+priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    let country: str = match facts.destination {
+        .Some(d) => d.country.clone(),
+        .None => facts.country.clone(),
+    }
+    let r#region: Option<str> = match facts.destination {
+        .Some(d) => d.r#region.clone(),
+        .None => .None,
+    }
+    // A tax-exempt sale in an exclusive market needs no rate.
+    let needs_rates: bool = !facts.tax_exempt || facts.tax_inclusive
+
+    let priced: Vec<u64> = []
+    let weight: i64 = 0
+    let ships: bool = false
+    for i in 0..facts.lines.len() {
+        let quantity = facts.lines[i].quantity
+        if quantity < 1 { fail BadMoneyInput { what: "quantity below 1" } }
+        if facts.lines[i].weight_g < 0 { fail BadMoneyInput { what: "negative weight" } }
+        if facts.lines[i].ships {
+            ships = true
+            weight = weight.checked_add(facts.lines[i].weight_g.checked_mul(quantity)?)?
+        }
+        if !facts.hidden && facts.lines[i].unit_amount.is_some() && facts.lines[i].line_charge.is_some() { priced.push(i) }
+    }
+    let offered: Vec<DeliveryRate> = []
+    if ships && !facts.hidden && facts.destination is .Some(to) {
+        offered = shipping(facts.zones.view_of(), to, facts.currency, weight)?
+    }
+    let not_deliverable = ships && !facts.hidden && facts.destination.is_some() && offered.is_empty()
+
+    let missing: Vec<str> = []
+    let rates: Vec<i64> = []
+    for i in priced {
+        let rate: i64 = 0
+        if needs_rates {
+            rate = try { tax_rate(facts.tax_rules.view_of(), country, r#region, facts.lines[i].tax_class)? } catch {
+                TaxRateMissing { .. } => {
+                    if !missing.contains(facts.lines[i].tax_class) { missing.push(facts.lines[i].tax_class.clone()) }
+                    0
+                },
+                _ => ?,
+            }
+        }
+        rates.push(rate)
+    }
+    let delivery_rate: i64 = 0
+    if needs_rates && !offered.is_empty() {
+        delivery_rate = try { tax_rate(facts.tax_rules.view_of(), country, r#region, facts.delivery_tax_class)? } catch {
+            TaxRateMissing { .. } => {
+                if !missing.contains(facts.delivery_tax_class) { missing.push(facts.delivery_tax_class.clone()) }
+                0
+            },
+            _ => ?,
+        }
+    }
+    if !missing.is_empty() { fail TaxRateMissing { country: country, tax_classes: missing } }
+
+    let goods: Vec<Goods> = []
+    for n in 0..priced.len() {
+        let i = priced[n]
+        let unit: i64 = facts.lines[i].unit_amount ?? 0
+        let charge: i64 = facts.lines[i].line_charge ?? 0
+        if facts.tax_exempt && facts.tax_inclusive {
+            unit = net_of(unit, rates[n])?
+            charge = net_of(charge, rates[n])?
+        }
+        goods.push(Goods {
+            line: i,
+            unit: unit,
+            charge: charge,
+            quantity: facts.lines[i].quantity,
+            amount: line_goods(unit, charge, facts.lines[i].quantity)?,
+            groups: facts.lines[i].groups.clone(),
+        })
+    }
+    if facts.tax_exempt {
+        if facts.tax_inclusive {
+            for n in 0..offered.len() {
+                offered[n].amount = net_of(offered[n].amount, delivery_rate)?
+            }
+        }
+        for n in 0..rates.len() {
+            rates[n] = 0
+        }
+        delivery_rate = 0
+    }
+    Basis {
+        inclusive: facts.tax_inclusive && !facts.tax_exempt,
+        goods: goods,
+        rates: rates,
+        offered: offered,
+        delivery_rate: delivery_rate,
+        not_deliverable: not_deliverable,
+    }
+}
+
+/// The cart priced with exactly the discounts `chosen`, given in the order they stack.
+priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals fails { std.Overflow, BadMoneyInput } {
+    // Discounts, each on what the ones before it left.
+    let left: Vec<i64> = []
+    for item in basis.goods {
+        left.push(item.amount)
+    }
+    let saved: Vec<i64> = []
+    let free_delivery: bool = false
+    for i in chosen {
+        let taken = discount_shares(facts.discounts[i], basis.goods.view_of(), left.view_of())?
+        for n in 0..left.len() {
+            left[n] = left[n] - taken[n]
+        }
+        if facts.discounts[i].kind is .FreeShipping { free_delivery = true }
+        saved.push(total_of(taken.view_of())?)
+    }
+
+    // Lines.
+    let lines: Vec<LineTotals> = []
+    for item in facts.lines {
+        lines.push(LineTotals {
+            id: item.id.clone(),
+            unit_amount: .None,
+            line_charge: .None,
+            goods: .None,
+            discount: .None,
+            tax: .None,
+            tax_rate_ppm: .None,
+            total: .None,
+        })
+    }
+    let subtotal: i64 = 0
+    let discount: i64 = 0
+    let tax_sum: i64 = 0
+    let total: i64 = 0
+    for n in 0..basis.goods.len() {
+        let at = basis.goods[n].line
+        let shown: i64 = basis.goods[n].amount
+        let after: i64 = left[n]
+        let split_tax = tax(after, basis.rates[n], basis.inclusive)?
+        lines[at].unit_amount = .Some(basis.goods[n].unit)
+        lines[at].line_charge = .Some(basis.goods[n].charge)
+        lines[at].goods = .Some(shown)
+        lines[at].discount = .Some(shown - after)
+        lines[at].tax = .Some(split_tax.tax)
+        lines[at].tax_rate_ppm = .Some(basis.rates[n])
+        lines[at].total = .Some(split_tax.gross)
+        subtotal = subtotal.checked_add(shown)?
+        discount = discount.checked_add(shown - after)?
+        tax_sum = tax_sum.checked_add(split_tax.tax)?
+        total = total.checked_add(split_tax.gross)?
+    }
+
+    // Delivery.
+    let selected: Option<str> = .None
+    if basis.offered.len() == 1 {
+        selected = .Some(basis.offered[0].code.clone())
+    } else if facts.selected_rate is .Some(code) && basis.offered.any({ r => r.code == code }) {
+        selected = .Some(code.clone())
+    }
+    let discounted = total_of(left.view_of())?
+    let options: Vec<DeliveryOption> = []
+    let delivery: i64 = 0
+    let delivery_saved: i64 = 0
+    for rate in basis.offered {
+        let price: i64 = rate.amount
+        if rate.free_from is .Some(from) && !basis.goods.is_empty() && discounted >= from { price = 0 }
+        let is_selected = match selected {
+            .Some(code) => code == rate.code,
+            .None => false,
+        }
+        if is_selected {
+            delivery = price
+            if free_delivery { delivery_saved = price }
+        }
+        options.push(DeliveryOption { code: rate.code.clone(), amount: if free_delivery { 0 } else { price }, selected: is_selected })
+    }
+    delivery -= delivery_saved
+    let delivery_tax = tax(delivery, basis.delivery_rate, basis.inclusive)?
+    tax_sum = tax_sum.checked_add(delivery_tax.tax)?
+    total = total.checked_add(delivery_tax.gross)?
+
+    let applied: Vec<AppliedDiscount> = []
+    for j in 0..chosen.len() {
+        let at = chosen[j]
+        let amount: i64 = saved[j]
+        if facts.discounts[at].kind is .FreeShipping {
+            // Only the first free delivery discount saves anything.
+            amount = delivery_saved
+            delivery_saved = 0
+        }
+        if amount == 0 { continue }
+        applied.push(AppliedDiscount {
+            id: facts.discounts[at].id.clone(),
+            code: facts.discounts[at].code.clone(),
+            title: facts.discounts[at].title.clone(),
+            amount: amount,
+        })
+    }
+
+    CartTotals {
+        lines: lines,
+        subtotal: subtotal,
+        discount: discount,
+        shipping: delivery,
+        shipping_tax: delivery_tax.tax,
+        shipping_tax_rate_ppm: basis.delivery_rate,
+        tax: tax_sum,
+        total: total,
+        total_is_partial: basis.goods.len() < facts.lines.len(),
+        tax_estimated: facts.destination.is_none(),
+        tax_exempt: facts.tax_exempt,
+        delivery_options: options,
+        selected_rate: selected,
+        not_deliverable: basis.not_deliverable,
+        discounts: applied,
+        refused: [],
+    }
+}
