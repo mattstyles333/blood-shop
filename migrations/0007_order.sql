@@ -363,3 +363,13 @@ END
 $$;
 CREATE TRIGGER file_owner_move BEFORE UPDATE OF store_id, cart_id, order_id ON file
     FOR EACH ROW EXECUTE FUNCTION guard_file_owner();
+
+-- No checkout step changes an order's cart; doing so would let its files reach another cart.
+CREATE FUNCTION refuse_order_cart_move() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'an order never changes cart'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'orders_cart_fixed';
+END
+$$;
+CREATE TRIGGER orders_cart_fixed BEFORE UPDATE OF cart_id ON orders
+    FOR EACH ROW WHEN (NEW.cart_id IS DISTINCT FROM OLD.cart_id) EXECUTE FUNCTION refuse_order_cart_move();

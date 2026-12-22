@@ -164,6 +164,7 @@ erDiagram
 | One ledger `payment` entry per payment, one `refund` entry per refund | `money_entry_one_per_payment`, `money_entry_one_per_refund`, the `money_entry_..._named_check`s |
 | A private answer moves only between a cart line and the order line made from it | trigger `private_answer_owner_move` |
 | An order line keeps its order; its cart line is of that order's cart and can only be cleared | `order_line_cart_line_fkey`, `order_line_order_fkey`, trigger `order_line_owner_fixed` |
+| An order never changes cart | trigger `orders_cart_fixed` |
 | A cart line never changes cart | trigger `cart_line_cart_fixed` |
 | A file moves only between its cart and that cart's orders | trigger `file_owner_move` |
 | One tax rate per country, class and region (or none) | `tax_rate_place_key` |
@@ -191,6 +192,9 @@ up while the request is still calling the provider.
 
 Reserving more than is on hand is stopped by the guarded update (`on_hand - reserved >= quantity`
 unless the variant is `backorder`), not by a constraint, because backorders are allowed.
+
+Primary keys, `customer_id` and `email` are the server's to control: no constraint or trigger stops
+them being changed where no foreign key names them.
 
 The server must: move order and payment statuses only along allowed steps; keep `stock.reserved`
 equal to what movements hold; keep `orders.refunded_total`, `discount.used` and the
