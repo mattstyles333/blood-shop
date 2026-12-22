@@ -1,0 +1,134 @@
+/// The rules of webhooks, values in and values out.
+namespace events
+
+/// How long to wait after attempt number `attempt` failed; `.None` when there are no more.
+pub fn retry_after_minutes(attempt: i64) -> Option<i64> {
+    match attempt {
+        1i64 => .Some(1i64),
+        2i64 => .Some(5i64),
+        3i64 => .Some(30i64),
+        4i64 => .Some(120i64),
+        5i64 => .Some(720i64),
+        _ => .None,
+    }
+}
+
+/// The first send and five retries.
+pub const MAX_ATTEMPTS: i64 = 6i64
+
+/// How long an endpoint is left alone after its `failures`th unanswered send in a row.
+pub fn endpoint_backoff_minutes(failures: i64) -> i64 { retry_after_minutes(std.num.min(failures, 5i64)) ?? 1i64 }
+
+/// What a delivery becomes after an attempt.
+pub struct Outcome {
+    /// `delivered`, `pending` or `failed`.
+    pub status: str,
+    /// Minutes until the next attempt, when `pending`.
+    pub wait_minutes: i64,
+}
+
+/// Only a 2xx answer delivers. `code` is `.None` when nothing answered.
+pub fn outcome_of(attempt: i64, code: Option<u16>) -> Outcome {
+    if code is .Some(status) && status >= 200u16 && status < 300u16 {
+        return Outcome { status: "delivered", wait_minutes: 0i64 }
+    }
+    match retry_after_minutes(attempt) {
+        .Some(wait_minutes) => Outcome { status: "pending", wait_minutes },
+        .None => Outcome { status: "failed", wait_minutes: 0i64 },
+    }
+}
+
+/// What the signature covers: the time and the exact body.
+pub fn signed_text(at: i64, body: str) -> str { "$at.$body" }
+
+/// The value of `Bloodshop-Signature`.
+pub fn signature_header(at: i64, mac: str) -> str { "t=$at,v1=$mac" }
+
+/// Whether `id` may name a webhook endpoint.
+pub fn usable_id(id: str) -> bool {
+    if !id.starts_with("whk_") || id.len() < 12u64 || id.len() > 64u64 { return false }
+    let bytes: [u8] = id
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+/// Whether `kind` reads like an event type, `noun.verb`.
+pub fn usable_type(kind: str) -> bool {
+    if kind.len() > 64u64 || !kind.contains(".") || kind.starts_with(".") || kind.ends_with(".") { return false }
+    let bytes: [u8] = kind
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if !((c >= 'a' && c <= 'z') || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+/// A host without the brackets of an IPv6 literal.
+pub fn bare_host(host: str) -> str {
+    let bytes: [u8] = host
+    if bytes.len > 2u64 && bytes[0u64] == '[' && bytes[bytes.len - 1u64] == ']' {
+        return std.bytes.to_str(bytes[1u64..bytes.len - 1u64]) ?? ""
+    }
+    host.clone()
+}
+
+/// `text` with A to Z made small.
+priv fn lower(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        out.push(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// Whether the last label starts with a digit: a numeric spelling of an address.
+priv fn numeric_name(host: str) -> bool {
+    let bytes: [u8] = host
+    let first = true
+    let digit = false
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if first { digit = c >= '0' && c <= '9' }
+        first = c == '.'
+    }
+    digit
+}
+
+/// Whether a host name or literal is one that is only reachable from inside.
+pub fn inward_host(host: str) -> bool {
+    let name: str = lower(host)
+    if name.starts_with("[") {
+        let bare = bare_host(name)
+        return http.parse_ip(bare) is .None || http.is_private(bare)
+    }
+    if http.parse_ip(name) is .Some(_) { return http.is_private(name) }
+    !name.contains(".") || name.ends_with(".") || name.ends_with(".localhost") || name.ends_with(".local")
+        || name.ends_with(".internal") || numeric_name(name)
+}
+
+/// Why `url` may not be a webhook address. `allow_private` is the development switch: it also
+/// allows `http`, any port and any host.
+pub fn address_fault(url: str, allow_private: bool) -> Option<str> {
+    if url.len() > 2000u64 { return .Some("Use at most 2000 characters.") }
+    let parsed: Option<http.Url> = try { .Some(http.parse_url(url)?) } catch { _ => .None }
+    let .Some(u) = parsed else { return .Some("This is not an http or https address.") }
+    // The proxy tidies paths, so a path that climbs could reach another listed host.
+    let target: str = lower(u.target)
+    if target.contains("/.") || target.contains("%2e") || target.contains("%2f") || target.contains("//") {
+        return .Some("The path may not have dot segments, encoded dots or slashes, or empty segments.")
+    }
+    if allow_private { return .None }
+    if !(u.scheme is http.Scheme.Https) { return .Some("Use https.") }
+    if u.port != 443u16 { return .Some("Use port 443.") }
+    if inward_host(u.host) { return .Some("This address is not on the public internet.") }
+    .None
+}
+
+/// Where to send a request for `u` through the egress proxy, which takes the target host as the
+/// first part of the path and sends it on over https.
+pub fn through_proxy(proxy: str, u: http.Url) -> str { "$proxy/${u.host}${u.target}" }

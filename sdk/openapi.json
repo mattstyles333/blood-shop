@@ -27,12 +27,12 @@
    "description": "settings"
   },
   {
-   "name": "customers",
-   "description": "customers"
+   "name": "events",
+   "description": "events"
   },
   {
-   "name": "me",
-   "description": "me"
+   "name": "webhooks",
+   "description": "webhooks"
   },
   {
    "name": "translations",
@@ -79,11 +79,6 @@
    "status": 409,
    "title": "Conflict",
    "fix": "Read the resource again, then retry."
-  },
-  "not_offered": {
-   "status": 409,
-   "title": "Not offered",
-   "fix": "This is not available here; choose another way."
   },
   "idempotency_mismatch": {
    "status": 409,
@@ -689,31 +684,29 @@
     }
    }
   },
-  "/v1/admin/customers/{id}/credit": {
+  "/v1/admin/events": {
    "get": {
-    "x-problem-codes": [
-     "not_found"
-    ],
     "security": [
      {
       "secretKey": []
      }
     ],
-    "operationId": "customers.credit",
-    "summary": "A customer's store credit: balances and history, newest first.",
-    "description": "A customer's store credit: balances and history, newest first.",
+    "operationId": "events.list",
+    "summary": "What happened in the store, oldest first.",
+    "description": "What happened in the store, oldest first.",
     "tags": [
-     "customers"
+     "events"
     ],
     "parameters": [
      {
-      "name": "id",
-      "in": "path",
-      "required": true,
+      "name": "after",
+      "in": "query",
+      "required": false,
       "schema": {
-       "type": "string"
+       "type": "integer",
+       "minimum": 0
       },
-      "description": "the customer's ID."
+      "description": "only events whose `seq` is greater: the last one you have handled."
      },
      {
       "name": "limit",
@@ -723,7 +716,7 @@
        "type": "integer",
        "minimum": 0
       },
-      "description": "entries per page, 1 to 100, default 20."
+      "description": "page size, 1 to 100, default 20."
      },
      {
       "name": "cursor",
@@ -732,7 +725,7 @@
       "schema": {
        "type": "string"
       },
-      "description": "`entries.page.next_cursor` of the page before."
+      "description": "`page.next_cursor` of the page before; it wins over `after`."
      }
     ],
     "responses": {
@@ -741,150 +734,24 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/StoreCreditHistory"
+         "$ref": "#/components/schemas/EventList"
         },
         "example": {
-         "balances": [
+         "data": [
           {
-           "currency": "GBP",
-           "balance": {
-            "amount": 1999,
-            "currency": "GBP",
-            "display": "£19.99"
-           }
+           "id": 41,
+           "seq": 57,
+           "kind": "market.updated",
+           "subject_type": "market",
+           "subject_id": "uk",
+           "data": {},
+           "created_at": "2026-01-31T09:30:00Z"
           }
          ],
-         "entries": {
-          "data": [
-           {
-            "id": "cent_0123456789abcdef",
-            "kind": "issue",
-            "amount": {
-             "amount": 1999,
-             "currency": "GBP",
-             "display": "£19.99"
-            },
-            "actor": "staff",
-            "reason": "Goodwill for a late parcel",
-            "payment_id": "pay_0123456789abcdef",
-            "refund_id": "rfd_0123456789abcdef",
-            "created_at": "2026-12-22T10:00:00+00:00"
-           }
-          ],
-          "page": {
-           "next_cursor": null,
-           "has_more": false,
-           "total": null
-          }
-         }
-        }
-       }
-      }
-     },
-     "4XX": {
-      "description": "Refused.",
-      "content": {
-       "application/problem+json": {
-        "schema": {
-         "$ref": "#/components/schemas/Problem"
-        }
-       }
-      }
-     },
-     "default": {
-      "description": "Refused.",
-      "content": {
-       "application/problem+json": {
-        "schema": {
-         "$ref": "#/components/schemas/Problem"
-        }
-       }
-      }
-     }
-    }
-   },
-   "post": {
-    "x-problem-codes": [
-     "invalid_input",
-     "not_found",
-     "conflict",
-     "idempotency_mismatch"
-    ],
-    "security": [
-     {
-      "secretKey": []
-     }
-    ],
-    "operationId": "customers.change_credit",
-    "summary": "Gives a customer store credit, or takes it away with a negative amount. Needs an",
-    "description": "Gives a customer store credit, or takes it away with a negative amount. Needs an\n`Idempotency-Key`: a repeat answers with the entry already made. Removing more than the\nbalance, or any change for a deleted customer, is a `conflict`.",
-    "tags": [
-     "customers"
-    ],
-    "parameters": [
-     {
-      "name": "id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string"
-      },
-      "description": "the customer's ID."
-     },
-     {
-      "name": "Idempotency-Key",
-      "in": "header",
-      "required": false,
-      "schema": {
-       "type": "string",
-       "minLength": 16,
-       "maxLength": 200
-      },
-      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "$ref": "#/components/schemas/StoreCreditInput"
-       },
-       "example": {
-        "currency": "GBP",
-        "amount": 500,
-        "reason": "Goodwill for a late parcel"
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "description": "OK",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/StoreCreditChanged"
-        },
-        "example": {
-         "entry": {
-          "id": "cent_0123456789abcdef",
-          "kind": "issue",
-          "amount": {
-           "amount": 1999,
-           "currency": "GBP",
-           "display": "£19.99"
-          },
-          "actor": "staff",
-          "reason": "Goodwill for a late parcel",
-          "payment_id": "pay_0123456789abcdef",
-          "refund_id": "rfd_0123456789abcdef",
-          "created_at": "2026-12-22T10:00:00+00:00"
-         },
-         "balance": {
-          "amount": 1999,
-          "currency": "GBP",
-          "display": "£19.99"
+         "page": {
+          "next_cursor": null,
+          "has_more": false,
+          "total": null
          }
         }
        }
@@ -913,26 +780,18 @@
     }
    }
   },
-  "/v1/me/credit": {
+  "/v1/admin/webhooks": {
    "get": {
-    "x-problem-codes": [
-     "sign_in_required"
-    ],
     "security": [
      {
-      "publishableKey": [],
-      "customerToken": []
-     },
-     {
-      "secretKey": [],
-      "customerToken": []
+      "secretKey": []
      }
     ],
-    "operationId": "me.credit",
-    "summary": "The signed-in customer's store credit: balances and history, newest first.",
-    "description": "The signed-in customer's store credit: balances and history, newest first.",
+    "operationId": "webhooks.list",
+    "summary": "The webhook endpoints, by ID.",
+    "description": "The webhook endpoints, by ID.",
     "tags": [
-     "me"
+     "webhooks"
     ],
     "parameters": [
      {
@@ -943,7 +802,7 @@
        "type": "integer",
        "minimum": 0
       },
-      "description": "entries per page, 1 to 100, default 20."
+      "description": "page size, 1 to 100, default 20."
      },
      {
       "name": "cursor",
@@ -952,7 +811,7 @@
       "schema": {
        "type": "string"
       },
-      "description": "`entries.page.next_cursor` of the page before."
+      "description": "`page.next_cursor` of the page before."
      }
     ],
     "responses": {
@@ -961,41 +820,231 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/MyStoreCredit"
+         "$ref": "#/components/schemas/WebhookList"
         },
         "example": {
-         "balances": [
+         "data": [
           {
-           "currency": "GBP",
-           "balance": {
-            "amount": 1999,
-            "currency": "GBP",
-            "display": "£19.99"
-           }
+           "id": "whk_orders_sync",
+           "url": "https://example.com/hooks/shop",
+           "types": [
+            "market.updated"
+           ],
+           "status": "active"
           }
          ],
-         "entries": {
-          "data": [
-           {
-            "id": "cent_0123456789abcdef",
-            "kind": "spend",
-            "amount": {
-             "amount": 1999,
-             "currency": "GBP",
-             "display": "£19.99"
-            },
-            "created_at": "2026-12-22T10:00:00+00:00"
-           }
-          ],
-          "page": {
-           "next_cursor": null,
-           "has_more": false,
-           "total": null
-          }
+         "page": {
+          "next_cursor": null,
+          "has_more": false,
+          "total": null
          }
         }
        }
       }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/webhooks/{id}": {
+   "get": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "webhooks.get",
+    "summary": "One webhook endpoint, without its secret, and how it is doing.",
+    "description": "One webhook endpoint, without its secret, and how it is doing.",
+    "tags": [
+     "webhooks"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the endpoint's ID."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/WebhookDetail"
+        },
+        "example": {
+         "id": "whk_orders_sync",
+         "url": "https://example.com/hooks/shop",
+         "types": [
+          "market.updated"
+         ],
+         "status": "active",
+         "failing_since": "2026-01-31T09:30:00Z",
+         "last_response_code": 500,
+         "waiting": 3,
+         "failed": 0
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "x-problem-codes": [
+     "conflict",
+     "invalid_input"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "webhooks.put",
+    "summary": "Creates or replaces a webhook endpoint. Idempotent. The answer holds the signing secret.",
+    "description": "Creates or replaces a webhook endpoint. Idempotent. The answer holds the signing secret.",
+    "tags": [
+     "webhooks"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "`whk_` and 8 to 60 of a-z, 0-9, `_` and `-`, chosen by you."
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookInput"
+       },
+       "example": {
+        "url": "https://example.com/hooks/shop",
+        "types": [
+         "market.updated"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/WebhookWithSecret"
+        },
+        "example": {
+         "id": "whk_orders_sync",
+         "url": "https://example.com/hooks/shop",
+         "types": [
+          "market.updated"
+         ],
+         "status": "active",
+         "secret": "whsec_0123456789abcdef"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "webhooks.delete",
+    "summary": "Removes a webhook endpoint and what is still to be sent to it. A call that did not finish",
+    "description": "Removes a webhook endpoint and what is still to be sent to it. A call that did not finish\nis repeated.",
+    "tags": [
+     "webhooks"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the endpoint's ID."
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Done, with no body."
      },
      "4XX": {
       "description": "Refused.",
@@ -1954,148 +2003,67 @@
      "name"
     ]
    },
-   "Money": {
+   "Event": {
     "type": "object",
-    "description": "`{\"amount\":1999,\"currency\":\"GBP\",\"display\":\"£19.99\"}`. `amount` is always minor units.",
-    "additionalProperties": false,
-    "properties": {
-     "amount": {
-      "type": "integer",
-      "format": "int64",
-      "example": 1999,
-      "description": "Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY."
-     },
-     "currency": {
-      "type": "string",
-      "example": "GBP",
-      "description": "ISO 4217."
-     },
-     "display": {
-      "type": "string",
-      "example": "£19.99",
-      "description": "The amount written for a shopper; show it as it is."
-     }
-    },
-    "required": [
-     "amount",
-     "currency",
-     "display"
-    ]
-   },
-   "StoreCreditBalance": {
-    "type": "object",
-    "description": "What is left in one currency.",
-    "additionalProperties": false,
-    "properties": {
-     "currency": {
-      "type": "string",
-      "example": "GBP",
-      "description": "ISO 4217."
-     },
-     "balance": {
-      "allOf": [
-       {
-        "$ref": "#/components/schemas/Money"
-       }
-      ],
-      "description": "Never below 0."
-     }
-    },
-    "required": [
-     "currency",
-     "balance"
-    ]
-   },
-   "StoreCreditEntry": {
-    "type": "object",
-    "description": "One movement of credit, as staff see it. Entries never change.",
+    "description": "Something that happened. `data` holds IDs and statuses only.",
     "additionalProperties": false,
     "properties": {
      "id": {
-      "type": "string",
-      "example": "cent_0123456789abcdef",
-      "description": "The entry's ID."
+      "type": "integer",
+      "format": "int64",
+      "example": 41,
+      "description": "The event's own number; a webhook body carries the same one."
+     },
+     "seq": {
+      "type": "integer",
+      "format": "int64",
+      "example": 57,
+      "description": "Its place in the log. Page and resume by this."
      },
      "kind": {
       "type": "string",
-      "example": "issue",
-      "description": "`issue`, `spend`, `return` or `remove`."
+      "example": "market.updated",
+      "description": "For example `market.updated`."
      },
-     "amount": {
-      "allOf": [
-       {
-        "$ref": "#/components/schemas/Money"
-       }
-      ],
-      "description": "Always above 0; `kind` says which way."
-     },
-     "actor": {
+     "subject_type": {
       "type": "string",
-      "example": "staff",
-      "description": "Who did it: `staff`, `system` (credit given up on leaving) or a customer's ID."
+      "example": "market",
+      "description": "What it is about."
      },
-     "reason": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "example": "Goodwill for a late parcel",
-      "description": "Why."
+     "subject_id": {
+      "type": "string",
+      "example": "uk",
+      "description": "The ID of what it is about."
      },
-     "payment_id": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "example": "pay_0123456789abcdef",
-      "description": "The `store_credit` payment of a spend."
-     },
-     "refund_id": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "example": "rfd_0123456789abcdef",
-      "description": "The refund of a return, or of credit issued instead of money."
+     "data": {
+      "example": {},
+      "description": "IDs and statuses."
      },
      "created_at": {
       "type": "string",
       "format": "date-time",
-      "example": "2026-12-22T10:00:00+00:00",
-      "description": "When."
+      "example": "2026-01-31T09:30:00Z",
+      "description": "When it was recorded."
      }
     },
     "required": [
      "id",
+     "seq",
      "kind",
-     "amount",
-     "actor",
-     "reason",
-     "payment_id",
-     "refund_id",
+     "subject_type",
+     "subject_id",
+     "data",
      "created_at"
     ]
    },
-   "StoreCreditEntryList": {
+   "EventList": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
      "data": {
       "type": "array",
       "items": {
-       "$ref": "#/components/schemas/StoreCreditEntry"
+       "$ref": "#/components/schemas/Event"
       }
      },
      "page": {
@@ -2107,167 +2075,238 @@
      "page"
     ]
    },
-   "StoreCreditHistory": {
+   "WebhookStatus": {
+    "type": "string",
+    "enum": [
+     "active",
+     "disabled"
+    ]
+   },
+   "Webhook": {
     "type": "object",
-    "description": "A customer's credit, for staff.",
+    "description": "A webhook endpoint.",
     "additionalProperties": false,
     "properties": {
-     "balances": {
+     "id": {
+      "type": "string",
+      "example": "whk_orders_sync",
+      "description": "The endpoint's ID."
+     },
+     "url": {
+      "type": "string",
+      "example": "https://example.com/hooks/shop",
+      "description": "Where deliveries are sent."
+     },
+     "types": {
       "type": "array",
       "items": {
-       "$ref": "#/components/schemas/StoreCreditBalance"
+       "type": "string"
       },
-      "description": "One per currency the customer ever had."
+      "example": [
+       "market.updated"
+      ],
+      "description": "The event types it receives; empty means all."
      },
-     "entries": {
+     "status": {
       "allOf": [
        {
-        "$ref": "#/components/schemas/StoreCreditEntryList"
+        "$ref": "#/components/schemas/WebhookStatus"
        }
       ],
-      "description": "Newest first."
+      "description": "A disabled endpoint is sent nothing; what is waiting stays until it is enabled."
      }
     },
     "required": [
-     "balances",
-     "entries"
+     "id",
+     "url",
+     "types",
+     "status"
     ]
    },
-   "StoreCreditInput": {
+   "WebhookList": {
     "type": "object",
-    "description": "The body of `POST /v1/admin/customers/{id}/credit`.",
     "additionalProperties": false,
     "properties": {
-     "currency": {
-      "type": "string",
-      "example": "GBP",
-      "description": "ISO 4217."
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Webhook"
+      }
      },
-     "amount": {
-      "type": "integer",
-      "format": "int64",
+     "page": {
+      "$ref": "#/components/schemas/PageInfo"
+     }
+    },
+    "required": [
+     "data",
+     "page"
+    ]
+   },
+   "WebhookDetail": {
+    "type": "object",
+    "description": "A webhook endpoint and how it is doing.",
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string",
+      "example": "whk_orders_sync",
+      "description": "The endpoint's ID."
+     },
+     "url": {
+      "type": "string",
+      "example": "https://example.com/hooks/shop",
+      "description": "Where deliveries are sent."
+     },
+     "types": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "example": [
+       "market.updated"
+      ],
+      "description": "The event types it receives; empty means all."
+     },
+     "status": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/WebhookStatus"
+       }
+      ],
+      "description": "Whether it is sent anything."
+     },
+     "failing_since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "format": "date-time",
+      "example": "2026-01-31T09:30:00Z",
+      "description": "The first of the unanswered sends it is in now; `null` while it answers."
+     },
+     "last_response_code": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "format": "int64"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "example": 500,
-      "description": "Minor units. Above 0 gives credit, below 0 removes it."
+      "description": "The status it last answered with; `null` when nothing answered or nothing was sent."
      },
-     "reason": {
-      "type": "string",
-      "example": "Goodwill for a late parcel",
-      "description": "Why, for staff. The customer does not see it."
-     }
-    },
-    "required": [
-     "currency",
-     "amount",
-     "reason"
-    ]
-   },
-   "StoreCreditChanged": {
-    "type": "object",
-    "description": "What an admin change made.",
-    "additionalProperties": false,
-    "properties": {
-     "entry": {
-      "allOf": [
-       {
-        "$ref": "#/components/schemas/StoreCreditEntry"
-       }
-      ],
-      "description": "The entry written."
+     "waiting": {
+      "type": "integer",
+      "format": "int64",
+      "example": 3,
+      "description": "Deliveries still to be sent."
      },
-     "balance": {
-      "allOf": [
-       {
-        "$ref": "#/components/schemas/Money"
-       }
-      ],
-      "description": "The balance in that currency now."
-     }
-    },
-    "required": [
-     "entry",
-     "balance"
-    ]
-   },
-   "MyStoreCreditEntry": {
-    "type": "object",
-    "description": "One movement, as its customer sees it.",
-    "additionalProperties": false,
-    "properties": {
-     "id": {
-      "type": "string",
-      "example": "cent_0123456789abcdef",
-      "description": "The entry's ID."
-     },
-     "kind": {
-      "type": "string",
-      "example": "spend",
-      "description": "`issue`, `spend`, `return` or `remove`."
-     },
-     "amount": {
-      "allOf": [
-       {
-        "$ref": "#/components/schemas/Money"
-       }
-      ],
-      "description": "Always above 0; `kind` says which way."
-     },
-     "created_at": {
-      "type": "string",
-      "format": "date-time",
-      "example": "2026-12-22T10:00:00+00:00",
-      "description": "When."
+     "failed": {
+      "type": "integer",
+      "format": "int64",
+      "example": 0,
+      "description": "Deliveries given up in the last 30 days."
      }
     },
     "required": [
      "id",
-     "kind",
-     "amount",
-     "created_at"
+     "url",
+     "types",
+     "status",
+     "failing_since",
+     "last_response_code",
+     "waiting",
+     "failed"
     ]
    },
-   "MyStoreCreditEntryList": {
+   "WebhookInput": {
     "type": "object",
+    "description": "The body of `PUT /v1/admin/webhooks/{id}`.",
     "additionalProperties": false,
     "properties": {
-     "data": {
-      "type": "array",
-      "items": {
-       "$ref": "#/components/schemas/MyStoreCreditEntry"
-      }
+     "url": {
+      "type": "string",
+      "example": "https://example.com/hooks/shop",
+      "description": "An `https` address on a public host, port 443."
      },
-     "page": {
-      "$ref": "#/components/schemas/PageInfo"
-     }
-    },
-    "required": [
-     "data",
-     "page"
-    ]
-   },
-   "MyStoreCredit": {
-    "type": "object",
-    "description": "The signed-in customer's credit.",
-    "additionalProperties": false,
-    "properties": {
-     "balances": {
+     "types": {
       "type": "array",
       "items": {
-       "$ref": "#/components/schemas/StoreCreditBalance"
+       "type": "string"
       },
-      "description": "One per currency the customer ever had."
+      "example": [
+       "market.updated"
+      ],
+      "description": "The event types to send; empty means all."
      },
-     "entries": {
+     "status": {
       "allOf": [
        {
-        "$ref": "#/components/schemas/MyStoreCreditEntryList"
+        "$ref": "#/components/schemas/WebhookStatus"
        }
       ],
-      "description": "Newest first."
+      "description": "Whether it is sent anything."
+     },
+     "rotate_secret": {
+      "type": "boolean",
+      "description": "Make a new signing secret; what waits is signed with it."
      }
     },
     "required": [
-     "balances",
-     "entries"
+     "url"
+    ]
+   },
+   "WebhookWithSecret": {
+    "type": "object",
+    "description": "The answer of `PUT`: the endpoint and the secret that signs its deliveries.",
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string",
+      "example": "whk_orders_sync",
+      "description": "The endpoint's ID."
+     },
+     "url": {
+      "type": "string",
+      "example": "https://example.com/hooks/shop",
+      "description": "Where deliveries are sent."
+     },
+     "types": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "example": [
+       "market.updated"
+      ],
+      "description": "The event types it receives; empty means all."
+     },
+     "status": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/WebhookStatus"
+       }
+      ],
+      "description": "Whether it is sent anything."
+     },
+     "secret": {
+      "type": "string",
+      "example": "whsec_0123456789abcdef",
+      "description": "Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it."
+     }
+    },
+    "required": [
+     "id",
+     "url",
+     "types",
+     "status",
+     "secret"
     ]
    },
    "TextStatus": {

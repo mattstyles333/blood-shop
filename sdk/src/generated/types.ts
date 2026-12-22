@@ -278,151 +278,163 @@ export interface SettingsInput {
   checkout?: JsonValue;
 }
 
-/** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */
-export interface Money {
+/** Something that happened. `data` holds IDs and statuses only. */
+export interface Event {
   /**
-   * Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
-   * @example 1999
+   * The event's own number; a webhook body carries the same one.
+   * @example 41
    */
-  amount: number;
+  id: number;
   /**
-   * ISO 4217.
-   * @example "GBP"
+   * Its place in the log. Page and resume by this.
+   * @example 57
    */
-  currency: string;
+  seq: number;
   /**
-   * The amount written for a shopper; show it as it is.
-   * @example "£19.99"
-   */
-  display: string;
-}
-
-/** What is left in one currency. */
-export interface StoreCreditBalance {
-  /**
-   * ISO 4217.
-   * @example "GBP"
-   */
-  currency: string;
-  /** Never below 0. */
-  balance: Money;
-}
-
-/** One movement of credit, as staff see it. Entries never change. */
-export interface StoreCreditEntry {
-  /**
-   * The entry's ID.
-   * @example "cent_0123456789abcdef"
-   */
-  id: string;
-  /**
-   * `issue`, `spend`, `return` or `remove`.
-   * @example "issue"
+   * For example `market.updated`.
+   * @example "market.updated"
    */
   kind: string;
-  /** Always above 0; `kind` says which way. */
-  amount: Money;
   /**
-   * Who did it: `staff`, `system` (credit given up on leaving) or a customer's ID.
-   * @example "staff"
+   * What it is about.
+   * @example "market"
    */
-  actor: string;
+  subject_type: string;
   /**
-   * Why.
-   * @example "Goodwill for a late parcel"
+   * The ID of what it is about.
+   * @example "uk"
    */
-  reason: string | null;
+  subject_id: string;
   /**
-   * The `store_credit` payment of a spend.
-   * @example "pay_0123456789abcdef"
+   * IDs and statuses.
+   * @example {}
    */
-  payment_id: string | null;
+  data: JsonValue;
   /**
-   * The refund of a return, or of credit issued instead of money.
-   * @example "rfd_0123456789abcdef"
-   */
-  refund_id: string | null;
-  /**
-   * When.
+   * When it was recorded.
    * Format: date-time.
-   * @example "2026-12-22T10:00:00+00:00"
+   * @example "2026-01-31T09:30:00Z"
    */
   created_at: DateTime;
 }
 
-export interface StoreCreditEntryList {
-  data: StoreCreditEntry[];
+export interface EventList {
+  data: Event[];
   page: PageInfo;
 }
 
-/** A customer's credit, for staff. */
-export interface StoreCreditHistory {
-  /** One per currency the customer ever had. */
-  balances: StoreCreditBalance[];
-  /** Newest first. */
-  entries: StoreCreditEntryList;
+export type WebhookStatus = "active" | "disabled";
+
+/** A webhook endpoint. */
+export interface Webhook {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** A disabled endpoint is sent nothing; what is waiting stays until it is enabled. */
+  status: WebhookStatus;
 }
 
-/** The body of `POST /v1/admin/customers/{id}/credit`. */
-export interface StoreCreditInput {
+export interface WebhookList {
+  data: Webhook[];
+  page: PageInfo;
+}
+
+/** A webhook endpoint and how it is doing. */
+export interface WebhookDetail {
   /**
-   * ISO 4217.
-   * @example "GBP"
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
    */
-  currency: string;
+  id: string;
   /**
-   * Minor units. Above 0 gives credit, below 0 removes it.
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * The first of the unanswered sends it is in now; `null` while it answers.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  failing_since: string | null;
+  /**
+   * The status it last answered with; `null` when nothing answered or nothing was sent.
    * @example 500
    */
-  amount: number;
+  last_response_code: number | null;
   /**
-   * Why, for staff. The customer does not see it.
-   * @example "Goodwill for a late parcel"
+   * Deliveries still to be sent.
+   * @example 3
    */
-  reason: string;
-}
-
-/** What an admin change made. */
-export interface StoreCreditChanged {
-  /** The entry written. */
-  entry: StoreCreditEntry;
-  /** The balance in that currency now. */
-  balance: Money;
-}
-
-/** One movement, as its customer sees it. */
-export interface MyStoreCreditEntry {
+  waiting: number;
   /**
-   * The entry's ID.
-   * @example "cent_0123456789abcdef"
+   * Deliveries given up in the last 30 days.
+   * @example 0
+   */
+  failed: number;
+}
+
+/** The body of `PUT /v1/admin/webhooks/{id}`. */
+export interface WebhookInput {
+  /**
+   * An `https` address on a public host, port 443.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types to send; empty means all.
+   * @example ["market.updated"]
+   */
+  types?: string[];
+  /** Whether it is sent anything. */
+  status?: WebhookStatus;
+  /** Make a new signing secret; what waits is signed with it. */
+  rotate_secret?: boolean;
+}
+
+/** The answer of `PUT`: the endpoint and the secret that signs its deliveries. */
+export interface WebhookWithSecret {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
    */
   id: string;
   /**
-   * `issue`, `spend`, `return` or `remove`.
-   * @example "spend"
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
    */
-  kind: string;
-  /** Always above 0; `kind` says which way. */
-  amount: Money;
+  url: string;
   /**
-   * When.
-   * Format: date-time.
-   * @example "2026-12-22T10:00:00+00:00"
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
    */
-  created_at: DateTime;
-}
-
-export interface MyStoreCreditEntryList {
-  data: MyStoreCreditEntry[];
-  page: PageInfo;
-}
-
-/** The signed-in customer's credit. */
-export interface MyStoreCredit {
-  /** One per currency the customer ever had. */
-  balances: StoreCreditBalance[];
-  /** Newest first. */
-  entries: MyStoreCreditEntryList;
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it.
+   * @example "whsec_0123456789abcdef"
+   */
+  secret: string;
 }
 
 /** Where a text stands. */
@@ -530,8 +542,6 @@ export type ProblemCode =
   | "method_not_allowed"
   /** 409 Conflict. Read the resource again, then retry. */
   | "conflict"
-  /** 409 Not offered. This is not available here; choose another way. */
-  | "not_offered"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */

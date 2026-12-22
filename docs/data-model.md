@@ -15,7 +15,7 @@ migrate`, all pending files in one transaction. An applied file is never edited:
 - Row locks are `FOR NO KEY UPDATE`, never `FOR UPDATE`, so inserting a child row never deadlocks
   with a lock on its parent. Runners claim with `FOR NO KEY UPDATE SKIP LOCKED`.
 - Runners that call out claim a row by setting `leased_until`: `orders` (expiry), `refund`,
-  `provider_event`, `webhook_delivery`. Purge and cart or quote expiry finish in one transaction
+  `provider_event`, `webhook_endpoint` (one send in flight each). Purge and cart or quote expiry finish in one transaction
   and need no lease.
 - Cascades stay inside one catalogue, people, cart or content parent. Orders, payments and ledgers
   restrict deletion.

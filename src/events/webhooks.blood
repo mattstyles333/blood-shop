@@ -1,0 +1,83 @@
+/// Sends webhooks. No transaction is open while the receiver answers.
+namespace events
+
+/// Sends one delivery of one endpoint and returns 1, or 0 when no endpoint has one due. Several
+/// senders may run: each holds its endpoint, so a slow receiver holds up only its own.
+pub fn send_one(server: http.ServerHandle, settings: Settings) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+    if !settings.webhooks_enabled || server.is_stopping() { return 0u64 }
+    let .Some(t) = claim_endpoint()? else { return 0u64 }
+    let .Some(c) = claim_delivery(t)? else {
+        release_endpoint(t)?
+        return 0u64
+    }
+    // Claimed past the last attempt: the sends before this one never came back.
+    if c.attempt > MAX_ATTEMPTS {
+        record_attempt(t, c, Outcome { status: "failed", wait_minutes: 0i64 }, 0i64, .None)?
+        log_delivery(t, c, "failed", 0u16)
+        return 1u64
+    }
+    let .Some(parcel) = parcel_of(t, c)? else {
+        release_endpoint(t)?
+        return 0u64
+    }
+    let mac = kit.hmac(parcel.secret, signed_text(parcel.at, parcel.body))?
+    if server.is_stopping() {
+        release_endpoint(t)?
+        return 0u64
+    }
+    let code: Option<u16> = send(settings, parcel, signature_header(parcel.at, mac))
+    let outcome = outcome_of(c.attempt, code)
+    let backoff: i64 = if outcome.status == "delivered" { 0i64 } else { endpoint_backoff_minutes(t.failures + 1i64) }
+    let seen: Option<i64> = match code {
+        .Some(status) => .Some(status.to_i64()),
+        .None => .None,
+    }
+    log_delivery(t, c, outcome.status, code ?? 0u16)
+    record_attempt(t, c, outcome, backoff, seen)?
+    1u64
+}
+
+/// IDs, the attempt and the answer: never the address or the body.
+priv fn log_delivery(t: Turn, c: Claim, status: str, code: u16) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"webhook\",\"store\":\"${t.store_id}\",\"event_id\":${c.event_id},\"endpoint\":\"${t.endpoint_id}\",\"attempt\":${c.attempt},\"status\":\"$status\",\"code\":$code}")
+}
+
+/// Whether the address may be called now. Without a proxy the client itself refuses private
+/// addresses as it dials; through a proxy they are looked up here.
+priv fn callable(settings: Settings, url: str, u: http.Url) -> bool needs { http.HostLookup } {
+    if address_fault(url, settings.allow_private) is .Some(_) { return false }
+    if settings.allow_private || settings.proxy.len() == 0u64 { return true }
+    let found: Vec<str> = try { http.HostLookup.resolve(u.host)? } catch { _ => [] }
+    for address in found {
+        if http.is_private(address) { return false }
+    }
+    true
+}
+
+/// The status the receiver answered, or `.None` when it was not called or did not answer.
+priv fn send(settings: Settings, parcel: Parcel, signature: str) -> Option<u16> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let parsed: Option<http.Url> = try { .Some(http.parse_url(parcel.url)?) } catch { _ => .None }
+    let .Some(u) = parsed else { return .None }
+    if !callable(settings, parcel.url, u) { return .None }
+    let proxied = settings.proxy.len() > 0u64 && !settings.allow_private
+    let target: str = if proxied { through_proxy(settings.proxy, u) } else { parcel.url.clone() }
+    // The proxy is a private address spoken to in the clear; the receiver was checked above.
+    let policy = http.ClientFetchConfig {
+        allow_http: proxied || settings.allow_private,
+        allow_private_ips: proxied || settings.allow_private,
+    }
+    provide { http.ClientFetch(policy) } {
+        try {
+            let request = http.ClientRequest.post(target)
+                .with_header("Content-Type", "application/json")?
+                .with_header("Bloodshop-Signature", signature)?
+                .with_text_body(parcel.body.clone())
+                .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 10000u64, total_ms: 10000u64, idle_ms: 5000u64 })
+                .with_max_response_bytes(1048576u64)
+            let reply = http.Client.execute(request)?
+            .Some(reply.status)
+        } catch {
+            _ => .None,
+        }
+    }
+}
