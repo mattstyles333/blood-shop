@@ -30,24 +30,81 @@ pub fn mark_off_side(mut c: Checked, doc: Doc, step: Step) {
     }
 }
 
-/// True when a shown step with no answer leaves the configuration incomplete. A form does when it
+/// Whether a shown step with no answer leaves the configuration incomplete. A form does when it
 /// is required, has a required field for a side in the job, or has an error rule that an empty
-/// form would break, so leaving it out is never better than sending `{}`.
+/// form would break, so leaving it out is never better than sending `{}`. `Unknown` when a value
+/// still to come decides whether such a rule is broken.
 pub fn still_needed(
     mut c: Checked, step: Step, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
-) -> bool {
-    if step.kind != .Form { return needs_answer(step, limits) }
-    if step.required || pd_required(step, limits) { return true }
+) -> Truth {
+    if step.kind != .Form { return Truth.of(needs_answer(step, limits)) }
+    if step.required || pd_required(step, limits) { return .True }
     for field in step.fields {
-        if field_required(step, field, limits) && !holds(c.known.off_side, "${step.id}.${field.id}") { return true }
+        if field_required(step, field, limits) && !holds(c.known.off_side, "${step.id}.${field.id}") { return .True }
     }
     let nothing: Map<str, FieldValue> = Map.new()
     c.known.answers.insert(step.id.clone(), .Filled(nothing))
+    let needed: Truth = .False
     for rule in step.rules {
-        if rule.warning || guard(rule.when, c.known, facts) != .True { continue }
-        if eval(rule.require.expr, c.known, facts, .Requirement) == .False { return true }
+        if rule.warning { continue }
+        let applies: Truth = match rule.when {
+            .Some(when) => eval(when.expr, c.known, facts, .Awaiting),
+            .None => .True,
+        }
+        // A blank in the empty form is unknown too, but breaks nothing: only a value to come does.
+        if applies == .Unknown && !waits_for(rule.when, c.known) { continue }
+        if applies != .True && applies != .Unknown { continue }
+        let met: Truth = eval(rule.require.expr, c.known, facts, .Requirement)
+        if applies == .True && met == .False { return .True }
+        if met == .False || (met == .Unknown && reads_to_come(rule.require.expr, c.known)) { needed = .Unknown }
     }
+    needed
+}
+
+/// True when the condition reads a step whose answer is still to come.
+priv fn waits_for(cond: Option<Cond>, known: Known) -> bool {
+    match cond {
+        .Some(c) => reads_to_come(c.expr, known),
+        .None => false,
+    }
+}
+
+priv fn to_come(known: Known, step: str) -> bool {
+    match known.answers.get_view(step) {
+        .Some(answer) => answer is .Deferred || answer is .Pending,
+        .None => false,
+    }
+}
+
+priv fn operand_to_come(x: Operand, known: Known) -> bool {
+    let paths: Vec<Path> = match x {
+        .Number(_) => return false,
+        .Sum(terms) => terms,
+        .AbsDiff(terms) => terms,
+    }
+    for p in paths { if to_come(known, p.step) { return true } }
     false
+}
+
+priv fn reads_to_come(e: Expr, known: Known) -> bool {
+    match e {
+        .Chosen { step, .. } => to_come(known, step),
+        .Answered(step) => to_come(known, step),
+        .Product { .. } => false,
+        .Present { step, .. } => to_come(known, step),
+        .Gte { step, .. } => to_come(known, step),
+        .Lte { step, .. } => to_come(known, step),
+        .Compare { left, right, .. } => operand_to_come(left, known) || operand_to_come(right, known),
+        .All(parts) => {
+            for p in parts { if reads_to_come(p, known) { return true } }
+            false
+        },
+        .Any(parts) => {
+            for p in parts { if reads_to_come(p, known) { return true } }
+            false
+        },
+        .Not(parts) => reads_to_come(parts[0], known),
+    }
 }
 
 pub fn check_rules(
