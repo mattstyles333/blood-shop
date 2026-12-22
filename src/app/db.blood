@@ -12,13 +12,14 @@ pub struct Slots {
     /// The `set` statements a new backend runs.
     pub settings: str,
     pub free: std.sync.Mutex<Vec<u64>>,
-    /// Backends that have their settings, as slot and process ID.
-    pub known: std.sync.Mutex<Vec<u64>>,
+    /// Per slot, how many connections its pool had opened when they last got their settings.
+    pub settled: std.sync.Mutex<Vec<u64>>,
 }
 
 pub fn open_slots(config: Config) -> Slots needs { std.sys.Net, std.sys.Poll } fails { Stop } {
     let pools: Vec<sql.pg.Pool> = []
     let free: Vec<u64> = []
+    let settled: Vec<u64> = []
     for i in 0u64..config.workers {
         match (try open_pool(config, PER_SLOT)) {
             .Ok(pool) => pools.push(move pool),
@@ -28,12 +29,13 @@ pub fn open_slots(config: Config) -> Slots needs { std.sys.Net, std.sys.Poll } f
             },
         }
         free.push(i)
+        settled.push(0u64)
     }
     Slots {
         pools,
         settings: "set statement_timeout = ${config.statement_timeout_ms}; set lock_timeout = ${config.lock_timeout_ms}; set idle_in_transaction_session_timeout = ${config.idle_tx_timeout_ms}",
         free: std.sync.Mutex.new(free),
-        known: std.sync.Mutex.new([]),
+        settled: std.sync.Mutex.new(settled),
     }
 }
 
@@ -43,9 +45,9 @@ pub fn close_pools(move pools: Vec<sql.pg.Pool>) needs { std.sys.Net, std.sys.Po
 
 /// Closes every connection.
 pub fn close_slots(move slots: Slots) needs { std.sys.Net, std.sys.Poll } {
-    let Slots { pools, settings: _, free, known } = move slots
+    let Slots { pools, settings: _, free, settled } = move slots
     let _ = std.sync.Mutex.into_inner<Vec<u64>>(move free)
-    let _ = std.sync.Mutex.into_inner<Vec<u64>>(move known)
+    let _ = std.sync.Mutex.into_inner<Vec<u64>>(move settled)
     close_pools(move pools)
 }
 
@@ -60,23 +62,19 @@ pub fn give_slot(slots: Slots, slot: u64) {
     std.sync.Mutex.with<Vec<u64>, ()>(slots.free, |mut free: Vec<u64>| { free.push(slot) })
 }
 
-priv fn known(slots: Slots, backend: u64) -> bool {
-    let out = false
-    std.sync.Mutex.with<Vec<u64>, ()>(slots.known, |mut held: Vec<u64>| { out = held.contains(backend) })
+priv fn settled_at(slots: Slots, slot: u64) -> u64 {
+    let out: u64 = 0u64
+    std.sync.Mutex.with<Vec<u64>, ()>(slots.settled, |mut held: Vec<u64>| { out = held[slot] })
     out
 }
 
-priv fn remember(slots: Slots, backend: u64) {
-    std.sync.Mutex.with<Vec<u64>, ()>(slots.known, |mut held: Vec<u64>| { held.push(backend) })
+priv fn mark_settled(slots: Slots, slot: u64, made: u64) {
+    std.sync.Mutex.with<Vec<u64>, ()>(slots.settled, |mut held: Vec<u64>| { held[slot] = made })
 }
 
-/// Sets the timeouts on a leased connection if it is new. Costs nothing otherwise.
-priv fn settle(slots: Slots, slot: u64, mut lease: sql.pg.Lease) -> bool needs { std.sys.Net, std.sys.Poll } {
-    let backend = (slot << 32u64) | lease.conn.backend_pid().to_u64()
-    if known(slots, backend) { return true }
+priv fn set_timeouts(slots: Slots, mut lease: sql.pg.Lease) -> bool needs { std.sys.Net, std.sys.Poll } {
     try {
         let _ = lease.conn.simple_query(slots.settings)?
-        remember(slots, backend)
         true
     } catch {
         _ => false,
@@ -96,10 +94,18 @@ pub fn ready_slot(slots: Slots, slot: u64) -> bool needs { std.sys.Net, std.sys.
                 fail e
             },
         }
-        let a = settle(slots, slot, mut first)
-        let b = settle(slots, slot, mut second)
+        // The pool counts every connection it opens, and both of them are in hand here.
+        let made = pool.stats().misses
+        if made == settled_at(slots, slot) {
+            pool.release(move first)
+            pool.release(move second)
+            return true
+        }
+        let a = set_timeouts(slots, mut first)
+        let b = set_timeouts(slots, mut second)
         if a { pool.release(move first) } else { pool.discard(move first) }
         if b { pool.release(move second) } else { pool.discard(move second) }
+        if a && b { mark_settled(slots, slot, made) }
         a && b
     } catch {
         _ => false,
