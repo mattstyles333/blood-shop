@@ -40,7 +40,45 @@ pub enum FulfilmentStatus {
 pub struct ChosenShipping {
     pub code: str,
     pub name: str,
+    pub min_days: Option<i64> = .None,
+    pub max_days: Option<i64> = .None,
     pub arrives: Option<Arrives> = .None,
+}
+
+/// Why an order was cancelled (contract section 19).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum CancelReason {
+    Expired
+    Shopper
+    Staff
+    Reopened
+}
+
+/// Where a refund goes (contract section 19, `refunds[]`).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum RefundTarget {
+    Original
+    StoreCredit
+}
+
+/// Whether a refund has arrived; a failed one is not shown.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum RefundStatus {
+    Pending
+    Done
+}
+
+/// One refund of an order (contract section 19, `refunds[]`).
+@derive(Eq, std.Json)
+pub struct Refund {
+    pub amount: Option<Money> = .None,
+    pub to: RefundTarget,
+    pub status: RefundStatus,
+    /// RFC 3339 with the shop's offset.
+    pub created_at: str,
 }
 
 /// Store credit on an order or quote, for its owner only (contract section 19).
@@ -65,7 +103,7 @@ pub struct Shipment {
     pub carrier: Option<str> = .None,
     pub tracking_number: Option<str> = .None,
     pub tracking_url: Option<str> = .None,
-    /// RFC 3339.
+    /// RFC 3339 with the shop's offset.
     pub shipped_at: str,
     pub lines: Vec<Quantity> = [],
 }
@@ -111,7 +149,7 @@ pub struct Intake {
     pub tracking_number: Option<str> = .None,
     pub tracking_url: Option<str> = .None,
     pub label_url: Option<str> = .None,
-    /// RFC 3339.
+    /// RFC 3339 with the shop's offset.
     pub received_at: Option<str> = .None,
 }
 
@@ -145,10 +183,11 @@ pub struct Order {
     /// Null until the order is placed.
     pub number: Option<str> = .None,
     pub status: OrderStatus,
+    pub cancel_reason: Option<CancelReason> = .None,
     pub payment_status: OrderPaymentStatus,
     pub fulfilment_status: FulfilmentStatus,
     pub being_checked: bool,
-    /// RFC 3339, as every time here.
+    /// RFC 3339 with the shop's offset, as every time here.
     pub created_at: str,
     pub placed_at: Option<str> = .None,
     pub payment_due_at: Option<str> = .None,
@@ -169,6 +208,9 @@ pub struct Order {
     pub lines: Vec<Line> = [],
     pub totals: Totals,
     pub tax_included: bool,
+    /// The market shows amounts only to someone signed in or approved and this caller is not:
+    /// every amount is null. When false, a null amount is on request or not known yet.
+    pub prices_hidden: bool,
     pub taxes: Vec<Tax> = [],
     pub tax_estimated: bool,
     pub tax_exempt: bool,
@@ -177,6 +219,7 @@ pub struct Order {
     pub discounts: Vec<Discount> = [],
     pub credit: Option<OrderCredit> = .None,
     pub refunded: Option<Money> = .None,
+    pub refunds: Vec<Refund> = [],
     pub shipments: Vec<Shipment> = [],
     pub returns: Vec<Return> = [],
     pub intakes: Vec<Intake> = [],
@@ -232,7 +275,7 @@ pub struct Quote {
     pub id: str,
     pub number: str,
     pub status: QuoteState,
-    /// RFC 3339.
+    /// RFC 3339 with the shop's offset.
     pub created_at: str,
     pub expires_at: Option<str> = .None,
     pub ended_at: Option<str> = .None,
@@ -246,6 +289,9 @@ pub struct Quote {
     pub lines: Vec<Line> = [],
     pub totals: Totals,
     pub tax_included: bool,
+    /// The market shows amounts only to someone signed in or approved and this caller is not:
+    /// every amount is null. When false, a null amount is on request or not known yet.
+    pub prices_hidden: bool,
     pub taxes: Vec<Tax> = [],
     pub tax_estimated: bool,
     pub tax_exempt: bool,

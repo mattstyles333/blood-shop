@@ -144,8 +144,8 @@ server: a test that touches a database, network or clock is never cached.
 ```blood
 namespace note
 
-pub fn note_faults(input: NoteInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn note_faults(input: NoteInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if input.text.len() == 0u64 { faults.push(kit.field_error("text", "required", "Write something.")) }
     faults
 }

@@ -1,4 +1,4 @@
-import type { FieldError, Problem, ProblemCode } from "./generated/types.ts";
+import type { ProblemField, Problem, ProblemCode } from "./generated/types.ts";
 
 /**
  * A refusal. Switch on `code`; `fix` says what to do about it.
@@ -12,7 +12,7 @@ export class ShopProblem extends Error {
   readonly detail: string;
   readonly fix: string;
   /** The refused fields, each with its path, for example `lines[0].answers.sphere`. */
-  readonly fields: FieldError[];
+  readonly fields: ProblemField[];
   readonly requestId: string;
   /** The key this write was sent with: repeat the call with it, not to do the work twice. */
   readonly idempotencyKey: string | undefined;
