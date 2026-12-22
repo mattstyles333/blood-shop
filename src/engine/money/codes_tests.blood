@@ -1,0 +1,103 @@
+/// Discounts with several codes, and the currency a discount's amounts need.
+namespace engine
+
+fn money_coded(id: str, code: str, value: i64) -> Discount {
+    let d = money_stacking(id, .Amount, value)
+    d.code = .Some(code.clone())
+    d
+}
+
+/// One line of 1000 at 0% with nothing to deliver, the entries `discounts` and their codes.
+fn money_codes(move discounts: Vec<Discount>, move codes: Vec<str>) -> CartFacts {
+    let c = money_cart(false, [money_item("a", 1000, 1, "zero")])
+    c.lines[0].ships = false
+    c.discounts = discounts
+    c.codes = codes
+    c
+}
+
+/// `total`, the applied codes (`+code`) and the refused ones (`-code:reason`).
+fn money_used(facts: CartFacts) -> str fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    let r = total_cart(facts)?
+    let out: str = "${r.total}"
+    for a in r.discounts {
+        out.push(" +${a.code ?? "?"}")
+    }
+    for d in r.refused {
+        let why: str = match d.reason { .NotCombinable => "not_combinable", .UsedUp => "used_up", .NotFound => "not_found", .WrongCurrency => "wrong_currency", .WouldCostMore => "would_cost_more", _ => "other" }
+        out.push(" -${d.code ?? "?"}:$why")
+    }
+    out
+}
+
+test "two codes of one discount count once, for the code entered first" {
+    let d: Vec<Discount> = [money_coded("d", "ONE", 100), money_coded("d", "TWO", 100)]
+    assert money_used(money_codes(d, ["TWO", "ONE"]))? == "900 +TWO -ONE:not_combinable"
+}
+
+test "a used up code leaves another code of the same discount working" {
+    let spent = money_coded("d", "ONE", 100)
+    spent.usage_limit = .Some(1)
+    spent.used = 1
+    let d: Vec<Discount> = [spent, money_coded("d", "TWO", 100)]
+    assert money_used(money_codes(d, ["ONE", "TWO"]))? == "900 +TWO -ONE:used_up"
+}
+
+test "the same code given twice is listed once" {
+    let d: Vec<Discount> = [money_coded("d", "ONE", 100), money_coded("d", "ONE", 100)]
+    assert money_used(money_codes(d, ["ONE"]))? == "900 +ONE"
+}
+
+test "another code of a discount that does not combine changes nothing" {
+    let a = money_coded("d", "ONE", 100)
+    a.combines = false
+    let b = money_coded("d", "TWO", 100)
+    b.combines = false
+    assert money_used(money_codes([a, b], ["ONE", "TWO"]))? == "900 +ONE -TWO:not_combinable"
+}
+
+test "another code of a discount that would cost more says so too" {
+    // goods 1000 reach free delivery, 500 otherwise: 100 off would cost 1400 against 1000
+    let facts = money_codes([money_coded("d", "ONE", 100), money_coded("d", "TWO", 100)], ["ONE", "TWO"])
+    facts.lines[0].ships = true
+    facts.zones = money_delivery(500, .Some(1000))
+    assert money_used(facts)? == "1000 -ONE:would_cost_more -TWO:would_cost_more"
+}
+
+test "a discount with a least spend and no currency is refused" {
+    let d = money_off("d", .Percent, 1000)
+    d.currency = .None
+    d.min_subtotal = .Some(500)
+    d.code = .Some("ONE")
+    assert money_used(money_codes([d], ["ONE"]))? == "1000 -ONE:wrong_currency"
+}
+
+/// Entering one more code, whether of a new discount or one already entered, never costs more.
+fn money_another_code(mut t: std.Tape) -> bool fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    let facts = money_random_cart(mut t)
+    if facts.discounts.is_empty() { return true }
+    for i in 0..facts.discounts.len() {
+        facts.discounts[i].code = .Some("c$i")
+        facts.codes.push("c$i")
+    }
+    let before = total_cart(facts)?
+    let same: u64 = t.pick(facts.discounts.len())
+    let again = money_random_discount(mut t, "x", 100)
+    if t.pick(2) == 0 {
+        let d = facts.discounts[same].id.clone()
+        again = money_off(d, facts.discounts[same].kind, facts.discounts[same].value)
+        again.combines = facts.discounts[same].combines
+        again.min_quantity = facts.discounts[same].min_quantity
+        again.applies_to = facts.discounts[same].applies_to.clone()
+    }
+    let new_id: bool = again.id == "x"
+    again.code = .Some("more")
+    facts.discounts.push(again)
+    if t.pick(2) == 0 { facts.codes.push("more") } else { facts.codes = ["more"]; for i in 0..facts.discounts.len() - 1 { facts.codes.push("c$i") } }
+    let after = total_cart(facts)?
+    if new_id { after.total <= before.total } else { after.total == before.total }
+}
+
+test "a second code of the same discount changes no total and a new one never raises it" {
+    verify.property(seed: 9, trials: 400) { mut t => try { money_another_code(mut t)? } catch { _ => false } }
+}
