@@ -229,40 +229,44 @@ service has no such function. The handler uses `kit.tx`:
 ```
 
 ```blood
-/// First transaction: claim the work, so that a crash after it leaves a state that can be resumed.
-priv fn start_pay(tx: u64, id: str) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// First transaction: the row and, with it, the key. No provider has been called yet.
+priv fn start_refund(tx: u64, store: str, payment: str, amount: i64, key: str) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
-            let n = sql"update payment set state = 'pending' where id = $id and state <> 'paid'".exec()?
-            if n == 0i64 { return .Err(kit.refuse("conflict", "Nothing to pay.")) }
-            .Ok(n)
+            // Lock the order and payment, and check the amount still left, here.
+            let id = sql"insert into refund (store_id, payment_id, order_id, amount, idempotency_key)
+                select store_id, id, order_id, ${amount}, ${key} from payment where store_id = ${store} and id = ${payment}
+                returning id".scalar<str>()?
+            kit.Ctx.made(id)
+            .Ok(id)
         } catch {
             e => .Err(kit.db_error(e)),
         }
     }
 }
 
-/// Second transaction: the world moved on while the provider answered, so look again under the lock.
-priv fn finish_pay(tx: u64, id: str) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// Second transaction: only a row still pending is written, so two requests cannot both finish it.
+priv fn finish_refund(tx: u64, store: str, id: str, reference: str) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
-            let state = sql"select state from payment where id = $id for update".scalar<str>()?
-            if state != "pending" { return .Err(kit.refuse("conflict", "The payment changed while the provider answered.")) }
-            let _ = sql"update payment set state = 'paid' where id = $id".exec()?
-            .Ok("paid")
+            .Ok(sql"update refund set status = 'done', provider_ref = ${reference}
+                where store_id = ${store} and id = ${id} and status = 'pending'".exec()?)
         } catch {
             e => .Err(kit.db_error(e)),
         }
     }
 }
 
-// In the layer:
-    fn orders_pay(id: str) -> Paid fails { http.Answered } {
-        let _ = kit.tx { tx => start_pay(tx, id) }?
-        // Call the provider here: no transaction is open, and no lock is held.
-        let state = kit.tx { tx => finish_pay(tx, id) }?
-        Paid { id: id.clone(), state }
+// In the layer, after the access checks:
+    let key = kit.need_key()?
+    let id: str = match kit.replay() {
+        .Some(made) => made.clone(),
+        .None => kit.tx { tx => try start_refund(tx, store, payment, amount, key) }?,
     }
+    // First run or repeat: finish what is unfinished. If the row is still `pending`, call the
+    // provider with the refund ID as its key (no transaction is open, no lock is held), then
+    // `kit.tx { tx => try finish_refund(tx, store, id, reference) }?`.
+    read_refund(store, id)?
 ```
 
 A process that dies between the two keeps the first commit, so there must be a way to resume or
@@ -402,8 +406,10 @@ validate, so check the value in `logic`.
 
 ## Idempotency keys
 
-The server takes `Idempotency-Key` on every POST made with a key, except sign-in and `configure`
-(`kit.takes_key`). A handler that makes something does two things:
+The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
+(`kit.takes_key`) and a POST whose doc comment says `Reads only.`. A key is 16 to 200 visible ASCII
+characters; a header that is empty or not that is 422, never ignored. A handler that makes something
+does two things:
 
 ```text
 if kit.replay() is .Some(id) { return read_it(id)? }   // after the access checks, before any state check
@@ -412,19 +418,47 @@ kit.Ctx.made(id)                                       // in the transaction tha
 ```
 
 - The row is completed in that same transaction (the server's, or the `kit.tx` of an `own_tx`
-  operation), so the work and the key are saved together or not at all. A repeat gets `.Some(id)`
-  and builds the reply again from the resource: it is the current state, and a holder token in it
-  is the same as before. No reply body and no token is stored.
-- **Every POST that takes a key does both**, also one that only acts on a resource: it names that
-  resource. A keyed call whose handler did not ask `replay()` or named nothing is answered
-  `internal` and rolled back.
-- In an `own_tx` operation, write only inside `kit.tx`: a write outside it is committed before the
-  server can check the key. Work committed before `made` can run again after a later refusal, a
-  crash or a run over 60 seconds, so make those steps safe to resume.
-- A refusal is never stored: the key is free again. In an `own_tx` operation, call `made` in the
-  last transaction that can still refuse; what was saved with the key is replayed.
+  operation), so the work and the key are saved together or not at all. A repeat gets `.Some(id)`,
+  runs the access checks again and builds the reply from the resource as it is now; a holder token
+  in it is the same as before. No key, reply body or token is stored, only hashes.
+- **Every POST that takes a key does both**, also one that only acts on a resource. It names what it
+  made: a refund names the refund, not the order.
+- In a wrapped handler, one that did not ask or named nothing is answered `internal` and rolled back.
+- In an `own_tx` operation, `kit.tx` refuses before its body when `replay()` was not asked. A success
+  that recorded nothing is answered `internal` and **keeps the key** for 24 hours (repeats get
+  `idempotency_in_flight`), because what it wrote cannot be taken back.
+- **`own_tx` with a provider: call `made` in the transaction that creates the row, before any
+  provider call**, never in the one after it. A replay then **resumes** what is unfinished for that
+  row, with the same provider key (the row's ID). It never only reads: a checkout that died before
+  the provider call would poll for ever. The repeat can run while the first call still does, so the
+  provider key and a conditional write must make both safe. See the example above.
+- Write only inside `kit.tx`. Work committed by an earlier transaction than the one with `made` can
+  run again after a later refusal, a crash or a run over 60 seconds: make it safe to resume.
+- A refusal is never stored: before `made` is committed, the key is free again.
+- `kit.need_key()?` gives the SHA-256 of the key, also on a repeat, for an operation that must have
+  one (422 without) and stores it.
+- What may no longer be handed to whoever holds the key is `kit.key_mismatch()`. **`carts.create`**:
+  without a holder token the key is shared by everyone using the publishable key, so a replay must
+  not return a cart that has since got a customer, an email or an address.
 - The same key with another path, query or body is 409 `idempotency_mismatch`. While the first
   call runs it is 409 `idempotency_in_flight` with `Retry-After`. A claim left by a crash is free
   after 60 seconds. Keys are kept 24 hours.
-- A key belongs to the store, the operation and the holder: the cart, order, quote or customer
-  token, else the API key. `carts.create` needs a key of 16 characters or more.
+- A key belongs to the store, the operation and the holder: the cart, order, quote or customer token
+  **that the route takes** (always the API key under `/v1/admin`), else the API key.
+
+### Checkout
+
+- Ask `kit.replay()` before the cart checks: a finished checkout has a completed cart.
+- `kit.Ctx.made(order)` in the transaction that writes the order, also on the path where the cart
+  was already completed and the existing order is returned.
+- On a replay, resume a `created` payment under the same payment ID, and only while the order is
+  still payable.
+- Write `provider_ref` conditionally (`where provider_ref is null`), so that the first answer stays.
+
+### Purge
+
+Rows older than 24 hours are no longer used. The runner (slice d12) deletes them:
+
+```sql
+DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
+```

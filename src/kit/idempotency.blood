@@ -1,5 +1,5 @@
 /// Idempotency keys (contract section 3). The row holds hashes and the ID of what was made, never
-/// a body or a token.
+/// a key, a body or a token.
 namespace kit
 
 /// A key this request holds until it records what it made, or lets go.
@@ -8,6 +8,7 @@ pub struct Claim {
     pub operation: str,
     /// SHA-256 of the holder token, or of the API key when there is none, in hex.
     pub holder: str,
+    /// SHA-256 of the `Idempotency-Key`, in hex.
     pub key: str,
     /// Its 60 s lease, which tells this claim from one that took it over.
     pub lease: str,
@@ -25,20 +26,25 @@ pub enum Claimed {
 }
 
 /// Whether a POST on this route takes a key at all: a provider sends none of ours, a sign-in
-/// cannot be replayed and `configure` saves nothing. The one rule, for the server and the spec.
+/// cannot be replayed, and `configure` and MCP (`/mcp`) are not writes of their own. Another POST
+/// that only reads says so in its doc comment (`reads_only`). The one rule, for server and spec.
 pub fn takes_key(path: str) -> bool {
-    !kit.keyless(path) && !path.starts_with("/v1/auth/") && !path.ends_with("/configure")
+    !kit.keyless(path) && !path.starts_with("/v1/auth/") && !path.ends_with("/configure") && !path.ends_with("/mcp")
 }
 
-/// Why a key cannot be used.
-pub fn key_fault(operation: str, key: str) -> Option<str> {
+/// Whether an operation's doc comment says `Reads only.`: a POST that writes nothing.
+pub fn reads_only(doc: str) -> bool {
+    (try doc.find("Reads only.")).ok() is .Some(_)
+}
+
+/// Why a key cannot be used: it is 16 to 200 visible ASCII characters.
+pub fn key_fault(key: str) -> Option<str> {
+    let fault: str = "Use 16 to 200 visible ASCII characters."
     let bytes: [u8] = key
-    if bytes.len > 255u64 { return .Some("Use at most 255 characters.") }
+    if bytes.len < 16u64 || bytes.len > 200u64 { return .Some(fault) }
     for i in 0u64..bytes.len {
-        if bytes[i] < ' ' || bytes[i] > '~' { return .Some("Use printable ASCII only.") }
+        if bytes[i] < '!' || bytes[i] > '~' { return .Some(fault) }
     }
-    // Nothing else tells two strangers' new carts apart.
-    if operation == "carts.create" && bytes.len < 16u64 { return .Some("Use at least 16 characters for a new cart.") }
     .None
 }
 
@@ -107,6 +113,37 @@ pub fn release(held: Claim) needs { sql.Db } fails { sql.Error } {
 ///
 /// `if kit.replay() is .Some(id) { return rebuild(id)? }`
 pub fn replay() -> Option<str> needs { kit.Ctx } { kit.Ctx.replay() }
+
+/// The SHA-256 of this request's `Idempotency-Key`, in hex, for a domain that must have one and
+/// stores it beside what it made. Also there on a repeat. 422 when none was sent.
+pub fn need_key() -> str needs { kit.Ctx } fails { http.Answered } {
+    let key: str = kit.Ctx.held().key.clone()
+    if key.len() == 0u64 {
+        let p = kit.problem("invalid_input", "This operation needs an Idempotency-Key.")
+        p.fields.push(kit.field_error("Idempotency-Key", "required", "Send a random key of 16 characters or more."))
+        fail http.Answered { answer: kit.problem_response(p) }
+    }
+    key
+}
+
+/// The key was used, and what it made may no longer be handed out to whoever sends it: answer this.
+pub fn key_mismatch() -> http.Answered {
+    kit.refuse("idempotency_mismatch", "This Idempotency-Key was used for a different request.")
+}
+
+/// Keeps a claim for as long as keys are kept: its work may be committed, so no repeat may run it.
+pub fn keep(held: Claim) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update idempotency set leased_until = created_at + interval '24 hours'
+        where store_id = ${held.store_id} and operation = ${held.operation} and holder_hash = decode(${held.holder}, 'hex')
+            and key = ${held.key} and state = 'in_flight' and leased_until = ${held.lease}::timestamptz".exec()?
+}
+
+/// For an `own_tx` handler that succeeded without asking `kit.replay()` or naming what it made:
+/// what it wrote cannot be taken back.
+pub fn unrecorded() -> http.Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"idempotency\",\"error\":\"an own_tx handler recorded nothing; the key is kept\"}")
+    kit.problem_response(kit.problem("internal", "The request may have been carried out. Do not send it again: check its result."))
+}
 
 /// For a handler that does not ask `kit.replay()` or does not name what it made: a repeat would do
 /// the work twice, so the work is refused.

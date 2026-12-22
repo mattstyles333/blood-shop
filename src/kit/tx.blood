@@ -11,8 +11,9 @@ namespace kit
 pub fn tx<T>(
     body: |u64| -> Result<T, http.Answered> from { body },
 ) -> T needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
-    // A repeat of a finished request, in a handler that did not ask: refused before any work.
-    if !kit.Ctx.asked() && kit.Ctx.held().done.len() > 0u64 { fail http.Answered { answer: unasked() } }
+    // Under a key, first run or repeat, a handler that did not ask `kit.replay()` gets no work done.
+    let held = kit.Ctx.held()
+    if !kit.Ctx.asked() && (held.claim is .Some(_) || held.done.len() > 0u64) { fail http.Answered { answer: unasked() } }
     let left: u64 = 3u64
     loop {
         kit.Ctx.clear_busy()
@@ -63,7 +64,6 @@ priv fn record_made(tx: u64) -> Result<bool, http.Answered> needs { sql.Db, sql.
     let .Some(claim) = kit.Ctx.held().claim else { return .Ok(false) }
     let made = kit.Ctx.resource_made()
     if made.len() == 0u64 || kit.Ctx.recorded() { return .Ok(false) }
-    if !kit.Ctx.asked() { return .Err(http.Answered { answer: unasked() }) }
     provide { sql.InTx(tx) } {
         try {
             if !complete(claim, made, 200u16)? { return .Err(http.Answered { answer: in_flight() }) }
