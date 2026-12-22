@@ -80,7 +80,7 @@ pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.L
 
 priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Choice {
     check_object(mut f, v, path, [
-        "id", "label", "help", "media", "when", "price", "status", "charge", "included_when", "lead_days",
+        "id", "label", "help", "media", "when", "price", "status", "charge", "included_when", "unavailable", "unavailable_message", "default", "lead_days",
     ])
     let id: str = required_text(mut f, v, path, "id")
     if !id.is_empty() && !valid_id(id, true) {
@@ -99,8 +99,25 @@ priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step
         status: read_status(mut f, v, path),
         charge: read_charge(mut f, v, path),
         included_when: read_cond(mut f, v, path, "included_when", steps),
+        unavailable: read_reason(mut f, v, path, "unavailable"),
+        unavailable_message: read_reason(mut f, v, path, "unavailable_message"),
+        preselect: match member(v, "default") {
+            .Some(x) => x.to_owned(),
+            .None => std.json.Value.Null,
+        },
         lead_days: read_lead(mut f, v, path),
     }
+}
+
+/// The sentence in member `key`, if there is one.
+priv fn read_reason(mut f: Faults, v: std.json.Value, path: str, key: str) -> Option<str> {
+    if member(v, key).is_none() { return .None }
+    let text: str = text_at(mut f, v, path, key, 300)
+    if text.is_empty() {
+        f.add("$path.$key", "required", "Give the reason to show.")
+        return .None
+    }
+    .Some(text)
 }
 
 priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {

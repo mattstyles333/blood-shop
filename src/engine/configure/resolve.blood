@@ -47,8 +47,13 @@ pub struct ResolvedOption {
     pub price: Option<ResolvedPrice>,
     /// False when this product or caller cannot choose it.
     pub available: bool,
-    /// `step_unavailable`, `removed_for_product` or `unpriced` when not available.
+    /// `step_unavailable`, `removed_for_product`, `unavailable` or `unpriced` when not available.
     pub unavailable_reason: Option<str>,
+    /// What to tell the shopper when it is not available or `when` rules it out; `null` leaves the
+    /// wording to the storefront.
+    pub unavailable_message: Option<str>,
+    /// `true` or a condition: preselect it, the first that holds in a choice step. `null` if not.
+    pub default: std.json.Value,
     /// Extra days this choice needs.
     pub lead_days: Option<engine.LeadDays>,
 }
@@ -270,12 +275,20 @@ priv fn option_of(
         .Some("step_unavailable")
     } else if is_removed(limits, step.id, o.id) {
         .Some("removed_for_product")
+    } else if greyed_out(step.id, o, limits).is_some() {
+        .Some("unavailable")
     } else if price is .Some(p) && p.status == .Unpriced {
         .Some("unpriced")
     } else {
         .None
     }
+    let message: Option<str> = match greyed_out(step.id, o, limits) {
+        .Some(text) => .Some(text),
+        .None => o.unavailable_message.clone(),
+    }
     ResolvedOption {
+        unavailable_message: message,
+        default: if reason.is_none() { o.preselect.clone() } else { std.json.Value.Null },
         id: o.id.clone(),
         label: o.label.clone(),
         help: o.help.clone(),
@@ -402,9 +415,14 @@ priv fn split_key(ids: Vec<Map<str, bool>>, at: u64, rest: str, chosen: Vec<str>
 }
 
 /// True when the product offers every option of the combination.
-priv fn offered(t: Table, at: Vec<str>, limits: engine.ConfiguratorLimits) -> bool {
+priv fn offered(doc: Doc, t: Table, at: Vec<str>, limits: engine.ConfiguratorLimits) -> bool {
     for i in 0..at.len() {
         if is_removed(limits, t.keys[i], at[i]) { return false }
+        if find_step(doc.steps, t.keys[i]) is .Some(s) {
+            if find_choice(doc.steps[s].options, at[i]) is .Some(o) {
+                if greyed_out(t.keys[i], doc.steps[s].options[o], limits).is_some() { return false }
+            }
+        }
     }
     true
 }
@@ -420,7 +438,7 @@ priv fn rows_of(
     let prefix: str = "tables.${t.id}."
     for r in t.rows {
         seen.insert(std.text.join(r.at.clone(), " "), true)
-        if !offered(t, r.at, limits) { continue }
+        if !offered(doc, t, r.at, limits) { continue }
         let key: str = "$prefix${std.text.join(r.at.clone(), ".")}"
         let status: Option<Ask> = if r.on_request { .Some(.OnRequest) } else { .None }
         if price_of(key, r.price, status, t.charge, facts, prices) is .Some(price) {
@@ -438,7 +456,7 @@ priv fn rows_of(
         let chosen: Vec<str> = []
         split_key(ids, 0, key[prefix.len()..].clone(), chosen, mut found)
         for at in found {
-            if seen.contains(std.text.join(at.clone(), " ")) || !offered(t, at, limits) { continue }
+            if seen.contains(std.text.join(at.clone(), " ")) || !offered(doc, t, at, limits) { continue }
             if price_of(key, .None, .None, t.charge, facts, prices) is .Some(price) {
                 rows.push(ResolvedRow { at: at.clone(), price: move price })
             }

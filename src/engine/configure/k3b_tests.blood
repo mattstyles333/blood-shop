@@ -116,3 +116,30 @@ test "PD may be required, optional or none: AO measures a blank PD itself" {
     assert problems(limited(pd_doc("optional"), need, blank)) == "[rule_failed answers.rx]"
     assert problems(limited(pd_doc("optional"), need, r#"{}"#)) == "[required answers.rx]"
 }
+
+const GREY: str = r#"{"steps":[{"id":"tint","label":"T","kind":"choice","required":true,"options":[{"id":"grey","label":"Grey","default":true},{"id":"flex","label":"Super Flex","unavailable":"Not made at the moment."},{"id":"blue","label":"Blue","when":{"product":["index","1.5"]},"unavailable_message":"Not on 1.67 lenses."},{"id":"none","label":"None","default":{"product":["rim","rimless"]}}]}]}"#
+
+test "an option can be shown as not available with its reason, and is refused with it" {
+    let doc = doc_of(GREY)
+    let c = run(doc, facts("GBP", 100, 1), r#"{"tint":"flex"}"#)
+    assert c.problems[0].code == "not_available" && c.problems[0].message == "Not made at the moment."
+    let limited_ = limited(doc, r#"{"unavailable_options":{"tint":{"grey":"Too curved for this frame."}}}"#, r#"{"tint":"grey"}"#)
+    assert limited_.problems[0].message == "Too curved for this frame." && !limited_.valid
+    assert misfit(doc, r#"{"unavailable_options":{"tint":{"pink":"x"}}}"#) == "[limits.unavailable_options.tint[0] unknown_id]"
+}
+
+test "an option ruled out by its when or by a limit says its unavailable_message" {
+    let doc = doc_of(GREY)
+    let c = run(doc, facts("GBP", 100, 1), r#"{"tint":"blue"}"#)
+    assert c.problems[0].code == "not_applicable" && c.problems[0].message == "Not on 1.67 lenses."
+    let gone = limited(doc, r#"{"remove_options":{"tint":["blue"]}}"#, r#"{"tint":"blue"}"#)
+    assert gone.problems[0].code == "not_available" && gone.problems[0].message == "Not on 1.67 lenses."
+}
+
+test "a default is advice: true or a condition, carried to the storefront and never answered" {
+    let doc = doc_of(GREY)
+    let tree: str = resolved(doc, engine.PriceMap.new())
+    assert tree.contains("\"default\":true") && tree.contains("\"default\":{\"product\":[\"rim\",\"rimless\"]}")
+    assert problems(run(doc, facts("GBP", 100, 1), r#"{}"#)) == "[required answers.tint]"
+    assert faults_of(GREY.replace("\"label\":\"Super Flex\"", "\"label\":\"F\",\"default\":true")) == "[steps[0].options invalid_value]"
+}

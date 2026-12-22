@@ -89,6 +89,17 @@ pub fn is_removed(limits: engine.ConfiguratorLimits, step: str, option: str) -> 
     }
 }
 
+/// Why the option is shown as not available: the product's reason, else the document's.
+pub fn greyed_out(step: str, option: Choice, limits: engine.ConfiguratorLimits) -> Option<str> {
+    if limits.unavailable_options.get_view(step) is .Some(reasons) {
+        if reasons.get_view(option.id) is .Some(reason) { return .Some(reason.to_owned()) }
+    }
+    match option.unavailable {
+        .Some(reason) => .Some(reason.clone()),
+        .None => .None,
+    }
+}
+
 /// True when the catalogue's price is below zero, or it gave none and the document prices this only
 /// in other currencies.
 pub fn unpriced(price: Option<DocPrice>, key: str, facts: engine.ProductFacts, prices: engine.PriceMap) -> bool {
@@ -165,11 +176,17 @@ priv fn check_option(
         return false
     }
     if is_removed(limits, step.id, id) {
-        refuse(mut c, "not_available", "This product does not offer that option.", path)
+        refuse(mut c, "not_available",
+            step.options[at].unavailable_message ?? "This product does not offer that option.", path)
+        return false
+    }
+    if greyed_out(step.id, step.options[at], limits) is .Some(reason) {
+        refuse(mut c, "not_available", reason, path)
         return false
     }
     if guard(step.options[at].when, c.known, facts) != .True {
-        refuse(mut c, "not_applicable", "That option does not apply to these answers.", path)
+        refuse(mut c, "not_applicable",
+            step.options[at].unavailable_message ?? "That option does not apply to these answers.", path)
         return false
     }
     if unpriced(step.options[at].price, "${step.id}.$id", facts, prices) {

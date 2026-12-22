@@ -23,7 +23,7 @@ pub fn parse_limits(json: str) -> engine.ConfiguratorLimits fails { DocFault } {
             fail DocFault { faults: f.list }
         },
     }
-    check_object(mut f, v, "limits", ["fields", "remove_options", "unavailable_steps", "sph_cyl"])
+    check_object(mut f, v, "limits", ["fields", "remove_options", "unavailable_steps", "sph_cyl", "unavailable_options"])
     if member(v, "fields") is .Some(fields) {
         if fields.is_object() && member_count(fields) <= 500 {
             check_repeats(mut f, fields, "limits.fields")
@@ -71,6 +71,31 @@ pub fn parse_limits(json: str) -> engine.ConfiguratorLimits fails { DocFault } {
             }
         } else {
             f.add("limits.unavailable_steps", "invalid_value", "Must map step ids to a reason.")
+        }
+    }
+    if member(v, "unavailable_options") is .Some(steps) {
+        if steps.is_object() && member_count(steps) <= MAX_STEPS {
+            check_repeats(mut f, steps, "limits.unavailable_options")
+            for i in 0..member_count(steps) {
+                let step: str = member_key(steps, i)
+                let .Some(options) = steps.get_view(step) else { continue }
+                let here: str = "limits.unavailable_options.$step"
+                if !options.is_object() || member_count(options) > MAX_OPTIONS {
+                    f.add(here, "invalid_value", "Must map option ids to a reason.")
+                    continue
+                }
+                check_repeats(mut f, options, here)
+                let reasons: Map<str, str> = Map.new()
+                for j in 0..member_count(options) {
+                    let option: str = member_key(options, j)
+                    let reason: str = text_at(mut f, options, here, option, 300)
+                    if reason.is_empty() { f.add("$here.$option", "required", "Give the reason to show.") }
+                    reasons.insert(option, reason)
+                }
+                out.unavailable_options.insert(step, reasons)
+            }
+        } else {
+            f.add("limits.unavailable_options", "invalid_value", "Must map step ids to options.")
         }
     }
     if member(v, "sph_cyl") is .Some(ranges) {
@@ -165,14 +190,14 @@ priv fn check_sph_cyl_limit(mut f: Faults, doc: Doc, step: str, limit: engine.Ra
     }
 }
 
-priv fn check_removed(mut f: Faults, doc: Doc, step: str, options: Vec<str>) {
-    let here: str = "limits.remove_options.$step"
+priv fn check_option_ids(mut f: Faults, doc: Doc, under: str, step: str, options: Vec<str>) {
+    let here: str = "$under.$step"
     let .Some(at) = find_step(doc.steps, step) else {
         f.add(here, "unknown_id", "The document has no such step.")
         return
     }
     if doc.steps[at].kind != .Choice && doc.steps[at].kind != .MultiChoice {
-        f.add(here, "wrong_kind", "Only a choice step has options to remove.")
+        f.add(here, "wrong_kind", "Only a choice step has options.")
         return
     }
     for i in 0..options.len() {
@@ -211,9 +236,17 @@ pub fn check_limits(doc: Doc, limits: engine.ConfiguratorLimits) -> Vec<engine.P
         if limits.fields.get_view(name) is .Some(limit) { check_field_limit(mut f, doc, name, limit.to_owned()) }
     }
     for step in removed {
-        if limits.removed_options.get_view(step) is .Some(options) { check_removed(mut f, doc, step, options.to_owned()) }
+        if limits.removed_options.get_view(step) is .Some(options) { check_option_ids(mut f, doc, "limits.remove_options", step, options.to_owned()) }
     }
     for step in gone { check_unavailable(mut f, doc, step) }
+    let greyed: Vec<str> = []
+    limits.unavailable_options.for_each { k, _ => greyed.push(k.clone()) }
+    for step in greyed {
+        let .Some(reasons) = limits.unavailable_options.get_view(step) else { continue }
+        let options: Vec<str> = []
+        reasons.for_each { k, _ => options.push(k.clone()) }
+        check_option_ids(mut f, doc, "limits.unavailable_options", step, options)
+    }
     let combined: Vec<str> = []
     limits.sph_cyl.for_each { k, _ => combined.push(k.clone()) }
     for step in combined {

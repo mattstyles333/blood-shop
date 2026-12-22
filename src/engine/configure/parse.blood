@@ -146,6 +146,36 @@ priv fn check_keys(mut f: Faults, doc: Doc) {
     }
 }
 
+/// A `default` is `true` or a condition on any step; a choice step has at most one `true`.
+priv fn check_defaults(mut f: Faults, v: std.json.Value, steps: Vec<Step>) {
+    for i in 0..list_len(mut f, v, "doc", "steps", MAX_STEPS) {
+        let written: std.json.Value = item(v, "steps", i)
+        let choice: bool = match written.get_view("kind") {
+            .Some(k) => (k.as_str() ?? "") == "choice",
+            .None => false,
+        }
+        let always: u64 = 0
+        let count: u64 = match written.get_view("options") {
+            .Some(list) => if list.is_array() && list.len() <= MAX_OPTIONS { list.len() } else { 0 },
+            .None => 0,
+        }
+        for j in 0..count {
+            let option: std.json.Value = item(written, "options", j)
+            let here: str = "steps[$i].options[$j]"
+            let .Some(found) = member(option, "default") else { continue }
+            if found.as_bool() is .Some(yes) {
+                if !yes { f.add("$here.default", "invalid_value", "Must be true or a condition.") }
+                else { always += 1 }
+                continue
+            }
+            let _ = read_cond(mut f, option, here, "default", steps)
+        }
+        if choice && always > 1 {
+            f.add("steps[$i].options", "invalid_value", "At most one option of a choice step is the default.")
+        }
+    }
+}
+
 priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
     let steps: Vec<Step> = []
     let tables: Vec<Table> = []
@@ -164,6 +194,7 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
         }
     }
     if steps.is_empty() { f.add("steps", "required", "A document needs steps.") }
+    check_defaults(mut f, v, steps)
     for i in 0..list_len(mut f, v, "doc", "price_tables", MAX_TABLES) {
         let table: Table = read_table(mut f, item(v, "price_tables", i), "price_tables[$i]", steps)
         for t in tables {
