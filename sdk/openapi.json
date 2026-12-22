@@ -1322,8 +1322,8 @@
      }
     ],
     "operationId": "locations.list",
-    "summary": "The store's locations, by code.",
-    "description": "The store's locations, by code.",
+    "summary": "The store's locations, by code. Reserving takes from them by `position`, not by code.",
+    "description": "The store's locations, by code. Reserving takes from them by `position`, not by code.",
     "tags": [
      "locations"
     ],
@@ -1361,6 +1361,8 @@
           {
            "code": "main",
            "name": "Main",
+           "position": 0,
+           "status": "active",
            "is_default": true
           }
          ],
@@ -1434,6 +1436,8 @@
         "example": {
          "code": "main",
          "name": "Main",
+         "position": 0,
+         "status": "active",
          "is_default": true
         }
        }
@@ -1463,7 +1467,8 @@
    },
    "put": {
     "x-problem-codes": [
-     "invalid_input"
+     "invalid_input",
+     "conflict"
     ],
     "security": [
      {
@@ -1471,8 +1476,8 @@
      }
     ],
     "operationId": "locations.put",
-    "summary": "Creates or renames a location. Idempotent.",
-    "description": "Creates or renames a location. Idempotent.",
+    "summary": "Creates or replaces a location. Idempotent. Orders reserve from `active` locations, lowest",
+    "description": "Creates or replaces a location. Idempotent. Orders reserve from `active` locations, lowest\n`position` first. A `disabled` one is not reserved from and nothing there is available;\nwhat it already holds for orders still ships and releases.",
     "tags": [
      "locations"
     ],
@@ -1495,7 +1500,9 @@
         "$ref": "#/components/schemas/StockLocationInput"
        },
        "example": {
-        "name": "Main"
+        "name": "Main",
+        "position": 0,
+        "status": "active"
        }
       }
      }
@@ -1511,6 +1518,8 @@
         "example": {
          "code": "main",
          "name": "Main",
+         "position": 0,
+         "status": "active",
          "is_default": true
         }
        }
@@ -1549,8 +1558,8 @@
      }
     ],
     "operationId": "locations.delete",
-    "summary": "Removes a location that has never held stock. The default location stays.",
-    "description": "Removes a location that has never held stock. The default location stays.",
+    "summary": "Removes a location with no stock and no movements; disable any other. The last active one",
+    "description": "Removes a location with no stock and no movements; disable any other. The last active one\nstays.",
     "tags": [
      "locations"
     ],
@@ -1917,8 +1926,8 @@
      }
     ],
     "operationId": "discounts.get",
-    "summary": "A discount code, for a banner. Limited to 60 calls a minute per store.",
-    "description": "A discount code, for a banner. Limited to 60 calls a minute per store.",
+    "summary": "A discount code, for a banner. Only answers `not_found` are counted, 600 a minute per",
+    "description": "A discount code, for a banner. Only answers `not_found` are counted, 600 a minute per\nstore; past that every lookup is refused until the minute ends. A code that exists never\ncounts. A page that gets 429 shows no banner and still sends the code to the cart, which\ntakes it.",
     "tags": [
      "discounts"
     ],
@@ -1954,7 +1963,11 @@
          "code": "SAVE10",
          "title": "10% off",
          "status": "available",
-         "min_subtotal": 5000,
+         "min_subtotal": {
+          "amount": 1999,
+          "currency": "GBP",
+          "display": "£19.99"
+         },
          "ends_at": "2027-01-31T00:00:00Z"
         }
        }
@@ -2435,8 +2448,8 @@
      }
     ],
     "operationId": "tax.rates_put",
-    "summary": "Creates or replaces the rate of one country, region and tax class. Idempotent.",
-    "description": "Creates or replaces the rate of one country, region and tax class. Idempotent.",
+    "summary": "Creates or replaces the rate of one country, region and tax class. Idempotent. Delivery is",
+    "description": "Creates or replaces the rate of one country, region and tax class. Idempotent. Delivery is\ntaxed at the rate of class `delivery` for the place, and `standard` when the place has none.\nWhere delivery follows the goods' rate, as it often does in the UK, set `delivery` to what\nyour goods mostly bear.",
     "tags": [
      "tax"
     ],
@@ -2780,7 +2793,7 @@
     ],
     "operationId": "discounts.put",
     "summary": "Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:",
-    "description": "Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:\nfor one that needs a code, send `codes` here, or make it `disabled` until codes are made.",
+    "description": "Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:\nfor one that needs a code, send `codes` here, or make it `disabled` until codes are made.\nA discount that has had a code never applies by itself again: codes are switched off, never\nremoved, and a `PUT` that leaves codes out keeps them.",
     "tags": [
      "discounts"
     ],
@@ -5456,15 +5469,28 @@
       "example": "Main",
       "description": "Its name for staff."
      },
+     "position": {
+      "type": "integer",
+      "format": "int64",
+      "example": 0,
+      "description": "Order of reserving, lowest first; equal ones go by code."
+     },
+     "status": {
+      "type": "string",
+      "example": "active",
+      "description": "`active` or `disabled`."
+     },
      "is_default": {
       "type": "boolean",
       "example": true,
-      "description": "Stock is reserved here first, and changes that name no location land here."
+      "description": "Changes that name no location land here. Always an active one."
      }
     },
     "required": [
      "code",
      "name",
+     "position",
+     "status",
      "is_default"
     ]
    },
@@ -5496,6 +5522,17 @@
       "type": "string",
       "example": "Main",
       "description": "Its name for staff."
+     },
+     "position": {
+      "type": "integer",
+      "format": "int64",
+      "example": 0,
+      "description": "Order of reserving, lowest first."
+     },
+     "status": {
+      "type": "string",
+      "example": "active",
+      "description": "`active` or `disabled`."
      }
     },
     "required": [
@@ -5533,7 +5570,7 @@
       "type": "integer",
       "format": "int64",
       "example": 48,
-      "description": "What can still be sold, never below 0."
+      "description": "What can still be sold, never below 0; 0 at a disabled location."
      },
      "shortfall": {
       "type": "integer",
@@ -5721,6 +5758,34 @@
      "page"
     ]
    },
+   "Money": {
+    "type": "object",
+    "description": "`{\"amount\":1999,\"currency\":\"GBP\",\"display\":\"£19.99\"}`. `amount` is always minor units.",
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "type": "integer",
+      "format": "int64",
+      "example": 1999,
+      "description": "Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY."
+     },
+     "currency": {
+      "type": "string",
+      "example": "GBP",
+      "description": "ISO 4217."
+     },
+     "display": {
+      "type": "string",
+      "example": "£19.99",
+      "description": "The amount written for a shopper; show it as it is."
+     }
+    },
+    "required": [
+     "amount",
+     "currency",
+     "display"
+    ]
+   },
    "RuleCodeState": {
     "type": "object",
     "description": "What a banner shows for a code.",
@@ -5751,15 +5816,13 @@
      "min_subtotal": {
       "anyOf": [
        {
-        "type": "integer",
-        "format": "int64"
+        "$ref": "#/components/schemas/Money"
        },
        {
         "type": "null"
        }
       ],
-      "example": 5000,
-      "description": "Least value of goods, in minor units of the market's currency."
+      "description": "Least value of goods, in the shopper's currency; null when there is none or they see no\nprices."
      },
      "ends_at": {
       "anyOf": [

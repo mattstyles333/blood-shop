@@ -42,12 +42,14 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
 
     fn locations_put(code: str, input: StockLocationInput) -> StockLocation fails { http.Answered } {
         let store = kit.need_scope("write")?
-        let faults: Vec<kit.FieldError> = []
-        if !location_code_ok(code) { faults.push(kit.field_error("code", "invalid", "Use up to 32 of a-z, 0-9, - and _.")) }
-        if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the location a name.")) }
+        let faults = location_faults(code, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         try {
-            upsert_location(store, code, input.name)?
+            lock_locations(store)?
+            if input.status != "active" && !has_other_active(store, code)? {
+                fail kit.refuse("conflict", "The store needs one active location.")
+            }
+            upsert_location(store, code, input)?
             let .Some(location) = find_location(store, code)? else { fail kit.refuse("internal", "The location was not saved.") }
             location
         } catch {
@@ -59,9 +61,14 @@ pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
     fn locations_delete(code: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         try {
+            lock_locations(store)?
             let .Some(location) = find_location(store, code)? else { fail kit.refuse("not_found", "No location has this code.") }
-            if location.is_default { fail kit.refuse("conflict", "The default location cannot be removed.") }
-            delete_location(store, code)?
+            if location.status == "active" && !has_other_active(store, code)? {
+                fail kit.refuse("conflict", "The last active location cannot be removed.")
+            }
+            if !delete_location(store, code)? {
+                fail kit.refuse("conflict", "This location has stock or movements. Disable it instead.")
+            }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

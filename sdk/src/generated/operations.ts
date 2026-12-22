@@ -110,7 +110,7 @@ export interface Shop {
   };
   locations: {
     /**
-     * The store's locations, by code.
+     * The store's locations, by code. Reserving takes from them by `position`, not by code.
      *
      * `GET /v1/admin/locations`. Needs the secret key.
      */
@@ -129,15 +129,19 @@ export interface Shop {
      */
     get(code: string, options?: CallOptions): Promise<StockLocation>;
     /**
-     * Creates or renames a location. Idempotent.
+     * Creates or replaces a location. Idempotent. Orders reserve from `active` locations, lowest
+     * `position` first. A `disabled` one is not reserved from and nothing there is available;
+     * what it already holds for orders still ships and releases.
      *
      * `PUT /v1/admin/locations/{code}`. Needs the secret key.
      * @param code the location's code.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     put(code: string, body: StockLocationInput, options?: CallOptions): Promise<StockLocation>;
     /**
-     * Removes a location that has never held stock. The default location stays.
+     * Removes a location with no stock and no movements; disable any other. The last active one
+     * stays.
      *
      * `DELETE /v1/admin/locations/{code}`. Needs the secret key.
      * @param code the location's code.
@@ -191,7 +195,10 @@ export interface Shop {
   };
   discounts: {
     /**
-     * A discount code, for a banner. Limited to 60 calls a minute per store.
+     * A discount code, for a banner. Only answers `not_found` are counted, 600 a minute per
+     * store; past that every lookup is refused until the minute ends. A code that exists never
+     * counts. A page that gets 429 shows no banner and still sends the code to the cart, which
+     * takes it.
      *
      * `GET /v1/discounts/{code}`. Any key of the store. Also reads the customer token.
      * @param code the code.
@@ -223,6 +230,8 @@ export interface Shop {
     /**
      * Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:
      * for one that needs a code, send `codes` here, or make it `disabled` until codes are made.
+     * A discount that has had a code never applies by itself again: codes are switched off, never
+     * removed, and a `PUT` that leaves codes out keeps them.
      *
      * `PUT /v1/admin/discounts/{key}`. Needs the secret key.
      * @param key its key.
@@ -290,7 +299,10 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<RuleTaxRateList>;
     /**
-     * Creates or replaces the rate of one country, region and tax class. Idempotent.
+     * Creates or replaces the rate of one country, region and tax class. Idempotent. Delivery is
+     * taxed at the rate of class `delivery` for the place, and `standard` when the place has none.
+     * Where delivery follows the goods' rate, as it often does in the UK, set `delivery` to what
+     * your goods mostly bear.
      *
      * `PUT /v1/admin/tax_rates`. Needs the secret key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.

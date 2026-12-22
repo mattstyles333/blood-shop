@@ -188,9 +188,15 @@ pub fn disable_code(store: str, discount: str, code: str) -> bool needs { sql.Db
     sql"update discount_code set status = 'disabled' where store_id = $store and discount_id = $discount and code = ${code}::citext".exec()? > 0
 }
 
-/// One use of the banner lookup: how many the store made in this minute, this one included. One
-/// row per store holds the minute and the count.
-pub fn count_lookup(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+/// The codes nobody has that the store was asked for in this minute. A plain read: it takes no
+/// lock and waits for none. One row per store holds the minute and the count.
+pub fn lookup_misses(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce((select value % 1000000 from counter where store_id = $store and name = 'rate:discounts.get'
+        and value / 1000000 = floor(extract(epoch from now()) / 60)::bigint), 0)::bigint".scalar<i64>()?
+}
+
+/// Counts one such code and returns the count, this one included.
+pub fn count_miss(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"insert into counter as c (store_id, name, value)
         values ($store, 'rate:discounts.get', floor(extract(epoch from now()) / 60)::bigint * 1000000 + 1)
         on conflict (store_id, name) do update set value = case
@@ -223,6 +229,6 @@ pub fn find_banner(store: str, code: str, storefront_id: Option<str>, now: str) 
 
 /// A threshold of the market's own money in `currency`, or none when the market has no such rate.
 pub fn banner_threshold(store: str, market_id: str, base: str, currency: str, amount: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
-    let ask = RuleAsk { store: store.clone(), market_id: market_id.clone(), base_currency: base.clone(), currency: currency.clone(), now: "" }
+    let ask = RuleAsk { store: store.clone(), market_id: market_id.clone(), base_currency: base.clone(), currency: currency.clone(), now: "", country: "", r#region: .None }
     in_currency(ask, amount)?
 }

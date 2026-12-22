@@ -3,30 +3,58 @@ namespace stock
 
 pub fn locations_after(store: str, after: str, limit: u64) -> Vec<StockLocation> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    sql"select code, name, is_default from location where store_id = $store and code > $after order by code limit $take".query_as<StockLocation>()?
+    sql"select code, name, position::bigint as position, status, is_default from location where store_id = $store and code > $after order by code limit $take".query_as<StockLocation>()?
 }
 
 pub fn find_location(store: str, code: str) -> Option<StockLocation> needs { sql.Db } fails { sql.Error } {
-    sql"select code, name, is_default from location where store_id = $store and code = $code".query_opt<StockLocation>()?
+    sql"select code, name, position::bigint as position, status, is_default from location where store_id = $store and code = $code".query_opt<StockLocation>()?
 }
 
-/// The first location of a store is its default.
-pub fn upsert_location(store: str, code: str, name: str) needs { sql.Db } fails { sql.Error } {
+/// Writers of a store's locations take turns, so two cannot each remove the other's last active one.
+pub fn lock_locations(store: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"select id from store where id = $store for no key update".scalar_opt<str>()?
-    let _ = sql"insert into location (store_id, code, name, is_default)
-        values ($store, $code, $name, not exists (select 1 from location where store_id = $store and is_default))
-        on conflict (store_id, code) do update set name = excluded.name, updated_at = now()".exec()?
 }
 
-pub fn delete_location(store: str, code: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"delete from location where store_id = $store and code = $code and not is_default".exec()?
+pub fn has_other_active(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from location where store_id = $store and code <> $code and status = 'active')".scalar<bool>()?
+}
+
+/// The default is always an active location: when it is not, the first active one takes over.
+priv fn keep_default(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update location set is_default = false, updated_at = now() where store_id = $store and is_default and status <> 'active'".exec()?
+    let _ = sql"update location set is_default = true, updated_at = now()
+        where store_id = $store and id = (select id from location where store_id = $store and status = 'active' order by position, code limit 1)
+            and not exists (select 1 from location where store_id = $store and is_default)".exec()?
+}
+
+pub fn upsert_location(store: str, code: str, input: StockLocationInput) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into location (store_id, code, name, position, status)
+        values ($store, $code, ${input.name}, ${input.position}::int, ${input.status})
+        on conflict (store_id, code) do update set name = excluded.name, position = excluded.position,
+            status = excluded.status, updated_at = now()".exec()?
+    keep_default(store)?
+}
+
+/// False, with nothing removed, when the location has stock or movements. Empty rows of stock
+/// go with it.
+pub fn delete_location(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from stock s using location l
+        where l.store_id = $store and l.code = $code and s.store_id = l.store_id and s.location_id = l.id
+            and s.on_hand = 0 and s.reserved = 0".exec()?
+    let used = sql"select exists (select 1 from location l where l.store_id = $store and l.code = $code
+        and (exists (select 1 from stock s where s.store_id = l.store_id and s.location_id = l.id)
+            or exists (select 1 from stock_movement m where m.store_id = l.store_id and m.location_id = l.id)))".scalar<bool>()?
+    if used { return false }
+    let _ = sql"delete from location where store_id = $store and code = $code".exec()?
+    keep_default(store)?
+    true
 }
 
 /// Levels after the cursor `location/sku`.
 pub fn levels_after(store: str, sku: Option<str>, location: Option<str>, shortfall: bool, after_location: str, after_sku: str, limit: u64) -> Vec<StockLevel> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     sql"select v.sku::text as sku, l.code as location, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved,
-            greatest(s.on_hand - s.reserved, 0)::bigint as available, greatest(s.reserved - s.on_hand, 0)::bigint as shortfall
+            case when l.status = 'active' then greatest(s.on_hand - s.reserved, 0) else 0 end::bigint as available, greatest(s.reserved - s.on_hand, 0)::bigint as shortfall
         from stock s
         join location l on l.store_id = s.store_id and l.id = s.location_id
         join variant v on v.store_id = s.store_id and v.id = s.variant_id
@@ -70,7 +98,7 @@ pub fn write_change(store: str, at: StockTarget, kind: str, delta: i64, reason: 
 
 pub fn level_of(store: str, at: StockTarget) -> Option<StockLevel> needs { sql.Db } fails { sql.Error } {
     sql"select v.sku::text as sku, l.code as location, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved,
-            greatest(s.on_hand - s.reserved, 0)::bigint as available, greatest(s.reserved - s.on_hand, 0)::bigint as shortfall
+            case when l.status = 'active' then greatest(s.on_hand - s.reserved, 0) else 0 end::bigint as available, greatest(s.reserved - s.on_hand, 0)::bigint as shortfall
         from stock s
         join location l on l.store_id = s.store_id and l.id = s.location_id
         join variant v on v.store_id = s.store_id and v.id = s.variant_id

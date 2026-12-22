@@ -51,7 +51,8 @@ or one company.
 ### Prices and stock (`0005`)
 
 A price list belongs to a market. A price is an amount or "on request", never both. Stock is a
-level per variant and location plus an append-only list of movements. `on_hand` may go below zero
+level per variant and location plus an append-only list of movements. Locations are reserved from by
+`position`, and a `disabled` one not at all (`0018`). `on_hand` may go below zero
 after shipping a backorder.
 
 `price_list`, `price_list_company`, `price`, `config_price`, `location`, `stock`, `stock_movement`

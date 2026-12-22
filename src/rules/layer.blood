@@ -11,8 +11,16 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
     kit.serve<RuleApi.Routes>(mut w, { () -> http.ApiContract => RuleApi.contract() }, { () -> Vec<kit.OpDoc> => RuleApi.docs() }, ["discounts_get"]) { mut at => answer(mut at) }
 }
 
-/// Lookups of one store in one minute.
-priv const LOOKUPS_A_MINUTE: i64 = 60
+/// Lookups of codes nobody has, per store and minute.
+priv const MISSES_A_MINUTE: i64 = 600
+
+priv const TOO_MANY: str = "Too many unknown codes this minute."
+
+/// Counts a code nobody has, and refuses past the limit.
+priv fn missed(store: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let n = try { count_miss(store)? } catch { e => fail kit.db_error(e) }
+    if n > MISSES_A_MINUTE { fail kit.refuse("rate_limited", TOO_MANY) }
+}
 
 /// `text` split at the first `/`.
 priv fn head_and_rest(text: str) -> (str, str) {
@@ -40,10 +48,13 @@ priv fn discount_of(store: str, key: str) -> str needs { sql.Db, sql.pg.Pg, kit.
 pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn discounts_get(code: str, market: Option<str>) -> RuleCodeState fails { http.Answered } {
         let store = kit.need_store()?
-        let used = try { count_lookup(store)? } catch { e => fail kit.db_error(e) }
-        if used > LOOKUPS_A_MINUTE { fail kit.refuse("rate_limited", "Too many code lookups this minute.") }
+        let misses = try { lookup_misses(store)? } catch { e => fail kit.db_error(e) }
+        if misses >= MISSES_A_MINUTE { fail kit.refuse("rate_limited", TOO_MANY) }
         let none = RuleCodeState { code: code.clone(), title: .None, status: "not_found", min_subtotal: .None, ends_at: .None }
-        if !discount_code_ok(code) { return none }
+        if !discount_code_ok(code) {
+            missed(store)?
+            return none
+        }
         let front: Option<str> = match kit.Ctx.storefront() {
             .Some(f) => .Some(f.id.clone()),
             .None => .None,
@@ -52,9 +63,12 @@ pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let currency = kit.need_currency(.None, .None)?
         let now = kit.Ctx.caller().now.clone()
         try {
-            let .Some(row) = find_banner(store, code, front, now)? else { return none }
+            let .Some(row) = find_banner(store, code, front, now)? else {
+                missed(store)?
+                return none
+            }
             let texts = text.overlay(store, text.Kind.Discount, [row.id.clone()], kit.Ctx.locale())?
-            let least: Option<i64> = match row.min_subtotal {
+            let shown: Option<i64> = match row.min_subtotal {
                 .Some(amount) => {
                     let own: str = (row.currency ?? "").clone()
                     if !sees_prices(chosen.price_access) {
@@ -69,8 +83,13 @@ pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
                 },
                 .None => .None,
             }
+            let least: Option<kit.Money> = match shown {
+                .Some(amount) => .Some(kit.money(amount, currency)),
+                .None => .None,
+            }
             RuleCodeState { code: code.clone(), title: .Some(texts.pick(row.id, "title", row.title)), status: row.status.clone(), min_subtotal: least, ends_at: row.ends_at.clone() }
         } catch {
+            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }

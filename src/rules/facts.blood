@@ -20,6 +20,10 @@ pub struct RuleAsk {
     pub email: Option<str> = .None,
     /// `kit.Ctx.caller().now`.
     pub now: str,
+    /// Where tax is worked out: the delivery address's country, the market's first country until
+    /// there is one. The same as `engine.CartFacts`.
+    pub country: str,
+    pub r#region: Option<str>,
 }
 
 /// What a shopper reads about a delivery rate, and what the engine does not carry.
@@ -33,7 +37,7 @@ pub struct RuleRateText {
     pub max_days: Option<i64>,
 }
 
-/// Fills `tax_rules`, `discounts`, `zones`, `now` and `delivery_tax_class` of `engine.CartFacts`.
+/// What [[cart_facts]] puts into `engine.CartFacts`, and what a cart view reads about rates.
 pub struct RuleFacts {
     pub tax_rules: Vec<engine.TaxRule>,
     pub discounts: Vec<engine.Discount>,
@@ -44,9 +48,6 @@ pub struct RuleFacts {
     pub delivery_tax_class: str,
     pub now: i64,
 }
-
-/// Delivery is taxed as this class.
-pub const DELIVERY_TAX_CLASS: str = "standard"
 
 /// How to turn the market's own money into the cart's; none when they are the same.
 priv struct Exchange {
@@ -211,6 +212,7 @@ pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fai
             per_customer_limit: r.per_customer_limit,
             used,
             used_by_customer: r.used_by_customer,
+            email_unknown: ask.email.is_none(),
             combines: r.combines,
             active: r.status == "active" && (r.code_status ?? "active") == "active",
         })
@@ -309,19 +311,21 @@ priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
     out
 }
 
-/// Everything this domain adds to `engine.CartFacts`. Reads only; five to seven queries whatever
+/// Everything this domain adds to `engine.CartFacts`. Reads only; at most nine queries whatever
 /// the size of the cart.
 pub fn load_rules(ask: RuleAsk) -> RuleFacts needs { sql.Db } fails { sql.Error } {
     let now = sql"select floor(extract(epoch from ${ask.now}::timestamptz))::bigint".scalar<i64>()?
     let zones = load_zones(ask)?
     let Zones { zones: list, rates, duties_unpaid } = move zones
+    let tax_rules = load_tax_rules(ask.store)?
+    let class = delivery_class(tax_rules.view_of(), ask.country, ask.r#region)
     RuleFacts {
-        tax_rules: load_tax_rules(ask.store)?,
+        tax_rules,
         discounts: load_discounts(ask)?,
         zones: list,
         rates,
         duties_unpaid,
-        delivery_tax_class: DELIVERY_TAX_CLASS,
+        delivery_tax_class: class,
         now,
     }
 }

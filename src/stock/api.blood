@@ -6,7 +6,7 @@ namespace stock
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Stock")
 pub service StockApi {
-    /// The store's locations, by code.
+    /// The store's locations, by code. Reserving takes from them by `position`, not by code.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
     @http.get(path: "/admin/locations")
@@ -18,13 +18,16 @@ pub service StockApi {
     @http.get(path: "/admin/locations/{code}")
     fn locations_get(code: str) -> StockLocation fails { http.Answered }
 
-    /// Creates or renames a location. Idempotent.
+    /// Creates or replaces a location. Idempotent. Orders reserve from `active` locations, lowest
+    /// `position` first. A `disabled` one is not reserved from and nothing there is available;
+    /// what it already holds for orders still ships and releases.
     /// - `code`: the location's code.
-    /// Refuses: invalid_input.
+    /// Refuses: invalid_input, conflict.
     @http.put(path: "/admin/locations/{code}")
     fn locations_put(code: str, input: StockLocationInput) -> StockLocation fails { http.Answered }
 
-    /// Removes a location that has never held stock. The default location stays.
+    /// Removes a location with no stock and no movements; disable any other. The last active one
+    /// stays.
     /// - `code`: the location's code.
     /// Refuses: not_found, conflict.
     @http.delete(path: "/admin/locations/{code}")
@@ -62,7 +65,13 @@ pub struct StockLocation {
     /// Its name for staff.
     @kit.Shape(example: "Main")
     pub name: str,
-    /// Stock is reserved here first, and changes that name no location land here.
+    /// Order of reserving, lowest first; equal ones go by code.
+    @kit.Shape(example: "0")
+    pub position: i64,
+    /// `active` or `disabled`.
+    @kit.Shape(example: "active")
+    pub status: str,
+    /// Changes that name no location land here. Always an active one.
     @kit.Shape(example: "true")
     pub is_default: bool,
 }
@@ -73,6 +82,12 @@ pub struct StockLocationInput {
     /// Its name for staff.
     @kit.Shape(example: "Main")
     pub name: str,
+    /// Order of reserving, lowest first.
+    @kit.Shape(example: "0")
+    pub position: i64 = 0,
+    /// `active` or `disabled`.
+    @kit.Shape(example: "active")
+    pub status: str = "active",
 }
 
 /// The stock of one SKU at one location.
@@ -90,7 +105,7 @@ pub struct StockLevel {
     /// Held for orders.
     @kit.Shape(example: "2")
     pub reserved: i64,
-    /// What can still be sold, never below 0.
+    /// What can still be sold, never below 0; 0 at a disabled location.
     @kit.Shape(example: "48")
     pub available: i64,
     /// Reserved but not on the shelf.

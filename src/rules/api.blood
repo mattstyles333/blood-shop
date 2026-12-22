@@ -5,7 +5,10 @@ namespace rules
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Delivery, tax and discounts")
 pub service RuleApi {
-    /// A discount code, for a banner. Limited to 60 calls a minute per store.
+    /// A discount code, for a banner. Only answers `not_found` are counted, 600 a minute per
+    /// store; past that every lookup is refused until the minute ends. A code that exists never
+    /// counts. A page that gets 429 shows no banner and still sends the code to the cart, which
+    /// takes it.
     /// - `code`: the code.
     /// - `market`: the market the amounts are shown in; the storefront's default when left out.
     /// Refuses: rate_limited.
@@ -42,7 +45,10 @@ pub service RuleApi {
     @http.get(path: "/admin/tax_rates")
     fn tax_rates_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleTaxRate> fails { http.Answered }
 
-    /// Creates or replaces the rate of one country, region and tax class. Idempotent.
+    /// Creates or replaces the rate of one country, region and tax class. Idempotent. Delivery is
+    /// taxed at the rate of class `delivery` for the place, and `standard` when the place has none.
+    /// Where delivery follows the goods' rate, as it often does in the UK, set `delivery` to what
+    /// your goods mostly bear.
     /// Refuses: invalid_input.
     @http.put(path: "/admin/tax_rates")
     fn tax_rates_put(input: RuleTaxRate) -> RuleTaxRate fails { http.Answered }
@@ -69,6 +75,8 @@ pub service RuleApi {
 
     /// Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:
     /// for one that needs a code, send `codes` here, or make it `disabled` until codes are made.
+    /// A discount that has had a code never applies by itself again: codes are switched off, never
+    /// removed, and a `PUT` that leaves codes out keeps them.
     /// - `key`: its key.
     /// Refuses: invalid_input, conflict.
     @http.put(path: "/admin/discounts/{key}")
@@ -114,9 +122,9 @@ pub struct RuleCodeState {
     /// `available`, `not_active`, `used_up` or `not_found`.
     @kit.Shape(example: "available")
     pub status: str,
-    /// Least value of goods, in minor units of the market's currency.
-    @kit.Shape(example: "5000")
-    pub min_subtotal: Option<i64>,
+    /// Least value of goods, in the shopper's currency; null when there is none or they see no
+    /// prices.
+    pub min_subtotal: Option<kit.Money>,
     /// When it stops.
     @kit.Shape(example: "2027-01-31T00:00:00Z", format: "date-time")
     pub ends_at: Option<str>,

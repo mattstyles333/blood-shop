@@ -18,6 +18,8 @@ priv struct Limits {
     usage_limit: Option<i64>,
     per_customer_limit: Option<i64>,
     status: str,
+    /// Sold in the order's storefront.
+    here: bool,
 }
 
 @derive(sql.Row)
@@ -52,8 +54,10 @@ pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> 
     let refused: Vec<str> = []
     let skipped: Vec<str> = []
     for id in ordered {
-        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, per_customer_limit::bigint as per_customer_limit, status
-            from discount where store_id = $store and id = $id for no key update".query_opt<Limits>()?
+        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, per_customer_limit::bigint as per_customer_limit, status,
+                (d.storefront_id is null or d.storefront_id is not distinct from
+                    (select o.storefront_id from orders o where o.store_id = d.store_id and o.id = $order_id)) as here
+            from discount d where d.store_id = $store and d.id = $id for no key update of d".query_opt<Limits>()?
         let counted = sql"select exists (select 1 from discount_use where store_id = $store and discount_id = $id and order_id = $order_id)".scalar<bool>()?
         if counted {
             skipped.push(id.clone())
@@ -64,7 +68,7 @@ pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> 
             continue
         }
         let theirs = sql"select count(*) from discount_use where store_id = $store and discount_id = $id and customer_email = ${email}::citext".scalar<i64>()?
-        if limits.status != "active" || full(limits.used, limits.usage_limit) || full(theirs, limits.per_customer_limit) {
+        if limits.status != "active" || !limits.here || full(limits.used, limits.usage_limit) || full(theirs, limits.per_customer_limit) {
             refused.push(id.clone())
         }
     }
@@ -82,7 +86,7 @@ pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> 
         code_of.push(found)
     }
     for id in sorted_ids(code_ids) {
-        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, null::bigint as per_customer_limit, status
+        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, null::bigint as per_customer_limit, status, true as here
             from discount_code where store_id = $store and id = $id for no key update".query_opt<Limits>()?
         let ok = match row {
             .Some(limits) => limits.status == "active" && !full(limits.used, limits.usage_limit),

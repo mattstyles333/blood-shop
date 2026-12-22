@@ -833,7 +833,17 @@ export interface StockLocation {
    */
   name: string;
   /**
-   * Stock is reserved here first, and changes that name no location land here.
+   * Order of reserving, lowest first; equal ones go by code.
+   * @example 0
+   */
+  position: number;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Changes that name no location land here. Always an active one.
    * @example true
    */
   is_default: boolean;
@@ -851,6 +861,16 @@ export interface StockLocationInput {
    * @example "Main"
    */
   name: string;
+  /**
+   * Order of reserving, lowest first.
+   * @example 0
+   */
+  position?: number;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status?: string;
 }
 
 /** The stock of one SKU at one location. */
@@ -876,7 +896,7 @@ export interface StockLevel {
    */
   reserved: number;
   /**
-   * What can still be sold, never below 0.
+   * What can still be sold, never below 0; 0 at a disabled location.
    * @example 48
    */
   available: number;
@@ -971,6 +991,25 @@ export interface StockMovementList {
   page: PageInfo;
 }
 
+/** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */
+export interface Money {
+  /**
+   * Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
+   * @example 1999
+   */
+  amount: number;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * The amount written for a shopper; show it as it is.
+   * @example "£19.99"
+   */
+  display: string;
+}
+
 /** What a banner shows for a code. */
 export interface RuleCodeState {
   /**
@@ -989,10 +1028,10 @@ export interface RuleCodeState {
    */
   status: string;
   /**
-   * Least value of goods, in minor units of the market's currency.
-   * @example 5000
+   * Least value of goods, in the shopper's currency; null when there is none or they see no
+   * prices.
    */
-  min_subtotal: number | null;
+  min_subtotal: Money | null;
   /**
    * When it stops.
    * Format: date-time.
