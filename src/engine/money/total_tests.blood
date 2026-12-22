@@ -375,3 +375,18 @@ test "a code that would move a rounded penny off the taxed line is not applied" 
     assert money_shown(c)? == "8 2 0 0 6 | 2/4"
     assert money_outcome(c)? == "+p -a:would_cost_more "
 }
+
+test "an on-request delivery rate makes the total partial and is never priced as zero" {
+    let courier = DeliveryRate { code: "courier", currency: "GBP", amount: .None, free_from: .None, min_weight_g: .None, max_weight_g: .None }
+    let c = money_cart(false, [money_item("a", 1000, 1, "std")])
+    c.zones = [money_zone("main", [], [], [courier])]
+    let r = total_cart(c)?
+    assert r.delivery_options.len() == 1 && r.delivery_options[0].amount.is_none() && r.delivery_options[0].selected
+    assert r.total_is_partial && r.shipping_on_request
+    assert money_shown(c)? == "1000 0 0 200 1200 | 1200"
+    // Free delivery cannot make an unknown charge known.
+    let d = money_off("d", .FreeShipping, 0)
+    c.discounts = [d]
+    let free = total_cart(c)?
+    assert free.total_is_partial && free.delivery_options[0].amount.is_none()
+}
