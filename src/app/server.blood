@@ -15,9 +15,36 @@ priv fn request_id(meta: http.RequestMeta) -> str { "req_${meta.start_ns}_${meta
 /// Finishes a response. `cors` is set on storefront routes only: a browser on any origin may
 /// call them, and never an admin route.
 priv fn answer(move res: http.Response, id: str, cors: bool) -> http.Outcome {
+    http.Outcome.Reply(finished(move res, id, cors))
+}
+
+priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response {
     let out = kit.finish_problem(move res, id).with_header("X-Request-Id", id)
-    if !cors { return http.Outcome.Reply(move out) }
-    http.Outcome.Reply(out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After"))
+    if !cors { return move out }
+    out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After")
+}
+
+/// A request is received whole within this long, however slowly it drips.
+priv const REQUEST_MS: u64 = 600000u64
+/// And never pauses longer than this.
+priv const SILENCE_MS: u64 = 30000u64
+priv const CONNECTIONS: u64 = 1024u64
+/// The body cap of a path no operation answers.
+priv const UNMATCHED_BODY: u64 = 65536u64
+
+/// The most the transport reads of a route's body. A declared length over `limit` is refused from
+/// the head; this bounds what has no length.
+priv fn transport_cap(limit: u64) -> u64 {
+    if limit > 4194304u64 { limit + UNMATCHED_BODY } else { limit * 2u64 }
+}
+
+/// The value of one query parameter. IDs need no decoding.
+priv fn query_value(query: str, name: str) -> Option<str> {
+    let head = "$name="
+    for pair in query.split("&") {
+        if pair.starts_with(head) { return .Some(pair.replace(head, "")) }
+    }
+    .None
 }
 
 priv fn method_name(method: http.Method) -> str {
@@ -273,6 +300,20 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
                 p.fields.push(kit.field_error("Idempotency-Key", "invalid", why))
                 return Done { res: kit.problem_response(p), store }
             }
+            // The key's hash covers the whole body: not before the token of an upload is checked.
+            if plan.operation == "files_create" {
+                let query: str = std.bytes.to_str(req.query()) ?? ""
+                let seen = kit.Held { cart: held.cart.clone(), order: held.order.clone() }
+                let refused: Option<http.Response> = provide { kit.Request(who.clone(), seen, "") } {
+                    try {
+                        files.may_upload(query_value(query, "cart"), query_value(query, "order"))?
+                        .None
+                    } catch {
+                        http.Answered { answer } => .Some(move answer),
+                    }
+                }
+                if refused is .Some(res) { return Done { res: move res, store } }
+            }
             held.key = kit.hash(key)?
             let path: str = std.bytes.to_str(req.path()) ?? ""
             let query: str = std.bytes.to_str(req.query()) ?? ""
@@ -317,11 +358,14 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     defer close_slots(move slots)
+    defer std.sync.Shared.release_mutex(move bodies)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let started = std.sys.Clock.now()
+        // Let go once the handler and its copies of the body are done.
+        defer std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| { let_go(mut held, meta.request_id) })
         let id = request_id(meta)
         let method = method_name(req.head.method)
         // The route after the last operation is `/readyz`.
@@ -343,24 +387,68 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str): http.Wor
             }
         }
         let Done { res, store } = move done
+        let res = if operation == "orders_private_answers" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         answer(move res, id, cors)
     }
 }
 
 /// Runs on the reactor: routing, and the answers that need no database.
-priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+priv layer Front(routes: Vec<kit.Route>, spec: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+    defer std.sync.Shared.release_mutex(move bodies)
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let i: u32 = 0u32
         for route in routes {
-            // The transport's own refusal is plain text, so the real limit is checked in the
-            // worker and the transport only stops what is far past it.
-            b.add_with_plan(route.ep.method, route.ep.path, i, http.BodyPlan.Worker { max_bytes: .Some((route.ep.max_body ?? kit.MAX_BODY) * 8u64) })?
+            // The transport's own refusal is plain text, so the real limit is checked from the
+            // head and the transport only stops what is past it.
+            b.add_with_plan(route.ep.method, route.ep.path, i, http.BodyPlan.Worker { max_bytes: .Some(transport_cap(route.ep.max_body ?? kit.MAX_BODY)) })?
             i += 1u32
         }
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
+    }
+
+    /// Everything that can be refused is refused here, before a byte of the body is kept.
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let chunked = req.head.chunked
+        let declared: u64 = req.head.content_length
+        if !chunked && declared == 0u64 { return http.ExchangeHeadVerdict.Proceed }
+        let id = request_id(meta)
+        let path: str = std.bytes.to_str(req.path()) ?? ""
+        let cors = !kit.admin_path(path)
+        let at = meta.route_id.to_u64()
+        if meta.match_status != 200u16 || at >= routes.len() {
+            let code = kit.problem("not_found", "Nothing is served here.")
+            return http.ExchangeHeadVerdict.Reply(finished(kit.problem_response(code), id, cors))
+        }
+        let limit: u64 = routes[at].ep.max_body ?? kit.MAX_BODY
+        if !chunked && declared > limit {
+            let res = kit.problem_response(kit.problem("payload_too_large", "The body is over $limit bytes."))
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
+        if routes[at].operation == "files_create" && req.header("authorization") == .None {
+            let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
+        // Without a length it counts as the most it could be.
+        let bytes: u64 = if chunked { transport_cap(limit) } else { declared }
+        if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
+        let now: u64 = std.sys.Clock.now() / 1000000u64
+        let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 60000u64 }
+        let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now, BODY_BUDGET) })
+        if fits { return http.ExchangeHeadVerdict.Proceed }
+        let res = kit.problem_response(kit.problem("unavailable", "Too many uploads at once. Try again.")).with_header("Retry-After", "2")
+        http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+    }
+
+    /// Turned away by the worker queue, or the connection closed while the request waits for a
+    /// worker (nothing is said about one that drops while its body arrives).
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| {
+            if reason is http.StreamCloseReason.Overflow { let_go(mut held, meta.request_id) } else { mark_queued(mut held, meta.request_id) }
+        })
     }
 
     /// The transport refuses a request itself when too many wait for a worker; a browser must be
@@ -428,18 +516,13 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     let routes = routes_of(pool)?
     let spec = try { openapi(routes)? } catch { BadRoutes { why } => fail Stop { code: 1u8, message: why } }
     let plans = plans_of(routes)
-    // The transport's cap, as far past the largest operation's as the route plans are.
-    let most = kit.MAX_BODY
-    for plan in plans {
-        if plan.limit > most { most = plan.limit }
-    }
     let workers = try {
         http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 256u64 }, workers: config.workers })?
     } catch {
         http.WorkerLimitExceeded { requested, limit } => fail Stop { code: 2u8, message: "WORKERS: $requested is over $limit" },
     }
     defer workers.release()
-    let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr: 0u32, port: config.port, config: http.Config { max_body: most * 8u64 } })? } catch {
+    let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr: 0u32, port: config.port, max_conns: CONNECTIONS, config: http.Config { max_body: UNMATCHED_BODY, idle_ms: REQUEST_MS, read_progress_ms: SILENCE_MS } })? } catch {
         e => fail Stop { code: 1u8, message: "cannot listen on port ${config.port}: $e" },
     }
     defer handle.release()
@@ -460,11 +543,13 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
         },
     }
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"listening\",\"port\":${config.port},\"operations\":${routes.len()}}")
-    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret) } {
+    let bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>> = std.sync.Shared.new_mutex(Vec.new())
+    let front_bodies = std.sync.Shared.share(bodies)
+    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret, move bodies) } {
         scope {
             let running = fork { workers.run() }
             defer workers.close()
-            provide { http.WorkerLane.FromPool(workers), Front(routes, spec), http.Ticker.None, http.PipeLane.None } {
+            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, move front_bodies), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
                     _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"server\"}"),
                 }

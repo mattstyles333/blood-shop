@@ -41,23 +41,38 @@ priv fn cart_of_order(store: str, order: str) -> Option<str> needs { sql.Db } fa
     sql"select cart_id from orders where store_id = $store and id = $order".scalar_opt<str>()?
 }
 
-/// Uploads of the last hour: of one cart or order, and of the whole store. `skip` is the file
-/// being counted, which is already inserted.
+/// Uploads of the last hour: of one cart or order, and of the whole store; and what the cart or
+/// order holds now. `skip` is the file being counted, which is already inserted. The copies of a
+/// quote request are nobody's uploads: they are the files of a quote's cart, and those an order
+/// made from it had before it existed.
 @derive(sql.Row)
 priv struct UsedRow {
     owner_files: i64,
     owner_bytes: i64,
     store_bytes: i64,
-    /// Seconds until the oldest counted upload is an hour old.
-    wait: i64,
+    held_bytes: i64,
+    /// Seconds until the oldest upload counted against the cart or order is an hour old.
+    owner_wait: i64,
+    /// The same for the store.
+    store_wait: i64,
 }
 
 priv fn used(store: str, parent: str, skip: str) -> UsedRow needs { sql.Db } fails { sql.Error } {
-    sql"select count(*) filter (where coalesce(cart_id, order_id) = $parent) as owner_files,
-            coalesce(sum(size) filter (where coalesce(cart_id, order_id) = $parent), 0)::bigint as owner_bytes,
+    sql"with recent as (
+            select coalesce(f.cart_id, f.order_id) as parent, f.size, f.created_at from file f
+            where f.store_id = $store and f.created_at > clock_timestamp() - interval '1 hour' and f.id <> $skip
+            and not exists (select 1 from quote q left join orders o on o.store_id = f.store_id and o.id = f.order_id
+                where q.store_id = f.store_id and q.cart_id = coalesce(f.cart_id, o.cart_id)
+                and (f.order_id is null or f.created_at < o.created_at))
+        )
+        select count(*) filter (where parent = $parent) as owner_files,
+            coalesce(sum(size) filter (where parent = $parent), 0)::bigint as owner_bytes,
             coalesce(sum(size), 0)::bigint as store_bytes,
-            coalesce(ceil(extract(epoch from min(created_at) + interval '1 hour' - clock_timestamp())), 3600)::bigint as wait
-        from file where store_id = $store and created_at > clock_timestamp() - interval '1 hour' and id <> $skip".query_one<UsedRow>()?
+            (select coalesce(sum(size), 0)::bigint from file where store_id = $store
+                and (cart_id = $parent or order_id = $parent) and content is not null and id <> $skip) as held_bytes,
+            coalesce(ceil(extract(epoch from min(created_at) filter (where parent = $parent) + interval '1 hour' - clock_timestamp())), 3600)::bigint as owner_wait,
+            coalesce(ceil(extract(epoch from min(created_at) + interval '1 hour' - clock_timestamp())), 3600)::bigint as store_wait
+        from recent".query_one<UsedRow>()?
 }
 
 /// One upload at a time per store may count and commit. Taken after the bytes are in, so that the
@@ -89,6 +104,13 @@ priv fn files_of(store: str, parent: str) -> Vec<FileInfo> needs { sql.Db } fail
         from file where store_id = $store and (cart_id = $parent or order_id = $parent) order by id".query_as<FileInfo>()?
 }
 
+priv fn live_files_of(store: str, parent: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
+    sql"select id, purpose, filename, content_type, size, false as purged,
+            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from file where store_id = $store and (cart_id = $parent or order_id = $parent) and content is not null
+        order by id".query_as<FileInfo>()?
+}
+
 @derive(sql.Row)
 priv struct Download {
     filename: str,
@@ -112,9 +134,13 @@ priv fn record_access(store: str, actor: str, subject: str, reason: str) needs {
     let _ = sql"insert into private_access (store_id, actor, subject, reason) values ($store, $actor, $subject, $reason)".exec()?
 }
 
+/// Two lookups, so that the number uses its index.
 priv fn find_order(store: str, named: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"select id from orders where store_id = $store and (id = $named or number::text = $named)
-        order by (id = $named) desc limit 1".scalar_opt<str>()?
+    let by_id = sql"select id from orders where store_id = $store and id = $named".scalar_opt<str>()?
+    if by_id is .Some(id) { return .Some(id.clone()) }
+    let parsed: Option<i64> = try { .Some(named.parse_i64()?) } catch { _ => .None }
+    let .Some(number) = parsed else { return .None }
+    sql"select id from orders where store_id = $store and number = $number".scalar_opt<str>()?
 }
 
 priv fn order_answers(store: str, order: str) -> Vec<PrivateAnswer> needs { sql.Db } fails { sql.Error } {
@@ -157,9 +183,48 @@ priv fn answers_to_order(store: str, order: str) needs { sql.Db } fails { sql.Er
         and a.owner_type = 'cart_line' and a.owner_id = l.cart_line_id".exec()?
 }
 
+/// Only the files given as an answer on a line the order was made from. The rest stay with the
+/// cart and its clock.
 priv fn files_to_order(store: str, cart: str, order: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update file set order_id = $order, cart_id = null, purge_at = now() + interval '1 day'
-        where store_id = $store and cart_id = $cart".exec()?
+    let _ = sql"update file f set order_id = $order, cart_id = null, purge_at = now() + interval '1 day'
+        where f.store_id = $store and f.cart_id = $cart and (
+            exists (select 1 from order_line l join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+                where l.store_id = $store and l.order_id = $order
+                and jsonb_path_exists(c.answers, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id)))
+            or exists (select 1 from order_line l join private_answer a on a.store_id = l.store_id and a.order_line_id = l.id
+                where l.store_id = $store and l.order_id = $order
+                and jsonb_path_exists(a.value, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id))))".exec()?
+}
+
+/// Holds every file and answer of a cart until the transaction ends, and waits for a purge that
+/// has them, so that what is checked next stays true.
+priv fn lock_private(store: str, cart: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(*) from (select 1 from file where store_id = $store and cart_id = $cart for no key update) held".scalar<i64>()?
+    let _ = sql"select count(*) from (select 1 from private_answer a join cart_line c on c.store_id = a.store_id and c.id = a.cart_line_id
+        where a.store_id = $store and c.cart_id = $cart for no key update of a) held".scalar<i64>()?
+}
+
+/// Purged answers, and purged files that an answer names, on these cart lines. `lines` is a
+/// `text[]` literal.
+priv fn purged_on(store: str, cart: str, lines: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select (select count(*) from private_answer a where a.store_id = $store and a.cart_line_id = any(${lines}::text[]) and a.value is null)
+        + (select count(*) from file f where f.store_id = $store and f.cart_id = $cart and f.content is null and (
+            exists (select 1 from cart_line c where c.store_id = $store and c.id = any(${lines}::text[])
+                and jsonb_path_exists(c.answers, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id)))
+            or exists (select 1 from private_answer a where a.store_id = $store and a.cart_line_id = any(${lines}::text[])
+                and jsonb_path_exists(a.value, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id)))))".scalar<i64>()?
+}
+
+/// The cart lines the order was made from, as a `text[]` literal.
+priv fn ordered_lines(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(array_agg(cart_line_id) filter (where cart_line_id is not null), '{}')::text
+        from order_line where store_id = $store and order_id = $order".scalar<str>()?
+}
+
+/// Cart lines with a private answer that the order has no line for.
+priv fn answered_outside(store: str, cart: str, lines: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from private_answer a join cart_line c on c.store_id = a.store_id and c.id = a.cart_line_id
+        where a.store_id = $store and c.cart_id = $cart and a.value is not null and not (c.id = any(${lines}::text[]))".scalar<i64>()?
 }
 
 priv fn answers_to_cart(store: str, order: str) needs { sql.Db } fails { sql.Error } {
@@ -172,6 +237,19 @@ priv fn answers_to_cart(store: str, order: str) needs { sql.Db } fails { sql.Err
         and a.owner_type = 'order_line' and a.owner_id = l.id and l.cart_line_id is not null".exec()?
 }
 
+priv fn erase_answers(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update private_answer a set value = null, purge_at = null where a.store_id = $store and (
+            a.cart_line_id in (select l.id from cart_line l where l.store_id = $store and l.cart_id in (
+                select id from cart where store_id = $store and customer_id = $customer
+                union select cart_id from quote where store_id = $store and customer_id = $customer))
+            or a.order_line_id in (select l.id from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+                where l.store_id = $store and o.customer_id = $customer))".exec()?
+}
+
+priv fn order_status(store: str, order: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select status from orders where store_id = $store and id = $order".scalar_opt<str>()?
+}
+
 priv fn files_to_cart(store: str, cart: str, order: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update file set cart_id = $cart, order_id = null, purge_at = now() + interval '1 day'
         where store_id = $store and order_id = $order".exec()?
@@ -182,9 +260,41 @@ priv fn restart_cart_clock(store: str, cart: str) needs { sql.Db } fails { sql.E
     let _ = sql"update cart set updated_at = now() where store_id = $store and id = $cart".exec()?
 }
 
+/// The files of the cart that an answer on these lines names. `lines` is a `text[]` literal.
+priv fn answered_files(store: str, cart: str, lines: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select f.id from file f where f.store_id = $store and f.cart_id = $cart and (
+            exists (select 1 from cart_line c where c.store_id = $store and c.id = any(${lines}::text[])
+                and jsonb_path_exists(c.answers, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id)))
+            or exists (select 1 from private_answer a where a.store_id = $store and a.cart_line_id = any(${lines}::text[])
+                and jsonb_path_exists(a.value, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id))))
+        order by f.id".query_as<IdRow>()?
+    ids_of(rows)
+}
+
+/// The quote's cart was made from this one.
+priv fn quoted_from(store: str, quote_cart: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(source_cart_id, '') from quote where store_id = $store and cart_id = $quote_cart".scalar_opt<str>()?
+}
+
+/// Bytes already copied into the quotes requested from this cart.
+priv fn copied_from(store: str, cart: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(f.size), 0)::bigint from quote q join file f on f.store_id = q.store_id and f.cart_id = q.cart_id
+        where q.store_id = $store and q.source_cart_id = $cart and f.content is not null".scalar<i64>()?
+}
+
+priv fn size_of(store: str, ids: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(size), 0)::bigint from file where store_id = $store and id = any(${ids}::text[])".scalar<i64>()?
+}
+
+/// Bytes of quote copies made in the store in the last hour.
+priv fn copied_lately(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(f.size), 0)::bigint from quote q join file f on f.store_id = q.store_id and f.cart_id = q.cart_id
+        where q.store_id = $store and f.created_at > clock_timestamp() - interval '1 hour'".scalar<i64>()?
+}
+
 priv fn copy_file(store: str, id: str, cart: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"insert into file (store_id, cart_id, purpose, filename, content_type, size, sha256, content, private, purge_at)
-        select store_id, $cart, purpose, filename, content_type, size, sha256, content, private, now() + interval '1 day'
+    sql"insert into file (store_id, cart_id, purpose, filename, content_type, size, sha256, content, private, purge_at, created_at)
+        select store_id, $cart, purpose, filename, content_type, size, sha256, content, private, now() + interval '1 day', clock_timestamp()
         from file where store_id = $store and id = $id returning id".scalar<str>()?
 }
 
@@ -264,8 +374,48 @@ priv fn answer_clocks(ids: str) -> Vec<Clocked> needs { sql.Db } fails { sql.Err
         where a.id = any(${ids}::text[])".query_as<Clocked>()?
 }
 
+/// Empties the content, the name and the hash: that there was a file stays.
 priv fn purge_file(id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update file set content = null, purge_at = null where id = $id".exec()?
+    let _ = sql"update file set content = null, filename = '', sha256 = decode(repeat('00', 32), 'hex'), purge_at = null where id = $id".exec()?
+}
+
+/// Whether a file of the order is named by an answer of one of its lines.
+priv fn given_on_order(store: str, order: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from order_line l where l.store_id = $store and l.order_id = $order and (
+            jsonb_path_exists(l.configuration, '$$.** ? (@ == $$id)', jsonb_build_object('id', ${id}::text))
+            or exists (select 1 from cart_line c where c.store_id = l.store_id and c.id = l.cart_line_id
+                and jsonb_path_exists(c.answers, '$$.** ? (@ == $$id)', jsonb_build_object('id', ${id}::text)))
+            or exists (select 1 from private_answer a where a.store_id = l.store_id and a.order_line_id = l.id
+                and jsonb_path_exists(a.value, '$$.** ? (@ == $$id)', jsonb_build_object('id', ${id}::text))))".scalar<i64>()? > 0
+}
+
+priv fn owned_file(store: str, parent: str, id: str) -> Option<FileInfo> needs { sql.Db } fails { sql.Error } {
+    sql"select id, purpose, filename, content_type, size, content is null as purged,
+            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from file where store_id = $store and id = $id and (cart_id = $parent or order_id = $parent)
+        for no key update".query_opt<FileInfo>()?
+}
+
+/// Every file of a customer, whichever cart, order or quote holds it.
+priv fn customer_files(store: str, customer: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
+    sql"select f.id, f.purpose, f.filename, f.content_type, f.size, f.content is null as purged,
+            to_char(f.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from file f where f.store_id = $store and (
+            f.cart_id in (select id from cart where store_id = $store and customer_id = $customer
+                union select cart_id from quote where store_id = $store and customer_id = $customer)
+            or f.order_id in (select id from orders where store_id = $store and customer_id = $customer))
+        order by f.id".query_as<FileInfo>()?
+}
+
+priv fn customer_answers(store: str, customer: str) -> Vec<PrivateAnswer> needs { sql.Db } fails { sql.Error } {
+    sql"select a.owner_id as line_id, a.field, coalesce(a.value, 'null'::jsonb)::text as value, a.value is null as purged
+        from private_answer a where a.store_id = $store and (
+            a.cart_line_id in (select l.id from cart_line l where l.store_id = $store and l.cart_id in (
+                select id from cart where store_id = $store and customer_id = $customer
+                union select cart_id from quote where store_id = $store and customer_id = $customer))
+            or a.order_line_id in (select l.id from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+                where l.store_id = $store and o.customer_id = $customer))
+        order by a.owner_id, a.field".query_as<PrivateAnswer>()?
 }
 
 priv fn purge_answer(id: str) needs { sql.Db } fails { sql.Error } {

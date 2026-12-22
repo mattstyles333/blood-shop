@@ -17,18 +17,36 @@ priv fn too_many(wait: i64) -> http.Answered {
     http.Answered { answer: refused.answer.with_header("Retry-After", "$seconds") }
 }
 
-/// Refuses an upload over a limit of the store's settings.
+/// Refuses an upload over a limit of the store's settings. `Retry-After` is of the limit hit.
 priv fn need_room(store: str, parent: str, skip: str, size: i64, limits: store.Uploads) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let row = try { used(store, parent, skip)? } catch { e => fail kit.db_error(e) }
-    let usage = Usage { owner_files: row.owner_files, owner_bytes: row.owner_bytes, store_bytes: row.store_bytes }
-    match over_limit(usage, size, limits.files_per_cart_hour, limits.mb_per_cart_hour, limits.mb_per_store_hour) {
+    let usage = Usage { owner_files: row.owner_files, owner_bytes: row.owner_bytes, store_bytes: row.store_bytes, held_bytes: row.held_bytes }
+    match over_limit(usage, size, limits.files_per_cart_hour, limits.mb_per_cart_hour, limits.mb_per_store_hour, limits.mb_per_cart) {
         Limit.Within => (),
-        Limit.Owner => fail too_many(row.wait),
+        Limit.Owner => fail too_many(row.owner_wait),
         Limit.Store => {
             std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"upload_store_limit\",\"store\":\"$store\"}")
-            fail too_many(row.wait)
+            fail too_many(row.store_wait)
         },
+        Limit.Total => fail kit.refuse("conflict", "This cart or order holds all the file bytes it may: delete one."),
     }
+}
+
+/// The one owner a request names.
+priv fn parent_of(cart: Option<str>, order: Option<str>) -> Option<Parent> {
+    match (cart, order) {
+        (.Some(id), .None) => .Some(Parent.Cart(id.clone())),
+        (.None, .Some(id)) => .Some(Parent.Order(id.clone())),
+        _ => .None,
+    }
+}
+
+/// Whether this caller may upload there, asked before the server hashes the body for an
+/// `Idempotency-Key`. A request naming no single owner is left for the handler to refuse.
+pub fn may_upload(cart: Option<str>, order: Option<str>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let .Some(parent) = parent_of(cart, order) else { return }
+    let _ = need_parent(store, parent, false, true)?
 }
 
 /// Who reads and which store, for a staff read of private data.
@@ -94,7 +112,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             .Some(id) => Parent.Cart(id.clone()),
             .None => Parent.Order((order ?? "").clone()),
         }
-        let row = need_parent(mine, parent, false)?
+        let row = need_parent(mine, parent, false, true)?
         // A repeat under the same `Idempotency-Key`: the file made the first time, as it is now.
         if kit.replay() is .Some(made) {
             let held = try { files_of(mine, row.id)? } catch { e => fail kit.db_error(e) }
@@ -128,6 +146,14 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         need_room(mine, row.id, made.id, size, s.uploads)?
         kit.Ctx.made(made.id)
         made
+    }
+
+    fn files_delete(id: str, cart: Option<str>, order: Option<str>) -> FileInfo fails { http.Answered } {
+        let mine = kit.need_store()?
+        let .Some(parent) = parent_of(cart, order) else {
+            fail kit.invalid([kit.field_error("cart", "invalid", "Send cart or order, one of them.")])
+        }
+        take_back(mine, parent, id)?
     }
 
     fn files_get(req: http.Request, id: str) -> http.Response fails { http.Answered } {

@@ -1,0 +1,30 @@
+/// The byte budget of request bodies.
+namespace app
+
+priv fn hold(slot: u32, request: u64, bytes: u64) -> Hold { Hold { slot, request, bytes, until_ms: 100u64 } }
+
+test "bodies are admitted up to the budget and not a byte more" {
+    let held: Vec<Hold> = []
+    assert admit(mut held, hold(1u32, 1u64, 6u64), 0u64, 10u64)
+    assert admit(mut held, hold(2u32, 2u64, 4u64), 0u64, 10u64)
+    assert !admit(mut held, hold(3u32, 3u64, 1u64), 0u64, 10u64)
+    let_go(mut held, 1u64)
+    assert admit(mut held, hold(3u32, 4u64, 6u64), 0u64, 10u64)
+}
+
+test "a dropped upload is forgotten when its slot is used again, or when its time is over" {
+    let held: Vec<Hold> = []
+    assert admit(mut held, hold(1u32, 1u64, 10u64), 0u64, 10u64)
+    assert admit(mut held, hold(1u32, 2u64, 10u64), 0u64, 10u64)
+    assert !admit(mut held, hold(2u32, 3u64, 1u64), 99u64, 10u64)
+    assert admit(mut held, hold(2u32, 4u64, 1u64), 100u64, 10u64)
+}
+
+test "a queued body stays when its connection is gone and the slot used again" {
+    let held: Vec<Hold> = []
+    assert admit(mut held, hold(1u32, 1u64, 10u64), 0u64, 10u64)
+    mark_queued(mut held, 1u64)
+    assert !admit(mut held, hold(1u32, 2u64, 10u64), 0u64, 10u64)
+    let_go(mut held, 1u64)
+    assert admit(mut held, hold(1u32, 3u64, 10u64), 0u64, 10u64)
+}

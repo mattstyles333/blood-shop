@@ -5,6 +5,8 @@ namespace files
 pub const MAX_FILE: u64 = 15728640u64
 
 priv const MIB: i64 = 1048576
+
+pub fn mb_bytes(mb: i64) -> i64 { mb * MIB }
 priv const DAY: i64 = 86400
 /// Days cart answers and files stay after the last cart write, and a quote's after it ends.
 priv const CART_DAYS: i64 = 30
@@ -138,6 +140,8 @@ pub struct Usage {
     pub owner_files: i64,
     pub owner_bytes: i64,
     pub store_bytes: i64,
+    /// Bytes the cart or order holds now.
+    pub held_bytes: i64,
 }
 
 /// Which limit an upload of `size` bytes would pass.
@@ -148,9 +152,12 @@ pub enum Limit {
     Owner,
     /// The whole store's.
     Store,
+    /// All the bytes the cart or order holds, however old.
+    Total,
 }
 
-pub fn over_limit(used: Usage, size: i64, files_per_owner: i64, mb_per_owner: i64, mb_per_store: i64) -> Limit {
+pub fn over_limit(used: Usage, size: i64, files_per_owner: i64, mb_per_owner: i64, mb_per_store: i64, mb_held: i64) -> Limit {
+    if used.held_bytes + size > mb_held * MIB { return Limit.Total }
     if used.owner_files >= files_per_owner || used.owner_bytes + size > mb_per_owner * MIB { return Limit.Owner }
     if used.store_bytes + size > mb_per_store * MIB { return Limit.Store }
     Limit.Within
@@ -168,7 +175,10 @@ pub struct CartClock {
 /// When a cart's row, made at `created`, is due. None: not while things stand as they are.
 pub fn cart_due(cart: CartClock, created: i64, now: i64) -> Option<i64> {
     if cart.quote is .Some((status, ended)) {
-        return if status == "requested" || status == "offered" { .None } else { .Some(ended + CART_DAYS * DAY) }
+        if status == "requested" || status == "offered" { return .None }
+        // A reopened quote writes the cart again: the later of the two counts.
+        let last: i64 = if cart.updated > ended { cart.updated } else { ended }
+        return .Some(last + CART_DAYS * DAY)
     }
     if cart.status == "expired" || (cart.status == "open" && cart.expires <= now) { return .Some(now) }
     let written: i64 = if cart.updated > created { cart.updated } else { created }
@@ -196,6 +206,25 @@ pub fn verdict(due: Option<i64>, now: i64) -> Verdict {
     let .Some(at) = due else { return Verdict.Later(tomorrow) }
     if at <= now { return Verdict.Purge }
     Verdict.Later(if at < tomorrow { at } else { tomorrow })
+}
+
+/// Why `files.to_order` moved nothing.
+@derive(std.Eq)
+pub enum Refusal {
+    /// The order is not this store's order of this cart.
+    NotThisCart,
+    /// A file or answer the order would take has been purged or taken back.
+    Purged,
+    /// An answer would stay on the cart: its line has no order line made from it (yet).
+    LeftBehind,
+}
+
+/// `strangers` are cart lines holding an answer that no order line was made from.
+pub fn move_refusal(of_this_cart: bool, purged: i64, strangers: i64) -> Option<Refusal> {
+    if !of_this_cart { return .Some(Refusal.NotThisCart) }
+    if purged > 0 { return .Some(Refusal.Purged) }
+    if strangers > 0 { return .Some(Refusal.LeftBehind) }
+    .None
 }
 
 /// Stored JSON with each old file ID, as a whole string, replaced by its copy's.

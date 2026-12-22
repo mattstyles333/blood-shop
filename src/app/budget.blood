@@ -1,0 +1,58 @@
+/// How many bytes of request bodies may be in memory at once. A request is admitted by the length
+/// it declares, before any of its body is read.
+namespace app
+
+/// Bodies of all requests being received or waiting for a worker. Four full uploads.
+pub const BODY_BUDGET: u64 = 67108864u64
+
+/// Bodies this small are not counted: the connection limit bounds them.
+pub const UNCOUNTED: u64 = 16384u64
+
+/// One admitted body.
+pub struct Hold {
+    /// The connection's slot: one request at a time is received on it.
+    pub slot: u32,
+    pub request: u64,
+    pub bytes: u64,
+    /// When the request cannot be alive any more.
+    pub until_ms: u64,
+    /// The body is whole and waits for a worker, which alone lets go of it.
+    pub queued: bool = false,
+}
+
+/// Admits `new`, or refuses it. First forgets what is over its time, and what the same slot still
+/// held for a request that never arrived whole: the server says nothing when a connection drops
+/// in the middle of a body, but its slot is only used again once it has.
+pub fn admit(mut held: Vec<Hold>, new: Hold, now_ms: u64, budget: u64) -> bool {
+    let kept: Vec<Hold> = []
+    let sum: u64 = 0u64
+    for h in held {
+        if h.until_ms <= now_ms || (h.slot == new.slot && !h.queued) { continue }
+        sum += h.bytes
+        kept.push(h.clone())
+    }
+    let fits = sum + new.bytes <= budget
+    if fits { kept.push(new.clone()) }
+    held = move kept
+    fits
+}
+
+/// The worker is done with the request, or the server turned it away.
+pub fn let_go(mut held: Vec<Hold>, request: u64) {
+    let kept: Vec<Hold> = []
+    for h in held {
+        if h.request != request { kept.push(h.clone()) }
+    }
+    held = move kept
+}
+
+/// The connection of a queued request closed: its body stays until the worker has seen it.
+pub fn mark_queued(mut held: Vec<Hold>, request: u64) {
+    let kept: Vec<Hold> = []
+    for h in held {
+        let next = h.clone()
+        if next.request == request { next.queued = true }
+        kept.push(next)
+    }
+    held = move kept
+}
