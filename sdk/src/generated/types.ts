@@ -310,6 +310,11 @@ export interface Settings {
    * @example 730
    */
   private_retention_days: number;
+  /**
+   * What `me.delete` does with private answers and files on finished orders: `keep` or `erase`.
+   * @example "keep"
+   */
+  private_on_delete: string;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -340,6 +345,12 @@ export interface SettingsInput {
    * @example 730
    */
   private_retention_days?: number;
+  /**
+   * What `me.delete` does with private answers and files on finished orders: `keep` them until
+   * `private_retention_days` runs out, or `erase` them at once.
+   * @example "keep"
+   */
+  private_on_delete?: string;
 }
 
 /** A file, without its content. */
@@ -524,6 +535,8 @@ export type ProblemCode =
   | "method_not_allowed"
   /** 409 Conflict. Read the resource again, then retry. */
   | "conflict"
+  /** 409 Orders still open. Wait until every order is completed or cancelled. */
+  | "open_orders"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */

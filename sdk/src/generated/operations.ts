@@ -102,7 +102,7 @@ export interface Shop {
      * Takes a wrong upload back: its content and name are emptied at once. On a cart while it is
      * open; on an order only while its question is still open.
      *
-     * `DELETE /v1/files/{id}`. Any key of the store. Also reads the customer token.
+     * `DELETE /v1/files/{id}`. Any key of the store. Also reads the cart or order or customer token.
      * @param id the file's ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -124,6 +124,17 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     get(id: string, options?: CallOptions): Promise<Response>;
+  };
+  me: {
+    /**
+     * Downloads one of the signed-in customer's own files, from their cart, order or quote.
+     *
+     * `GET /v1/me/files/{id}`. Any key of the store. Needs the customer token.
+     * @param id the file's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    file(id: string, options?: CallOptions): Promise<Response>;
   };
   orders: {
     /**
@@ -204,8 +215,11 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   files: {
     create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
-    delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["customer"]},
+    delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]]},
     get: {"method":"GET","path":"/v1/admin/files/{id}","response":"raw"},
+  },
+  me: {
+    file: {"method":"GET","path":"/v1/me/files/{id}","tokens":["customer"],"needs":[["customer"]],"response":"raw"},
   },
   orders: {
     private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
