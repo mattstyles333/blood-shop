@@ -41,11 +41,15 @@ CREATE TABLE orders (
     attribution jsonb,
     placed_at timestamptz NOT NULL DEFAULT now(),
     payment_due_at timestamptz,
+    -- The expiry runner's: when to try again, and how long its claim lasts.
+    next_at timestamptz,
+    leased_until timestamptz,
     cancelled_at timestamptz,
     version integer NOT NULL DEFAULT 1 CONSTRAINT orders_version_check CHECK (version >= 1),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT orders_store_id_key UNIQUE (store_id, id),
     CONSTRAINT orders_cart_id_pair_key UNIQUE (store_id, id, cart_id),
+    CONSTRAINT orders_currency_pair_key UNIQUE (store_id, id, currency),
     CONSTRAINT orders_number_key UNIQUE (store_id, number),
     CONSTRAINT orders_payment_due_check CHECK (status <> 'pending_payment' OR payment_due_at IS NOT NULL),
     CONSTRAINT orders_cancelled_at_check CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL)),
@@ -54,8 +58,10 @@ CREATE TABLE orders (
     CONSTRAINT orders_company_fkey FOREIGN KEY (store_id, company_id) REFERENCES company (store_id, id)
 );
 CREATE UNIQUE INDEX orders_one_live_per_cart ON orders (store_id, cart_id) WHERE status <> 'cancelled';
--- Query: the runner expiring unpaid orders.
-CREATE INDEX orders_payment_due_idx ON orders (payment_due_at) WHERE status = 'pending_payment';
+-- Query: the runner claiming unpaid orders that are due, at the deadline or the retry time.
+CREATE INDEX orders_payment_due_idx ON orders ((coalesce(next_at, payment_due_at))) WHERE status = 'pending_payment';
+-- Query: the foreign key check when a cart is deleted (the live-order index omits cancelled ones).
+CREATE INDEX orders_cart_idx ON orders (store_id, cart_id);
 -- Query: admin order list and reports.sales.
 CREATE INDEX orders_list_idx ON orders (store_id, placed_at DESC, id);
 CREATE INDEX orders_status_idx ON orders (store_id, status, placed_at DESC, id);
@@ -70,6 +76,8 @@ CREATE TABLE order_line (
     id text CONSTRAINT order_line_pkey PRIMARY KEY DEFAULT new_id('oln'),
     store_id text NOT NULL CONSTRAINT order_line_store_fkey REFERENCES store (id),
     order_id text NOT NULL,
+    -- The order's cart, repeated so that cart_line_id cannot name another cart's line.
+    cart_id text NOT NULL,
     -- The cart line this came from, so private answers can go back when the order expires.
     cart_line_id text,
     variant_id text NOT NULL,
@@ -99,13 +107,15 @@ CREATE TABLE order_line (
     CONSTRAINT order_line_order_variant_key UNIQUE (store_id, id, order_id, variant_id),
     CONSTRAINT order_line_shipped_check CHECK (shipped_quantity BETWEEN 0 AND quantity),
     CONSTRAINT order_line_returned_check CHECK (returned_quantity BETWEEN 0 AND shipped_quantity),
-    CONSTRAINT order_line_order_fkey FOREIGN KEY (store_id, order_id) REFERENCES orders (store_id, id),
-    CONSTRAINT order_line_cart_line_fkey FOREIGN KEY (store_id, cart_line_id) REFERENCES cart_line (store_id, id) ON DELETE SET NULL (cart_line_id),
+    CONSTRAINT order_line_order_fkey FOREIGN KEY (store_id, order_id, cart_id) REFERENCES orders (store_id, id, cart_id),
+    CONSTRAINT order_line_cart_line_fkey FOREIGN KEY (store_id, cart_line_id, cart_id) REFERENCES cart_line (store_id, id, cart_id) ON DELETE SET NULL (cart_line_id),
     CONSTRAINT order_line_variant_fkey FOREIGN KEY (store_id, variant_id) REFERENCES variant (store_id, id),
     CONSTRAINT order_line_version_fkey FOREIGN KEY (store_id, configurator_version_id) REFERENCES configurator_version (store_id, id)
 );
 -- Query: orders.get lines.
 CREATE INDEX order_line_order_idx ON order_line (store_id, order_id, position);
+-- Query: the foreign key check when a variant is deleted.
+CREATE INDEX order_line_variant_idx ON order_line (store_id, variant_id);
 -- Query: deleting a cart line clears the link.
 CREATE INDEX order_line_cart_line_idx ON order_line (store_id, cart_line_id) WHERE cart_line_id IS NOT NULL;
 
@@ -165,7 +175,8 @@ CREATE TABLE order_event (
     data jsonb NOT NULL DEFAULT '{}',
     actor text NOT NULL,
     visible_to_customer boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
+    -- clock_timestamp: events of one transaction keep the order they were written in.
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     CONSTRAINT order_event_order_fkey FOREIGN KEY (store_id, order_id) REFERENCES orders (store_id, id)
 );
 -- Query: an order's timeline.

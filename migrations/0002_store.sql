@@ -53,10 +53,11 @@ CREATE TABLE tax_rate (
     rate_ppm integer NOT NULL CONSTRAINT tax_rate_rate_check CHECK (rate_ppm BETWEEN 0 AND 1000000),
     name text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    -- A null region is the country's own row, and there is only one.
+    -- Also serves the rate lookup by country (carts.get, checkout).
+    CONSTRAINT tax_rate_place_key UNIQUE NULLS NOT DISTINCT (store_id, country, tax_class, region)
 );
--- Query: rates for a cart's country (carts.get, checkout) and GET /v1/admin/tax_rates.
-CREATE INDEX tax_rate_country_idx ON tax_rate (store_id, country, tax_class);
 
 CREATE TABLE counter (
     store_id text NOT NULL CONSTRAINT counter_store_fkey REFERENCES store (id),

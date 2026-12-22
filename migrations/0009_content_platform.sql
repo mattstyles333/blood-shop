@@ -62,8 +62,8 @@ CREATE INDEX review_product_idx ON review (store_id, product_id, status, created
 -- Query: admin moderation queue.
 CREATE INDEX review_status_idx ON review (store_id, status, created_at);
 
--- Readers order by (xid, id) and stay below pg_snapshot_xmin(pg_current_snapshot()).
--- Ordering by id alone would skip an event: a later transaction can take the lower id.
+-- id is taken at insert, so it is not commit order. Readers page by seq, which number_events
+-- gives to committed rows: an event that commits late gets a later seq and is never skipped.
 CREATE TABLE event (
     id bigserial CONSTRAINT event_pkey PRIMARY KEY,
     store_id text NOT NULL CONSTRAINT event_store_fkey REFERENCES store (id),
@@ -73,15 +73,57 @@ CREATE TABLE event (
     -- IDs and statuses only.
     data jsonb NOT NULL DEFAULT '{}',
     created_at timestamptz NOT NULL DEFAULT now(),
-    xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    seq bigint,
     CONSTRAINT event_store_id_key UNIQUE (store_id, id)
 );
-CREATE TRIGGER event_no_change BEFORE UPDATE OR DELETE ON event
-    FOR EACH ROW EXECUTE FUNCTION refuse_change('event_immutable');
+-- Partial, so numbering a row does not conflict with the key locks of webhook_delivery inserts.
+-- Query: GET /v1/admin/events, seq > cursor.
+CREATE UNIQUE INDEX event_seq_key ON event (store_id, seq) WHERE seq IS NOT NULL;
+-- Query: number_events.
+CREATE INDEX event_unnumbered_idx ON event (id) WHERE seq IS NULL;
+
+CREATE SEQUENCE event_seq OWNED BY event.seq;
+
+-- Numbers every committed event that has none, and returns how many. The lock lasts until the
+-- transaction ends, so call it in a short transaction of its own, at READ COMMITTED.
+CREATE FUNCTION number_events() RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    numbered bigint;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('bloodshop.number_events', 0));
+    -- A new statement, so it sees what the previous holder of the lock committed.
+    UPDATE event e SET seq = n.seq
+    FROM (SELECT id, nextval('event_seq') AS seq
+          FROM (SELECT id FROM event WHERE seq IS NULL ORDER BY id) AS waiting) AS n
+    WHERE e.id = n.id;
+    GET DIAGNOSTICS numbered = ROW_COUNT;
+    RETURN numbered;
+END
+$$;
+
+-- The one change allowed: seq going from null to a number.
+CREATE FUNCTION guard_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.seq IS NULL THEN
+            RETURN NEW;
+        END IF;
+        RAISE EXCEPTION 'event.seq is set by number_events only'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'event_seq_unset';
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.seq IS NULL AND NEW.seq IS NOT NULL AND (to_jsonb(NEW) - 'seq') = (to_jsonb(OLD) - 'seq') THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    RAISE EXCEPTION 'event rows are never changed or removed'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'event_immutable';
+END
+$$;
+CREATE TRIGGER event_guard BEFORE INSERT OR UPDATE OR DELETE ON event
+    FOR EACH ROW EXECUTE FUNCTION guard_event();
 CREATE TRIGGER event_no_truncate BEFORE TRUNCATE ON event
     FOR EACH STATEMENT EXECUTE FUNCTION refuse_change('event_immutable');
--- Query: GET /v1/admin/events.
-CREATE INDEX event_feed_idx ON event (store_id, xid, id);
 
 CREATE TABLE webhook_endpoint (
     id text CONSTRAINT webhook_endpoint_pkey PRIMARY KEY DEFAULT new_id('whk'),

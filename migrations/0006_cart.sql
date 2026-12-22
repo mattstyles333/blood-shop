@@ -60,6 +60,8 @@ CREATE TABLE cart_line (
 );
 -- Query: carts.get lines.
 CREATE INDEX cart_line_cart_idx ON cart_line (store_id, cart_id, position);
+-- Query: the foreign key check when a variant is deleted.
+CREATE INDEX cart_line_variant_idx ON cart_line (store_id, variant_id);
 
 -- The owner is (owner_type, owner_id). The two generated columns let foreign keys hold it.
 CREATE TABLE private_answer (
@@ -109,6 +111,8 @@ CREATE INDEX file_purge_idx ON file (purge_at) WHERE content IS NOT NULL;
 CREATE TABLE discount (
     id text CONSTRAINT discount_pkey PRIMARY KEY DEFAULT new_id('disc'),
     store_id text NOT NULL CONSTRAINT discount_store_fkey REFERENCES store (id),
+    -- The discount's name in the admin API (PUT /discounts/{key}); code is what a shopper types.
+    key citext NOT NULL,
     code citext,
     title text NOT NULL,
     kind text NOT NULL CONSTRAINT discount_kind_check CHECK (kind IN ('percent', 'amount', 'free_shipping', 'quantity_free')),
@@ -128,6 +132,7 @@ CREATE TABLE discount (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT discount_store_id_key UNIQUE (store_id, id),
+    CONSTRAINT discount_key_key UNIQUE (store_id, key),
     CONSTRAINT discount_code_key UNIQUE (store_id, code),
     CONSTRAINT discount_percent_check CHECK (kind <> 'percent' OR value <= 10000),
     CONSTRAINT discount_amount_currency_check CHECK (kind <> 'amount' OR currency IS NOT NULL),

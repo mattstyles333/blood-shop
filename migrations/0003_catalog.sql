@@ -55,7 +55,7 @@ CREATE TABLE product (
     intake_required boolean NOT NULL DEFAULT false,
     rank integer NOT NULL DEFAULT 0,
     revision integer NOT NULL DEFAULT 1 CONSTRAINT product_revision_check CHECK (revision >= 1),
-    -- The variants' SKUs, kept by the variant_sku_text trigger so that search can be generated.
+    -- The variants' SKUs, kept by the variant_sku_text_* triggers so that search can be generated.
     sku_text text NOT NULL DEFAULT '',
     search tsvector NOT NULL GENERATED ALWAYS AS (
         setweight(to_tsvector('simple'::regconfig, f_unaccent(title)), 'A')
@@ -135,22 +135,45 @@ CREATE INDEX variant_gtin_idx ON variant (store_id, gtin) WHERE gtin IS NOT NULL
 CREATE INDEX variant_options_idx ON variant USING gin (options jsonb_path_ops);
 CREATE INDEX variant_attributes_idx ON variant USING gin (attributes jsonb_path_ops);
 
+-- Once per statement: each product that gained, lost or renamed a SKU is rewritten once.
 CREATE FUNCTION refresh_sku_text() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
-    target variant%ROWTYPE;
+    stores text[];
+    products text[];
 BEGIN
-    IF TG_OP = 'DELETE' THEN target := OLD; ELSE target := NEW; END IF;
-    -- Lock first, so the next statement sees SKUs committed by a writer that held the lock.
-    PERFORM 1 FROM product WHERE store_id = target.store_id AND id = target.product_id FOR NO KEY UPDATE;
-    UPDATE product SET sku_text = coalesce((
-        SELECT string_agg(sku, ' ' ORDER BY sku) FROM variant
-        WHERE store_id = target.store_id AND product_id = target.product_id), '')
-    WHERE store_id = target.store_id AND id = target.product_id;
+    IF TG_OP = 'INSERT' THEN
+        SELECT array_agg(store_id), array_agg(product_id) INTO stores, products
+        FROM (SELECT DISTINCT store_id, product_id FROM new_rows) AS touched;
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT array_agg(store_id), array_agg(product_id) INTO stores, products
+        FROM (SELECT DISTINCT store_id, product_id FROM old_rows) AS touched;
+    ELSE
+        -- A variant that moved counts for the product it left and the one it joined.
+        SELECT array_agg(store_id), array_agg(product_id) INTO stores, products
+        FROM (SELECT DISTINCT store_id, product_id FROM (
+            (SELECT store_id, product_id, id, sku FROM old_rows EXCEPT SELECT store_id, product_id, id, sku FROM new_rows)
+            UNION ALL
+            (SELECT store_id, product_id, id, sku FROM new_rows EXCEPT SELECT store_id, product_id, id, sku FROM old_rows)
+        ) AS changed) AS touched;
+    END IF;
+    -- Lock first, in one order, so the update sees SKUs committed by a writer that held a lock.
+    PERFORM 1 FROM product p JOIN unnest(stores, products) AS t(store_id, id)
+        ON p.store_id = t.store_id AND p.id = t.id
+        ORDER BY p.store_id, p.id FOR NO KEY UPDATE OF p;
+    UPDATE product p SET sku_text = coalesce((
+        SELECT string_agg(v.sku, ' ' ORDER BY v.sku) FROM variant v
+        WHERE v.store_id = p.store_id AND v.product_id = p.id), '')
+    FROM unnest(stores, products) AS t(store_id, id)
+    WHERE p.store_id = t.store_id AND p.id = t.id;
     RETURN NULL;
 END
 $$;
-CREATE TRIGGER variant_sku_text AFTER INSERT OR DELETE OR UPDATE OF sku ON variant
-    FOR EACH ROW EXECUTE FUNCTION refresh_sku_text();
+CREATE TRIGGER variant_sku_text_insert AFTER INSERT ON variant
+    REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION refresh_sku_text();
+CREATE TRIGGER variant_sku_text_update AFTER UPDATE ON variant
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION refresh_sku_text();
+CREATE TRIGGER variant_sku_text_delete AFTER DELETE ON variant
+    REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION refresh_sku_text();
 
 CREATE TABLE media (
     id text CONSTRAINT media_pkey PRIMARY KEY DEFAULT new_id('med'),
@@ -169,6 +192,8 @@ CREATE TABLE media (
 );
 -- Query: a product's media (products.get, list images, cart line image).
 CREATE INDEX media_product_idx ON media (store_id, product_id, position);
+-- Query: the foreign key check when a variant is deleted or moved.
+CREATE INDEX media_variant_idx ON media (store_id, variant_id) WHERE variant_id IS NOT NULL;
 
 CREATE TABLE attribute (
     id text CONSTRAINT attribute_pkey PRIMARY KEY DEFAULT new_id('attr'),

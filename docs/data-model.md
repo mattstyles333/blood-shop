@@ -12,6 +12,11 @@ transaction per file. An applied file is never edited (its checksum is recorded)
 - Every constraint is named; the server maps the name to an error code.
 - `updated_at` is set by the trigger function `set_updated_at`. A migration that adds a table with
   that column must add its `<table>_updated_at` trigger.
+- Row locks are `FOR NO KEY UPDATE`, never `FOR UPDATE`, so inserting a child row never deadlocks
+  with a lock on its parent. Runners claim with `FOR NO KEY UPDATE SKIP LOCKED`.
+- Runners that call out claim a row by setting `leased_until`: `orders` (expiry), `refund`,
+  `provider_event`, `webhook_delivery`. Purge and cart or quote expiry finish in one transaction
+  and need no lease.
 - Cascades stay inside one catalogue, people, cart or content parent. Orders, payments and ledgers
   restrict deletion.
 
@@ -27,7 +32,7 @@ counters and a log of private reads.
 ### Catalogue (`0003`)
 
 Products hold options and variants. `product.search` is generated from title, brand, SKUs and
-description; `product.sku_text` is kept by a trigger on `variant`. A configurator has numbered,
+description; `product.sku_text` is kept by statement triggers on `variant`. A configurator has numbered,
 unchangeable versions; deleting one means setting `archived_at`. A sold or moved variant cannot be
 deleted: archive it.
 
@@ -60,7 +65,8 @@ belongs to a cart line or an order line; generated columns let foreign keys chec
 
 An order is a snapshot: its lines copy names, prices and tax. `cart_version` records the cart as it
 was when ordered, and `order_line.cart_line_id` records where private answers go back to if the
-order expires.
+order expires; it can only name a line of the order's own cart. The expiry runner claims orders by
+`coalesce(next_at, payment_due_at)`.
 
 `orders`, `order_line`, `order_need`, `order_event`, `intake`, `shipment`, `shipment_line`,
 `return_request`, `return_line`, `discount_use`
@@ -68,7 +74,9 @@ order expires.
 ### Payments and quotes (`0008`)
 
 The money ledger is append-only. What is owed is worked out per currency: a ledger entry may be in
-another currency than its order when a provider captured the wrong one.
+another currency than its order when a provider captured the wrong one. A payment's `currency` is
+its order's; `captured_currency` is free, and required once `paid`. Money received by hand is a
+`paid` payment with provider `manual`, so every refund names a payment.
 
 `payment`, `provider_event`, `refund`, `money_entry`, `quote`, `quote_line`
 
@@ -76,9 +84,10 @@ A provider event needs a store, so an event for a payment nobody can name is not
 
 ### Content and platform (`0009`)
 
-Pages, menus, redirects and reviews; the event log, webhooks and idempotency keys. Read events in
-`(xid, id)` order, only those with `xid` below `pg_snapshot_xmin(pg_current_snapshot())`: ordering
-by `id` alone can skip an event.
+Pages, menus, redirects and reviews; the event log, webhooks and idempotency keys. An event has no
+`seq` when inserted. `SELECT number_events()`, in its own transaction, numbers the committed ones;
+the runner calls it, and so does `GET /v1/admin/events` before reading `seq > cursor` in `seq`
+order. Never page by `id`.
 
 `page`, `menu`, `redirect`, `review`, `event`, `webhook_endpoint`, `webhook_delivery`,
 `idempotency`
@@ -150,11 +159,18 @@ erDiagram
 | Shipment, return, need and intake lines are of their order | the `..._line_fkey` keys that include `order_id` |
 | Reserved stock is never negative | `stock_reserved_check` |
 | A line releases or ships no more than it holds at a location | trigger `stock_movement_within_hold` |
+| Every refund names a payment, in the order's currency | `refund.payment_id` not null, `payment_order_fkey` |
+| A paid payment says what currency it captured | `payment_captured_currency_paid_check` |
+| One ledger `payment` entry per payment, one `refund` entry per refund | `money_entry_one_per_payment`, `money_entry_one_per_refund`, the `money_entry_..._named_check`s |
+| A private answer goes back only to the order's own cart | `order_line_cart_line_fkey`, `order_line_order_fkey` |
+| One tax rate per country, class and region (or none) | `tax_rate_place_key` |
+| An offered quote has a total and an expiry; one quote per quote cart | `quote_offered_check`, `quote_cart_key` |
+| A discount has one key | `discount_key_key` |
 | Pending and done refunds ≤ captured | trigger `refund_within_captured` |
 | A discount is not used past its limit | trigger `discount_usage_limit` |
 | One SKU per store; one code per discount, ignoring case | `variant_sku_key`, `discount_code_key` |
 | A price is an amount or on request | `price_amount_or_request_check`, `config_price_amount_or_request_check` |
-| Ledger, movements, events and versions never change | triggers `money_entry_immutable`, `stock_movement_immutable`, `event_immutable`, `configurator_version_immutable` |
+| Ledger, movements and versions never change; events only gain a `seq` | triggers `money_entry_immutable`, `stock_movement_immutable`, `event_immutable`, `event_seq_unset`, `configurator_version_immutable` |
 | Order events never change, except a privacy erasure | trigger `order_event_immutable` |
 
 The privacy erasure is the one permitted change. In a transaction that has run
