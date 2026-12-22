@@ -1,0 +1,190 @@
+/// The HTTP server: the router over every mounted domain, `/healthz`, `/readyz` and
+/// `/openapi.json`.
+namespace app
+
+/// Why a command stopped; `code` is the exit status.
+pub struct Stop {
+    pub code: u8,
+    pub message: str,
+}
+
+priv const JSON: str = "application/json"
+
+priv fn request_id(meta: http.RequestMeta) -> str { "req_${meta.start_ns}_${meta.request_id}" }
+
+priv fn answer(move res: http.Response, id: str) -> http.Outcome {
+    http.Outcome.Reply(kit.finish_problem(move res, id).with_header("X-Request-Id", id))
+}
+
+priv fn json_response(status: u16, move text: str) -> http.Response {
+    http.Response { status, content_type: JSON, headers: "", body: http.Body.Text(text) }
+}
+
+/// Collects the routes of every domain. Opens no database connection.
+pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let w = kit.Walk {}
+    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}) } { domains(mut w) }
+    w.routes
+}
+
+priv fn ready() -> http.Response needs { sql.Db } {
+    try {
+        let version = sql"select coalesce(max(version), 0) from schema_migrations".scalar<i64>()?
+        json_response(200u16, "{\"status\":\"ok\",\"migration\":$version}")
+    } catch {
+        _ => kit.problem_response(kit.problem("unavailable", "The database is not ready.")),
+    }
+}
+
+/// Every method but GET runs in one transaction, committed only when the answer is below 400.
+///
+/// `domains` MUST be called inside the `provide`: a handler's closure takes `sql.Db` from where
+/// `mount` creates it, so a transaction opened later (inside `kit.serve`) would not reach it.
+priv fn in_transaction(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    try {
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        let done = false
+        defer {
+            if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        provide { sql.InTx(tx) } { domains(mut w) }
+        let ok = match w.response {
+            .Some(res) => res.status < 400u16,
+            .None => false,
+        }
+        if ok {
+            sql.Db.commit(tx)?
+            done = true
+        }
+    } catch {
+        e => w.response = .Some(kit.db_error(e).answer),
+    }
+}
+
+/// Runs on a worker thread: the one place a request meets the database.
+priv layer Work(pool: sql.pg.Pool, dev_store: str, ready_id: u32, writes: Vec<bool>, limits: Vec<u64>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let id = request_id(meta)
+        let res: http.Response = provide { sql.pg.Pooled(pool) } {
+            let limit = (try limits.get(meta.route_id.to_u64())).ok() ?? 0u64
+            if meta.route_id == ready_id {
+                ready()
+            } else if req.body_bytes().len > limit {
+                kit.problem_response(kit.problem("payload_too_large", "The body is over $limit bytes."))
+            } else {
+                try {
+                    let who = identify(req, dev_store, id)?
+                    // The worker lane wants `req` back; the router gets the real one.
+                    let wire = req.wire()
+                    let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
+                    let w = kit.Walk { req: .Some(move owned), route_id: meta.route_id }
+                    let writing = (try writes.get(meta.route_id.to_u64())).ok() ?? false
+                    provide { kit.Request(who) } {
+                        if writing { in_transaction(mut w) } else { domains(mut w) }
+                    }
+                    w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here."))
+                } catch {
+                    e => kit.db_error(e).answer,
+                }
+            }
+        }
+        answer(move res, id)
+    }
+}
+
+/// Runs on the reactor: routing, and the answers that need no database.
+priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let i: u32 = 0u32
+        for route in routes {
+            // The transport's own refusal is plain text, so the real limit is checked in the
+            // worker and the transport only stops what is far past it.
+            b.add_with_plan(route.ep.method, route.ep.path, i, http.BodyPlan.Worker { max_bytes: .Some((route.ep.max_body ?? kit.MAX_BODY) * 8u64) })?
+            i += 1u32
+        }
+        b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
+        b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
+        b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let id = request_id(meta)
+        let health = routes.len().to_u32() + 1u32
+        let res: http.Response = if meta.match_status != 200u16 {
+            let refused = http.Response.status(meta.match_status)
+            if meta.match_status == 405u16 { refused.with_header("Allow", req.allow) } else { refused }
+        } else if meta.route_id == health {
+            json_response(200u16, "{\"status\":\"ok\"}")
+        } else if meta.route_id == health + 1u32 {
+            json_response(200u16, spec.clone())
+        } else {
+            // A route that needs a worker reached the reactor: the worker lane is missing.
+            kit.problem_response(kit.problem("internal", "The request was not dispatched."))
+        }
+        answer(move res, id)
+    }
+}
+
+pub fn open_pool(config: Config) -> sql.pg.Pool fails { Stop } {
+    let pg_config = try { pg.Config.from_url(config.database_url)? } catch {
+        e => fail Stop { code: 2u8, message: "DATABASE_URL is not usable: $e" },
+    }
+    let pool_config = sql.pg.PoolConfig.from_pg(pg_config)
+    pool_config.max_size = config.db_pool
+    try { sql.pg.Pool.open(pool_config)? } catch { e => fail Stop { code: 2u8, message: "database: $e" } }
+}
+
+/// Serves until SIGTERM or SIGINT, then drains.
+pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+    let pool = open_pool(config)?
+    defer pool.close()
+    let routes = routes_of(pool)
+    let spec = try { openapi(routes)? } catch { BadRoutes { why } => fail Stop { code: 1u8, message: why } }
+    let ready_id = routes.len().to_u32()
+    let writes: Vec<bool> = []
+    let limits: Vec<u64> = []
+    for route in routes {
+        writes.push(!(route.ep.method is http.Method.Get))
+        limits.push(route.ep.max_body ?? kit.MAX_BODY)
+    }
+    // The transport's cap, as far past the largest operation's as the route plans are.
+    let most = kit.MAX_BODY
+    for limit in limits {
+        if limit > most { most = limit }
+    }
+    let workers = try {
+        http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 256u64 }, workers: config.workers })?
+    } catch {
+        http.WorkerLimitExceeded { requested, limit } => fail Stop { code: 2u8, message: "WORKERS: $requested is over $limit" },
+    }
+    defer workers.release()
+    // Only the development store gives access without a key, so it is never exposed.
+    let addr: u32 = if config.dev_store.len() > 0u64 { http.LOOPBACK } else { 0u32 }
+    let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr, port: config.port, config: http.Config { max_body: most * 8u64 } })? } catch {
+        e => fail Stop { code: 1u8, message: "cannot listen on port ${config.port}: $e" },
+    }
+    defer handle.release()
+    let signals = match (try std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])) {
+        .Ok(watcher) => move watcher,
+        .Err(e) => {
+            server.close()
+            fail Stop { code: 1u8, message: "signals: $e" }
+        },
+    }
+    defer { let _ = (try signals.close()).ok() }
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"listening\",\"port\":${config.port},\"operations\":${routes.len()}}")
+    provide { http.SseHub.None, Work(pool, config.dev_store, ready_id, writes, limits) } {
+        scope {
+            let running = fork { workers.run() }
+            defer workers.close()
+            provide { http.WorkerLane.FromPool(workers), Front(routes, spec), http.Ticker.None, http.PipeLane.None } {
+                try { server.run_on_signals(signals)? } catch {
+                    _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"server\"}"),
+                }
+            }
+            workers.close()
+            running.join_ok()
+        }
+    }
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"stopped\"}")
+}

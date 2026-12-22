@@ -1,0 +1,72 @@
+/// The one list envelope and its cursor.
+namespace kit
+
+@derive(std.Json, kit.Shape)
+pub struct PageInfo {
+    /// Pass as `cursor` for the next page.
+    pub next_cursor: Option<str> = .None,
+    pub has_more: bool,
+    pub total: Option<i64> = .None,
+}
+
+/// `{"data":[T],"page":{...}}`.
+@derive(std.Json)
+pub struct List<T> {
+    pub data: Vec<T>,
+    pub page: PageInfo,
+}
+
+impl<T: kit.Shape> kit.Shape for List<T> {
+    fn shape() -> kit.SchemaNode {
+        let item = kit.Shape.shape<T>()
+        let info = kit.Shape.shape<PageInfo>()
+        let name: str = "${item.target}List"
+        let defs: Vec<kit.SchemaDef> = item.defs.clone()
+        for d in info.defs { defs.push(d.clone()) }
+        defs.push(kit.SchemaDef {
+            name: name.clone(),
+            json: "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"data\":{\"type\":\"array\",\"items\":${item.json}},\"page\":${info.json}},\"required\":[\"data\",\"page\"]}",
+            props: [kit.Prop { key: "data", target: item.target.clone() }, kit.Prop { key: "page", target: info.target.clone() }],
+        })
+        kit.SchemaNode { json: "{\"$$ref\":\"#/components/schemas/$name\"}", target: name.clone(), defs }
+    }
+}
+
+/// The page size asked for, between 1 and 100; 20 when not said.
+pub fn page_limit(limit: Option<u64>) -> u64 {
+    let n = limit ?? 20u64
+    if n < 1u64 { 1u64 } else if n > 100u64 { 100u64 } else { n }
+}
+
+/// The sort key a cursor stands for; empty for the first page.
+pub fn cursor_key(cursor: Option<str>) -> str fails { http.Answered } {
+    let .Some(text) = cursor else { return "" }
+    try {
+        let out: Vec<u8> = []
+        let _ = out.push_hex_decoded(text)?
+        std.bytes.to_str(out)?
+    } catch {
+        _ => fail kit.refuse("bad_request", "The cursor is not one this list gave."),
+    }
+}
+
+priv fn hex(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        out.push(std.enc.hex_digit_lower(bytes[i].to_u64() >> 4u64))
+        out.push(std.enc.hex_digit_lower(bytes[i].to_u64() & 15u64))
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// Query `limit + 1` rows, then pass them here with the sort key of a row.
+pub fn page<T>(move rows: Vec<T>, limit: u64, key: T -> str from { key }) -> List<T> {
+    let more = rows.len() > limit
+    while rows.len() > limit { let _ = (try rows.pop()).ok() }
+    let next: Option<str> = .None
+    if more && rows.len() > 0u64 {
+        next = .Some(hex(key(rows[rows.len() - 1u64])))
+    }
+    List { data: rows, page: PageInfo { next_cursor: next, has_more: more } }
+}
