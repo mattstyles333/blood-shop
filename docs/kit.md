@@ -344,7 +344,27 @@ validate, so check the value in `logic`.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
 
-## Part 2: idempotency
+## Idempotency keys
 
-`kit.Ctx.made(id)` already names what a POST made; call it inside the transaction that makes it.
-The server does not store it yet. `app.in_transaction` is where the row will belong.
+The server takes `Idempotency-Key` on every POST made with a key, except sign-in and `configure`
+(`kit.takes_key`). A handler that makes something does two things:
+
+```text
+if kit.replay() is .Some(id) { return read_it(id)? }   // after the access checks, before any state check
+let id = insert_it()?
+kit.Ctx.made(id)                                       // in the transaction that makes it
+```
+
+- The row is completed in that same transaction (the server's, or the `kit.tx` of an `own_tx`
+  operation), so the work and the key are saved together or not at all. A repeat gets `.Some(id)`
+  and builds the reply again from the resource: it is the current state, and a holder token in it
+  is the same as before. No reply body and no token is stored.
+- A handler that names what it made and never asked `replay()` is answered `internal` and rolled
+  back. An operation that only acts on a resource names that resource.
+- A refusal is never stored: the key is free again. In an `own_tx` operation, call `made` in the
+  last transaction that can still refuse; what was saved with the key is replayed.
+- The same key with another path, query or body is 409 `idempotency_mismatch`. While the first
+  call runs it is 409 `idempotency_in_flight` with `Retry-After`. A claim left by a crash is free
+  after 60 seconds. Keys are kept 24 hours.
+- A key belongs to the store, the operation and the holder: the cart, order, quote or customer
+  token, else the API key. `carts.create` needs a key of 16 characters or more.
