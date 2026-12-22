@@ -2,7 +2,7 @@
 namespace engine.configure.tests
 
 /// Every new pricing rule in one document: a conditional row, price_when, a per-eye fee, a sum.
-const PRICED_EVERY_WAY: str = r#"{"steps":[{"id":"eye","label":"E","kind":"choice","required":true,"options":[{"id":"both","label":"B"},{"id":"right","label":"R"}]},{"id":"index","label":"I","kind":"choice","required":true,"options":[{"id":"std","label":"S"},{"id":"thin","label":"T","price":{"GBP":1000}}]},{"id":"coat","label":"C","kind":"multi_choice","options":[{"id":"blue","label":"Blue","price":{"GBP":3000},"price_when":[{"id":"thin","when":{"is":["index","thin"]},"price":{"GBP":1500}}]},{"id":"ar","label":"AR","price":{"GBP":500},"included_when":{"is":["index","thin"]}},{"id":"ask","label":"Ask","status":"on_request"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","required":true,"may_defer":true}],"sides":{"step":"eye","left":["both"],"right":["both","right"]},"price_tables":[{"id":"lens","keys":["index"],"rows":[{"at":["std"],"price":{"GBP":900},"when":{"lte":["rx.right_sphere",-6]}},{"at":["std"],"price":{"GBP":200}},{"at":["thin"],"price":{"GBP":700}}]}],"fees":[{"id":"strong","label":"S","charge":"side","price":{"GBP":400},"when":{"gte":[{"sum":["side.sphere","side.cylinder"]},6]}}]}"#
+const PRICED_EVERY_WAY: str = r#"{"steps":[{"id":"eye","label":"E","kind":"choice","required":true,"options":[{"id":"both","label":"B"},{"id":"right","label":"R"}]},{"id":"index","label":"I","kind":"choice","required":true,"options":[{"id":"std","label":"S"},{"id":"thin","label":"T","price":{"GBP":1000}}]},{"id":"coat","label":"C","kind":"multi_choice","options":[{"id":"blue","label":"Blue","price":{"GBP":3000},"price_when":[{"id":"thin","when":{"is":["index","thin"]},"price":{"GBP":1500}}]},{"id":"ar","label":"AR","price":{"GBP":500},"included_when":{"is":["index","thin"]}},{"id":"ask","label":"Ask","status":"on_request"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","private":true,"required":true,"may_defer":true}],"sides":{"step":"eye","left":["both"],"right":["both","right"]},"price_tables":[{"id":"lens","keys":["index"],"rows":[{"at":["std"],"price":{"GBP":900},"when":{"lte":["rx.right_sphere",-6]}},{"at":["std"],"price":{"GBP":200}},{"at":["thin"],"price":{"GBP":700}}]}],"fees":[{"id":"strong","label":"S","charge":"side","price":{"GBP":400},"when":{"gte":[{"sum":["side.sphere","side.cylinder"]},6]}}]}"#
 
 fn never_below(doc: engine.configure.Doc, mut t: std.Tape, from: i64) -> bool {
     let parts: Vec<str> = []
@@ -41,6 +41,48 @@ test "nothing can be bought below the from price of the example documents" {
         let from: i64 = cheapest_of(doc)
         if from < 0 { continue }
         verify.property(seed: 20261222, trials: 200) { mut t => never_below(doc, mut t, from) }
+    }
+}
+
+test "the property above is not empty: real answers buy the priced document, none below from" {
+    let doc = doc_of(PRICED_EVERY_WAY)
+    let from: i64 = cheapest_of(doc)
+    let bought: u64 = 0
+    for eye in ["both", "right"] {
+        for index in ["std", "thin"] {
+            for coat in ["[]", "[\"blue\"]", "[\"ar\"]", "[\"blue\",\"ar\"]"] {
+                for sphere in ["-8", "-1", "7"] {
+                    let left: str = if eye == "both" { ",\"left_sphere\":$sphere" } else { "" }
+                    let text: str = "{\"eye\":\"$eye\",\"index\":\"$index\",\"coat\":$coat,\"rx\":{\"right_sphere\":$sphere$left,\"pd\":63}}"
+                    let c = run(doc, facts("GBP", 100, 1), text)
+                    if !(c.complete && c.valid && c.status == .Priced) { continue }
+                    bought += 1
+                    if c.line_total is .Some(money) { assert money.amount >= from }
+                }
+            }
+        }
+    }
+    assert bought == 48
+}
+
+test "the from price respects limits, hidden, on request and listed prices" {
+    let doc = doc_of(r#"{"steps":[{"id":"c","label":"C","kind":"choice","required":true,"options":[{"id":"a","label":"A","price":{"GBP":100}},{"id":"b","label":"B","price":{"GBP":300}}]}]}"#)
+    let f: engine.ProductFacts = facts("GBP", 1000, 1)
+    assert from_of(doc, engine.ConfiguratorLimits.new(), "c.a", .Hidden, f) == 1300
+    assert from_of(doc, engine.ConfiguratorLimits.new(), "c.a", .OnRequest, f) == 1300
+    assert from_of(doc, engine.ConfiguratorLimits.new(), "c.b", .Amount(20), f) == 1020
+    assert from_of(doc, limits_from(r#"{"remove_options":{"c":["a"]}}"#), "none", .Hidden, f) == 1300
+}
+
+fn from_of(
+    doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, key: str, price: engine.KeyPrice,
+    f: engine.ProductFacts,
+) -> i64 {
+    let prices: engine.PriceMap = engine.PriceMap.new()
+    prices.keys.insert(key.clone(), price)
+    match engine.configure.cheapest(doc, limits, f, prices, .Amount(1000)) {
+        .Some(found) => found.amount,
+        .None => -1,
     }
 }
 

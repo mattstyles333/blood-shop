@@ -21,8 +21,13 @@ namespace engine.configure
 /// | False         | True | False   | Unknown |
 /// | Unknown       | True | Unknown | Unknown |
 ///
-/// `Moot` is only met in a rule: it is what a field of a side that is not in the job reads as.
-/// `not` keeps it, `all` and `any` leave such parts out, and are `Moot` when nothing else is left.
+/// `Moot` is what a comparison of a side that is not in the job reads as: a rule's field, an
+/// `abs_diff` with such a side, or a `sum` with nothing else. `not` keeps it, `all` and `any` leave
+/// such parts out, and are `Moot` when nothing else is left. In a guard, a `sum` leaves out the
+/// terms of a side that is not in the job and adds the rest.
+///
+/// A number field that is compared is either required, and `Unknown` while blank, or says
+/// `"blank":"zero"` and reads 0. A form left out reads exactly as one sent empty.
 ///
 /// Only `True` shows a step or option, includes an option at no cost or charges a fee. A rule
 /// fails only when its `when` is `True` and its `require` is `False`.
@@ -63,8 +68,10 @@ pub struct Known {
     pub answers: Map<str, Answer>,
     /// Form fields, as `step.field`, whose side is not in the job.
     pub off_side: Vec<str>,
-    /// Preset fields, as `step.field`, that count as 0 when left blank: CYL, ADD and prism.
+    /// Number fields, as `step.field`, that count as 0 when left blank.
     pub blank_zero: Vec<str>,
+    /// Forms that apply and have no answer.
+    pub left_out: Vec<str>,
     /// Steps and form fields whose answer was refused, as `step` or `step.field`.
     pub refused: Vec<str>,
 }
@@ -77,6 +84,8 @@ pub enum Reading {
     /// A rule's `require`: a deferred value is unknown, so the rule waits, and a field of a side
     /// that is not in the job is `Moot`.
     Requirement
+    /// A guard read to find what is still to come: a deferred value is unknown.
+    Awaiting
 }
 
 /// Truth of `not a`.
@@ -94,20 +103,49 @@ pub fn Truth.of(yes: bool) -> Truth {
     if yes { .True } else { .False }
 }
 
-priv fn compare(known: Known, reading: Reading, step: str, field: str, bound: i64, least: bool) -> Truth {
-    if reading == .Requirement && holds(known.off_side, "$step.$field") { return .Moot }
-    let .Some(answer) = known.answers.get_view(step) else { return .False }
+/// A side of a comparison: its value, or what the comparison is instead.
+priv enum Read {
+    Value(i64)
+    Not(Truth)
+}
+
+/// One number field. A form that does not apply has no value, so compares `False`.
+priv fn value_of_field(known: Known, step: str, field: str) -> Read {
+    let at: str = "$step.$field"
+    let .Some(answer) = known.answers.get_view(step) else { return .Not(.False) }
+    let blank: Read = if holds(known.blank_zero, at) && !holds(known.refused, at) { .Value(0) }
+        else { .Not(.Unknown) }
     match answer {
-        .Deferred => .Unknown,
-        .Pending => .Unknown,
+        .Deferred => .Not(.Unknown),
+        .Pending => .Not(.Unknown),
         .Filled(values) => match values.get_view(field) {
             .Some(value) => match value {
-                .Number(n) => Truth.of(if least { n >= bound } else { n <= bound }),
-                .Text(_) => .False,
+                .Number(n) => .Value(n),
+                .Text(_) => .Not(.Unknown),
             },
-            .None => .False,
+            .None => blank,
         },
-        _ => .False,
+        .Absent => if holds(known.left_out, step) { blank } else { .Not(.False) },
+        _ => .Not(.False),
+    }
+}
+
+/// True when the answer is still to come, whichever side it is for.
+priv fn to_come(known: Known, step: str) -> bool {
+    match known.answers.get_view(step) {
+        .Some(answer) => answer is .Deferred || answer is .Pending,
+        .None => false,
+    }
+}
+
+priv fn compare(known: Known, reading: Reading, step: str, field: str, bound: i64, least: bool) -> Truth {
+    if holds(known.off_side, "$step.$field") {
+        if reading != .Guard { return .Moot }
+        if !to_come(known, step) { return .False }
+    }
+    match value_of_field(known, step, field) {
+        .Value(n) => Truth.of(if least { n >= bound } else { n <= bound }),
+        .Not(t) => t,
     }
 }
 
@@ -124,48 +162,32 @@ pub fn total(parts: Vec<i64>) -> Option<i64> {
     .Some(out)
 }
 
-/// A side of a comparison: its value, or what the comparison is instead. A field of a side not in
-/// the job is `Moot`, a value still to come or left blank is `Unknown`, and a form with no answer
-/// compares `False`.
-priv enum Read {
-    Value(i64)
-    Not(Truth)
-}
-
-priv fn read_operand(x: Operand, known: Known) -> Read {
+/// A side of a comparison. A field of a side not in the job makes it `Moot`, except that a guard's
+/// `sum` adds the others; a value still to come or unknown is `Unknown`, and a form that does not
+/// apply compares `False`.
+priv fn read_operand(x: Operand, known: Known, reading: Reading) -> Read {
     let paths: Vec<Path> = match x {
         .Number(n) => return .Value(n),
         .Sum(terms) => terms,
         .AbsDiff(terms) => terms,
     }
+    let omits: bool = x is .Sum(_) && reading != .Requirement
     let values: Vec<i64> = []
     let moot: bool = false
+    let left_off: bool = false
     let unknown: bool = false
     let absent: bool = false
     for p in paths {
-        let at: str = "${p.step}.${p.field}"
-        if holds(known.off_side, at) {
-            moot = true
+        if holds(known.off_side, "${p.step}.${p.field}") {
+            if omits { left_off = true } else { moot = true }
             continue
         }
-        let .Some(answer) = known.answers.get_view(p.step) else {
-            absent = true
-            continue
-        }
-        match answer {
-            .Deferred => unknown = true,
-            .Pending => unknown = true,
-            .Filled(found) => match found.get_view(p.field) {
-                .Some(value) => match value {
-                    .Number(n) => values.push(n),
-                    .Text(_) => unknown = true,
-                },
-                .None => if holds(known.blank_zero, at) { values.push(0) } else { unknown = true },
-            },
-            _ => absent = true,
+        match value_of_field(known, p.step, p.field) {
+            .Value(n) => values.push(n),
+            .Not(t) => if t == .Unknown { unknown = true } else { absent = true },
         }
     }
-    if moot { return .Not(.Moot) }
+    if moot || (left_off && values.is_empty() && !unknown && !absent) { return .Not(.Moot) }
     if unknown { return .Not(.Unknown) }
     if absent { return .Not(.False) }
     if x is .AbsDiff(_) {
@@ -183,9 +205,9 @@ priv fn read_operand(x: Operand, known: Known) -> Read {
     }
 }
 
-priv fn compare_two(known: Known, op: CmpOp, left: Operand, right: Operand) -> Truth {
-    let a: Read = read_operand(left, known)
-    let b: Read = read_operand(right, known)
+priv fn compare_two(known: Known, reading: Reading, op: CmpOp, left: Operand, right: Operand) -> Truth {
+    let a: Read = read_operand(left, known, reading)
+    let b: Read = read_operand(right, known, reading)
     match (a, b) {
         (.Value(x), .Value(y)) => Truth.of(match op {
             .Gte => x >= y,
@@ -228,19 +250,19 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
             .None => .False,
         },
         .Present { step, field } => {
-            if reading == .Requirement && holds(known.off_side, "$step.$field") { return .Moot }
+            if reading != .Guard && holds(known.off_side, "$step.$field") { return .Moot }
             let .Some(answer) = known.answers.get_view(step) else { return .False }
             match answer {
                 .Absent => .False,
                 .Pending => .Unknown,
-                .Deferred => if reading == .Requirement { .Unknown } else { .False },
+                .Deferred => if reading != .Guard { .Unknown } else { .False },
                 .Filled(values) => Truth.of(field.is_empty() || values.contains(field)),
                 _ => Truth.of(field.is_empty()),
             }
         },
         .Gte { step, field, bound } => compare(known, reading, step, field, bound, true),
         .Lte { step, field, bound } => compare(known, reading, step, field, bound, false),
-        .Compare { op, left, right } => compare_two(known, op, left, right),
+        .Compare { op, left, right } => compare_two(known, reading, op, left, right),
         .Product { attribute, value } => match facts.attributes.get_view(attribute) {
             .Some(values) => Truth.of(holds(values, value)),
             .None => .False,
@@ -311,7 +333,7 @@ pub fn reads_refused(e: Expr, refused: Vec<str>) -> bool {
 /// there yet rather than absent. Nothing with a price may be dropped while this holds.
 pub fn awaits(when: Option<Cond>, known: Known, facts: engine.ProductFacts) -> bool {
     match when {
-        .Some(c) => eval(c.expr, known, facts, .Requirement) == .Unknown,
+        .Some(c) => eval(c.expr, known, facts, .Awaiting) == .Unknown,
         .None => false,
     }
 }

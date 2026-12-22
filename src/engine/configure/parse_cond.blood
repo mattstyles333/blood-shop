@@ -50,12 +50,22 @@ priv fn read_path(mut f: Faults, text: str, path: str, steps: Vec<Step>, number:
             .Some(i) => {
                 if number && steps[at].fields[i].kind != .Number {
                     f.add(path, "invalid_value", "Must name a number field.")
+                } else if number && unclear_when_blank(f, steps[at], steps[at].fields[i]) {
+                    f.add(path, "blank_undefined",
+                        "`$step.$field` is compared, so it must be required or say blank: zero.")
                 }
             },
             .None => f.add(path, "unknown_id", "Names a field the step does not have."),
         }
     }
     (step, field)
+}
+
+/// True when a condition could not tell what a blank in this field means. A form rule may read the
+/// preset's optional PDs: it charges nothing, and waits while one is blank.
+priv fn unclear_when_blank(f: Faults, step: Step, field: Field) -> bool {
+    if field.required || field.blank_zero { return false }
+    !(f.in_rule && step.optical && (field.id == "pd" || field.id == "right_pd" || field.id == "left_pd"))
 }
 
 priv fn read_chosen(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, one: bool) -> Expr {

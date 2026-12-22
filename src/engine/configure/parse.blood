@@ -86,11 +86,14 @@ priv fn read_fee(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) 
     }
     let charge: engine.Charge = read_charge(mut f, v, path)
     let each: Option<(Cond, Cond)> = .None
+    // A faulted per-eye condition is not read again: `side` would be a second fault.
+    let sided: bool = false
     if charge == .Side {
         f.side = "right"
         f.used_side = false
         let before: u64 = f.list.len()
         let right: Option<Cond> = read_cond(mut f, v, path, "when", steps)
+        sided = f.used_side
         if f.used_side && f.list.len() == before {
             f.side = "left"
             if right is .Some(r) {
@@ -101,7 +104,7 @@ priv fn read_fee(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) 
     }
     let when: Option<Cond> = match each {
         .Some(pair) => .Some(pair.0.clone()),
-        .None => read_cond(mut f, v, path, "when", steps),
+        .None => if sided { .None } else { read_cond(mut f, v, path, "when", steps) },
     }
     Fee {
         id: id,
@@ -210,6 +213,9 @@ priv fn add_price_when(mut f: Faults, v: std.json.Value, mut steps: Vec<Step>) {
                     .None => f.add("$here.when", "required", "Say when this price applies."),
                 }
             }
+            if steps[at].options[j].price.is_none() && steps[at].options[j].status.is_none() {
+                f.add("$path.price", "required", "With price_when, give the price when none holds; it may be 0.")
+            }
             steps[at].options[j].price_when = entries
         }
     }
@@ -286,8 +292,9 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
 }
 
 /// Every price list key of `keys` that names an option or step the document gives no `price` or
-/// `status`: callers without that list would get it free. Call it with the keys of every price list
-/// for the configurator whenever the document or a list is saved.
+/// `status`: callers without that list would get it free. And every `price_when` entry a list leaves
+/// out while pricing its option: the list's price would not apply when the entry holds. Call it with
+/// the keys of one price list at a time, whenever the document or that list is saved.
 pub fn check_prices(doc: Doc, keys: Vec<str>) -> Vec<engine.ProblemField> {
     let free: Map<str, bool> = Map.new()
     for s in doc.steps {
@@ -299,7 +306,22 @@ pub fn check_prices(doc: Doc, keys: Vec<str>) -> Vec<engine.ProblemField> {
             free.insert(s.id.clone(), true)
         }
     }
-    let f: Faults = Faults { list: [], broken: [], side: "", used_side: false }
+    let f: Faults = Faults { list: [], broken: [], side: "", used_side: false, in_rule: false }
+    let listed: Map<str, bool> = Map.new()
+    for key in keys { listed.insert(key.clone(), true) }
+    // An entry's own key wins over the option's, so a list that prices the option must price each.
+    for s in doc.steps {
+        for o in s.options {
+            if !listed.contains("${s.id}.${o.id}") { continue }
+            for w in o.price_when {
+                let entry: str = "${s.id}.${o.id}.${w.id}"
+                if !listed.contains(entry) {
+                    f.add(entry, "uncovered_price_when",
+                        "The list prices the option but not this conditional price of it.")
+                }
+            }
+        }
+    }
     for key in keys {
         if free.contains(key) {
             f.add(key, "unpriced_in_document",
@@ -311,7 +333,7 @@ pub fn check_prices(doc: Doc, keys: Vec<str>) -> Vec<engine.ProblemField> {
 
 /// Reads and checks a document. A refusal lists every fault found, not only the first.
 pub fn parse(json: str) -> Doc fails { DocFault } {
-    let f: Faults = Faults { list: [], broken: [], side: "", used_side: false }
+    let f: Faults = Faults { list: [], broken: [], side: "", used_side: false, in_rule: false }
     if json.len() > MAX_DOC_BYTES {
         f.add("doc", "too_long", "A document is at most 100000 bytes.")
         fail DocFault { faults: f.list }

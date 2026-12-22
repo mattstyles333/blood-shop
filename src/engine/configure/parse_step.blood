@@ -124,7 +124,7 @@ priv fn read_reason(mut f: Faults, v: std.json.Value, path: str, key: str) -> Op
 priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {
     check_object(mut f, v, path, [
         "id", "label", "help", "kind", "required", "min", "max", "step", "options", "max_length",
-        "side",
+        "side", "blank",
     ])
     let id: str = required_text(mut f, v, path, "id")
     if !id.is_empty() && (!valid_id(id, false) || id == "defer") {
@@ -165,18 +165,24 @@ priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {
     if side.is_none() && !side_text.is_empty() {
         f.add("$path.side", "invalid_value", "Must be left or right.")
     }
+    let required: bool = bool_at(mut f, v, path, "required")
+    let blank: str = text_at(mut f, v, path, "blank", 10)
+    if member(v, "blank").is_some() && (blank != "zero" || kind != .Number || required) {
+        f.add("$path.blank", "invalid_value", "Only zero, on a number field that is not required.")
+    }
     Field {
         id: id,
         label: required_text(mut f, v, path, "label"),
         help: text_at(mut f, v, path, "help", 2000),
         kind: kind,
-        required: bool_at(mut f, v, path, "required"),
+        required: required,
         min: min,
         max: max,
         step: step,
         options: options,
         max_length: count_at(mut f, v, path, "max_length", 200, MAX_TEXT),
         side: side,
+        blank_zero: blank == "zero",
     }
 }
 
@@ -186,6 +192,7 @@ priv fn read_rule(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>)
     if !severity.is_empty() && severity != "error" && severity != "warning" {
         f.add("$path.severity", "invalid_value", "Must be error or warning.")
     }
+    f.in_rule = true
     let require: Cond = match move read_cond(mut f, v, path, "require", steps) {
         .Some(c) => c,
         .None => {
@@ -193,9 +200,11 @@ priv fn read_rule(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>)
             Cond { expr: .All([]), source: std.json.Value.Null }
         },
     }
+    let when: Option<Cond> = read_cond(mut f, v, path, "when", steps)
+    f.in_rule = false
     Rule {
         id: required_text(mut f, v, path, "id"),
-        when: read_cond(mut f, v, path, "when", steps),
+        when: when,
         require: require,
         message: required_text(mut f, v, path, "message"),
         warning: severity == "warning",
