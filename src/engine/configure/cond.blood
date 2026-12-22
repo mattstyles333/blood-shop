@@ -21,13 +21,24 @@ namespace engine.configure
 /// | False         | True | False   | Unknown |
 /// | Unknown       | True | Unknown | Unknown |
 ///
-/// `Moot` is what a comparison of a side that is not in the job reads as: a rule's field, an
-/// `abs_diff` with such a side, or a `sum` with nothing else. `not` keeps it, `all` and `any` leave
-/// such parts out, and are `Moot` when nothing else is left. In a guard, a `sum` leaves out the
-/// terms of a side that is not in the job and adds the rest.
+/// A number is read one way everywhere, in guards and in a rule's `require`:
 ///
-/// A number field that is compared is either required, and `Unknown` while blank, or says
-/// `"blank":"zero"` and reads 0. A form left out reads exactly as one sent empty.
+/// | the number                                          | reads as                    |
+/// |-----------------------------------------------------|-----------------------------|
+/// | never asked: side not in the job, form hidden by a  | left out of a `sum`         |
+/// | false `when` or unavailable for the product         |                             |
+/// | asked and blank, with `"blank":"zero"`              | 0                           |
+/// | asked and blank, required                           | unknown                     |
+/// | not known yet: form `when` unknown, or sent later   | unknown                     |
+///
+/// One unknown term makes a `sum` unknown. A comparison with nothing to compare, and an `abs_diff`
+/// with either number never asked, does not hold in a guard and does not apply in a rule. A number
+/// field that is compared is either required or says `"blank":"zero"`, and a form left out reads
+/// exactly as one sent empty.
+///
+/// `Moot` is a part of a rule that does not apply: a comparison with nothing to compare, or
+/// `present` on a side that is not in the job. `not` keeps it, `all` and `any` leave such parts
+/// out, and are `Moot` when nothing else is left.
 ///
 /// Only `True` shows a step or option, includes an option at no cost or charges a fee. A rule
 /// fails only when its `when` is `True` and its `require` is `False`.
@@ -103,49 +114,46 @@ pub fn Truth.of(yes: bool) -> Truth {
     if yes { .True } else { .False }
 }
 
-/// A side of a comparison: its value, or what the comparison is instead.
+/// A number field, or one side of a comparison.
 priv enum Read {
     Value(i64)
-    Not(Truth)
+    /// Asked and blank, or not known yet: it may still be any number.
+    Unknown
+    /// Never asked: the side is not in the job, or the form does not apply or is unavailable.
+    Never
 }
 
-/// One number field. A form that does not apply has no value, so compares `False`.
-priv fn value_of_field(known: Known, step: str, field: str) -> Read {
+priv fn read_number(known: Known, step: str, field: str) -> Read {
     let at: str = "$step.$field"
-    let .Some(answer) = known.answers.get_view(step) else { return .Not(.False) }
+    if holds(known.off_side, at) { return .Never }
+    let .Some(answer) = known.answers.get_view(step) else { return .Never }
     let blank: Read = if holds(known.blank_zero, at) && !holds(known.refused, at) { .Value(0) }
-        else { .Not(.Unknown) }
+        else { .Unknown }
     match answer {
-        .Deferred => .Not(.Unknown),
-        .Pending => .Not(.Unknown),
+        .Deferred => .Unknown,
+        .Pending => .Unknown,
         .Filled(values) => match values.get_view(field) {
             .Some(value) => match value {
                 .Number(n) => .Value(n),
-                .Text(_) => .Not(.Unknown),
+                .Text(_) => .Unknown,
             },
             .None => blank,
         },
-        .Absent => if holds(known.left_out, step) { blank } else { .Not(.False) },
-        _ => .Not(.False),
+        .Absent => if holds(known.left_out, step) { blank } else { .Never },
+        _ => .Never,
     }
 }
 
-/// True when the answer is still to come, whichever side it is for.
-priv fn to_come(known: Known, step: str) -> bool {
-    match known.answers.get_view(step) {
-        .Some(answer) => answer is .Deferred || answer is .Pending,
-        .None => false,
-    }
+/// A comparison with nothing to compare does not hold in a guard and does not apply in a rule.
+priv fn nothing_to_compare(reading: Reading) -> Truth {
+    if reading == .Requirement { .Moot } else { .False }
 }
 
 priv fn compare(known: Known, reading: Reading, step: str, field: str, bound: i64, least: bool) -> Truth {
-    if holds(known.off_side, "$step.$field") {
-        if reading != .Guard { return .Moot }
-        if !to_come(known, step) { return .False }
-    }
-    match value_of_field(known, step, field) {
+    match read_number(known, step, field) {
         .Value(n) => Truth.of(if least { n >= bound } else { n <= bound }),
-        .Not(t) => t,
+        .Unknown => .Unknown,
+        .Never => nothing_to_compare(reading),
     }
 }
 
@@ -162,53 +170,45 @@ pub fn total(parts: Vec<i64>) -> Option<i64> {
     .Some(out)
 }
 
-/// A side of a comparison. A field of a side not in the job makes it `Moot`, except that a guard's
-/// `sum` adds the others; a value still to come or unknown is `Unknown`, and a form that does not
-/// apply compares `False`.
-priv fn read_operand(x: Operand, known: Known, reading: Reading) -> Read {
+/// A side of a comparison. A `sum` leaves out what was never asked and adds the rest; `abs_diff`
+/// needs both numbers.
+priv fn read_operand(x: Operand, known: Known) -> Read {
     let paths: Vec<Path> = match x {
         .Number(n) => return .Value(n),
         .Sum(terms) => terms,
         .AbsDiff(terms) => terms,
     }
-    let omits: bool = x is .Sum(_) && reading != .Requirement
+    let gap: bool = x is .AbsDiff(_)
     let values: Vec<i64> = []
-    let moot: bool = false
-    let left_off: bool = false
     let unknown: bool = false
-    let absent: bool = false
     for p in paths {
-        if holds(known.off_side, "${p.step}.${p.field}") {
-            if omits { left_off = true } else { moot = true }
-            continue
-        }
-        match value_of_field(known, p.step, p.field) {
+        match read_number(known, p.step, p.field) {
             .Value(n) => values.push(n),
-            .Not(t) => if t == .Unknown { unknown = true } else { absent = true },
+            .Unknown => unknown = true,
+            .Never => if gap { return .Never },
         }
     }
-    if moot || (left_off && values.is_empty() && !unknown && !absent) { return .Not(.Moot) }
-    if unknown { return .Not(.Unknown) }
-    if absent { return .Not(.False) }
-    if x is .AbsDiff(_) {
+    if unknown { return .Unknown }
+    if values.is_empty() { return .Never }
+    if gap {
         let (high, low) = if values[0] > values[1] { (values[0], values[1]) } else { (values[1], values[0]) }
-        let gap: i64 = try {
+        let apart: i64 = try {
             high.checked_sub(low)?
         } catch {
-            std.Overflow { .. } => return .Not(.Unknown),
+            std.Overflow { .. } => return .Unknown,
         }
-        return .Value(gap)
+        return .Value(apart)
     }
     match total(values) {
         .Some(n) => .Value(n),
-        .None => .Not(.Unknown),
+        .None => .Unknown,
     }
 }
 
 priv fn compare_two(known: Known, reading: Reading, op: CmpOp, left: Operand, right: Operand) -> Truth {
-    let a: Read = read_operand(left, known, reading)
-    let b: Read = read_operand(right, known, reading)
-    match (a, b) {
+    match (read_operand(left, known), read_operand(right, known)) {
+        (.Never, _) => nothing_to_compare(reading),
+        (_, .Never) => nothing_to_compare(reading),
         (.Value(x), .Value(y)) => Truth.of(match op {
             .Gte => x >= y,
             .Lte => x <= y,
@@ -216,11 +216,7 @@ priv fn compare_two(known: Known, reading: Reading, op: CmpOp, left: Operand, ri
             .Lt => x < y,
             .Eq => x == y,
         }),
-        (.Not(t), .Value(_)) => t,
-        (.Value(_), .Not(t)) => t,
-        (.Not(s), .Not(t)) => if s == .Moot || t == .Moot { .Moot }
-            else if s == .Unknown || t == .Unknown { .Unknown }
-            else { .False },
+        _ => .Unknown,
     }
 }
 

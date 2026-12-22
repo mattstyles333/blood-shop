@@ -17,6 +17,8 @@ pub struct Checked {
     pub problems: Vec<engine.Next>,
     pub complete: bool,
     pub valid: bool,
+    /// Unavailable steps that an answer still to come may make necessary.
+    pub awaiting_unavailable: Vec<str>,
 }
 
 pub fn note(mut c: Checked, code: str, message: str, field: str) {
@@ -460,6 +462,7 @@ pub fn check(
         problems: [],
         complete: true,
         valid: true,
+        awaiting_unavailable: [],
     }
     let usable: bool = answers.is_object() && member_count(answers) <= MAX_OPTIONS
     if !usable && !answers.is_null() {
@@ -502,6 +505,16 @@ pub fn check(
         }
         if limits.unavailable_steps.get_view(step.id) is .Some(reason) {
             if given { refuse(mut c, "not_available", reason.to_owned(), path) }
+            // Nobody can fill in an unavailable form, so a product that needs it cannot be made.
+            if step.kind != .Form {
+                // Its absence says nothing more: the product just does not offer it.
+            } else if guard(step.when, c.known, facts) == .True && still_needed(mut c, step, limits, facts) {
+                c.valid = false
+                c.complete = false
+                if !given { note(mut c, "not_available", reason.to_owned(), path) }
+            } else if awaits(step.when, c.known, facts) && may_be_needed(step, limits) {
+                c.awaiting_unavailable.push(step.id.clone())
+            }
             c.known.answers.insert(step.id.clone(), .Absent)
             continue
         }
