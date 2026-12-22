@@ -78,7 +78,10 @@ order expires; it can only name a line of the order's own cart. The expiry runne
 The money ledger is append-only. What is owed is worked out per currency: a ledger entry may be in
 another currency than its order when a provider captured the wrong one. A payment's `currency` is
 its order's; `captured_currency` is free, and required once `paid`. Money received by hand is a
-`paid` payment with provider `manual`, so every refund names a payment.
+`paid` payment with provider `manual`, so every refund names a payment. Its refund is `done` at
+once and is inserted with `sent_at` set, as staff have sent the money themselves; the database
+refuses it otherwise (`0014`), so no credit can be issued for it: a refund of a `manual` payment
+cannot go `to: store_credit`.
 
 `payment`, `provider_event`, `refund`, `money_entry`, `quote`, `quote_line`
 
@@ -247,7 +250,7 @@ erDiagram
 | An offered quote has a total and an expiry; one quote per quote cart | `quote_offered_check`, `quote_cart_key` |
 | `created_at` and `placed_at` of an order, `completed_at`, never change | `refuse_fixed` triggers |
 | Completed orders have `completed_at`; cancelled orders, and only they, `cancelled_at` | `orders_completed_at_check`, `orders_cancelled_at_check` |
-| Declined and expired quotes, and only they, have `ended_at` | `quote_ended_at_check`, trigger `quote_ended_at_fixed` |
+| Declined and expired quotes, and only they, have `ended_at` | `quote_ended_at_check`, trigger `quote_ended_at_fixed`; a declined quote keeps its status |
 | A handoff is for a cart or an order, and with both the order is that cart's | `handoff_target_check`, `handoff_order_cart_fkey` |
 | A storefront's default market is one of its markets | `storefront_default_market_fkey` |
 | A sent refund stays recorded and sent | triggers `refund_sent_kept`, `refund_sent_undeletable` |
@@ -279,12 +282,13 @@ needs `pg_restore --disable-triggers`: the guards refuse rows such as an event t
 | A return or issue is of a `done` refund; an issue of one never sent to a provider | trigger `credit_entry_apply` | the refund's row locked, its joins |
 | It names no other payment; returned ≤ spent; given back ≤ taken | trigger `credit_entry_apply`, `credit_entry_named_check` | two sums over the payment's refunds |
 | A refund credit was given for keeps status, amount, payment, `sent_at`, `provider_ref` | trigger `refund_credited_fixed` | one index probe, only when one of them changes |
+| A `done` refund of a `manual` payment has `sent_at` | trigger `refund_manual_sent` | one primary-key read, only for a `done` refund without it |
 | A `store_credit` payment's money never changes | trigger `payment_store_credit_fixed` | a comparison |
 | A `store_credit` payment has its spend, its done refund a return | deferred triggers `payment_credit_spent`, `refund_credit_returned` | at commit, one or two index probes |
 
 Entries of one account are serialised by its row lock: a second spend waits, then sees the new
-balance. The checks bind the insert of an entry; they are not repeated if the payment or order is
-changed afterwards.
+balance. The checks bind the insert of an entry. A `store_credit` payment and a credited refund
+stay as they were, but the order is not checked again if it changes afterwards.
 
 ## What the database does not hold
 
@@ -302,6 +306,14 @@ another: the server refuses that.
 
 Search: ranking reads every match, so a word in half of 50,000 products takes tens of
 milliseconds. The server takes at most 1000 matches, then ranks them.
+
+A `store_credit` payment of 0 can never commit (its spend would have no amount), so the server
+skips it.
+
+A `PUT` of a storefront sets the default market last even when it did not change: replacing the
+`storefront_market` rows clears it.
+
+`product_search` is written only when its text changed.
 
 The server must: move order and payment statuses only along allowed steps; keep `stock.reserved`
 equal to what movements hold; put a new market on a storefront; write the credit entry with every

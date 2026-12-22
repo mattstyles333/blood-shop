@@ -256,8 +256,9 @@ ALTER TABLE quote ENABLE TRIGGER quote_updated_at;
 ALTER TABLE quote ADD CONSTRAINT quote_ended_at_check
     CHECK ((status IN ('declined', 'expired')) = (ended_at IS NOT NULL));
 CREATE TRIGGER quote_ended_at_fixed BEFORE UPDATE OF ended_at, status ON quote
-    FOR EACH ROW WHEN (OLD.ended_at IS NOT NULL AND NEW.ended_at IS DISTINCT FROM OLD.ended_at
-        AND (NEW.ended_at IS NOT NULL OR OLD.status = 'declined'))
+    FOR EACH ROW WHEN ((OLD.status = 'declined'
+            AND (NEW.status, NEW.ended_at) IS DISTINCT FROM (OLD.status, OLD.ended_at))
+        OR (NEW.ended_at <> OLD.ended_at))
     EXECUTE FUNCTION refuse_fixed('quote_ended_at_fixed');
 -- Query: the purge of private data, so many days after a quote ended.
 CREATE INDEX quote_ended_idx ON quote (ended_at) WHERE ended_at IS NOT NULL;
