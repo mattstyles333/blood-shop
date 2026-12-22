@@ -1,0 +1,145 @@
+/// HTML that cannot carry a shopper's or a shop's text as markup.
+///
+/// `Html` holds a private field, so this file's builder is the only way to make one: text is
+/// always escaped, names are checked, and an address with a scheme other than `http`, `https`,
+/// `mailto` or `tel` is written as `#`. A bad element or attribute name is a mistake in the code,
+/// never data, so it traps.
+///
+/// Example: `el("a", [attr("href", url)], [text(name)])`.
+namespace cart.html
+
+/// A piece of markup that is safe to send.
+pub struct Html {
+    priv markup: str,
+}
+
+/// One attribute of an element.
+pub struct Attr {
+    priv markup: str,
+}
+
+/// The markup as text, for the response.
+pub fn Html.render(h: Html) -> str { h.markup.clone() }
+
+/// A whole page: the doctype and then `root`, the `html` element.
+pub fn document(root: Html) -> str { "<!doctype html>\n${root.markup}" }
+
+/// Nothing.
+pub fn none() -> Html { Html { markup: "" } }
+
+/// Text, escaped.
+pub fn text(s: str) -> Html { Html { markup: escaped(s) } }
+
+/// Several pieces one after the other.
+pub fn join(parts: Vec<Html>) -> Html {
+    let out: str = ""
+    for p in parts { out.push(p.markup) }
+    Html { markup: out }
+}
+
+/// An element. `script` and `style` are refused: see `script_src` and `css_variables`. A void
+/// element (`br`, `img`, `input`, `meta`, `link`, `hr`, `source`) takes no children.
+pub fn el(name: str, attrs: Vec<Attr>, children: Vec<Html>) -> Html {
+    assert plain_name(name) && name != "script" && name != "style"
+    let out: str = "<$name"
+    for a in attrs { out.push(a.markup) }
+    out.push(">")
+    if is_void(name) {
+        assert children.is_empty()
+    } else {
+        for c in children { out.push(c.markup) }
+        out.push("</$name>")
+    }
+    Html { markup: out }
+}
+
+/// An attribute with a value. In `href`, `src`, `action`, `formaction`, `poster` and `cite` the
+/// value is an address and is checked as one. `style`, `srcdoc` and event handlers are refused.
+pub fn attr(name: str, value: str) -> Attr {
+    assert allowed_attr(name)
+    let v: str = if is_address(name) { escaped(safe_url(value)) } else { escaped(value) }
+    Attr { markup: " $name=\"$v\"" }
+}
+
+/// An attribute with no value, such as `required` or `disabled`.
+pub fn flag(name: str) -> Attr {
+    assert allowed_attr(name) && !is_address(name)
+    Attr { markup: " $name" }
+}
+
+/// A script served from a file: a path on this shop, or an `https` address such as a payment
+/// provider's (`PaymentSetup.script`). There are no inline scripts.
+pub fn script_src(src: str) -> Html {
+    let url = escaped(safe_url(src))
+    Html { markup: "<script src=\"$url\" defer></script>" }
+}
+
+/// `<style>:root{--name:value;...}</style>`, for a shop's `Brand`. A variable whose name is not
+/// a plain name, or whose value holds anything a colour, length or font list does not need, is
+/// left out.
+pub fn css_variables(variables: Vec<(str, str)>) -> Html {
+    let out: str = "<style>:root{"
+    for (name, value) in variables {
+        if plain_name(name) && css_value(value) { out.push("--$name:$value;") }
+    }
+    out.push("}</style>")
+    Html { markup: out }
+}
+
+/// `url` when a link to it cannot run code, else `#`. Relative addresses pass.
+pub fn safe_url(url: str) -> str {
+    // Browsers drop tabs and line ends inside a scheme, so any control byte is refused.
+    for i in 0u64..url.len() {
+        let b = url.byte(i)
+        if b < 32u8 || b == 127u8 { return "#" }
+    }
+    let trimmed: str = std.text.trim_bytes(url, |b| b == 32u8)
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 { break }
+        if b == 58u8 {
+            let scheme: str = std.text.lower(trimmed[0u64..i])
+            return match scheme { "http" | "https" | "mailto" | "tel" => trimmed, _ => "#" }
+        }
+    }
+    trimmed
+}
+
+priv fn escaped(s: str) -> str {
+    let a: str = std.text.replace(s, "&", "&amp;")
+    let b: str = std.text.replace(a, "<", "&lt;")
+    let c: str = std.text.replace(b, ">", "&gt;")
+    let d: str = std.text.replace(c, "\"", "&quot;")
+    std.text.replace(d, "'", "&#39;")
+}
+
+/// A lower-case letter, then lower-case letters, digits and hyphens.
+priv fn plain_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let letter = b >= 97u8 && b <= 122u8
+        if !letter && (i == 0u64 || (b != 45u8 && (b < 48u8 || b > 57u8))) { return false }
+    }
+    true
+}
+
+priv fn allowed_attr(name: str) -> bool {
+    plain_name(name) && !name.starts_with("on") && name != "style" && name != "srcdoc"
+}
+
+priv fn is_address(name: str) -> bool {
+    match name { "href" | "src" | "action" | "formaction" | "poster" | "cite" | "data" => true, _ => false }
+}
+
+priv fn is_void(name: str) -> bool {
+    match name { "br" | "img" | "input" | "meta" | "link" | "hr" | "source" => true, _ => false }
+}
+
+priv fn css_value(value: str) -> bool {
+    for i in 0u64..value.len() {
+        let b = value.byte(i)
+        if b == 60u8 || b == 62u8 || b == 59u8 || b == 123u8 || b == 125u8 || b == 92u8 || b == 58u8 || b < 32u8 { return false }
+    }
+    !value.is_empty()
+}
