@@ -162,7 +162,10 @@ erDiagram
 | Every refund names a payment, in the order's currency | `refund.payment_id` not null, `payment_order_fkey` |
 | A paid payment says what currency it captured | `payment_captured_currency_paid_check` |
 | One ledger `payment` entry per payment, one `refund` entry per refund | `money_entry_one_per_payment`, `money_entry_one_per_refund`, the `money_entry_..._named_check`s |
-| A private answer goes back only to the order's own cart | `order_line_cart_line_fkey`, `order_line_order_fkey` |
+| A private answer moves only between a cart line and the order line made from it | trigger `private_answer_owner_move` |
+| An order line keeps its order; its cart line is of that order's cart and can only be cleared | `order_line_cart_line_fkey`, `order_line_order_fkey`, trigger `order_line_owner_fixed` |
+| A cart line never changes cart | trigger `cart_line_cart_fixed` |
+| A file moves only between its cart and that cart's orders | trigger `file_owner_move` |
 | One tax rate per country, class and region (or none) | `tax_rate_place_key` |
 | An offered quote has a total and an expiry; one quote per quote cart | `quote_offered_check`, `quote_cart_key` |
 | A discount has one key | `discount_key_key` |
@@ -177,9 +180,17 @@ The privacy erasure is the one permitted change. In a transaction that has run
 `SET LOCAL bloodshop.privacy_erasure = 'on'`, an `order_event` may be updated to `message = ''`,
 `data = '{}'`, `actor = 'erased'`, with every other column unchanged.
 
-The triggers bind the application, not a database owner, who can disable them.
+The triggers bind the application, not a database owner, who can disable them. A data-only restore
+needs `pg_restore --disable-triggers`: the guards refuse rows such as an event that already has a
+`seq`.
 
 ## What the database does not hold
+
+A request that writes a `refund` sets `leased_until` in the insert, so the runner does not look it
+up while the request is still calling the provider.
+
+Reserving more than is on hand is stopped by the guarded update (`on_hand - reserved >= quantity`
+unless the variant is `backorder`), not by a constraint, because backorders are allowed.
 
 The server must: move order and payment statuses only along allowed steps; keep `stock.reserved`
 equal to what movements hold; keep `orders.refunded_total`, `discount.used` and the

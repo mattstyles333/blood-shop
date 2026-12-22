@@ -296,3 +296,70 @@ CREATE TABLE discount_use (
 CREATE INDEX discount_use_customer_idx ON discount_use (store_id, discount_id, customer_email);
 -- Query: release an order's uses at expiry.
 CREATE INDEX discount_use_order_idx ON discount_use (store_id, order_id);
+
+-- Composite keys prove only the store. These triggers keep private answers and files with their shopper.
+
+-- cart_line_id may only be cleared, which deleting the cart line does.
+CREATE FUNCTION guard_order_line_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.order_id IS DISTINCT FROM OLD.order_id
+        OR (NEW.cart_line_id IS NOT NULL AND NEW.cart_line_id IS DISTINCT FROM OLD.cart_line_id)
+    THEN
+        RAISE EXCEPTION 'an order line keeps its order and its cart line'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_owner_fixed';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER order_line_owner_fixed BEFORE UPDATE OF order_id, cart_line_id ON order_line
+    FOR EACH ROW EXECUTE FUNCTION guard_order_line_owner();
+
+-- An answer moves only between a cart line and the order line made from it, either way.
+CREATE FUNCTION guard_private_answer_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.store_id = OLD.store_id THEN
+        IF NEW.owner_type = OLD.owner_type AND NEW.owner_id = OLD.owner_id THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.owner_type = 'cart_line' AND NEW.owner_type = 'order_line' AND EXISTS (
+            SELECT 1 FROM order_line WHERE store_id = NEW.store_id AND id = NEW.owner_id AND cart_line_id = OLD.owner_id)
+        THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.owner_type = 'order_line' AND NEW.owner_type = 'cart_line' AND EXISTS (
+            SELECT 1 FROM order_line WHERE store_id = NEW.store_id AND id = OLD.owner_id AND cart_line_id = NEW.owner_id)
+        THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    RAISE EXCEPTION 'a private answer moves only between a cart line and its own order line'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'private_answer_owner_move';
+END
+$$;
+CREATE TRIGGER private_answer_owner_move BEFORE UPDATE OF store_id, owner_type, owner_id ON private_answer
+    FOR EACH ROW EXECUTE FUNCTION guard_private_answer_owner();
+
+-- A file moves only between its cart and an order of that cart, either way.
+CREATE FUNCTION guard_file_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.store_id = OLD.store_id THEN
+        IF NEW.cart_id IS NOT DISTINCT FROM OLD.cart_id AND NEW.order_id IS NOT DISTINCT FROM OLD.order_id THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.cart_id IS NOT NULL AND NEW.cart_id IS NULL AND EXISTS (
+            SELECT 1 FROM orders WHERE store_id = NEW.store_id AND id = NEW.order_id AND cart_id = OLD.cart_id)
+        THEN
+            RETURN NEW;
+        END IF;
+        IF OLD.order_id IS NOT NULL AND NEW.order_id IS NULL AND EXISTS (
+            SELECT 1 FROM orders WHERE store_id = NEW.store_id AND id = OLD.order_id AND cart_id = NEW.cart_id)
+        THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    RAISE EXCEPTION 'a file stays with its cart and that cart''s orders'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'file_owner_move';
+END
+$$;
+CREATE TRIGGER file_owner_move BEFORE UPDATE OF store_id, cart_id, order_id ON file
+    FOR EACH ROW EXECUTE FUNCTION guard_file_owner();

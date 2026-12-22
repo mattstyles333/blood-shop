@@ -188,3 +188,13 @@ CREATE TABLE shipping_rate (
     CONSTRAINT shipping_rate_days_range_check CHECK (min_days <= max_days),
     CONSTRAINT shipping_rate_zone_fkey FOREIGN KEY (store_id, zone_id) REFERENCES shipping_zone (store_id, id) ON DELETE CASCADE
 );
+
+-- A line's private answers hang off its id, so a line that changed cart would take them with it.
+CREATE FUNCTION refuse_cart_line_move() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'a cart line never changes cart'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_line_cart_fixed';
+END
+$$;
+CREATE TRIGGER cart_line_cart_fixed BEFORE UPDATE OF cart_id ON cart_line
+    FOR EACH ROW WHEN (NEW.cart_id IS DISTINCT FROM OLD.cart_id) EXECUTE FUNCTION refuse_cart_line_move();
