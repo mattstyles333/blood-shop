@@ -1,0 +1,470 @@
+/// The document as a storefront renders it: one product, one caller, one currency.
+namespace engine.configure
+
+/// Whether a price can be shown.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PriceState {
+    /// `amount` is the price.
+    Priced
+    /// Staff set the price.
+    OnRequest
+    /// Not shown until signed in.
+    SignIn
+    /// No price in this currency: it cannot be chosen.
+    Unpriced
+}
+
+/// The price of one option, step, fee or table row.
+@derive(std.Json)
+pub struct ResolvedPrice {
+    /// Whether `amount` can be shown.
+    pub status: PriceState,
+    /// One charge in minor units; `null` unless `status` is `priced`.
+    pub amount: Option<engine.Money>,
+    /// How often it is charged: once per line, per unit, or per side of each unit.
+    pub charge: engine.Charge,
+}
+
+/// One option of a choice step.
+@derive(std.Json)
+pub struct ResolvedOption {
+    /// Value to answer with.
+    pub id: str,
+    /// Name to show.
+    pub label: str,
+    /// Longer explanation, may be empty.
+    pub help: str,
+    /// Picture or video as written in the document, or `null`.
+    pub media: std.json.Value,
+    /// Condition for showing the option, or `null` for always.
+    pub when: std.json.Value,
+    /// Condition under which the option costs nothing, or `null`.
+    pub included_when: std.json.Value,
+    /// Price when not included; `null` when the option is free.
+    pub price: Option<ResolvedPrice>,
+    /// False when this product or caller cannot choose it.
+    pub available: bool,
+    /// `step_unavailable`, `removed_for_product` or `unpriced` when not available.
+    pub unavailable_reason: Option<str>,
+    /// Extra days this choice needs.
+    pub lead_days: Option<engine.LeadDays>,
+}
+
+/// One input of a form. Numbers are exact decimals.
+@derive(std.Json)
+pub struct ResolvedField {
+    /// Key to answer with.
+    pub id: str,
+    /// Name to show.
+    pub label: str,
+    /// Longer explanation, may be empty.
+    pub help: str,
+    /// What the field holds.
+    pub kind: FieldKind,
+    /// True when the form is incomplete without it.
+    pub required: bool,
+    /// Lowest number this product allows.
+    pub min: std.json.Value,
+    /// Highest number this product allows.
+    pub max: std.json.Value,
+    /// Allowed increment, counted from `step_from`.
+    pub step: std.json.Value,
+    /// Where the increments start.
+    pub step_from: std.json.Value,
+    /// Choices of a choice field.
+    pub options: Vec<FieldOption>,
+    /// Longest text, in characters.
+    pub max_length: u64,
+    /// The field applies only when this side is in the job.
+    pub side: Option<Side>,
+    /// Field whose value plus this one must be within that field's `min` and `max`.
+    pub sum_with: Option<str>,
+}
+
+/// A check across answers, for the browser to run as the server will.
+@derive(std.Json)
+pub struct ResolvedRule {
+    /// Rule id.
+    pub id: str,
+    /// When the rule applies, or `null` for always.
+    pub when: std.json.Value,
+    /// What must hold.
+    pub require: std.json.Value,
+    /// What to tell the shopper.
+    pub message: str,
+    /// A warning does not stop the purchase.
+    pub warning: bool,
+}
+
+/// One step.
+@derive(std.Json)
+pub struct ResolvedStep {
+    /// Key to answer with.
+    pub id: str,
+    /// Name to show.
+    pub label: str,
+    /// Longer explanation, may be empty.
+    pub help: str,
+    /// What the step asks for.
+    pub kind: StepKind,
+    /// True when an answer is needed.
+    pub required: bool,
+    /// The answer is not repeated back.
+    pub private: bool,
+    /// The answer may be `{"defer":true}` and given after ordering.
+    pub may_defer: bool,
+    /// False when this product does not offer the step, or it has no price in this currency.
+    pub available: bool,
+    /// The product's reason, or `unpriced`.
+    pub unavailable_reason: Option<str>,
+    /// Condition for showing the step, or `null` for always.
+    pub when: std.json.Value,
+    /// Price of answering a text, form or file step; `null` when free.
+    pub price: Option<ResolvedPrice>,
+    /// Choices of a choice step.
+    pub options: Vec<ResolvedOption>,
+    /// Fewest options of a multi choice.
+    pub min: u64,
+    /// Most options of a multi choice.
+    pub max: u64,
+    /// Longest text, in characters.
+    pub max_length: u64,
+    /// Inputs of a form.
+    pub fields: Vec<ResolvedField>,
+    /// Checks of a form.
+    pub rules: Vec<ResolvedRule>,
+    /// Content types a file step takes.
+    pub accept: Vec<str>,
+    /// Extra days answering needs.
+    pub lead_days: Option<engine.LeadDays>,
+}
+
+/// One combination of a price table.
+@derive(std.Json)
+pub struct ResolvedRow {
+    /// Option id for each key step.
+    pub at: Vec<str>,
+    /// Its price.
+    pub price: ResolvedPrice,
+}
+
+/// A price looked up by several choices.
+@derive(std.Json)
+pub struct ResolvedTable {
+    /// Table id.
+    pub id: str,
+    /// Name of the price line, if the table has one.
+    pub label: Option<str>,
+    /// Choice steps that pick the row.
+    pub keys: Vec<str>,
+    /// A combination without a row: `needs_confirmation` when true, else unavailable.
+    pub needs_confirmation: bool,
+    /// The listed combinations.
+    pub rows: Vec<ResolvedRow>,
+}
+
+/// A charge added without being chosen.
+@derive(std.Json)
+pub struct ResolvedFee {
+    /// Fee id.
+    pub id: str,
+    /// Name to show.
+    pub label: str,
+    /// Condition for charging it, or `null` for always.
+    pub when: std.json.Value,
+    /// Its price; `null` when free.
+    pub price: Option<ResolvedPrice>,
+}
+
+/// Which step says how many sides the job has; without it a job has two.
+@derive(std.Json)
+pub struct ResolvedSides {
+    /// The choice step.
+    pub step: str,
+    /// Its options that include the left side.
+    pub left: Vec<str>,
+    /// Its options that include the right side.
+    pub right: Vec<str>,
+}
+
+/// A configurator ready to render.
+@derive(std.Json)
+pub struct ResolvedDoc {
+    /// Market code the prices are for.
+    pub market: str,
+    /// ISO 4217 code of every amount.
+    pub currency: str,
+    /// Product attributes, which `product` conditions read.
+    pub attributes: Map<str, Vec<str>>,
+    /// Sides of the job, or `null`.
+    pub sides: Option<ResolvedSides>,
+    /// The steps, in order.
+    pub steps: Vec<ResolvedStep>,
+    /// Price tables.
+    pub price_tables: Vec<ResolvedTable>,
+    /// Fees.
+    pub fees: Vec<ResolvedFee>,
+}
+
+priv fn source(cond: Option<Cond>) -> std.json.Value {
+    match cond {
+        .Some(c) => c.source.clone(),
+        .None => std.json.Value.Null,
+    }
+}
+
+priv fn number(x: Option<i64>) -> std.json.Value {
+    match x {
+        .Some(n) => std.json.Value.Number { value: std.json.Number { text: decimal_text(n) } },
+        .None => std.json.Value.Null,
+    }
+}
+
+/// The price of `key` for this caller, or `.None` when nothing prices it.
+priv fn price_of(
+    key: str, price: Option<DocPrice>, on_request: bool, charge: engine.Charge,
+    facts: engine.ProductFacts, prices: engine.PriceMap,
+) -> Option<ResolvedPrice> {
+    let value: engine.KeyPrice = match prices.keys.get_view(key) {
+        .Some(p) => p.to_owned(),
+        .None => if on_request {
+            .OnRequest
+        } else {
+            let .Some(p) = price else { return .None }
+            let .Some(amount) = p.amounts.get_view(facts.currency) else {
+                return .Some(ResolvedPrice { status: .Unpriced, amount: .None, charge: charge })
+            }
+            .Amount(amount.to_owned())
+        },
+    }
+    .Some(match value {
+        .Hidden => ResolvedPrice { status: .SignIn, amount: .None, charge: charge },
+        .OnRequest => ResolvedPrice { status: .OnRequest, amount: .None, charge: charge },
+        .Amount(n) => if n < 0 {
+            ResolvedPrice { status: .Unpriced, amount: .None, charge: charge }
+        } else {
+            ResolvedPrice { status: .Priced, amount: .Some(engine.Money.new(n, facts.currency)), charge: charge }
+        },
+    })
+}
+
+priv fn option_of(
+    step: Step, o: Choice, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+    prices: engine.PriceMap,
+) -> ResolvedOption {
+    let price: Option<ResolvedPrice> = price_of("${step.id}.${o.id}", o.price, false, o.charge, facts, prices)
+    let reason: Option<str> = if limits.unavailable_steps.contains(step.id) {
+        .Some("step_unavailable")
+    } else if is_removed(limits, step.id, o.id) {
+        .Some("removed_for_product")
+    } else if price is .Some(p) && p.status == .Unpriced {
+        .Some("unpriced")
+    } else {
+        .None
+    }
+    ResolvedOption {
+        id: o.id.clone(),
+        label: o.label.clone(),
+        help: o.help.clone(),
+        media: o.media.clone(),
+        when: source(o.when),
+        included_when: source(o.included_when),
+        price: price,
+        available: reason.is_none(),
+        unavailable_reason: reason,
+        lead_days: o.lead_days,
+    }
+}
+
+priv fn field_of(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> ResolvedField {
+    let (min, max) = bounds(field, step.id, limits)
+    let options: Vec<FieldOption> = []
+    for o in field.options { options.push(FieldOption { id: o.id.clone(), label: o.label.clone() }) }
+    ResolvedField {
+        id: field.id.clone(),
+        label: field.label.clone(),
+        help: field.help.clone(),
+        kind: field.kind,
+        required: field.required,
+        min: number(min),
+        max: number(max),
+        step: number(field.step),
+        step_from: number(if field.step.is_some() { .Some(field.min ?? 0) } else { .None }),
+        options: options,
+        max_length: field.max_length,
+        side: field.side,
+        sum_with: field.sum_with.clone(),
+    }
+}
+
+priv fn step_of(
+    sided: bool,
+    step: Step, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+) -> ResolvedStep {
+    let options: Vec<ResolvedOption> = []
+    for o in step.options { options.push(option_of(step, o, limits, facts, prices)) }
+    let fields: Vec<ResolvedField> = []
+    for field in step.fields { fields.push(field_of(step, field, limits)) }
+    let rules: Vec<ResolvedRule> = []
+    for r in step.rules {
+        rules.push(ResolvedRule {
+            id: r.id.clone(),
+            when: source(r.when),
+            require: r.require.source.clone(),
+            message: r.message.clone(),
+            warning: r.warning,
+        })
+    }
+    let price: Option<ResolvedPrice> = if step.kind == .Choice || step.kind == .MultiChoice {
+        .None
+    } else {
+        price_of(step.id, step.price, false, step.charge, facts, prices)
+    }
+    let reason: Option<str> = match limits.unavailable_steps.get_view(step.id) {
+        .Some(text) => .Some(text.to_owned()),
+        .None => if price is .Some(p) && p.status == .Unpriced { .Some("unpriced") } else { .None },
+    }
+    let accept: Vec<str> = []
+    for a in step.accept { accept.push(a.clone()) }
+    ResolvedStep {
+        id: step.id.clone(),
+        label: step.label.clone(),
+        help: step.help.clone(),
+        kind: step.kind,
+        required: always_needed(step, sided, facts),
+        private: step.private,
+        may_defer: step.may_defer,
+        available: reason.is_none(),
+        unavailable_reason: reason,
+        when: source(step.when),
+        price: price,
+        options: options,
+        min: step.min,
+        max: step.max,
+        max_length: step.max_length,
+        fields: fields,
+        rules: rules,
+        accept: accept,
+        lead_days: step.lead_days,
+    }
+}
+
+/// Adds every way of reading `rest` as one option id for each key step from `at` on, `ids` being
+/// each key step's option ids. An id may hold dots, so there can be more than one reading;
+/// `configure` prices each of them by the same key.
+priv fn split_key(ids: Vec<Map<str, bool>>, at: u64, rest: str, chosen: Vec<str>, mut out: Vec<Vec<str>>) {
+    let last: bool = at + 1 == ids.len()
+    // An id is at most 64 bytes, so a longer key costs no more.
+    let end: u64 = if rest.len() < 65 { rest.len() } else { 65 }
+    if last {
+        if rest.len() <= 64 && ids[at].contains(rest) {
+            let next: Vec<str> = chosen.clone()
+            next.push(rest.clone())
+            out.push(move next)
+        }
+        return
+    }
+    for n in 0..end {
+        if rest.byte(n) != '.' { continue }
+        let head: str = rest[0..n].clone()
+        if !ids[at].contains(head) { continue }
+        let next: Vec<str> = chosen.clone()
+        next.push(move head)
+        split_key(ids, at + 1, rest[n + 1..].clone(), next, mut out)
+    }
+}
+
+/// True when the product offers every option of the combination.
+priv fn offered(t: Table, at: Vec<str>, limits: engine.ConfiguratorLimits) -> bool {
+    for i in 0..at.len() {
+        if is_removed(limits, t.keys[i], at[i]) { return false }
+    }
+    true
+}
+
+/// The combinations the product can be sold in: the document's rows, and those only the catalogue
+/// (`listed`, its price keys) prices.
+priv fn rows_of(
+    doc: Doc, t: Table, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+    prices: engine.PriceMap, listed: Vec<str>,
+) -> Vec<ResolvedRow> {
+    let rows: Vec<ResolvedRow> = []
+    let seen: Map<str, bool> = Map.new()
+    let prefix: str = "tables.${t.id}."
+    for r in t.rows {
+        seen.insert(std.text.join(r.at.clone(), " "), true)
+        if !offered(t, r.at, limits) { continue }
+        let key: str = "$prefix${std.text.join(r.at.clone(), ".")}"
+        if price_of(key, r.price, r.on_request, t.charge, facts, prices) is .Some(price) {
+            rows.push(ResolvedRow { at: r.at.clone(), price: move price })
+        }
+    }
+    let ids: Vec<Map<str, bool>> = []
+    for k in t.keys {
+        let .Some(i) = find_step(doc.steps, k) else { return rows }
+        ids.push(doc.steps[i].ids.clone())
+    }
+    for key in listed {
+        if !key.starts_with(prefix) { continue }
+        let found: Vec<Vec<str>> = []
+        let chosen: Vec<str> = []
+        split_key(ids, 0, key[prefix.len()..].clone(), chosen, mut found)
+        for at in found {
+            if seen.contains(std.text.join(at.clone(), " ")) || !offered(t, at, limits) { continue }
+            if price_of(key, .None, false, t.charge, facts, prices) is .Some(price) {
+                rows.push(ResolvedRow { at: at.clone(), price: move price })
+            }
+        }
+    }
+    rows
+}
+
+/// The storefront tree of a document for one product and caller: the document's steps with the
+/// product's limits applied and prices as money in the caller's currency. Conditions are kept as
+/// written, so a browser can evaluate them; the server still decides. `market` is the code of the
+/// market `facts` and `prices` were resolved for. Rows include combinations only the catalogue
+/// prices and leave out those with a removed option. Fails when [[check_limits]] faults the limits.
+pub fn resolve(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    market: str,
+) -> ResolvedDoc fails { DocFault } {
+    let faults: Vec<engine.ProblemField> = check_limits(doc, limits)
+    if !faults.is_empty() { fail DocFault { faults: faults } }
+    let listed: Vec<str> = []
+    prices.keys.for_each { k, _ => listed.push(k.clone()) }
+    let steps: Vec<ResolvedStep> = []
+    for step in doc.steps { steps.push(step_of(doc.sides.is_some(), step, limits, facts, prices)) }
+    let tables: Vec<ResolvedTable> = []
+    for t in doc.tables {
+        let rows: Vec<ResolvedRow> = rows_of(doc, t, limits, facts, prices, listed)
+        tables.push(ResolvedTable {
+            id: t.id.clone(),
+            label: t.label.clone(),
+            keys: t.keys.clone(),
+            needs_confirmation: t.needs_confirmation,
+            rows: rows,
+        })
+    }
+    let fees: Vec<ResolvedFee> = []
+    for fee in doc.fees {
+        fees.push(ResolvedFee {
+            id: fee.id.clone(),
+            label: fee.label.clone(),
+            when: source(fee.when),
+            price: price_of("fees.${fee.id}", fee.price, false, fee.charge, facts, prices),
+        })
+    }
+    ResolvedDoc {
+        market: market.clone(),
+        currency: facts.currency.clone(),
+        attributes: facts.attributes.clone(),
+        sides: match doc.sides {
+            .Some(s) => .Some(ResolvedSides { step: s.step.clone(), left: s.left.clone(), right: s.right.clone() }),
+            .None => .None,
+        },
+        steps: steps,
+        price_tables: tables,
+        fees: fees,
+    }
+}

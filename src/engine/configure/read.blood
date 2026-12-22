@@ -1,0 +1,216 @@
+/// Reading JSON values while collecting every fault with its path.
+namespace engine.configure
+
+/// The faults found so far.
+pub struct Faults {
+    pub list: Vec<engine.ProblemField>,
+    /// Ids of steps that could not be read, so that naming them is not a second fault.
+    pub broken: Vec<str>,
+}
+
+/// Records a fault; the first 200 are kept.
+pub fn Faults.add(mut f: Faults, path: str, code: str, message: str) {
+    if f.list.len() < 200 {
+        f.list.push(engine.ProblemField {
+            path: path.clone(), code: code.clone(), message: message.clone(),
+        })
+    }
+}
+
+/// The members of an object, or nothing for any other value.
+pub fn member_count(v: std.json.Value) -> u64 {
+    match v {
+        std.json.Value.Object { keys, .. } => keys.len(),
+        _ => 0,
+    }
+}
+
+/// The key of member `i` of an object.
+pub fn member_key(v: std.json.Value, i: u64) -> str {
+    match v {
+        std.json.Value.Object { keys, .. } => keys[i].clone(),
+        _ => "",
+    }
+}
+
+/// The value of member `key`, unless it is absent or `null`.
+pub fn member(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    match v.get_view(key) {
+        .Some(found) => if found.is_null() { .None } else { .Some(found) },
+        .None => .None,
+    }
+}
+
+/// Faults every key written twice in the object at `path`; the later one would silently win.
+pub fn check_repeats(mut f: Faults, v: std.json.Value, path: str) {
+    for i in 0..member_count(v) {
+        let key: str = member_key(v, i)
+        for j in 0..i {
+            if member_key(v, j) == key {
+                f.add("$path.$key", "duplicate", "Key written twice.")
+                break
+            }
+        }
+    }
+}
+
+/// Faults unless `v` is an object whose keys are all in `allowed` and appear once.
+pub fn check_object(mut f: Faults, v: std.json.Value, path: str, allowed: [str]) -> bool {
+    if !v.is_object() {
+        f.add(path, "invalid_type", "Must be an object.")
+        return false
+    }
+    let count: u64 = member_count(v)
+    if count > MAX_OPTIONS {
+        f.add(path, "too_many", "Too many keys.")
+        return false
+    }
+    for i in 0..count {
+        let key: str = member_key(v, i)
+        let known: bool = false
+        for a in allowed {
+            if a == key { known = true }
+        }
+        if !known { f.add("$path.$key", "unknown_field", "This key is not part of the document.") }
+        for j in 0..i {
+            if member_key(v, j) == key { f.add("$path.$key", "duplicate", "Key written twice.") }
+        }
+    }
+    true
+}
+
+/// The text of member `key`, or `""` when absent. Faults on another type or over `max` bytes.
+pub fn text_at(mut f: Faults, v: std.json.Value, path: str, key: str, max: u64) -> str {
+    let .Some(found) = member(v, key) else { return "" }
+    let .Some(text) = found.as_str_view() else {
+        f.add("$path.$key", "invalid_type", "Must be text.")
+        return ""
+    }
+    if text.len() > max {
+        f.add("$path.$key", "too_long", "Longer than $max bytes.")
+        return ""
+    }
+    text.to_owned()
+}
+
+/// Like [[text_at]], and faults when the text is missing or empty.
+pub fn required_text(mut f: Faults, v: std.json.Value, path: str, key: str) -> str {
+    let text: str = text_at(mut f, v, path, key, 200)
+    if text.is_empty() { f.add("$path.$key", "required", "Is required.") }
+    text
+}
+
+/// The boolean member `key`, `false` when absent.
+pub fn bool_at(mut f: Faults, v: std.json.Value, path: str, key: str) -> bool {
+    let .Some(found) = member(v, key) else { return false }
+    let .Some(value) = found.as_bool() else {
+        f.add("$path.$key", "invalid_type", "Must be true or false.")
+        return false
+    }
+    value
+}
+
+/// The whole number member `key` from 0 to `max`, or `fallback` when absent.
+pub fn count_at(mut f: Faults, v: std.json.Value, path: str, key: str, fallback: u64, max: u64) -> u64 {
+    let .Some(found) = member(v, key) else { return fallback }
+    let .Some(value) = found.as_u64() else {
+        f.add("$path.$key", "invalid_type", "Must be a whole number.")
+        return fallback
+    }
+    if value > max {
+        f.add("$path.$key", "out_of_range", "At most $max.")
+        return fallback
+    }
+    value
+}
+
+priv fn number_text(text: str) -> Option<i64> {
+    try {
+        .Some(parse_decimal(text)?)
+    } catch {
+        BadNumber {} => .None,
+    }
+}
+
+/// The decimal value of a JSON number, in ten-thousandths.
+pub fn number_of(v: std.json.Value) -> Option<i64> {
+    match v {
+        std.json.Value.Number { value } => number_text(value.text),
+        _ => .None,
+    }
+}
+
+/// The decimal member `key` in ten-thousandths, if present.
+pub fn decimal_at(mut f: Faults, v: std.json.Value, path: str, key: str) -> Option<i64> {
+    let .Some(found) = member(v, key) else { return .None }
+    let parsed: Option<i64> = number_of(found)
+    if parsed.is_none() {
+        f.add("$path.$key", "invalid_number", "Must be a number with at most 4 decimal places.")
+    }
+    parsed
+}
+
+/// The items of the array member `key`; 0 when absent. Faults on another type or over `max`.
+pub fn list_len(mut f: Faults, v: std.json.Value, path: str, key: str, max: u64) -> u64 {
+    let .Some(found) = member(v, key) else { return 0 }
+    if !found.is_array() {
+        f.add("$path.$key", "invalid_type", "Must be a list.")
+        return 0
+    }
+    if found.len() > max {
+        f.add("$path.$key", "too_many", "At most $max entries.")
+        return 0
+    }
+    found.len()
+}
+
+/// Entry `i` of the array member `key`, or `null`.
+pub fn item(v: std.json.Value, key: str, i: u64) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(list) => match list.at_view(i) {
+            .Some(found) => found.to_owned(),
+            .None => std.json.Value.Null,
+        },
+        .None => std.json.Value.Null,
+    }
+}
+
+/// The texts of the array member `key`.
+pub fn texts_at(mut f: Faults, v: std.json.Value, path: str, key: str, max: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..list_len(mut f, v, path, key, max) {
+        let entry: std.json.Value = item(v, key, i)
+        let .Some(text) = entry.as_str_view() else {
+            f.add("$path.$key[$i]", "invalid_type", "Must be text.")
+            continue
+        }
+        if text.len() == 0 || text.len() > 200 {
+            f.add("$path.$key[$i]", "invalid_value", "Must be 1 to 200 bytes.")
+            continue
+        }
+        out.push(text.to_owned())
+    }
+    out
+}
+
+/// True when `id` is 1 to 64 lower case letters, digits, `_` or, with `dotted`, also capitals,
+/// `-` and `.`.
+pub fn valid_id(id: str, dotted: bool) -> bool {
+    let n: u64 = id.len()
+    if n == 0 || n > 64 { return false }
+    for i in 0..n {
+        let c: u8 = id.byte(i)
+        let plain: bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+        let extra: bool = (c >= 'A' && c <= 'Z') || c == '-' || c == '.'
+        if !plain && !(dotted && extra) { return false }
+    }
+    true
+}
+
+/// True when `list` holds `value`.
+pub fn holds(list: Vec<str>, value: str) -> bool {
+    for x in list {
+        if x == value { return true }
+    }
+    false
+}

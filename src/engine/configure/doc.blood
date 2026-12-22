@@ -1,0 +1,264 @@
+/// A published configurator document, as [[parse]] reads it.
+///
+/// Limits, refused at publish: 100000 bytes, JSON 32 levels deep, 50 steps, 200 options in a step
+/// and 1000 in the document, 60 fields and 40 rules in a form, 100 nodes and 8 levels in a
+/// condition, 10 price tables of 2000 rows and 3 keys, 30 fees, 20 currencies in a price, prices
+/// from 0 to 1000000000000 minor units. With these a check of one set of answers is a bounded,
+/// short amount of work.
+namespace engine.configure
+
+/// Largest document in bytes.
+pub const MAX_DOC_BYTES: u64 = 100000
+/// Deepest JSON nesting of a document.
+pub const MAX_JSON_DEPTH: u64 = 32
+/// Most steps in a document.
+pub const MAX_STEPS: u64 = 50
+/// Most options in one step or field.
+pub const MAX_OPTIONS: u64 = 200
+/// Most step options in a whole document.
+pub const MAX_ALL_OPTIONS: u64 = 1000
+/// Most fields in one form.
+pub const MAX_FIELDS: u64 = 60
+/// Most rules in one form.
+pub const MAX_RULES: u64 = 40
+/// Most levels of `all`, `any` and `not` in a condition.
+pub const MAX_COND_DEPTH: u64 = 8
+/// Most nodes in one condition.
+pub const MAX_COND_NODES: u64 = 100
+/// Most price tables.
+pub const MAX_TABLES: u64 = 10
+/// Most rows in one price table.
+pub const MAX_ROWS: u64 = 2000
+/// Most fees.
+pub const MAX_FEES: u64 = 30
+/// Largest price in minor units.
+pub const MAX_PRICE: i64 = 1000000000000
+/// Longest text answer a step may allow, in characters.
+pub const MAX_TEXT: u64 = 2000
+
+/// What a step asks for.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum StepKind {
+    /// One option.
+    Choice
+    /// Several options.
+    MultiChoice
+    /// Free text.
+    Text
+    /// Several named fields.
+    Form
+    /// An uploaded file.
+    File
+}
+
+/// What a form field holds.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum FieldKind {
+    /// An exact decimal number.
+    Number
+    /// One of the field's options.
+    Choice
+    /// Free text.
+    Text
+}
+
+/// The side of the job a field belongs to.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Side {
+    /// The left side.
+    Left
+    /// The right side.
+    Right
+}
+
+/// One node of a condition. `step` is a step id; `field` is empty for the step itself.
+pub enum Expr {
+    /// The step's choice is one of `options` (`is` and `in`).
+    Chosen { step: str, options: Map<str, bool> }
+    /// The step has an answer, deferred or not.
+    Answered(str)
+    /// The step or form field has a value.
+    Present { step: str, field: str }
+    /// The number field is at least `bound` ten-thousandths.
+    Gte { step: str, field: str, bound: i64 }
+    /// The number field is at most `bound` ten-thousandths.
+    Lte { step: str, field: str, bound: i64 }
+    /// The product attribute has this value.
+    Product { attribute: str, value: str }
+    /// Every part holds.
+    All(Vec<Expr>)
+    /// At least one part holds.
+    Any(Vec<Expr>)
+    /// The one part does not hold.
+    Not(Vec<Expr>)
+}
+
+/// A condition and the JSON it was read from, which [[resolve]] sends to the browser.
+pub struct Cond {
+    pub expr: Expr,
+    pub source: std.json.Value,
+}
+
+/// A price per currency code, in minor units.
+pub struct DocPrice {
+    pub amounts: Map<str, i64>,
+}
+
+/// One option of a choice step.
+pub struct Choice {
+    pub id: str,
+    pub label: str,
+    pub help: str,
+    /// Passed through to the browser as written.
+    pub media: std.json.Value,
+    pub when: Option<Cond>,
+    /// `.None` is free. A price without the caller's currency is unpriced.
+    pub price: Option<DocPrice>,
+    pub charge: engine.Charge,
+    pub included_when: Option<Cond>,
+    pub lead_days: Option<engine.LeadDays>,
+}
+
+/// One value a choice field accepts.
+@derive(std.Json)
+pub struct FieldOption {
+    /// Value to answer with.
+    pub id: str,
+    /// Name to show.
+    pub label: str,
+}
+
+/// One input of a form step. Numbers are ten-thousandths.
+pub struct Field {
+    pub id: str,
+    pub label: str,
+    pub help: str,
+    pub kind: FieldKind,
+    pub required: bool,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    /// Allowed increment, counted from `min`, or from 0 without one.
+    pub step: Option<i64>,
+    pub options: Vec<FieldOption>,
+    pub max_length: u64,
+    /// The field applies only when this side is in the job.
+    pub side: Option<Side>,
+    /// Field whose value plus this one must also be within that field's range (preset only).
+    pub sum_with: Option<str>,
+}
+
+/// A check across the answers, run when its form is answered.
+pub struct Rule {
+    pub id: str,
+    pub when: Option<Cond>,
+    pub require: Cond,
+    pub message: str,
+    /// A warning is reported but does not make the answers invalid.
+    pub warning: bool,
+}
+
+/// One step of the document.
+pub struct Step {
+    pub id: str,
+    pub label: str,
+    pub help: str,
+    pub kind: StepKind,
+    pub required: bool,
+    pub when: Option<Cond>,
+    pub private: bool,
+    pub may_defer: bool,
+    /// Price of answering a text, form or file step.
+    pub price: Option<DocPrice>,
+    pub charge: engine.Charge,
+    pub lead_days: Option<engine.LeadDays>,
+    pub options: Vec<Choice>,
+    /// The ids of `options`.
+    pub ids: Map<str, bool>,
+    /// Fewest options of a multi choice.
+    pub min: u64,
+    /// Most options of a multi choice.
+    pub max: u64,
+    pub max_length: u64,
+    pub fields: Vec<Field>,
+    pub rules: Vec<Rule>,
+    /// Content types a file step takes.
+    pub accept: Vec<str>,
+    /// True when the form came from the `optical_rx` preset, so cylinders are made minus.
+    pub optical: bool,
+}
+
+/// One priced combination.
+pub struct Row {
+    pub at: Vec<str>,
+    pub price: Option<DocPrice>,
+    pub on_request: bool,
+}
+
+/// A price looked up by the choices of several steps.
+pub struct Table {
+    pub id: str,
+    /// Name of the price line; the chosen option names when `.None`.
+    pub label: Option<str>,
+    pub keys: Vec<str>,
+    pub charge: engine.Charge,
+    pub rows: Vec<Row>,
+    /// A missing combination needs staff approval instead of being unavailable.
+    pub needs_confirmation: bool,
+}
+
+/// A charge added without being chosen.
+pub struct Fee {
+    pub id: str,
+    pub label: str,
+    pub price: Option<DocPrice>,
+    pub charge: engine.Charge,
+    pub when: Option<Cond>,
+    pub lead_days: Option<engine.LeadDays>,
+}
+
+/// Which step says how many sides the job has.
+pub struct Sides {
+    pub step: str,
+    pub left: Vec<str>,
+    pub right: Vec<str>,
+}
+
+/// A whole configurator document.
+pub struct Doc {
+    pub steps: Vec<Step>,
+    pub tables: Vec<Table>,
+    pub fees: Vec<Fee>,
+    pub sides: Option<Sides>,
+}
+
+/// A refused document: every fault found, up to 200, each with its path.
+pub struct DocFault {
+    pub faults: Vec<engine.ProblemField>,
+}
+
+/// The step with this id.
+pub fn find_step(steps: Vec<Step>, id: str) -> Option<u64> {
+    for i in 0..steps.len() {
+        if steps[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The option with this id.
+pub fn find_choice(options: Vec<Choice>, id: str) -> Option<u64> {
+    for i in 0..options.len() {
+        if options[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The field with this id.
+pub fn find_field(fields: Vec<Field>, id: str) -> Option<u64> {
+    for i in 0..fields.len() {
+        if fields[i].id == id { return .Some(i) }
+    }
+    .None
+}

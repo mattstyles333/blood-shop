@@ -66,7 +66,8 @@ pub struct PriceLine {
     /// How often `amount` is charged.
     pub charge: Charge,
     /// Price of one charge: per line, per unit or per side, as `charge` says.
-    pub amount: Money,
+    /// `null` when the price is on request or hidden from the caller.
+    pub amount: Option<Money>,
     /// True when the choice comes at no extra cost.
     pub included: bool,
 }
@@ -125,6 +126,8 @@ pub enum ConfigurationStatus {
     NeedsConfirmation
     /// The combination cannot be bought.
     Unavailable
+    /// The caller may not see prices until signed in: every amount is `null`.
+    SignIn
 }
 
 /// The result of checking and pricing one set of answers.
@@ -154,4 +157,80 @@ pub struct Configuration {
     pub line_total: Option<Money>,
     /// Extra time the choices need, in days. `null` when none is stated.
     pub lead_days: Option<LeadDays>,
+}
+
+/// What the catalogue says one price key costs this caller.
+@derive(Copy, Eq)
+pub enum KeyPrice {
+    /// Whole minor units of the caller's currency.
+    Amount(i64)
+    /// No set price: staff price it through a quote or order confirmation.
+    OnRequest
+    /// The caller may not see this price. No amount is carried, so none can leak.
+    Hidden
+}
+
+/// Configurator prices already resolved for one caller, keyed by price key: `step.option`,
+/// `step`, `fees.<id>` or `tables.<id>.<a>.<b>`. A key that is absent takes the document's own
+/// price. For a gated market the catalogue sends `Hidden` for every key of the document.
+pub struct PriceMap {
+    /// Price key to price.
+    pub keys: Map<str, KeyPrice>,
+}
+
+/// A price map with no keys, so every price comes from the document.
+pub fn PriceMap.new() -> PriceMap {
+    PriceMap { keys: Map.new() }
+}
+
+/// What the configurator engine needs to know about the product and the line being configured.
+pub struct ProductFacts {
+    /// ISO 4217 code every amount of this caller is in.
+    pub currency: str,
+    /// Units on the line, at least 1.
+    pub quantity: u32,
+    /// Price of one unit of the product itself before any configuration.
+    /// `.None` means it has no price for this caller, so it cannot be bought.
+    pub base: Option<KeyPrice>,
+    /// Attribute code to the product's values, as text: what `product` conditions read.
+    pub attributes: Map<str, Vec<str>>,
+    /// Content type of each uploaded file the answers may name, by file id. A file id that is
+    /// absent is not one the caller may use.
+    pub files: Map<str, str>,
+}
+
+/// Facts for one unit of a product with no attributes and no files.
+pub fn ProductFacts.new(currency: str, move base: Option<KeyPrice>) -> ProductFacts {
+    ProductFacts {
+        currency: currency.clone(),
+        quantity: 1,
+        base: base,
+        attributes: Map.new(),
+        files: Map.new(),
+    }
+}
+
+/// How one product narrows a number field. Both bounds are inclusive and never widen the field.
+/// Numbers are whole ten-thousandths: `-22500` is -2.25.
+@derive(Copy, Eq)
+pub struct FieldLimit {
+    /// Lowest value allowed for this product, in ten-thousandths, if narrowed.
+    pub min: Option<i64>,
+    /// Highest value allowed for this product, in ten-thousandths, if narrowed.
+    pub max: Option<i64>,
+}
+
+/// How one product narrows its configurator. It only ever takes choices away.
+pub struct ConfiguratorLimits {
+    /// Narrowed number fields, keyed by path `step.field`.
+    pub fields: Map<str, FieldLimit>,
+    /// Option ids this product does not offer, keyed by step id.
+    pub removed_options: Map<str, Vec<str>>,
+    /// Steps this product does not offer, keyed by step id; the value is the reason to show.
+    pub unavailable_steps: Map<str, str>,
+}
+
+/// Limits that narrow nothing.
+pub fn ConfiguratorLimits.new() -> ConfiguratorLimits {
+    ConfiguratorLimits { fields: Map.new(), removed_options: Map.new(), unavailable_steps: Map.new() }
 }

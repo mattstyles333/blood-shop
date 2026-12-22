@@ -1,0 +1,73 @@
+/// Product limits either fit the document or sell nothing.
+namespace engine.configure.tests
+
+fn bad_limits() -> engine.ConfiguratorLimits {
+    let lim: engine.ConfiguratorLimits = engine.ConfiguratorLimits.new()
+    lim.fields.insert("rx.right_sphr", engine.FieldLimit { min: .Some(-40000), max: .None })
+    lim.fields.insert("rx.right_sphere", engine.FieldLimit { min: .Some(-250000), max: .Some(40000) })
+    lim.fields.insert("rx.left_sphere", engine.FieldLimit { min: .Some(30000), max: .Some(-30000) })
+    lim.fields.insert("index.x", engine.FieldLimit { min: .Some(0), max: .None })
+    lim.fields.insert("rx.right_base", engine.FieldLimit { min: .Some(0), max: .None })
+    lim.removed_options.insert("indx", ["1.74"])
+    lim.removed_options.insert("index", ["1.76"])
+    lim.removed_options.insert("rx", ["1.74"])
+    lim.unavailable_steps.insert("extra", "x")
+    lim.unavailable_steps.insert("coating", "x")
+    lim
+}
+
+test "every limit that does not fit is reported with its path, not ignored" {
+    let got: str = ""
+    for x in engine.configure.check_limits(doc_of(EYEWEAR), bad_limits()) { got.push("[${x.path} ${x.code}]") }
+    let want: Vec<str> = [
+        "[limits.fields.rx.right_sphr unknown_id]", "[limits.fields.rx.right_sphere.min widens]",
+        "[limits.fields.rx.left_sphere min_above_max]", "[limits.fields.index.x wrong_kind]",
+        "[limits.fields.rx.right_base wrong_kind]", "[limits.remove_options.indx unknown_id]",
+        "[limits.remove_options.index[0] unknown_id]", "[limits.remove_options.rx wrong_kind]",
+        "[limits.unavailable_steps.extra unknown_id]", "[limits.unavailable_steps.coating price_table_key]",
+    ]
+    for w in want { assert got.contains(w) }
+    assert engine.configure.check_limits(doc_of(EYEWEAR), bad_limits()).len() == 10
+}
+
+test "a step that picks a table price cannot be taken away" {
+    let lim: engine.ConfiguratorLimits = engine.ConfiguratorLimits.new()
+    lim.unavailable_steps.insert("coating", "x")
+    let faults = engine.configure.check_limits(doc_of(EYEWEAR), lim)
+    assert faults.len() == 1
+    assert faults[0].code == "price_table_key"
+}
+
+test "configure sells nothing under faulty limits" {
+    let c = engine.configure.configure(doc_of(EYEWEAR), bad_limits(), facts("GBP", 4000, 1), engine.PriceMap.new(), json_of(r#"{"lens_use":"distance"}"#))
+    assert shown(c) == "unavailable unit=- line=- total=- valid=false complete=false"
+    assert c.price_lines.is_empty()
+}
+
+test "resolve refuses faulty limits" {
+    let got: str = try {
+        let _ = engine.configure.resolve(doc_of(EYEWEAR), bad_limits(), facts("GBP", 0, 1), engine.PriceMap.new(), "uk")?
+        "accepted"
+    } catch {
+        engine.configure.DocFault { faults } => "${faults.len()} faults",
+    }
+    assert got == "10 faults"
+}
+
+test "fitting limits narrow what the product sells" {
+    let limits = try { engine.configure.parse_limits(r#"{"fields":{"rx.right_sphere":{"min":-4,"max":2}},"remove_options":{"index":["1.74"]},"unavailable_steps":{"extras":"Not for this frame."}}"#)? } catch { engine.configure.DocFault { .. } => engine.ConfiguratorLimits.new() }
+    let c = engine.configure.configure(doc_of(EYEWEAR), limits, facts("GBP", 4000, 1), engine.PriceMap.new(), json_of(r#"{"lens_use":"distance","index":"1.74","coating":"none","extras":["uv"],"rx":{"right_sphere":1,"right_cylinder":1.5,"right_axis":30,"left_sphere":-1,"pd":63}}"#))
+    assert shown(c) == "priced unit=4000 line=2000 total=6000 valid=false complete=true"
+    assert problems(c) == "[not_available answers.index][not_available answers.extras][out_of_range answers.rx.right_sphere]"
+}
+
+test "a limit key written twice is a fault, not a silent override" {
+    let got: str = try {
+        let _ = engine.configure.parse_limits(r#"{"remove_options":{"c":["a"],"c":[]},"unavailable_steps":{"d":"x","d":"y"},"fields":{"e.f":{},"e.f":{}}}"#)?
+        "accepted"
+    } catch {
+        engine.configure.DocFault { faults } => "${faults.len()} faults",
+    }
+    assert got == "3 faults"
+}
+
