@@ -44,7 +44,8 @@ curl --cacert root.crt -H "Authorization: Bearer pk_..." https://localhost:8443/
 ```
 
 On `localhost`, Caddy signs its own certificate, which is why `curl` is told to trust
-`root.crt`. The commands below run in `deploy/`.
+`root.crt`. The `docker compose` commands from here on run in `deploy/`; the `deploy/*.sh` scripts
+are written as run from the repository root (they work from anywhere).
 
 More keys (each printed once; only the hash is stored):
 
