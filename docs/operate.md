@@ -79,8 +79,10 @@ It takes a backup, builds, runs `migrate` while the old server keeps serving, an
 replaces the server (a few seconds without answers). If the build or a migration fails, nothing
 that runs is changed; a failed migration leaves the database as it was.
 
-When the new server does not become healthy within 2 minutes, `upgrade.sh` puts the previous
-image back by itself, says so and exits with status 1. Migrations already applied stay applied.
+When the new server does not become healthy, `upgrade.sh` puts the image it replaced back by
+itself, says so and exits with status 1. Migrations already applied stay applied. When the server
+was already unhealthy before the upgrade, the only earlier image may be older than that one: then
+it changes nothing more and prints the command for you to decide.
 
 **Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
 migrates. `start.sh` refuses to run while the server is up for this reason.
@@ -99,6 +101,8 @@ backup `upgrade.sh` took. **Restoring loses everything written since that dump, 
 `backup` writes `shop-<UTC time>.dump` when the newest is a day old. A dump you ask for, and the
 one `upgrade.sh` takes, is `manual-<UTC time>.dump`. The newest 14 of each kind are kept. It turns
 unhealthy when there has been no daily dump for 26 hours.
+
+The first daily dump is written before the store exists: run `backup.sh now` after the first start.
 
 ```sh
 docker compose exec backup sh /backup.sh now     # one now
