@@ -1,0 +1,46 @@
+namespace rules
+
+priv fn zone(name: str, include: Vec<str>) -> engine.DeliveryZone {
+    engine.DeliveryZone { name: name.clone(), countries: ["GB"], postcode_include: include.clone(), postcode_exclude: [], position: 0, rates: [] }
+}
+
+priv fn two_zones() -> Vec<engine.DeliveryZone> {
+    [zone("mainland", []), zone("highlands", ["IV"])]
+}
+
+priv fn served(postcode: str) -> str {
+    try {
+        serving_zone(two_zones().view_of(), engine.Destination { country: "GB", r#region: .None, postcode: .Some(postcode.clone()) })? ?? "none"
+    } catch {
+        _ => "error",
+    }
+}
+
+test "a postcode zone wins over the zone for everywhere" {
+    assert served("IV2 3AB") == "highlands"
+    assert served("iv2") == "highlands"
+    assert served("SY8 1AA") == "mainland"
+}
+
+test "a part that a longer entry begins with is undecided" {
+    let zones = two_zones()
+    assert !zone_undecided(zones.view_of(), "GB", "IV2 3AB")
+    assert !zone_undecided(zones.view_of(), "GB", "IV2")
+    assert zone_undecided(zones.view_of(), "GB", "I")
+    assert !zone_undecided(zones.view_of(), "GB", "SY8 1AA")
+    assert !zone_undecided(zones.view_of(), "FR", "I")
+}
+
+test "an amount needs its currency and a group more units than it gives" {
+    let amount = RuleDiscountInput { title: "a", kind: "amount", value: 100 }
+    assert discount_faults("k", amount)[0u64].path == "currency"
+    let free = RuleDiscountInput { title: "a", kind: "quantity_free", value: 1, min_quantity: .Some(1) }
+    assert discount_faults("k", free)[0u64].path == "min_quantity"
+    assert discount_faults("k", RuleDiscountInput { title: "a", kind: "percent", value: 1000 }).len() == 0u64
+}
+
+test "a rate code has one row per currency" {
+    let rate = RuleZoneRate { code: "std", name: "Standard", currency: "GBP", amount: 0 }
+    let input = RuleZoneInput { countries: ["GB"], rates: [rate.clone(), rate.clone()] }
+    assert zone_faults("z", input)[0u64].code == "duplicate"
+}

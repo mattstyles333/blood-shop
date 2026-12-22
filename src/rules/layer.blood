@@ -1,0 +1,264 @@
+/// Runs the delivery, tax and discount operations, and adds them to the server.
+namespace rules
+
+priv fn answer(mut at: http.At<RuleApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { RuleApi.Live } { RuleApi.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    // The banner lookup is a GET that writes its own count.
+    kit.serve<RuleApi.Routes>(mut w, { () -> http.ApiContract => RuleApi.contract() }, { () -> Vec<kit.OpDoc> => RuleApi.docs() }, ["discounts_get"]) { mut at => answer(mut at) }
+}
+
+/// Lookups of one store in one minute.
+priv const LOOKUPS_A_MINUTE: i64 = 60
+
+/// `text` split at the first `/`.
+priv fn head_and_rest(text: str) -> (str, str) {
+    let .Some(at) = (try text.find("/")).ok() else { return (text.clone(), "") }
+    let bytes: [u8] = text
+    ((std.bytes.to_str(bytes[0u64..at]) ?? "").clone(), (std.bytes.to_str(bytes[at + 1u64..bytes.len]) ?? "").clone())
+}
+
+/// Whether the caller may see amounts in this market.
+priv fn sees_prices(access: kit.Access) -> bool needs { kit.Ctx } {
+    let who = kit.Ctx.caller()
+    match access {
+        kit.Access.Public => true,
+        kit.Access.SignedIn => who.customer_id.is_some(),
+        kit.Access.ApprovedCompany => who.company.is_some(),
+    }
+}
+
+priv fn discount_of(store: str, key: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { find_discount_id(store, key)? } catch { e => fail kit.db_error(e) }
+    let .Some(id) = found else { fail kit.refuse("not_found", "No discount has this key.") }
+    id.clone()
+}
+
+pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn discounts_get(code: str, market: Option<str>) -> RuleCodeState fails { http.Answered } {
+        let store = kit.need_store()?
+        let used = try { count_lookup(store)? } catch { e => fail kit.db_error(e) }
+        if used > LOOKUPS_A_MINUTE { fail kit.refuse("rate_limited", "Too many code lookups this minute.") }
+        let none = RuleCodeState { code: code.clone(), title: .None, status: "not_found", min_subtotal: .None, ends_at: .None }
+        if !discount_code_ok(code) { return none }
+        let front: Option<str> = match kit.Ctx.storefront() {
+            .Some(f) => .Some(f.id.clone()),
+            .None => .None,
+        }
+        let chosen = kit.need_market(market, .None)?
+        let currency = kit.need_currency(.None, .None)?
+        let now = kit.Ctx.caller().now.clone()
+        try {
+            let .Some(row) = find_banner(store, code, front, now)? else { return none }
+            let texts = text.overlay(store, text.Kind.Discount, [row.id.clone()], kit.Ctx.locale())?
+            let least: Option<i64> = match row.min_subtotal {
+                .Some(amount) => {
+                    let own: str = (row.currency ?? "").clone()
+                    if !sees_prices(chosen.price_access) {
+                        .None
+                    } else if own == currency {
+                        .Some(amount)
+                    } else if own == chosen.currency {
+                        banner_threshold(store, chosen.id, chosen.currency, currency, amount)?
+                    } else {
+                        .None
+                    }
+                },
+                .None => .None,
+            }
+            RuleCodeState { code: code.clone(), title: .Some(texts.pick(row.id, "title", row.title)), status: row.status.clone(), min_subtotal: least, ends_at: row.ends_at.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn shipping_zones_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleZone> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = zones_after(store, .None, after, size + 1u64)?
+            kit.page(move rows, size, |z: RuleZone| z.name.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn shipping_zones_get(name: str) -> RuleZone fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let rows = try { zones_after(store, .Some(name.clone()), "", 1u64)? } catch { e => fail kit.db_error(e) }
+        let .Some(zone) = (try rows.get(0u64)).ok() else { fail kit.refuse("not_found", "No zone has this name.") }
+        zone.clone()
+    }
+
+    fn shipping_zones_put(name: str, input: RuleZoneInput) -> RuleZone fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = zone_faults(name, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            save_zone(store, name, input)?
+            kit.emit("shipping_zone.updated", "shipping_zone", name, kit.empty_object())?
+            let rows = zones_after(store, .Some(name.clone()), "", 1u64)?
+            let .Some(zone) = (try rows.get(0u64)).ok() else { fail kit.refuse("internal", "The zone was not saved.") }
+            zone.clone()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn shipping_zones_delete(name: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !remove_zone(store, name)? { fail kit.refuse("not_found", "No zone has this name.") }
+            kit.emit("shipping_zone.deleted", "shipping_zone", name, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tax_rates_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleTaxRate> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let (country, rest) = head_and_rest(after)
+        let (tax_class, r#region) = head_and_rest(rest)
+        try {
+            let rows = taxes_after(store, country, tax_class, r#region, size + 1u64)?
+            kit.page(move rows, size, |t: RuleTaxRate| "${t.country}/${t.tax_class}/${t.r#region ?? ""}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn tax_rates_put(input: RuleTaxRate) -> RuleTaxRate fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = tax_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            save_tax(store, input)?
+            kit.emit("tax_rate.updated", "tax_rate", "${input.country}/${input.tax_class}", kit.empty_object())?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        input.clone()
+    }
+
+    fn tax_rates_delete(country: str, tax_class: str, r#region: Option<str>) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !remove_tax(store, country, tax_class, r#region)? { fail kit.refuse("not_found", "No such tax rate.") }
+            kit.emit("tax_rate.deleted", "tax_rate", "$country/$tax_class", kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn discounts_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleDiscount> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = discounts_after(store, .None, after, size + 1u64)?
+            kit.page(move rows, size, |d: RuleDiscount| d.key.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn discounts_admin_get(key: str) -> RuleDiscount fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let rows = try { discounts_after(store, .Some(key.clone()), "", 1u64)? } catch { e => fail kit.db_error(e) }
+        let .Some(found) = (try rows.get(0u64)).ok() else { fail kit.refuse("not_found", "No discount has this key.") }
+        found.clone()
+    }
+
+    fn discounts_put(key: str, input: RuleDiscountInput) -> RuleDiscount fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = discount_faults(key, input)
+        try {
+            if input.starts_at is .Some(t) && !time_ok(t)? { faults.push(kit.field_error("starts_at", "invalid", "Use RFC 3339.")) }
+            if input.ends_at is .Some(t) && !time_ok(t)? { faults.push(kit.field_error("ends_at", "invalid", "Use RFC 3339.")) }
+            if faults.len() == 0u64 && input.starts_at is .Some(from) && input.ends_at is .Some(until) && !times_ordered(from, until)? {
+                faults.push(kit.field_error("ends_at", "invalid", "It ends after it starts."))
+            }
+            let front: Option<str> = match input.storefront {
+                .Some(code) => {
+                    let found = find_storefront(store, code)?
+                    if found.is_none() { faults.push(kit.field_error("storefront", "unknown", "No storefront has this code.")) }
+                    found
+                },
+                .None => .None,
+            }
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            if !save_discount(store, key, front, input)? { fail kit.refuse("conflict", "Another discount has one of these codes.") }
+            kit.emit("discount.updated", "discount", key, kit.empty_object())?
+            let rows = discounts_after(store, .Some(key.clone()), "", 1u64)?
+            let .Some(saved) = (try rows.get(0u64)).ok() else { fail kit.refuse("internal", "The discount was not saved.") }
+            saved.clone()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn discounts_delete(key: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !remove_discount(store, key)? { fail kit.refuse("not_found", "No discount has this key.") }
+            kit.emit("discount.deleted", "discount", key, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn discount_codes_list(key: str, limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleCode> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let discount = discount_of(store, key)?
+        try {
+            let rows = codes_after(store, discount, after, size + 1u64)?
+            kit.page(move rows, size, |c: RuleCode| c.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn discount_codes_create(key: str, input: RuleCodeBatch) -> RuleCodesMade fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let discount = discount_of(store, key)?
+        if kit.replay() is .Some(made) {
+            let data = try { batch_codes(store, discount, made)? } catch { e => fail kit.db_error(e) }
+            return RuleCodesMade { data }
+        }
+        let faults = batch_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let made = make_codes(store, discount, input)?
+            kit.emit("discount.codes_made", "discount", key, kit.empty_object())?
+            kit.Ctx.made(made)
+            RuleCodesMade { data: batch_codes(store, discount, made)? }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn discount_codes_disable(key: str, code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let discount = discount_of(store, key)?
+        try {
+            if !disable_code(store, discount, code)? { fail kit.refuse("not_found", "The discount has no such code.") }
+            kit.emit("discount.updated", "discount", key, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

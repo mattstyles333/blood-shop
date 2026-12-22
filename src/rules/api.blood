@@ -1,0 +1,385 @@
+/// The rules a cart is priced by: delivery zones and rates, tax rates, discounts and their codes.
+namespace rules
+
+/// Delivery, tax and discounts for staff, and the banner lookup of a discount code.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Delivery, tax and discounts")
+pub service RuleApi {
+    /// A discount code, for a banner. Limited to 60 calls a minute per store.
+    /// - `code`: the code.
+    /// - `market`: the market the amounts are shown in; the storefront's default when left out.
+    /// Refuses: 429 `rate_limited`.
+    @http.get(path: "/discounts/{code}")
+    fn discounts_get(code: str, market: Option<str>) -> RuleCodeState fails { http.Answered }
+
+    /// Delivery zones, by name.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/shipping_zones")
+    fn shipping_zones_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleZone> fails { http.Answered }
+
+    /// One delivery zone with its rates.
+    /// - `name`: the zone's name.
+    /// Refuses: 404 `not_found`.
+    @http.get(path: "/admin/shipping_zones/{name}")
+    fn shipping_zones_get(name: str) -> RuleZone fails { http.Answered }
+
+    /// Creates or replaces a zone with all its rates. Idempotent.
+    /// - `name`: the zone's name.
+    /// Refuses: 422 `invalid_input`.
+    @http.put(path: "/admin/shipping_zones/{name}")
+    fn shipping_zones_put(name: str, input: RuleZoneInput) -> RuleZone fails { http.Answered }
+
+    /// Removes a zone and its rates.
+    /// - `name`: the zone's name.
+    /// Refuses: 404 `not_found`.
+    @http.delete(path: "/admin/shipping_zones/{name}")
+    fn shipping_zones_delete(name: str) fails { http.Answered }
+
+    /// Tax rates, by country, class and region.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/tax_rates")
+    fn tax_rates_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleTaxRate> fails { http.Answered }
+
+    /// Creates or replaces the rate of one country, region and tax class. Idempotent.
+    /// Refuses: 422 `invalid_input`.
+    @http.put(path: "/admin/tax_rates")
+    fn tax_rates_put(input: RuleTaxRate) -> RuleTaxRate fails { http.Answered }
+
+    /// Removes one rate.
+    /// - `country`: its country.
+    /// - `tax_class`: its class.
+    /// - `region`: its region; left out for the country's own rate.
+    /// Refuses: 404 `not_found`.
+    @http.delete(path: "/admin/tax_rates")
+    fn tax_rates_delete(country: str, tax_class: str, r#region: Option<str>) fails { http.Answered }
+
+    /// Discounts, by key.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/discounts")
+    fn discounts_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleDiscount> fails { http.Answered }
+
+    /// One discount.
+    /// - `key`: its key.
+    /// Refuses: 404 `not_found`.
+    @http.get(path: "/admin/discounts/{key}")
+    fn discounts_admin_get(key: str) -> RuleDiscount fails { http.Answered }
+
+    /// Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:
+    /// for one that needs a code, send `codes` here, or make it `disabled` until codes are made.
+    /// - `key`: its key.
+    /// Refuses: 422 `invalid_input`, 409 `conflict`.
+    @http.put(path: "/admin/discounts/{key}")
+    fn discounts_put(key: str, input: RuleDiscountInput) -> RuleDiscount fails { http.Answered }
+
+    /// Removes a discount that no order has used; disable a used one.
+    /// - `key`: its key.
+    /// Refuses: 404 `not_found`, 409 `conflict`.
+    @http.delete(path: "/admin/discounts/{key}")
+    fn discounts_delete(key: str) fails { http.Answered }
+
+    /// A discount's codes.
+    /// - `key`: the discount's key.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: 404 `not_found`.
+    @http.get(path: "/admin/discounts/{key}/codes")
+    fn discount_codes_list(key: str, limit: Option<u64>, cursor: Option<str>) -> kit.List<RuleCode> fails { http.Answered }
+
+    /// Makes new codes, each usable once unless `usage_limit` says otherwise.
+    /// - `key`: the discount's key.
+    /// Refuses: 404 `not_found`, 422 `invalid_input`.
+    @http.post(path: "/admin/discounts/{key}/codes")
+    fn discount_codes_create(key: str, input: RuleCodeBatch) -> RuleCodesMade fails { http.Answered }
+
+    /// Switches one code off. It stays, so that the discount never starts applying by itself.
+    /// - `key`: the discount's key.
+    /// - `code`: the code.
+    /// Refuses: 404 `not_found`.
+    @http.delete(path: "/admin/discounts/{key}/codes/{code}")
+    fn discount_codes_disable(key: str, code: str) fails { http.Answered }
+}
+
+/// What a banner shows for a code.
+@derive(std.Json, kit.Shape)
+pub struct RuleCodeState {
+    /// The code asked for.
+    @kit.Shape(example: "SAVE10")
+    pub code: str,
+    /// The discount's name; null when there is none.
+    @kit.Shape(example: "10% off")
+    pub title: Option<str>,
+    /// `available`, `not_active`, `used_up` or `not_found`.
+    @kit.Shape(example: "available")
+    pub status: str,
+    /// Least value of goods, in minor units of the market's currency.
+    @kit.Shape(example: "5000")
+    pub min_subtotal: Option<i64>,
+    /// When it stops.
+    @kit.Shape(example: "2027-01-31T00:00:00Z", format: "date-time")
+    pub ends_at: Option<str>,
+}
+
+/// One way of delivering within a zone.
+@derive(std.Json, kit.Shape)
+pub struct RuleZoneRate {
+    /// What a cart's `shipping_option` names; one row per currency.
+    @kit.Shape(example: "standard")
+    pub code: str,
+    /// The name a shopper sees.
+    @kit.Shape(example: "Tracked delivery")
+    pub name: str,
+    /// A line under the name.
+    @kit.Shape(example: "Royal Mail Tracked 48")
+    pub description: str = "",
+    /// ISO 4217.
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Price in minor units, as the market shows prices.
+    @kit.Shape(example: "495")
+    pub amount: i64,
+    /// Discounted goods from which it is free.
+    @kit.Shape(example: "5000")
+    pub free_from: Option<i64> = .None,
+    /// Lightest parcel it takes, in grams.
+    @kit.Shape(example: "0")
+    pub min_weight_g: Option<i64> = .None,
+    /// Heaviest parcel it takes, in grams.
+    @kit.Shape(example: "2000")
+    pub max_weight_g: Option<i64> = .None,
+    /// Fewest delivery days.
+    @kit.Shape(example: "2")
+    pub min_days: Option<i64> = .None,
+    /// Most delivery days.
+    @kit.Shape(example: "4")
+    pub max_days: Option<i64> = .None,
+    /// Order among the zone's rates, lowest first.
+    @kit.Shape(example: "0")
+    pub position: i64 = 0,
+}
+
+/// A group of destinations and the rates that serve it.
+@derive(std.Json, kit.Shape)
+pub struct RuleZone {
+    /// Unique in the store.
+    @kit.Shape(example: "Mainland")
+    pub name: str,
+    /// ISO-3166 alpha-2 codes.
+    @kit.Shape(example: "[\"GB\"]")
+    pub countries: Vec<str>,
+    /// Postcode prefixes served; empty means every postcode.
+    @kit.Shape(example: "[\"IV\"]")
+    pub postcode_include: Vec<str>,
+    /// Postcode prefixes never served by this zone.
+    @kit.Shape(example: "[\"JE\"]")
+    pub postcode_exclude: Vec<str>,
+    /// Order among equally specific zones, lowest first.
+    @kit.Shape(example: "0")
+    pub position: i64,
+    /// Import charges fall on the receiver.
+    @kit.Shape(example: "false")
+    pub duties_unpaid: bool,
+    /// The zone's rates.
+    pub rates: Vec<RuleZoneRate>,
+}
+
+/// The body of `PUT /v1/admin/shipping_zones/{name}`.
+@derive(std.Json, kit.Shape)
+pub struct RuleZoneInput {
+    /// ISO-3166 alpha-2 codes.
+    @kit.Shape(example: "[\"GB\"]")
+    pub countries: Vec<str>,
+    /// Postcode prefixes served; empty means every postcode.
+    @kit.Shape(example: "[\"IV\"]")
+    pub postcode_include: Vec<str> = [],
+    /// Postcode prefixes never served by this zone.
+    @kit.Shape(example: "[\"JE\"]")
+    pub postcode_exclude: Vec<str> = [],
+    /// Order among equally specific zones, lowest first.
+    @kit.Shape(example: "0")
+    pub position: i64 = 0,
+    /// Import charges fall on the receiver.
+    @kit.Shape(example: "false")
+    pub duties_unpaid: bool = false,
+    /// The zone's rates.
+    pub rates: Vec<RuleZoneRate> = [],
+}
+
+/// The tax rate of one country or region for one tax class.
+@derive(std.Json, kit.Shape)
+pub struct RuleTaxRate {
+    /// ISO-3166 alpha-2.
+    @kit.Shape(example: "GB")
+    pub country: str,
+    /// Region inside the country; null for the whole country.
+    @kit.Shape(example: "CA")
+    pub r#region: Option<str> = .None,
+    /// The products' tax class.
+    @kit.Shape(example: "standard")
+    pub tax_class: str,
+    /// Parts per million: 200000 is 20%.
+    @kit.Shape(example: "200000")
+    pub rate_ppm: i64,
+    /// What the shopper reads.
+    @kit.Shape(example: "VAT")
+    pub name: str,
+}
+
+/// What a discount is limited to. All empty means the whole order.
+@derive(std.Json, kit.Shape)
+pub struct RuleTargets {
+    /// Product handles.
+    @kit.Shape(example: "[\"round-frame\"]")
+    pub products: Vec<str> = [],
+    /// SKUs.
+    @kit.Shape(example: "[\"FRAME-52-BLK\"]")
+    pub variants: Vec<str> = [],
+    /// Collection handles.
+    @kit.Shape(example: "[\"sale\"]")
+    pub collections: Vec<str> = [],
+    /// `groups` of custom cart lines.
+    @kit.Shape(example: "[\"service\"]")
+    pub groups: Vec<str> = [],
+}
+
+/// A discount.
+@derive(std.Json, kit.Shape)
+pub struct RuleDiscount {
+    /// Its name in the admin API.
+    @kit.Shape(example: "spring")
+    pub key: str,
+    /// The only storefront it is for; null for all.
+    @kit.Shape(example: "main")
+    pub storefront: Option<str>,
+    /// The name a shopper sees.
+    @kit.Shape(example: "10% off")
+    pub title: str,
+    /// `percent`, `amount`, `free_shipping` or `quantity_free`.
+    @kit.Shape(example: "percent")
+    pub kind: str,
+    /// Basis points, minor units or free units, by `kind`.
+    @kit.Shape(example: "1000")
+    pub value: i64,
+    /// Currency of the amounts.
+    @kit.Shape(example: "GBP")
+    pub currency: Option<str>,
+    /// What it is limited to.
+    pub applies_to: RuleTargets,
+    /// Least value of the covered goods.
+    @kit.Shape(example: "5000")
+    pub min_subtotal: Option<i64>,
+    /// Least units; the group size for `quantity_free`.
+    @kit.Shape(example: "3")
+    pub min_quantity: Option<i64>,
+    /// From when.
+    @kit.Shape(example: "2027-01-01T00:00:00Z", format: "date-time")
+    pub starts_at: Option<str>,
+    /// Until when.
+    @kit.Shape(example: "2027-01-31T00:00:00Z", format: "date-time")
+    pub ends_at: Option<str>,
+    /// Times it may be used in all.
+    @kit.Shape(example: "100")
+    pub usage_limit: Option<i64>,
+    /// Times one email address may use it.
+    @kit.Shape(example: "1")
+    pub per_customer_limit: Option<i64>,
+    /// Times it has been used.
+    @kit.Shape(example: "0")
+    pub used: i64,
+    /// May be added to others that also combine.
+    @kit.Shape(example: "false")
+    pub combines: bool,
+    /// `active` or `disabled`.
+    @kit.Shape(example: "active")
+    pub status: str,
+}
+
+/// The body of `PUT /v1/admin/discounts/{key}`.
+@derive(std.Json, kit.Shape)
+pub struct RuleDiscountInput {
+    /// The only storefront it is for; left out for all.
+    @kit.Shape(example: "main")
+    pub storefront: Option<str> = .None,
+    /// The name a shopper sees.
+    @kit.Shape(example: "10% off")
+    pub title: str,
+    /// `percent`, `amount`, `free_shipping` or `quantity_free`.
+    @kit.Shape(example: "percent")
+    pub kind: str,
+    /// Basis points, minor units or free units, by `kind`.
+    @kit.Shape(example: "1000")
+    pub value: i64 = 0,
+    /// Needed with any amount of money.
+    @kit.Shape(example: "GBP")
+    pub currency: Option<str> = .None,
+    /// What it is limited to.
+    pub applies_to: RuleTargets = RuleTargets {},
+    /// Least value of the covered goods.
+    @kit.Shape(example: "5000")
+    pub min_subtotal: Option<i64> = .None,
+    /// Least units; the group size for `quantity_free`.
+    @kit.Shape(example: "3")
+    pub min_quantity: Option<i64> = .None,
+    /// From when, RFC 3339.
+    @kit.Shape(example: "2027-01-01T00:00:00Z", format: "date-time")
+    pub starts_at: Option<str> = .None,
+    /// Until when, RFC 3339.
+    @kit.Shape(example: "2027-01-31T00:00:00Z", format: "date-time")
+    pub ends_at: Option<str> = .None,
+    /// Times it may be used in all.
+    @kit.Shape(example: "100")
+    pub usage_limit: Option<i64> = .None,
+    /// Times one email address may use it.
+    @kit.Shape(example: "1")
+    pub per_customer_limit: Option<i64> = .None,
+    /// May be added to others that also combine.
+    @kit.Shape(example: "false")
+    pub combines: bool = false,
+    /// `active` or `disabled`.
+    @kit.Shape(example: "active")
+    pub status: str = "active",
+    /// Named codes to add; ones it already has stay as they are.
+    @kit.Shape(example: "[\"SPRING10\"]")
+    pub codes: Vec<str> = [],
+}
+
+/// One code of a discount.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct RuleCode {
+    /// What a shopper types; case does not matter.
+    @kit.Shape(example: "SPRING10")
+    pub code: str,
+    /// Times it may be used; null for any number.
+    @kit.Shape(example: "1")
+    pub usage_limit: Option<i64>,
+    /// Times it has been used.
+    @kit.Shape(example: "0")
+    pub used: i64,
+    /// `active` or `disabled`.
+    @kit.Shape(example: "active")
+    pub status: str,
+}
+
+/// The body of `POST /v1/admin/discounts/{key}/codes`.
+@derive(std.Json, kit.Shape)
+pub struct RuleCodeBatch {
+    /// How many, 1 to 10000.
+    @kit.Shape(example: "100")
+    pub count: i64,
+    /// Put before each code's 10 random characters.
+    @kit.Shape(example: "SPRING-")
+    pub prefix: str = "",
+    /// Uses of each code.
+    @kit.Shape(example: "1")
+    pub usage_limit: i64 = 1,
+}
+
+/// The codes one call made.
+@derive(std.Json, kit.Shape)
+pub struct RuleCodesMade {
+    /// The new codes.
+    @kit.Shape(example: "[\"SPRING-7KQ2MZP4XH\"]")
+    pub data: Vec<str>,
+}

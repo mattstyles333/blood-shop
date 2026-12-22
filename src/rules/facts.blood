@@ -1,0 +1,335 @@
+/// The facts `engine` needs about tax, delivery and discounts, loaded for one cart. Every amount
+/// comes back in the cart's currency, and every text a shopper reads in the caller's language.
+namespace rules
+
+/// Who is asking, and in what money. The caller takes these from the request and the cart.
+pub struct RuleAsk {
+    pub store: str,
+    /// The caller's storefront; a discount of another one does not exist for it.
+    pub storefront_id: Option<str> = .None,
+    pub market_id: str,
+    /// The market's own currency.
+    pub base_currency: str,
+    /// The cart's currency.
+    pub currency: str,
+    /// BCP 47; empty for the store's own language.
+    pub locale: str = "",
+    /// The codes the cart holds, as entered.
+    pub codes: Vec<str> = [],
+    /// Counts `per_customer_limit`.
+    pub email: Option<str> = .None,
+    /// `kit.Ctx.caller().now`.
+    pub now: str,
+}
+
+/// What a shopper reads about a delivery rate, and what the engine does not carry.
+pub struct RuleRateText {
+    /// The zone's name, as in `engine.DeliveryZone`.
+    pub zone: str,
+    pub code: str,
+    pub name: str,
+    pub description: str,
+    pub min_days: Option<i64>,
+    pub max_days: Option<i64>,
+}
+
+/// Fills `tax_rules`, `discounts`, `zones`, `now` and `delivery_tax_class` of `engine.CartFacts`.
+pub struct RuleFacts {
+    pub tax_rules: Vec<engine.TaxRule>,
+    pub discounts: Vec<engine.Discount>,
+    pub zones: Vec<engine.DeliveryZone>,
+    pub rates: Vec<RuleRateText>,
+    /// Names of the zones that leave import charges to the receiver; see `serving_zone`.
+    pub duties_unpaid: Vec<str>,
+    pub delivery_tax_class: str,
+    pub now: i64,
+}
+
+/// Delivery is taxed as this class.
+pub const DELIVERY_TAX_CLASS: str = "standard"
+
+/// How to turn the market's own money into the cart's; none when they are the same.
+priv struct Exchange {
+    rate: engine.ExchangeRate,
+    rounding: engine.Rounding,
+}
+
+@derive(sql.Row)
+priv struct ExchangeRow {
+    rate: str,
+    round_to: i64,
+    ending: i64,
+}
+
+priv fn exchange(ask: RuleAsk) -> Option<Exchange> needs { sql.Db } fails { sql.Error } {
+    if ask.currency == ask.base_currency { return .None }
+    let row = sql"select rate::text as rate, round_to::bigint as round_to, ending::bigint as ending from market_currency
+        where store_id = ${ask.store} and market_id = ${ask.market_id} and currency = ${ask.currency} and status = 'active'".query_opt<ExchangeRow>()?
+    let .Some(r) = row else { fail sql.Error.Decode }
+    let rate = try { engine.ExchangeRate.parse(r.rate)? } catch { _ => fail sql.Error.Decode }
+    .Some(Exchange { rate, rounding: engine.Rounding { round_to: r.round_to, ending: r.ending } })
+}
+
+priv fn converted(amount: i64, ex: Exchange, ask: RuleAsk, rounding: engine.Rounding) -> i64 fails { sql.Error } {
+    try { engine.convert(amount, ex.rate, ask.base_currency, ask.currency, rounding)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// A threshold is the lower of its exact conversion and the market's rounding of it.
+priv fn threshold(amount: i64, ex: Exchange, ask: RuleAsk) -> i64 fails { sql.Error } {
+    let exact = converted(amount, ex, ask, engine.Rounding.plain())?
+    let neat = converted(amount, ex, ask, ex.rounding)?
+    if neat < exact { neat } else { exact }
+}
+
+@derive(sql.Row)
+priv struct TaxRow {
+    country: str,
+    r#region: Option<str>,
+    tax_class: str,
+    rate_ppm: i64,
+}
+
+pub fn load_tax_rules(store: str) -> Vec<engine.TaxRule> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select country, region, tax_class, rate_ppm::bigint as rate_ppm from tax_rate where store_id = $store order by country, tax_class, region".query_as<TaxRow>()?
+    let out: Vec<engine.TaxRule> = []
+    for r in rows {
+        out.push(engine.TaxRule { country: r.country.clone(), r#region: r.r#region.clone(), tax_class: r.tax_class.clone(), rate_ppm: r.rate_ppm })
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct DiscountRow {
+    id: str,
+    title: str,
+    kind: str,
+    value: i64,
+    currency: Option<str>,
+    applies_to: str,
+    limited: bool,
+    min_subtotal: Option<i64>,
+    min_quantity: Option<i64>,
+    starts_at: Option<i64>,
+    ends_at: Option<i64>,
+    usage_limit: Option<i64>,
+    per_customer_limit: Option<i64>,
+    used: i64,
+    used_by_customer: i64,
+    combines: bool,
+    status: str,
+    code: Option<str>,
+    code_used: Option<i64>,
+    code_limit: Option<i64>,
+    code_status: Option<str>,
+}
+
+priv fn kind_of(text: str) -> engine.DiscountKind fails { sql.Error } {
+    match text {
+        "percent" => engine.DiscountKind.Percent,
+        "amount" => engine.DiscountKind.Amount,
+        "free_shipping" => engine.DiscountKind.FreeShipping,
+        "quantity_free" => engine.DiscountKind.QuantityFree,
+        _ => fail sql.Error.Decode,
+    }
+}
+
+/// The discounts a cart may get: those of the storefront that apply by themselves and are live,
+/// and one entry for each entered code that names one, live or not. An entered code that names
+/// none is left to the engine to report.
+pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fails { sql.Error } {
+    let codes = std.json.encode(ask.codes)
+    let rows = sql"with entered as (select jsonb_array_elements_text(${codes}::jsonb) as code),
+        found as (
+            select d.id as discount_id, e.code, c.used as code_used, c.usage_limit as code_limit, c.status as code_status
+            from entered e
+            join discount_code c on c.store_id = ${ask.store} and c.code = e.code::citext
+            join discount d on d.store_id = c.store_id and d.id = c.discount_id
+            union all
+            select d.id, null, null, null, null from discount d
+            where d.store_id = ${ask.store} and d.status = 'active'
+                and (d.starts_at is null or d.starts_at <= ${ask.now}::timestamptz)
+                and (d.ends_at is null or d.ends_at > ${ask.now}::timestamptz)
+                and (d.usage_limit is null or d.used < d.usage_limit)
+                and not exists (select 1 from discount_code c where c.store_id = d.store_id and c.discount_id = d.id)
+        )
+        select d.id, d.title, d.kind, d.value::bigint as value, d.currency,
+            coalesce((select jsonb_agg(t.id) from (
+                select p.id from product p where p.store_id = d.store_id and p.handle in (select jsonb_array_elements_text(d.applies_to->'products'))
+                union all select v.id from variant v where v.store_id = d.store_id and v.sku in (select x::citext from jsonb_array_elements_text(d.applies_to->'variants') x)
+                union all select k.id from collection k where k.store_id = d.store_id and k.handle in (select jsonb_array_elements_text(d.applies_to->'collections'))
+                union all select 'custom:' || g from jsonb_array_elements_text(d.applies_to->'groups') g
+            ) t), '[]')::text as applies_to,
+            (coalesce(d.applies_to->'products', '[]') || coalesce(d.applies_to->'variants', '[]')
+                || coalesce(d.applies_to->'collections', '[]') || coalesce(d.applies_to->'groups', '[]')) <> '[]'::jsonb as limited,
+            d.min_subtotal::bigint as min_subtotal, d.min_quantity::bigint as min_quantity,
+            floor(extract(epoch from d.starts_at))::bigint as starts_at, floor(extract(epoch from d.ends_at))::bigint as ends_at,
+            d.usage_limit::bigint as usage_limit, d.per_customer_limit::bigint as per_customer_limit, d.used::bigint as used,
+            (select count(*) from discount_use u where u.store_id = d.store_id and u.discount_id = d.id and u.customer_email = ${ask.email}::citext)::bigint as used_by_customer,
+            d.combines, d.status, f.code, f.code_used::bigint as code_used, f.code_limit::bigint as code_limit, f.code_status
+        from found f
+        join discount d on d.store_id = ${ask.store} and d.id = f.discount_id
+        where d.storefront_id is null or d.storefront_id = ${ask.storefront_id}::text
+        order by d.id, f.code".query_as<DiscountRow>()?
+
+    let ex = exchange(ask)?
+    let ids: Vec<str> = []
+    for r in rows { ids.push(r.id.clone()) }
+    let texts = text.overlay(ask.store, text.Kind.Discount, ids, ask.locale)?
+    let out: Vec<engine.Discount> = []
+    for r in rows {
+        let applies_to: Vec<str> = try { std.json.decode<Vec<str>>(r.applies_to)? } catch { _ => fail sql.Error.Decode }
+        // A limit whose targets are all gone covers nothing, never the whole order.
+        if r.limited && applies_to.is_empty() { applies_to.push("none") }
+        let value = r.value
+        let min_subtotal = r.min_subtotal
+        let currency = r.currency.clone()
+        if ex is .Some(x) && r.currency is .Some(of) && of == ask.base_currency {
+            // The market's own money serves its other currencies, converted.
+            if r.kind == "amount" { value = converted(value, x, ask, engine.Rounding.plain())? }
+            if r.min_subtotal is .Some(least) { min_subtotal = .Some(threshold(least, x, ask)?) }
+            currency = .Some(ask.currency.clone())
+        }
+        let used = r.used
+        let usage_limit = r.usage_limit
+        if r.code_limit is .Some(limit) && (r.code_used ?? 0) >= limit {
+            used = r.code_used ?? 0
+            usage_limit = .Some(limit)
+        }
+        out.push(engine.Discount {
+            id: r.id.clone(),
+            code: r.code.clone(),
+            title: texts.pick(r.id, "title", r.title),
+            kind: kind_of(r.kind)?,
+            value,
+            currency,
+            applies_to,
+            min_subtotal,
+            min_quantity: r.min_quantity,
+            starts_at: r.starts_at,
+            ends_at: r.ends_at,
+            usage_limit,
+            per_customer_limit: r.per_customer_limit,
+            used,
+            used_by_customer: r.used_by_customer,
+            combines: r.combines,
+            active: r.status == "active" && (r.code_status ?? "active") == "active",
+        })
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct ZoneRow {
+    name: str,
+    countries: str,
+    postcode_include: str,
+    postcode_exclude: str,
+    position: i64,
+    duties_unpaid: bool,
+    id: str,
+}
+
+@derive(sql.Row)
+priv struct RateRow {
+    zone_id: str,
+    code: str,
+    name: str,
+    description: str,
+    currency: str,
+    amount: i64,
+    free_from: Option<i64>,
+    min_weight_g: Option<i64>,
+    max_weight_g: Option<i64>,
+    min_days: Option<i64>,
+    max_days: Option<i64>,
+}
+
+priv struct Zones {
+    zones: Vec<engine.DeliveryZone>,
+    rates: Vec<RuleRateText>,
+    duties_unpaid: Vec<str>,
+}
+
+priv fn strings(text: str) -> Vec<str> fails { sql.Error } {
+    try { std.json.decode<Vec<str>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// Every zone with the rates it offers in the cart's currency: a code's row in that currency,
+/// else its row in the market's own converted.
+priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
+    let zone_rows = sql"select name, to_json(countries)::text as countries, to_json(postcode_include)::text as postcode_include,
+            to_json(postcode_exclude)::text as postcode_exclude, position::bigint as position, duties_unpaid, id
+        from shipping_zone where store_id = ${ask.store} order by position, name".query_as<ZoneRow>()?
+    let rate_rows = sql"select r.zone_id, r.code, r.name, r.description, r.currency, r.amount, r.free_from,
+            r.min_weight_g::bigint as min_weight_g, r.max_weight_g::bigint as max_weight_g,
+            r.min_days::bigint as min_days, r.max_days::bigint as max_days
+        from shipping_rate r
+        where r.store_id = ${ask.store} and (r.currency = ${ask.currency} or (r.currency = ${ask.base_currency}
+            and not exists (select 1 from shipping_rate o where o.store_id = r.store_id and o.zone_id = r.zone_id
+                and o.code = r.code and o.currency = ${ask.currency})))
+        order by r.zone_id, r.position, r.code".query_as<RateRow>()?
+    let ex = exchange(ask)?
+    let ids: Vec<str> = []
+    for r in rate_rows { ids.push("${r.zone_id}/${r.code}") }
+    let texts = text.overlay(ask.store, text.Kind.ShippingRate, ids, ask.locale)?
+
+    let out = Zones { zones: [], rates: [], duties_unpaid: [] }
+    for z in zone_rows {
+        let rates: Vec<engine.DeliveryRate> = []
+        for r in rate_rows {
+            if r.zone_id != z.id { continue }
+            let amount = r.amount
+            let free_from = r.free_from
+            if r.currency != ask.currency {
+                let .Some(x) = ex else { fail sql.Error.Decode }
+                amount = converted(amount, x, ask, x.rounding)?
+                if r.free_from is .Some(from) { free_from = .Some(threshold(from, x, ask)?) }
+            }
+            rates.push(engine.DeliveryRate { code: r.code.clone(), currency: ask.currency.clone(), amount, free_from, min_weight_g: r.min_weight_g, max_weight_g: r.max_weight_g })
+            let id = "${r.zone_id}/${r.code}"
+            out.rates.push(RuleRateText {
+                zone: z.name.clone(),
+                code: r.code.clone(),
+                name: texts.pick(id, "name", r.name),
+                description: texts.pick(id, "description", r.description),
+                min_days: r.min_days,
+                max_days: r.max_days,
+            })
+        }
+        if z.duties_unpaid { out.duties_unpaid.push(z.name.clone()) }
+        out.zones.push(engine.DeliveryZone {
+            name: z.name.clone(),
+            countries: strings(z.countries)?,
+            postcode_include: strings(z.postcode_include)?,
+            postcode_exclude: strings(z.postcode_exclude)?,
+            position: z.position,
+            rates,
+        })
+    }
+    out
+}
+
+/// Everything this domain adds to `engine.CartFacts`. Reads only; five to seven queries whatever
+/// the size of the cart.
+pub fn load_rules(ask: RuleAsk) -> RuleFacts needs { sql.Db } fails { sql.Error } {
+    let now = sql"select floor(extract(epoch from ${ask.now}::timestamptz))::bigint".scalar<i64>()?
+    let zones = load_zones(ask)?
+    let Zones { zones: list, rates, duties_unpaid } = move zones
+    RuleFacts {
+        tax_rules: load_tax_rules(ask.store)?,
+        discounts: load_discounts(ask)?,
+        zones: list,
+        rates,
+        duties_unpaid,
+        delivery_tax_class: DELIVERY_TAX_CLASS,
+        now,
+    }
+}
+
+/// A threshold written in the market's own money, in the asked currency.
+pub fn in_currency(ask: RuleAsk, amount: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    match exchange(ask)? {
+        .Some(x) => .Some(threshold(amount, x, ask)?),
+        .None => .Some(amount),
+    }
+}
