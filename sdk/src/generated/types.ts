@@ -298,6 +298,14 @@ export type ProblemCode =
   | "method_not_allowed"
   /** 409 Conflict. Read the resource again, then retry. */
   | "conflict"
+  /** 409 Over the credit limit. Pay now instead, or pay what the company owes first. */
+  | "credit_limit"
+  /** 409 Over your order limit. Pay now instead, or ask a company admin. */
+  | "order_limit"
+  /** 409 Not offered. This shop or account does not offer it. */
+  | "not_offered"
+  /** 409 Last admin of a company. Make another member an admin first. */
+  | "last_admin"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
