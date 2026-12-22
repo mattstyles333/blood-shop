@@ -184,6 +184,13 @@ priv fn read_rule(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>)
     }
 }
 
+priv fn item_of(v: std.json.Value) -> std.json.Value {
+    match v.get_view("rule") {
+        .Some(x) => x.to_owned(),
+        .None => std.json.Value.Null,
+    }
+}
+
 /// Adds the fields in the array member `key` of `v` to `step`.
 priv fn add_fields(mut f: Faults, v: std.json.Value, path: str, mut step: Step) {
     for i in 0..list_len(mut f, v, path, "fields", MAX_FIELDS) {
@@ -224,7 +231,7 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
         .Choice => ["options"],
         .MultiChoice => ["options", "min", "max"],
         .Text => ["max_length", "price", "status", "charge"],
-        .Form => ["fields", "rules", "preset", "sph_cyl", "price", "status", "charge", "may_defer", "private"],
+        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "price", "status", "charge", "may_defer", "private"],
         .File => ["accept", "price", "status", "charge", "may_defer", "private"],
     }
 }
@@ -237,7 +244,7 @@ priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
         id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
         private: false, may_defer: false, price: .None, status: .None, charge: .Line, lead_days: .None,
         options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
-        optical: false, sph_cyl: .None,
+        optical: false, sph_cyl: .None, pd_needed: .None,
     })
 }
 
@@ -298,6 +305,12 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
     let optical: bool = preset == "optical_rx"
     if !preset.is_empty() && !optical { f.add("$path.preset", "invalid_value", "Unknown preset.") }
 
+    let pd_text: str = text_at(mut f, v, path, "pd", 20)
+    let pd: Pd = if pd_text == "optional" { .Optional } else if pd_text == "none" { .None } else { .Required }
+    if !pd_text.is_empty() && (!optical || (pd == .Required && pd_text != "required")) {
+        f.add("$path.pd", "invalid_value", "required, optional or none, on an optical_rx form.")
+    }
+
     let step: Step = Step {
         id: id.clone(),
         label: required_text(mut f, v, path, "label"),
@@ -321,20 +334,27 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         accept: accept,
         optical: optical,
         sph_cyl: read_range(mut f, v, path, "sph_cyl"),
+        pd_needed: .None,
     }
     if step.sph_cyl.is_some() && !optical {
         f.add("$path.sph_cyl", "invalid_value", "Only an optical_rx form has a combined range.")
     }
     if kind == .Form {
         if optical {
-            add_fields(mut f, wrapped("fields", optical_fields()), path, mut step)
+            add_fields(mut f, wrapped("fields", optical_fields(pd != .None)), path, mut step)
         }
         add_fields(mut f, v, path, mut step)
         if step.fields.is_empty() { f.add("$path.fields", "required", "A form needs fields.") }
     }
     steps.push(step)
     if optical && kind == .Form && valid_id(id, false) {
-        add_rules(mut f, wrapped("rules", optical_rules(id)), path, mut steps)
+        add_rules(mut f, wrapped("rules", optical_rules(id, pd)), path, mut steps)
+        if pd == .Optional {
+            let rule: std.json.Value = wrapped("rule", pd_needed_rule(id))
+            let at: u64 = steps.len() - 1
+            let held: Rule = read_rule(mut f, item_of(rule), "$path.pd", steps)
+            steps[at].pd_needed = .Some(held)
+        }
     }
     if kind == .Form { add_rules(mut f, v, path, mut steps) }
 }

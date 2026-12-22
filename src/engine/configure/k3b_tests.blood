@@ -98,3 +98,21 @@ test "the combined SPH and CYL range is its own: AO allows -6.00 with -2.00 wher
     assert problems(run(doc, facts("GBP", 1, 1), r#"{"rx":{"right_sphere":-6,"right_cylinder":-2,"right_axis":90,"left_sphere":-8.25,"pd":63}}"#)) == "[out_of_range answers.rx.left_sphere]"
     assert misfit(doc, r#"{"sph_cyl":{"rx":{"min":-9}}}"#) == "[limits.sph_cyl.rx.min widens]"
 }
+
+fn pd_doc(mode: str) -> engine.configure.Doc needs { std.test.Asserts } {
+    doc_of("{\"steps\":[{\"id\":\"rx\",\"label\":\"R\",\"kind\":\"form\",\"preset\":\"optical_rx\",\"pd\":\"$mode\"}]}")
+}
+
+test "PD may be required, optional or none: AO measures a blank PD itself" {
+    let blank: str = r#"{"rx":{"right_sphere":-2,"left_sphere":-2}}"#
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert problems(run(pd_doc("required"), f, blank)) == "[rule_failed answers.rx]"
+    assert problems(run(pd_doc("optional"), f, blank)) == ""
+    assert problems(run(pd_doc("none"), f, blank)) == ""
+    assert problems(run(pd_doc("none"), f, r#"{"rx":{"right_sphere":-2,"left_sphere":-2,"pd":63}}"#)) == "[unknown_field answers.rx.pd]"
+    assert problems(run(pd_doc("optional"), f, r#"{"rx":{"right_sphere":-2,"left_sphere":-2,"right_pd":31.5}}"#)) == "[rule_failed answers.rx.left_pd]"
+    // A product may require what the document leaves optional.
+    let need: str = r#"{"fields":{"rx.pd":{"required":true}}}"#
+    assert problems(limited(pd_doc("optional"), need, blank)) == "[rule_failed answers.rx]"
+    assert problems(limited(pd_doc("optional"), need, r#"{}"#)) == "[required answers.rx]"
+}

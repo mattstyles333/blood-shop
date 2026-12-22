@@ -1,9 +1,18 @@
 /// Form rules, and which steps still need an answer.
 namespace engine.configure
 
+/// True when the product asks for the PD this form leaves optional.
+pub fn pd_required(step: Step, limits: engine.ConfiguratorLimits) -> bool {
+    if step.pd_needed.is_none() { return false }
+    match limits.fields.get_view("${step.id}.pd") {
+        .Some(limit) => limit.required,
+        .None => false,
+    }
+}
+
 /// True when the step must have an answer.
 pub fn needs_answer(step: Step, limits: engine.ConfiguratorLimits) -> bool {
-    if step.required || (step.kind == .MultiChoice && step.min > 0) { return true }
+    if step.required || (step.kind == .MultiChoice && step.min > 0) || pd_required(step, limits) { return true }
     for field in step.fields {
         if field_required(step, field, limits) { return true }
     }
@@ -28,7 +37,7 @@ pub fn still_needed(
     mut c: Checked, step: Step, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
 ) -> bool {
     if step.kind != .Form { return needs_answer(step, limits) }
-    if step.required { return true }
+    if step.required || pd_required(step, limits) { return true }
     for field in step.fields {
         if field_required(step, field, limits) && !holds(c.known.off_side, "${step.id}.${field.id}") { return true }
     }
@@ -41,23 +50,31 @@ pub fn still_needed(
     false
 }
 
-pub fn check_rules(mut c: Checked, step: Step, path: str, facts: engine.ProductFacts, reading: Reading) {
-    for rule in step.rules {
-        if reads_refused(rule.require.expr, c.known.refused) { continue }
-        if rule.when is .Some(when) {
-            if reads_refused(when.expr, c.known.refused) || eval(when.expr, c.known, facts, reading) != .True { continue }
-        }
-        // A rule about a field of a side that is not in the job does not apply.
-        if eval(rule.require.expr, c.known, facts, .Requirement) != .False { continue }
-        let field: str = match rule.require.expr {
-            .Present { step, field } => if field.is_empty() { "answers.$step" } else { "answers.$step.$field" },
-            _ => path.clone(),
-        }
-        if rule.warning {
-            note(mut c, "warning", rule.message, field)
-        } else {
-            refuse(mut c, "rule_failed", rule.message, field)
-        }
+pub fn check_rules(
+    mut c: Checked, step: Step, path: str, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+    reading: Reading,
+) {
+    for rule in step.rules { check_rule(mut c, rule, path, facts, reading) }
+    if pd_required(step, limits) {
+        if step.pd_needed is .Some(rule) { check_rule(mut c, rule, path, facts, reading) }
+    }
+}
+
+priv fn check_rule(mut c: Checked, rule: Rule, path: str, facts: engine.ProductFacts, reading: Reading) {
+    if reads_refused(rule.require.expr, c.known.refused) { return }
+    if rule.when is .Some(when) {
+        if reads_refused(when.expr, c.known.refused) || eval(when.expr, c.known, facts, reading) != .True { return }
+    }
+    // A rule about a field of a side that is not in the job does not apply.
+    if eval(rule.require.expr, c.known, facts, .Requirement) != .False { return }
+    let field: str = match rule.require.expr {
+        .Present { step, field } => if field.is_empty() { "answers.$step" } else { "answers.$step.$field" },
+        _ => path.clone(),
+    }
+    if rule.warning {
+        note(mut c, "warning", rule.message, field)
+    } else {
+        refuse(mut c, "rule_failed", rule.message, field)
     }
 }
 

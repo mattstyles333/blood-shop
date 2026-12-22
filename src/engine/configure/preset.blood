@@ -14,8 +14,8 @@ priv fn pair(step: str, id: str, when: str, need: str, message: str) -> str {
 }
 
 /// The preset's fields, as a JSON array in document form. Per side: sphere (required), cylinder,
-/// axis, add, prism and base; then one PD, or one per side.
-pub fn optical_fields() -> str {
+/// axis, add, prism and base; then, with `pd`, one PD or one per side.
+pub fn optical_fields(pd: bool) -> str {
     let out: str = "["
     let sides: [str; 2] = ["right", "left"]
     let names: [str; 2] = ["Right", "Left"]
@@ -36,17 +36,42 @@ pub fn optical_fields() -> str {
         out.push("\"options\":[{\"id\":\"up\",\"label\":\"Up\"},{\"id\":\"down\",\"label\":\"Down\"},")
         out.push("{\"id\":\"in\",\"label\":\"In\"},{\"id\":\"out\",\"label\":\"Out\"}]},")
     }
-    out.push(number_field("pd", "PD", false, "40", "80", "0.5", ""))
-    out.push(",")
-    out.push(number_field("right_pd", "Right PD", false, "20", "40", "0.5", "right"))
-    out.push(",")
-    out.push(number_field("left_pd", "Left PD", false, "20", "40", "0.5", "left"))
-    out.push("]")
+    if pd {
+        out.push(number_field("pd", "PD", false, "40", "80", "0.5", ""))
+        out.push(",")
+        out.push(number_field("right_pd", "Right PD", false, "20", "40", "0.5", "right"))
+        out.push(",")
+        out.push(number_field("left_pd", "Left PD", false, "20", "40", "0.5", "left"))
+        out.push("]")
+    } else {
+        // Every side ends with a comma.
+        out = out[0..out.len() - 1].clone()
+        out.push("]")
+    }
+    out
+}
+
+/// Whether the preset asks for a PD.
+@derive(Copy, Eq)
+pub enum Pd {
+    /// One PD, or one for each eye, must be given.
+    Required
+    /// It may be left out.
+    Optional
+    /// The form has no PD.
+    None
+}
+
+/// The rule that asks for a PD, as JSON in document form.
+pub fn pd_needed_rule(step: str) -> str {
+    let out: str = "{\"id\":\"pd_needed\",\"require\":{\"any\":[{\"present\":\"$step.pd\"},"
+    out.push("{\"all\":[{\"present\":\"$step.right_pd\"},{\"present\":\"$step.left_pd\"}]}]},")
+    out.push("\"message\":\"Give one PD, or a PD for each eye.\"}")
     out
 }
 
 /// The preset's rules for the form `step`, as a JSON array in document form.
-pub fn optical_rules(step: str) -> str {
+pub fn optical_rules(step: str, pd: Pd) -> str {
     let out: str = "["
     let sides: [str; 2] = ["right", "left"]
     for i in 0u64..2 {
@@ -60,10 +85,19 @@ pub fn optical_rules(step: str) -> str {
         out.push(pair(step, "${s}_base_prism", "${s}_base", "${s}_prism", "A base direction needs a prism."))
         out.push(",")
     }
-    out.push("{\"id\":\"pd_needed\",\"require\":{\"any\":[{\"present\":\"$step.pd\"},")
-    out.push("{\"all\":[{\"present\":\"$step.right_pd\"},{\"present\":\"$step.left_pd\"}]}]},")
-    out.push("\"message\":\"Give one PD, or a PD for each eye.\"},")
-    out.push("{\"id\":\"pd_once\",\"when\":{\"any\":[{\"present\":\"$step.right_pd\"},")
+    if pd == .None {
+        out = out[0..out.len() - 1].clone()
+        out.push("]")
+        return out
+    }
+    if pd == .Required {
+        out.push(pd_needed_rule(step))
+    } else {
+        out.push(pair(step, "right_pd_pair", "right_pd", "left_pd", "Give a PD for each eye, or one PD."))
+        out.push(",")
+        out.push(pair(step, "left_pd_pair", "left_pd", "right_pd", "Give a PD for each eye, or one PD."))
+    }
+    out.push(",{\"id\":\"pd_once\",\"when\":{\"any\":[{\"present\":\"$step.right_pd\"},")
     out.push("{\"present\":\"$step.left_pd\"}]},\"require\":{\"not\":{\"present\":\"$step.pd\"}},")
     out.push("\"message\":\"Give one PD or a PD for each eye, not both.\"}]")
     out
