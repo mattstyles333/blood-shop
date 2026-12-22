@@ -165,7 +165,9 @@ CREATE TRIGGER payment_store_credit_fixed
             IS DISTINCT FROM (OLD.store_id, OLD.provider, OLD.order_id, OLD.amount, OLD.captured_amount, OLD.currency, OLD.captured_currency))
     EXECUTE FUNCTION refuse_fixed('payment_store_credit_fixed');
 
--- At commit: a store_credit payment has its spend, and a done refund of one its return.
+-- At commit: a store_credit payment has its spend and a done refund of one its return; a done
+-- refund of a manual payment was sent by hand (sent_at) or issued as credit. That it is never both
+-- is held on each write: an issue needs sent_at null, and a credited refund cannot get one.
 CREATE FUNCTION check_credit_written() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_TABLE_NAME = 'payment' THEN
@@ -182,13 +184,21 @@ BEGIN
     THEN
         RAISE EXCEPTION 'a done refund of store credit has no return'
             USING ERRCODE = 'check_violation', CONSTRAINT = 'refund_credit_returned';
+    ELSIF EXISTS (SELECT 1 FROM refund r JOIN payment p ON p.store_id = r.store_id AND p.id = r.payment_id
+            WHERE r.store_id = NEW.store_id AND r.id = NEW.id AND r.status = 'done' AND r.sent_at IS NULL
+                AND p.provider = 'manual')
+        AND NOT EXISTS (SELECT 1 FROM credit_entry
+            WHERE store_id = NEW.store_id AND refund_id = NEW.id AND kind = 'issue')
+    THEN
+        RAISE EXCEPTION 'a done manual refund is neither sent nor issued as credit'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'refund_manual_recorded';
     END IF;
     RETURN NULL;
 END
 $$;
 CREATE CONSTRAINT TRIGGER payment_credit_spent AFTER INSERT ON payment DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW WHEN (NEW.provider = 'store_credit') EXECUTE FUNCTION check_credit_written();
-CREATE CONSTRAINT TRIGGER refund_credit_returned AFTER INSERT OR UPDATE OF status ON refund DEFERRABLE INITIALLY DEFERRED
+CREATE CONSTRAINT TRIGGER refund_credit_returned AFTER INSERT OR UPDATE OF status, payment_id ON refund DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW WHEN (NEW.status = 'done') EXECUTE FUNCTION check_credit_written();
 
 -- One request's key may refund both parts of an order: a row per payment.
@@ -256,11 +266,18 @@ ALTER TABLE quote ENABLE TRIGGER quote_updated_at;
 ALTER TABLE quote ADD CONSTRAINT quote_ended_at_check
     CHECK ((status IN ('declined', 'expired')) = (ended_at IS NOT NULL));
 CREATE TRIGGER quote_ended_at_fixed BEFORE UPDATE OF ended_at, status ON quote
-    FOR EACH ROW WHEN (OLD.ended_at IS NOT NULL AND NEW.ended_at IS DISTINCT FROM OLD.ended_at
-        AND (NEW.ended_at IS NOT NULL OR OLD.status = 'declined'))
+    FOR EACH ROW WHEN ((OLD.status = 'declined'
+            AND (NEW.status, NEW.ended_at) IS DISTINCT FROM (OLD.status, OLD.ended_at))
+        OR (NEW.ended_at <> OLD.ended_at))
     EXECUTE FUNCTION refuse_fixed('quote_ended_at_fixed');
 -- Query: the purge of private data, so many days after a quote ended.
 CREATE INDEX quote_ended_idx ON quote (ended_at) WHERE ended_at IS NOT NULL;
 
 -- Uploads are photos and PDFs, compressed already: stored as they are.
 ALTER TABLE file ALTER COLUMN content SET STORAGE EXTERNAL;
+
+-- The shopper's answer, copied to the order at checkout.
+ALTER TABLE cart ADD COLUMN marketing_consent boolean NOT NULL DEFAULT false;
+ALTER TABLE orders ADD COLUMN marketing_consent boolean NOT NULL DEFAULT false;
+-- Deliveries to this zone leave import duties for the buyer to pay.
+ALTER TABLE shipping_zone ADD COLUMN duties_unpaid boolean NOT NULL DEFAULT false;
