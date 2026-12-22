@@ -232,6 +232,54 @@ export interface MarketInput {
   status?: MarketStatus;
 }
 
+/** The store's working week, from which arrival dates are promised. Days are 1 (Monday) to 7. */
+export interface DispatchSettings {
+  /**
+   * Local `HH:MM`: from this time on, today's parcels have left.
+   * @example "15:00"
+   */
+  cutoff: string;
+  /**
+   * The days parcels leave.
+   * @example [1,2,3,4,5]
+   */
+  days: number[];
+  /**
+   * The days carriers deliver.
+   * @example [1,2,3,4,5]
+   */
+  delivery_days: number[];
+  /**
+   * Dates with neither dispatch nor delivery.
+   * @example ["2027-12-25"]
+   */
+  closed: string[];
+}
+
+/** The store's working week, from which arrival dates are promised. Days are 1 (Monday) to 7. */
+export interface DispatchSettingsInput {
+  /**
+   * Local `HH:MM`: from this time on, today's parcels have left.
+   * @example "15:00"
+   */
+  cutoff: string;
+  /**
+   * The days parcels leave.
+   * @example [1,2,3,4,5]
+   */
+  days: number[];
+  /**
+   * The days carriers deliver.
+   * @example [1,2,3,4,5]
+   */
+  delivery_days: number[];
+  /**
+   * Dates with neither dispatch nor delivery.
+   * @example ["2027-12-25"]
+   */
+  closed?: string[];
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -253,6 +301,8 @@ export interface Settings {
    * @example {"enabled":true}
    */
   checkout: JsonValue;
+  /** The working week; null when no arrival dates are promised. */
+  dispatch: DispatchSettings | null;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -276,6 +326,713 @@ export interface SettingsInput {
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
+  /** The working week; leave out to promise no arrival dates. */
+  dispatch?: DispatchSettingsInput | null;
+}
+
+/** A place stock is held. */
+export interface StockLocation {
+  /**
+   * The store's own name for it.
+   * @example "main"
+   */
+  code: string;
+  /**
+   * Its name for staff.
+   * @example "Main"
+   */
+  name: string;
+  /**
+   * Stock is reserved here first, and changes that name no location land here.
+   * @example true
+   */
+  is_default: boolean;
+}
+
+export interface StockLocationList {
+  data: StockLocation[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/locations/{code}`. */
+export interface StockLocationInput {
+  /**
+   * Its name for staff.
+   * @example "Main"
+   */
+  name: string;
+}
+
+/** The stock of one SKU at one location. */
+export interface StockLevel {
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Location code.
+   * @example "main"
+   */
+  location: string;
+  /**
+   * On the shelf.
+   * @example 50
+   */
+  on_hand: number;
+  /**
+   * Held for orders.
+   * @example 2
+   */
+  reserved: number;
+  /**
+   * What can still be sold, never below 0.
+   * @example 48
+   */
+  available: number;
+  /**
+   * Reserved but not on the shelf.
+   * @example 0
+   */
+  shortfall: number;
+}
+
+export interface StockLevelList {
+  data: StockLevel[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/stock`: exactly one of `on_hand` and `change`. */
+export interface StockChange {
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Location code; the default location when left out.
+   * @example "main"
+   */
+  location?: string | null;
+  /**
+   * The new count on the shelf.
+   * @example 50
+   */
+  on_hand?: number | null;
+  /**
+   * Units added (or removed, below 0).
+   * @example 5
+   */
+  change?: number | null;
+  /**
+   * Why.
+   * @example "Delivery from supplier"
+   */
+  reason: string;
+}
+
+/** One entry of the stock history. */
+export interface StockMovement {
+  /**
+   * Its ID.
+   * @example "smov_01hzy3v7q8x9"
+   */
+  id: string;
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Location code.
+   * @example "main"
+   */
+  location: string;
+  /**
+   * `receive`, `adjust`, `reserve`, `release`, `ship` or `return`.
+   * @example "receive"
+   */
+  kind: string;
+  /**
+   * Units; below 0 only for `adjust`.
+   * @example 5
+   */
+  quantity: number;
+  /**
+   * Why, for a change by staff.
+   * @example "Delivery from supplier"
+   */
+  reason: string | null;
+  /**
+   * The order it belongs to.
+   * @example "ord_01hzy3v7q8x9"
+   */
+  order_id: string | null;
+  /**
+   * When.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface StockMovementList {
+  data: StockMovement[];
+  page: PageInfo;
+}
+
+/** What a banner shows for a code. */
+export interface RuleCodeState {
+  /**
+   * The code asked for.
+   * @example "SAVE10"
+   */
+  code: string;
+  /**
+   * The discount's name; null when there is none.
+   * @example "10% off"
+   */
+  title: string | null;
+  /**
+   * `available`, `not_active`, `used_up` or `not_found`.
+   * @example "available"
+   */
+  status: string;
+  /**
+   * Least value of goods, in minor units of the market's currency.
+   * @example 5000
+   */
+  min_subtotal: number | null;
+  /**
+   * When it stops.
+   * Format: date-time.
+   * @example "2027-01-31T00:00:00Z"
+   */
+  ends_at: string | null;
+}
+
+/** One way of delivering within a zone. */
+export interface RuleZoneRate {
+  /**
+   * What a cart's `shipping_option` names; one row per currency.
+   * @example "standard"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "Tracked delivery"
+   */
+  name: string;
+  /**
+   * A line under the name.
+   * @example "Royal Mail Tracked 48"
+   */
+  description: string;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Price in minor units, as the market shows prices.
+   * @example 495
+   */
+  amount: number;
+  /**
+   * Discounted goods from which it is free.
+   * @example 5000
+   */
+  free_from: number | null;
+  /**
+   * Lightest parcel it takes, in grams.
+   * @example 0
+   */
+  min_weight_g: number | null;
+  /**
+   * Heaviest parcel it takes, in grams.
+   * @example 2000
+   */
+  max_weight_g: number | null;
+  /**
+   * Fewest delivery days.
+   * @example 2
+   */
+  min_days: number | null;
+  /**
+   * Most delivery days.
+   * @example 4
+   */
+  max_days: number | null;
+  /**
+   * Order among the zone's rates, lowest first.
+   * @example 0
+   */
+  position: number;
+}
+
+/** One way of delivering within a zone. */
+export interface RuleZoneRateInput {
+  /**
+   * What a cart's `shipping_option` names; one row per currency.
+   * @example "standard"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "Tracked delivery"
+   */
+  name: string;
+  /**
+   * A line under the name.
+   * @example "Royal Mail Tracked 48"
+   */
+  description?: string;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Price in minor units, as the market shows prices.
+   * @example 495
+   */
+  amount: number;
+  /**
+   * Discounted goods from which it is free.
+   * @example 5000
+   */
+  free_from?: number | null;
+  /**
+   * Lightest parcel it takes, in grams.
+   * @example 0
+   */
+  min_weight_g?: number | null;
+  /**
+   * Heaviest parcel it takes, in grams.
+   * @example 2000
+   */
+  max_weight_g?: number | null;
+  /**
+   * Fewest delivery days.
+   * @example 2
+   */
+  min_days?: number | null;
+  /**
+   * Most delivery days.
+   * @example 4
+   */
+  max_days?: number | null;
+  /**
+   * Order among the zone's rates, lowest first.
+   * @example 0
+   */
+  position?: number;
+}
+
+/** A group of destinations and the rates that serve it. */
+export interface RuleZone {
+  /**
+   * Unique in the store.
+   * @example "Mainland"
+   */
+  name: string;
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Postcode prefixes served; empty means every postcode.
+   * @example ["IV"]
+   */
+  postcode_include: string[];
+  /**
+   * Postcode prefixes never served by this zone.
+   * @example ["JE"]
+   */
+  postcode_exclude: string[];
+  /**
+   * Order among equally specific zones, lowest first.
+   * @example 0
+   */
+  position: number;
+  /**
+   * Import charges fall on the receiver.
+   * @example false
+   */
+  duties_unpaid: boolean;
+  /** The zone's rates. */
+  rates: RuleZoneRate[];
+}
+
+export interface RuleZoneList {
+  data: RuleZone[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/shipping_zones/{name}`. */
+export interface RuleZoneInput {
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Postcode prefixes served; empty means every postcode.
+   * @example ["IV"]
+   */
+  postcode_include?: string[];
+  /**
+   * Postcode prefixes never served by this zone.
+   * @example ["JE"]
+   */
+  postcode_exclude?: string[];
+  /**
+   * Order among equally specific zones, lowest first.
+   * @example 0
+   */
+  position?: number;
+  /**
+   * Import charges fall on the receiver.
+   * @example false
+   */
+  duties_unpaid?: boolean;
+  /** The zone's rates. */
+  rates?: RuleZoneRateInput[];
+}
+
+/** The tax rate of one country or region for one tax class. */
+export interface RuleTaxRate {
+  /**
+   * ISO-3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+  /**
+   * Region inside the country; null for the whole country.
+   * @example "CA"
+   */
+  region: string | null;
+  /**
+   * The products' tax class.
+   * @example "standard"
+   */
+  tax_class: string;
+  /**
+   * Parts per million: 200000 is 20%.
+   * @example 200000
+   */
+  rate_ppm: number;
+  /**
+   * What the shopper reads.
+   * @example "VAT"
+   */
+  name: string;
+}
+
+/** The tax rate of one country or region for one tax class. */
+export interface RuleTaxRateInput {
+  /**
+   * ISO-3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+  /**
+   * Region inside the country; null for the whole country.
+   * @example "CA"
+   */
+  region?: string | null;
+  /**
+   * The products' tax class.
+   * @example "standard"
+   */
+  tax_class: string;
+  /**
+   * Parts per million: 200000 is 20%.
+   * @example 200000
+   */
+  rate_ppm: number;
+  /**
+   * What the shopper reads.
+   * @example "VAT"
+   */
+  name: string;
+}
+
+export interface RuleTaxRateList {
+  data: RuleTaxRate[];
+  page: PageInfo;
+}
+
+/** What a discount is limited to. All empty means the whole order. */
+export interface RuleTargets {
+  /**
+   * Product handles.
+   * @example ["round-frame"]
+   */
+  products: string[];
+  /**
+   * SKUs.
+   * @example ["FRAME-52-BLK"]
+   */
+  variants: string[];
+  /**
+   * Collection handles.
+   * @example ["sale"]
+   */
+  collections: string[];
+  /**
+   * `groups` of custom cart lines.
+   * @example ["service"]
+   */
+  groups: string[];
+}
+
+/** What a discount is limited to. All empty means the whole order. */
+export interface RuleTargetsInput {
+  /**
+   * Product handles.
+   * @example ["round-frame"]
+   */
+  products?: string[];
+  /**
+   * SKUs.
+   * @example ["FRAME-52-BLK"]
+   */
+  variants?: string[];
+  /**
+   * Collection handles.
+   * @example ["sale"]
+   */
+  collections?: string[];
+  /**
+   * `groups` of custom cart lines.
+   * @example ["service"]
+   */
+  groups?: string[];
+}
+
+/** A discount. */
+export interface RuleDiscount {
+  /**
+   * Its name in the admin API.
+   * @example "spring"
+   */
+  key: string;
+  /**
+   * The only storefront it is for; null for all.
+   * @example "main"
+   */
+  storefront: string | null;
+  /**
+   * The name a shopper sees.
+   * @example "10% off"
+   */
+  title: string;
+  /**
+   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * @example "percent"
+   */
+  kind: string;
+  /**
+   * Basis points, minor units or free units, by `kind`.
+   * @example 1000
+   */
+  value: number;
+  /**
+   * Currency of the amounts.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /** What it is limited to. */
+  applies_to: RuleTargets;
+  /**
+   * Least value of the covered goods.
+   * @example 5000
+   */
+  min_subtotal: number | null;
+  /**
+   * Least units; the group size for `quantity_free`.
+   * @example 3
+   */
+  min_quantity: number | null;
+  /**
+   * From when.
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Until when.
+   * Format: date-time.
+   * @example "2027-01-31T00:00:00Z"
+   */
+  ends_at: string | null;
+  /**
+   * Times it may be used in all.
+   * @example 100
+   */
+  usage_limit: number | null;
+  /**
+   * Times one email address may use it.
+   * @example 1
+   */
+  per_customer_limit: number | null;
+  /**
+   * Times it has been used.
+   * @example 0
+   */
+  used: number;
+  /**
+   * May be added to others that also combine.
+   * @example false
+   */
+  combines: boolean;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status: string;
+}
+
+export interface RuleDiscountList {
+  data: RuleDiscount[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/discounts/{key}`. */
+export interface RuleDiscountInput {
+  /**
+   * The only storefront it is for; left out for all.
+   * @example "main"
+   */
+  storefront?: string | null;
+  /**
+   * The name a shopper sees.
+   * @example "10% off"
+   */
+  title: string;
+  /**
+   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * @example "percent"
+   */
+  kind: string;
+  /**
+   * Basis points, minor units or free units, by `kind`.
+   * @example 1000
+   */
+  value?: number;
+  /**
+   * Needed with any amount of money.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /** What it is limited to. */
+  applies_to?: RuleTargetsInput;
+  /**
+   * Least value of the covered goods.
+   * @example 5000
+   */
+  min_subtotal?: number | null;
+  /**
+   * Least units; the group size for `quantity_free`.
+   * @example 3
+   */
+  min_quantity?: number | null;
+  /**
+   * From when, RFC 3339.
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at?: string | null;
+  /**
+   * Until when, RFC 3339.
+   * Format: date-time.
+   * @example "2027-01-31T00:00:00Z"
+   */
+  ends_at?: string | null;
+  /**
+   * Times it may be used in all.
+   * @example 100
+   */
+  usage_limit?: number | null;
+  /**
+   * Times one email address may use it.
+   * @example 1
+   */
+  per_customer_limit?: number | null;
+  /**
+   * May be added to others that also combine.
+   * @example false
+   */
+  combines?: boolean;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status?: string;
+  /**
+   * Named codes to add; ones it already has stay as they are.
+   * @example ["SPRING10"]
+   */
+  codes?: string[];
+}
+
+/** One code of a discount. */
+export interface RuleCode {
+  /**
+   * What a shopper types; case does not matter.
+   * @example "SPRING10"
+   */
+  code: string;
+  /**
+   * Times it may be used; null for any number.
+   * @example 1
+   */
+  usage_limit: number | null;
+  /**
+   * Times it has been used.
+   * @example 0
+   */
+  used: number;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status: string;
+}
+
+export interface RuleCodeList {
+  data: RuleCode[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/discounts/{key}/codes`. */
+export interface RuleCodeBatch {
+  /**
+   * How many, 1 to 10000.
+   * @example 100
+   */
+  count: number;
+  /**
+   * Put before each code's 10 random characters.
+   * @example "SPRING-"
+   */
+  prefix?: string;
+  /**
+   * Uses of each code.
+   * @example 1
+   */
+  usage_limit?: number;
+}
+
+/** The codes one call made. */
+export interface RuleCodesMade {
+  /**
+   * The new codes.
+   * @example ["SPRING-7KQ2MZP4XH"]
+   */
+  data: string[];
 }
 
 /** Every `code` a refusal of this server can carry. */

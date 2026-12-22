@@ -512,6 +512,41 @@ store's text always wins. Call it once per kind, not once per row.
 | `ShippingRate` | `<zone ID>/<rate code>`, the same for each currency's row | `name`, `description` |
 | `Storefront` | storefront ID | `name` |
 
+## Stock, delivery, tax and discounts in a checkout
+
+Call these inside the order's own transaction. They lock in the order of contract section 7, so
+keep to it: cart, order, credit account, **discounts, then stock**, and the order number counter
+last.
+
+```blood
+pub fn rules.load_rules(ask: rules.RuleAsk) -> rules.RuleFacts needs { sql.Db } fails { sql.Error }
+pub fn rules.count_uses(store: str, order_id: str, email: str, uses: Vec<rules.RuleUse>) -> Vec<str>
+pub fn rules.give_back_uses(store: str, order_id: str)
+pub fn stock.reserve(store: str, order_id: str, lines: Vec<stock.StockLine>) -> Vec<stock.StockShort>
+pub fn stock.release(store: str, order_id: str)
+pub fn stock.ship(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.StockShort>
+pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.StockShort>
+```
+
+| When | Calls, in this order |
+|---|---|
+| Pricing a cart | `load_rules`, which fills `engine.CartFacts`; it only reads |
+| Placing an order | insert the order and its lines, `count_uses`, `reserve`, then take the number |
+| Cancel and expiry | lock the order, `give_back_uses`, `release` |
+| Dispatch | lock the order, `ship` |
+| Return received | lock the order, `restock` |
+
+- **A non-empty answer means refuse the request.** `count_uses` answers the discounts that are used
+  up and `reserve`, `ship` and `restock` the lines that cannot be done. Each then wrote nothing of
+  its own, but what ran before it in the transaction has, so fail the request.
+- **Call each once per transaction with all its lines.** Two calls start the lock order over and
+  can deadlock.
+- A late payment on an expired order calls `count_uses` and `reserve` again.
+- Serving zone and `duties_unpaid`: `rules.serving_zone(facts.zones.view_of(), to)` names the
+  zone. A part of a postcode: show no price when `rules.zone_undecided(zones, country, part)`.
+- Arrival dates: `engine.arrives(dispatch, today, time, lead, min_days, max_days)` with the store's
+  local date and time from Postgres; `lead` is none whenever the start is not known.
+
 ## Traps
 
 - **A panic or failed overflow check in a handler stops the whole process.** Postgres rolls the
