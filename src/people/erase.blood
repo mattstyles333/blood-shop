@@ -94,15 +94,18 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
         where store_id = $store and id = any(string_to_array($q, ','))".exec()?
     let _ = sql"update discount_use set customer_email = null
         where store_id = $store and (order_id = any(string_to_array($o, ',')) or customer_email = ${email}::citext)".exec()?
-    // The rating stays counted; what the person wrote does not.
-    let _ = sql"update review set author = '', title = null, body = '', customer_id = null, updated_at = now()
+    // The stars and text stay under a neutral name; the link to the person goes.
+    let _ = sql"update review set author = 'Customer', customer_id = null, updated_at = now()
         where store_id = $store and (customer_id = $customer
             or order_line_id in (select id from order_line where store_id = $store and order_id = any(string_to_array($o, ','))))".exec()?
 }
 
 priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fails { sql.Error } {
+    // By subject as well: notices went to addresses the person had before.
     let _ = sql"update message set to_email = null, status = case when status = 'queued' then 'skipped' else status end
-        where store_id = $store and to_email = ${email}::citext".exec()?
+        where store_id = $store and (to_email = ${email}::citext or (subject_type = 'customer' and subject_id = $customer)
+            or (subject_type = 'order' and subject_id in (select id from orders where store_id = $store and customer_id = $customer))
+            or (subject_type = 'quote' and subject_id in (select id from quote where store_id = $store and customer_id = $customer)))".exec()?
     let _ = sql"delete from sign_in_code where store_id = $store and (email = ${email}::citext or customer_id = $customer)".exec()?
     let _ = sql"delete from customer_session where store_id = $store and customer_id = $customer".exec()?
     let _ = sql"delete from address where store_id = $store and customer_id = $customer".exec()?
