@@ -84,13 +84,33 @@ priv fn read_fee(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) 
     if member(v, "price").is_none() && member(v, "status").is_none() {
         f.add(path, "required", "A fee has a price or a status.")
     }
+    let charge: engine.Charge = read_charge(mut f, v, path)
+    let each: Option<(Cond, Cond)> = .None
+    if charge == .Side {
+        f.side = "right"
+        f.used_side = false
+        let before: u64 = f.list.len()
+        let right: Option<Cond> = read_cond(mut f, v, path, "when", steps)
+        if f.used_side && f.list.len() == before {
+            f.side = "left"
+            if right is .Some(r) {
+                if read_cond(mut f, v, path, "when", steps) is .Some(l) { each = .Some((r, l)) }
+            }
+        }
+        f.side = ""
+    }
+    let when: Option<Cond> = match each {
+        .Some(pair) => .Some(pair.0.clone()),
+        .None => read_cond(mut f, v, path, "when", steps),
+    }
     Fee {
         id: id,
+        each: each,
         label: required_text(mut f, v, path, "label"),
         price: read_price(mut f, v, path),
         status: read_status(mut f, v, path),
-        charge: read_charge(mut f, v, path),
-        when: read_cond(mut f, v, path, "when", steps),
+        charge: charge,
+        when: when,
         lead_days: read_lead(mut f, v, path),
     }
 }
@@ -279,7 +299,7 @@ pub fn check_prices(doc: Doc, keys: Vec<str>) -> Vec<engine.ProblemField> {
             free.insert(s.id.clone(), true)
         }
     }
-    let f: Faults = Faults { list: [], broken: [] }
+    let f: Faults = Faults { list: [], broken: [], side: "", used_side: false }
     for key in keys {
         if free.contains(key) {
             f.add(key, "unpriced_in_document",
@@ -291,7 +311,7 @@ pub fn check_prices(doc: Doc, keys: Vec<str>) -> Vec<engine.ProblemField> {
 
 /// Reads and checks a document. A refusal lists every fault found, not only the first.
 pub fn parse(json: str) -> Doc fails { DocFault } {
-    let f: Faults = Faults { list: [], broken: [] }
+    let f: Faults = Faults { list: [], broken: [], side: "", used_side: false }
     if json.len() > MAX_DOC_BYTES {
         f.add("doc", "too_long", "A document is at most 100000 bytes.")
         fail DocFault { faults: f.list }

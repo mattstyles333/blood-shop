@@ -214,3 +214,20 @@ test "an option has another price by context: frame shop's blue-light coating on
     assert shown(c) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
     assert c.price_lines[0].id == "c.a" && c.price_lines[0].amount.is_none()
 }
+
+/// A trade shop's surcharge for a strong lens, written once and charged for each eye that has one.
+const PER_EYE: str = r#"{"steps":[{"id":"eye","label":"E","kind":"choice","options":[{"id":"both","label":"Both"},{"id":"right","label":"Right"},{"id":"left","label":"Left"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","may_defer":true}],"sides":{"step":"eye","left":["both","left"],"right":["both","right"]},"fees":[{"id":"strong","label":"S","charge":"side","price":{"GBP":500},"when":{"lte":["side.sphere",-6]}}]}"#
+
+test "a fee written once per eye is tested and charged for each eye in the job" {
+    let doc = doc_of(PER_EYE)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    let one = run(doc, f, r#"{"eye":"both","rx":{"right_sphere":-7,"left_sphere":-2,"pd":63}}"#)
+    assert shown(one) == "priced unit=600 line=0 total=600 valid=true complete=true"
+    assert one.price_lines.len() == 1 && one.price_lines[0].id == "fees.strong.right"
+    assert shown(run(doc, f, r#"{"eye":"both","rx":{"right_sphere":-7,"left_sphere":-8,"pd":63}}"#)) == "priced unit=1100 line=0 total=1100 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"eye":"left","rx":{"left_sphere":-8,"pd":63}}"#)) == "priced unit=600 line=0 total=600 valid=true complete=true"
+    let later = run(doc, f, r#"{"eye":"left","rx":{"defer":true}}"#)
+    assert shown(later) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert later.price_lines.len() == 1 && later.price_lines[0].id == "fees.strong.left"
+    assert faults_of(PER_EYE.replace("side.sphere", "side.nothing")) != "[]"
+}

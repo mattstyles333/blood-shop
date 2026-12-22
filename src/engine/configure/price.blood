@@ -309,7 +309,13 @@ pub fn price_table(
 pub fn price_fees(
     mut s: Sum, doc: Doc, checked: Checked, facts: engine.ProductFacts, prices: engine.PriceMap,
 ) {
+    let (left, right) = sides_in_job(doc, checked.known)
     for fee in doc.fees {
+        if fee.each is .Some(pair) {
+            if right { price_eye(mut s, fee, pair.0, "right", checked, facts, prices) }
+            if left { price_eye(mut s, fee, pair.1, "left", checked, facts, prices) }
+            continue
+        }
         let due: Truth = guard(fee.when, checked.known, facts)
         if due == .Unknown || awaits(fee.when, checked.known, facts) {
             wait_for_staff(mut s, "answers")
@@ -318,4 +324,22 @@ pub fn price_fees(
         add_lead(mut s, fee.lead_days)
         part(mut s, "fees.${fee.id}", fee.label, fee.charge, fee.price, fee.status, false, facts, prices)
     }
+}
+
+/// One eye of a per-eye fee: its amount is charged once per unit, on its own line.
+priv fn price_eye(
+    mut s: Sum, fee: Fee, cond: Cond, side: str, checked: Checked, facts: engine.ProductFacts,
+    prices: engine.PriceMap,
+) {
+    let when: Option<Cond> = .Some(cond.clone())
+    let id: str = "fees.${fee.id}.$side"
+    if guard(when, checked.known, facts) == .Unknown || awaits(when, checked.known, facts) {
+        waits_on(mut s, id, fee.label, .Unit, "answers")
+        return
+    }
+    if guard(when, checked.known, facts) != .True { return }
+    add_lead(mut s, fee.lead_days)
+    let before: u64 = s.lines.len()
+    part(mut s, "fees.${fee.id}", fee.label, .Unit, fee.price, fee.status, false, facts, prices)
+    if s.lines.len() > before { s.lines[before].id = id }
 }
