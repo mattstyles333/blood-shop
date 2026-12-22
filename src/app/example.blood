@@ -1,0 +1,118 @@
+/// One request and one response example per operation, composed from the `example` attributes on
+/// the fields of the types, so that an example is written once, beside its field.
+///
+/// Without an example a field shows its first enum value, its smallest number, `false`, a date,
+/// an address, or `"string"`; a nullable field shows `null` and an optional request field is left
+/// out. The SDK check refuses a `"string"` in any example.
+namespace app
+
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    match std.json.Value.get_view(v, key) {
+        .Some(found) => std.json.Value.as_str(found) ?? "",
+        .None => "",
+    }
+}
+
+priv fn component(all: Vec<Component>, path: str) -> str {
+    for c in all {
+        if path == "#/components/schemas/${c.name}" { return c.json.clone() }
+    }
+    ""
+}
+
+priv fn scalar(schema: std.json.Value) -> str {
+    let kind = text_of(schema, "type")
+    if kind == "boolean" { return "false" }
+    if kind == "integer" || kind == "number" {
+        return match std.json.Value.get_view(schema, "minimum") {
+            .Some(least) => std.json.encode(least),
+            .None => "1",
+        }
+    }
+    let format = text_of(schema, "format")
+    if format == "date-time" { return "\"2026-01-31T12:00:00Z\"" }
+    if format == "date" { return "\"2026-01-31\"" }
+    if format == "email" { return "\"shopper@example.com\"" }
+    if format == "uri" { return "\"https://example.com\"" }
+    "\"string\""
+}
+
+/// The example of one schema, or `.None` when it would repeat a type already being written.
+priv fn compose(schema: std.json.Value, all: Vec<Component>, sending: bool, mut inside: Vec<str>) -> Option<str> {
+    if std.json.Value.get_view(schema, "example") is .Some(written) { return .Some(std.json.encode(written)) }
+    if std.json.Value.get_view(schema, "allOf") is .Some(wrapped) {
+        if wrapped is std.json.Value.List { items } { return compose(items[0u64], all, sending, mut inside) }
+    }
+    if std.json.Value.get_view(schema, "anyOf") is .Some(either) {
+        if either is std.json.Value.List { items } {
+            // Nullable: a nested object is shown, a bare value without an example is not.
+            if text_of(items[0u64], "$$ref").len() == 0u64 && std.json.Value.get_view(items[0u64], "example") is .None { return .None }
+            return compose(items[0u64], all, sending, mut inside)
+        }
+    }
+    let target = text_of(schema, "$$ref")
+    if target.len() > 0u64 {
+        if inside.contains(target) { return .None }
+        let json = component(all, target)
+        inside.push(target.clone())
+        let made = example_of_json(json, all, sending, mut inside)
+        let _ = (try inside.pop()).ok()
+        return made
+    }
+    if std.json.Value.get_view(schema, "enum") is .Some(values) {
+        if values is std.json.Value.List { items } { return .Some(std.json.encode(items[0u64])) }
+    }
+    let kind = text_of(schema, "type")
+    if kind == "array" {
+        let item: Option<str> = match std.json.Value.get_view(schema, "items") {
+            .Some(items) => compose(items, all, sending, mut inside),
+            .None => .None,
+        }
+        return .Some(match item { .Some(one) => "[$one]", .None => "[]" })
+    }
+    if kind == "object" { return .Some(object_example(schema, all, sending, mut inside)) }
+    // A free-form field has no `type`.
+    if kind.len() == 0u64 { return .Some("{}") }
+    .Some(scalar(schema))
+}
+
+priv fn object_example(schema: std.json.Value, all: Vec<Component>, sending: bool, mut inside: Vec<str>) -> str {
+    let required: Vec<str> = []
+    if std.json.Value.get_view(schema, "required") is .Some(list) {
+        if list is std.json.Value.List { items } {
+            for i in 0u64..items.len() { required.push(std.json.Value.as_str(items[i]) ?? "") }
+        }
+    }
+    let out: str = ""
+    if std.json.Value.get_view(schema, "properties") is .Some(props) {
+        if props is std.json.Value.Object { keys, values } {
+            for i in 0u64..keys.len() {
+                // An optional request field is shown only when somebody wrote its example.
+                if sending && !required.contains(keys[i]) && std.json.Value.get_view(values[i], "example") is .None { continue }
+                let made = compose(values[i], all, sending, mut inside)
+                if made is .None && sending && !required.contains(keys[i]) { continue }
+                if out.len() > 0u64 { out.push(",") }
+                out.push("${std.json.encode(keys[i])}:${made ?? "null"}")
+            }
+        }
+    }
+    "{$out}"
+}
+
+priv fn example_of_json(json: str, all: Vec<Component>, sending: bool, mut inside: Vec<str>) -> Option<str> {
+    let schema: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(json)?)
+    } catch {
+        _ => .None,
+    }
+    match schema {
+        .Some(value) => compose(value, all, sending, mut inside),
+        .None => .None,
+    }
+}
+
+/// The example of the inline schema `json`; `all` resolves its references.
+pub fn example_of(json: str, all: Vec<Component>, sending: bool) -> str {
+    let inside: Vec<str> = []
+    example_of_json(json, all, sending, mut inside) ?? "null"
+}

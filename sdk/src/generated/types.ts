@@ -1,0 +1,308 @@
+// Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
+
+/** Any JSON value: a free-form field. */
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+/** A moment in RFC 3339, UTC, for example `2026-01-31T12:00:00Z`. */
+export type DateTime = string;
+/** A calendar day, `2026-01-31`. */
+export type IsoDate = string;
+
+/** One field that was refused. */
+export interface FieldError {
+  /**
+   * Where, for example `lines[0].answers.sphere`.
+   * @example "currency"
+   */
+  path: string;
+  /**
+   * A stable machine-readable value, for example `required`.
+   * @example "invalid_input"
+   */
+  code: string;
+  /**
+   * Why, in words for a person.
+   * @example "Use an ISO 4217 code."
+   */
+  message: string;
+}
+
+/** `application/problem+json`. */
+export interface Problem {
+  /** The HTTP status. */
+  status: number;
+  /** A stable machine-readable value from the kit's code table: switch on this. */
+  code: string;
+  /** A short name of the refusal. */
+  title: string;
+  /** What happened this time. */
+  detail: string;
+  /** What the caller can do about it. */
+  fix: string;
+  /** The refused fields; empty when the refusal is not about a field. */
+  fields: FieldError[];
+  /** Quote it when asking for help; also the `X-Request-Id` header. */
+  request_id: string;
+}
+
+export interface Contact {
+  /**
+   * Where shoppers write.
+   * Format: email.
+   * @example "hello@example.com"
+   */
+  email: string | null;
+  /**
+   * As it should be shown.
+   * @example "+44 20 7946 0000"
+   */
+  phone: string | null;
+  /**
+   * Postal address as one line.
+   * @example "1 Example Street, London"
+   */
+  address: string | null;
+}
+
+export interface ContactInput {
+  /**
+   * Where shoppers write.
+   * Format: email.
+   * @example "hello@example.com"
+   */
+  email?: string | null;
+  /**
+   * As it should be shown.
+   * @example "+44 20 7946 0000"
+   */
+  phone?: string | null;
+  /**
+   * Postal address as one line.
+   * @example "1 Example Street, London"
+   */
+  address?: string | null;
+}
+
+export interface Policy {
+  /**
+   * For example `returns`.
+   * @example "returns"
+   */
+  code: string;
+  /**
+   * Heading of the policy.
+   * @example "Returns"
+   */
+  title: string;
+  /**
+   * The text, in Markdown.
+   * @example "Return unused goods within 30 days."
+   */
+  body_markdown: string;
+}
+
+export type PriceAccess = "public" | "signed_in" | "approved_company";
+
+export type MarketStatus = "active" | "disabled";
+
+/** A market: a currency, its countries and how prices are shown there. */
+export interface Market {
+  /**
+   * The store's own name for the market, for example `uk`.
+   * @example "uk"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "United Kingdom"
+   */
+  name: string;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * BCP 47 locale for dates and numbers.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Whether shown prices include tax.
+   * @example true
+   */
+  tax_inclusive: boolean;
+  /** Who sees prices. */
+  price_access: PriceAccess;
+  /**
+   * The market used when a request names none.
+   * @example true
+   */
+  is_default: boolean;
+  /** A disabled market is not offered. */
+  status: MarketStatus;
+}
+
+/** What the storefront reads first. */
+export interface Store {
+  /**
+   * The store's name.
+   * @example "Example Shop"
+   */
+  name: string;
+  /**
+   * Free-form brand values.
+   * @example {"accent":"#0a6c5b"}
+   */
+  brand: JsonValue;
+  /** How to reach the store. */
+  contact: Contact;
+  /** Terms, returns, privacy and the like. */
+  policies: Policy[];
+  /** The active markets. */
+  markets: Market[];
+  /**
+   * Payment methods the checkout offers.
+   * @example ["test"]
+   */
+  payment_methods: string[];
+  /**
+   * What this store can do.
+   * @example ["configurators"]
+   */
+  capabilities: string[];
+}
+
+export interface PageInfo {
+  /** Pass as `cursor` for the next page. */
+  next_cursor: string | null;
+  /** Whether there is a next page. */
+  has_more: boolean;
+  /** How many rows match in all; `null` where the list does not count them. */
+  total: number | null;
+}
+
+export interface MarketList {
+  data: Market[];
+  page: PageInfo;
+}
+
+/**
+ * The body of `PUT /v1/admin/markets/{code}`. The whole market: what is left out takes its
+ * default.
+ */
+export interface MarketInput {
+  /**
+   * The name a shopper sees.
+   * @example "United Kingdom"
+   */
+  name: string;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * BCP 47 locale for dates and numbers.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Whether shown prices include tax.
+   * @example true
+   */
+  tax_inclusive: boolean;
+  /** Who sees prices. */
+  price_access?: PriceAccess;
+  /**
+   * The market used when a request names none.
+   * @example true
+   */
+  is_default?: boolean;
+  /** A disabled market is not offered. */
+  status?: MarketStatus;
+}
+
+/** A store's own settings, held in `store.settings`. */
+export interface Settings {
+  /**
+   * The store's name.
+   * @example "Example Shop"
+   */
+  name: string;
+  /** How to reach the store. */
+  contact: Contact;
+  /** Terms, returns, privacy and the like. */
+  policies: Policy[];
+  /**
+   * Free-form brand values the storefront reads.
+   * @example {"accent":"#0a6c5b"}
+   */
+  brand: JsonValue;
+  /**
+   * Free-form checkout switches.
+   * @example {"enabled":true}
+   */
+  checkout: JsonValue;
+}
+
+/** The body of `PUT /v1/admin/settings`. */
+export interface SettingsInput {
+  /**
+   * The store's name.
+   * @example "Example Shop"
+   */
+  name: string;
+  /** How to reach the store. */
+  contact?: ContactInput;
+  /** Terms, returns, privacy and the like. */
+  policies?: Policy[];
+  /**
+   * Free-form brand values the storefront reads.
+   * @example {"accent":"#0a6c5b"}
+   */
+  brand?: JsonValue;
+  /**
+   * Free-form checkout switches.
+   * @example {"enabled":true}
+   */
+  checkout?: JsonValue;
+}
+
+/** Every `code` a refusal of this server can carry. */
+export type ProblemCode =
+  /** 400 Bad request. Check the path, query and headers against /openapi.json. */
+  | "bad_request"
+  /** 401 Sign in required. Send a customer token. */
+  | "sign_in_required"
+  /** 401 Invalid key. Send Authorization: Bearer with a key of this store. */
+  | "invalid_key"
+  /** 403 Forbidden. Use a key or account with the needed scope. */
+  | "forbidden"
+  /** 404 Not found. Check the path and the ID. */
+  | "not_found"
+  /** 405 Method not allowed. See /openapi.json for the methods of this path. */
+  | "method_not_allowed"
+  /** 409 Conflict. Read the resource again, then retry. */
+  | "conflict"
+  /** 413 Payload too large. Send a smaller body. */
+  | "payload_too_large"
+  /** 422 Unknown field. Remove the field, or check its spelling in /openapi.json. */
+  | "unknown_field"
+  /** 422 Invalid input. Correct the listed fields and send again. */
+  | "invalid_input"
+  /** 429 Too many requests. Wait, then retry. */
+  | "rate_limited"
+  /** 503 Unavailable. Retry shortly. */
+  | "unavailable"
+  /** 500 Internal error. Retry. If it happens again, quote the request_id. */
+  | "internal";

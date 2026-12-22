@@ -1,0 +1,47 @@
+/// Which types are listed in two forms, expected values by hand.
+namespace app
+
+priv fn def_of(name: str, json: str, response: str) -> kit.SchemaDef {
+    kit.SchemaDef { name: name.clone(), json: json.clone(), response: response.clone(), props: [] }
+}
+
+priv fn to(name: str) -> str { "{\"$$ref\":\"#/components/schemas/$name\"}" }
+
+priv fn sample() -> Vec<kit.SchemaDef> {
+    [def_of("Leaf", "in", "out"), def_of("Holder", to("Leaf"), ""), def_of("Plain", "p", ""), def_of("Body", to("Leaf"), "")]
+}
+
+priv fn listed(sent: Vec<str>, got: Vec<str>) -> str {
+    let text: str = ""
+    try {
+        for c in components(sample(), sent, got)? { text.push("${c.name}=${c.json};") }
+    } catch {
+        BadRoutes { why: _ } => text.push("refused"),
+    }
+    text
+}
+
+test "a type used both ways is listed twice only when its forms differ, itself or inside" {
+    assert split_names(sample(), ["Leaf", "Holder", "Plain"], ["Leaf", "Holder", "Plain"]).len() == 2u64
+    assert split_names(sample(), ["Leaf"], []).len() == 0u64
+    assert split_names(sample(), [], ["Leaf"]).len() == 0u64
+}
+
+test "a response lists every field as sent back" {
+    assert listed([], ["Leaf"]) == "Leaf=out;"
+}
+
+test "a request-only type keeps its name and points at the request form of what is split" {
+    assert listed(["Leaf", "Body"], ["Leaf"]) == "Leaf=out;LeafInput=in;Body=${to("LeafInput")};"
+}
+
+test "a clash with the name of a request form is refused" {
+    let defs: Vec<kit.SchemaDef> = [def_of("A", "in", "out"), def_of("AInput", "x", "")]
+    let refused = try {
+        let _ = components(defs, ["A"], ["A"])?
+        false
+    } catch {
+        BadRoutes { why: _ } => true,
+    }
+    assert refused
+}
