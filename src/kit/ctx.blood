@@ -76,6 +76,9 @@ pub service Ctx {
     /// Whether what was made is committed beside the key.
     fn recorded() -> bool
     fn set_recorded()
+    /// Whether a `kit.tx` of this request committed a write while it held a key.
+    fn committed() -> bool
+    fn set_committed()
     /// Names the resource this POST made (or acted on). It is stored beside the idempotency key in
     /// the current transaction, so that a repeat of the request is answered from it.
     fn made(resource_id: str)
@@ -102,6 +105,8 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
 
     let stored: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
+    let wrote: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
     fn replay() -> Option<str> {
         std.sync.Mutex.with<bool, ()>(looked, |mut held: bool| { held = true })
         if tokens.done.len() == 0u64 { .None } else { .Some(tokens.done.clone()) }
@@ -119,6 +124,14 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
     fn set_recorded() {
         std.sync.Mutex.with<bool, ()>(stored, |mut held: bool| { held = true })
     }
+    fn committed() -> bool {
+        let out = false
+        std.sync.Mutex.with<bool, ()>(wrote, |mut held: bool| { out = held })
+        out
+    }
+    fn set_committed() {
+        std.sync.Mutex.with<bool, ()>(wrote, |mut held: bool| { held = true })
+    }
     fn mark_busy() {
         std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = true })
     }
@@ -135,6 +148,7 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
         std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = "" })
         std.sync.Mutex.with<bool, ()>(looked, |mut held: bool| { held = false })
         std.sync.Mutex.with<bool, ()>(stored, |mut held: bool| { held = false })
+        std.sync.Mutex.with<bool, ()>(wrote, |mut held: bool| { held = false })
         std.sync.Mutex.with<str, ()>(adopted, |mut held: str| { held = "" })
         std.sync.Mutex.with<Option<kit.Market>, ()>(chosen, |mut held: Option<kit.Market>| { held = .None })
     }

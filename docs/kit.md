@@ -233,7 +233,7 @@ service has no such function. The handler uses `kit.tx`:
 priv fn start_refund(tx: u64, store: str, payment: str, amount: i64, key: str) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
-            // Lock the order and payment, and check the amount still left, here.
+            // Lock the order, then the payment, and check the amount still left, here.
             let id = sql"insert into refund (store_id, payment_id, order_id, amount, idempotency_key)
                 select store_id, id, order_id, ${amount}, ${key} from payment where store_id = ${store} and id = ${payment}
                 returning id".scalar<str>()?
@@ -245,12 +245,14 @@ priv fn start_refund(tx: u64, store: str, payment: str, amount: i64, key: str) -
     }
 }
 
-/// Second transaction: only a row still pending is written, so two requests cannot both finish it.
-priv fn finish_refund(tx: u64, store: str, id: str, reference: str) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+/// The lease: one caller at a time. 1 when this request may call the provider. The lease is longer
+/// than the call's deadline.
+priv fn lease_refund(tx: u64, store: str, id: str) -> Result<i64, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
-            .Ok(sql"update refund set status = 'done', provider_ref = ${reference}
-                where store_id = ${store} and id = ${id} and status = 'pending'".exec()?)
+            .Ok(sql"update refund set leased_until = now() + interval '60 seconds'
+                where store_id = ${store} and id = ${id} and status = 'pending'
+                    and (leased_until is null or leased_until < now())".exec()?)
         } catch {
             e => .Err(kit.db_error(e)),
         }
@@ -263,9 +265,14 @@ priv fn finish_refund(tx: u64, store: str, id: str, reference: str) -> Result<i6
         .Some(made) => made.clone(),
         .None => kit.tx { tx => try start_refund(tx, store, payment, amount, key) }?,
     }
-    // First run or repeat: finish what is unfinished. If the row is still `pending`, call the
-    // provider with the refund ID as its key (no transaction is open, no lock is held), then
-    // `kit.tx { tx => try finish_refund(tx, store, id, reference) }?`.
+    // First run or repeat alike.
+    let leased = kit.tx { tx => try lease_refund(tx, store, id) }?
+    if leased == 1i64 {
+        // No transaction is open and no lock is held. Look the refund up at the provider by our ID.
+        // Found: record it. Certainly not there: send it. Not certain: do NOT send; leave the row
+        // for the runner. Record a result in another `kit.tx` that locks the order, then the refund.
+    }
+    // Whoever called or not, answer from the stored row: `pending` until it says otherwise.
     read_refund(store, id)?
 ```
 
@@ -426,15 +433,28 @@ kit.Ctx.made(id)                                       // in the transaction tha
 - In a wrapped handler, one that did not ask or named nothing is answered `internal` and rolled back.
 - In an `own_tx` operation, `kit.tx` refuses before its body when `replay()` was not asked. A success
   that recorded nothing is answered `internal` and **keeps the key** for 24 hours (repeats get
-  `idempotency_in_flight`), because what it wrote cannot be taken back.
-- **`own_tx` with a provider: call `made` in the transaction that creates the row, before any
-  provider call**, never in the one after it. A replay then **resumes** what is unfinished for that
-  row, with the same provider key (the row's ID). It never only reads: a checkout that died before
-  the provider call would poll for ever. The repeat can run while the first call still does, so the
-  provider key and a conditional write must make both safe. See the example above.
-- Write only inside `kit.tx`. Work committed by an earlier transaction than the one with `made` can
-  run again after a later refusal, a crash or a run over 60 seconds: make it safe to resume.
-- A refusal is never stored: before `made` is committed, the key is free again.
+  `idempotency_in_flight`), because what it wrote cannot be taken back. So does a refusal after a
+  `kit.tx` committed a write and nothing was named.
+- **`own_tx`: call `made` in the first `kit.tx` that writes**, which with a provider is the one that
+  creates the row, before any provider call. A replay then **resumes** what is unfinished for that
+  row. It never only reads: a checkout that died before the provider call would poll for ever.
+- **One caller at a time.** A replay, or another key, can arrive while the first call is still
+  running, and a provider's own key is not proven to be honoured everywhere. Every call that creates,
+  closes or refunds at a provider goes through one function:
+  1. A short `kit.tx` takes a lease on our `payment` or `refund` row (`leased_until`, longer than the
+     call's deadline; `payment.leased_until` comes with k2b). Whoever does not get it calls nobody and
+     answers `poll` (payment) or `pending` (refund).
+  2. On any resume, first look up by our own ID at the provider. Found: use it. Certainly not there:
+     send, with the row's ID as the provider's key. **Not certain: do not send**; leave the row for the
+     runner.
+  3. After the call, lock the order again. When it is no longer payable, close the payment just made at
+     once.
+  4. Write the reply from the stored row, never from the call's own answer.
+- Write only inside `kit.tx`. A server that dies, or a run over 60 seconds, before `made` is committed
+  lets a repeat run the handler again.
+- A refusal is never stored: while nothing is committed, the key is free again.
+- A POST marked `Reads only.` runs in a read-only transaction, so Postgres refuses its first write.
+  The server does not start if it is also in `own_tx`.
 - `kit.need_key()?` gives the SHA-256 of the key, also on a repeat, for an operation that must have
   one (422 without) and stores it.
 - What may no longer be handed to whoever holds the key is `kit.key_mismatch()`. **`carts.create`**:
@@ -448,12 +468,24 @@ kit.Ctx.made(id)                                       // in the transaction tha
 
 ### Checkout
 
+Contract section 7 is the rule; this is how it meets the key.
+
 - Ask `kit.replay()` before the cart checks: a finished checkout has a completed cart.
-- `kit.Ctx.made(order)` in the transaction that writes the order, also on the path where the cart
-  was already completed and the existing order is returned.
-- On a replay, resume a `created` payment under the same payment ID, and only while the order is
-  still payable.
-- Write `provider_ref` conditionally (`where provider_ref is null`), so that the first answer stays.
+- `kit.Ctx.made(order)` in the transaction that writes the order, and in the one that finds the cart
+  already completed.
+- A completed cart: an ordinary checkout answers with the same order, its token and its payment, and
+  resumes a payment that never reached the provider, **whatever key** the request carries (a shopper
+  who reloads sends a new one). An express checkout answers 409 `cart_completed` unless it repeats its
+  own key (`kit.replay()` is `.Some`).
+- The provider is called only as under "One caller at a time": never a new payment, and no lease, no
+  call (`action.kind="poll"`).
+
+### `carts.reopen`
+
+- `kit.Ctx.made` names the **order it ends**, in its first `kit.tx`, also when it answers `pending`;
+  a repeat acts on that order only, so it can never end a newer one.
+- Closing the payment at the provider follows "One caller at a time".
+- After it, each checkout needs a new key.
 
 ### Purge
 

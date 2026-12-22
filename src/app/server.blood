@@ -63,6 +63,8 @@ pub struct Plan {
     pub wrapped: bool,
     /// Whether a POST here takes an `Idempotency-Key`.
     pub keyed: bool,
+    /// A POST marked `Reads only.`: its transaction refuses every write.
+    pub read_only: bool,
     /// The largest body in bytes.
     pub limit: u64,
     pub check: Option<kit.BodyCheck>,
@@ -78,6 +80,7 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             base: route.base,
             wrapped: !(route.ep.method is http.Method.Get) && !route.own_tx,
             keyed: kit.takes_key(route.ep.path) && !kit.reads_only(route.doc.doc),
+            read_only: route.ep.method is http.Method.Post && kit.reads_only(route.doc.doc),
             limit: route.ep.max_body ?? kit.MAX_BODY,
             check: kit.body_check(route),
         })
@@ -101,7 +104,7 @@ priv fn unavailable() -> http.Response { kit.problem_response(kit.problem("unava
 ///
 /// `domains` MUST be called inside the `provide`: a handler's closure takes `sql.Db` from where
 /// `mount` creates it, so a transaction opened later (inside `kit.serve`) would not reach it.
-priv fn in_transaction(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     // A committed request is never run again, whatever a handler saw on the way.
     let committed = false
     for _ in 0u64..4u64 {
@@ -114,7 +117,10 @@ priv fn in_transaction(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
             defer {
                 if !done { let _ = (try sql.Db.rollback(tx)).ok() }
             }
-            provide { sql.InTx(tx) } { domains(mut w) }
+            provide { sql.InTx(tx) } {
+                if read_only { let _ = sql"set transaction read only".exec()? }
+                domains(mut w)
+            }
             let status: u16 = match w.response {
                 .Some(res) => res.status,
                 .None => 500u16,
@@ -182,8 +188,8 @@ priv fn log_idempotency(error: str) needs { std.sys.Stdio } {
 }
 
 /// After the handler: records what an `own_tx` handler named outside `kit.tx`, and lets go of the
-/// key of a refusal or of a rolled-back run. True when an `own_tx` success recorded nothing: it may
-/// have written, so the key is kept and the answer must not read as done.
+/// key only when nothing was committed. Otherwise the key is kept, whatever the answer is. True for
+/// an `own_tx` success that recorded nothing: that answer must not read as done.
 priv fn settle(plan: Plan, status: u16) -> bool needs { sql.Db, kit.Ctx, std.sys.Stdio } {
     let .Some(claim) = kit.Ctx.held().claim else { return false }
     if kit.Ctx.recorded() { return false }
@@ -191,10 +197,13 @@ priv fn settle(plan: Plan, status: u16) -> bool needs { sql.Db, kit.Ctx, std.sys
     let succeeded = !plan.wrapped && status < 400u16
     let unrecorded = succeeded && (!kit.Ctx.asked() || made.len() == 0u64)
     try {
-        if unrecorded {
-            kit.keep(claim)?
-        } else if succeeded {
+        if succeeded && !unrecorded {
             if !kit.complete(claim, made, if status < 300u16 { status } else { 200u16 })? { log_idempotency("another request took over the key") }
+        } else if unrecorded {
+            kit.keep(claim)?
+        } else if !plan.wrapped && kit.Ctx.committed() {
+            log_idempotency("an own_tx handler committed, named nothing and refused; the key is kept")
+            kit.keep(claim)?
         } else {
             kit.release(claim)?
         }
@@ -290,7 +299,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
         let w = kit.Walk { req: .Some(move owned), service: plan.service, base: plan.base }
         provide { kit.Request(who, held, secret.clone()) } {
             if plan.wrapped {
-                in_transaction(mut w)
+                in_transaction(mut w, plan.read_only)
             } else {
                 domains(mut w)
                 if repeat_missed() { w.response = .Some(kit.unasked()) }

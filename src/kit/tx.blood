@@ -31,10 +31,11 @@ pub fn tx<T>(
             .Ok(out) => {
                 let record = record_made(tx)
                 match record {
-                    .Ok(wrote) => match (try sql.Db.commit(tx)) {
+                    .Ok(recorded) => match (try sql.Db.commit(tx)) {
                         .Ok(_) => {
                             done = true
-                            if wrote { kit.Ctx.set_recorded() }
+                            if recorded.key { kit.Ctx.set_recorded() }
+                            if recorded.wrote { kit.Ctx.set_committed() }
                             return out
                         },
                         .Err(e) => {
@@ -58,16 +59,26 @@ pub fn tx<T>(
     }
 }
 
-/// Writes the row of this request's idempotency key if the transaction made something. True when
-/// it did.
-priv fn record_made(tx: u64) -> Result<bool, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    let .Some(claim) = kit.Ctx.held().claim else { return .Ok(false) }
+/// What a transaction about to commit did under this request's key.
+priv struct Recorded {
+    /// The key's row was completed in it.
+    key: bool,
+    /// It wrote something (or locked a row) while the key is held.
+    wrote: bool,
+}
+
+/// Writes the row of this request's idempotency key if the transaction made something.
+priv fn record_made(tx: u64) -> Result<Recorded, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let .Some(claim) = kit.Ctx.held().claim else { return .Ok(Recorded { key: false, wrote: false }) }
+    if kit.Ctx.recorded() { return .Ok(Recorded { key: false, wrote: false }) }
     let made = kit.Ctx.resource_made()
-    if made.len() == 0u64 || kit.Ctx.recorded() { return .Ok(false) }
     provide { sql.InTx(tx) } {
         try {
+            // A transaction has an ID only once it has written or locked a row.
+            let wrote = sql"select pg_current_xact_id_if_assigned() is not null".scalar<bool>()?
+            if made.len() == 0u64 { return .Ok(Recorded { key: false, wrote }) }
             if !complete(claim, made, 200u16)? { return .Err(http.Answered { answer: in_flight() }) }
-            .Ok(true)
+            .Ok(Recorded { key: true, wrote })
         } catch {
             e => .Err(db_error(e)),
         }
