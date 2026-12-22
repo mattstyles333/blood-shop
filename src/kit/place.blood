@@ -42,26 +42,20 @@ pub fn need_storefront() -> Storefront needs { kit.Ctx } fails { http.Answered }
 
 priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32u8 } else { c } }
 
-/// Whether two tags are the same, ignoring case; with `primary`, only up to the first `-`.
-priv fn same_tag(a: str, b: str, primary: bool) -> bool {
-    let left: [u8] = a
-    let right: [u8] = b
-    let i: u64 = 0u64
-    while i < left.len && i < right.len && lower(left[i]) == lower(right[i]) {
-        if primary && left[i] == '-' { return true }
-        i += 1u64
-    }
-    let left_ends = i == left.len || (primary && left[i] == '-')
-    let right_ends = i == right.len || (primary && right[i] == '-')
-    i > 0u64 && left_ends && right_ends
-}
-
+/// The offered language for `wanted`: the closest of its chain (`fr-CA`, then `fr`), else one of
+/// the same language (`fr` finds `fr-FR`). Tags are compared as `text.canonical_locale` writes them.
 priv fn matching(wanted: str, offered: Vec<str>) -> Option<str> {
-    for tag in offered {
-        if same_tag(wanted, tag, false) { return .Some(tag.clone()) }
+    let chain = text.locale_chain(wanted)
+    if chain.len() == 0u64 { return .None }
+    for near in chain {
+        for tag in offered {
+            if text.canonical_locale(tag) == .Some(near.clone()) { return text.canonical_locale(tag) }
+        }
     }
+    let language: str = chain[chain.len() - 1u64].clone()
     for tag in offered {
-        if same_tag(wanted, tag, true) { return .Some(tag.clone()) }
+        let own = text.locale_chain(tag)
+        if own.len() > 0u64 && own[own.len() - 1u64] == language { return text.canonical_locale(tag) }
     }
     .None
 }
