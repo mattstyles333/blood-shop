@@ -631,7 +631,7 @@ order by f.amount nulls last, p.id
 
 **After writing a product** (variants, limits or configurator), in the same transaction:
 `price.changed(store_id, product_ids)`. After publishing a configurator or changing a market's
-currencies or rates: `price.settle(store_id)` (also after `markets_put` changes a market's currency). A product marked but not yet settled has no row.
+currencies or rates: `price.settle(store_id)`. A product marked but not yet settled has no row; the `settle_prices` job settles within seconds what nobody else did.
 
 **Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
 before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The

@@ -23,3 +23,28 @@ pub fn settle(store: str) needs { sql.Db } fails { sql.Error } {
         store_from(store, ids)?
     }
 }
+
+/// The background job: settles one batch of one store's marked products in its own transaction,
+/// for writes nothing else settled (a market's currency, an upgrade). Returns how many it did.
+pub fn settle_pending() -> u64 needs { sql.Db } fails { sql.Error } {
+    let marked = sql"select store_id from price_stale order by random() limit 1".scalar_opt<str>()?
+    let .Some(store) = marked else { return 0u64 }
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    let worked: u64 = 0u64
+    provide { sql.InTx(tx) } {
+        // Another server, or a request, is on this store: leave it to them.
+        let free = sql"select pg_try_advisory_xact_lock(hashtextextended('price:' || $store, 0))".scalar<bool>()?
+        if free {
+            let ids = take_marks(store, BATCH)?
+            worked = ids.len()
+            if worked > 0u64 { store_from(store, ids)? }
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+    worked
+}
