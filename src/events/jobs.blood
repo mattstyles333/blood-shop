@@ -1,15 +1,17 @@
 /// Every background job of the server: one line each, in `run_jobs`.
 namespace events
 
-/// One round: runs the jobs that are due.
-pub fn run_jobs(mut s: Schedule, server: http.ServerHandle, settings: Settings) needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
-    every(mut s, "number_events", 1u64, server, { => try number_job() })
-    every(mut s, "webhooks", 1u64, server, { => try webhook_job(settings) })
-    every(mut s, "purge_idempotency", 600u64, server, { => try purge_idempotency() })
+/// One round of one lane: runs that lane's jobs that are due. `ready` is asked before each job.
+/// `Database` is for jobs that only use the database, `Calls` for jobs that call somebody, so
+/// that a slow provider never holds up numbering, expiry or purges. Webhooks have senders of
+/// their own (`webhooks.blood`).
+pub fn run_jobs(mut s: Schedule, server: http.ServerHandle, ready: || -> bool from { ready }) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    every(mut s, Lane.Database, "number_events", 1u64, server, { => ready() }, { => try number_events_job() })
+    every(mut s, Lane.Database, "purge_idempotency", 600u64, server, { => ready() }, { => try purge_idempotency() })
+    every(mut s, Lane.Database, "purge_deliveries", 600u64, server, { => ready() }, { => try purge_deliveries() })
 }
 
-/// Numbers what has committed since the last round; one call takes all of it.
-priv fn number_job() -> u64 needs { sql.Db } fails { sql.Error } {
-    let _ = number_events()?
-    0u64
+/// Numbers up to 10,000 of what has committed; called again while there was any.
+priv fn number_events_job() -> u64 needs { sql.Db } fails { sql.Error } {
+    std.num.max(number_events()?, 0i64).to_u64()
 }

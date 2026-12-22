@@ -3,7 +3,8 @@ namespace kit
 
 /// Records an event in the current transaction. `data` holds IDs and statuses only. Where the
 /// server has webhooks on (`bloodshop.webhooks`, set on its connections) the same statement
-/// queues one delivery per endpoint of the store that wants this type.
+/// queues one delivery per endpoint of the store that wants this type. An endpoint being
+/// deleted is skipped, never waited for.
 pub fn emit(kind: str, subject_type: str, subject_id: str, data: Json) needs { sql.Db, kit.Ctx } fails { sql.Error } {
     // No store breaks the foreign key: an event is never written without one.
     let store: str = kit.Ctx.caller().store_id ?? ""
@@ -12,8 +13,9 @@ pub fn emit(kind: str, subject_type: str, subject_id: str, data: Json) needs { s
             returning id, store_id, type)
         insert into webhook_delivery (store_id, event_id, endpoint_id)
         select made.store_id, made.id, w.id from made
-        join webhook_endpoint w on w.store_id = made.store_id and w.status = 'active' and (w.types = '{}' or made.type = any (w.types))
-        where current_setting('bloodshop.webhooks', true) = 'on'".exec()?
+        join webhook_endpoint w on w.store_id = made.store_id and w.status = 'active' and not w.deleting and (w.types = '{}' or made.type = any (w.types))
+        where current_setting('bloodshop.webhooks', true) = 'on'
+        for key share of w skip locked".exec()?
 }
 
 /// `prefix_` followed by 48 random hex characters. Store only its `kit.hash`.

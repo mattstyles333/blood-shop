@@ -189,7 +189,7 @@ The server:
 | Variable | Default | Meaning |
 |---|---|---|
 | `TOKEN_SECRET` | made on first start | signs cart, order and quote tokens; 32 characters or more, or the server does not start |
-| `WORKERS` | `8` | request threads, each with up to 2 database connections |
+| `WORKERS` | `8` | request threads, each with up to 2 database connections; the job threads and webhook senders add up to 6 threads of the same |
 | `STATEMENT_TIMEOUT_MS` | `10000` | longest database statement |
 | `LOCK_TIMEOUT_MS` | `3000` | longest wait for a lock |
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |

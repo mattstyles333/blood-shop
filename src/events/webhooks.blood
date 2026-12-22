@@ -1,32 +1,45 @@
 /// Sends webhooks. No transaction is open while the receiver answers.
 namespace events
 
-/// Sends the delivery longest due, and returns 1, or 0 when none is.
-pub fn webhook_job(settings: Settings) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
-    if !settings.webhooks_enabled { return 0u64 }
-    let .Some(c) = claim_delivery()? else { return 0u64 }
+/// Sends one delivery of one endpoint and returns 1, or 0 when no endpoint has one due. Several
+/// senders may run: each holds its endpoint, so a slow receiver holds up only its own.
+pub fn send_one(server: http.ServerHandle, settings: Settings) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+    if !settings.webhooks_enabled || server.is_stopping() { return 0u64 }
+    let .Some(t) = claim_endpoint()? else { return 0u64 }
+    let .Some(c) = claim_delivery(t)? else {
+        release_endpoint(t)?
+        return 0u64
+    }
     // Claimed past the last attempt: the sends before this one never came back.
     if c.attempt > MAX_ATTEMPTS {
-        record_delivery(c, Outcome { status: "failed", wait_minutes: 0i64 }, .None)?
-        log_delivery(c, "failed", 0u16)
+        record_attempt(t, c, Outcome { status: "failed", wait_minutes: 0i64 }, 0i64, .None)?
+        log_delivery(t, c, "failed", 0u16)
         return 1u64
     }
-    let .Some(parcel) = parcel_of(c)? else { return 1u64 }
+    let .Some(parcel) = parcel_of(t, c)? else {
+        release_endpoint(t)?
+        return 0u64
+    }
     let mac = kit.hmac(parcel.secret, signed_text(parcel.at, parcel.body))?
+    if server.is_stopping() {
+        release_endpoint(t)?
+        return 0u64
+    }
     let code: Option<u16> = send(settings, parcel, signature_header(parcel.at, mac))
     let outcome = outcome_of(c.attempt, code)
+    let backoff: i64 = if outcome.status == "delivered" { 0i64 } else { endpoint_backoff_minutes(t.failures + 1i64) }
     let seen: Option<i64> = match code {
         .Some(status) => .Some(status.to_i64()),
         .None => .None,
     }
-    log_delivery(c, outcome.status, code ?? 0u16)
-    record_delivery(c, outcome, seen)?
+    log_delivery(t, c, outcome.status, code ?? 0u16)
+    record_attempt(t, c, outcome, backoff, seen)?
     1u64
 }
 
 /// IDs, the attempt and the answer: never the address or the body.
-priv fn log_delivery(c: Claim, status: str, code: u16) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"webhook\",\"store\":\"${c.store_id}\",\"event_id\":${c.event_id},\"endpoint\":\"${c.endpoint_id}\",\"attempt\":${c.attempt},\"status\":\"$status\",\"code\":$code}")
+priv fn log_delivery(t: Turn, c: Claim, status: str, code: u16) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"webhook\",\"store\":\"${t.store_id}\",\"event_id\":${c.event_id},\"endpoint\":\"${t.endpoint_id}\",\"attempt\":${c.attempt},\"status\":\"$status\",\"code\":$code}")
 }
 
 /// Whether the address may be called now. Without a proxy the client itself refuses private

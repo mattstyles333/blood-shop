@@ -463,7 +463,13 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     provide { http.SseHub.None, Work(move slots, move plans, config.token_secret) } {
         scope {
             let running = fork { workers.run() }
-            let runner = fork { run_background(config, handle) }
+            let database = fork { run_lane(config, handle, events.Lane.Database) }
+            let calls = fork { run_lane(config, handle, events.Lane.Calls) }
+            let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0u64..SENDERS {
+                let sender: std.tasks.Task<(), std.tasks.NoError> = fork { run_sender(config, handle) }
+                senders.push_linear(move sender)
+            }
             defer workers.close()
             provide { http.WorkerLane.FromPool(workers), Front(routes, spec), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
@@ -474,7 +480,9 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
             handle.shutdown()
             workers.close()
             running.join_ok()
-            runner.join_ok()
+            database.join_ok()
+            calls.join_ok()
+            for sender in move senders { std.tasks.Task.join_ok<()>(move sender) }
         }
     }
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"stopped\"}")

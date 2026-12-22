@@ -351,6 +351,48 @@ export interface WebhookList {
   page: PageInfo;
 }
 
+/** A webhook endpoint and how it is doing. */
+export interface WebhookDetail {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * The first of the unanswered sends it is in now; `null` while it answers.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  failing_since: string | null;
+  /**
+   * The status it last answered with; `null` when nothing answered or nothing was sent.
+   * @example 500
+   */
+  last_response_code: number | null;
+  /**
+   * Deliveries still to be sent.
+   * @example 3
+   */
+  waiting: number;
+  /**
+   * Deliveries given up in the last 30 days.
+   * @example 0
+   */
+  failed: number;
+}
+
 /** The body of `PUT /v1/admin/webhooks/{id}`. */
 export interface WebhookInput {
   /**
@@ -365,6 +407,8 @@ export interface WebhookInput {
   types?: string[];
   /** Whether it is sent anything. */
   status?: WebhookStatus;
+  /** Make a new signing secret; what waits is signed with it. */
+  rotate_secret?: boolean;
 }
 
 /** The answer of `PUT`: the endpoint and the secret that signs its deliveries. */
@@ -387,7 +431,7 @@ export interface WebhookWithSecret {
   /** Whether it is sent anything. */
   status: WebhookStatus;
   /**
-   * Checks `Bloodshop-Signature`. Made when the endpoint is created; it does not change.
+   * Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it.
    * @example "whsec_0123456789abcdef"
    */
   secret: string;

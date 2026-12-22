@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { EventList, Market, MarketInput, MarketList, Settings, SettingsInput, Store, Webhook, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { EventList, Market, MarketInput, MarketList, Settings, SettingsInput, Store, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -102,12 +102,12 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<WebhookList>;
     /**
-     * One webhook endpoint, without its secret.
+     * One webhook endpoint, without its secret, and how it is doing.
      *
      * `GET /v1/admin/webhooks/{id}`. Needs the secret key.
      * @param id the endpoint's ID.
      */
-    get(id: string, options?: CallOptions): Promise<Webhook>;
+    get(id: string, options?: CallOptions): Promise<WebhookDetail>;
     /**
      * Creates or replaces a webhook endpoint. Idempotent. The answer holds the signing secret.
      *
@@ -118,7 +118,8 @@ export interface Shop {
      */
     put(id: string, body: WebhookInput, options?: CallOptions): Promise<WebhookWithSecret>;
     /**
-     * Removes a webhook endpoint and what is still to be sent to it.
+     * Removes a webhook endpoint and what is still to be sent to it. A call that did not finish
+     * is repeated.
      *
      * `DELETE /v1/admin/webhooks/{id}`. Needs the secret key.
      * @param id the endpoint's ID.
