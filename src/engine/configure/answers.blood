@@ -66,10 +66,16 @@ pub fn is_removed(limits: engine.ConfiguratorLimits, step: str, option: str) -> 
     }
 }
 
-/// True when the option has a price only in currencies other than the caller's and the catalogue
-/// gave none either.
+/// True when the catalogue's price is below zero, or it gave none and the document prices this only
+/// in other currencies.
 pub fn unpriced(price: Option<DocPrice>, key: str, facts: engine.ProductFacts, prices: engine.PriceMap) -> bool {
-    if prices.keys.contains(key) { return false }
+    // A catalogue amount below zero is no price either.
+    if prices.keys.get_view(key) is .Some(found) {
+        return match found {
+            .Amount(n) => n < 0,
+            _ => false,
+        }
+    }
     match price {
         .Some(p) => !p.amounts.contains(facts.currency),
         .None => false,
@@ -339,6 +345,11 @@ priv fn check_value(
     mut c: Checked, doc: Doc, step: Step, v: std.json.Value, path: str,
     limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
 ) -> Answer {
+    let flat: bool = step.kind != .Choice && step.kind != .MultiChoice
+    if flat && unpriced(step.price, step.id, facts, prices) {
+        refuse(mut c, "unpriced", "This has no price in this currency.", path)
+        return .Absent
+    }
     if is_deferral(v) {
         if !step.may_defer {
             refuse(mut c, "not_deferrable", "This answer cannot be given later.", path)
@@ -352,10 +363,6 @@ priv fn check_value(
         .Form => check_form(mut c, doc, step, v, path, limits),
         .File => check_file(mut c, step, v, path, facts),
         .Text => {
-            if unpriced(step.price, step.id, facts, prices) {
-                refuse(mut c, "unpriced", "This has no price in this currency.", path)
-                return .Absent
-            }
             match read_answer_text(mut c, v, step.max_length, path) {
                 .Some(text) => .Written(text),
                 .None => .Absent,

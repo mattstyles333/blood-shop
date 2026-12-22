@@ -11,6 +11,7 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
     if keys.is_empty() { f.add("$path.keys", "required", "Name 1 to 3 choice steps.") }
     let at_steps: Vec<u64> = []
     for k in keys {
+        if holds(f.broken, k) { continue }
         match find_step(steps, k) {
             .Some(i) => {
                 if steps[i].kind != .Choice { f.add("$path.keys", "invalid_value", "A key must be a choice step.") }
@@ -27,6 +28,8 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
     if !missing.is_empty() && missing != "unavailable" && missing != "needs_confirmation" {
         f.add("$path.missing", "invalid_value", "Must be unavailable or needs_confirmation.")
     }
+    let ids: Vec<Map<str, bool>> = []
+    for i in at_steps { ids.push(steps[i].ids.clone()) }
     let rows: Vec<Row> = []
     let seen: Map<str, bool> = Map.new()
     for i in 0..list_len(mut f, v, path, "rows", MAX_ROWS) {
@@ -38,7 +41,7 @@ priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
             f.add("$here.at", "invalid_value", "One option id for each key.")
         } else if at_steps.len() == keys.len() {
             for j in 0..at.len() {
-                if find_choice(steps[at_steps[j]].options, at[j]).is_none() {
+                if !ids[j].contains(at[j]) {
                     f.add("$here.at", "unknown_id", "Names an option the key step does not have.")
                 }
             }
@@ -89,6 +92,7 @@ priv fn read_sides(mut f: Faults, v: std.json.Value, steps: Vec<Step>) -> Option
     let step: str = required_text(mut f, found, "sides", "step")
     let left: Vec<str> = texts_at(mut f, found, "sides", "left", MAX_OPTIONS)
     let right: Vec<str> = texts_at(mut f, found, "sides", "right", MAX_OPTIONS)
+    if holds(f.broken, step) { return .None }
     match find_step(steps, step) {
         .Some(at) => {
             if steps[at].kind != .Choice { f.add("sides.step", "invalid_value", "Must be a choice step.") }
@@ -177,7 +181,7 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
 
 /// Reads and checks a document. A refusal lists every fault found, not only the first.
 pub fn parse(json: str) -> Doc fails { DocFault } {
-    let f: Faults = Faults { list: [] }
+    let f: Faults = Faults { list: [], broken: [] }
     if json.len() > MAX_DOC_BYTES {
         f.add("doc", "too_long", "A document is at most 200000 bytes.")
         fail DocFault { faults: f.list }
@@ -194,65 +198,4 @@ pub fn parse(json: str) -> Doc fails { DocFault } {
     let doc: Doc = read_doc(mut f, value)
     if !f.list.is_empty() { fail DocFault { faults: f.list } }
     doc
-}
-
-/// Reads product limits: `{"fields":{"step.field":{"min":-6,"max":4}},
-/// "remove_options":{"step":["option"]},"unavailable_steps":{"step":"reason"}}`.
-pub fn parse_limits(json: str) -> engine.ConfiguratorLimits fails { DocFault } {
-    let f: Faults = Faults { list: [] }
-    let out: engine.ConfiguratorLimits = engine.ConfiguratorLimits.new()
-    if json.len() > MAX_DOC_BYTES {
-        f.add("limits", "too_long", "Limits are at most 200000 bytes.")
-        fail DocFault { faults: f.list }
-    }
-    let bytes: Vec<u8> = std.bytes.of_str(json)
-    let v: std.json.Value = try {
-        std.json.decode_value_bytes(bytes.view_of(), MAX_JSON_DEPTH)?
-    } catch {
-        std.json.Bad { .. } => {
-            f.add("limits", "invalid_json", "Not JSON, or nested too deep.")
-            fail DocFault { faults: f.list }
-        },
-    }
-    check_object(mut f, v, "limits", ["fields", "remove_options", "unavailable_steps"])
-    if member(v, "fields") is .Some(fields) {
-        if fields.is_object() && member_count(fields) <= 500 {
-            for i in 0..member_count(fields) {
-                let path: str = member_key(fields, i)
-                let .Some(bounds) = fields.get_view(path) else { continue }
-                let here: str = "limits.fields.$path"
-                if !check_object(mut f, bounds, here, ["min", "max"]) { continue }
-                out.fields.insert(path, engine.FieldLimit {
-                    min: decimal_at(mut f, bounds, here, "min"),
-                    max: decimal_at(mut f, bounds, here, "max"),
-                })
-            }
-        } else {
-            f.add("limits.fields", "invalid_value", "Must be an object of at most 500 fields.")
-        }
-    }
-    if member(v, "remove_options") is .Some(removed) {
-        if removed.is_object() && member_count(removed) <= MAX_STEPS {
-            for i in 0..member_count(removed) {
-                let step: str = member_key(removed, i)
-                out.removed_options.insert(step.clone(),
-                    texts_at(mut f, removed, "limits.remove_options", step, MAX_OPTIONS))
-            }
-        } else {
-            f.add("limits.remove_options", "invalid_value", "Must map step ids to option ids.")
-        }
-    }
-    if member(v, "unavailable_steps") is .Some(gone) {
-        if gone.is_object() && member_count(gone) <= MAX_STEPS {
-            for i in 0..member_count(gone) {
-                let step: str = member_key(gone, i)
-                out.unavailable_steps.insert(step.clone(),
-                    text_at(mut f, gone, "limits.unavailable_steps", step, 300))
-            }
-        } else {
-            f.add("limits.unavailable_steps", "invalid_value", "Must map step ids to a reason.")
-        }
-    }
-    if !f.list.is_empty() { fail DocFault { faults: f.list } }
-    out
 }

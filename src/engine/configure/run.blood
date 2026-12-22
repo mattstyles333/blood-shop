@@ -269,7 +269,30 @@ priv fn totals(s: Sum, base: i64, sides: i64, quantity: i64) -> Option<(i64, i64
     }
 }
 
-/// Checks one set of answers and prices them. Never fails and never traps: whatever is wrong is
+/// The answer to limits that do not fit the document: nothing can be bought.
+priv fn refused(faults: Vec<engine.ProblemField>) -> engine.Configuration {
+    let problems: Vec<engine.Next> = []
+    for fault in faults {
+        problems.push(engine.Next {
+            code: "invalid_limits",
+            message: fault.message.clone(),
+            field: .Some(fault.path.clone()),
+            line_id: .None,
+            operation: "products.configure",
+        })
+    }
+    engine.Configuration {
+        complete: false, valid: false, status: .Unavailable, visible_steps: [], problems: problems,
+        summary: [], price_lines: [], unit: .None, line_charge: .None, line_total: .None,
+        lead_days: .None,
+    }
+}
+
+/// Checks one set of answers and prices them. A price table whose key steps are all answered adds a
+/// line or makes the status `unavailable`, `needs_confirmation`, `on_request` or `sign_in`; limits
+/// that [[check_limits]] faults make it `unavailable` with an `invalid_limits` problem for each.
+///
+/// Never fails and never traps: whatever is wrong is
 /// in `problems`, an amount too large to hold included (`amount_too_large`).
 ///
 /// `status` is the first that applies of `unavailable`, `sign_in`, `needs_confirmation`,
@@ -279,6 +302,8 @@ pub fn configure(
     doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
     answers: std.json.Value,
 ) -> engine.Configuration {
+    let faults: Vec<engine.ProblemField> = check_limits(doc, limits)
+    if !faults.is_empty() { return refused(faults) }
     let checked: Checked = check(doc, limits, facts, prices, answers)
     let s: Sum = Sum {
         lines: [], unit: 0, side: 0, line: 0, hidden: false, on_request: false,

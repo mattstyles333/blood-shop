@@ -1,6 +1,12 @@
 /// Reading conditions, which may only name steps that are already read.
 namespace engine.configure
 
+priv fn set_of(list: Vec<str>) -> Map<str, bool> {
+    let set: Map<str, bool> = Map.new()
+    for x in list { set.insert(x.clone(), true) }
+    set
+}
+
 priv fn nothing() -> Expr { .Any([]) }
 
 /// Reads `step.field` (or `step`) and faults unless the step is in `steps` and the field is one of
@@ -15,6 +21,7 @@ priv fn read_path(mut f: Faults, text: str, path: str, steps: Vec<Step>, number:
             break
         }
     }
+    if holds(f.broken, step) { return (step, field) }
     let .Some(at) = find_step(steps, step) else {
         f.add(path, "unknown_id", "Names a step that is not an earlier step.")
         return (step, field)
@@ -56,6 +63,7 @@ priv fn read_chosen(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step
             .None => {},
         }
     }
+    if holds(f.broken, step) { return .Chosen { step: step, options: set_of(options) } }
     let .Some(at) = find_step(steps, step) else {
         f.add(path, "unknown_id", "Names a step that is not an earlier step.")
         return nothing()
@@ -64,11 +72,11 @@ priv fn read_chosen(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step
         f.add(path, "invalid_value", "The step is not a choice step.")
     }
     for id in options {
-        if find_choice(steps[at].options, id).is_none() {
+        if !steps[at].ids.contains(id) {
             f.add(path, "unknown_id", "Names an option the step does not have.")
         }
     }
-    .Chosen { step: step, options: options }
+    .Chosen { step: step, options: set_of(options) }
 }
 
 /// The text of a JSON string, else `""`.

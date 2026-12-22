@@ -205,6 +205,18 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
     }
 }
 
+/// Stands in for a step that cannot be read: later references to it are not checked.
+priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
+    if id.is_empty() || find_step(steps, id).is_some() { return }
+    f.broken.push(id.clone())
+    steps.push(Step {
+        id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
+        private: false, may_defer: false, price: .None, charge: .Line, lead_days: .None,
+        options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
+        optical: false,
+    })
+}
+
 /// Reads one step and adds it to `steps`, which holds the earlier ones.
 pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Step>) {
     let kind_text: str = text_at(mut f, v, path, "kind", 20)
@@ -215,6 +227,7 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         else if kind_text == "file" { .File }
         else {
             f.add("$path.kind", "invalid_value", "Must be choice, multi_choice, text, form or file.")
+            keep_broken(mut f, text_at(mut f, v, path, "id", 200), mut steps)
             return
         }
     let allowed: Vec<str> = ["id", "label", "help", "kind", "required", "when", "lead_days"]
@@ -240,6 +253,8 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         if options.is_empty() { f.add("$path.options", "required", "A choice step needs options.") }
     }
     let count: u64 = options.len()
+    let ids: Map<str, bool> = Map.new()
+    for o in options { ids.insert(o.id.clone(), true) }
     let min: u64 = count_at(mut f, v, path, "min", 0, MAX_OPTIONS)
     let max: u64 = count_at(mut f, v, path, "max", count, MAX_OPTIONS)
     if kind == .MultiChoice && (min > max || min > count) {
@@ -271,6 +286,7 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         charge: read_charge(mut f, v, path),
         lead_days: read_lead(mut f, v, path),
         options: options,
+        ids: ids,
         min: min,
         max: max,
         max_length: count_at(mut f, v, path, "max_length", 200, MAX_TEXT),

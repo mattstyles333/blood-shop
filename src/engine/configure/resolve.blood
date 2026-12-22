@@ -45,7 +45,7 @@ pub struct ResolvedOption {
     pub price: Option<ResolvedPrice>,
     /// False when this product or caller cannot choose it.
     pub available: bool,
-    /// `removed_for_product` or `unpriced` when not available.
+    /// `step_unavailable`, `removed_for_product` or `unpriced` when not available.
     pub unavailable_reason: Option<str>,
     /// Extra days this choice needs.
     pub lead_days: Option<engine.LeadDays>,
@@ -114,9 +114,9 @@ pub struct ResolvedStep {
     pub private: bool,
     /// The answer may be `{"defer":true}` and given after ordering.
     pub may_defer: bool,
-    /// False when this product does not offer the step.
+    /// False when this product does not offer the step, or it has no price in this currency.
     pub available: bool,
-    /// Why the product does not offer it.
+    /// The product's reason, or `unpriced`.
     pub unavailable_reason: Option<str>,
     /// Condition for showing the step, or `null` for always.
     pub when: std.json.Value,
@@ -254,7 +254,9 @@ priv fn option_of(
     prices: engine.PriceMap,
 ) -> ResolvedOption {
     let price: Option<ResolvedPrice> = price_of("${step.id}.${o.id}", o.price, false, o.charge, facts, prices)
-    let reason: Option<str> = if is_removed(limits, step.id, o.id) {
+    let reason: Option<str> = if limits.unavailable_steps.contains(step.id) {
+        .Some("step_unavailable")
+    } else if is_removed(limits, step.id, o.id) {
         .Some("removed_for_product")
     } else if price is .Some(p) && p.status == .Unpriced {
         .Some("unpriced")
@@ -320,7 +322,7 @@ priv fn step_of(
     }
     let reason: Option<str> = match limits.unavailable_steps.get_view(step.id) {
         .Some(text) => .Some(text.to_owned()),
-        .None => .None,
+        .None => if price is .Some(p) && p.status == .Unpriced { .Some("unpriced") } else { .None },
     }
     let accept: Vec<str> = []
     for a in step.accept { accept.push(a.clone()) }
@@ -347,25 +349,94 @@ priv fn step_of(
     }
 }
 
+/// Adds every way of reading `rest` as one option id for each key step from `at` on, `ids` being
+/// each key step's option ids. An id may hold dots, so there can be more than one reading;
+/// `configure` prices each of them by the same key.
+priv fn split_key(ids: Vec<Map<str, bool>>, at: u64, rest: str, chosen: Vec<str>, mut out: Vec<Vec<str>>) {
+    let last: bool = at + 1 == ids.len()
+    // An id is at most 64 bytes, so a longer key costs no more.
+    let end: u64 = if rest.len() < 65 { rest.len() } else { 65 }
+    if last {
+        if rest.len() <= 64 && ids[at].contains(rest) {
+            let next: Vec<str> = chosen.clone()
+            next.push(rest.clone())
+            out.push(move next)
+        }
+        return
+    }
+    for n in 0..end {
+        if rest.byte(n) != '.' { continue }
+        let head: str = rest[0..n].clone()
+        if !ids[at].contains(head) { continue }
+        let next: Vec<str> = chosen.clone()
+        next.push(move head)
+        split_key(ids, at + 1, rest[n + 1..].clone(), next, mut out)
+    }
+}
+
+/// True when the product offers every option of the combination.
+priv fn offered(t: Table, at: Vec<str>, limits: engine.ConfiguratorLimits) -> bool {
+    for i in 0..at.len() {
+        if is_removed(limits, t.keys[i], at[i]) { return false }
+    }
+    true
+}
+
+/// The combinations the product can be sold in: the document's rows, and those only the catalogue
+/// (`listed`, its price keys) prices.
+priv fn rows_of(
+    doc: Doc, t: Table, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+    prices: engine.PriceMap, listed: Vec<str>,
+) -> Vec<ResolvedRow> {
+    let rows: Vec<ResolvedRow> = []
+    let seen: Map<str, bool> = Map.new()
+    let prefix: str = "tables.${t.id}."
+    for r in t.rows {
+        seen.insert(std.text.join(r.at.clone(), " "), true)
+        if !offered(t, r.at, limits) { continue }
+        let key: str = "$prefix${std.text.join(r.at.clone(), ".")}"
+        if price_of(key, r.price, r.on_request, t.charge, facts, prices) is .Some(price) {
+            rows.push(ResolvedRow { at: r.at.clone(), price: move price })
+        }
+    }
+    let ids: Vec<Map<str, bool>> = []
+    for k in t.keys {
+        let .Some(i) = find_step(doc.steps, k) else { return rows }
+        ids.push(doc.steps[i].ids.clone())
+    }
+    for key in listed {
+        if !key.starts_with(prefix) { continue }
+        let found: Vec<Vec<str>> = []
+        let chosen: Vec<str> = []
+        split_key(ids, 0, key[prefix.len()..].clone(), chosen, mut found)
+        for at in found {
+            if seen.contains(std.text.join(at.clone(), " ")) || !offered(t, at, limits) { continue }
+            if price_of(key, .None, false, t.charge, facts, prices) is .Some(price) {
+                rows.push(ResolvedRow { at: at.clone(), price: move price })
+            }
+        }
+    }
+    rows
+}
+
 /// The storefront tree of a document for one product and caller: the document's steps with the
 /// product's limits applied and prices as money in the caller's currency. Conditions are kept as
 /// written, so a browser can evaluate them; the server still decides. `market` is the code of the
-/// market `facts` and `prices` were resolved for.
+/// market `facts` and `prices` were resolved for. Rows include combinations only the catalogue
+/// prices and leave out those with a removed option. Fails when [[check_limits]] faults the limits.
 pub fn resolve(
     doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
     market: str,
-) -> ResolvedDoc {
+) -> ResolvedDoc fails { DocFault } {
+    let faults: Vec<engine.ProblemField> = check_limits(doc, limits)
+    if !faults.is_empty() { fail DocFault { faults: faults } }
+    let listed: Vec<str> = []
+    prices.keys.for_each { k, _ => listed.push(k.clone()) }
     let steps: Vec<ResolvedStep> = []
     for step in doc.steps { steps.push(step_of(step, limits, facts, prices)) }
     let tables: Vec<ResolvedTable> = []
     for t in doc.tables {
-        let rows: Vec<ResolvedRow> = []
-        for r in t.rows {
-            let key: str = "tables.${t.id}.${std.text.join(r.at.clone(), ".")}"
-            if price_of(key, r.price, r.on_request, t.charge, facts, prices) is .Some(price) {
-                rows.push(ResolvedRow { at: r.at.clone(), price: move price })
-            }
-        }
+        let rows: Vec<ResolvedRow> = rows_of(doc, t, limits, facts, prices, listed)
         tables.push(ResolvedTable {
             id: t.id.clone(),
             label: t.label.clone(),
