@@ -2,31 +2,36 @@ namespace cart.state
 
 
 /// One thing the shopper did that the server has not acknowledged.
-@derive(std.Json)
+@derive(Eq, std.Json)
 pub enum Intent {
     Add(NewLine)
-    /// `added` names a line still being added (the `seq` of that add); `quantity` is then the
-    /// change to it, not the final number.
-    Set { line: str, added: Option<i64>, quantity: i64 }
-    Remove { line: str }
+    /// The final number for a line.
+    Set { line: str, quantity: i64 }
+    /// The number the add `seq`, still in the air, should come to: its line has no id yet.
+    SetAdded { seq: i64, quantity: i64 }
+    Remove(str)
     Change(Field)
 }
 
 /// A queued intention.
-@derive(std.Json)
+@derive(Eq, std.Json)
 pub struct Queued {
+    /// Its number, and the end of its `Idempotency-Key`.
     pub seq: i64,
     pub intent: Intent,
+    /// Milliseconds of its first send. An intention once sent is never merged into.
+    pub sent_at: Option<i64> = .None,
 }
 
 /// The one request in the air.
 @derive(std.Json)
 pub struct Flight {
-    pub request: Request,
+    pub op: Op,
+    pub key: Option<str> = .None,
     /// The queued intention it carries.
     pub seq: Option<i64> = .None,
-    /// Times sent.
-    pub attempts: i64,
+    /// One per time sent; a reply to any of them that succeeded settles it.
+    pub tickets: Vec<i64>,
     /// Milliseconds.
     pub first_sent: i64,
     /// Milliseconds: the last send.
@@ -41,7 +46,7 @@ pub enum Paying {
     Idle
     /// A wallet sheet is open.
     Sheet
-    /// Pressed; the checkout is being sent.
+    /// Pressed; the checkout is waiting to be sent or in the air.
     Sent(PayPress)
     /// The order is made and the provider has it.
     Order(str)
@@ -56,8 +61,10 @@ pub struct State {
     pub cart_id: Option<str> = .None,
     /// The last cart the server showed.
     pub server: Option<cart.types.Cart> = .None,
-    /// The last facts it gave for working out amounts.
-    pub pricing: Option<Pricing> = .None,
+    /// Milliseconds: when `server` came.
+    pub seen_at: i64,
+    /// The server said the amounts held are old; nothing is worked out until a cart comes.
+    pub old_facts: bool,
     pub queue: Vec<Queued> = [],
     pub flight: Option<Flight> = .None,
     pub paying: Paying,
@@ -73,20 +80,40 @@ pub struct State {
     pub doubt_at: Option<i64> = .None,
     /// Waiting for the shopper to sign in: nothing is written.
     pub held: bool,
-    /// Numbers for intentions, keys and tickets.
+    /// The page was loaded again because a reply could not be read.
+    pub reloaded: bool,
+    /// A reply could not be read: nothing more is taken.
+    pub broken: bool,
+    /// Numbers for intentions and tickets.
     pub next: i64,
 }
 
-/// A machine for a shopper who has `cart_id` (or none yet). Follow with a `Tick`, then `Refresh`.
-pub fn State.new(nonce: str, move cart_id: Option<str>) -> State {
+/// A machine for a shopper who has `cart_id` (or none yet); `reloaded` as `Effect.Reload` says.
+/// Follow with a `Tick`.
+pub fn State.new(nonce: str, move cart_id: Option<str>, reloaded: bool) -> State {
     State {
         nonce: nonce.clone(),
         read_wanted: cart_id.is_some(),
         cart_id: cart_id,
         paying: .Idle,
         now: 0,
+        seen_at: 0,
+        old_facts: false,
         online: true,
         held: false,
+        reloaded: reloaded,
+        broken: false,
         next: 1,
     }
+}
+
+fn State.number(mut s: State) -> i64 {
+    let n: i64 = s.next
+    s.next = n + 1
+    n
+}
+
+/// True when the server has everything the shopper did.
+pub fn saved(s: State) -> bool {
+    s.queue.is_empty() && s.flight.is_none() && !s.read_wanted && s.reopen_wanted.is_none()
 }

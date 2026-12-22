@@ -1,0 +1,302 @@
+/// Random walks: a shopper presses while the network misbehaves. A failure names its seed.
+/// For the long run, set `WALKS` to 1000000 and run with `--release`.
+namespace cart.state
+
+const WALKS: u64 = 300
+
+struct Walk {
+    state: State,
+    server: ModelServer,
+    requests: Vec<Request>,
+    replies: Vec<(i64, Reply)>,
+    now: i64,
+    /// What the shopper asked for, by sku, when nobody else touches the cart.
+    wanted: Vec<i64>,
+    wanted_code: bool,
+    wanted_note: Option<str>,
+    /// The last press of "pay".
+    pressed: Option<i64>,
+    /// The effects of the last event said something, so the press was not taken.
+    said: bool,
+    /// The first rule found broken.
+    fault: str,
+}
+
+fn walk_must(mut w: Walk, holds: bool, rule: str) {
+    if !holds && w.fault.is_empty() { w.fault = rule.clone() }
+}
+
+fn sku_name(i: u64) -> str {
+    match i { 0 => "a", 1 => "b", _ => "c" }
+}
+
+fn walk_event(mut w: Walk, move event: Event) {
+    let (next, effects) = step(w.state.clone(), event)
+    w.state = next
+    w.said = false
+    for effect in effects {
+        match effect {
+            .Send(request) => { w.requests.push(request.clone()) },
+            .Say(_) => { w.said = true },
+            .Pay(order) => {
+                let amount: i64 = match order.order.totals.total {
+                    .Some(money) => money.amount,
+                    .None => -1,
+                }
+                walk_must(mut w, w.pressed == .Some(amount), "an order for an amount that was not on screen")
+            },
+            _ => {},
+        }
+    }
+}
+
+/// The sku of a shown line.
+fn walk_sku(mut w: Walk, id: str) -> u64 {
+    if w.state.server is .Some(cart) {
+        for line in cart.lines {
+            if line.id == id { return if line.sku == .Some("a") { 0 } else if line.sku == .Some("b") { 1 } else { 2 } }
+        }
+    }
+    walk_must(mut w, false, "no line $id")
+    0
+}
+
+fn walk_adding(view: Shown, sku: u64) -> i64 {
+    let n: i64 = 0
+    for add in view.adding {
+        if add.item.sku == .Some(sku_name(sku)) { n += add.item.quantity }
+    }
+    n
+}
+
+fn walk_press(mut w: Walk, mut t: std.Tape, chaos: bool) {
+    let view = shown(w.state)
+    let lines: u64 = view.lines.len()
+    let adds: u64 = view.adding.len()
+    match t.pick(10) {
+        0 | 1 | 2 => {
+            let sku: u64 = t.pick(3)
+            let quantity: i64 = 1 + t.pick(3).to_i64()
+            let name: str = if chaos && t.pick(12) == 0 { "x" } else { sku_name(sku) }
+            walk_event(mut w, .Add(NewLine { sku: .Some(name.clone()), quantity: quantity }))
+            if !w.said && name != "x" { w.wanted[sku] += quantity }
+        },
+        3 | 4 => {
+            if lines == 0 { return }
+            let i: u64 = t.pick(lines)
+            if view.lines[i].quantity == 0 { return }
+            let id: str = view.lines[i].id.clone()
+            let sku: u64 = walk_sku(mut w, id)
+            let quantity: i64 = 1 + t.pick(7).to_i64()
+            walk_event(mut w, .SetQuantity { line: id, quantity: quantity })
+            if !w.said { w.wanted[sku] = quantity + walk_adding(view, sku) }
+        },
+        5 => {
+            if lines == 0 { return }
+            let i: u64 = t.pick(lines)
+            if view.lines[i].quantity == 0 { return }
+            let id: str = view.lines[i].id.clone()
+            let sku: u64 = walk_sku(mut w, id)
+            walk_event(mut w, .Remove(id))
+            if !w.said { w.wanted[sku] = walk_adding(view, sku) }
+        },
+        6 => {
+            if adds == 0 { return }
+            let i: u64 = t.pick(adds)
+            let id: str = view.adding[i].id.clone()
+            let had: i64 = view.adding[i].item.quantity
+            let sku: str = view.adding[i].item.sku ?? "a"
+            let now: i64 = t.pick(4).to_i64()
+            if now == 0 { walk_event(mut w, .Remove(id)) } else { walk_event(mut w, .SetQuantity { line: id, quantity: now }) }
+            // 0 by the stepper only asks.
+            if !w.said && sku != "x" {
+                let at: u64 = if sku == "a" { 0 } else if sku == "b" { 1 } else { 2 }
+                w.wanted[at] += now - had
+            }
+        },
+        7 => {
+            let on: bool = t.pick(2) == 0
+            walk_event(mut w, .Change(if on { .AddCode("TEN") } else { .RemoveCode("TEN") }))
+            if !w.said { w.wanted_code = on }
+        },
+        8 => {
+            let text: str = "n${t.pick(3)}"
+            walk_event(mut w, .Change(.Note(text.clone())))
+            if !w.said { w.wanted_note = .Some(text) }
+        },
+        _ => {
+            if view.total is .Is(total) {
+                if view.lines.len() == 0 { return }
+                w.pressed = .Some(total)
+                walk_event(mut w, .Pay(PayPress { shown_total: total }))
+            }
+        },
+    }
+}
+
+/// Someone else: another tab, staff, a price change.
+fn walk_elsewhere(mut w: Walk, mut t: std.Tape) {
+    if w.server.carts.len() == 0 { return }
+    let at: u64 = w.server.carts.len() - 1
+    match t.pick(5) {
+        0 => {
+            if w.server.carts[at].order.is_some() || w.server.carts[at].paid { return }
+            let _ = model_add(mut w.server, at, [NewLine { sku: .Some("c"), quantity: 1 }])
+            w.server.carts[at].version += 1
+        },
+        1 => {
+            if w.server.carts[at].order.is_some() || w.server.carts[at].paid || w.server.carts[at].lines.len() == 0 { return }
+            let _ = try w.server.carts[at].lines.remove(0)
+            w.server.carts[at].version += 1
+        },
+        2 => { w.server.dearer += 100 },
+        3 => {
+            if w.server.carts[at].order.is_some() { w.server.carts[at].paid = true }
+        },
+        _ => {
+            if w.state.cart_id.is_some() { walk_event(mut w, .Refresh) }
+        },
+    }
+}
+
+fn walk_deliver(mut w: Walk, i: u64) {
+    let .Ok(reply) = try w.replies.remove(i) else { return }
+    walk_event(mut w, .Reply { ticket: reply.0, reply: reply.1.clone() })
+}
+
+fn walk_serve(mut w: Walk, i: u64) {
+    let .Ok(request) = try w.requests.remove(i) else { return }
+    let reply = model_serve(mut w.server, request)
+    w.replies.push((request.ticket, reply))
+}
+
+fn walk_tick(mut w: Walk, by: i64) {
+    w.now += by
+    walk_event(mut w, .Tick(w.now))
+}
+
+/// What must hold after every event.
+fn walk_check(mut w: Walk, chaos: bool) {
+    let view = shown(w.state)
+    if chaos { return }
+    if w.state.server.is_none() { return }
+    if view.total is .Is(total) {
+        let lines: Vec<(str, i64)> = [("a", w.wanted[0]), ("b", w.wanted[1]), ("c", w.wanted[2])]
+        walk_must(mut w, total == model_total(lines, w.wanted_code, 0), "a total the server would not give")
+    }
+}
+
+fn walk_at_rest(mut w: Walk, chaos: bool) {
+    walk_event(mut w, .Online(true))
+    for _ in 0..400 {
+        if w.state.paying is .Order(_) { walk_event(mut w, .PaymentEnded) }
+        while w.requests.len() > 0 {
+            walk_serve(mut w, 0)
+        }
+        while w.replies.len() > 0 {
+            walk_deliver(mut w, 0)
+            walk_check(mut w, chaos)
+        }
+        if saved(w.state) && w.state.doubt_at.is_none() && w.requests.len() == 0 { break }
+        walk_tick(mut w, 31000)
+    }
+    walk_must(mut w, saved(w.state), "never came to rest")
+    walk_event(mut w, .Refresh)
+    while w.requests.len() > 0 {
+        walk_serve(mut w, 0)
+        while w.replies.len() > 0 {
+            walk_deliver(mut w, 0)
+        }
+    }
+    let .Some(id) = w.state.cart_id.clone() else {
+        if !chaos { walk_must(mut w, w.wanted[0] + w.wanted[1] + w.wanted[2] == 0, "presses without a cart") }
+        return
+    }
+    let .Some(at) = model_find(w.server, id) else {
+        walk_must(mut w, false, "holds a cart the server has not")
+        return
+    }
+    let server = model_view(w.server, at)
+    let same: bool = match w.state.server {
+        .Some(held) => held == server,
+        .None => false,
+    }
+    walk_must(mut w, same, "at rest the state is not the server's")
+    if chaos { return }
+    let got: Vec<i64> = [0, 0, 0]
+    for line in w.server.carts[at].lines {
+        got[if line.sku == "a" { 0 } else if line.sku == "b" { 1 } else { 2 }] += line.quantity
+    }
+    walk_must(mut w, got[0] == w.wanted[0] && got[1] == w.wanted[1] && got[2] == w.wanted[2], "a press lost or done twice: ${got[0]} ${got[1]} ${got[2]} for ${w.wanted[0]} ${w.wanted[1]} ${w.wanted[2]}")
+    walk_must(mut w, w.server.carts[at].code == w.wanted_code, "the code press was lost")
+    walk_must(mut w, w.server.carts[at].note == w.wanted_note, "the note press was lost")
+}
+
+/// Empty, or the rule broken and its seed.
+fn walk(seed: u64, chaos: bool, steps: u64) -> str {
+    let t = std.tape.fresh(seed)
+    let w = Walk {
+        state: State.new("nonce-0123456789", .None, false),
+        server: model_server(if chaos { 8 } else { 0 }),
+        requests: [],
+        replies: [],
+        now: 0,
+        wanted: [0, 0, 0],
+        wanted_code: false,
+        wanted_note: .None,
+        pressed: .None,
+        said: false,
+        fault: "",
+    }
+    walk_tick(mut w, 1000)
+    for _ in 0..steps {
+        match t.pick(12) {
+            0 | 1 | 2 => { walk_press(mut w, mut t, chaos) },
+            3 | 4 => { if w.requests.len() > 0 { walk_serve(mut w, t.pick(w.requests.len())) } },
+            5 | 6 => { if w.replies.len() > 0 { walk_deliver(mut w, t.pick(w.replies.len())) } },
+            7 => { walk_tick(mut w, 1 + t.pick(40000).to_i64()) },
+            8 => {
+                // A request is lost, or its reply: the runner may say so or stay silent.
+                if t.pick(2) == 0 && w.requests.len() > 0 {
+                    let .Ok(lost) = try w.requests.remove(t.pick(w.requests.len())) else { continue }
+                    if t.pick(2) == 0 { w.replies.push((lost.ticket, .Unreached)) }
+                } else if w.replies.len() > 0 {
+                    let .Ok(lost) = try w.replies.remove(t.pick(w.replies.len())) else { continue }
+                    if t.pick(2) == 0 { w.replies.push((lost.0, .Unreached)) }
+                }
+            },
+            9 => {
+                // Repeated by the network, or given up on by the runner while still on the way.
+                if w.requests.len() > 0 {
+                    let i: u64 = t.pick(w.requests.len())
+                    let copy = w.requests[i].clone()
+                    if t.pick(2) == 0 { w.requests.push(copy) } else { w.replies.push((copy.ticket, .Unreached)) }
+                }
+            },
+            10 => { walk_event(mut w, .Online(t.pick(3) != 0)) },
+            _ => {
+                if chaos { walk_elsewhere(mut w, mut t) }
+                else if w.state.paying is .Order(_) && t.pick(2) == 0 {
+                    walk_event(mut w, .PaymentEnded)
+                }
+            },
+        }
+        walk_check(mut w, chaos)
+    }
+    walk_at_rest(mut w, chaos)
+    if w.fault.is_empty() { "" } else { "seed $seed: ${w.fault}" }
+}
+
+test "no press is lost or done twice and no total is invented, on a bad network" {
+    for seed in 1u64..WALKS + 1 {
+        let fault: str = walk(seed, false, 60)
+        assert fault == ""
+    }
+}
+
+test "the state comes to the server's with others at the cart too" {
+    for seed in 1u64..WALKS + 1 {
+        let fault: str = walk(seed, true, 60)
+        assert fault == ""
+    }
+}
