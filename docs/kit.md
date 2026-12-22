@@ -393,6 +393,62 @@ validate, so check the value in `logic`.
   `size + 1` rows ordered by the cursor's key.
 - Tokens: `kit.new_token("sk")`, stored only as `kit.hash(token)`; signatures: `kit.hmac`.
 
+## Texts in other languages
+
+Every text a shopper reads goes through one overlay (contract section 14). Read the rows in the
+store's own language, then ask for their translations once:
+
+```blood
+pub fn text.overlay(store: str, kind: text.Kind, ids: Vec<str>, locale: str) -> text.Texts
+    needs { sql.Db } fails { sql.Error }
+pub fn text.overlay_paths(store: str, kind: text.Kind, ids: Vec<str>, locale: str, paths: Vec<str>)
+    -> text.Texts needs { sql.Db } fails { sql.Error }
+pub fn text.Texts.pick(t: text.Texts, id: str, path: str, own: str) -> str
+pub fn text.Texts.pick_opt(t: text.Texts, id: str, path: str, own: Option<str>) -> Option<str>
+```
+
+```blood
+    // `rows` came from the domain's own query; `locale` is the caller's.
+    let ids: Vec<str> = []
+    for row in rows { ids.push(row.id.clone()) }
+    let texts = text.overlay(store, text.Kind.Product, ids, locale)?
+    for row in rows {
+        out.push(Card {
+            id: row.id.clone(),
+            title: texts.pick(row.id, "title", row.title),
+            subtitle: texts.pick_opt(row.id, "subtitle", row.subtitle),
+        })
+    }
+```
+
+A list that does not show every text asks for the paths it shows, with `overlay_paths`
+(`["title", "subtitle"]`): for 48 products with 10 KB of French each the whole read costs about
+7 ms and the two paths far less.
+
+It is one query whatever the number of ids, and none when `locale` or `ids` is empty. Each path
+falls back by itself: `fr-CA`, then `fr`, then the store's text. In the store's own language the
+store's text always wins. Call it once per kind, not once per row.
+
+The overlay compares the asked locale with `store.locale` as written, so whoever writes
+`store.locale` (and a storefront's `locales`) stores `text.canonical_locale(tag)`.
+
+| Kind | `id` is | Paths |
+|---|---|---|
+| `Product` | product ID | `title`, `subtitle`, `description`, `seo.title`, `seo.description`, `content.<key>`, `options.<code>.label`, `options.<code>.values.<code>.label`, `media.<media id>.alt`, `limits.unavailable_steps.<step>`, `limits.unavailable_options.<step>.<option>` |
+| `Collection` | collection ID | `title`, `description`, `seo.title`, `seo.description`, `content.<key>` |
+| `Attribute` | attribute ID | `label`, `unit`, and for `choice` and `multi_choice` `values.<value>`; the value stays what is filtered by |
+| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
+| `Page` | page ID | `title`, `summary`, `body_markdown`, `seo.title`, `seo.description` |
+| `Menu` | menu ID | what `text.menu_label_paths(urls)` gives for the url of every item in reading order: `items.<url>.label`, the second of one url `items.<url>~2.label`. Never build it by hand |
+| `Discount` | discount ID | `title` |
+| `ShippingRate` | `<zone ID>/<rate code>`, the same for each currency's row | `name`, `description` |
+| `Storefront` | storefront ID | `name` |
+
+What the shop itself says to a shopper is not a translation: it comes from the catalogues
+`src/text/en.blood`, `fr.blood` and `de.blood`. `text.say(locale, key) -> Option<str>` gives the
+closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
+`blood test` names what a catalogue lacks.
+
 ## Traps
 
 - **A panic or failed overflow check in a handler stops the whole process.** Postgres rolls the
