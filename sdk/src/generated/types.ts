@@ -365,6 +365,529 @@ export interface TranslationInput {
   fields: Record<string, string>;
 }
 
+/** What a page is for. */
+export type PageKind = "page" | "guide" | "faq" | "policy";
+
+/** A page in a list, without its body. */
+export interface PageCard {
+  /**
+   * The last part of its address.
+   * @example "delivery"
+   */
+  handle: string;
+  /** What the page is for. */
+  kind: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary: string | null;
+  /**
+   * When it was published.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at: string | null;
+  /**
+   * When it last changed.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+export interface PageCardList {
+  data: PageCard[];
+  page: PageInfo;
+}
+
+/** What search engines are told. */
+export interface PageSeo {
+  /**
+   * The title of the browser tab and the search result.
+   * @example "Delivery times and costs"
+   */
+  title: string | null;
+  /**
+   * The text under the search result.
+   * @example "When your order arrives."
+   */
+  description: string | null;
+}
+
+/** What search engines are told. */
+export interface PageSeoInput {
+  /**
+   * The title of the browser tab and the search result.
+   * @example "Delivery times and costs"
+   */
+  title?: string | null;
+  /**
+   * The text under the search result.
+   * @example "When your order arrives."
+   */
+  description?: string | null;
+}
+
+/** A page as a storefront shows it. */
+export interface ContentPage {
+  /**
+   * The last part of its address.
+   * @example "delivery"
+   */
+  handle: string;
+  /** What the page is for. */
+  kind: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary: string | null;
+  /**
+   * Markdown, as stored.
+   * @example "We post **every weekday**."
+   */
+  body_markdown: string;
+  /**
+   * The page's own blocks, as stored.
+   * @example []
+   */
+  sections: JsonValue;
+  /** What search engines are told. */
+  seo: PageSeo;
+  /**
+   * When it was published.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at: string | null;
+  /**
+   * When it last changed.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+/** What a menu entry points at. */
+export type LinkKind = "product" | "collection" | "page" | "path" | "external";
+
+/** One entry of a menu as it is read. */
+export interface MenuEntry {
+  /**
+   * The words of the link.
+   * @example "Delivery"
+   */
+  label: string;
+  /**
+   * Where it goes.
+   * @example "/pages/delivery"
+   */
+  url: string;
+  /** What `url` points at. */
+  kind: LinkKind;
+  /**
+   * The handle of that product, collection or page.
+   * @example "delivery"
+   */
+  handle: string | null;
+  /** Entries under this one. */
+  items: MenuEntry[];
+}
+
+/** A menu as a storefront shows it. */
+export interface Menu {
+  /**
+   * The menu's name in code.
+   * @example "main"
+   */
+  handle: string;
+  /** The top level, in order. */
+  items: MenuEntry[];
+}
+
+/** Where the visitor goes. */
+export interface RedirectTarget {
+  /**
+   * The address to send the visitor to, with the query.
+   * @example "/pages/delivery?utm_source=mail"
+   */
+  to_path: string;
+  /**
+   * The status to answer with: 302 when any step is temporary.
+   * @example 301
+   */
+  code: number;
+}
+
+/** The score of a product over its published reviews. */
+export interface Rating {
+  /**
+   * How many published reviews.
+   * @example 12
+   */
+  count: number;
+  /**
+   * Their average with two decimals; none without reviews.
+   * @example "4.50"
+   */
+  average: string | null;
+}
+
+/** A review waits as `pending` until staff publish or hide it. */
+export type ReviewStatus = "pending" | "published" | "hidden";
+
+/** A customer's review. It carries no email and no surname. */
+export interface Review {
+  /**
+   * The review.
+   * @example "rev_0a1b"
+   */
+  id: string;
+  /**
+   * The name shown with it.
+   * @example "Sam"
+   */
+  author: string;
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body: string;
+  /**
+   * Whether an order shows that the reviewer bought the product.
+   * @example true
+   */
+  verified: boolean;
+  /** Where it is in moderation. */
+  status: ReviewStatus;
+  /**
+   * When it was written.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+/** The list envelope with the product's score. */
+export interface ReviewList {
+  /** Count and average of all published reviews, not only this page. */
+  rating: Rating;
+  /** Newest first. */
+  data: Review[];
+  /** Where the next page starts. */
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/products/{handle}/reviews`. */
+export interface ReviewInput {
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title?: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body?: string;
+  /**
+   * The name to show; left out, the customer's first name. No email address, no surname.
+   * @example "Sam"
+   */
+  author?: string | null;
+}
+
+/** A draft is seen by staff only. */
+export type PageStatus = "draft" | "published";
+
+/** A page as stored. */
+export interface AdminPage {
+  /**
+   * The last part of its address.
+   * @example "delivery"
+   */
+  handle: string;
+  /**
+   * The storefront it belongs to; none for every storefront.
+   * @example "main"
+   */
+  storefront: string | null;
+  /** What the page is for. */
+  kind: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary: string | null;
+  /**
+   * Markdown, as stored.
+   * @example "We post **every weekday**."
+   */
+  body_markdown: string;
+  /**
+   * The page's own blocks, as stored.
+   * @example []
+   */
+  sections: JsonValue;
+  /** What search engines are told. */
+  seo: PageSeo;
+  /** Draft or published. */
+  status: PageStatus;
+  /**
+   * When it was published.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at: string | null;
+  /**
+   * When it last changed.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+export interface AdminPageList {
+  data: AdminPage[];
+  page: PageInfo;
+}
+
+/** The whole page: what is left out takes its default. */
+export interface PageInput {
+  /** What the page is for. */
+  kind?: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary?: string | null;
+  /**
+   * Markdown.
+   * @example "We post **every weekday**."
+   */
+  body_markdown?: string;
+  /**
+   * A list of the page's own blocks, kept as written.
+   * @example []
+   */
+  sections?: JsonValue;
+  /** What search engines are told. */
+  seo?: PageSeoInput;
+  /** Draft or published. */
+  status?: PageStatus;
+  /**
+   * When it was published; left out, the first publication's time is kept.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at?: string | null;
+}
+
+/** A link to something that does not exist (yet). */
+export interface LinkWarning {
+  /**
+   * Which entry.
+   * @example "items[0].url"
+   */
+  path: string;
+  /**
+   * Its address.
+   * @example "/pages/delivery"
+   */
+  url: string;
+  /**
+   * What is missing.
+   * @example "No page has this handle."
+   */
+  message: string;
+}
+
+/** A menu as stored. */
+export interface AdminMenu {
+  /**
+   * The menu's name in code.
+   * @example "main"
+   */
+  handle: string;
+  /**
+   * The storefront it belongs to; none for every storefront.
+   * @example "main"
+   */
+  storefront: string | null;
+  /** The top level, in order. */
+  items: MenuEntry[];
+  /** Links that lead nowhere now. */
+  warnings: LinkWarning[];
+}
+
+export interface AdminMenuList {
+  data: AdminMenu[];
+  page: PageInfo;
+}
+
+/** One entry of a menu as it is written. */
+export interface MenuLink {
+  /**
+   * The words of the link.
+   * @example "Delivery"
+   */
+  label: string;
+  /**
+   * A path of the shop, such as `/pages/delivery`, or an `https://` address.
+   * @example "/pages/delivery"
+   */
+  url: string;
+  /** Entries under this one, three levels at most. */
+  items?: MenuLink[];
+}
+
+/** The body of `PUT /v1/admin/menus/{handle}`. */
+export interface MenuInput {
+  /** The top level, in order. */
+  items: MenuLink[];
+}
+
+/** An old path and where it goes. */
+export interface Redirect {
+  /**
+   * The old path, without query or trailing slash.
+   * @example "/help/delivery"
+   */
+  from_path: string;
+  /**
+   * Where it goes.
+   * @example "/pages/delivery"
+   */
+  to_path: string;
+  /**
+   * 301 (moved for good) or 302 (for now).
+   * @example 301
+   */
+  code: number;
+  /**
+   * The storefront it belongs to; none for every storefront.
+   * @example "main"
+   */
+  storefront: string | null;
+}
+
+export interface RedirectList {
+  data: Redirect[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/redirects`. */
+export interface RedirectInput {
+  /**
+   * The old path. It also catches every path under it that has no redirect of its own.
+   * @example "/help/delivery"
+   */
+  from_path: string;
+  /**
+   * A path of the shop or an `https://` address.
+   * @example "/pages/delivery"
+   */
+  to_path: string;
+  /**
+   * 301 or 302.
+   * @example 301
+   */
+  code?: number;
+}
+
+/** A review as staff see it. */
+export interface AdminReview {
+  /**
+   * The review.
+   * @example "rev_0a1b"
+   */
+  id: string;
+  /**
+   * The product's handle.
+   * @example "aviator"
+   */
+  product: string;
+  /**
+   * Who wrote it.
+   * @example "cus_0a1b"
+   */
+  customer_id: string | null;
+  /**
+   * The name shown with it.
+   * @example "Sam"
+   */
+  author: string;
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body: string;
+  /**
+   * Whether an order shows that the reviewer bought the product.
+   * @example true
+   */
+  verified: boolean;
+  /** Where it is in moderation. */
+  status: ReviewStatus;
+  /**
+   * When it was written.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface AdminReviewList {
+  data: AdminReview[];
+  page: PageInfo;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

@@ -1,0 +1,86 @@
+/// Rules of pages, menus, redirects and reviews.
+namespace content
+
+priv fn paths_of(faults: Vec<kit.FieldError>) -> str {
+    let out: str = ""
+    for f in faults {
+        out.push(f.path)
+        out.push(";")
+    }
+    out
+}
+
+priv fn to(from: str, target: str, code: i64) -> RedirectInput {
+    RedirectInput { from_path: from.clone(), to_path: target.clone(), code }
+}
+
+test "a redirect path has no query and no trailing slash, and one spelling" {
+    assert redirect_path("/a/b/?x=1#f") == "/a/b"
+    assert redirect_path("/a//") == "/a"
+    assert redirect_path("/") == "/"
+    assert redirect_path("/a b") == "/a%20b"
+    assert redirect_path("/a%2fb%20c") == "/a%2Fb%20c"
+    assert redirect_path("/100%") == "/100%25"
+}
+
+test "the visitor's query is kept and the target's own parameters win" {
+    assert with_query("/new", "") == "/new"
+    assert with_query("/new", "a=1&b=2") == "/new?a=1&b=2"
+    assert with_query("/new?a=9#top", "a=1&b=2&c") == "/new?a=9&b=2&c#top"
+    assert with_query("https://x.example/p#top", "q=a b") == "https://x.example/p?q=a%20b#top"
+    assert query_of("/a?x=1#y?z") == "x=1"
+    assert query_of("/a#y?z") == ""
+}
+
+test "a redirect names every bad field" {
+    assert paths_of(redirect_faults(to("/a", "/b", 301))) == ""
+    assert paths_of(redirect_faults(to("//evil.example", "http://x.example", 308))) == "from_path;to_path;code;"
+    assert paths_of(redirect_faults(to("/a?x=1", "//evil.example", 302))) == "from_path;to_path;"
+    assert paths_of(redirect_faults(to("/a", "/b\r\nX: 1", 302))) == "to_path;"
+}
+
+priv fn link(label: str, url: str, move items: Vec<MenuLink>) -> MenuLink {
+    MenuLink { label: label.clone(), url: url.clone(), items }
+}
+
+test "menu entries are read parent first and stop at three levels" {
+    let deep: Vec<MenuLink> = [link("a", "/a", [link("b", "/b", [link("c", "/c", [])])]), link("d", "/d", [])]
+    let (flat, faults) = menu_links("main", deep)
+    assert faults.len() == 0u64
+    assert flat.len() == 4u64
+    assert flat[2u64].at == "items[0].items[0].items[0]"
+    assert flat[3u64].url == "/d"
+    let built = menu_entries(deep, ["A", "B", "C", "D"])
+    assert built[0u64].items[0u64].items[0u64].label == "C"
+    assert built[1u64].label == "D"
+    let (_, too_deep) = menu_links("main", [link("a", "/a", [link("b", "/b", [link("c", "/c", [link("d", "", [])])])])])
+    assert paths_of(too_deep) == "items[0].items[0].items[0].items;"
+}
+
+test "a menu address says what it points at" {
+    let (kind, handle) = link_target("/products/aviator/?x=1")
+    assert kind == LinkKind.Product
+    assert (handle ?? "") == "aviator"
+    let (other, none) = link_target("/pages/a/b")
+    assert other == LinkKind.Path
+    assert none == .None
+    let (outside, _) = link_target("https://x.example/pages/a")
+    assert outside == LinkKind.External
+}
+
+test "a review shows no email address and no surname" {
+    assert shown_name("Sam", "Smith") == "Sam"
+    assert shown_name("sam@x.example", "Smith") == "Customer"
+    assert shown_name("Sam Smith", "smith") == "Customer"
+    assert shown_name("", "") == "Customer"
+    let bad = ReviewInput { rating: 6, author: .Some("S. SMITH") }
+    assert paths_of(review_faults(bad, "Smith")) == "rating;author;"
+    assert paths_of(review_faults(ReviewInput { rating: 5, author: .Some("Sam") }, "Smith")) == ""
+    assert paths_of(review_faults(ReviewInput { rating: 5, author: .Some("a@b.c") }, "")) == "author;"
+}
+
+test "an average has two decimals" {
+    assert average_text(450) == "4.50"
+    assert average_text(305) == "3.05"
+    assert average_text(500) == "5.00"
+}

@@ -1,0 +1,299 @@
+/// Rules of the content domain: values in, values out.
+namespace content
+
+priv fn part(text: str, from: u64, to: u64) -> str {
+    let bytes: [u8] = text
+    std.bytes.to_str(bytes[from..to]) ?? ""
+}
+
+priv fn index_of(text: str, a: u8, b: u8) -> u64 {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        if bytes[i] == a || bytes[i] == b { return i }
+    }
+    bytes.len
+}
+
+priv fn upper_hex(c: u8) -> u8 { if c >= 'a' && c <= 'f' { c - 32u8 } else { c } }
+
+priv fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+priv fn unsafe_byte(c: u8) -> bool {
+    c <= ' ' || c >= 127u8 || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}'
+}
+
+/// One spelling for an address: what may not stand in one is percent-encoded, and the digits of an
+/// escape already there are upper case. So `/a b`, `/a%20b` are one path.
+pub fn encoded(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let c = bytes[i]
+        if c == '%' && i + 2u64 < bytes.len && is_hex(bytes[i + 1u64]) && is_hex(bytes[i + 2u64]) {
+            out.push(c)
+            out.push(upper_hex(bytes[i + 1u64]))
+            out.push(upper_hex(bytes[i + 2u64]))
+            i += 3u64
+            continue
+        }
+        if unsafe_byte(c) || c == '%' {
+            out.push('%')
+            out.push(upper_hex(std.enc.hex_digit_lower(c.to_u64() >> 4u64)))
+            out.push(upper_hex(std.enc.hex_digit_lower(c.to_u64() & 15u64)))
+        } else {
+            out.push(c)
+        }
+        i += 1u64
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// The path a redirect is stored and looked up under: no query, no fragment, no trailing slash.
+pub fn redirect_path(text: str) -> str {
+    let end = index_of(text, '?', '#')
+    let bytes: [u8] = text
+    let to = end
+    while to > 1u64 && bytes[to - 1u64] == '/' { to -= 1u64 }
+    encoded(part(text, 0u64, to))
+}
+
+/// The query of an address, without `?`; empty without one.
+pub fn query_of(address: str) -> str {
+    let bytes: [u8] = address
+    let hash = index_of(address, '#', '#')
+    let head = part(address, 0u64, hash)
+    let mark = index_of(head, '?', '?')
+    if mark >= hash { return "" }
+    part(address, mark + 1u64, hash)
+}
+
+priv fn name_of(pair: str) -> str { part(pair, 0u64, index_of(pair, '=', '=')) }
+
+/// `target` with the parameters of `carried` added, those `target` already names left out.
+pub fn with_query(target: str, carried: str) -> str {
+    let bytes: [u8] = target
+    let hash = index_of(target, '#', '#')
+    let head = part(target, 0u64, hash)
+    let base = part(head, 0u64, index_of(head, '?', '?'))
+    let own = query_of(target)
+    let names: Vec<str> = []
+    for pair in own.split("&") { names.push(name_of(pair)) }
+    let query: str = own.clone()
+    for pair in carried.split("&") {
+        let p: str = pair.clone()
+        if p.len() == 0u64 || names.contains(name_of(p)) { continue }
+        if query.len() > 0u64 { query.push("&") }
+        query.push(encoded(p))
+    }
+    let out: str = base.clone()
+    if query.len() > 0u64 {
+        out.push("?")
+        out.push(query)
+    }
+    out.push(part(target, hash, bytes.len))
+    out
+}
+
+/// A path of the shop: one leading `/`, so never another site's `//host`.
+pub fn shop_path(url: str) -> bool {
+    url.starts_with("/") && !url.starts_with("//") && !url.starts_with("/\\")
+}
+
+priv fn has_control(text: str) -> bool {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        if bytes[i] < ' ' || bytes[i] == 127u8 { return true }
+    }
+    false
+}
+
+/// A path of the shop or an absolute https address.
+pub fn link_url(url: str) -> bool {
+    !has_control(url) && url.len() <= 2000u64 && (shop_path(url) || (url.starts_with("https://") && url.len() > 8u64))
+}
+
+/// What may be a page's or menu's handle.
+pub fn handle_text(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len == 0u64 || bytes.len > 128u64 { return false }
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+/// Every refused field of a redirect.
+pub fn redirect_faults(input: RedirectInput) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    let from = input.from_path
+    if !shop_path(from) || has_control(from) || from.len() > 2000u64 {
+        faults.push(kit.field_error("from_path", "invalid", "Use a path that starts with one /."))
+    } else if index_of(from, '?', '#') < from.len() {
+        faults.push(kit.field_error("from_path", "invalid", "Leave out the query and fragment: paths are matched without them."))
+    }
+    if !link_url(input.to_path) {
+        faults.push(kit.field_error("to_path", "invalid", "Use a path of the shop or an https address."))
+    }
+    if input.code != 301 && input.code != 302 {
+        faults.push(kit.field_error("code", "invalid", "Use 301 or 302."))
+    }
+    faults
+}
+
+/// Every refused field of a page.
+pub fn page_faults(handle: str, input: PageInput) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    if !handle_text(handle) {
+        faults.push(kit.field_error("handle", "invalid", "Use up to 128 of a-z, 0-9, - and _."))
+    }
+    if input.title.len() == 0u64 {
+        faults.push(kit.field_error("title", "required", "Give the page a title."))
+    }
+    if input.sections is .Some(sections) && !sections.text.trim().starts_with("[") {
+        faults.push(kit.field_error("sections", "invalid", "Use a list."))
+    }
+    faults
+}
+
+/// A link with the number of entries directly and indirectly under it left to the caller.
+pub struct FlatLink {
+    pub at: str,
+    pub url: str,
+}
+
+priv fn walk_links(items: Vec<MenuLink>, prefix: str, depth: u64, mut out: Vec<FlatLink>, mut faults: Vec<kit.FieldError>) {
+    let i: u64 = 0u64
+    for item in items {
+        let at: str = "${prefix}items[$i]"
+        if item.label.len() == 0u64 {
+            faults.push(kit.field_error("$at.label", "required", "Give the entry its words."))
+        }
+        if !link_url(item.url) {
+            faults.push(kit.field_error("$at.url", "invalid", "Use a path of the shop or an https address."))
+        }
+        out.push(FlatLink { at: at.clone(), url: item.url.clone() })
+        if item.items.len() > 0u64 {
+            if depth >= 3u64 {
+                faults.push(kit.field_error("$at.items", "invalid", "A menu has three levels at most."))
+            } else {
+                walk_links(item.items, "$at.", depth + 1u64, mut out, mut faults)
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Every entry in reading order (an entry, then those under it, then the next), with where it is
+/// in the document, and every refused field.
+pub fn menu_links(handle: str, items: Vec<MenuLink>) -> (Vec<FlatLink>, Vec<kit.FieldError>) {
+    let out: Vec<FlatLink> = []
+    let faults: Vec<kit.FieldError> = []
+    if !handle_text(handle) {
+        faults.push(kit.field_error("handle", "invalid", "Use up to 128 of a-z, 0-9, - and _."))
+    }
+    walk_links(items, "", 1u64, mut out, mut faults)
+    if out.len() > 500u64 {
+        faults.push(kit.field_error("items", "invalid", "A menu has 500 entries at most."))
+    }
+    (out, faults)
+}
+
+/// What a menu address points at, and the handle it names.
+pub fn link_target(url: str) -> (LinkKind, Option<str>) {
+    if !shop_path(url) { return (LinkKind.External, .None) }
+    let path = redirect_path(url)
+    let parts: Vec<str> = []
+    for p in path.split("/") { parts.push(p.clone()) }
+    if parts.len() == 3u64 && parts[2u64].len() > 0u64 {
+        if parts[1u64] == "products" { return (LinkKind.Product, .Some(parts[2u64].clone())) }
+        if parts[1u64] == "collections" { return (LinkKind.Collection, .Some(parts[2u64].clone())) }
+        if parts[1u64] == "pages" { return (LinkKind.Page, .Some(parts[2u64].clone())) }
+    }
+    (LinkKind.Path, .None)
+}
+
+priv fn build_entries(items: Vec<MenuLink>, labels: Vec<str>, mut next: u64) -> Vec<MenuEntry> {
+    let out: Vec<MenuEntry> = []
+    for item in items {
+        let label: str = item.label.clone()
+        if labels.get_view(next) is .Some(found) { label = found.to_owned() }
+        next += 1u64
+        let (kind, handle) = link_target(item.url)
+        let below = build_entries(item.items, labels, mut next)
+        out.push(MenuEntry { label, url: item.url.clone(), kind, handle, items: below })
+    }
+    out
+}
+
+/// The menu as read: `labels` holds each entry's words in reading order.
+pub fn menu_entries(items: Vec<MenuLink>, labels: Vec<str>) -> Vec<MenuEntry> {
+    let next: u64 = 0u64
+    build_entries(items, labels, mut next)
+}
+
+priv fn collect_labels(items: Vec<MenuLink>, mut out: Vec<str>) {
+    for item in items {
+        out.push(item.label.clone())
+        collect_labels(item.items, mut out)
+    }
+}
+
+/// Each entry's words in reading order.
+pub fn menu_words(items: Vec<MenuLink>) -> Vec<str> {
+    let out: Vec<str> = []
+    collect_labels(items, mut out)
+    out
+}
+
+/// Whether `word` stands in `text` as a word of its own, in any case of the ASCII letters.
+priv fn has_word(text: str, word: str) -> bool {
+    let cleaned: str = text.clone()
+    for mark in [".", ",", "-", "_", "(", ")"] { cleaned = cleaned.replace(mark, " ") }
+    for w in cleaned.split(" ") {
+        let one: str = w.clone()
+        if one.eq_ignore_ascii_case(word) { return true }
+    }
+    false
+}
+
+/// The name shown with a review when the customer gave none: the first name, unless it is no name.
+pub fn shown_name(first: str, last: str) -> str {
+    let name: str = first.trim().clone()
+    if name.len() == 0u64 || name.len() > 60u64 || name.contains("@") || (last.len() > 0u64 && has_word(name, last)) {
+        return "Customer"
+    }
+    name
+}
+
+/// Every refused field of a review. `last` is the customer's surname, never shown.
+pub fn review_faults(input: ReviewInput, last: str) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    if input.rating < 1 || input.rating > 5 {
+        faults.push(kit.field_error("rating", "invalid", "Give 1 to 5."))
+    }
+    if input.title is .Some(title) && title.len() > 200u64 {
+        faults.push(kit.field_error("title", "invalid", "Use 200 characters at most."))
+    }
+    if input.body.len() > 5000u64 {
+        faults.push(kit.field_error("body", "invalid", "Use 5000 characters at most."))
+    }
+    if input.author is .Some(author) {
+        if author.trim().len() == 0u64 || author.len() > 60u64 || has_control(author) {
+            faults.push(kit.field_error("author", "invalid", "Use 1 to 60 characters."))
+        } else if author.contains("@") || (last.trim().len() > 0u64 && has_word(author, last.trim())) {
+            faults.push(kit.field_error("author", "invalid", "Leave out email addresses and your surname."))
+        }
+    }
+    faults
+}
+
+/// `hundredths` of a star as text: 450 is `4.50`.
+pub fn average_text(hundredths: i64) -> str {
+    let whole = hundredths / 100
+    let rest = hundredths % 100
+    if rest < 10 { "$whole.0$rest" } else { "$whole.$rest" }
+}

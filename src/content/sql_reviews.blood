@@ -1,0 +1,159 @@
+/// The queries of reviews. Each one filters by the store.
+namespace content
+
+/// The product of `handle` if the storefront sells it.
+pub fn sold_product(store: str, front: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id from product p where p.store_id = $store and p.handle = $handle and p.status = 'active'
+        and (p.all_storefronts or exists (select 1 from product_storefront s where s.store_id = $store and s.product_id = p.id and s.storefront_id = $front))".scalar_opt<str>()?
+}
+
+@derive(sql.Row)
+priv struct ReviewRow {
+    id: str,
+    product: str,
+    customer_id: Option<str>,
+    author: str,
+    rating: i64,
+    title: Option<str>,
+    body: str,
+    verified: bool,
+    status: str,
+    created_at: str,
+}
+
+priv fn review_of(r: ReviewRow) -> Review {
+    Review {
+        id: r.id.clone(),
+        author: r.author.clone(),
+        rating: r.rating,
+        title: r.title.clone(),
+        body: r.body.clone(),
+        verified: r.verified,
+        status: review_status_of(r.status),
+        created_at: r.created_at.clone(),
+    }
+}
+
+priv fn admin_review_of(r: ReviewRow) -> AdminReview {
+    AdminReview {
+        id: r.id.clone(),
+        product: r.product.clone(),
+        customer_id: r.customer_id.clone(),
+        author: r.author.clone(),
+        rating: r.rating,
+        title: r.title.clone(),
+        body: r.body.clone(),
+        verified: r.verified,
+        status: review_status_of(r.status),
+        created_at: r.created_at.clone(),
+    }
+}
+
+/// One review. `verified` is true while an order line of a standing order proves the purchase.
+priv fn review_row(store: str, id: str) -> Option<ReviewRow> needs { sql.Db } fails { sql.Error } {
+    let rows = review_rows(store, id, "", "", "", 1u64)?
+    match (try rows.pop()).ok() {
+        .Some(r) => .Some(r),
+        .None => .None,
+    }
+}
+
+/// Reviews by one of: `id`; `product_id` (published, newest first, after the review `after`); or
+/// the moderation queue (`status` or all, oldest first). Empty text means not asked.
+priv fn review_rows(store: str, id: str, product_id: str, status: str, after: str, limit: u64) -> Vec<ReviewRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let newest = product_id.len() > 0u64
+    sql"select r.id, p.handle as product, r.customer_id, r.author, r.rating, r.title, r.body, r.status,
+            to_json(r.created_at) #>> '{}' as created_at,
+            (exists (select 1 from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+                where l.store_id = r.store_id and l.id = r.order_line_id and o.status in ('confirmed', 'completed') and o.payment_status <> 'refunded')
+             or exists (select 1 from orders o join order_line l on l.store_id = o.store_id and l.order_id = o.id
+                join variant v on v.store_id = l.store_id and v.id = l.variant_id
+                where o.store_id = r.store_id and o.customer_id = r.customer_id and v.product_id = r.product_id
+                    and o.status in ('confirmed', 'completed') and o.payment_status <> 'refunded')) as verified
+        from review r join product p on p.store_id = r.store_id and p.id = r.product_id
+        where r.store_id = $store and ($id = '' or r.id = $id) and ($status = '' or r.status = $status)
+            and ($product_id = '' or r.product_id = $product_id)
+            and ($after = '' or exists (select 1 from review a where a.store_id = $store and a.id = $after
+                and case when ${newest} then (r.created_at, r.id) < (a.created_at, a.id) else (r.created_at, r.id) > (a.created_at, a.id) end))
+        order by case when ${newest} then r.created_at end desc, case when ${newest} then r.id end desc, r.created_at, r.id
+        limit $take".query_as<ReviewRow>()?
+}
+
+/// Published reviews of a product, newest first.
+pub fn product_reviews(store: str, product_id: str, after: str, limit: u64) -> Vec<Review> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Review> = []
+    for r in review_rows(store, "", product_id, "published", after, limit)? { out.push(review_of(r)) }
+    out
+}
+
+/// The moderation queue, oldest first.
+pub fn queued_reviews(store: str, status: str, after: str, limit: u64) -> Vec<AdminReview> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<AdminReview> = []
+    for r in review_rows(store, "", "", status, after, limit)? { out.push(admin_review_of(r)) }
+    out
+}
+
+pub fn find_review(store: str, id: str) -> Option<Review> needs { sql.Db } fails { sql.Error } {
+    match review_row(store, id)? {
+        .Some(r) => .Some(review_of(r)),
+        .None => .None,
+    }
+}
+
+pub fn find_admin_review(store: str, id: str) -> Option<AdminReview> needs { sql.Db } fails { sql.Error } {
+    match review_row(store, id)? {
+        .Some(r) => .Some(admin_review_of(r)),
+        .None => .None,
+    }
+}
+
+@derive(sql.Row)
+priv struct RatingRow {
+    count: i64,
+    hundredths: i64,
+}
+
+/// Count and average of the published reviews, counted from the rows themselves.
+pub fn rating_of(store: str, product_id: str) -> Rating needs { sql.Db } fails { sql.Error } {
+    let row = sql"select count(*) as count, coalesce(round(avg(rating) * 100), 0)::bigint as hundredths from review
+        where store_id = $store and product_id = $product_id and status = 'published'".query_one<RatingRow>()?
+    let average: Option<str> = .None
+    if row.count > 0 { average = .Some(average_text(row.hundredths)) }
+    Rating { count: row.count, average }
+}
+
+@derive(sql.Row)
+priv struct NameRow {
+    first_name: Option<str>,
+    last_name: Option<str>,
+}
+
+/// The customer's first and last name, with the row locked: one review of theirs at a time.
+pub fn lock_customer(store: str, customer: str) -> (str, str) needs { sql.Db } fails { sql.Error } {
+    let row = sql"select first_name, last_name from customer where store_id = $store and id = $customer for no key update".query_opt<NameRow>()?
+    let .Some(r) = row else { return ("", "") }
+    (r.first_name.clone() ?? "", r.last_name.clone() ?? "")
+}
+
+pub fn has_reviewed(store: str, customer: str, product_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from review where store_id = $store and product_id = $product_id and customer_id = $customer)".scalar<bool>()?
+}
+
+/// Writes a pending review, with the order line that proves the purchase when there is one.
+pub fn insert_review(store: str, customer: str, product_id: str, author: str, input: ReviewInput) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into review (store_id, product_id, customer_id, author, rating, title, body, order_line_id)
+        values ($store, $product_id, $customer, $author, ${input.rating}, ${input.title}::text, ${input.body},
+            (select l.id from orders o join order_line l on l.store_id = o.store_id and l.order_id = o.id
+                join variant v on v.store_id = l.store_id and v.id = l.variant_id
+                where o.store_id = $store and o.customer_id = $customer and v.product_id = $product_id
+                    and o.status in ('confirmed', 'completed') and o.payment_status <> 'refunded'
+                order by o.created_at limit 1))
+        returning id".scalar<str>()?
+}
+
+/// Sets a review's status; false when the store has no such review.
+pub fn set_review_status(store: str, id: str, status: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = sql"update review set status = $status where store_id = $store and id = $id".exec()?
+    changed > 0
+}
