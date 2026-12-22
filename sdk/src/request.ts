@@ -63,7 +63,7 @@ export async function call(
   if (!reply.ok) {
     const problem = problemOf(reply, text, key);
     // The session we sent has ended: stop sending it.
-    if (problem.code === "sign_in_required" && headers[tokenHeaders.customer]) await storage.set("customer", null);
+    if (problem.code === "sign_in_required" && headers[tokenHeaders.customer] && !options.tokens?.customer) await storage.set("customer", null);
     throw problem;
   }
   if (operation.method === "DELETE" && operation.path === "/v1/auth/sessions") await storage.set("customer", null);
