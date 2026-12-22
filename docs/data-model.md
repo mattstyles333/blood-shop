@@ -42,7 +42,7 @@ deleted: archive it.
 ### People (`0004`)
 
 Customers sign in with a one-time code; there are no passwords. An address belongs to one customer
-or one company. A customer is a member of at most one company (`0010`).
+or one company.
 
 `customer`, `sign_in_code`, `customer_session`, `company`, `company_member`, `address`
 

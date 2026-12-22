@@ -14,11 +14,16 @@ pub fn keyless(path: str) -> bool {
     path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/") || path == "/v1/guide" || path == "/llms.txt"
 }
 
-/// The code that refuses a caller of this kind on this route, before the handler runs.
-pub fn route_refusal(path: str, kind: Kind) -> Option<str> {
+/// The scope every admin operation needs, whatever its handler asks: `read` to GET or HEAD,
+/// `write` for anything else. `private` is the handler's to ask for.
+pub fn admin_scope(reads: bool) -> str { if reads { "read" } else { "write" } }
+
+/// The code that refuses a caller on this route, before the handler runs. `reads` is whether the
+/// method is GET or HEAD.
+pub fn route_refusal(path: str, reads: bool, kind: Kind, scopes: Vec<str>) -> Option<str> {
     if admin_path(path) {
         return match kind {
-            Kind.Secret => .None,
+            Kind.Secret => if scopes.contains(admin_scope(reads)) { .None } else { .Some("forbidden") },
             Kind.Publishable => .Some("forbidden"),
             Kind.Anonymous => .Some("invalid_key"),
         }
@@ -30,8 +35,8 @@ pub fn route_refusal(path: str, kind: Kind) -> Option<str> {
 /// Whether a sent `Customer-Token` that names no live session refuses the request: it does
 /// everywhere but under `/v1/auth/`, so that signing in again always works. A trade buyer must
 /// never be served as a guest without knowing.
-pub fn dead_session(path: str, token: str, session_id: str) -> bool {
-    token.len() > 0u64 && session_id.len() == 0u64 && !path.starts_with("/v1/auth/")
+pub fn dead_session(path: str, token: str, session_id: Option<str>) -> bool {
+    token.len() > 0u64 && session_id == .None && !path.starts_with("/v1/auth/")
 }
 
 /// The key in `Authorization: Bearer <key>`, or nothing when the header is anything else.
@@ -44,6 +49,18 @@ pub fn bearer(header: str) -> Option<str> {
         if bytes[i] <= ' ' || bytes[i] > '~' { return .None }
     }
     .Some(std.bytes.to_str(bytes[7u64..bytes.len]) ?? "")
+}
+
+/// Whether a signed-in caller is the row's customer or a member of the row's company. None
+/// matches nothing, not even none: a guest owns no guest's order.
+pub fn owns(customer: Option<str>, company: Option<str>, row_customer: Option<str>, row_company: Option<str>) -> bool {
+    same_id(customer, row_customer) || same_id(company, row_company)
+}
+
+priv fn same_id(caller: Option<str>, row: Option<str>) -> bool {
+    let .Some(a) = caller else { return false }
+    let .Some(b) = row else { return false }
+    a.len() > 0u64 && a == b
 }
 
 priv fn rank(role: Role) -> u8 {

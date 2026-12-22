@@ -5,11 +5,17 @@ namespace kit
 /// for a missing row, so a wrong token and an unknown ID read the same.
 pub fn not_found() -> http.Answered { kit.refuse("not_found", "Nothing has this ID.") }
 
+/// For an operation that takes no key (a provider's webhook): the store of the row it found. A
+/// request that already has another store, from its key, is answered as for a missing row.
+pub fn adopt_store(store_id: str) needs { kit.Ctx } fails { http.Answered } {
+    if !kit.Ctx.adopt_store(store_id) { fail not_found() }
+}
+
 /// The store of this request. Every query filters by it.
 pub fn need_store() -> str needs { kit.Ctx } fails { http.Answered } {
     let who = kit.Ctx.caller()
-    if who.store_id.len() == 0u64 { fail kit.refuse("invalid_key", "The request names no store.") }
-    who.store_id.clone()
+    let .Some(store) = who.store_id else { fail kit.refuse("invalid_key", "The request names no store.") }
+    store.clone()
 }
 
 /// The store of this request, for a caller that holds `scope`.
@@ -25,8 +31,8 @@ pub fn need_scope(scope: str) -> str needs { kit.Ctx } fails { http.Answered } {
 /// The signed-in customer's ID.
 pub fn need_customer() -> str needs { kit.Ctx } fails { http.Answered } {
     let who = kit.Ctx.caller()
-    if who.customer_id.len() == 0u64 { fail kit.refuse("sign_in_required", "Sign in first.") }
-    who.customer_id.clone()
+    let .Some(customer) = who.customer_id else { fail kit.refuse("sign_in_required", "Sign in first.") }
+    customer.clone()
 }
 
 /// The signed-in customer's approved company, for a member of at least `role`.
@@ -53,16 +59,36 @@ priv fn prefix_of(kind: Holder) -> str {
     }
 }
 
-/// The holder token of a resource, the same every time: nothing is stored.
-pub fn holder_token(kind: Holder, id: str) -> str needs { kit.Ctx, sql.Db } fails { sql.Error } {
-    let prefix = prefix_of(kind)
-    let secret = kit.Ctx.held().secret.clone()
-    sql"select ${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex')".scalar<str>()?
+/// Whether `id` is a row ID of what this kind of token opens (`new_id` in the migrations).
+pub fn id_fits(kind: Holder, id: str) -> bool {
+    match kind {
+        Holder.Cart => id.starts_with("cart_"),
+        Holder.Order => id.starts_with("ord_"),
+        Holder.Quote => id.starts_with("quo_"),
+    }
 }
 
-/// Whether the request carries the holder token of this resource. It says nothing about whether
-/// the resource exists or belongs to this store: filter by the store as well.
-pub fn holds(kind: Holder, id: str) -> bool needs { kit.Ctx, sql.Db } fails { sql.Error } {
+/// A number, a handle or another row's ID is a mistake in the handler: no token is made or checked.
+priv fn need_row_id(kind: Holder, id: str) needs { std.sys.Stdio } fails { http.Answered } {
+    if !id_fits(kind, id) {
+        let prefix = prefix_of(kind)
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"holder_id\",\"token\":\"$prefix\"}")
+        fail kit.refuse("internal", "The token cannot be checked.")
+    }
+}
+
+/// The holder token of a resource, the same every time: nothing is stored. `id` is the row's ID.
+pub fn holder_token(kind: Holder, id: str) -> str needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    need_row_id(kind, id)?
+    let prefix = prefix_of(kind)
+    let secret = kit.Ctx.held().secret.clone()
+    try { sql"select ${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex')".scalar<str>()? } catch { e => fail kit.db_error(e) }
+}
+
+/// Whether the request carries the holder token of this row. It says nothing about whether the
+/// row exists or belongs to this store: filter by the store as well.
+pub fn holds(kind: Holder, id: str) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    need_row_id(kind, id)?
     let held = kit.Ctx.held()
     let given: str = match kind {
         Holder.Cart => held.cart.clone(),
@@ -73,13 +99,33 @@ pub fn holds(kind: Holder, id: str) -> bool needs { kit.Ctx, sql.Db } fails { sq
     let prefix = prefix_of(kind)
     let secret = held.secret.clone()
     // Digests are compared, so the time taken says nothing about how much of a token matched.
-    sql"select digest(${given}, 'sha256') = digest(${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex'), 'sha256')".scalar<bool>()?
+    try { sql"select digest(${given}, 'sha256') = digest(${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex'), 'sha256')".scalar<bool>()? } catch { e => fail kit.db_error(e) }
 }
 
-/// Fails with `kit.not_found()` unless the request carries the holder token of this resource.
+/// Fails with `kit.not_found()` unless the request carries the holder token of this row.
 pub fn need_holder(kind: Holder, id: str) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
-    let ok = try { holds(kind, id)? } catch { e => fail kit.db_error(e) }
-    if !ok { fail not_found() }
+    if !holds(kind, id)? { fail not_found() }
+}
+
+/// THE rule for carts, orders, quotes, payments and files: open to the holder token of the cart,
+/// order or quote it is or belongs to, to its customer, and to a member of its company. Pass the
+/// row's own columns; what the row does not have opens nothing. Read the row by store first.
+pub fn open_to(kind: Holder, holder_id: Option<str>, customer_id: Option<str>, company_id: Option<str>) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    let company: Option<str> = match who.company {
+        .Some(m) => .Some(m.company_id.clone()),
+        .None => .None,
+    }
+    if owns(who.customer_id, company, customer_id, company_id) { return true }
+    match holder_id {
+        .Some(id) => holds(kind, id)?,
+        .None => false,
+    }
+}
+
+/// `open_to`, failing with `kit.not_found()`.
+pub fn need_open(kind: Holder, holder_id: Option<str>, customer_id: Option<str>, company_id: Option<str>) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    if !open_to(kind, holder_id, customer_id, company_id)? { fail not_found() }
 }
 
 /// Whether a market's prices are for everyone.
@@ -148,7 +194,9 @@ pub fn need_market(asked: Option<str>, cart_market_id: Option<str>) -> Market ne
         price_access: match m.price_access {
             "signed_in" => Access.SignedIn,
             "approved_company" => Access.ApprovedCompany,
-            _ => Access.Public,
+            "public" => Access.Public,
+            // An unknown value shows prices to the fewest.
+            _ => Access.ApprovedCompany,
         },
     }
     kit.Ctx.set_market(market)

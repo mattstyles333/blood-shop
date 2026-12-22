@@ -28,6 +28,7 @@ export TOKEN_SECRET=$(openssl rand -hex 32)   # keep it: it signs cart and order
 ./shop store create demo
 ./shop keys create demo --kind secret         # printed once; only its hash is kept
 ./shop keys create demo --kind publishable
+./shop keys create demo --kind secret --scopes read   # default: read,write,private
 PORT=8080 ./shop serve
 curl -H "Authorization: Bearer pk_..." http://127.0.0.1:8080/v1/store
 ```

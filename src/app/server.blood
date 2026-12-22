@@ -148,16 +148,24 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
             .None => .Some(anonymous(id)?),
         }
         let .Some(who) = who else { return refused_key() }
-        if kit.route_refusal(plan.path, who.kind) is .Some(code) {
-            let why: str = if code == "forbidden" { "Admin operations need a secret key." } else { "Send Authorization: Bearer with a key of this store." }
-            return Done { res: kit.problem_response(kit.problem(code, why)), store: who.store_id.clone() }
+        let store: str = (who.store_id ?? "").clone()
+        let reads = req.head.method is http.Method.Get || req.head.method is http.Method.Head
+        if kit.route_refusal(plan.path, reads, who.kind, who.scopes) is .Some(code) {
+            let why: str = if code != "forbidden" {
+                "Send Authorization: Bearer with a key of this store."
+            } else if who.kind == kit.Kind.Secret {
+                "This needs the ${kit.admin_scope(reads)} scope."
+            } else {
+                "Admin operations need a secret key."
+            }
+            return Done { res: kit.problem_response(kit.problem(code, why)), store }
         }
         if kit.dead_session(plan.path, session, who.session_id) {
-            return Done { res: kit.problem_response(kit.problem("session_ended", "The customer session is not live.")), store: who.store_id.clone() }
+            return Done { res: kit.problem_response(kit.problem("session_ended", "The customer session is not live.")), store }
         }
         if plan.check is .Some(check) {
             if kit.check_body(req.body_bytes(), check) is .Some(refused) {
-                return Done { res: move refused, store: who.store_id.clone() }
+                return Done { res: move refused, store }
             }
         }
         let held = kit.Held {
@@ -166,7 +174,6 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
             order: req.header("order-token") ?? "",
             quote: req.header("quote-token") ?? "",
         }
-        let store: str = who.store_id.clone()
         // The worker lane wants `req` back; the router gets the real one.
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
@@ -225,6 +232,21 @@ priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.s
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
+    }
+
+    /// The transport refuses a request itself when too many wait for a worker; a browser must be
+    /// able to read that too.
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let at = meta.route_id.to_u64()
+        let admin = at < routes.len() && kit.admin_path(routes[at].ep.path)
+        if head.status == 503u16 && !admin && !head.headers.contains("Access-Control-Allow-Origin") {
+            try {
+                head.headers.set("Access-Control-Allow-Origin", "*")?
+                head.headers.set("Access-Control-Expose-Headers", "Retry-After")?
+            } catch {
+                _ => (),
+            }
+        }
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {

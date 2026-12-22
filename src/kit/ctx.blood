@@ -26,16 +26,18 @@ pub struct Membership {
 
 /// The caller of the current request, read once before the handler.
 pub struct Caller {
-    /// The store every query must filter by; empty when the request names no store.
-    pub store_id: str = "",
+    /// The store every query must filter by; none when the request names no store. Get it with
+    /// `kit.need_store()`.
+    pub store_id: Option<str> = .None,
     pub request_id: str = "",
     pub kind: Kind = Kind.Anonymous,
     /// Any of `read`, `write`, `private`. Only a secret key has any.
     pub scopes: Vec<str> = [],
-    /// Empty unless a live `Customer-Token` came with the request.
-    pub customer_id: str = "",
+    /// None unless a live `Customer-Token` came with the request. Never compare it with a row's
+    /// owner: two of none are equal. Ask `kit.need_open` or `kit.open_to`.
+    pub customer_id: Option<str> = .None,
     /// The `customer_session` row behind that token; signing out deletes it.
-    pub session_id: str = "",
+    pub session_id: Option<str> = .None,
     /// Only an approved company: an applied, suspended or rejected one is not here.
     pub company: Option<Membership> = .None,
     /// The one "now" of this request, RFC 3339. Bind it as `${now}::timestamptz`.
@@ -56,10 +58,9 @@ pub service Ctx {
     /// The market `kit.need_market` chose, once it has.
     fn market() -> Option<kit.Market>
     fn set_market(market: kit.Market)
-    /// For an operation that takes no key (a provider's webhook): the store of the row it found.
-    /// It does nothing when a key already named the store.
-    fn adopt_store(store_id: str)
-    /// For `kit.holds` and `kit.holder_token`.
+    /// For `kit.adopt_store`. False when the request already has another store.
+    fn adopt_store(store_id: str) -> bool
+    /// For `kit.holds` and `kit.holder_token`. It carries `TOKEN_SECRET`: never log it.
     fn held() -> Held
     /// Names the resource this request made, for idempotent replay (k1b stores it).
     fn made(resource_id: str)
@@ -102,8 +103,10 @@ pub layer Request(who: Caller, tokens: Held): Ctx {
 
     fn caller() -> Caller {
         let out = who.clone()
-        if out.store_id.len() == 0u64 {
-            std.sync.Mutex.with<str, ()>(adopted, |mut held: str| { out.store_id = held.clone() })
+        if out.store_id == .None {
+            std.sync.Mutex.with<str, ()>(adopted, |mut held: str| {
+                if held.len() > 0u64 { out.store_id = .Some(held.clone()) }
+            })
         }
         out
     }
@@ -115,8 +118,14 @@ pub layer Request(who: Caller, tokens: Held): Ctx {
     fn set_market(market: kit.Market) {
         std.sync.Mutex.with<Option<kit.Market>, ()>(chosen, |mut held: Option<kit.Market>| { held = .Some(market.clone()) })
     }
-    fn adopt_store(store_id: str) {
-        std.sync.Mutex.with<str, ()>(adopted, |mut held: str| { held = store_id.clone() })
+    fn adopt_store(store_id: str) -> bool {
+        if who.store_id is .Some(keyed) { return keyed == store_id }
+        let ok = false
+        std.sync.Mutex.with<str, ()>(adopted, |mut held: str| {
+            if held.len() == 0u64 { held = store_id.clone() }
+            ok = held == store_id
+        })
+        ok
     }
     fn held() -> Held { tokens.clone() }
     fn made(resource_id: str) {

@@ -173,29 +173,44 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
 | `kit.need_customer()` | customer ID | 401 `sign_in_required` |
 | `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
-| `kit.need_holder(kit.Holder.Cart, id)` | nothing | 404, as `kit.not_found()` |
-| `kit.holds(kit.Holder.Order, id)` | `bool`, when a customer may be let in instead | `sql.Error` |
-| `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | `sql.Error` |
+| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
+| `kit.open_to(..)`, the same arguments | the same as a `bool` | |
+| `kit.need_holder(kit.Holder.Cart, id)` | nothing, where only the holder token may pass | 404 |
+| `kit.holds(kit.Holder.Order, id)` | `bool` | |
+| `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
 | `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
-| `kit.Ctx.adopt_store(id)` | keyless operations only: the store of the row they found | |
+| `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
-  same. `need_holder` proves the token fits the ID; the query still filters by the store.
-- A holder's operation: `kit.need_holder(kit.Holder.Cart, id)?`, then `where store_id = $store
-  and id = $id`.
+  same.
+- **Who may see a resource is `kit.need_open`, never a comparison of your own.** `customer_id`,
+  `session_id` and `store_id` of the caller are `Option<str>`, and none equals none: a guest
+  compared with a guest's order would match. Read the row, then pass its columns:
+
+  ```text
+  select id, customer_id, company_id, .. from orders where store_id = $store and number = $number
+  kit.need_open(kit.Holder.Order, .Some(row.id), row.customer_id, row.company_id)?
+  ```
+
+  The holder ID is the cart, order or quote the row is or belongs to: a payment passes its
+  order's. Any role of the company passes; ask `need_company(role)` too before a change.
+- **Holder calls take the row's ID only** (`cart_..`, `ord_..`, `quo_..`). A handler that accepts
+  a number or a handle reads the row first. Anything else is answered `internal` and logged.
+- A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
+  server checks it before the handler. `private` is yours: `kit.need_scope("private")`.
 - `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
-- `company` is set only for an approved company; a member of another one is a customer without
-  one. A customer belongs to at most one company (`company_member_customer_key`). A secret key
-  does not stand in for a customer or a holder token.
+- `company` is the one company the request acts for: only an approved one, for now the oldest
+  such membership. A person may belong to several. `need_open` passes members of that one. A
+  secret key does not stand in for a customer or a holder token.
 - A `Customer-Token` that is not live (unknown, expired, signed out, customer disabled) is 401
   `session_ended` on every operation, never a guest; only paths under `/v1/auth/` ignore it.
 - Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
   `decode(${kit.hash(token)}, 'hex')` in `customer_session.token_hash`.
 
 Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
-a preflight needs no key. Admin routes send no CORS headers. The server logs one line per request:
+a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
 ID, method, operation, status, time and store, never a path, header or body.
 
 ## Operations that own their transactions
@@ -324,7 +339,7 @@ validate, so check the value in `logic`.
 - Writes that touch several rows of one store can deadlock. It is retried, but each one costs a
   second of waiting; lock one parent row first, as `store.upsert_market` does.
 - A connection that breaks during a request is reopened without the timeouts until the next request.
-- Past 256 requests waiting for a worker the server answers 503 itself.
+- Past 256 requests waiting for a worker the server answers 503 itself, as plain text.
 - A body over eight times the limit is refused by the transport, in plain text.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
