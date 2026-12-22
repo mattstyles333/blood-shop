@@ -1,6 +1,6 @@
 /// Every query of store credit, and the functions other domains call inside their transaction.
 ///
-/// Money moves only through `spend`, `give_back` and `issue_from_refund`, and each takes a
+/// Orders move money only through `spend`, `give_back` and `issue_from_refund`, and each takes a
 /// `LockedAccount`: only `lock` and `lock_order` make one, and it works only in the transaction
 /// that locked it. A failure must end that transaction (or roll back to a savepoint): the
 /// functions write several rows.
@@ -208,6 +208,52 @@ pub fn change(held: LockedAccount, amount: i64, reason: str) -> str needs { sql.
     let size: i64 = if amount > 0 { amount } else { 0 - amount }
     sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
         values (${held.store}, ${held.account}, $kind, $size, 'staff', $reason) returning id".scalar<str>()?
+}
+
+/// Holds the customer's row to the commit, against every `lock`: no credit moves, in any
+/// currency, until then.
+priv fn hold_customer(store: str, customer: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let status = sql"select status from customer where store_id = $store and id = $customer for no key update".scalar_opt<str>()?
+    let .Some(state) = status else { fail refuse("not_found", "This store has no such customer.") }
+    state
+}
+
+/// What a customer would give up by leaving: each balance above 0, by currency. For the 409
+/// `credit_left` of `me.delete`. It holds the customer to the commit, so that no credit arrives
+/// between this read and the deletion: call it in the transaction that deletes.
+///
+/// Refuses: `not_found` for a customer the store does not have.
+pub fn left(store: str, customer: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error, http.Answered } {
+    let _ = hold_customer(store, customer)?
+    let out: Vec<StoreCreditBalance> = []
+    for b in balances_of(store, customer)? {
+        if b.balance.amount > 0 { out.push(b.clone()) }
+    }
+    out
+}
+
+/// Gives up all of a leaving customer's credit (`me.delete {forfeit_credit}`, admin erase): a
+/// `remove` per currency that brings the balance to 0, the accounts locked in currency order.
+/// Returns what was given up. Call it in the deleting transaction, before the customer is marked
+/// `deleted`.
+///
+/// Refuses: `not_found` for an unknown customer; `conflict` for one already deleted; `internal`
+/// outside a transaction.
+pub fn forfeit(store: str, customer: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error, http.Answered } {
+    // Before any account, and stronger than `lock`'s: a change that is waiting reads the customer
+    // again afterwards and sees the deletion.
+    if hold_customer(store, customer)? == "deleted" { fail refuse("conflict", "This customer was deleted: no credit moves.") }
+    let out: Vec<StoreCreditBalance> = []
+    for b in balances_of(store, customer)? {
+        let currency = b.currency.clone()
+        let held = lock(store, customer, currency)?
+        let balance = locked_balance(held)?
+        if balance == 0 { continue }
+        let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
+            values (${held.store}, ${held.account}, 'remove', $balance, 'system', 'Given up when the customer was deleted')".exec()?
+        out.push(StoreCreditBalance { currency: currency.clone(), balance: kit.money(balance, currency) })
+    }
+    out
 }
 
 @derive(sql.Row)

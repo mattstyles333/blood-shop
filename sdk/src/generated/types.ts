@@ -323,7 +323,7 @@ export interface StoreCreditEntry {
   /** Always above 0; `kind` says which way. */
   amount: Money;
   /**
-   * Who did it: `staff` or a customer's ID.
+   * Who did it: `staff`, `system` (credit given up on leaving) or a customer's ID.
    * @example "staff"
    */
   actor: string;

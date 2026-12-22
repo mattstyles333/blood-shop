@@ -369,6 +369,20 @@ order 900, 700 of it credit, unpaid
   credit gone meanwhile: spend refuses (409 conflict), the order stays cancelled, nothing written
 ```
 
+### A customer who leaves (`me.delete`, admin erase)
+
+In the deleting transaction: `credit.left(store, customer)` and, when it gives something and
+`forfeit_credit` is not true, 409 `credit_left`; else `credit.forfeit(store, customer)` (a
+`remove` per currency); then mark the customer `deleted`. Both hold the customer row `FOR NO KEY
+UPDATE`, which every `lock` waits for (`FOR SHARE`), so no credit arrives in between.
+
+An open order that holds spent credit is 409 `open_orders`. **Credit that would come back after
+the deletion cannot:** `lock` and `lock_order` refuse a deleted customer. For a refund of a
+finished order, the card or `manual` part can still go `to: original`; the part paid with credit
+cannot be refunded in the system (the database refuses a `done` refund of it without its
+`return`), so staff settle it outside or not at all. A late payment cannot take credit again and
+ends as `late_payment`.
+
 ### The check that everything adds up
 
 No row is the pass.
