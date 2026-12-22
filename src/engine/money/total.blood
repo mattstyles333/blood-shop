@@ -113,7 +113,7 @@ priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput,
     if facts.tax_exempt {
         if facts.tax_inclusive {
             for n in 0..offered.len() {
-                offered[n].amount = net_of(offered[n].amount, delivery_rate)?
+                if offered[n].amount is .Some(price) { offered[n].amount = .Some(net_of(price, delivery_rate)?) }
             }
         }
         for n in 0..rates.len() {
@@ -196,18 +196,23 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
     let options: Vec<DeliveryOption> = []
     let delivery: i64 = 0
     let delivery_saved: i64 = 0
+    let unknown: bool = false
     for rate in basis.offered {
-        let price: i64 = rate.amount
-        if rate.free_from is .Some(from) && !basis.goods.is_empty() && discounted >= from { price = 0 }
+        let price: i64 = rate.amount ?? 0
+        if rate.amount.is_some() && rate.free_from is .Some(from) && !basis.goods.is_empty() && discounted >= from { price = 0 }
         let is_selected = match selected {
             .Some(code) => code == rate.code,
             .None => false,
         }
         if is_selected {
+            unknown = rate.amount.is_none()
             delivery = price
             if free_delivery { delivery_saved = price }
         }
-        options.push(DeliveryOption { code: rate.code.clone(), amount: if free_delivery { 0 } else { price }, selected: is_selected })
+        let amount: Option<i64> = if rate.amount.is_none() { .None }
+            else if free_delivery { .Some(0) }
+            else { .Some(price) }
+        options.push(DeliveryOption { code: rate.code.clone(), amount: amount, selected: is_selected })
     }
     delivery -= delivery_saved
     let delivery_tax = tax(delivery, basis.delivery_rate, basis.inclusive)?
@@ -241,7 +246,8 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
         shipping_tax_rate_ppm: basis.delivery_rate,
         tax: tax_sum,
         total: total,
-        total_is_partial: basis.goods.len() < facts.lines.len(),
+        total_is_partial: unknown || basis.goods.len() < facts.lines.len(),
+        shipping_on_request: unknown,
         tax_estimated: facts.destination.is_none(),
         tax_exempt: facts.tax_exempt,
         delivery_options: options,
