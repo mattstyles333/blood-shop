@@ -1,0 +1,67 @@
+/// The check of a request body before the handler runs.
+namespace kit
+
+@derive(std.Json, kit.Shape)
+priv struct Answer {
+    pub value: str,
+}
+
+@derive(std.Json, kit.Shape)
+priv struct Line {
+    pub answers: Vec<Answer>,
+}
+
+@derive(std.Json, kit.Shape)
+priv struct Order {
+    pub lines: Vec<Line>,
+    pub extra: Option<Answer> = .None,
+}
+
+/// Status, code and field paths of a refusal; status 0 when the body passes.
+priv fn refusal(body: str) -> (u16, str, str) {
+    let node = shape_of<Order>()
+    let check = BodyCheck { target: node.target.clone(), defs: node.defs.clone() }
+    let .Some(res) = check_body(body, check) else { return (0u16, "", "") }
+    let text: str = match res.body {
+        http.Body.Text(t) => t.clone(),
+        _ => "",
+    }
+    let paths: str = ""
+    let code: str = ""
+    try {
+        let p = std.json.decode<Problem>(text)?
+        code = p.code.clone()
+        for f in p.fields {
+            paths.push(f.path)
+            paths.push(";")
+        }
+    } catch {
+        _ => code = "unreadable",
+    }
+    (res.status, code, paths)
+}
+
+test "a body with only known fields passes" {
+    assert refusal("{\"lines\":[{\"answers\":[{\"value\":\"a\"}]}],\"extra\":null}") == (0u16, "", "")
+}
+
+test "unknown fields are named by their path, inside nested lists too" {
+    let got = refusal("{\"lines\":[{\"answers\":[]},{\"answers\":[{\"value\":\"a\"},{\"value\":\"b\",\"x\":1}],\"y\":2}],\"extra\":{\"value\":\"c\",\"z\":3},\"w\":4}")
+    let (status, code, paths) = got
+    assert status == 422u16
+    assert code == "unknown_field"
+    assert paths.contains("lines[1].answers[1].x;")
+    assert paths.contains("lines[1].y;")
+    assert paths.contains("extra.z;")
+    assert paths.contains("w;")
+}
+
+test "a body that is not JSON answers 400" {
+    assert refusal("{\"lines\":") == (400u16, "bad_request", "")
+}
+
+test "operation IDs" {
+    assert operation_id("store_get") == "store.get"
+    assert operation_id("markets_delete_all") == "markets.delete_all"
+    assert operation_id("ping") == "ping"
+}

@@ -1,0 +1,129 @@
+/// Every query of the store domain. Each one filters by the store.
+namespace store
+
+/// Lists cross the database as JSON text: `countries` is a `text[]` column.
+@derive(sql.Row)
+priv struct MarketRow {
+    code: str,
+    name: str,
+    currency: str,
+    locale: str,
+    countries: kit.Json,
+    tax_inclusive: bool,
+    price_access: str,
+    is_default: bool,
+    status: str,
+}
+
+priv fn access_text(a: PriceAccess) -> str {
+    match a {
+        PriceAccess.Public => "public",
+        PriceAccess.SignedIn => "signed_in",
+        PriceAccess.ApprovedCompany => "approved_company",
+    }
+}
+
+priv fn status_text(s: MarketStatus) -> str {
+    match s {
+        MarketStatus.Active => "active",
+        MarketStatus.Disabled => "disabled",
+    }
+}
+
+priv fn market_of(row: MarketRow) -> Market fails { sql.Error } {
+    let countries: Vec<str> = try { std.json.decode<Vec<str>>(row.countries.text)? } catch { _ => fail sql.Error.Decode }
+    Market {
+        code: row.code.clone(),
+        name: row.name.clone(),
+        currency: row.currency.clone(),
+        locale: row.locale.clone(),
+        countries,
+        tax_inclusive: row.tax_inclusive,
+        price_access: match row.price_access {
+            "signed_in" => PriceAccess.SignedIn,
+            "approved_company" => PriceAccess.ApprovedCompany,
+            _ => PriceAccess.Public,
+        },
+        is_default: row.is_default,
+        status: if row.status == "disabled" { MarketStatus.Disabled } else { MarketStatus.Active },
+    }
+}
+
+/// Up to `limit` markets whose code sorts after `after`.
+pub fn markets_after(store: str, after: str, limit: u64) -> Vec<Market> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status from market where store_id = $store and code > $after order by code limit $take".query_as<MarketRow>()?
+    let out: Vec<Market> = []
+    for row in rows { out.push(market_of(row)?) }
+    out
+}
+
+pub fn find_market(store: str, code: str) -> Option<Market> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status from market where store_id = $store and code = $code".query_opt<MarketRow>()?
+    match row {
+        .Some(r) => .Some(market_of(r)?),
+        .None => .None,
+    }
+}
+
+/// Writes the whole market; the same call twice leaves the same row.
+pub fn upsert_market(store: str, code: str, m: MarketInput) needs { sql.Db } fails { sql.Error } {
+    // One market write per store at a time: two new defaults would otherwise deadlock.
+    let _ = sql"select id from store where id = $store for no key update".scalar_opt<str>()?
+    if m.is_default {
+        let _ = sql"update market set is_default = false where store_id = $store and code <> $code and is_default".exec()?
+    }
+    let countries = std.json.encode(m.countries)
+    let access = access_text(m.price_access)
+    let status = status_text(m.status)
+    let _ = sql"insert into market (store_id, code, name, currency, locale, countries, tax_inclusive, price_access, is_default, status)
+        values ($store, $code, ${m.name}, ${m.currency}, ${m.locale}, array(select jsonb_array_elements_text(${countries}::jsonb)), ${m.tax_inclusive}, $access, ${m.is_default}, $status)
+        on conflict (store_id, code) do update set name = excluded.name, currency = excluded.currency, locale = excluded.locale,
+            countries = excluded.countries, tax_inclusive = excluded.tax_inclusive, price_access = excluded.price_access,
+            is_default = excluded.is_default, status = excluded.status".exec()?
+}
+
+/// Whether a market was there to remove.
+pub fn delete_market(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let gone = sql"delete from market where store_id = $store and code = $code".exec()?
+    gone > 0
+}
+
+@derive(sql.Row)
+priv struct StoreRow {
+    name: str,
+    settings: kit.Json,
+}
+
+/// The part of `store.settings` this domain owns; other keys are left alone.
+@derive(std.Json)
+priv struct Stored {
+    contact: Contact = Contact {},
+    policies: Vec<Policy> = [],
+    brand: kit.Json = kit.Json { text: "{}" },
+    checkout: kit.Json = kit.Json { text: "{}" },
+}
+
+pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select name, settings::text as settings from store where id = $store".query_opt<StoreRow>()?
+    let .Some(r) = row else { return .None }
+    let held: Stored = try { std.json.decode<Stored>(r.settings.text)? } catch { _ => fail sql.Error.Decode }
+    .Some(Settings {
+        name: r.name.clone(),
+        contact: held.contact,
+        policies: held.policies,
+        brand: held.brand,
+        checkout: held.checkout,
+    })
+}
+
+pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { sql.Error } {
+    let held = Stored {
+        contact: input.contact.clone(),
+        policies: input.policies.clone(),
+        brand: input.brand.clone() ?? kit.empty_object(),
+        checkout: input.checkout.clone() ?? kit.empty_object(),
+    }
+    let settings = kit.json(std.json.encode(held))
+    let _ = sql"update store set name = ${input.name}, settings = settings || ${settings}::jsonb where id = $store".exec()?
+}

@@ -1,0 +1,70 @@
+/// `bloodshop migrate`: applies `*.sql` from a folder, in name order, once each.
+///
+/// The folder is read at run time (`MIGRATIONS_DIR`); Blood cannot embed files. Everything
+/// pending runs in one transaction that holds an advisory lock, so two starts are safe and a
+/// failing file leaves the database as it was.
+namespace app
+
+/// The advisory lock every migrator takes.
+priv const LOCK: i64 = 5_914_273_001i64
+
+priv fn files(dir: str) -> Vec<(i64, str)> needs { std.sys.Fs } fails { Stop } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        e => fail Stop { code: 2u8, message: "MIGRATIONS_DIR $dir: $e" },
+    }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.name.ends_with(".sql") { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    let out: Vec<(i64, str)> = []
+    for name in names {
+        let digits: str = ""
+        let bytes: [u8] = name
+        for i in 0u64..bytes.len {
+            if bytes[i] < '0' || bytes[i] > '9' { break }
+            digits.push_byte(bytes[i])
+        }
+        let version: i64 = try { std.text.parse_i64(digits)? } catch {
+            _ => fail Stop { code: 2u8, message: "migration $name must start with its number" },
+        }
+        if out.len() > 0u64 && out[out.len() - 1u64].0 >= version {
+            fail Stop { code: 2u8, message: "migration $name repeats a number or is out of order" }
+        }
+        out.push((version, name.clone()))
+    }
+    if out.len() == 0u64 { fail Stop { code: 2u8, message: "MIGRATIONS_DIR $dir has no .sql files" } }
+    out
+}
+
+priv fn run_sql(mut conn: pg.Conn, what: str, text: str) -> Vec<pg.QueryResult> needs { std.sys.Net, std.sys.Poll } fails { Stop } {
+    try { conn.simple_query(text)? } catch { e => fail Stop { code: 1u8, message: "$what: $e" } }
+}
+
+pub fn migrate(config: Config) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let pending = files(config.migrations_dir)?
+    let conn = try { pg.connect(pg.Config.from_url(config.database_url)?)? } catch {
+        e => fail Stop { code: 1u8, message: "database: $e" },
+    }
+    defer conn.close()
+    // Closing the connection rolls back whatever a failure leaves open.
+    let _ = run_sql(mut conn, "begin", "begin")?
+    let _ = run_sql(mut conn, "lock", "select pg_advisory_xact_lock($LOCK)")?
+    let _ = run_sql(mut conn, "schema_migrations", "create table if not exists schema_migrations (version bigint primary key, name text not null, applied_at timestamptz not null default now())")?
+    let applied: u64 = 0u64
+    for (version, name) in pending {
+        let seen = run_sql(mut conn, name, "insert into schema_migrations (version, name) values ($version, '') on conflict (version) do nothing returning version")?
+        if seen.len() == 0u64 || seen[0u64].rows.len() == 0u64 { continue }
+        let path = "${config.migrations_dir}/$name"
+        let text: str = try {
+            std.bytes.to_str(std.sys.Fs.read(path)?)?.clone()
+        } catch {
+            _ => fail Stop { code: 1u8, message: "cannot read $path as UTF-8" },
+        }
+        let _ = run_sql(mut conn, name, text)?
+        std.sys.Stdio.eprintln("applied $name")
+        applied += 1u64
+    }
+    let _ = run_sql(mut conn, "commit", "commit")?
+    std.sys.Stdio.eprintln("migrations: $applied applied")
+}

@@ -1,0 +1,62 @@
+/// Money as it goes over the wire.
+namespace kit
+
+/// `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units.
+@derive(std.Json, kit.Shape)
+pub struct Money {
+    pub amount: i64,
+    /// ISO 4217.
+    pub currency: str,
+    pub display: str,
+}
+
+pub fn money(amount: i64, currency: str) -> Money {
+    Money { amount, currency: currency.clone(), display: money_display(amount, currency) }
+}
+
+pub fn money_of(m: engine.Money) -> Money { money(m.amount, m.currency) }
+
+priv fn minor_digits(currency: str) -> u64 {
+    match currency {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "UGX" | "XAF" | "XOF" => 0u64,
+        "BHD" | "KWD" | "JOD" | "OMR" | "TND" => 3u64,
+        _ => 2u64,
+    }
+}
+
+/// `£1,234.50`. A currency without a known symbol is written `CHF 19.99`.
+pub fn money_display(amount: i64, currency: str) -> str {
+    let digits = minor_digits(currency)
+    let negative = amount < 0
+    // The magnitude of the smallest i64 does not fit an i64.
+    let size: u64 = if negative { (-(amount + 1)).to_u64() + 1u64 } else { amount.to_u64() }
+    let scale: u64 = match digits { 0u64 => 1u64, 3u64 => 1000u64, _ => 100u64 }
+    let whole: u64 = size / scale
+    let part: u64 = size % scale
+    let number: str = grouped(whole)
+    if digits > 0u64 {
+        number.push(".")
+        let text = "$part"
+        for _ in text.len()..digits { number.push("0") }
+        number.push(text)
+    }
+    let symbol: str = match currency {
+        "GBP" => "£",
+        "EUR" => "€",
+        "USD" => "$$",
+        "AUD" => "A$$",
+        "JPY" => "¥",
+        _ => "$currency ",
+    }
+    let sign: str = if negative { "-" } else { "" }
+    "$sign$symbol$number"
+}
+
+priv fn grouped(n: u64) -> str {
+    if n < 1000u64 { return "$n" }
+    let head = grouped(n / 1000u64)
+    let tail = "${n % 1000u64}"
+    let zeros: str = ""
+    for _ in tail.len()..3u64 { zeros.push("0") }
+    "$head,$zeros$tail"
+}

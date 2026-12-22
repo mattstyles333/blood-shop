@@ -1,0 +1,105 @@
+/// Runs the store operations, and adds them to the server.
+namespace store
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn store_get() -> Store fails { http.Answered } {
+        let store = kit.need_store()?
+        try {
+            let settings = find_settings(store)?
+            let .Some(s) = settings else { fail kit.refuse("not_found", "This store does not exist.") }
+            let markets: Vec<Market> = []
+            for m in markets_after(store, "", 100u64)? {
+                if m.status == MarketStatus.Active { markets.push(m.clone()) }
+            }
+            Store {
+                name: s.name.clone(),
+                brand: s.brand.clone(),
+                contact: s.contact.clone(),
+                policies: s.policies.clone(),
+                markets,
+                payment_methods: [],
+                capabilities: [],
+            }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn markets_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Market> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = markets_after(store, after, size + 1u64)?
+            kit.page(move rows, size, |m: Market| m.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn markets_get(code: str) -> Market fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { find_market(store, code)? } catch { e => fail kit.db_error(e) }
+        let .Some(m) = found else { fail kit.refuse("not_found", "No market has this code.") }
+        m
+    }
+
+    fn markets_put(code: str, input: MarketInput) -> Market fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = market_faults(code, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            upsert_market(store, code, input)?
+            kit.emit("market.updated", "market", code, kit.empty_object())?
+            let .Some(m) = find_market(store, code)? else { fail kit.refuse("internal", "The market was not saved.") }
+            m
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn markets_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            if !delete_market(store, code)? { fail kit.refuse("not_found", "No market has this code.") }
+            kit.emit("market.deleted", "market", code, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn settings_get() -> Settings fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { find_settings(store)? } catch { e => fail kit.db_error(e) }
+        let .Some(s) = found else { fail kit.refuse("not_found", "This store does not exist.") }
+        s
+    }
+
+    fn settings_put(input: SettingsInput) -> Settings fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if input.name.len() == 0u64 {
+            fail kit.invalid([kit.field_error("name", "required", "Give the store a name.")])
+        }
+        try {
+            save_settings(store, input)?
+            kit.emit("settings.updated", "store", store, kit.empty_object())?
+            let .Some(s) = find_settings(store)? else { fail kit.refuse("not_found", "This store does not exist.") }
+            s
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

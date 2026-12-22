@@ -1,0 +1,93 @@
+/// What `@derive(kit.Shape)` writes into `/openapi.json`, expected values by hand.
+namespace kit
+
+/// A colour.
+@derive(std.Json, kit.Shape)
+priv enum Tint {
+    Red,
+    DeepBlue,
+}
+
+@derive(std.Json, kit.Shape)
+priv struct Leaf {
+    pub n: u16,
+}
+
+@derive(std.Json, kit.Shape)
+priv struct Box {
+    @kit.Shape(example: "GBP", format: "x")
+    pub code: str,
+    pub first: Leaf,
+    pub rest: Vec<Leaf>,
+    pub note: Option<str>,
+    pub flag: bool = false,
+}
+
+@derive(std.Json, kit.Shape)
+priv struct Branch {
+    pub children: Vec<Branch> = [],
+}
+
+priv fn def_json(node: SchemaNode, name: str) -> str {
+    for d in node.defs {
+        if d.name == name { return d.json.clone() }
+    }
+    ""
+}
+
+priv fn count_of(node: SchemaNode, name: str) -> u64 {
+    let n: u64 = 0u64
+    for d in node.defs {
+        if d.name == name { n += 1u64 }
+    }
+    n
+}
+
+test "plain values, lists and options" {
+    assert shape_of<str>().json == "{\"type\":\"string\"}"
+    assert shape_of<bool>().json == "{\"type\":\"boolean\"}"
+    assert shape_of<Vec<i64>>().json == "{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"format\":\"int64\"}}"
+    let maybe = shape_of<Option<str>>()
+    assert maybe.json == "{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}"
+    assert maybe.optional
+}
+
+test "an enum is a component: a string of its wire names" {
+    let node = shape_of<Tint>()
+    assert node.json == "{\"$$ref\":\"#/components/schemas/Tint\"}"
+    assert def_json(node, "Tint") == "{\"type\":\"string\",\"description\":\"A colour.\",\"enum\":[\"Red\",\"DeepBlue\"]}"
+}
+
+test "a struct: references, attributes, what is required" {
+    let node = shape_of<Box>()
+    assert node.json == "{\"$$ref\":\"#/components/schemas/Box\"}"
+    assert def_json(node, "Leaf") == "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"n\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535}},\"required\":[\"n\"]}"
+    let body = def_json(node, "Box")
+    assert body.contains("\"code\":{\"type\":\"string\",\"format\":\"x\",\"example\":\"GBP\"}") || body.contains("\"code\":{\"type\":\"string\",\"example\":\"GBP\",\"format\":\"x\"}")
+    assert body.contains("\"first\":{\"$$ref\":\"#/components/schemas/Leaf\"}")
+    assert body.contains("\"rest\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/components/schemas/Leaf\"}}")
+    assert body.contains("\"required\":[\"code\",\"first\",\"rest\"]")
+}
+
+test "a type used twice is described alike both times" {
+    let node = shape_of<Box>()
+    let first = ""
+    for d in node.defs {
+        if d.name != "Leaf" { continue }
+        if first.len() == 0u64 { first = d.json.clone() }
+        assert d.json == first
+    }
+    assert first.len() > 0u64
+}
+
+test "a type may contain itself" {
+    let node = shape_of<Branch>()
+    assert count_of(node, "Branch") == 1u64
+    assert def_json(node, "Branch") == "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"children\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/components/schemas/Branch\"}}}}"
+}
+
+test "list names" {
+    assert shape_of<List<Leaf>>().target == "LeafList"
+    assert shape_of<List<str>>().target == "StringList"
+    assert shape_of<List<i64>>().target == "IntegerList"
+}
