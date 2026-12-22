@@ -1,0 +1,281 @@
+/// Every query of files and private answers. Each one filters by the store; only the purge
+/// runner claims across stores, and then writes by row ID.
+namespace files
+
+/// A cart or order as far as access goes, locked until the transaction ends.
+@derive(sql.Row)
+priv struct Held {
+    id: str,
+    customer_id: Option<str>,
+    company_id: Option<str>,
+    status: str,
+}
+
+/// `write` takes the row lock a change needs; an upload takes `share`, so that uploads to one
+/// cart do not wait for each other but a checkout waits for them.
+priv fn lock_cart(store: str, id: str, write: bool) -> Option<Held> needs { sql.Db } fails { sql.Error } {
+    if write {
+        sql"select id, customer_id, company_id, status from cart where store_id = $store and id = $id for no key update".query_opt<Held>()?
+    } else {
+        sql"select id, customer_id, company_id, status from cart where store_id = $store and id = $id for share".query_opt<Held>()?
+    }
+}
+
+priv fn lock_order(store: str, id: str, write: bool) -> Option<Held> needs { sql.Db } fails { sql.Error } {
+    if write {
+        sql"select id, customer_id, company_id, status from orders where store_id = $store and id = $id for no key update".query_opt<Held>()?
+    } else {
+        sql"select id, customer_id, company_id, status from orders where store_id = $store and id = $id for share".query_opt<Held>()?
+    }
+}
+
+priv fn cart_of_line(store: str, line: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select cart_id from cart_line where store_id = $store and id = $line".scalar_opt<str>()?
+}
+
+priv fn order_of_line(store: str, line: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select order_id from order_line where store_id = $store and id = $line".scalar_opt<str>()?
+}
+
+priv fn cart_of_order(store: str, order: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select cart_id from orders where store_id = $store and id = $order".scalar_opt<str>()?
+}
+
+/// Uploads of the last hour: of one cart or order, and of the whole store. `skip` is the file
+/// being counted, which is already inserted.
+@derive(sql.Row)
+priv struct UsedRow {
+    owner_files: i64,
+    owner_bytes: i64,
+    store_bytes: i64,
+    /// Seconds until the oldest counted upload is an hour old.
+    wait: i64,
+}
+
+priv fn used(store: str, parent: str, skip: str) -> UsedRow needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) filter (where coalesce(cart_id, order_id) = $parent) as owner_files,
+            coalesce(sum(size) filter (where coalesce(cart_id, order_id) = $parent), 0)::bigint as owner_bytes,
+            coalesce(sum(size), 0)::bigint as store_bytes,
+            coalesce(ceil(extract(epoch from min(created_at) + interval '1 hour' - clock_timestamp())), 3600)::bigint as wait
+        from file where store_id = $store and created_at > clock_timestamp() - interval '1 hour' and id <> $skip".query_one<UsedRow>()?
+}
+
+/// One upload at a time per store may count and commit. Taken after the bytes are in, so that the
+/// wait is short.
+priv fn lock_uploads(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select 1::bigint from pg_advisory_xact_lock(hashtextextended('files:' || $store, 0))".scalar<i64>()?
+}
+
+/// Binary, so that 15 MB is not turned into 30 MB of hex on the way.
+priv fn binary(bytes: [u8]) -> sql.Val {
+    let held: Vec<u8> = Vec.with_capacity(bytes.len)
+    for i in 0u64..bytes.len { held.push(bytes[i]) }
+    sql.ext(sql.Dialect.Postgres, 17u32, true, move held)
+}
+
+priv fn insert_file(store: str, cart: Option<str>, order: Option<str>, purpose: str, filename: str, content_type: str, bytes: [u8]) -> FileInfo needs { sql.Db } fails { sql.Error } {
+    let content = binary(bytes)
+    sql"insert into file (store_id, cart_id, order_id, purpose, filename, content_type, size, sha256, content, purge_at, created_at)
+        select $store, $cart, $order, $purpose, $filename, $content_type, octet_length(b.c), digest(b.c, 'sha256'), b.c,
+            now() + interval '1 day', clock_timestamp()
+        from (select $content::bytea as c) b
+        returning id, purpose, filename, content_type, size, false as purged,
+            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at".query_one<FileInfo>()?
+}
+
+priv fn files_of(store: str, parent: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
+    sql"select id, purpose, filename, content_type, size, content is null as purged,
+            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from file where store_id = $store and (cart_id = $parent or order_id = $parent) order by id".query_as<FileInfo>()?
+}
+
+@derive(sql.Row)
+priv struct Download {
+    filename: str,
+    content_type: str,
+}
+
+priv fn find_download(store: str, id: str) -> Option<Download> needs { sql.Db } fails { sql.Error } {
+    sql"select filename, content_type from file where store_id = $store and id = $id and content is not null for share".query_opt<Download>()?
+}
+
+priv fn content_of(store: str, id: str) -> Vec<u8> needs { sql.Db } fails { sql.Error } {
+    sql"select content from file where store_id = $store and id = $id".scalar<Vec<u8>>()?
+}
+
+/// The ID of the live API key with this text.
+priv fn key_id(store: str, key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from api_key where store_id = $store and token_hash = digest($key, 'sha256') and revoked_at is null".scalar_opt<str>()?
+}
+
+priv fn record_access(store: str, actor: str, subject: str, reason: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into private_access (store_id, actor, subject, reason) values ($store, $actor, $subject, $reason)".exec()?
+}
+
+priv fn find_order(store: str, named: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from orders where store_id = $store and (id = $named or number::text = $named)
+        order by (id = $named) desc limit 1".scalar_opt<str>()?
+}
+
+priv fn order_answers(store: str, order: str) -> Vec<PrivateAnswer> needs { sql.Db } fails { sql.Error } {
+    sql"select a.owner_id as line_id, a.field, coalesce(a.value, 'null'::jsonb)::text as value, a.value is null as purged
+        from private_answer a join order_line l on l.store_id = a.store_id and l.id = a.order_line_id
+        where a.store_id = $store and l.order_id = $order order by a.owner_id, a.field".query_as<PrivateAnswer>()?
+}
+
+@derive(sql.Row)
+priv struct Kept {
+    field: str,
+    value: str,
+}
+
+priv fn line_answers(store: str, owner_type: str, line: str) -> Vec<Kept> needs { sql.Db } fails { sql.Error } {
+    sql"select field, value::text as value from private_answer
+        where store_id = $store and owner_type = $owner_type and owner_id = $line and value is not null order by field".query_as<Kept>()?
+}
+
+priv fn upsert_answer(store: str, owner_type: str, line: str, field: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into private_answer (store_id, owner_type, owner_id, field, value, purge_at)
+        values ($store, $owner_type, $line, $field, ${value}::jsonb, now() + interval '1 day')
+        on conflict (store_id, owner_type, owner_id, field)
+        do update set value = excluded.value, created_at = now(), purge_at = excluded.purge_at".exec()?
+}
+
+priv fn delete_answers(store: str, owner_type: str, line: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from private_answer where store_id = $store and owner_type = $owner_type and owner_id = $line".exec()?
+}
+
+/// A move replaces whatever the target line already holds for the same field: a move must not
+/// fail on it, or the order could never be placed or reopened.
+priv fn answers_to_order(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from private_answer t using private_answer a, order_line l
+        where t.store_id = $store and a.store_id = $store and l.store_id = $store and l.order_id = $order
+        and a.owner_type = 'cart_line' and a.owner_id = l.cart_line_id
+        and t.owner_type = 'order_line' and t.owner_id = l.id and t.field = a.field".exec()?
+    let _ = sql"update private_answer a set owner_type = 'order_line', owner_id = l.id, purge_at = now() + interval '1 day'
+        from order_line l where a.store_id = $store and l.store_id = $store and l.order_id = $order
+        and a.owner_type = 'cart_line' and a.owner_id = l.cart_line_id".exec()?
+}
+
+priv fn files_to_order(store: str, cart: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update file set order_id = $order, cart_id = null, purge_at = now() + interval '1 day'
+        where store_id = $store and cart_id = $cart".exec()?
+}
+
+priv fn answers_to_cart(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from private_answer t using private_answer a, order_line l
+        where t.store_id = $store and a.store_id = $store and l.store_id = $store and l.order_id = $order
+        and a.owner_type = 'order_line' and a.owner_id = l.id
+        and t.owner_type = 'cart_line' and t.owner_id = l.cart_line_id and t.field = a.field".exec()?
+    let _ = sql"update private_answer a set owner_type = 'cart_line', owner_id = l.cart_line_id, purge_at = now() + interval '1 day'
+        from order_line l where a.store_id = $store and l.store_id = $store and l.order_id = $order
+        and a.owner_type = 'order_line' and a.owner_id = l.id and l.cart_line_id is not null".exec()?
+}
+
+priv fn files_to_cart(store: str, cart: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update file set cart_id = $cart, order_id = null, purge_at = now() + interval '1 day'
+        where store_id = $store and order_id = $order".exec()?
+}
+
+/// The 30 day clock starts again.
+priv fn restart_cart_clock(store: str, cart: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set updated_at = now() where store_id = $store and id = $cart".exec()?
+}
+
+priv fn copy_file(store: str, id: str, cart: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into file (store_id, cart_id, purpose, filename, content_type, size, sha256, content, private, purge_at)
+        select store_id, $cart, purpose, filename, content_type, size, sha256, content, private, now() + interval '1 day'
+        from file where store_id = $store and id = $id returning id".scalar<str>()?
+}
+
+/// A claimed row and what its clock reads; the columns of the other kind of owner are empty.
+@derive(sql.Row)
+priv struct Clocked {
+    id: str,
+    created: i64,
+    now: i64,
+    in_order: bool,
+    status: str,
+    updated: i64,
+    expires: i64,
+    quote_status: Option<str>,
+    quote_ended: i64,
+    order_ended: i64,
+    retention_days: i64,
+}
+
+/// Rows due for a look, skipping what another runner or a request holds.
+@derive(sql.Row)
+priv struct IdRow {
+    id: str,
+}
+
+priv fn ids_of(rows: Vec<IdRow>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { out.push(r.id.clone()) }
+    out
+}
+
+priv fn claim_files(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id from file where content is not null and (purge_at is null or purge_at <= now())
+        order by purge_at nulls first limit $limit for no key update skip locked".query_as<IdRow>()?
+    ids_of(rows)
+}
+
+priv fn claim_answers(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id from private_answer where value is not null and (purge_at is null or purge_at <= now())
+        order by purge_at nulls first limit $limit for no key update skip locked".query_as<IdRow>()?
+    ids_of(rows)
+}
+
+/// Read after the claim, in a statement of its own, so that it sees what was committed before the
+/// rows were locked. `ids` is a `text[]` literal of row IDs.
+priv fn file_clocks(ids: str) -> Vec<Clocked> needs { sql.Db } fails { sql.Error } {
+    sql"select f.id, extract(epoch from f.created_at)::bigint as created, extract(epoch from now())::bigint as now,
+            f.order_id is not null as in_order, coalesce(o.status, c.status) as status,
+            coalesce(extract(epoch from c.updated_at), 0)::bigint as updated,
+            coalesce(extract(epoch from c.expires_at), 0)::bigint as expires,
+            q.status as quote_status,
+            coalesce(extract(epoch from case when q.status = 'expired' then coalesce(q.expires_at, q.updated_at) else q.updated_at end), 0)::bigint as quote_ended,
+            coalesce(extract(epoch from coalesce(o.cancelled_at, o.updated_at)), 0)::bigint as order_ended,
+            coalesce((s.settings->>'private_retention_days')::bigint, 730) as retention_days
+        from file f join store s on s.id = f.store_id
+        left join cart c on c.store_id = f.store_id and c.id = f.cart_id
+        left join quote q on q.store_id = f.store_id and q.cart_id = f.cart_id
+        left join orders o on o.store_id = f.store_id and o.id = f.order_id
+        where f.id = any(${ids}::text[])".query_as<Clocked>()?
+}
+
+priv fn answer_clocks(ids: str) -> Vec<Clocked> needs { sql.Db } fails { sql.Error } {
+    sql"select a.id, extract(epoch from a.created_at)::bigint as created, extract(epoch from now())::bigint as now,
+            a.order_line_id is not null as in_order, coalesce(o.status, c.status) as status,
+            coalesce(extract(epoch from c.updated_at), 0)::bigint as updated,
+            coalesce(extract(epoch from c.expires_at), 0)::bigint as expires,
+            q.status as quote_status,
+            coalesce(extract(epoch from case when q.status = 'expired' then coalesce(q.expires_at, q.updated_at) else q.updated_at end), 0)::bigint as quote_ended,
+            coalesce(extract(epoch from coalesce(o.cancelled_at, o.updated_at)), 0)::bigint as order_ended,
+            coalesce((s.settings->>'private_retention_days')::bigint, 730) as retention_days
+        from private_answer a join store s on s.id = a.store_id
+        left join cart_line cl on cl.store_id = a.store_id and cl.id = a.cart_line_id
+        left join cart c on c.store_id = a.store_id and c.id = cl.cart_id
+        left join quote q on q.store_id = a.store_id and q.cart_id = cl.cart_id
+        left join order_line ol on ol.store_id = a.store_id and ol.id = a.order_line_id
+        left join orders o on o.store_id = a.store_id and o.id = ol.order_id
+        where a.id = any(${ids}::text[])".query_as<Clocked>()?
+}
+
+priv fn purge_file(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update file set content = null, purge_at = null where id = $id".exec()?
+}
+
+priv fn purge_answer(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update private_answer set value = null, purge_at = null where id = $id".exec()?
+}
+
+priv fn delay_file(id: str, until: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update file set purge_at = to_timestamp($until) where id = $id".exec()?
+}
+
+priv fn delay_answer(id: str, until: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update private_answer set purge_at = to_timestamp($until) where id = $id".exec()?
+}

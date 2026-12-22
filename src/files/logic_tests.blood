@@ -1,0 +1,139 @@
+/// Rules of files and private answers.
+namespace files
+
+priv fn bytes_of(head: Vec<u8>, tail: str) -> Vec<u8> {
+    let out: Vec<u8> = head.clone()
+    let t: [u8] = tail
+    for i in 0u64..t.len { out.push(t[i]) }
+    out
+}
+
+priv fn kind(bytes: Vec<u8>) -> str { sniff(bytes.view_of()) ?? "none" }
+
+priv fn ftyp(size: u8, brands: str) -> Vec<u8> { bytes_of([0u8, 0u8, 0u8, size], brands) }
+
+test "each accepted type is known by its first bytes" {
+    assert kind([0xFFu8, 0xD8u8, 0xFFu8, 0xE0u8]) == "image/jpeg"
+    assert kind([0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]) == "image/png"
+    assert kind(bytes_of([], "RIFF\0\0\0\0WEBPVP8 ")) == "image/webp"
+    assert kind(bytes_of([], "%PDF-1.7\n")) == "application/pdf"
+    assert kind(ftyp(24u8, "ftypheic\0\0\0\0mif1heic")) == "image/heic"
+    assert kind(ftyp(28u8, "ftypmif1\0\0\0\0mif1miafheic")) == "image/heic"
+}
+
+test "anything else is refused, broken and lying files too" {
+    assert kind([]) == "none"
+    assert kind(bytes_of([], "<!doctype html><script>")) == "none"
+    assert kind(bytes_of([], "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")) == "none"
+    assert kind([0xFFu8, 0xD8u8]) == "none"
+    assert kind([0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8]) == "none"
+    assert kind(bytes_of([], "RIFF\0\0\0\0WAVE")) == "none"
+    assert kind(bytes_of([], "RIF")) == "none"
+    assert kind(bytes_of([], "%PDF")) == "none"
+    // AVIF shares the generic brand; a video is not a photo.
+    assert kind(ftyp(24u8, "ftypmif1\0\0\0\0mif1avif")) == "none"
+    assert kind(ftyp(20u8, "ftypisom\0\0\0\0mp41")) == "none"
+    // A box that claims more than the file holds, and one that claims nothing.
+    assert kind(ftyp(255u8, "ftypmif1")) == "none"
+    assert kind(ftyp(0u8, "ftypmif1\0\0\0\0heic")) == "none"
+}
+
+test "a name loses its path, its odd characters and its own extension" {
+    assert safe_name("../../etc/pass wd.php", "image/jpeg") == "pass_wd.jpg"
+    assert safe_name("C:\\me\\rx.final.HTML", "application/pdf") == "rx_final.pdf"
+    assert safe_name("a\"b\r\nc", "image/png") == "a_b__c.png"
+    assert safe_name(".hidden", "image/webp") == "_hidden.webp"
+    assert safe_name("", "image/heic") == "file.heic"
+    assert safe_name("photos/", "image/png") == "file.png"
+}
+
+test "a long name is cut to 80" {
+    let long: str = "a"
+    for _ in 0u64..8u64 { long = "$long$long" }
+    assert safe_name(long, "image/png").len() == 84u64
+}
+
+test "an ID is a prefix and plain characters" {
+    assert id_like("cart_01abc", "cart_")
+    assert !id_like("cart_", "cart_")
+    assert !id_like("ord_1", "cart_")
+    assert !id_like("cart_1\0", "cart_")
+    assert !id_like("cart_1'--", "cart_")
+}
+
+priv fn paths(cart: Option<str>, order: Option<str>, purpose: str, body: str) -> str {
+    let out: str = ""
+    for f in upload_faults(cart, order, purpose, body) {
+        out.push(f.path)
+        out.push(";")
+    }
+    out
+}
+
+test "an upload names one owner, a purpose and a file of a known type" {
+    assert paths(.Some("cart_1"), .None, "rx_photo", "%PDF-1.7") == ""
+    assert paths(.None, .None, "rx_photo", "%PDF-1.7") == "cart;"
+    assert paths(.Some("cart_1"), .Some("ord_1"), "rx_photo", "%PDF-1.7") == "order;"
+    assert paths(.Some("cart_1"), .None, "no spaces", "") == "purpose;body;"
+    assert paths(.Some("cart_1"), .None, "", "<html>") == "purpose;body;"
+}
+
+priv fn over(files: i64, owner_bytes: i64, store_bytes: i64, size: i64) -> Limit {
+    over_limit(Usage { owner_files: files, owner_bytes, store_bytes }, size, 2, 1, 2)
+}
+
+test "each limit allows exactly its number" {
+    assert over(1, 0, 0, 1) == Limit.Within
+    assert over(2, 0, 0, 1) == Limit.Owner
+    assert over(0, 1048575, 0, 1) == Limit.Within
+    assert over(0, 1048576, 0, 1) == Limit.Owner
+    assert over(0, 0, 2097151, 1) == Limit.Within
+    assert over(0, 0, 2097152, 1) == Limit.Store
+}
+
+priv fn open_cart(updated: i64, expires: i64) -> CartClock { CartClock { status: "open", updated, expires } }
+
+priv const NOW: i64 = 10000000
+
+test "a cart's data goes 30 days after the last write, or with the cart" {
+    let far: i64 = NOW + 100 * 86400
+    assert cart_due(open_cart(1000, far), 500, NOW) == .Some(1000 + 2592000)
+    assert cart_due(open_cart(1000, far), 2000, NOW) == .Some(2000 + 2592000)
+    assert cart_due(open_cart(NOW, NOW + 60), NOW, NOW) == .Some(NOW + 60)
+    assert cart_due(open_cart(NOW, NOW), NOW, NOW) == .Some(NOW)
+    assert cart_due(CartClock { status: "expired", updated: NOW, expires: far }, NOW, NOW) == .Some(NOW)
+    assert cart_due(CartClock { status: "completed", updated: 1000, expires: 0 }, 500, NOW) == .Some(1000 + 2592000)
+}
+
+test "a quote keeps its copy until 30 days after it ends, whatever the cart says" {
+    let live = CartClock { status: "expired", updated: 0, expires: 0, quote: .Some(("offered", 0)) }
+    assert cart_due(live, 0, NOW) == .None
+    let ended = CartClock { status: "quoted", updated: 0, expires: 0, quote: .Some(("declined", NOW)) }
+    assert cart_due(ended, 0, NOW) == .Some(NOW + 2592000)
+}
+
+test "an order's data goes the store's days after it ends" {
+    assert order_due("confirmed", 1000, 1) == .None
+    assert order_due("pending_payment", 1000, 1) == .None
+    assert order_due("completed", 1000, 2) == .Some(1000 + 172800)
+    assert order_due("cancelled", 1000, 1) == .Some(1000 + 86400)
+}
+
+test "a row is purged when due, never before" {
+    assert verdict(.Some(NOW), NOW) == Verdict.Purge
+    assert verdict(.Some(NOW + 1), NOW) == Verdict.Later(NOW + 1)
+    assert verdict(.Some(NOW + 999999), NOW) == Verdict.Later(NOW + 86400)
+    assert verdict(.None, NOW) == Verdict.Later(NOW + 86400)
+}
+
+test "nothing not yet due is ever purged" {
+    verify.property(seed: 5, trials: 300) { mut t =>
+        let due: i64 = t.pick(2000).to_i64()
+        let now: i64 = t.pick(2000).to_i64()
+        (verdict(.Some(due), now) == Verdict.Purge) == (due <= now)
+    }
+}
+
+test "only whole file IDs are swapped" {
+    assert swap_ids("{\"a\":\"file_1\",\"b\":[\"file_1\",\"file_2\"],\"c\":\"see file_1\"}", [("file_1", "file_9")]) == "{\"a\":\"file_9\",\"b\":[\"file_9\",\"file_2\"],\"c\":\"see file_1\"}"
+}

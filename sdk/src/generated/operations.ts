@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store } from "./types.ts";
+import type { FileInfo, Market, MarketInput, MarketList, OrderPrivateData, Settings, SettingsInput, Store } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -73,6 +73,48 @@ export interface Shop {
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
   };
+  files: {
+    /**
+     * Uploads a file for a cart or an order; it is ready when the call returns.
+     * The body is the file: JPEG, PNG, WebP, HEIC or PDF, up to 15 MB, typed by its content.
+     *
+     * `POST /v1/files`. Any key of the store. Also reads the cart or order or customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     */
+    create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query: {
+      /** the cart's ID, with its `Cart-Token`; or send `order`. */
+      cart?: string;
+      /** the order's ID, with its `Order-Token`. */
+      order?: string;
+      /** what the file is for, usually the configurator step's ID. */
+      purpose: string;
+      /** its name; path and odd characters are dropped. */
+      filename: string;
+    }, options?: CallOptions): Promise<FileInfo>;
+    /**
+     * Downloads a file. Needs the `private` scope; the read is recorded first.
+     *
+     * `GET /v1/admin/files/{id}`. Needs the secret key.
+     * @param id the file's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Response>;
+  };
+  orders: {
+    /**
+     * An order's private answers and files. Needs the `private` scope; the read is recorded first.
+     *
+     * `GET /v1/admin/orders/{id}/private_answers`. Needs the secret key.
+     * @param id the order's ID or number.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    private_answers(id: string, options?: CallOptions): Promise<OrderPrivateData>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -88,5 +130,12 @@ export const operations: Record<string, Record<string, Operation>> = {
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+  },
+  files: {
+    create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/files/{id}","response":"raw"},
+  },
+  orders: {
+    private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
   },
 };

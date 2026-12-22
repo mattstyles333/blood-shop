@@ -399,6 +399,52 @@ validate, so check the value in `logic`.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
 
+## Files and private answers
+
+Prescriptions and photos of faces are medical data. Never put a private answer or a file's content
+in a reply, a log, an error, an event or a list. Call `src/files/`; do not query its tables.
+
+All of these work inside the caller's transaction (a POST already has one). The first five check
+the caller themselves: a secret key with `write`, or whoever `kit.need_open` lets in, and for a
+company's cart a member of that company. All five need
+`{ sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio }` and fail `{ http.Answered }`.
+
+```blood
+files.put_answers(line: files.Line, answers: Vec<files.Answer>)   // upsert by field
+files.clear_answers(line: files.Line)                             // before a new set
+files.read_answers(line: files.Line) -> Vec<files.Answer>         // to evaluate, never to return
+files.attached(parent: files.Parent) -> Vec<files.FileInfo>       // for engine `facts.files`
+files.copy_to_quote(from_cart: str, to_cart_id: str, lines: Vec<(str, str)>) -> Vec<(str, str)>
+
+files.to_order(store: str, cart_id: str, order_id: str) -> bool   // needs sql.Db, fails sql.Error
+files.to_cart(store: str, order_id: str) -> bool                  // needs sql.Db, fails sql.Error
+files.purge_due(limit: u64) -> files.Purged                       // needs sql.Db, fails sql.Error
+files.swap_ids(json: str, pairs: Vec<(str, str)>) -> str          // pure
+```
+
+`Line` is `Cart(line_id)` or `Order(line_id)`; `Parent` is `Cart(id)` or `Order(id)`;
+`Answer { field: str, value: kit.Json }`.
+
+- `put_answers` does not check that a file ID in a value is one of `attached`; the engine does.
+  It answers 409 for a cart that is not open and for a cancelled order.
+- Deleting a cart line or cart deletes its private rows.
+- `to_order`: checkout, quote accept, late payment. Call it **after** the order lines are inserted;
+  answers follow `order_line.cart_line_id`, all the cart's files go to the order. It does not check
+  the caller. False: that order is not this store's order of that cart, and nothing moved.
+- `to_cart`: reopen and expiry. Gives both back and restarts the cart's clock. Restart
+  `expires_at` in the same transaction.
+- A move replaces what the target line already holds for the same field.
+- `copy_to_quote`: the quote cart must be `quoted`, of the same customer and company. `lines` pairs
+  old and new cart line IDs, inserted before the call. It returns old and new file IDs: rewrite the
+  new lines' `cart_line.answers` with `swap_ids`.
+- `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
+  `bloodshop purge` calls it.
+
+The purge clock: a cart's data 30 days after the cart's or the row's last write (`cart.updated_at`:
+touch the cart when you change its lines), or as soon as the cart expires; a quote cart's 30 days
+after the quote is declined or expires; an order's `private_retention_days` (store setting, 730)
+after `cancelled_at`, or `updated_at` of a completed order.
+
 ## Part 2: idempotency
 
 `kit.Ctx.made(id)` already names what a POST made; call it inside the transaction that makes it.
