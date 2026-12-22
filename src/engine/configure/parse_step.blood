@@ -45,6 +45,17 @@ pub fn read_status(mut f: Faults, v: std.json.Value, path: str) -> Option<Ask> {
     .None
 }
 
+/// The `{"min","max"}` range in member `key`, if there is one.
+priv fn read_range(mut f: Faults, v: std.json.Value, path: str, key: str) -> Option<engine.Range> {
+    let .Some(found) = member(v, key) else { return .None }
+    let here: str = "$path.$key"
+    if !check_object(mut f, found, here, ["min", "max"]) { return .None }
+    let min: Option<i64> = decimal_at(mut f, found, here, "min")
+    let max: Option<i64> = decimal_at(mut f, found, here, "max")
+    if min is .Some(a) && max is .Some(b) && a > b { f.add("$here.max", "invalid_value", "max is less than min.") }
+    .Some(engine.Range { min: min, max: max })
+}
+
 /// The `charge` member, `line` when absent.
 pub fn read_charge(mut f: Faults, v: std.json.Value, path: str) -> engine.Charge {
     let text: str = text_at(mut f, v, path, "charge", 20)
@@ -148,7 +159,6 @@ priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {
         options: options,
         max_length: count_at(mut f, v, path, "max_length", 200, MAX_TEXT),
         side: side,
-        sum_with: .None,
     }
 }
 
@@ -214,7 +224,7 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
         .Choice => ["options"],
         .MultiChoice => ["options", "min", "max"],
         .Text => ["max_length", "price", "status", "charge"],
-        .Form => ["fields", "rules", "preset", "price", "status", "charge", "may_defer", "private"],
+        .Form => ["fields", "rules", "preset", "sph_cyl", "price", "status", "charge", "may_defer", "private"],
         .File => ["accept", "price", "status", "charge", "may_defer", "private"],
     }
 }
@@ -227,7 +237,7 @@ priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
         id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
         private: false, may_defer: false, price: .None, status: .None, charge: .Line, lead_days: .None,
         options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
-        optical: false,
+        optical: false, sph_cyl: .None,
     })
 }
 
@@ -310,14 +320,14 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         rules: [],
         accept: accept,
         optical: optical,
+        sph_cyl: read_range(mut f, v, path, "sph_cyl"),
+    }
+    if step.sph_cyl.is_some() && !optical {
+        f.add("$path.sph_cyl", "invalid_value", "Only an optical_rx form has a combined range.")
     }
     if kind == .Form {
         if optical {
             add_fields(mut f, wrapped("fields", optical_fields()), path, mut step)
-            for field in mut step.fields {
-                if field.id == "right_cylinder" { field.sum_with = .Some("right_sphere") }
-                if field.id == "left_cylinder" { field.sum_with = .Some("left_sphere") }
-            }
         }
         add_fields(mut f, v, path, mut step)
         if step.fields.is_empty() { f.add("$path.fields", "required", "A form needs fields.") }

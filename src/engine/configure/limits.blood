@@ -23,7 +23,7 @@ pub fn parse_limits(json: str) -> engine.ConfiguratorLimits fails { DocFault } {
             fail DocFault { faults: f.list }
         },
     }
-    check_object(mut f, v, "limits", ["fields", "remove_options", "unavailable_steps"])
+    check_object(mut f, v, "limits", ["fields", "remove_options", "unavailable_steps", "sph_cyl"])
     if member(v, "fields") is .Some(fields) {
         if fields.is_object() && member_count(fields) <= 500 {
             check_repeats(mut f, fields, "limits.fields")
@@ -73,6 +73,23 @@ pub fn parse_limits(json: str) -> engine.ConfiguratorLimits fails { DocFault } {
             f.add("limits.unavailable_steps", "invalid_value", "Must map step ids to a reason.")
         }
     }
+    if member(v, "sph_cyl") is .Some(ranges) {
+        if ranges.is_object() && member_count(ranges) <= MAX_STEPS {
+            check_repeats(mut f, ranges, "limits.sph_cyl")
+            for i in 0..member_count(ranges) {
+                let step: str = member_key(ranges, i)
+                let .Some(bounds) = ranges.get_view(step) else { continue }
+                let here: str = "limits.sph_cyl.$step"
+                if !check_object(mut f, bounds, here, ["min", "max"]) { continue }
+                out.sph_cyl.insert(step, engine.Range {
+                    min: decimal_at(mut f, bounds, here, "min"),
+                    max: decimal_at(mut f, bounds, here, "max"),
+                })
+            }
+        } else {
+            f.add("limits.sph_cyl", "invalid_value", "Must map step ids to a range.")
+        }
+    }
     if !f.list.is_empty() { fail DocFault { faults: f.list } }
     out
 }
@@ -109,6 +126,32 @@ priv fn check_field_limit(mut f: Faults, doc: Doc, name: str, limit: engine.Fiel
     }
     let low: Option<i64> = doc.steps[at].fields[i].min
     let high: Option<i64> = doc.steps[at].fields[i].max
+    if limit.min is .Some(n) {
+        if low is .Some(m) && n < m { f.add("$here.min", "widens", "Below the document's lowest value.") }
+        low = .Some(n)
+    }
+    if limit.max is .Some(n) {
+        if high is .Some(m) && n > m { f.add("$here.max", "widens", "Above the document's highest value.") }
+        high = .Some(n)
+    }
+    if low is .Some(a) && high is .Some(b) && a > b {
+        f.add(here, "min_above_max", "No value is left: the lowest is above the highest.")
+    }
+}
+
+priv fn check_sph_cyl_limit(mut f: Faults, doc: Doc, step: str, limit: engine.Range) {
+    let here: str = "limits.sph_cyl.$step"
+    let .Some(at) = find_step(doc.steps, step) else {
+        f.add(here, "unknown_id", "The document has no such step.")
+        return
+    }
+    if !doc.steps[at].optical {
+        f.add(here, "wrong_kind", "Only an optical_rx form has a combined range.")
+        return
+    }
+    let own: engine.Range = doc.steps[at].sph_cyl ?? engine.Range { min: .None, max: .None }
+    let low: Option<i64> = own.min
+    let high: Option<i64> = own.max
     if limit.min is .Some(n) {
         if low is .Some(m) && n < m { f.add("$here.min", "widens", "Below the document's lowest value.") }
         low = .Some(n)
@@ -171,5 +214,10 @@ pub fn check_limits(doc: Doc, limits: engine.ConfiguratorLimits) -> Vec<engine.P
         if limits.removed_options.get_view(step) is .Some(options) { check_removed(mut f, doc, step, options.to_owned()) }
     }
     for step in gone { check_unavailable(mut f, doc, step) }
+    let combined: Vec<str> = []
+    limits.sph_cyl.for_each { k, _ => combined.push(k.clone()) }
+    for step in combined {
+        if limits.sph_cyl.get_view(step) is .Some(range) { check_sph_cyl_limit(mut f, doc, step, range.to_owned()) }
+    }
     f.list
 }

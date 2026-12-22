@@ -248,6 +248,60 @@ priv fn check_number(
     true
 }
 
+/// The range each eye's sphere plus cylinder must be within: the document's narrowed by the
+/// product's. `.None` when neither gives one.
+pub fn sph_cyl_range(step: Step, limits: engine.ConfiguratorLimits) -> Option<engine.Range> {
+    let out: Option<engine.Range> = step.sph_cyl
+    if limits.sph_cyl.get_view(step.id) is .Some(narrow) {
+        let now: engine.Range = out ?? engine.Range { min: .None, max: .None }
+        out = .Some(engine.Range {
+            min: match narrow.min {
+                .Some(n) => .Some(match now.min { .Some(m) => if n > m { n } else { m }, .None => n }),
+                .None => now.min,
+            },
+            max: match narrow.max {
+                .Some(n) => .Some(match now.max { .Some(m) => if n < m { n } else { m }, .None => n }),
+                .None => now.max,
+            },
+        })
+    }
+    out
+}
+
+priv fn number_in(values: Map<str, FieldValue>, id: str) -> Option<i64> {
+    match values.get_view(id) {
+        .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
+        .None => .None,
+    }
+}
+
+/// Refuses an eye whose sphere plus cylinder is outside the combined range. A blank CYL is 0.
+priv fn check_sph_cyl(
+    mut c: Checked, step: Step, limits: engine.ConfiguratorLimits, path: str,
+    mut values: Map<str, FieldValue>,
+) {
+    let .Some(range) = sph_cyl_range(step, limits) else { return }
+    let sides: [str; 2] = ["right", "left"]
+    for i in 0u64..2 {
+        let side: str = sides[i].clone()
+        let .Some(sphere) = number_in(values, "${side}_sphere") else { continue }
+        // A refused CYL has been reported already.
+        if holds(c.known.refused, "${step.id}.${side}_cylinder") { continue }
+        let cylinder: Option<i64> = number_in(values, "${side}_cylinder")
+        let total: i64 = try {
+            sphere.checked_add(cylinder ?? 0)?
+        } catch {
+            std.Overflow { .. } => continue,
+        }
+        if (range.min is .Some(m) && total < m) || (range.max is .Some(n) && total > n) {
+            let at: str = if cylinder.is_some() { "${side}_cylinder" } else { "${side}_sphere" }
+            refuse(mut c, "out_of_range", "Sphere and cylinder together are outside the allowed range.",
+                "$path.$at")
+            let _ = values.remove(at)
+        }
+    }
+}
+
 priv fn check_form(
     mut c: Checked, doc: Doc, step: Step, written: std.json.Value, path: str,
     limits: engine.ConfiguratorLimits,
@@ -326,27 +380,8 @@ priv fn check_form(
             },
         }
     }
-    // A field combined with another (sphere with cylinder) must keep the sum in range too.
-    for field in step.fields {
-        let .Some(other) = field.sum_with else { continue }
-        let .Some(at) = find_field(step.fields, other) else { continue }
-        let a: Option<i64> = match values.get_view(field.id) {
-            .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
-            .None => .None,
-        }
-        let b: Option<i64> = match values.get_view(other) {
-            .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
-            .None => .None,
-        }
-        if a is .Some(x) && b is .Some(y) {
-            let (min, max) = bounds(step.fields[at], step.id, limits)
-            let total: i64 = x + y
-            if (min is .Some(m) && total < m) || (max is .Some(n) && total > n) {
-                refuse(mut c, "out_of_range", "Sphere and cylinder together are outside the allowed range.",
-                    "$path.${field.id}")
-                let _ = values.remove(field.id)
-            }
-        }
+    if step.optical {
+        check_sph_cyl(mut c, step, limits, path, mut values)
     }
     .Filled(values)
 }

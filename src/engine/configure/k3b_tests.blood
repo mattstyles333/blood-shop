@@ -86,3 +86,15 @@ test "a product may require a field the document leaves optional, never the reve
     }
     assert got == "widens"
 }
+
+test "the combined SPH and CYL range is its own: AO allows -6.00 with -2.00 where the product says -8" {
+    let answers: str = r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-6,"right_cylinder":-2,"right_axis":90,"left_sphere":-2,"pd":63}}"#
+    let narrow: str = r#"{"fields":{"rx.right_sphere":{"min":-6,"max":0}}}"#
+    // Absent, it is not checked and never borrowed from SPH.
+    assert problems(limited(doc_of(EYEWEAR), narrow, answers)) == "[warning answers.rx]"
+    let combined: str = r#"{"fields":{"rx.right_sphere":{"min":-6,"max":0}},"sph_cyl":{"rx":{"min":-7.75}}}"#
+    assert problems(limited(doc_of(EYEWEAR), combined, answers)).starts_with("[out_of_range answers.rx.right_cylinder]")
+    let doc = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","preset":"optical_rx","sph_cyl":{"min":-8,"max":4}}]}"#)
+    assert problems(run(doc, facts("GBP", 1, 1), r#"{"rx":{"right_sphere":-6,"right_cylinder":-2,"right_axis":90,"left_sphere":-8.25,"pd":63}}"#)) == "[out_of_range answers.rx.left_sphere]"
+    assert misfit(doc, r#"{"sph_cyl":{"rx":{"min":-9}}}"#) == "[limits.sph_cyl.rx.min widens]"
+}
