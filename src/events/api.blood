@@ -1,0 +1,149 @@
+/// The events domain: the store's event log, webhook endpoints, and the background job runner
+/// (see docs/kit.md).
+namespace events
+
+/// Events and webhooks.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Events and webhooks")
+pub service Api {
+    /// What happened in the store, oldest first.
+    /// - `after`: only events whose `seq` is greater: the last one you have handled.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before; it wins over `after`.
+    @http.get(path: "/events")
+    fn events_list(after: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Event> fails { http.Answered }
+
+    /// The webhook endpoints, by ID.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/webhooks")
+    fn webhooks_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Webhook> fails { http.Answered }
+
+    /// One webhook endpoint, without its secret, and how it is doing.
+    /// - `id`: the endpoint's ID.
+    @http.get(path: "/webhooks/{id}")
+    fn webhooks_get(id: str) -> WebhookDetail fails { http.Answered }
+
+    /// Creates or replaces a webhook endpoint. Idempotent. The answer holds the signing secret.
+    /// - `id`: `whk_` and 8 to 60 of a-z, 0-9, `_` and `-`, chosen by you.
+    /// Refuses: conflict, invalid_input.
+    @http.put(path: "/webhooks/{id}")
+    fn webhooks_put(id: str, input: WebhookInput) -> WebhookWithSecret fails { http.Answered }
+
+    /// Removes a webhook endpoint and what is still to be sent to it. A call that did not finish
+    /// is repeated.
+    /// - `id`: the endpoint's ID.
+    @http.delete(path: "/webhooks/{id}")
+    fn webhooks_delete(id: str) fails { http.Answered }
+}
+
+/// Something that happened. `data` holds IDs and statuses only.
+@derive(std.Json, kit.Shape)
+pub struct Event {
+    /// The event's own number; a webhook body carries the same one.
+    @kit.Shape(example: "41")
+    pub id: i64,
+    /// Its place in the log. Page and resume by this.
+    @kit.Shape(example: "57")
+    pub seq: i64,
+    /// For example `market.updated`.
+    @kit.Shape(example: "market.updated")
+    pub kind: str,
+    /// What it is about.
+    @kit.Shape(example: "market")
+    pub subject_type: str,
+    /// The ID of what it is about.
+    @kit.Shape(example: "uk")
+    pub subject_id: str,
+    /// IDs and statuses.
+    @kit.Shape(example: "{}")
+    pub data: kit.Json,
+    /// When it was recorded.
+    @kit.Shape(example: "2026-01-31T09:30:00Z", format: "date-time")
+    pub created_at: str,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum WebhookStatus {
+    Active,
+    Disabled,
+}
+
+/// A webhook endpoint.
+@derive(std.Json, kit.Shape)
+pub struct Webhook {
+    /// The endpoint's ID.
+    @kit.Shape(example: "whk_orders_sync")
+    pub id: str,
+    /// Where deliveries are sent.
+    @kit.Shape(example: "https://example.com/hooks/shop")
+    pub url: str,
+    /// The event types it receives; empty means all.
+    @kit.Shape(example: "[\"market.updated\"]")
+    pub types: Vec<str>,
+    /// A disabled endpoint is sent nothing; what is waiting stays until it is enabled.
+    pub status: WebhookStatus,
+}
+
+/// A webhook endpoint and how it is doing.
+@derive(std.Json, kit.Shape)
+pub struct WebhookDetail {
+    /// The endpoint's ID.
+    @kit.Shape(example: "whk_orders_sync")
+    pub id: str,
+    /// Where deliveries are sent.
+    @kit.Shape(example: "https://example.com/hooks/shop")
+    pub url: str,
+    /// The event types it receives; empty means all.
+    @kit.Shape(example: "[\"market.updated\"]")
+    pub types: Vec<str>,
+    /// Whether it is sent anything.
+    pub status: WebhookStatus,
+    /// The first of the unanswered sends it is in now; `null` while it answers.
+    @kit.Shape(example: "2026-01-31T09:30:00Z", format: "date-time")
+    pub failing_since: Option<str>,
+    /// The status it last answered with; `null` when nothing answered or nothing was sent.
+    @kit.Shape(example: "500")
+    pub last_response_code: Option<i64>,
+    /// Deliveries still to be sent.
+    @kit.Shape(example: "3")
+    pub waiting: i64,
+    /// Deliveries given up in the last 30 days.
+    @kit.Shape(example: "0")
+    pub failed: i64,
+}
+
+/// The answer of `PUT`: the endpoint and the secret that signs its deliveries.
+@derive(std.Json, kit.Shape)
+pub struct WebhookWithSecret {
+    /// The endpoint's ID.
+    @kit.Shape(example: "whk_orders_sync")
+    pub id: str,
+    /// Where deliveries are sent.
+    @kit.Shape(example: "https://example.com/hooks/shop")
+    pub url: str,
+    /// The event types it receives; empty means all.
+    @kit.Shape(example: "[\"market.updated\"]")
+    pub types: Vec<str>,
+    /// Whether it is sent anything.
+    pub status: WebhookStatus,
+    /// Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it.
+    @kit.Shape(example: "whsec_0123456789abcdef")
+    pub secret: str,
+}
+
+/// The body of `PUT /v1/admin/webhooks/{id}`.
+@derive(std.Json, kit.Shape)
+pub struct WebhookInput {
+    /// An `https` address on a public host, port 443.
+    @kit.Shape(example: "https://example.com/hooks/shop")
+    pub url: str,
+    /// The event types to send; empty means all.
+    @kit.Shape(example: "[\"market.updated\"]")
+    pub types: Vec<str> = [],
+    /// Whether it is sent anything.
+    pub status: WebhookStatus = WebhookStatus.Active,
+    /// Make a new signing secret; what waits is signed with it.
+    pub rotate_secret: bool = false,
+}
