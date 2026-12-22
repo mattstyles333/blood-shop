@@ -305,11 +305,7 @@ priv fn check_sph_cyl(
         // A refused CYL has been reported already.
         if holds(c.known.refused, "${step.id}.${side}_cylinder") { continue }
         let cylinder: Option<i64> = number_in(values, "${side}_cylinder")
-        let total: i64 = try {
-            sphere.checked_add(cylinder ?? 0)?
-        } catch {
-            std.Overflow { .. } => continue,
-        }
+        let .Some(total) = total([sphere, cylinder ?? 0]) else { continue }
         if (range.min is .Some(m) && total < m) || (range.max is .Some(n) && total > n) {
             let at: str = if cylinder.is_some() { "${side}_cylinder" } else { "${side}_sphere" }
             refuse(mut c, "out_of_range", "Sphere and cylinder together are outside the allowed range.",
@@ -459,7 +455,7 @@ pub fn check(
     answers: std.json.Value,
 ) -> Checked {
     let c: Checked = Checked {
-        known: Known { answers: Map.new(), off_side: [], refused: [] },
+        known: Known { answers: Map.new(), off_side: [], refused: [], blank_zero: [] },
         visible: [],
         problems: [],
         complete: true,
@@ -498,6 +494,11 @@ pub fn check(
         let none_picked: bool = step.kind == .MultiChoice && written.is_array() && written.len() == 0
         let given: bool = !blank(written) && !none_picked
         if step.kind == .Form { mark_off_side(mut c, doc, step) }
+        if step.optical {
+            for side in ["right", "left"] {
+                for name in ["cylinder", "add", "prism"] { c.known.blank_zero.push("${step.id}.${side}_$name") }
+            }
+        }
         if limits.unavailable_steps.get_view(step.id) is .Some(reason) {
             if given { refuse(mut c, "not_available", reason.to_owned(), path) }
             c.known.answers.insert(step.id.clone(), .Absent)

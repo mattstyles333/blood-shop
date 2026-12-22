@@ -78,12 +78,23 @@ priv fn check_rule(mut c: Checked, rule: Rule, path: str, facts: engine.ProductF
     }
 }
 
+priv fn operand_within(x: Operand, step: str) -> bool {
+    let paths: Vec<Path> = match x {
+        .Number(_) => return true,
+        .Sum(terms) => terms,
+        .AbsDiff(terms) => terms,
+    }
+    for p in paths { if p.step != step { return false } }
+    true
+}
+
 /// True when the condition reads nothing but the fields of `step`.
 priv fn reads_only(e: Expr, step: str) -> bool {
     match e {
         .Present { step: at, .. } => at == step,
         .Gte { step: at, .. } => at == step,
         .Lte { step: at, .. } => at == step,
+        .Compare { left, right, .. } => operand_within(left, step) && operand_within(right, step),
         .All(parts) => {
             for p in parts { if !reads_only(p, step) { return false } }
             true
@@ -99,7 +110,7 @@ priv fn reads_only(e: Expr, step: str) -> bool {
 
 /// True when an empty form breaks the rule in a job without the `off` side, if one is named.
 priv fn empty_breaks(step: Step, rule: Rule, off: Option<Side>, facts: engine.ProductFacts) -> bool {
-    let known: Known = Known { answers: Map.new(), off_side: [], refused: [] }
+    let known: Known = Known { answers: Map.new(), off_side: [], refused: [], blank_zero: [] }
     let nothing: Map<str, FieldValue> = Map.new()
     known.answers.insert(step.id.clone(), .Filled(nothing))
     for field in step.fields {

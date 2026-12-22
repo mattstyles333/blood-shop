@@ -106,6 +106,59 @@ priv fn read_bound(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>
     }
 }
 
+/// One field path of a `sum` or `abs_diff`, or of a side written as a bare path.
+priv fn read_term(
+    mut f: Faults, written: str, path: str, steps: Vec<Step>, mut nodes: u64,
+) -> Path {
+    nodes += 1
+    let (step, field) = read_path(mut f, written, path, steps, true)
+    Path { step: step, field: field }
+}
+
+priv fn read_side(
+    mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, mut nodes: u64,
+) -> Operand {
+    if number_of(v) is .Some(n) { return .Number(n) }
+    if v.as_str() is .Some(text) {
+        return .Sum([read_term(mut f, text, path, steps, mut nodes)])
+    }
+    if v.is_object() && member_count(v) == 1 {
+        let key: str = member_key(v, 0)
+        if v.get_view(key) is .Some(list) {
+            let count: u64 = if list.is_array() { list.len() } else { 0 }
+            if (key == "sum" && count >= 1 && count <= MAX_SUM) || (key == "abs_diff" && count == 2) {
+                let terms: Vec<Path> = []
+                for i in 0..count {
+                    terms.push(read_term(mut f, text_of(list.at_view(i)), "$path.$key[$i]", steps, mut nodes))
+                }
+                return if key == "sum" { .Sum(terms) } else { .AbsDiff(terms) }
+            }
+        }
+    }
+    f.add(path, "invalid_value",
+        "Must be a number, a field path, {sum: 1 to 10 paths} or {abs_diff: 2 paths}.")
+    .Number(0)
+}
+
+/// `gte`, `lte`, `gt`, `lt` or `eq` of two operands.
+priv fn read_compare(
+    mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, op: CmpOp, mut nodes: u64,
+) -> Expr {
+    if !v.is_array() || v.len() != 2 {
+        f.add(path, "invalid_value", "Must compare two things.")
+        return nothing()
+    }
+    let first: std.json.Value = match v.at_view(0) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    let second: std.json.Value = match v.at_view(1) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    // A field path at least a number keeps its older reading, where a blank value is just false.
+    if first.as_str_view().is_some() && number_of(second).is_some() && (op == .Gte || op == .Lte) {
+        return read_bound(mut f, v, path, steps, op == .Gte)
+    }
+    let left: Operand = read_side(mut f, first, "$path[0]", steps, mut nodes)
+    let right: Operand = read_side(mut f, second, "$path[1]", steps, mut nodes)
+    .Compare { op: op, left: left, right: right }
+}
+
 priv fn read_expr(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, depth: u64, mut nodes: u64) -> Expr {
     nodes += 1
     if depth > MAX_COND_DEPTH || nodes > MAX_COND_NODES {
@@ -123,8 +176,10 @@ priv fn read_expr(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>,
     let here: str = "$path.$key"
     if key == "is" { return read_chosen(mut f, body, here, steps, true) }
     if key == "in" { return read_chosen(mut f, body, here, steps, false) }
-    if key == "gte" { return read_bound(mut f, body, here, steps, true) }
-    if key == "lte" { return read_bound(mut f, body, here, steps, false) }
+    let op: Option<CmpOp> = if key == "gte" { .Some(.Gte) } else if key == "lte" { .Some(.Lte) }
+        else if key == "gt" { .Some(.Gt) } else if key == "lt" { .Some(.Lt) }
+        else if key == "eq" { .Some(.Eq) } else { .None }
+    if op is .Some(how) { return read_compare(mut f, body.to_owned(), here, steps, how, mut nodes) }
     if key == "answered" {
         let step: str = body.as_str() ?? ""
         if find_step(steps, step).is_none() {

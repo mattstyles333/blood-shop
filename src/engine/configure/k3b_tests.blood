@@ -143,3 +143,34 @@ test "a default is advice: true or a condition, carried to the storefront and ne
     assert problems(run(doc, facts("GBP", 100, 1), r#"{}"#)) == "[required answers.tint]"
     assert faults_of(GREY.replace("\"label\":\"Super Flex\"", "\"label\":\"F\",\"default\":true")) == "[steps[0].options invalid_value]"
 }
+
+/// A reglazing shop's rules: a combined wrap limit, equal ADD, and a PD difference of at most 2.
+const WRAP: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","preset":"optical_rx","rules":[{"id":"wrap","require":{"lte":[{"abs_diff":["rx.right_pd","rx.left_pd"]},2]},"message":"PDs differ by more than 2."},{"id":"add","require":{"eq":["rx.right_add","rx.left_add"]},"message":"ADD must match."},{"id":"power","require":{"gte":[{"sum":["rx.right_sphere","rx.right_cylinder"]},-8]},"message":"Too strong for a wrap."}]}],"fees":[{"id":"strong","label":"S","price":{"GBP":500},"when":{"lt":[{"sum":["rx.right_sphere","rx.right_cylinder"]},-6]}}]}"#
+
+fn wrap(rx: str) -> engine.Configuration needs { std.test.Asserts } {
+    run(doc_of(WRAP), facts("GBP", 100, 1), "{\"rx\":$rx}")
+}
+
+test "a sum of powers is exact and a blank CYL counts as 0" {
+    assert shown(wrap(r#"{"right_sphere":-6,"right_cylinder":-0.25,"right_axis":1,"left_sphere":0,"pd":60}"#)) == "priced unit=100 line=500 total=600 valid=true complete=true"
+    // Exactly -6 is not below -6.
+    assert shown(wrap(r#"{"right_sphere":-6,"left_sphere":0,"pd":60}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+    assert problems(wrap(r#"{"right_sphere":-7,"right_cylinder":-1.25,"right_axis":1,"left_sphere":0,"pd":60}"#)) == "[rule_failed answers.rx]"
+}
+
+test "two fields can be compared: unequal ADD and a PD difference over 2 are refused" {
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"right_add":2,"left_add":2,"right_pd":33,"left_pd":31}"#)) == ""
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"right_add":2,"pd":63}"#)) == "[rule_failed answers.rx]"
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"right_pd":34,"left_pd":31}"#)) == "[rule_failed answers.rx]"
+    // One PD given: there is no difference to compare, so the rule waits.
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"pd":63}"#)) == ""
+}
+
+test "a sum with an unknown part is unknown: nothing is priced until staff see it" {
+    let doc = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"a","label":"A","kind":"number"},{"id":"b","label":"B","kind":"number"}]}],"fees":[{"id":"f","label":"F","price":{"GBP":500},"when":{"gt":[{"sum":["rx.a","rx.b"]},6]}}]}"#)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"defer":true}}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"a":7}}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"a":7,"b":0}}"#)) == "priced unit=100 line=500 total=600 valid=true complete=true"
+    // No form at all: nothing to compare.
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+}

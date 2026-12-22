@@ -63,6 +63,8 @@ pub struct Known {
     pub answers: Map<str, Answer>,
     /// Form fields, as `step.field`, whose side is not in the job.
     pub off_side: Vec<str>,
+    /// Preset fields, as `step.field`, that count as 0 when left blank: CYL, ADD and prism.
+    pub blank_zero: Vec<str>,
     /// Steps and form fields whose answer was refused, as `step` or `step.field`.
     pub refused: Vec<str>,
 }
@@ -109,6 +111,97 @@ priv fn compare(known: Known, reading: Reading, step: str, field: str, bound: i6
     }
 }
 
+/// The fields added together, or `.None` when that overflows.
+pub fn total(parts: Vec<i64>) -> Option<i64> {
+    let out: i64 = 0
+    for n in parts {
+        out = try {
+            out.checked_add(n)?
+        } catch {
+            std.Overflow { .. } => return .None,
+        }
+    }
+    .Some(out)
+}
+
+/// A side of a comparison: its value, or what the comparison is instead. A field of a side not in
+/// the job is `Moot`, a value still to come or left blank is `Unknown`, and a form with no answer
+/// compares `False`.
+priv enum Read {
+    Value(i64)
+    Not(Truth)
+}
+
+priv fn read_operand(x: Operand, known: Known) -> Read {
+    let paths: Vec<Path> = match x {
+        .Number(n) => return .Value(n),
+        .Sum(terms) => terms,
+        .AbsDiff(terms) => terms,
+    }
+    let values: Vec<i64> = []
+    let moot: bool = false
+    let unknown: bool = false
+    let absent: bool = false
+    for p in paths {
+        let at: str = "${p.step}.${p.field}"
+        if holds(known.off_side, at) {
+            moot = true
+            continue
+        }
+        let .Some(answer) = known.answers.get_view(p.step) else {
+            absent = true
+            continue
+        }
+        match answer {
+            .Deferred => unknown = true,
+            .Pending => unknown = true,
+            .Filled(found) => match found.get_view(p.field) {
+                .Some(value) => match value {
+                    .Number(n) => values.push(n),
+                    .Text(_) => unknown = true,
+                },
+                .None => if holds(known.blank_zero, at) { values.push(0) } else { unknown = true },
+            },
+            _ => absent = true,
+        }
+    }
+    if moot { return .Not(.Moot) }
+    if unknown { return .Not(.Unknown) }
+    if absent { return .Not(.False) }
+    if x is .AbsDiff(_) {
+        let (high, low) = if values[0] > values[1] { (values[0], values[1]) } else { (values[1], values[0]) }
+        let gap: i64 = try {
+            high.checked_sub(low)?
+        } catch {
+            std.Overflow { .. } => return .Not(.Unknown),
+        }
+        return .Value(gap)
+    }
+    match total(values) {
+        .Some(n) => .Value(n),
+        .None => .Not(.Unknown),
+    }
+}
+
+priv fn compare_two(known: Known, op: CmpOp, left: Operand, right: Operand) -> Truth {
+    let a: Read = read_operand(left, known)
+    let b: Read = read_operand(right, known)
+    match (a, b) {
+        (.Value(x), .Value(y)) => Truth.of(match op {
+            .Gte => x >= y,
+            .Lte => x <= y,
+            .Gt => x > y,
+            .Lt => x < y,
+            .Eq => x == y,
+        }),
+        (.Not(t), .Value(_)) => t,
+        (.Value(_), .Not(t)) => t,
+        (.Not(s), .Not(t)) => if s == .Moot || t == .Moot { .Moot }
+            else if s == .Unknown || t == .Unknown { .Unknown }
+            else { .False },
+    }
+}
+
 /// The truth of `e`. Recursion is bounded by [[MAX_COND_DEPTH]].
 pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading) -> Truth {
     match e {
@@ -147,6 +240,7 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
         },
         .Gte { step, field, bound } => compare(known, reading, step, field, bound, true),
         .Lte { step, field, bound } => compare(known, reading, step, field, bound, false),
+        .Compare { op, left, right } => compare_two(known, op, left, right),
         .Product { attribute, value } => match facts.attributes.get_view(attribute) {
             .Some(values) => Truth.of(holds(values, value)),
             .None => .False,
@@ -179,6 +273,18 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
     }
 }
 
+priv fn operand_refused(x: Operand, refused: Vec<str>) -> bool {
+    let paths: Vec<Path> = match x {
+        .Number(_) => return false,
+        .Sum(terms) => terms,
+        .AbsDiff(terms) => terms,
+    }
+    for p in paths {
+        if holds(refused, p.step) || holds(refused, "${p.step}.${p.field}") { return true }
+    }
+    false
+}
+
 /// True when the condition reads an answer that was refused.
 pub fn reads_refused(e: Expr, refused: Vec<str>) -> bool {
     match e {
@@ -188,6 +294,7 @@ pub fn reads_refused(e: Expr, refused: Vec<str>) -> bool {
         .Gte { step, field, .. } => holds(refused, step) || holds(refused, "$step.$field"),
         .Lte { step, field, .. } => holds(refused, step) || holds(refused, "$step.$field"),
         .Product { .. } => false,
+        .Compare { left, right, .. } => operand_refused(left, refused) || operand_refused(right, refused),
         .All(parts) => {
             for p in parts { if reads_refused(p, refused) { return true } }
             false
