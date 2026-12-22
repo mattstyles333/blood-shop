@@ -1,0 +1,68 @@
+/// `@derive(kit.Docs)` on a service, beside `@derive(http.Api)`: the schemas and descriptions of
+/// every operation, taken from the signatures so nothing is written twice.
+namespace kit
+
+pub struct ParamDoc {
+    pub name: str,
+    pub node: kit.SchemaNode,
+}
+
+pub struct OpDoc {
+    /// The function name; the operation ID is it with the first `_` turned into a `.`.
+    pub name: str,
+    pub doc: str,
+    pub params: Vec<ParamDoc>,
+    /// `.None` for `-> ()`.
+    pub response: Option<kit.SchemaNode>,
+}
+
+pub fn param_doc(name: str, move node: kit.SchemaNode) -> ParamDoc { ParamDoc { name: name.clone(), node } }
+
+pub fn op_doc(name: str, doc: str, move params: Vec<ParamDoc>, move response: Vec<kit.SchemaNode>) -> OpDoc {
+    let first: Option<kit.SchemaNode> = .None
+    for node in response { first = .Some(node.clone()) }
+    OpDoc { name: name.clone(), doc: doc.clone(), params, response: first }
+}
+
+/// Gives `{Service}.docs() -> Vec<kit.OpDoc>`.
+@deriver(kit.derive_docs, outputs: ["fn {T}.docs"], uses: [std.Vec, kit.Shape, kit.OpDoc, kit.param_doc, kit.op_doc])
+pub trait Docs {}
+
+priv fn plan_docs(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, .. } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "kit.Docs goes on a service" }
+    }
+    let b = std.meta.builder(s)
+    let vec_def = std.meta.declared_use(s, "std.Vec")?
+    let shape = std.meta.declared_use(s, "kit.Shape")?
+    let op_ty_def = std.meta.declared_use(s, "kit.OpDoc")?
+    let mk_param = std.meta.declared_use(s, "kit.param_doc")?
+    let mk_op = std.meta.declared_use(s, "kit.op_doc")?
+    let op_ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: op_ty_def, args: [] })
+    let ret = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: vec_def, args: [op_ty] })
+    let items: Vec<std.meta.Expr> = []
+    for op in ops {
+        let params: Vec<std.meta.Expr> = []
+        for p in op.sig.params {
+            params.push(quote { $mk_param($(p.name), $shape.shape::<$(p.ty)>()) })
+        }
+        let response: Vec<std.meta.Expr> = []
+        if !(std.meta.ty_node(s, op.sig.return_type) is std.meta.TyNode.Unit) {
+            response.push(quote { $shape.shape::<$(op.sig.return_type)>() })
+        }
+        items.push(quote { $mk_op($(op.sig.name), $(op.doc), [..$params], [..$response]) })
+    }
+    let body = quote { [..$items] }
+    std.meta.DerivePlan.Items {
+        types: b.types,
+        pats: b.pats,
+        exprs: b.exprs,
+        items: [std.meta.Item.Fn { name: "${info.name}.docs", params: [], return_type: ret, needs: [], overflow: .Default, body }],
+    }
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_docs(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_docs(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

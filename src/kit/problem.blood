@@ -1,0 +1,175 @@
+/// The one error object (contract section 2) and the one table of codes.
+namespace kit
+
+/// One field that was refused.
+@derive(std.Json, kit.Shape)
+pub struct FieldError {
+    /// Where, for example `lines[0].answers.sphere`.
+    pub path: str,
+    pub code: str,
+    pub message: str,
+}
+
+/// `application/problem+json`.
+@derive(std.Json, kit.Shape)
+pub struct Problem {
+    pub status: u16,
+    /// A stable machine-readable value from the kit's code table.
+    pub code: str,
+    pub title: str,
+    pub detail: str,
+    /// What the caller can do about it.
+    pub fix: str,
+    pub fields: Vec<FieldError> = [],
+    pub request_id: str = "",
+}
+
+/// One row of the code table.
+pub struct CodeRow {
+    pub status: u16,
+    pub title: str,
+    pub fix: str,
+}
+
+priv fn row(status: u16, title: str, fix: str) -> CodeRow { CodeRow { status, title: title.clone(), fix: fix.clone() } }
+
+/// THE code table. A domain that needs a new code adds one line here.
+pub fn codes(code: str) -> CodeRow {
+    match code {
+        "bad_request" => row(400u16, "Bad request", "Check the path, query and headers against /openapi.json."),
+        "sign_in_required" => row(401u16, "Sign in required", "Send a customer token."),
+        "invalid_key" => row(401u16, "Invalid key", "Send Authorization: Bearer with a key of this store."),
+        "forbidden" => row(403u16, "Forbidden", "Use a key or account with the needed scope."),
+        "not_found" => row(404u16, "Not found", "Check the path and the ID."),
+        "method_not_allowed" => row(405u16, "Method not allowed", "See /openapi.json for the methods of this path."),
+        "conflict" => row(409u16, "Conflict", "Read the resource again, then retry."),
+        "payload_too_large" => row(413u16, "Payload too large", "Send a smaller body."),
+        "unknown_field" => row(422u16, "Unknown field", "Remove the field, or check its spelling in /openapi.json."),
+        "invalid_input" => row(422u16, "Invalid input", "Correct the listed fields and send again."),
+        "rate_limited" => row(429u16, "Too many requests", "Wait, then retry."),
+        "unavailable" => row(503u16, "Unavailable", "Retry shortly."),
+        _ => row(500u16, "Internal error", "Retry. If it happens again, quote the request_id."),
+    }
+}
+
+/// The code for a status that did not come from this table (the router's own answers).
+pub fn code_for_status(status: u16) -> str {
+    match status {
+        400u16 => "bad_request",
+        401u16 => "sign_in_required",
+        403u16 => "forbidden",
+        404u16 => "not_found",
+        405u16 => "method_not_allowed",
+        409u16 => "conflict",
+        413u16 => "payload_too_large",
+        415u16 => "bad_request",
+        422u16 => "invalid_input",
+        429u16 => "rate_limited",
+        503u16 => "unavailable",
+        _ => if status < 500u16 { "bad_request" } else { "internal" },
+    }
+}
+
+pub fn problem(code: str, detail: str) -> Problem {
+    let r = codes(code)
+    Problem { status: r.status, code: code.clone(), title: r.title.clone(), detail: detail.clone(), fix: r.fix.clone() }
+}
+
+/// The response that carries `p`. The kit fills in `request_id` on the way out.
+pub fn problem_response(p: Problem) -> http.Response {
+    http.Response {
+        status: p.status,
+        content_type: "application/problem+json",
+        headers: "",
+        body: http.Body.Text(std.json.encode(p)),
+    }
+}
+
+/// Stop the request: `fail kit.refuse("not_found", "No market has the code xx.")`.
+pub fn refuse(code: str, detail: str) -> http.Answered {
+    http.Answered { answer: problem_response(problem(code, detail)) }
+}
+
+/// Stop the request with 422 and a list of refused fields.
+pub fn invalid(fields: Vec<FieldError>) -> http.Answered {
+    let p = problem("invalid_input", "Some fields were refused.")
+    for f in fields { p.fields.push(f.clone()) }
+    http.Answered { answer: problem_response(p) }
+}
+
+pub fn field_error(path: str, code: str, message: str) -> FieldError {
+    FieldError { path: path.clone(), code: code.clone(), message: message.clone() }
+}
+
+/// THE map from a database constraint to a code. A constraint that is not listed maps by its
+/// class: unique and foreign key to `conflict`, check to `invalid_input`.
+pub fn constraint_code(constraint: str) -> Option<(str, str)> {
+    match constraint {
+        "market_currency_check" => .Some(("invalid_input", "currency")),
+        "market_countries_check" => .Some(("invalid_input", "countries")),
+        "market_price_access_check" => .Some(("invalid_input", "price_access")),
+        "market_status_check" => .Some(("invalid_input", "status")),
+        _ => .None,
+    }
+}
+
+/// THE place a `sql.Error` becomes a response: `catch { e => fail kit.db_error(e) }`.
+///
+/// The constraint name comes from the pool's last server error, which other requests can
+/// overwrite; it is used only when its SQLSTATE class is integrity (23).
+pub fn db_error(e: sql.Error) -> http.Answered needs { sql.pg.Pg, std.sys.Stdio } {
+    let class: str = match e {
+        sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation => "conflict",
+        sql.Error.Constraint => "invalid_input",
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout => "unavailable",
+        _ => "internal",
+    }
+    let constraint: str = ""
+    let state: str = ""
+    if sql.pg.Pg.last_server_error() is .Some(server) {
+        constraint = server.constraint.clone()
+        state = server.code.clone()
+    }
+    if class == "internal" || class == "unavailable" {
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"db\",\"error\":\"$e\",\"sqlstate\":\"$state\"}")
+        return refuse(class, "The database refused the request.")
+    }
+    if state.starts_with("23") && constraint_code(constraint) is .Some((code, path)) {
+        let p = problem(code, "The value breaks a rule of the data.")
+        p.fields.push(field_error(path, code, "Not an allowed value."))
+        return http.Answered { answer: problem_response(p) }
+    }
+    refuse(class, "The change clashes with stored data.")
+}
+
+/// Gives every error answer the one shape and the request ID.
+pub fn finish_problem(move res: http.Response, request_id: str) -> http.Response {
+    if res.status < 400u16 { return res }
+    let text: str = match res.body {
+        http.Body.Text(t) => t.clone(),
+        _ => "",
+    }
+    let fallback: str = code_for_status(res.status)
+    let p: Problem = if res.content_type.starts_with("application/problem+json") {
+        try { std.json.decode<Problem>(text)? } catch { _ => foreign_problem(res.status, fallback, text) }
+    } else {
+        foreign_problem(res.status, fallback, "")
+    }
+    p.request_id = request_id.clone()
+    let out = problem_response(p)
+    out.headers = res.headers.clone()
+    out
+}
+
+/// A problem written by the router or its decoder, rewritten with our codes.
+@derive(std.Json)
+priv struct ForeignProblem {
+    detail: str = "",
+}
+
+priv fn foreign_problem(status: u16, code: str, text: str) -> Problem {
+    let detail: str = try { std.json.decode<ForeignProblem>(text)?.detail } catch { _ => "" }
+    let p = problem(code, detail)
+    p.status = status
+    p
+}

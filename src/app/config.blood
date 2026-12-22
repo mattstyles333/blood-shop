@@ -1,0 +1,40 @@
+/// Settings from the environment.
+namespace app
+
+pub struct Config {
+    pub database_url: str,
+    pub port: u16,
+    /// Deleted by k1b.
+    pub dev_store: str,
+    pub migrations_dir: str,
+    pub db_pool: u64,
+    pub workers: u64,
+}
+
+/// A setting that cannot be used. The command exits with status 2.
+pub struct BadConfig {
+    pub why: str,
+}
+
+priv fn number(name: str, fallback: u64, least: u64, most: u64) -> u64 needs { std.sys.Env } fails { BadConfig } {
+    let .Some(text) = std.sys.Env.var(name) else { return fallback }
+    let why = "$name must be a whole number from $least to $most, not \"$text\""
+    let value: u64 = try { std.text.parse_u64(text)? } catch { _ => fail BadConfig { why } }
+    if value < least || value > most { fail BadConfig { why } }
+    value
+}
+
+pub fn load_config() -> Config needs { std.sys.Env } fails { BadConfig } {
+    let url = std.sys.Env.var("DATABASE_URL") ?? ""
+    if !url.starts_with("postgres://") && !url.starts_with("postgresql://") {
+        fail BadConfig { why: "DATABASE_URL must be set to a postgres:// URL" }
+    }
+    Config {
+        database_url: url,
+        port: number("PORT", 8080u64, 1u64, 65535u64)?.to_u16(),
+        dev_store: std.sys.Env.var("DEV_STORE") ?? "",
+        migrations_dir: std.sys.Env.var("MIGRATIONS_DIR") ?? "migrations",
+        db_pool: number("DB_POOL", 16u64, 1u64, 500u64)?,
+        workers: number("WORKERS", 8u64, 1u64, 256u64)?,
+    }
+}

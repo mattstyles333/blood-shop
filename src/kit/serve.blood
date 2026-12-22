@@ -1,0 +1,129 @@
+/// Puts many services behind one router. A domain's `mount` calls `kit.serve` once.
+///
+/// What it gives every operation: its route and the unknown-field check on JSON bodies. The
+/// server (`app/server.blood`) adds the worker thread and the transaction.
+namespace kit
+
+/// The largest request body an operation accepts unless it says `max_body:`.
+pub const MAX_BODY: u64 = 1048576u64
+
+/// One mounted operation.
+pub struct Route {
+    /// For example `store.get`.
+    pub operation: str,
+    pub ep: http.EndpointContract,
+    pub doc: kit.OpDoc,
+}
+
+/// Carries either the collection of routes (at start) or one request (in a worker).
+pub struct Walk {
+    pub routes: Vec<Route> = [],
+    /// First route ID of the next service.
+    pub next_id: u32 = 0u32,
+    /// The request to answer; empty while collecting.
+    pub req: Option<http.Request> = .None,
+    pub route_id: u32 = 0u32,
+    pub response: Option<http.Response> = .None,
+}
+
+pub fn operation_id(name: str) -> str {
+    match (try name.find("_")).ok() {
+        .Some(at) => {
+            let bytes: [u8] = name
+            let head: str = std.bytes.to_str(bytes[0u64..at]) ?? ""
+            let tail: str = std.bytes.to_str(bytes[at + 1u64..bytes.len]) ?? ""
+            "$head.$tail"
+        },
+        .None => name.clone(),
+    }
+}
+
+/// Mounts one service. `run` provides its implementation and calls its `handle`.
+pub fn serve<R: http.ApiTable>(
+    mut w: Walk,
+    contract: http.ApiContract,
+    docs: Vec<kit.OpDoc>,
+    run: |mut http.At<R>| -> http.Response from { run },
+) {
+    let base = w.next_id
+    let count = contract.endpoints.len().to_u32()
+    w.next_id = base + count
+    let .Some(req) = w.req.take() else {
+        let i: u64 = 0u64
+        for ep in contract.endpoints {
+            w.routes.push(Route { operation: operation_id(ep.operation), ep: ep.clone(), doc: docs[i].clone() })
+            i += 1u64
+        }
+        return
+    }
+    if w.route_id < base || w.route_id >= base + count {
+        w.req = .Some(req)
+        return
+    }
+    let index = (w.route_id - base).to_u64()
+    if unknown_fields(req, contract.endpoints[index], docs[index]) is .Some(found) {
+        w.response = .Some(found)
+        w.req = .Some(req)
+        return
+    }
+    let (table, _) = http.internal.layout_mount<R>(base, 0u8)
+    let at = http.At.new(move req, move table)
+    let res: http.Response = run(mut at)
+    w.response = .Some(res)
+    w.req = .Some(http.At.into_request(move at))
+}
+
+/// Component name to its allowed keys.
+priv fn unknown_fields(req: http.Request, ep: http.EndpointContract, doc: kit.OpDoc) -> Option<http.Response> {
+    let body_name: str = ""
+    for p in ep.params {
+        if p.location is http.ParamIn.Body { body_name = p.name.clone() }
+    }
+    if body_name.len() == 0u64 { return .None }
+    for p in doc.params {
+        if p.name != body_name { continue }
+        let parsed: Option<std.json.Value> = try {
+            .Some(std.json.decode_value_bytes(req.body_bytes(), std.json.MAX_DEPTH)?)
+        } catch {
+            // Not JSON: the decoder answers that with the position.
+            _ => .None,
+        }
+        let .Some(value) = parsed else { return .None }
+        let found: Vec<kit.FieldError> = []
+        walk_value(value, p.node.target, p.node.defs, "", mut found)
+        if found.len() == 0u64 { return .None }
+        let problem = kit.problem("unknown_field", "The body has a field this operation does not take.")
+        for f in found { problem.fields.push(f.clone()) }
+        return .Some(kit.problem_response(problem))
+    }
+    .None
+}
+
+priv fn walk_value(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>, path: str, mut found: Vec<kit.FieldError>) {
+    if target.len() == 0u64 || found.len() >= 20u64 { return }
+    match value {
+        std.json.Value.List { items } => {
+            for i in 0u64..items.len() {
+                walk_value(items[i], target, defs, "$path[$i]", mut found)
+            }
+        },
+        std.json.Value.Object { keys, values } => {
+            for def in defs {
+                if def.name != target { continue }
+                for i in 0u64..keys.len() {
+                    let at: str = if path.len() == 0u64 { keys[i].clone() } else { "$path.${keys[i]}" }
+                    let known = false
+                    for prop in def.props {
+                        if prop.key == keys[i] {
+                            known = true
+                            walk_value(values[i], prop.target, defs, at, mut found)
+                        }
+                    }
+                    if !known { found.push(kit.field_error(at, "unknown_field", "Not a field of $target.")) }
+                }
+                return
+            }
+        },
+        _ => (),
+    }
+}

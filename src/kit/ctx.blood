@@ -1,0 +1,50 @@
+/// Who is calling, for one request.
+namespace kit
+
+/// The caller of the current request.
+pub struct Caller {
+    /// The store every query must filter by; empty when the request names no store.
+    pub store_id: str = "",
+    pub request_id: str = "",
+    /// Any of `read`, `write`, `private`.
+    pub scopes: Vec<str> = [],
+}
+
+/// The caller, given to every handler. Add `kit.Ctx` to a layer's `needs` to read it.
+pub service Ctx {
+    fn caller() -> Caller
+    /// Names the resource this request made, for idempotent replay (k1b stores it).
+    fn made(resource_id: str)
+    fn resource_made() -> str
+}
+
+pub layer Request(who: Caller): Ctx {
+    let resource: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    fn caller() -> Caller { who.clone() }
+    fn made(resource_id: str) {
+        std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = resource_id.clone() })
+    }
+    fn resource_made() -> str {
+        let out: str = ""
+        std.sync.Mutex.with<str, ()>(resource, |mut held: str| { out = held.clone() })
+        out
+    }
+}
+
+/// The store of this request. Every query filters by it.
+pub fn need_store() -> str needs { kit.Ctx } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    if who.store_id.len() == 0u64 { fail kit.refuse("invalid_key", "The request names no store.") }
+    who.store_id.clone()
+}
+
+/// The store of this request, for a caller that holds `scope`.
+pub fn need_scope(scope: str) -> str needs { kit.Ctx } fails { http.Answered } {
+    let store = need_store()?
+    let who = kit.Ctx.caller()
+    for held in who.scopes {
+        if held == scope { return store }
+    }
+    fail kit.refuse("forbidden", "This needs the $scope scope.")
+}

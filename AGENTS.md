@@ -4,8 +4,9 @@ Headless ecommerce server in Blood 0.0.19. One binary, one Postgres 17. Setup: `
 
 ## Map
 
-`src/main.blood` is the entry (`shop.main`). One folder per domain under `src/`. Only `engine/`
-exists so far; the others are the planned places.
+`src/main.blood` is the entry (`shop.main`). One folder per domain under `src/`. `kit/`, `app/`,
+`store/` and `engine/` exist; the others are the planned places. Read `docs/kit.md` before writing
+or changing a domain; `store/` is the example to copy.
 
 | Folder | Holds |
 |---|---|

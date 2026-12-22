@@ -1,12 +1,78 @@
 /// The `bloodshop` executable.
 namespace shop
 
-/// Prints what this build is and exits with status 0, or 1 if stdout cannot be written.
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        std.sys.Stdio.write_out("bloodshop: no commands yet\n")?
-        0u8
-    } catch {
-        std.sys.IoError { .. } => 1u8,
+priv const USAGE: str = "usage: bloodshop serve | migrate | store create <handle> | openapi"
+
+priv fn usable_handle(handle: str) -> bool {
+    let bytes: [u8] = handle
+    if bytes.len == 0u64 || bytes.len > 63u64 { return false }
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+priv fn create_store(config: app.Config, handle: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+    if !usable_handle(handle) {
+        fail app.Stop { code: 2u8, message: "a handle is up to 63 of a-z, 0-9 and -" }
+    }
+    let pool = app.open_pool(config)?
+    defer pool.close()
+    let made: Option<str> = provide { sql.pg.Pooled(pool) } {
+        try {
+            sql"insert into store (handle, name) values ($handle, $handle) on conflict (handle) do nothing returning id".scalar_opt<str>()?
+        } catch {
+            e => fail app.Stop { code: 1u8, message: "database: $e" },
+        }
+    }
+    let .Some(id) = made else { fail app.Stop { code: 1u8, message: "a store with the handle $handle exists" } }
+    std.sys.Stdio.eprintln("created $handle $id")
+}
+
+priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { app.Stop } {
+    let command: str = if args.len() > 0u64 { args[0u64].clone() } else { "" }
+    // `openapi` needs no database, so it needs no settings either.
+    let config: app.Config = if command == "openapi" {
+        app.Config { database_url: "postgres://none:none@127.0.0.1:1/none", port: 0u16, dev_store: "", migrations_dir: "", db_pool: 1u64, workers: 1u64 }
+    } else {
+        try { app.load_config()? } catch { app.BadConfig { why } => fail app.Stop { code: 2u8, message: why } }
+    }
+    match command {
+        "serve" if args.len() == 1u64 => app.serve(config)?,
+        "migrate" if args.len() == 1u64 => app.migrate(config)?,
+        "store" if args.len() == 3u64 && args[1u64] == "create" => create_store(config, args[2u64])?,
+        "openapi" if args.len() == 1u64 => {
+            let pool = app.open_pool(config)?
+            defer pool.close()
+            let spec = try { app.openapi(app.routes_of(pool))? } catch {
+                app.BadRoutes { why } => fail app.Stop { code: 1u8, message: why },
+            }
+            try { std.sys.Stdio.write_out("$spec\n")? } catch {
+                e => fail app.Stop { code: 1u8, message: "stdout: $e" },
+            }
+        },
+        _ => fail app.Stop { code: 2u8, message: USAGE },
+    }
+}
+
+/// Exit status: 0 done, 1 failed, 2 bad command or setting.
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        let args: Vec<str> = []
+        let i: u64 = 0u64
+        while std.sys.Env.arg(i) is .Some(a) {
+            args.push(a.clone())
+            i += 1u64
+        }
+        try {
+            run(args)?
+            0u8
+        } catch {
+            app.Stop { code, message } => {
+                std.sys.Stdio.eprintln(message)
+                code
+            },
+        }
     }
 }
