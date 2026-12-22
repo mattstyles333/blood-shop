@@ -5,6 +5,11 @@ set -eu
 cd "$(dirname "$0")"
 STORE="${1:-demo}"
 
+# `up --build` stops the running server before it migrates, so an update goes through upgrade.sh.
+if [ -n "$(docker compose ps -q --status running app)" ]; then
+    echo "already running; to update it use deploy/upgrade.sh" >&2
+    exit 1
+fi
 docker compose up -d --build --wait
 
 if docker compose run --rm --no-deps -T app store create "$STORE"; then

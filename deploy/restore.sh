@@ -1,6 +1,7 @@
 #!/bin/sh
 # Replaces the database with a dump. Takes a dump in the backup volume (`restore.sh shop-….dump`)
-# or a file on this machine. The server is stopped while it runs.
+# or a file on this machine. The server is stopped while it runs, and
+# stays stopped with the old database untouched when the dump cannot be read.
 set -eu
 [ $# -eq 1 ] || { echo "usage: restore.sh <dump>" >&2; exit 2; }
 if [ -f "$1" ]; then
@@ -8,7 +9,6 @@ if [ -f "$1" ]; then
 fi
 cd "$(dirname "$0")"
 
-docker compose stop app
 docker compose up -d --wait db
 if [ -n "${file:-}" ]; then
     docker compose cp "$file" backup:/backups/restore.tmp
@@ -16,14 +16,16 @@ if [ -n "${file:-}" ]; then
 else
     name=$1
 fi
-# Into an empty database, in one transaction: a bad dump leaves it empty and says why.
+docker compose stop app
+# Into a new, empty database, which takes the old one's place only when the whole dump is in it.
 docker compose run --rm --no-deps -T --entrypoint sh backup -c '
     set -e
     export PGPASSWORD=$(cat /run/shop/db_password)
-    pg_restore --list "/backups/$1" >/dev/null
-    dropdb -h db -U shop --force shop
-    createdb -h db -U shop shop
-    pg_restore -h db -U shop -d shop --single-transaction --exit-on-error "/backups/$1"
+    dropdb -h db -U shop --if-exists --force shop_restore
+    createdb -h db -U shop shop_restore
+    pg_restore -h db -U shop -d shop_restore --single-transaction --exit-on-error "/backups/$1"
+    dropdb -h db -U shop --if-exists --force shop
+    psql -h db -U shop -d postgres -qc "alter database shop_restore rename to shop"
     rm -f /backups/restore.tmp
 ' sh "$name"
 docker compose up -d --wait
