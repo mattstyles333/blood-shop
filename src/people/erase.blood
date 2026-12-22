@@ -46,6 +46,8 @@ pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Vec<credit.Stor
             fail kit.refuse("credit_left", "Store credit is left: send forfeit_credit to give it up.")
         }
         let given_up = credit.forfeit(store, customer)?
+        take_guest_records(store, customer, theirs)?
+        files.erase_customer(customer)?
         erase_records(store, customer, email, theirs)?
         erase_account(store, customer, email)?
         kit.emit("customer.erased", "customer", customer, kit.empty_object())?
@@ -56,16 +58,22 @@ pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Vec<credit.Stor
     }
 }
 
+/// Guest records made with the address become the person's, so that `files` empties their
+/// private answers and files with the rest.
+priv fn take_guest_records(store: str, customer: str, theirs: Theirs) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update quote set customer_id = $customer where store_id = $store and customer_id is null and company_id is null
+            and id = any(string_to_array(${theirs.quotes}, ','))".exec()?
+    let _ = sql"update cart set customer_id = $customer where store_id = $store and customer_id is null and company_id is null
+            and id = any(string_to_array(${theirs.carts}, ','))".exec()?
+    let _ = sql"update orders set customer_id = $customer where store_id = $store and customer_id is null and company_id is null
+            and id = any(string_to_array(${theirs.orders}, ','))".exec()?
+}
+
 /// Carts, orders, quotes and what hangs on them.
 priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) needs { sql.Db } fails { sql.Error } {
     let o: str = theirs.orders.clone()
     let q: str = theirs.quotes.clone()
     let c: str = theirs.carts.clone()
-    let _ = sql"delete from private_answer where store_id = $store and (
-            cart_line_id in (select id from cart_line where store_id = $store and cart_id = any(string_to_array($c, ',')))
-            or order_line_id in (select id from order_line where store_id = $store and order_id = any(string_to_array($o, ','))))".exec()?
-    let _ = sql"update file set content = null, filename = 'erased'
-        where store_id = $store and (cart_id = any(string_to_array($c, ',')) or order_id = any(string_to_array($o, ',')))".exec()?
     let _ = sql"update cart_line set answers = null, reference = null, updated_at = now() where store_id = $store and cart_id = any(string_to_array($c, ','))".exec()?
     let _ = sql"update cart set email = null, phone = null, first_name = null, last_name = null, shipping_address = null, billing_address = null,
             note = null, po_number = null, attribution = null, status = case when status = 'open' then 'expired' else status end, updated_at = now()

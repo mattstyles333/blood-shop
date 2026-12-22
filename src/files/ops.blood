@@ -1,0 +1,336 @@
+/// What other domains call. All of it works inside the caller's transaction.
+/// Signatures and rules: `docs/kit.md`, "Files and private answers".
+namespace files
+
+/// Whether this caller may change or evaluate what belongs to the row: staff with `write`, or
+/// whoever `kit.need_open` lets in. A company's cart also needs a member of that company.
+priv fn need_owner(kind: kit.Holder, row: Held, change: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    if who.kind == kit.Kind.Secret && who.scopes.contains("write") { return }
+    kit.need_open(kind, .Some(row.id.clone()), row.customer_id.clone(), row.company_id.clone())?
+    if row.company_id is .Some(company) {
+        let role: Option<kit.Role> = match who.company {
+            .Some(m) if m.company_id == company => .Some(m.role),
+            _ => .None,
+        }
+        if kind is kit.Holder.Cart && role == .None {
+            fail kit.refuse("sign_in_required", "This cart belongs to a company: sign in as one of its members.")
+        }
+        if change && role == .Some(kit.Role.Viewer) { fail kit.refuse("forbidden", "A viewer of the company cannot change this.") }
+    }
+}
+
+/// The locked cart or order, once the caller may have it.
+priv fn need_parent(store: str, parent: Parent, write: bool, change: bool) -> Held needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let (kind, id, prefix): (kit.Holder, str, str) = match parent {
+        Parent.Cart(id) => (kit.Holder.Cart, id.clone(), "cart_"),
+        Parent.Order(id) => (kit.Holder.Order, id.clone(), "ord_"),
+    }
+    if !id_like(id, prefix) { fail kit.not_found() }
+    let found: Option<Held> = try {
+        match parent {
+            Parent.Cart(_) => lock_cart(store, id, write)?,
+            Parent.Order(_) => lock_order(store, id, write)?,
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(row) = found else { fail kit.not_found() }
+    need_owner(kind, row, change)?
+    row.clone()
+}
+
+/// The parent of a line, locked for a change, and the line's `owner_type`.
+priv fn need_line(store: str, line: Line, change: bool) -> (Held, str, str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let (owner_type, id, prefix): (str, str, str) = match line {
+        Line.Cart(id) => ("cart_line", id.clone(), "line_"),
+        Line.Order(id) => ("order_line", id.clone(), "oln_"),
+    }
+    if !id_like(id, prefix) { fail kit.not_found() }
+    let found: Option<str> = try {
+        match line {
+            Line.Cart(_) => cart_of_line(store, id)?,
+            Line.Order(_) => order_of_line(store, id)?,
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(parent_id) = found else { fail kit.not_found() }
+    let parent: Parent = match line {
+        Line.Cart(_) => Parent.Cart(parent_id.clone()),
+        Line.Order(_) => Parent.Order(parent_id.clone()),
+    }
+    (need_parent(store, parent, true, change)?, owner_type, id)
+}
+
+priv fn need_answerable(status: str, owner_type: str) fails { http.Answered } {
+    if status == "cancelled" || status == "expired" || (owner_type == "cart_line" && status != "open") {
+        fail kit.refuse("conflict", "This cart or order takes no more answers.")
+    }
+}
+
+/// Keeps private answers of a line, replacing those of the same fields.
+pub fn put_answers(line: Line, answers: Vec<Answer>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let (parent, owner_type, id) = need_line(store, line, true)?
+    need_answerable(parent.status, owner_type)?
+    try {
+        for a in answers { upsert_answer(store, owner_type, id, a.field, a.value.text)? }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Forgets a line's private answers, before a new set replaces them.
+pub fn clear_answers(line: Line) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let (parent, owner_type, id) = need_line(store, line, true)?
+    need_answerable(parent.status, owner_type)?
+    try { delete_answers(store, owner_type, id)? } catch { e => fail kit.db_error(e) }
+}
+
+/// A line's private answers, to work out its configuration. NEVER put them in a reply, a log, an
+/// error or an event: staff read them through `orders.private_answers`, which records it.
+pub fn read_answers(line: Line) -> Vec<Answer> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let (_, owner_type, id) = need_line(store, line, false)?
+    let out: Vec<Answer> = []
+    try {
+        for k in line_answers(store, owner_type, id)? { out.push(Answer { field: k.field.clone(), value: kit.json(k.value.clone()) }) }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    out
+}
+
+/// The files of a cart or order that still have their content, without it: what
+/// `engine.ProductFacts.files` is built from. A purged file is no answer.
+pub fn attached(parent: Parent) -> Vec<FileInfo> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let row = need_parent(store, parent, false, false)?
+    try { live_files_of(store, row.id)? } catch { e => fail kit.db_error(e) }
+}
+
+/// Why nothing moved. A caller cannot ignore it: roll the transaction back.
+pub struct MoveRefused {
+    pub reason: Refusal,
+}
+
+/// The answer to give a shopper for a refused move.
+pub fn move_answer(refused: MoveRefused) -> http.Answered {
+    match refused.reason {
+        Refusal.Purged => kit.refuse("conflict", "A file or answer has expired: give it again."),
+        Refusal.NotThisCart => kit.refuse("internal", "The order is not this cart's."),
+        Refusal.LeftBehind => kit.refuse("internal", "An answer has no order line to go to."),
+    }
+}
+
+/// Checkout, quote accept and late payment: moves the cart's answers to the lines of the order
+/// made from them, and the files given as answers to the order. Call it after the order lines,
+/// each with its `cart_line_id`, are inserted. Fails, with nothing moved, when the order is not
+/// this cart's, when anything it would take is purged, or when an answer would stay behind.
+pub fn to_order(store: str, cart_id: str, order_id: str) needs { sql.Db } fails { sql.Error, MoveRefused } {
+    let locked = lock_cart(store, cart_id, true)?
+    let of_this_cart = locked is .Some(_) && cart_of_order(store, order_id)? == .Some(cart_id.clone())
+    let purged: i64 = 0
+    let strangers: i64 = 0
+    if of_this_cart {
+        lock_private(store, cart_id)?
+        let lines = ordered_lines(store, order_id)?
+        purged = purged_on(store, cart_id, lines)?
+        strangers = answered_outside(store, cart_id, lines)?
+    }
+    if move_refusal(of_this_cart, purged, strangers) is .Some(reason) { fail MoveRefused { reason } }
+    // Files first: which were given is read from the cart lines' answers.
+    answers_to_order(store, order_id)?
+    files_to_order(store, cart_id, order_id)?
+}
+
+/// Reopen and expiry: gives the cancelled order's answers and files back to its cart and restarts
+/// the cart's 30 day clock. Restart `expires_at` in the same transaction. False, with nothing
+/// moved, when there is no such order in this store or it is not cancelled: set that first.
+pub fn to_cart(store: str, order_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(cart) = cart_of_order(store, order_id)? else { return false }
+    let _ = lock_cart(store, cart, true)?
+    let _ = lock_order(store, order_id, true)?
+    if order_status(store, order_id)? != .Some("cancelled") { return false }
+    answers_to_cart(store, order_id)?
+    files_to_cart(store, cart, order_id)?
+    restart_cart_clock(store, cart)?
+    true
+}
+
+priv fn expired_data() -> http.Answered { kit.refuse("conflict", "A file or answer has expired: give it again.") }
+
+/// Quote request: copies the files given as answers on `lines`, and those lines' private answers,
+/// into the locked quote cart `to_cart`, whose `quote` row already names `from_cart` as its
+/// source. `lines` pairs each old line with its copy. Returns the old and new ID of every copied
+/// file: rewrite the copied `cart_line.answers` with `files.swap_ids`. The copies count against
+/// no shopper's upload limit, but against the cart's total and the store's hourly bytes.
+pub fn copy_to_quote(from_cart: str, to_cart_id: str, lines: Vec<(str, str)>) -> Vec<(str, str)> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let mine = kit.need_store()?
+    let from = need_parent(mine, Parent.Cart(from_cart.clone()), true, true)?
+    let found: Option<Held> = try { lock_cart(mine, to_cart_id, true)? } catch { e => fail kit.db_error(e) }
+    let .Some(to) = found else { fail kit.not_found() }
+    let source = try { quoted_from(mine, to.id)? } catch { e => fail kit.db_error(e) }
+    // Private data never changes shopper. Two guests are not the same one: the quote says whose.
+    if to.status != "quoted" || to.customer_id != from.customer_id || to.company_id != from.company_id || source != .Some(from.id.clone()) {
+        fail kit.refuse("conflict", "Answers are copied only into this shopper's quote cart.")
+    }
+    let settings = try { store.find_settings(mine)? } catch { e => fail kit.db_error(e) }
+    let .Some(s) = settings else { fail kit.not_found() }
+    let pairs: Vec<(str, str)> = []
+    try {
+        lock_private(mine, from.id)?
+        let old_lines: Vec<str> = []
+        for (old_line, new_line) in lines {
+            let old = cart_of_line(mine, old_line)?
+            let new = cart_of_line(mine, new_line)?
+            if old != .Some(from.id.clone()) || new != .Some(to.id.clone()) { fail kit.not_found() }
+            old_lines.push(old_line.clone())
+        }
+        let listed = id_list(old_lines)
+        if purged_on(mine, from.id, listed)? > 0 { fail expired_data() }
+        let files = answered_files(mine, from.id, listed)?
+        if files.len() > 0u64 {
+            lock_uploads(mine)?
+            let size = size_of(mine, id_list(files))?
+            if copied_from(mine, from.id)? + size > mb_bytes(s.uploads.mb_per_cart) {
+                fail kit.refuse("conflict", "The quotes asked for from this cart hold all the file bytes they may.")
+            }
+            if copied_lately(mine)? + size > mb_bytes(s.uploads.mb_per_store_hour) {
+                std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"quote_copy_store_limit\",\"store\":\"$mine\"}")
+                fail too_many(3600)
+            }
+        }
+        for held in files {
+            let made = copy_file(mine, held, to.id)?
+            pairs.push((held.clone(), made))
+        }
+        for (old_line, new_line) in lines {
+            for k in line_answers(mine, "cart_line", old_line)? {
+                upsert_answer(mine, "cart_line", new_line, k.field, swap_ids(k.value, pairs))?
+            }
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    pairs
+}
+
+/// The shopper takes a wrong upload back: its content, name and hash are emptied now. On a cart
+/// while it is open (an answer that named it is open again), on an order only while no answer
+/// names it.
+pub fn take_back(store: str, parent: Parent, id: str) -> FileInfo needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let row = need_parent(store, parent, true, true)?
+    if !id_like(id, "file_") { fail kit.not_found() }
+    let open: bool = match parent {
+        Parent.Cart(_) => row.status == "open",
+        Parent.Order(_) => row.status != "cancelled",
+    }
+    try {
+        let found = owned_file(store, row.id, id)?
+        let .Some(held) = found else { fail kit.not_found() }
+        if !open { fail kit.refuse("conflict", "This cart or order takes no more changes.") }
+        if parent is Parent.Order(_) && given_on_order(store, row.id, id)? {
+            fail kit.refuse("conflict", "This file has answered its question.")
+        }
+        purge_file(held.id)?
+        let after = owned_file(store, row.id, id)?
+        let .Some(gone) = after else { fail kit.not_found() }
+        gone.clone()
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The customer themself, or staff with this scope.
+priv fn need_customer_or(customer: str, scope: str) -> str needs { kit.Ctx } fails { http.Answered } {
+    let store = kit.need_store()?
+    let who = kit.Ctx.caller()
+    if who.kind == kit.Kind.Secret { return kit.need_scope(scope)? }
+    if who.customer_id != .Some(customer.clone()) { fail kit.not_found() }
+    store
+}
+
+/// `me.delete` and its admin form: empties every file and answer of this person across carts,
+/// orders and quotes. That they existed stays. What tax law needs is on the order itself.
+pub fn erase_customer(customer: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = need_customer_or(customer, "write")?
+    try {
+        for f in customer_files(store, customer)? { purge_file(f.id)? }
+        erase_answers(store, customer)?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+/// `me.export` and its admin form: every file (without content) and answer of this person. A
+/// staff read needs the `private` scope and is recorded in the same transaction first:
+/// `staff_key` is the text of the request's API key, empty when the customer asks.
+pub fn export_customer(customer: str, staff_key: str) -> CustomerData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = need_customer_or(customer, "private")?
+    if kit.Ctx.caller().kind == kit.Kind.Secret {
+        record(store, staff_key, customer, "me.export")?
+    }
+    try {
+        CustomerData { files: customer_files(store, customer)?, answers: customer_answers(store, customer)? }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn due_of(row: Clocked) -> Option<i64> {
+    if row.in_order { return order_due(row.status, row.order_ended, row.retention_days) }
+    let quote: Option<(str, i64)> = match row.quote_status {
+        .Some(s) => .Some((s.clone(), row.quote_ended)),
+        .None => .None,
+    }
+    cart_due(CartClock { status: row.status.clone(), updated: row.updated, expires: row.expires, quote }, row.created, row.now)
+}
+
+priv fn id_list(ids: Vec<str>) -> str {
+    let out: str = "{"
+    for id in ids {
+        if out.len() > 1u64 { out.push(",") }
+        out.push(id)
+    }
+    out.push("}")
+    out
+}
+
+/// One batch of the purge, up to `limit` files and as many answers of every store: the content of
+/// what is due is set to null, the rest is put off. Run it in a transaction of its own, again
+/// while `checked` is over 0.
+pub fn purge_due(limit: u64) -> Purged needs { sql.Db } fails { sql.Error } {
+    let out = Purged {}
+    let files = claim_files(limit.to_i64())?
+    if files.len() > 0u64 {
+        for row in file_clocks(id_list(files))? {
+            out.checked += 1u64
+            match verdict(due_of(row), row.now) {
+                Verdict.Purge => {
+                    purge_file(row.id)?
+                    out.files += 1u64
+                },
+                Verdict.Later(at) => delay_file(row.id, at)?,
+            }
+        }
+    }
+    let answers = claim_answers(limit.to_i64())?
+    if answers.len() > 0u64 {
+        for row in answer_clocks(id_list(answers))? {
+            out.checked += 1u64
+            match verdict(due_of(row), row.now) {
+                Verdict.Purge => {
+                    purge_answer(row.id)?
+                    out.answers += 1u64
+                },
+                Verdict.Later(at) => delay_answer(row.id, at)?,
+            }
+        }
+    }
+    out
+}

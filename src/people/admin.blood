@@ -32,7 +32,8 @@ pub service AdminApi {
     /// Refuses: forbidden, not_found.
     /// - `id`: the customer's ID.
     @http.get(path: "/customers/{id}/export")
-    fn customers_export(id: str) -> PersonalData fails { http.Answered }
+    @http.request(req)
+    fn customers_export(req: http.Request, id: str) -> PersonalData fails { http.Answered }
 
     /// Erases a customer, keeping what tax law needs of their orders.
     ///
@@ -48,14 +49,9 @@ priv fn one(store: str, id: str) -> Customer needs { sql.Db, sql.pg.Pg, kit.Ctx,
     c
 }
 
-priv fn log_access(tx: u64, store: str, id: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn read_export(tx: u64, store: str, id: str, key: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
-        try {
-            let _ = sql"insert into private_access (store_id, actor, subject, reason) values ($store, 'secret_key', $id, 'customer export')".exec()?
-        } catch {
-            e => fail kit.db_error(e),
-        }
-        export_data(store, id)?
+        export_data(store, id, key)?
     }
 }
 
@@ -95,10 +91,13 @@ pub layer AdminApi.Live: AdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         one(store, id)?
     }
 
-    fn customers_export(id: str) -> PersonalData fails { http.Answered } {
+    fn customers_export(req: http.Request, id: str) -> PersonalData fails { http.Answered } {
         let _ = kit.need_scope("read")?
         let store = kit.need_scope("private")?
-        kit.tx { tx => try log_access(tx, store, id) }?
+        let .Some(header) = req.header("authorization") else { fail kit.refuse("invalid_key", "The request has no key.") }
+        let .Some(bearer) = kit.bearer(header) else { fail kit.refuse("invalid_key", "The request has no key.") }
+        let key: str = bearer.clone()
+        kit.tx { tx => try read_export(tx, store, id, key) }?
     }
 
     fn customers_erase(id: str, input: Erasure) -> Erased fails { http.Answered } {

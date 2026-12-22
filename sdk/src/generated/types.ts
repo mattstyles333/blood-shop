@@ -232,6 +232,56 @@ export interface MarketInput {
   status?: MarketStatus;
 }
 
+/** What shoppers may upload in an hour. A megabyte is 1048576 bytes. */
+export interface Uploads {
+  /**
+   * Files of one cart or order, 1 to 1000.
+   * @example 20
+   */
+  files_per_cart_hour: number;
+  /**
+   * Megabytes of one cart or order, 1 to 10000.
+   * @example 60
+   */
+  mb_per_cart_hour: number;
+  /**
+   * Megabytes of all uploads to the store, at least those of one cart, up to 1000000.
+   * @example 2000
+   */
+  mb_per_store_hour: number;
+  /**
+   * Megabytes of files one cart or order holds at once; the quotes asked for from one cart
+   * hold as much again.
+   * @example 200
+   */
+  mb_per_cart: number;
+}
+
+/** What shoppers may upload in an hour. A megabyte is 1048576 bytes. */
+export interface UploadsInput {
+  /**
+   * Files of one cart or order, 1 to 1000.
+   * @example 20
+   */
+  files_per_cart_hour?: number;
+  /**
+   * Megabytes of one cart or order, 1 to 10000.
+   * @example 60
+   */
+  mb_per_cart_hour?: number;
+  /**
+   * Megabytes of all uploads to the store, at least those of one cart, up to 1000000.
+   * @example 2000
+   */
+  mb_per_store_hour?: number;
+  /**
+   * Megabytes of files one cart or order holds at once; the quotes asked for from one cart
+   * hold as much again.
+   * @example 200
+   */
+  mb_per_cart?: number;
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -253,6 +303,13 @@ export interface Settings {
    * @example {"enabled":true}
    */
   checkout: JsonValue;
+  /** Limits on uploads by shoppers. */
+  uploads: Uploads;
+  /**
+   * Days an order's private answers and files stay after it is completed or cancelled.
+   * @example 730
+   */
+  private_retention_days: number;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -276,6 +333,90 @@ export interface SettingsInput {
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
+  /** Limits on uploads by shoppers. */
+  uploads?: UploadsInput;
+  /**
+   * Days an order's private answers and files stay after it is completed or cancelled.
+   * @example 730
+   */
+  private_retention_days?: number;
+}
+
+/** A file, without its content. */
+export interface FileInfo {
+  /**
+   * Give it as the answer of a file step.
+   * @example "file_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  id: string;
+  /**
+   * As sent at upload.
+   * @example "rx_photo"
+   */
+  purpose: string;
+  /**
+   * The safe name, with the extension of the content.
+   * @example "prescription.pdf"
+   */
+  filename: string;
+  /**
+   * Found from the content.
+   * @example "application/pdf"
+   */
+  content_type: string;
+  /**
+   * Bytes.
+   * @example 48213
+   */
+  size: number;
+  /**
+   * Whether the content has been purged.
+   * @example false
+   */
+  purged: boolean;
+  /**
+   * When it was uploaded.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+/** One private answer of one order line. */
+export interface PrivateAnswer {
+  /**
+   * The order line.
+   * @example "line_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  line_id: string;
+  /**
+   * The step or field answered.
+   * @example "rx"
+   */
+  field: string;
+  /**
+   * The answer; `null` once purged.
+   * @example {"right_sphere":-125}
+   */
+  value: JsonValue;
+  /**
+   * Whether the answer has been purged.
+   * @example false
+   */
+  purged: boolean;
+}
+
+/** What `orders.private_answers` shows. */
+export interface OrderPrivateData {
+  /**
+   * The order.
+   * @example "ord_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  order_id: string;
+  /** By line and field. */
+  answers: PrivateAnswer[];
+  /** The order's files; download each with `files.get`. */
+  files: FileInfo[];
 }
 
 /** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */

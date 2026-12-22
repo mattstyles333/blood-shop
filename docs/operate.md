@@ -167,6 +167,22 @@ EGRESS_HOSTS=api.stripe.com merchant.revolut.com hooks.example.com
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
 
+## Private data
+
+Shoppers' files and private answers are purged when their time is up (`docs/kit.md`). Nothing runs
+the purge on its own yet: run `bloodshop purge` in the `app` container, for example daily.
+
+## Uploads and memory
+
+Request bodies being received or waiting for a worker hold at most 64 MB together, four full
+uploads; one more gets 503 with `Retry-After`. A body without a `Content-Length` counts as the
+largest its route takes. A request must arrive within 10 minutes and pause no longer than 30
+seconds; Caddy refuses a body over 16 MiB.
+
+One 15 MB upload costs about 80 MB while it is handled. Measured with the image's
+`MALLOC_MMAP_THRESHOLD_=1048576` and 8 workers under a 512 MB limit: 40 uploads at once peaked at
+329 MB. Without that variable the app passes the limit and is killed.
+
 ## Settings
 
 Put them in `deploy/.env` (not in git), then run `docker compose up -d --wait`.

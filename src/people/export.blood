@@ -3,7 +3,7 @@ namespace people
 
 /// The person's carts, orders and quotes are those of their account, and those made with their
 /// address that have no account yet.
-pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let data = try {
         sql"with me as (select * from customer where store_id = $store and id = $customer),
             o as (select * from orders where store_id = $store and (customer_id = $customer
@@ -33,10 +33,6 @@ pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sq
             'shipments', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from shipment x where x.store_id = $store and x.order_id in (select id from o)),
             'intakes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from intake x where x.store_id = $store and x.order_id in (select id from o)),
             'returns', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from return_request x where x.store_id = $store and x.order_id in (select id from o)),
-            'private_answers', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from private_answer x where x.store_id = $store
-                and (x.cart_line_id in (select id from cl) or x.order_line_id in (select id from ol))),
-            'files', (select coalesce(jsonb_agg((to_jsonb(x) - 'store_id' - 'content' - 'sha256') || jsonb_build_object('content_base64', encode(x.content, 'base64'))), '[]') from file x
-                where x.store_id = $store and (x.cart_id in (select id from c) or x.order_id in (select id from o))),
             'quotes', (select coalesce(jsonb_agg(to_jsonb(q) - 'store_id'), '[]') from q),
             'discount_uses', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from discount_use x where x.store_id = $store and (x.order_id in (select id from o) or x.customer_email = (select email from me))),
             'reviews', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from review x where x.store_id = $store and (x.customer_id = $customer or x.order_line_id in (select id from ol))),
@@ -47,5 +43,7 @@ pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sq
         e => fail kit.db_error(e),
     }
     let .Some(text) = data else { fail kit.not_found() }
-    PersonalData { generated_at: kit.Ctx.caller().now.clone(), data: kit.json(text) }
+    // `files` logs a staff read before it reads.
+    let private_data = files.export_customer(customer, staff_key)?
+    PersonalData { generated_at: kit.Ctx.caller().now.clone(), data: kit.json(text), private_data }
 }

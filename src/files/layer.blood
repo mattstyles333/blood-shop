@@ -1,0 +1,176 @@
+/// Runs the file operations, and adds them to the server.
+namespace files
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. The staff reads write `private_access`, so they open their own
+/// transaction and answer only once it has committed.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, ["files_get", "orders_private_answers"]) { mut at => answer(mut at) }
+}
+
+priv fn too_many(wait: i64) -> http.Answered {
+    let seconds: i64 = if wait < 1 { 1 } else { wait }
+    let refused = kit.refuse("rate_limited", "Too many uploads in the last hour.")
+    http.Answered { answer: refused.answer.with_header("Retry-After", "$seconds") }
+}
+
+/// Refuses an upload over a limit of the store's settings. `Retry-After` is of the limit hit.
+priv fn need_room(store: str, parent: str, skip: str, size: i64, limits: store.Uploads) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let row = try { used(store, parent, skip)? } catch { e => fail kit.db_error(e) }
+    let usage = Usage { owner_files: row.owner_files, owner_bytes: row.owner_bytes, store_bytes: row.store_bytes, held_bytes: row.held_bytes }
+    match over_limit(usage, size, limits.files_per_cart_hour, limits.mb_per_cart_hour, limits.mb_per_store_hour, limits.mb_per_cart) {
+        Limit.Within => (),
+        Limit.Owner => fail too_many(row.owner_wait),
+        Limit.Store => {
+            std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"upload_store_limit\",\"store\":\"$store\"}")
+            fail too_many(row.store_wait)
+        },
+        Limit.Total => fail kit.refuse("conflict", "This cart or order holds all the file bytes it may: delete one."),
+    }
+}
+
+/// The one owner a request names.
+priv fn parent_of(cart: Option<str>, order: Option<str>) -> Option<Parent> {
+    match (cart, order) {
+        (.Some(id), .None) => .Some(Parent.Cart(id.clone())),
+        (.None, .Some(id)) => .Some(Parent.Order(id.clone())),
+        _ => .None,
+    }
+}
+
+/// Whether this caller may upload there, asked before the server hashes the body for an
+/// `Idempotency-Key`. A request naming no single owner is left for the handler to refuse.
+pub fn may_upload(cart: Option<str>, order: Option<str>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let .Some(parent) = parent_of(cart, order) else { return }
+    let _ = need_parent(store, parent, false, true)?
+}
+
+/// Who reads and which store, for a staff read of private data.
+priv fn need_reader(req: http.Request) -> (str, str) needs { kit.Ctx } fails { http.Answered } {
+    let store = kit.need_scope("private")?
+    let .Some(header) = req.header("authorization") else { fail kit.refuse("invalid_key", "The request has no key.") }
+    let .Some(key) = kit.bearer(header) else { fail kit.refuse("invalid_key", "The request has no key.") }
+    (store, key.clone())
+}
+
+/// Records the read in this transaction. Without the record nothing is read.
+priv fn record(store: str, key: str, subject: str, reason: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { key_id(store, key)? } catch { e => fail kit.db_error(e) }
+    let .Some(actor) = found else { fail kit.refuse("invalid_key", "The key is revoked.") }
+    try { record_access(store, actor, subject, reason)? } catch { e => fail kit.db_error(e) }
+}
+
+priv struct Fetched {
+    filename: str,
+    content_type: str,
+    content: Vec<u8>,
+}
+
+priv fn read_file(tx: u64, store: str, key: str, id: str) -> Result<Fetched, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let found = try { find_download(store, id)? } catch { e => fail kit.db_error(e) }
+            let .Some(meta) = found else { fail kit.not_found() }
+            record(store, key, id, "files.get")?
+            let content = try { content_of(store, id)? } catch { e => fail kit.db_error(e) }
+            .Ok(Fetched { filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: move content })
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer }),
+        }
+    }
+}
+
+priv fn read_order(tx: u64, store: str, key: str, named: str) -> Result<OrderPrivateData, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let found = try { find_order(store, named)? } catch { e => fail kit.db_error(e) }
+            let .Some(order) = found else { fail kit.not_found() }
+            record(store, key, order, "orders.private_answers")?
+            try {
+                let answers = order_answers(store, order)?
+                let files = files_of(store, order)?
+                .Ok(OrderPrivateData { order_id: order.clone(), answers, files })
+            } catch {
+                e => .Err(kit.db_error(e)),
+            }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer }),
+        }
+    }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn files_create(cart: Option<str>, order: Option<str>, purpose: str, filename: str, body: [u8]) -> FileInfo fails { http.Answered } {
+        let mine = kit.need_store()?
+        let faults = upload_faults(cart, order, purpose, body)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let parent: Parent = match cart {
+            .Some(id) => Parent.Cart(id.clone()),
+            .None => Parent.Order((order ?? "").clone()),
+        }
+        let row = need_parent(mine, parent, false, true)?
+        // A repeat under the same `Idempotency-Key`: the file made the first time, as it is now.
+        if kit.replay() is .Some(made) {
+            let held = try { files_of(mine, row.id)? } catch { e => fail kit.db_error(e) }
+            for f in held {
+                if f.id == made { return f.clone() }
+            }
+            fail kit.not_found()
+        }
+        let open: bool = match parent {
+            Parent.Cart(_) => row.status == "open",
+            Parent.Order(_) => row.status != "cancelled",
+        }
+        if !open { fail kit.refuse("conflict", "This cart or order takes no more files.") }
+        let content_type: str = sniff(body) ?? ""
+        let name = safe_name(filename, content_type)
+        let size: i64 = body.len.to_i64()
+        let settings = try { store.find_settings(mine)? } catch { e => fail kit.db_error(e) }
+        let .Some(s) = settings else { fail kit.not_found() }
+        // Looked at once before the bytes are written, and again under the lock: only the second
+        // look decides, so parallel uploads cannot pass a limit.
+        need_room(mine, row.id, "", size, s.uploads)?
+        let made: FileInfo = try {
+            let into_cart: Option<str> = if parent is Parent.Cart(_) { .Some(row.id.clone()) } else { .None }
+            let into_order: Option<str> = if parent is Parent.Order(_) { .Some(row.id.clone()) } else { .None }
+            let made = insert_file(mine, into_cart, into_order, purpose, name, content_type, body)?
+            lock_uploads(mine)?
+            made
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        need_room(mine, row.id, made.id, size, s.uploads)?
+        kit.Ctx.made(made.id)
+        made
+    }
+
+    fn files_delete(id: str, cart: Option<str>, order: Option<str>) -> FileInfo fails { http.Answered } {
+        let mine = kit.need_store()?
+        let .Some(parent) = parent_of(cart, order) else {
+            fail kit.invalid([kit.field_error("cart", "invalid", "Send cart or order, one of them.")])
+        }
+        take_back(mine, parent, id)?
+    }
+
+    fn files_get(req: http.Request, id: str) -> http.Response fails { http.Answered } {
+        let (store, key) = need_reader(req)?
+        if !id_like(id, "file_") { fail kit.not_found() }
+        let file = kit.tx { tx => read_file(tx, store, key, id) }?
+        let Fetched { filename, content_type, content } = move file
+        http.Response { status: 200u16, content_type, headers: "", body: http.Body.Bytes(move content) }
+            .with_header("Content-Disposition", "attachment; filename=\"$filename\"")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn orders_private_answers(req: http.Request, id: str) -> OrderPrivateData fails { http.Answered } {
+        let (store, key) = need_reader(req)?
+        if id.contains("\0") { fail kit.not_found() }
+        kit.tx { tx => read_order(tx, store, key, id) }?
+    }
+}
