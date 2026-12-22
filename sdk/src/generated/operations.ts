@@ -12,6 +12,7 @@ import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store } 
  * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
  * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
  * Refuses: `session_ended` (401 Session ended). Forget the Customer-Token and repeat the call as a guest, or sign in again.
+ * Refuses: `idempotency_in_flight` (409 Request in progress). Wait, then repeat the call with the same key.
  * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
  * Refuses: `unavailable` (503 Unavailable). Retry shortly.
  * Refuses: `internal` (500 Internal error). Retry. If it happens again, quote the request_id.
