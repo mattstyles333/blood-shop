@@ -1,0 +1,138 @@
+/// Runs the stock operations, and adds them to the server.
+namespace stock
+
+priv fn answer(mut at: http.At<StockApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { StockApi.Live } { StockApi.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<StockApi.Routes>(mut w, { () -> http.ApiContract => StockApi.contract() }, { () -> Vec<kit.OpDoc> => StockApi.docs() }, []) { mut at => answer(mut at) }
+}
+
+/// The level a finished change names, as `variant/location`.
+priv fn made_level(store: str, made: str) -> StockLevel needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let parts = made.split("/")
+    if parts.len() != 2u64 { fail kit.refuse("internal", "The change cannot be read back.") }
+    let at = StockTarget { variant_id: parts[0u64].clone(), location_id: parts[1u64].clone() }
+    let found = try { level_of(store, at)? } catch { e => fail kit.db_error(e) }
+    let .Some(level) = found else { fail kit.not_found() }
+    level
+}
+
+pub layer StockApi.Live: StockApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn locations_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<StockLocation> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = locations_after(store, after, size + 1u64)?
+            kit.page(move rows, size, |l: StockLocation| l.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn locations_get(code: str) -> StockLocation fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { find_location(store, code)? } catch { e => fail kit.db_error(e) }
+        let .Some(location) = found else { fail kit.refuse("not_found", "No location has this code.") }
+        location
+    }
+
+    fn locations_put(code: str, input: StockLocationInput) -> StockLocation fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults: Vec<kit.FieldError> = []
+        if !location_code_ok(code) { faults.push(kit.field_error("code", "invalid", "Use up to 32 of a-z, 0-9, - and _.")) }
+        if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the location a name.")) }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            upsert_location(store, code, input.name)?
+            let .Some(location) = find_location(store, code)? else { fail kit.refuse("internal", "The location was not saved.") }
+            location
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn locations_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let .Some(location) = find_location(store, code)? else { fail kit.refuse("not_found", "No location has this code.") }
+            if location.is_default { fail kit.refuse("conflict", "The default location cannot be removed.") }
+            delete_location(store, code)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stock_list(sku: Option<str>, location: Option<str>, shortfall: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockLevel> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        // Location codes hold no `/`, so the first one ends the code.
+        let after_location: str = ""
+        let after_sku: str = ""
+        if (try after.find("/")).ok() is .Some(at) {
+            let bytes: [u8] = after
+            after_location = (std.bytes.to_str(bytes[0u64..at]) ?? "").clone()
+            after_sku = (std.bytes.to_str(bytes[at + 1u64..bytes.len]) ?? "").clone()
+        }
+        try {
+            let rows = levels_after(store, sku, location, shortfall ?? false, after_location, after_sku, size + 1u64)?
+            kit.page(move rows, size, |l: StockLevel| "${l.location}/${l.sku}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn stock_change(input: StockChange) -> StockLevel fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(made) { return made_level(store, made)? }
+        let faults = change_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let made: str = try {
+            let .Some(variant_id) = find_variant(store, input.sku)? else {
+                fail kit.invalid([kit.field_error("sku", "unknown", "No variant has this SKU.")])
+            }
+            let .Some(location_id) = find_location_id(store, input.location)? else {
+                fail kit.invalid([kit.field_error("location", "unknown", "No location has this code.")])
+            }
+            let at = StockTarget { variant_id, location_id }
+            let now = lock_level(store, at)?
+            let delta: i64 = match input.on_hand {
+                .Some(n) => n - now,
+                .None => input.change ?? 0,
+            }
+            if now + delta > STOCK_MAX || now + delta < -STOCK_MAX {
+                fail kit.invalid([kit.field_error("change", "invalid", "The stock would leave the range.")])
+            }
+            // A count that changes nothing writes no movement.
+            if delta != 0 {
+                let kind: str = if input.change.is_some() && delta > 0 { "receive" } else { "adjust" }
+                write_change(store, at, kind, delta, input.reason)?
+                kit.emit("stock.changed", "variant", at.variant_id, kit.empty_object())?
+            }
+            "${at.variant_id}/${at.location_id}"
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(made)
+        made_level(store, made)?
+    }
+
+    fn movements_list(sku: Option<str>, order: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockMovement> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let before = kit.cursor_key(cursor)?
+        try {
+            let rows = movements_before(store, sku, order, before, size + 1u64)?
+            kit.page(move rows, size, |m: StockMovement| m.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+}

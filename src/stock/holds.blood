@@ -1,0 +1,234 @@
+/// Reserve, release, ship and restock. Each runs inside the caller's transaction, after the cart,
+/// the order and the discounts are locked (contract section 7), locks stock in (variant, location)
+/// order, and writes a movement for every unit it moves. Call each once per transaction with all
+/// its lines: two calls would each start the order over and could deadlock.
+namespace stock
+
+/// An order line to reserve for. A custom line has no variant and is never passed.
+pub struct StockLine {
+    pub order_line_id: str,
+    pub variant_id: str,
+    pub quantity: i64,
+}
+
+/// Units of an order line to ship or restock.
+pub struct StockTake {
+    pub order_line_id: str,
+    pub quantity: i64,
+}
+
+/// A line that could not be done; `available` is what there was for it.
+pub struct StockShort {
+    pub order_line_id: str,
+    pub available: i64,
+}
+
+@derive(sql.Row)
+priv struct LockedRow {
+    location_id: str,
+    on_hand: i64,
+    reserved: i64,
+    is_default: bool,
+}
+
+/// The stock rows of one variant, locked, the default location first.
+priv fn lock_variant(store: str, variant: str) -> Vec<LockedRow> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select s.location_id, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved, l.is_default
+        from stock s join location l on l.store_id = s.store_id and l.id = s.location_id
+        where s.store_id = $store and s.variant_id = $variant
+        order by s.location_id for no key update of s".query_as<LockedRow>()?
+    let out: Vec<LockedRow> = []
+    for row in rows { if row.is_default { out.push(LockedRow { location_id: row.location_id.clone(), on_hand: row.on_hand, reserved: row.reserved, is_default: true }) } }
+    for row in rows { if !row.is_default { out.push(LockedRow { location_id: row.location_id.clone(), on_hand: row.on_hand, reserved: row.reserved, is_default: false }) } }
+    out
+}
+
+/// A variant with `backorder` can be reserved before it ever had stock.
+priv fn ensure_default_row(store: str, variant: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into stock (store_id, variant_id, location_id)
+        select store_id, $variant, id from location where store_id = $store and is_default
+        order by code limit 1
+        on conflict (store_id, variant_id, location_id) do nothing".exec()?
+}
+
+/// What an order line has at one location: held = reserve - release - ship, out = ship - return.
+@derive(sql.Row)
+priv struct LineAt {
+    order_line_id: str,
+    order_id: str,
+    variant_id: str,
+    location_id: str,
+    held: i64,
+    out: i64,
+}
+
+/// The movements of the given lines added up. Read after the stock is locked, so that it sees
+/// what a writer before us committed.
+priv fn line_sums(store: str, line_ids: Vec<str>) -> Vec<LineAt> needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(line_ids)
+    sql"select order_line_id, order_id, variant_id, location_id,
+            coalesce(sum(case kind when 'reserve' then quantity when 'release' then -quantity when 'ship' then -quantity else 0 end), 0)::bigint as held,
+            coalesce(sum(case kind when 'ship' then quantity when 'return' then -quantity else 0 end), 0)::bigint as out
+        from stock_movement
+        where store_id = $store and order_line_id in (select jsonb_array_elements_text(${ids}::jsonb))
+        group by order_line_id, order_id, variant_id, location_id
+        order by order_line_id, location_id".query_as<LineAt>()?
+}
+
+priv fn move_stock(store: str, at: LineAt, kind: str, quantity: i64, on_hand: i64, reserved: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update stock set on_hand = on_hand + ${on_hand}::int, reserved = reserved + ${reserved}::int, updated_at = now()
+        where store_id = $store and variant_id = ${at.variant_id} and location_id = ${at.location_id}".exec()?
+    let _ = sql"insert into stock_movement (store_id, variant_id, location_id, kind, quantity, order_id, order_line_id)
+        values ($store, ${at.variant_id}, ${at.location_id}, $kind, ${quantity}::int, ${at.order_id}, ${at.order_line_id})".exec()?
+}
+
+@derive(sql.Row)
+priv struct PolicyRow {
+    id: str,
+    stock_policy: str,
+}
+
+/// Holds stock for the lines of an order. All or nothing: a non-empty answer lists the lines that
+/// cannot be had and nothing was written. `untracked` variants are skipped, `backorder` ones
+/// always succeed while the store has a default location. A line already holding its units is
+/// left alone, so a repeat takes nothing twice.
+pub fn reserve(store: str, order_id: str, lines: Vec<StockLine>) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
+    let variant_ids: Vec<str> = []
+    let line_ids: Vec<str> = []
+    for line in lines {
+        variant_ids.push(line.variant_id.clone())
+        line_ids.push(line.order_line_id.clone())
+    }
+    let variants = lock_order(variant_ids)
+    let wanted_ids = std.json.encode(variants)
+    let policies = sql"select id, stock_policy from variant where store_id = $store and id in (select jsonb_array_elements_text(${wanted_ids}::jsonb))".query_as<PolicyRow>()?
+
+    let takes: Vec<LineAt> = []
+    let shorts: Vec<StockShort> = []
+    // Every variant is locked before any line's history is read.
+    let locked: Vec<Vec<LockedRow>> = []
+    let chosen: Vec<str> = []
+    for variant in variants {
+        let policy: str = ""
+        for p in policies { if p.id == variant { policy = p.stock_policy.clone() } }
+        if policy == "untracked" { continue }
+        if policy == "backorder" { ensure_default_row(store, variant)? }
+        locked.push(lock_variant(store, variant)?)
+        chosen.push(variant.clone())
+    }
+    let sums = line_sums(store, line_ids)?
+    for i in 0u64..chosen.len() {
+        let variant = chosen[i].clone()
+        let backorder = false
+        for p in policies { if p.id == variant { backorder = p.stock_policy == "backorder" } }
+        let places: Vec<StockPlace> = []
+        for row in locked[i] {
+            places.push(StockPlace { location_id: row.location_id.clone(), available: row.on_hand - row.reserved })
+        }
+        for line in lines {
+            if line.variant_id != variant { continue }
+            let held: i64 = 0
+            for s in sums { if s.order_line_id == line.order_line_id { held += s.held } }
+            let needed = line.quantity - held
+            if needed <= 0 { continue }
+            match allocate(places.view_of(), needed, backorder) {
+                .Some(shares) => {
+                    for share in shares {
+                        for p in 0u64..places.len() {
+                            if places[p].location_id == share.location_id { places[p].available -= share.quantity }
+                        }
+                        takes.push(LineAt { order_line_id: line.order_line_id.clone(), order_id: order_id.clone(), variant_id: variant.clone(), location_id: share.location_id.clone(), held: share.quantity, out: 0 })
+                    }
+                },
+                .None => {
+                    let there: i64 = 0
+                    for place in places { if place.available > 0 { there += place.available } }
+                    shorts.push(StockShort { order_line_id: line.order_line_id.clone(), available: there })
+                },
+            }
+        }
+    }
+    if shorts.len() > 0u64 { return shorts }
+    for take in takes {
+        move_stock(store, take, "reserve", take.held, 0, take.held)?
+    }
+    shorts
+}
+
+/// Gives back everything an order still holds. Safe to repeat: the second call finds nothing held.
+pub fn release(store: str, order_id: str) needs { sql.Db } fails { sql.Error } {
+    let touched = sql"select distinct variant_id as id, '' as stock_policy from stock_movement where store_id = $store and order_id = $order_id".query_as<PolicyRow>()?
+    let variant_ids: Vec<str> = []
+    for row in touched { variant_ids.push(row.id.clone()) }
+    for variant in lock_order(variant_ids) {
+        let _ = lock_variant(store, variant)?
+    }
+    let lines = sql"select distinct order_line_id as id, '' as stock_policy from stock_movement where store_id = $store and order_id = $order_id".query_as<PolicyRow>()?
+    let line_ids: Vec<str> = []
+    for row in lines { line_ids.push(row.id.clone()) }
+    for at in line_sums(store, line_ids)? {
+        if at.held > 0 { move_stock(store, at, "release", at.held, 0, -at.held)? }
+    }
+}
+
+/// Locks the stock the lines have moved, in order, then reads what each line has where.
+priv fn lock_lines(store: str, takes: [StockTake]) -> Vec<LineAt> needs { sql.Db } fails { sql.Error } {
+    let line_ids: Vec<str> = []
+    for take in takes { line_ids.push(take.order_line_id.clone()) }
+    let ids = std.json.encode(line_ids)
+    let touched = sql"select distinct variant_id as id, '' as stock_policy from stock_movement
+        where store_id = $store and order_line_id in (select jsonb_array_elements_text(${ids}::jsonb))".query_as<PolicyRow>()?
+    let variant_ids: Vec<str> = []
+    for row in touched { variant_ids.push(row.id.clone()) }
+    for variant in lock_order(variant_ids) {
+        let _ = lock_variant(store, variant)?
+    }
+    line_sums(store, line_ids)?
+}
+
+/// Moves units out of the sums of `takes`: from what is held (`shipping`) or from what went out.
+/// A line that never reserved (untracked, custom) is nothing to do. More than a line has is
+/// refused for all lines, with nothing written.
+priv fn take_lines(store: str, takes: Vec<StockTake>, shipping: bool) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
+    let sums = lock_lines(store, takes.view_of())?
+    let todo: Vec<LineAt> = []
+    let shorts: Vec<StockShort> = []
+    for take in takes {
+        let known = false
+        let left = take.quantity
+        let had: i64 = 0
+        for i in 0u64..sums.len() {
+            if sums[i].order_line_id != take.order_line_id { continue }
+            known = true
+            let there: i64 = if shipping { sums[i].held } else { sums[i].out }
+            if there <= 0 { continue }
+            had += there
+            let n: i64 = if there < left { there } else { left }
+            if n <= 0 { continue }
+            left -= n
+            // A second entry for the same line sees what this one leaves.
+            if shipping { sums[i].held -= n } else { sums[i].out -= n }
+            todo.push(LineAt { order_line_id: sums[i].order_line_id.clone(), order_id: sums[i].order_id.clone(), variant_id: sums[i].variant_id.clone(), location_id: sums[i].location_id.clone(), held: n, out: 0 })
+        }
+        if known && (left > 0 || take.quantity < 1) { shorts.push(StockShort { order_line_id: take.order_line_id.clone(), available: had }) }
+    }
+    if shorts.len() > 0u64 { return shorts }
+    for at in todo {
+        if shipping {
+            move_stock(store, at, "ship", at.held, -at.held, -at.held)?
+        } else {
+            move_stock(store, at, "return", at.held, at.held, 0)?
+        }
+    }
+    shorts
+}
+
+/// Turns held units into shipped ones. See `take_lines` for what is refused.
+pub fn ship(store: str, takes: Vec<StockTake>) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
+    take_lines(store, takes, true)?
+}
+
+/// Puts returned units back on the shelf they left. A line can never restock more than it shipped.
+pub fn restock(store: str, takes: Vec<StockTake>) -> Vec<StockShort> needs { sql.Db } fails { sql.Error } {
+    take_lines(store, takes, false)?
+}

@@ -1,0 +1,93 @@
+/// Every query of the admin operations of stock. Each one filters by the store.
+namespace stock
+
+pub fn locations_after(store: str, after: str, limit: u64) -> Vec<StockLocation> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select code, name, is_default from location where store_id = $store and code > $after order by code limit $take".query_as<StockLocation>()?
+}
+
+pub fn find_location(store: str, code: str) -> Option<StockLocation> needs { sql.Db } fails { sql.Error } {
+    sql"select code, name, is_default from location where store_id = $store and code = $code".query_opt<StockLocation>()?
+}
+
+/// The first location of a store is its default.
+pub fn upsert_location(store: str, code: str, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select id from store where id = $store for no key update".scalar_opt<str>()?
+    let _ = sql"insert into location (store_id, code, name, is_default)
+        values ($store, $code, $name, not exists (select 1 from location where store_id = $store and is_default))
+        on conflict (store_id, code) do update set name = excluded.name, updated_at = now()".exec()?
+}
+
+pub fn delete_location(store: str, code: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from location where store_id = $store and code = $code and not is_default".exec()?
+}
+
+/// Levels after the cursor `location/sku`.
+pub fn levels_after(store: str, sku: Option<str>, location: Option<str>, shortfall: bool, after_location: str, after_sku: str, limit: u64) -> Vec<StockLevel> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select v.sku::text as sku, l.code as location, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved,
+            greatest(s.on_hand - s.reserved, 0)::bigint as available, greatest(s.reserved - s.on_hand, 0)::bigint as shortfall
+        from stock s
+        join location l on l.store_id = s.store_id and l.id = s.location_id
+        join variant v on v.store_id = s.store_id and v.id = s.variant_id
+        where s.store_id = $store
+            and (${sku}::text is null or v.sku = ${sku}::citext)
+            and (${location}::text is null or l.code = ${location}::text)
+            and (not ${shortfall} or s.reserved > greatest(s.on_hand, 0))
+            and (l.code, v.sku::text) > ($after_location, $after_sku)
+        order by l.code, v.sku::text limit $take".query_as<StockLevel>()?
+}
+
+@derive(sql.Row)
+pub struct StockTarget {
+    pub variant_id: str,
+    pub location_id: str,
+}
+
+pub fn find_variant(store: str, sku: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from variant where store_id = $store and sku = ${sku}::citext".scalar_opt<str>()?
+}
+
+pub fn find_location_id(store: str, code: Option<str>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from location where store_id = $store
+        and case when ${code}::text is null then is_default else code = ${code}::text end
+        order by code limit 1".scalar_opt<str>()?
+}
+
+/// Makes the row if needed, locks it and returns what is on the shelf.
+pub fn lock_level(store: str, at: StockTarget) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into stock (store_id, variant_id, location_id) values ($store, ${at.variant_id}, ${at.location_id})
+        on conflict (store_id, variant_id, location_id) do nothing".exec()?
+    sql"select on_hand::bigint from stock where store_id = $store and variant_id = ${at.variant_id} and location_id = ${at.location_id} for no key update".scalar<i64>()?
+}
+
+pub fn write_change(store: str, at: StockTarget, kind: str, delta: i64, reason: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update stock set on_hand = on_hand + ${delta}::int, updated_at = now()
+        where store_id = $store and variant_id = ${at.variant_id} and location_id = ${at.location_id}".exec()?
+    let _ = sql"insert into stock_movement (store_id, variant_id, location_id, kind, quantity, reason)
+        values ($store, ${at.variant_id}, ${at.location_id}, $kind, ${delta}::int, $reason)".exec()?
+}
+
+pub fn level_of(store: str, at: StockTarget) -> Option<StockLevel> needs { sql.Db } fails { sql.Error } {
+    sql"select v.sku::text as sku, l.code as location, s.on_hand::bigint as on_hand, s.reserved::bigint as reserved,
+            greatest(s.on_hand - s.reserved, 0)::bigint as available, greatest(s.reserved - s.on_hand, 0)::bigint as shortfall
+        from stock s
+        join location l on l.store_id = s.store_id and l.id = s.location_id
+        join variant v on v.store_id = s.store_id and v.id = s.variant_id
+        where s.store_id = $store and s.variant_id = ${at.variant_id} and s.location_id = ${at.location_id}".query_opt<StockLevel>()?
+}
+
+/// Movements before the cursor, newest first: IDs start with the time.
+pub fn movements_before(store: str, sku: Option<str>, order: Option<str>, before: str, limit: u64) -> Vec<StockMovement> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select m.id, v.sku::text as sku, l.code as location, m.kind, m.quantity::bigint as quantity, m.reason, m.order_id,
+            to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from stock_movement m
+        join location l on l.store_id = m.store_id and l.id = m.location_id
+        join variant v on v.store_id = m.store_id and v.id = m.variant_id
+        where m.store_id = $store
+            and (${sku}::text is null or v.sku = ${sku}::citext)
+            and (${order}::text is null or m.order_id = ${order}::text)
+            and ($before = '' or m.id < $before)
+        order by m.id desc limit $take".query_as<StockMovement>()?
+}
