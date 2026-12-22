@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
+import type { EventList, Market, MarketInput, MarketList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -356,6 +356,58 @@ export interface Shop {
      */
     codes_disable(key: string, code: string, options?: CallOptions): Promise<void>;
   };
+  events: {
+    /**
+     * What happened in the store, oldest first.
+     *
+     * `GET /v1/admin/events`. Needs the secret key.
+     */
+    list(query?: {
+      /** only events whose `seq` is greater: the last one you have handled. */
+      after?: number;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before; it wins over `after`. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<EventList>;
+  };
+  webhooks: {
+    /**
+     * The webhook endpoints, by ID.
+     *
+     * `GET /v1/admin/webhooks`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<WebhookList>;
+    /**
+     * One webhook endpoint, without its secret, and how it is doing.
+     *
+     * `GET /v1/admin/webhooks/{id}`. Needs the secret key.
+     * @param id the endpoint's ID.
+     */
+    get(id: string, options?: CallOptions): Promise<WebhookDetail>;
+    /**
+     * Creates or replaces a webhook endpoint. Idempotent. The answer holds the signing secret.
+     *
+     * `PUT /v1/admin/webhooks/{id}`. Needs the secret key.
+     * @param id `whk_` and 8 to 60 of a-z, 0-9, `_` and `-`, chosen by you.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    put(id: string, body: WebhookInput, options?: CallOptions): Promise<WebhookWithSecret>;
+    /**
+     * Removes a webhook endpoint and what is still to be sent to it. A call that did not finish
+     * is repeated.
+     *
+     * `DELETE /v1/admin/webhooks/{id}`. Needs the secret key.
+     * @param id the endpoint's ID.
+     */
+    delete(id: string, options?: CallOptions): Promise<void>;
+  };
   translations: {
     /**
      * The texts of every resource in one language, with what each still needs. By default the
@@ -463,6 +515,15 @@ export const operations: Record<string, Record<string, Operation>> = {
     codes_list: {"method":"GET","path":"/v1/admin/discounts/{key}/codes","query":true},
     codes_create: {"method":"POST","path":"/v1/admin/discounts/{key}/codes","body":"json","idempotent":true},
     codes_disable: {"method":"DELETE","path":"/v1/admin/discounts/{key}/codes/{code}","response":"none"},
+  },
+  events: {
+    list: {"method":"GET","path":"/v1/admin/events","query":true},
+  },
+  webhooks: {
+    list: {"method":"GET","path":"/v1/admin/webhooks","query":true},
+    get: {"method":"GET","path":"/v1/admin/webhooks/{id}"},
+    put: {"method":"PUT","path":"/v1/admin/webhooks/{id}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/webhooks/{id}","response":"none"},
   },
   translations: {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},
