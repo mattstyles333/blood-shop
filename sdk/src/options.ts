@@ -5,7 +5,10 @@ export interface ShopOptions {
   url: string;
   /** `pk_…` in a browser; `sk_…` only on a server. */
   key: string;
-  /** Where cart, order, quote and customer tokens are kept. Default: in memory. */
+  /**
+   * Where cart, order, quote and customer tokens are kept. Default: in memory in a browser, and
+   * nowhere elsewhere: on a server pass `cookieStorage(request)` to a client made per request.
+   */
   storage?: TokenStorage;
   /** A replacement for the global `fetch`. */
   fetch?: (input: string, init: RequestInit) => Promise<Response>;

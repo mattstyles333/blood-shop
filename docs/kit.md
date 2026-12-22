@@ -175,7 +175,7 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
 | `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
 | `kit.open_to(..)`, the same arguments | the same as a `bool` | |
-| `kit.need_holder(kit.Holder.Cart, id)` | nothing, where only the holder token may pass | 404 |
+| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404 |
 | `kit.holds(kit.Holder.Order, id)` | `bool` | |
 | `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
 | `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
@@ -196,6 +196,7 @@ alone. A handler never reads it, or a token, from the request.
 
   The holder ID is the cart, order or quote the row is or belongs to: a payment passes its
   order's. Any role of the company passes; ask `need_company(role)` too before a change.
+- `kit.Ctx.held()` is for `src/kit` only: it carries `TOKEN_SECRET`.
 - **Holder calls take the row's ID only** (`cart_..`, `ord_..`, `quo_..`). A handler that accepts
   a number or a handle reads the row first. Anything else is answered `internal` and logged.
 - A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
@@ -314,6 +315,60 @@ every field) and `NameInput` (requests).
 After changing an operation or a type run `tools/generate.sh` and commit `sdk/`. The push hook
 refuses stale files, a field with no example, and a new code missing from `kit.code_names`.
 Which key and tokens an operation takes follows from its path (`src/app/security.blood`).
+
+### Unions
+
+A value that may take several shapes has a hand-written `Shape` on a transparent wrapper, and the
+domain reads the value itself. The builders are `kit.union_schema`, `object_schema` (closed, every
+key required; a `literal_schema` key makes a tagged variant), `tuple_schema`, `literal_schema` and
+`plain_schema`; a `Map<str, T>` field needs nothing. Here the configurator's condition,
+`{"is":["use","varifocal"]}`, `{"not":…}` and so on, which holds itself:
+
+```blood
+@derive(std.Json)
+@std.Json(transparent)
+pub struct Condition { pub value: std.json.Value }
+
+impl kit.Shape for Condition {
+    fn shape(mut seen: Vec<str>) -> kit.SchemaNode {
+        if kit.schema_seen(mut seen, "engine.Condition") { return kit.union_ref("Condition") }
+        let id = kit.plain_schema("{\"type\":\"string\"}")
+        let list = kit.Shape.shape<Vec<Condition>>(mut seen)
+        kit.union_schema("Condition", "When something applies.", "{\"is\":[\"use\",\"varifocal\"]}", [
+            kit.object_schema([("is", kit.tuple_schema([id.clone(), id.clone()]))]),
+            kit.object_schema([("all", list)]),
+            kit.object_schema([("not", kit.Shape.shape<Condition>(mut seen))]),
+        ])
+    }
+}
+```
+
+In TypeScript that is `{ is: [string, string] } | { all: Condition[] } | { not: Condition }`.
+Exactly one branch must match a value, so give two branches of one JSON type as one. The
+unknown-field check does not look inside a union: the domain refuses what it does not know.
+
+### Refusals and filters
+
+Two sentences in an operation's doc comment are read:
+
+```blood
+    /// Places the order.
+    /// Refuses: credit_limit, cart_changed.
+    @http.post(path: "/carts/{id}/checkout")
+```
+
+`Refuses:` lists the codes this operation can answer beyond the common ones (`bad_request`,
+`invalid_key`, `unavailable`, …: see `common_codes` in `src/app/openapi.blood`). Each must be in
+`kit.codes` and `kit.code_names`, or the push hook fails.
+
+`Filters: attributes and options.` declares `filter[code]=a,b`. The operation reads it itself:
+
+```blood
+    @http.get(path: "/products")
+    @http.request(req)
+    fn products_list(req: http.Request, q: Option<str>) -> kit.List<Product> fails { http.Answered }
+    // in the layer: for (code, values) in kit.filters(req)? { … }
+```
 
 `@derive(kit.Shape)` takes structs and enums without fields. A type may contain itself. Field names are the wire names. A
 field with a default, or an `Option`, may be left out of a request. Field attributes:

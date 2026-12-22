@@ -135,11 +135,23 @@ priv fn refused_key() -> Done {
     Done { res: kit.problem_response(kit.problem("invalid_key", "The key is missing, unknown or revoked.")), store: "" }
 }
 
+/// The `Customer-Token` sent, or "". One that is there but is not text reads as "?", which names no
+/// session: it is refused like any dead token, never taken for a guest.
+priv fn customer_token(req: http.Request) -> str {
+    if req.header("customer-token") is .Some(token) { return token.clone() }
+    try {
+        let _ = http.header(req.rx.view_of(), req.head, "customer-token")?
+        "?"
+    } catch {
+        NotFound {} => "",
+    }
+}
+
 /// One request against its own database connections: who is calling, whether they may, whether
 /// the body fits, then the handler.
 priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     try {
-        let session: str = req.header("customer-token") ?? ""
+        let session: str = customer_token(req)
         let who: Option<kit.Caller> = match req.header("authorization") {
             .Some(header) => match kit.bearer(header) {
                 .Some(key) => identify(key, session, id)?,

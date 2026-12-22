@@ -33,12 +33,25 @@ export function operationsFile(doc) {
     `import type { CallOptions } from "../options.ts";`,
     `import type { Operation } from "../request.ts";`,
     imports.length ? `import type { ${imports.join(", ")} } from "./types.ts";\n` : "",
-    "/** Every operation of the server, grouped as its operation ID: `shop.store.get()`. */",
+    comment(
+      [
+        "Every operation of the server, grouped as its operation ID: `shop.store.get()`.",
+        "",
+        "Any operation can also be refused with:",
+        ...doc["x-common-problem-codes"].map((code) => refusal(doc, code)),
+      ],
+      "",
+    ).trimEnd(),
     `export interface Shop {\n${members.join("\n")}\n}\n`,
     `export const operations: Record<string, Record<string, Operation>> = {\n${table.join("\n")}\n};`,
     "",
   ].join("\n");
 }
+
+const refusal = (doc, code) => {
+  const row = doc["x-problem-codes"][code];
+  return `Refuses: \`${code}\` (${row?.status} ${row?.title}). ${row?.fix}`;
+};
 
 const TOKENS = { cartToken: "cart", orderToken: "order", quoteToken: "quote", customerToken: "customer" };
 
@@ -76,6 +89,8 @@ function operation(doc, method, path, op, used) {
   const schemes = new Set(security.flatMap((alternative) => Object.keys(alternative)));
   const tokens = Object.keys(TOKENS).filter((scheme) => schemes.has(scheme));
   if (tokens.length) entry.tokens = tokens.map((scheme) => TOKENS[scheme]);
+  const needs = needed(security);
+  if (needs) entry.needs = needs;
   if (params.some((p) => p.in === "header" && p.name === "Idempotency-Key")) entry.idempotent = true;
 
   // An operation that only redirects has no 2xx: the caller gets what `fetch` ends up with.
@@ -88,7 +103,17 @@ function operation(doc, method, path, op, used) {
   } else entry.response = "none";
 
   const lines = [...op.description.split("\n"), "", `\`${entry.method} ${path}\`. ${whoMay(security, schemes)}`, ...paramDocs];
+  lines.push(...(op["x-problem-codes"] ?? []).map((code) => refusal(doc, code)));
   return { args: args.join(", "), result, entry, doc: comment(lines, "    ") };
+}
+
+/** The token sets of which a call must hold one, or nothing when a key alone may do. */
+function needed(security) {
+  const sets = security.map((alternative) => Object.keys(TOKENS).filter((scheme) => scheme in alternative));
+  if (sets.length === 0 || sets.some((set) => set.length === 0)) return undefined;
+  // A set that holds another one adds nothing: holding the smaller is enough.
+  const least = sets.filter((set) => !sets.some((other) => other.length < set.length && other.every((scheme) => set.includes(scheme))));
+  return [...new Set(least.map((set) => set.map((scheme) => TOKENS[scheme]).join(" ")))].map((set) => set.split(" "));
 }
 
 function whoMay(security, schemes) {
