@@ -525,6 +525,42 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 `src/text/en.blood`, `fr.blood` and `de.blood`. `text.say(locale, key) -> Option<str>` gives the
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
+## Prices
+
+Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_market` and
+`kit.need_currency` first, then:
+
+```blood
+let ctx = price.context()?                       // this request: market, currency, company, time
+let ctx = price.cart_context(ctx, cart_company)  // a cart or order: its own company's lists
+let found: Vec<kit.Price> = price.rows(ctx, wanted)          // [price.Wanted { variant_id, quantity }], one query
+let cards: Vec<kit.Price> = price.products(ctx, product_ids) // each product's `from`, one query
+let none: kit.Price = price.hidden(ctx)                      // what a caller who may not see prices gets
+```
+
+Answers come in the order asked. `ctx.sees` false (the market's `price_access`) gives `sign_in`
+with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
+
+**Sort and filter a product list** by the same stored value `price.products` returns, through
+`price_listed(store, market, currency, company, sees, now)`. A product without a row is unpriced
+(or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
+order and filters cannot leak one. Never read `price_from` itself.
+
+```sql
+select p.id, f.status, f.amount from product p
+left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
+    on f.product_id = p.id
+where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
+order by f.amount nulls last, p.id
+```
+
+**After writing a product** (variants, limits or configurator), in the same transaction:
+`price.changed(store_id, product_ids)`. After publishing a configurator or changing a market's
+currencies or rates: `price.settle(store_id)`. A product marked but not yet settled has no row.
+
+**Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
+before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The
+product's own price is `price.key_price(found)`.
 
 ## Traps
 

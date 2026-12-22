@@ -1,0 +1,163 @@
+/// The queries that keep `price_from`.
+namespace price
+
+pub fn mark(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let _ = sql"insert into price_stale (store_id, product_id)
+        select distinct $store, x from jsonb_array_elements_text(${ids}::jsonb) x order by 2
+        on conflict (store_id, product_id) do update set product_id = excluded.product_id".exec()?
+}
+
+pub fn lock_prices(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select pg_advisory_xact_lock(hashtextextended('price:' || $store, 0))::text".scalar_opt<str>()?
+}
+
+/// Up to `limit` marked products, their marks removed. Prices are read after this, so what a writer
+/// committed before its mark could be taken is seen.
+pub fn take_marks(store: str, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let text = sql"with taken as (delete from price_stale where store_id = $store and product_id in
+            (select product_id from price_stale where store_id = $store order by product_id limit $limit for update)
+            returning product_id)
+        select coalesce(json_agg(product_id), '[]')::text from taken".scalar<str>()?
+    decoded<Vec<str>>(text)?
+}
+
+priv fn decoded<T: std.Json>(text: str) -> T fails { sql.Error } {
+    try { std.json.decode<T>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+@derive(std.Json)
+priv struct MoneyRead {
+    market_id: str,
+    base: str,
+    currency: str,
+    rate: str,
+    round_to: i64,
+    ending: i64,
+}
+
+@derive(std.Json)
+priv struct SourceRead {
+    market_id: str,
+    product_id: str,
+    list_id: str,
+    starts: Option<i64>,
+    ends: Option<i64>,
+    item: str,
+    list: str,
+    priority: i64,
+    for_companies: bool,
+    currency: str,
+    min_quantity: i64,
+    amount: Option<i64>,
+    compare_at: Option<i64>,
+    on_request: bool,
+}
+
+@derive(std.Json)
+priv struct ProductRead {
+    id: str,
+    requires_configuration: bool,
+    variant_ids: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct BookRead {
+    market_id: str,
+    book: str,
+}
+
+/// Reads what decides the price of these products, works their rows out and replaces them.
+pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let now = sql"select (extract(epoch from now()) * 1000000)::bigint".scalar<i64>()?
+    let money: Vec<MoneyRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select m.id as market_id, m.currency as base, m.currency, '' as rate, 1 as round_to, 0 as ending
+                from market m where m.store_id = $store
+            union all
+            select m.id, m.currency, c.currency, c.rate::text, c.round_to, c.ending
+                from market m join market_currency c on c.store_id = m.store_id and c.market_id = m.id and c.status = 'active'
+                where m.store_id = $store and c.currency <> m.currency
+        ) x".scalar<str>()?)?
+    let products: Vec<ProductRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select p.id, p.requires_configuration, coalesce((select json_agg(v.id order by v.position, v.id) from variant v
+                where v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'), '[]') as variant_ids
+            from product p where p.store_id = $store and p.id in (select jsonb_array_elements_text(${ids}::jsonb))
+        ) x".scalar<str>()?)?
+    let sources: Vec<SourceRead> = decoded(sql"select coalesce(json_agg(x order by x.list, x.item, x.min_quantity), '[]')::text from (
+            select l.market_id, v.product_id, l.id as list_id,
+                (extract(epoch from l.starts_at) * 1000000)::bigint as starts, (extract(epoch from l.ends_at) * 1000000)::bigint as ends,
+                p.variant_id as item, l.code as list, l.priority, l.audience = 'companies' as for_companies, p.currency,
+                p.min_quantity, p.amount, p.compare_at, p.on_request
+            from variant v
+            join price p on p.store_id = v.store_id and p.variant_id = v.id
+            join price_list l on l.store_id = p.store_id and l.id = p.price_list_id and l.status = 'active'
+            where v.store_id = $store and v.status = 'active' and v.product_id in (select jsonb_array_elements_text(${ids}::jsonb))
+                and (l.ends_at is null or l.ends_at > now())
+        ) x".scalar<str>()?)?
+    let books: Vec<BookRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select distinct market_id, book from (
+                select l.market_id, string_agg(l.id, ',' order by l.id) as book
+                from price_list_company c
+                join price_list l on l.store_id = c.store_id and l.id = c.price_list_id
+                where c.store_id = $store and l.status = 'active' and l.audience = 'companies'
+                group by l.market_id, c.company_id) sets
+        ) x".scalar<str>()?)?
+
+    let by_product: Map<str, Vec<u64>> = Map.new()
+    for i in 0u64..sources.len() {
+        let key = "${sources[i].product_id} ${sources[i].market_id}"
+        let held: Vec<u64> = by_product.lookup(key) ?? []
+        held.push(i)
+        by_product.insert(key, held)
+    }
+
+    let out: Vec<FromRow> = []
+    for m in money {
+        let exchange = exchange(m.currency, m.base, m.rate, m.round_to, m.ending)?
+        let mine: Vec<str> = []
+        for b in books {
+            if b.market_id == m.market_id { mine.push(b.book.clone()) }
+        }
+        for p in products {
+            let at: Vec<u64> = by_product.lookup("${p.id} ${m.market_id}") ?? []
+            // No list prices it here: no row, which reads as unpriced.
+            if at.len() == 0u64 { continue }
+            let listed: Vec<ListedSource> = []
+            for i in at {
+                listed.push(ListedSource {
+                    product_id: p.id.clone(),
+                    list_id: sources[i].list_id.clone(),
+                    window: Window { starts: sources[i].starts, ends: sources[i].ends },
+                    row: SourceRow {
+                        item: sources[i].item.clone(),
+                        list: sources[i].list.clone(),
+                        priority: sources[i].priority,
+                        for_companies: sources[i].for_companies,
+                        currency: sources[i].currency.clone(),
+                        min_quantity: sources[i].min_quantity,
+                        amount: sources[i].amount,
+                        compare_at: sources[i].compare_at,
+                        on_request: sources[i].on_request,
+                    },
+                })
+            }
+            let priceable = Priceable { id: p.id.clone(), requires_configuration: p.requires_configuration, variant_ids: p.variant_ids.clone() }
+            try {
+                for row in product_from(priceable, listed, mine.clone(), m.market_id, exchange, now)? { out.push(row.clone()) }
+            } catch {
+                _ => fail sql.Error.Decode,
+            }
+        }
+    }
+
+    let _ = sql"delete from price_from where store_id = $store and product_id in (select jsonb_array_elements_text(${ids}::jsonb))".exec()?
+    let rows = std.json.encode(out)
+    let _ = sql"insert into price_from (store_id, market_id, currency, book, product_id, starts_at, ends_at, status, amount, compare_at, min_quantity)
+        select $store, x.market_id, x.currency, x.book, x.product_id,
+            coalesce('epoch'::timestamptz + x.starts_us * interval '1 microsecond', '-infinity'),
+            coalesce('epoch'::timestamptz + x.ends_us * interval '1 microsecond', 'infinity'),
+            x.status, x.amount, x.compare_at, x.min_quantity
+        from jsonb_to_recordset(${rows}::jsonb) as x(market_id text, currency text, book text, product_id text,
+            starts_us bigint, ends_us bigint, status text, amount bigint, compare_at bigint, min_quantity integer)".exec()?
+}

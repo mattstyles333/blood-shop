@@ -1,0 +1,145 @@
+/// The queries of the resolver. Each one filters by the store.
+namespace price
+
+@derive(sql.Row)
+priv struct RowFound {
+    item: str,
+    list: str,
+    priority: i64,
+    for_companies: bool,
+    currency: str,
+    min_quantity: i64,
+    amount: Option<i64>,
+    compare_at: Option<i64>,
+    on_request: bool,
+    rate: str,
+    round_to: i64,
+    ending: i64,
+}
+
+/// The rate of a currency the market offers; `1` where the wanted currency is the market's own.
+pub fn exchange(wanted: str, base: str, rate: str, round_to: i64, ending: i64) -> Exchange fails { sql.Error } {
+    let parsed: engine.ExchangeRate = if rate.len() == 0u64 {
+        engine.ExchangeRate.one()
+    } else {
+        try { engine.ExchangeRate.parse(rate)? } catch { _ => fail sql.Error.Decode }
+    }
+    Exchange { wanted: wanted.clone(), base: base.clone(), rate: parsed, rounding: engine.Rounding { round_to, ending } }
+}
+
+/// The rows of these variants in the lists open to the context now, with the rate to convert by.
+/// A currency the market no longer offers has no rate, so only rows written in it are read.
+pub fn variant_rows(ctx: Context, ids: Vec<str>) -> (Vec<SourceRow>, Exchange) needs { sql.Db } fails { sql.Error } {
+    let wanted_ids = std.json.encode(ids)
+    let store = ctx.store_id.clone()
+    let market = ctx.market_id.clone()
+    let currency = ctx.currency.clone()
+    let base = ctx.base_currency.clone()
+    let company = ctx.company.clone()
+    let now = ctx.now.clone()
+    let found = sql"select p.variant_id as item, l.code as list, l.priority::bigint as priority, l.audience = 'companies' as for_companies,
+            p.currency, p.min_quantity::bigint as min_quantity, p.amount, p.compare_at, p.on_request,
+            coalesce(c.rate::text, '') as rate, coalesce(c.round_to, 1)::bigint as round_to, coalesce(c.ending, 0)::bigint as ending
+        from price p
+        join price_list l on l.store_id = p.store_id and l.id = p.price_list_id
+        left join market_currency c on c.store_id = l.store_id and c.market_id = l.market_id and c.currency = $currency and c.status = 'active'
+        where p.store_id = $store and p.variant_id in (select jsonb_array_elements_text(${wanted_ids}::jsonb))
+            and p.currency in ($currency, case when $currency = $base or c.rate is not null then $base else $currency end)
+            and l.market_id = $market and l.status = 'active'
+            and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
+            and (l.audience = 'everyone' or exists (select 1 from price_list_company m
+                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
+                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
+        order by l.code, p.variant_id, p.min_quantity".query_as<RowFound>()?
+    let rate: str = ""
+    let round_to: i64 = 1
+    let ending: i64 = 0
+    let out: Vec<SourceRow> = []
+    for r in found {
+        rate = r.rate.clone()
+        round_to = r.round_to
+        ending = r.ending
+        out.push(SourceRow {
+            item: r.item.clone(),
+            list: r.list.clone(),
+            priority: r.priority,
+            for_companies: r.for_companies,
+            currency: r.currency.clone(),
+            min_quantity: r.min_quantity,
+            amount: r.amount,
+            compare_at: r.compare_at,
+            on_request: r.on_request,
+        })
+    }
+    (out, exchange(currency, base, rate, round_to, ending)?)
+}
+
+/// One row of `price_listed`.
+@derive(sql.Row)
+pub struct ListedRow {
+    pub product_id: str,
+    pub status: str,
+    pub amount: Option<i64>,
+    pub compare_at: Option<i64>,
+    pub min_quantity: i64,
+}
+
+/// The stored prices of these products.
+pub fn listed_rows(ctx: Context, product_ids: Vec<str>) -> Vec<ListedRow> needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let store = ctx.store_id.clone()
+    let market = ctx.market_id.clone()
+    let currency = ctx.currency.clone()
+    let company = ctx.company.clone()
+    let now = ctx.now.clone()
+    sql"select product_id, status, amount, compare_at, min_quantity::bigint as min_quantity
+        from price_listed($store, $market, $currency, ${company}, ${ctx.sees}, ${now}::timestamptz)
+        where product_id in (select jsonb_array_elements_text(${ids}::jsonb))".query_as<ListedRow>()?
+}
+
+/// The configurator rows of the lists open to the context now, and the rate, also when no list has
+/// a row (the document's own prices are converted by it).
+pub fn config_rows(ctx: Context, configurator_id: str) -> (Vec<SourceRow>, Exchange) needs { sql.Db } fails { sql.Error } {
+    let store = ctx.store_id.clone()
+    let market = ctx.market_id.clone()
+    let currency = ctx.currency.clone()
+    let base = ctx.base_currency.clone()
+    let company = ctx.company.clone()
+    let now = ctx.now.clone()
+    let found = sql"select coalesce(p.price_key, '') as item, coalesce(l.code, '') as list, coalesce(l.priority, 0)::bigint as priority,
+            coalesce(l.audience = 'companies', false) as for_companies, coalesce(p.currency, '') as currency, 1::bigint as min_quantity,
+            p.amount, null::bigint as compare_at, coalesce(p.on_request, false) as on_request,
+            coalesce(c.rate::text, '') as rate, coalesce(c.round_to, 1)::bigint as round_to, coalesce(c.ending, 0)::bigint as ending
+        from (select 1) one
+        left join market_currency c on c.store_id =  and c.market_id =  and c.currency =  and c.status = 'active'
+        left join (price_list l join config_price p on p.store_id = l.store_id and p.price_list_id = l.id)
+            on l.store_id =  and l.market_id =  and l.status = 'active' and p.configurator_id = 
+            and p.currency in (, case when  =  or c.rate is not null then  else  end)
+            and (l.starts_at is null or l.starts_at <= ::timestamptz) and (l.ends_at is null or ::timestamptz < l.ends_at)
+            and (l.audience = 'everyone' or exists (select 1 from price_list_company m
+                join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
+                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ))
+        order by 2, 1".query_as<RowFound>()?
+    let rate: str = ""
+    let round_to: i64 = 1
+    let ending: i64 = 0
+    let out: Vec<SourceRow> = []
+    for r in found {
+        rate = r.rate.clone()
+        round_to = r.round_to
+        ending = r.ending
+        if r.list.len() == 0u64 { continue }
+        out.push(SourceRow {
+            item: r.item.clone(),
+            list: r.list.clone(),
+            priority: r.priority,
+            for_companies: r.for_companies,
+            currency: r.currency.clone(),
+            min_quantity: 1,
+            amount: r.amount,
+            compare_at: .None,
+            on_request: r.on_request,
+        })
+    }
+    (out, exchange(currency, base, rate, round_to, ending)?)
+}

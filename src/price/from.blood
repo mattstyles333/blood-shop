@@ -1,0 +1,106 @@
+/// The stored `from` of a batch of products: one row per market, currency, book and stretch of time.
+namespace price
+
+/// A row of `price_from` to write; times in microseconds, none for no bound.
+@derive(std.Json)
+pub struct FromRow {
+    pub market_id: str,
+    pub currency: str,
+    pub book: str,
+    pub product_id: str,
+    pub starts_us: Option<i64>,
+    pub ends_us: Option<i64>,
+    pub status: str,
+    pub amount: Option<i64>,
+    pub compare_at: Option<i64>,
+    pub min_quantity: i64,
+}
+
+/// A variant price row with what the stored price needs to know about its list.
+pub struct ListedSource {
+    pub product_id: str,
+    pub list_id: str,
+    pub window: Window,
+    pub row: SourceRow,
+}
+
+/// The columns of one product that decide its price.
+pub struct Priceable {
+    pub id: str,
+    pub requires_configuration: bool,
+    pub variant_ids: Vec<str>,
+}
+
+fn status_text(status: kit.PriceStatus) -> str {
+    match status {
+        kit.PriceStatus.Priced => "priced",
+        kit.PriceStatus.From => "from",
+        kit.PriceStatus.OnRequest => "on_request",
+        _ => "unpriced",
+    }
+}
+
+/// Whether a book (the IDs of its company lists, joined by `,`) has this list.
+pub fn in_book(book: str, list_id: str) -> bool {
+    for id in book.split(",") {
+        if id == list_id { return true }
+    }
+    false
+}
+
+/// The rows of one product in one market and currency: the public book, and every company book
+/// whose lists price it, each cut where a window of one of its lists opens or closes.
+pub fn product_from(
+    product: Priceable, sources: Vec<ListedSource>, books: Vec<str>, market_id: str, money: Exchange, now: i64,
+) -> Vec<FromRow> fails { std.Overflow, engine.BadMoneyInput } {
+    let windows: Vec<Window> = []
+    for s in sources { windows.push(Window { starts: s.window.starts, ends: s.window.ends }) }
+    let cuts = boundaries(windows, now)
+    let wanted: Vec<engine.PriceWanted> = []
+    for id in product.variant_ids { wanted.push(engine.PriceWanted { item: id.clone(), quantity: 1 }) }
+
+    let all: Vec<str> = [""]
+    for book in books {
+        let touched = false
+        for s in sources {
+            if s.row.for_companies && in_book(book, s.list_id) { touched = true }
+        }
+        if touched { all.push(book.clone()) }
+    }
+
+    let out: Vec<FromRow> = []
+    for book in all {
+        for i in 0u64..(cuts.len() + 1u64) {
+            let starts: Option<i64> = if i == 0u64 { .None } else { .Some(cuts[i - 1u64]) }
+            let ends: Option<i64> = if i == cuts.len() { .None } else { .Some(cuts[i]) }
+            let at: i64 = starts ?? now
+            let open: Vec<SourceRow> = []
+            for s in sources {
+                if !open_at(s.window, at) { continue }
+                if s.row.for_companies && !in_book(book, s.list_id) { continue }
+                open.push(s.row.clone())
+            }
+            let lists = price_lists(open, money)?
+            let found = engine.price_lines(lists.view_of(), engine.PriceAccess.Public, shopper(), wanted.view_of())?
+            // A product that must be configured has no price from its variants alone.
+            let from: FromPrice = if product.requires_configuration {
+                FromPrice { status: kit.PriceStatus.Unpriced, amount: .None, compare_at: .None, min_quantity: 1 }
+            } else {
+                lowest(found)
+            }
+            out.push(FromRow {
+                market_id: market_id.clone(),
+                currency: money.wanted.clone(),
+                book: book.clone(),
+                product_id: product.id.clone(),
+                starts_us: starts,
+                ends_us: ends,
+                status: status_text(from.status),
+                amount: from.amount,
+                compare_at: from.compare_at,
+                min_quantity: from.min_quantity,
+            })
+        }
+    }
+    out
+}
