@@ -182,6 +182,15 @@ priv fn step_priced(doc: Doc, step: Step, prices: engine.PriceMap) -> bool {
     false
 }
 
+/// True when the step needs an answer, or has a rule that could ask for one.
+priv fn may_be_needed(step: Step) -> bool {
+    if needs_answer(step) { return true }
+    for rule in step.rules {
+        if !rule.warning { return true }
+    }
+    false
+}
+
 /// A table is read once every one of its key steps has a choice.
 priv fn price_table(
     mut s: Sum, doc: Doc, table: Table, checked: Checked, facts: engine.ProductFacts,
@@ -362,7 +371,7 @@ pub fn configure(
     for step in doc.steps {
         price_step(mut s, step, checked, facts, prices)
         if checked.known.answers.get_view(step.id) is .Some(state) {
-            if state is .Pending && needs_answer(step) && step_priced(doc, step, prices) {
+            if state is .Pending && may_be_needed(step) && step_priced(doc, step, prices) {
                 wait_for_staff(mut s, "answers.${step.id}")
             }
         }
@@ -373,7 +382,7 @@ pub fn configure(
     for table in doc.tables { price_table(mut s, doc, table, checked, facts, prices) }
     for fee in doc.fees {
         let due: Truth = guard(fee.when, checked.known, facts)
-        if due == .Unknown && (fee.price.is_some() || prices.keys.contains("fees.${fee.id}")) {
+        if due != .True && (due == .Unknown || awaits(fee.when, checked.known, facts)) && (fee.price.is_some() || prices.keys.contains("fees.${fee.id}")) {
             wait_for_staff(mut s, "answers")
         }
         if due != .True { continue }
