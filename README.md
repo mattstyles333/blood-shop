@@ -9,6 +9,18 @@ The shared types of the pricing engines are in `src/engine/types.blood`.
 
 No licence has been chosen, so the repository is private.
 
+## Run it with Docker
+
+On an x86-64 Linux machine with Docker and Compose 2.24 or newer:
+
+```sh
+deploy/start.sh
+```
+
+This builds the image, starts the server, Postgres, TLS and backups on
+`https://localhost:8443`, and on the first start prints a publishable key for the store `demo`.
+Running it, upgrading, backups and every setting: [docs/operate.md](docs/operate.md).
+
 ## Build
 
 Install Blood 0.0.19 as described in [docs/setup.md](docs/setup.md), then:
