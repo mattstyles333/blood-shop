@@ -1,0 +1,89 @@
+/// Locale tags (BCP 47): how they are written and what they fall back to.
+namespace text
+
+priv fn all_alpha(bytes: [u8]) -> bool {
+    for i in 0u64..bytes.len {
+        let c = bytes[i] | 32u8
+        if c < 'a' || c > 'z' { return false }
+    }
+    true
+}
+
+priv fn all_digit(bytes: [u8]) -> bool {
+    for i in 0u64..bytes.len {
+        if bytes[i] < '0' || bytes[i] > '9' { return false }
+    }
+    true
+}
+
+priv fn all_alnum(bytes: [u8]) -> bool {
+    for i in 0u64..bytes.len {
+        let c = bytes[i] | 32u8
+        if !((c >= 'a' && c <= 'z') || (bytes[i] >= '0' && bytes[i] <= '9')) { return false }
+    }
+    true
+}
+
+/// `subtag` lower-cased, then its first `upper` letters upper-cased.
+priv fn cased(subtag: [u8], upper: u64) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..subtag.len {
+        let c = subtag[i]
+        if c >= 'A' && c <= 'Z' {
+            out.push(if i < upper { c } else { c + 32u8 })
+        } else if c >= 'a' && c <= 'z' {
+            out.push(if i < upper { c - 32u8 } else { c })
+        } else {
+            out.push(c)
+        }
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// The tag as it is stored and matched (`fr`, `fr-CA`, `zh-Hant-TW`), whatever case it came in;
+/// `None` when it is not a locale tag.
+pub fn canonical_locale(tag: str) -> Option<str> {
+    let bytes: [u8] = tag
+    if bytes.len < 2u64 || bytes.len > 35u64 { return .None }
+    let out: str = ""
+    let start: u64 = 0u64
+    let first = true
+    for end in 0u64..(bytes.len + 1u64) {
+        if end < bytes.len && bytes[end] != '-' { continue }
+        let part: [u8] = bytes[start..end]
+        start = end + 1u64
+        if first {
+            if !(part.len == 2u64 || part.len == 3u64) || !all_alpha(part) { return .None }
+            out.push(cased(part, 0u64))
+            first = false
+            continue
+        }
+        if part.len == 0u64 || part.len > 8u64 || !all_alnum(part) { return .None }
+        out.push("-")
+        if part.len == 4u64 && all_alpha(part) {
+            out.push(cased(part, 1u64))
+        } else if (part.len == 2u64 && all_alpha(part)) || (part.len == 3u64 && all_digit(part)) {
+            out.push(cased(part, 2u64))
+        } else {
+            out.push(cased(part, 0u64))
+        }
+    }
+    .Some(out)
+}
+
+/// The locales to look for, the closest first: `fr-CA`, then `fr`. Empty for an empty or
+/// malformed tag.
+pub fn locale_chain(tag: str) -> Vec<str> {
+    let chain: Vec<str> = []
+    let .Some(full) = canonical_locale(tag) else { return chain }
+    let bytes: [u8] = full
+    chain.push(full.clone())
+    let end = bytes.len
+    while end > 0u64 {
+        end -= 1u64
+        if bytes[end] == '-' {
+            chain.push(std.bytes.to_str(bytes[0u64..end]) ?? "")
+        }
+    }
+    chain
+}

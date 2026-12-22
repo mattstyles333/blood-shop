@@ -470,6 +470,48 @@ validate, so check the value in `logic`.
   `size + 1` rows ordered by the cursor's key.
 - Tokens: `kit.new_token("sk")`, stored only as `kit.hash(token)`; signatures: `kit.hmac`.
 
+## Texts in other languages
+
+Every text a shopper reads goes through one overlay (contract section 14). Read the rows in the
+store's own language, then ask for their translations once:
+
+```blood
+pub fn text.overlay(store: str, kind: text.Kind, ids: Vec<str>, locale: str) -> text.Texts
+    needs { sql.Db } fails { sql.Error }
+pub fn text.Texts.pick(t: text.Texts, id: str, path: str, own: str) -> str
+pub fn text.Texts.pick_opt(t: text.Texts, id: str, path: str, own: Option<str>) -> Option<str>
+```
+
+```blood
+    // `rows` came from the domain's own query; `locale` is the caller's.
+    let ids: Vec<str> = []
+    for row in rows { ids.push(row.id.clone()) }
+    let texts = text.overlay(store, text.Kind.Product, move ids, locale)?
+    for row in rows {
+        out.push(Card {
+            id: row.id.clone(),
+            title: texts.pick(row.id, "title", row.title),
+            subtitle: texts.pick_opt(row.id, "subtitle", row.subtitle),
+        })
+    }
+```
+
+It is one query whatever the number of ids, and none when `locale` or `ids` is empty. Each path
+falls back by itself: `fr-CA`, then `fr`, then the store's text. In the store's own language the
+store's text always wins. Call it once per kind, not once per row.
+
+| Kind | `id` is | Paths |
+|---|---|---|
+| `Product` | product ID | `title`, `subtitle`, `description`, `seo.title`, `seo.description`, `content.<key>`, `options.<code>.label`, `options.<code>.values.<code>.label`, `media.<media id>.alt` |
+| `Collection` | collection ID | `title`, `description`, `seo.title`, `seo.description`, `content.<key>` |
+| `Attribute` | attribute ID | `label` |
+| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.options.<id>.label`, `steps.<id>.options.<id>.help`, `steps.<id>.options.<id>.unavailable`, `steps.<id>.options.<id>.unavailable_message`, `steps.<id>.fields.<id>.label`, `steps.<id>.rules.<id>.message`, `fees.<id>.label` |
+| `Page` | page ID | `title`, `summary`, `body_markdown`, `seo.title`, `seo.description` |
+| `Menu` | menu ID | `items.<url>.label`, the item's own `url`, so that reordering moves no label |
+| `Discount` | discount ID | `title` |
+| `ShippingRate` | `<zone ID>/<rate code>`, the same for each currency's row | `name`, `description` |
+| `Storefront` | storefront ID | `name` |
+
 ## Traps
 
 - **A panic or failed overflow check in a handler stops the whole process.** Postgres rolls the
