@@ -275,6 +275,84 @@ answers 503. So a wrapped handler, and every `kit.tx` body, **must not do anythi
 does not undo**: no outside calls, mail, files or counters in memory. Such work goes between two
 `kit.tx` calls. Every `sql.Error` must reach `kit.db_error`, or there is no retry.
 
+## Background jobs
+
+One thread per server runs the jobs beside the request workers, on two connections of its own
+with the same timeouts. **A job is a name, how often, and a function that claims a batch, works on
+it and returns how many rows it did.** It is one line in `run_jobs` (`src/events/jobs.blood`):
+
+```blood
+    every(mut s, "expire_carts", 60u64, server, { => try expire_carts() })
+```
+
+The function is called again while it returns more than 0, for at most 5 s, then the other jobs
+have their turn. An `Err` is logged with the job's name and tried at the next interval. For
+example:
+
+```blood
+/// Ends up to 100 carts past their time, and says so in each cart's store.
+pub fn expire_carts() -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    let count = 0u64
+    provide { sql.InTx(tx) } {
+        let old = sql"select id, store_id from cart where status = 'open' and expires_at < now() limit 100 for no key update skip locked".query_as<OldCart>()?
+        for cart in old {
+            let _ = sql"update cart set status = 'expired' where store_id = ${cart.store_id} and id = ${cart.id}".exec()?
+            provide { kit.Request(kit.Caller { store_id: .Some(cart.store_id.clone()) }, kit.Held {}) } {
+                kit.emit("cart.expired", "cart", cart.id, kit.empty_object())?
+            }
+            count += 1u64
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+    count
+}
+
+@derive(sql.Row)
+priv struct OldCart {
+    id: str,
+    store_id: str,
+}
+```
+
+The rules:
+
+- **Two servers run every job.** Claim with `for no key update skip locked` (never `for update`,
+  except to delete). Work done outside the database is claimed by setting a lease (`leased_until =
+  now() + interval '60 seconds'`) in one statement that commits, then done with no transaction
+  open, then recorded. See `claim_delivery` in `src/events/sql.blood`.
+- **Claim little.** SIGTERM stops claiming but finishes what is in hand. What is claimed must be
+  done well inside its lease; one outside call per claim is the simplest.
+- **Never panic on a row.** A panic stops the server, and the row is there again at the next
+  start. Count the attempt when claiming, mark the row failed past the last one, and log its ID.
+  Return `Ok(1)` for a row you gave up on, so that the rest go on.
+- A job has no caller: its query takes rows of every store, and everything after works by the
+  `store_id` of the row. `kit.emit` needs the caller's store, hence the `provide` above.
+- Outside calls only to hosts the egress proxy lists (`EGRESS_HOSTS`).
+
+## Webhooks
+
+`kit.emit` queues the deliveries in the statement that writes the event; a domain does nothing.
+It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they carry
+`bloodshop.webhooks = on`), so a command line tool that writes queues none.
+
+| Setting | Default | |
+|---|---|---|
+| `WEBHOOKS_ENABLED` | `false` | queue and send |
+| `WEBHOOK_PROXY` | empty | for example `http://egress:3128`: sent as `$WEBHOOK_PROXY/<host><path>`; the host must be in `EGRESS_HOSTS` |
+| `WEBHOOKS_ALLOW_PRIVATE` | `false` | development only: `http`, any port and private addresses; no proxy |
+
+A delivery is a `POST` of `{"id","type","created_at","subject":{"type","id"},"data"}` with
+`Bloodshop-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" under the secret>`.
+A 2xx answer within 10 s delivers; anything else is retried after 1, 5, 30, 120 and 720 minutes,
+then `failed`. Delivery is at least once: a server that dies while sending leaves the row to be
+sent again after 60 s, so a receiver drops an `id` it has seen. Order is not kept.
+
 ## Refusing
 
 - `fail kit.refuse("not_found", "No note has this ID.")`

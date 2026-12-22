@@ -1,0 +1,61 @@
+namespace events
+
+test "a failed delivery is retried after 1, 5, 30, 120 and 720 minutes, then given up" {
+    assert outcome_of(1i64, .None).wait_minutes == 1i64
+    assert outcome_of(2i64, .Some(500u16)).wait_minutes == 5i64
+    assert outcome_of(3i64, .Some(302u16)).wait_minutes == 30i64
+    assert outcome_of(4i64, .None).wait_minutes == 120i64
+    assert outcome_of(5i64, .Some(404u16)).wait_minutes == 720i64
+    assert outcome_of(5i64, .Some(404u16)).status == "pending"
+    assert outcome_of(6i64, .Some(404u16)).status == "failed"
+}
+
+test "only a 2xx answer delivers" {
+    assert outcome_of(1i64, .Some(200u16)).status == "delivered"
+    assert outcome_of(6i64, .Some(299u16)).status == "delivered"
+    assert outcome_of(1i64, .Some(199u16)).status == "pending"
+    assert outcome_of(1i64, .Some(300u16)).status == "pending"
+}
+
+test "the signature covers the time, a dot and the body" {
+    assert signed_text(1700000000i64, "{\"id\":1}") == "1700000000.{\"id\":1}"
+    assert signature_header(1700000000i64, "ab12") == "t=1700000000,v1=ab12"
+}
+
+test "an address that is not on the public internet is refused" {
+    assert address_fault("https://example.com/hooks", false) is .None
+    assert address_fault("https://93.184.216.34/", false) is .None
+    assert address_fault("http://example.com/hooks", false) is .Some(_)
+    assert address_fault("https://example.com:8443/", false) is .Some(_)
+    assert address_fault("https://127.0.0.1/", false) is .Some(_)
+    assert address_fault("https://10.1.2.3/", false) is .Some(_)
+    assert address_fault("https://169.254.169.254/", false) is .Some(_)
+    assert address_fault("https://[::1]/", false) is .Some(_)
+    assert address_fault("https://localhost/", false) is .Some(_)
+    assert address_fault("https://LocalHost/", false) is .Some(_)
+    assert address_fault("https://db/", false) is .Some(_)
+    assert address_fault("https://egress.internal/", false) is .Some(_)
+    assert address_fault("https://127.1/", false) is .Some(_)
+    assert address_fault("https://2130706433/", false) is .Some(_)
+    assert address_fault("ftp://example.com/", false) is .Some(_)
+}
+
+test "a path that climbs is refused even with the development switch" {
+    assert address_fault("https://example.com/../api.stripe.com/v1", false) is .Some(_)
+    assert address_fault("https://example.com/%2E%2E/x", false) is .Some(_)
+    assert address_fault("http://127.0.0.1:9000/a//b", true) is .Some(_)
+}
+
+test "the development switch allows a local receiver" {
+    assert address_fault("http://127.0.0.1:9000/hook", true) is .None
+}
+
+test "an endpoint ID and an event type have their shape" {
+    assert usable_id("whk_orders_sync")
+    assert !usable_id("whk_a")
+    assert !usable_id("orders_sync_1")
+    assert !usable_id("whk_Orders_sync")
+    assert usable_type("order.paid")
+    assert !usable_type("order")
+    assert !usable_type("Order.paid")
+}

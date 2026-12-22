@@ -335,7 +335,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     }
     defer { let _ = (try signals.close()).ok() }
     // Opened last: nothing between here and the workers can fail and leave them unclosed.
-    let slots = match (try open_slots(config)) {
+    let slots = match (try open_slots(config, config.workers)) {
         .Ok(slots) => move slots,
         .Err(stop) => {
             server.close()
@@ -346,14 +346,18 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     provide { http.SseHub.None, Work(move slots, move plans, config.token_secret) } {
         scope {
             let running = fork { workers.run() }
+            let runner = fork { run_background(config, handle) }
             defer workers.close()
             provide { http.WorkerLane.FromPool(workers), Front(routes, spec), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
                     _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"server\"}"),
                 }
             }
+            // Also when the server ended without a signal: the runner stops on this.
+            handle.shutdown()
             workers.close()
             running.join_ok()
+            runner.join_ok()
         }
     }
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"stopped\"}")
