@@ -120,7 +120,7 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     if after.len() != 1u64 { fail kit.refuse("internal", "The product was not saved.") }
     if std.json.encode(after[0u64]) != before {
         if before.len() > 0u64 { bump_revision(store, id)? }
-        reindex(store, id)?
+        reindex(store, id, .None)?
         price.changed(store, [id.clone()])?
         kit.emit("product.updated", "product", id, kit.empty_object())?
     }
@@ -132,6 +132,13 @@ priv fn stored_json(store: str, id: str) -> str needs { sql.Db } fails { sql.Err
     let found = product_docs(store, std.json.encode(ids))?
     if found.len() != 1u64 { return "" }
     std.json.encode(found[0u64])
+}
+
+/// Translating a product refreshes its search document in that language, and no other.
+pub layer text.ProductSearch.Catalog: text.ProductSearch needs { sql.Db } {
+    fn translated(store: str, product_id: str, locale: str) fails { sql.Error } {
+        reindex(store, product_id, .Some(locale.clone()))?
+    }
 }
 
 pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {

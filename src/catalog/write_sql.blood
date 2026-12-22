@@ -151,9 +151,11 @@ pub fn bump_revision(store: str, id: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// Writes the search document of each translated language of a product, and only those whose text
-/// changed. Call it when a product or a translation of one is written.
-pub fn reindex(store: str, product_id: str) needs { sql.Db } fails { sql.Error } {
+/// changed: every language, or the one `locale` names. Call it when a product or a translation of
+/// one is written.
+pub fn reindex(store: str, product_id: str, locale: Option<str>) needs { sql.Db } fails { sql.Error } {
     let _ = sql"delete from product_search s where s.store_id = $store and s.product_id = $product_id
+        and (${locale}::text is null or s.locale = ${locale}::text)
         and not exists (select 1 from translation t where t.store_id = $store and t.resource_type = 'product'
             and t.resource_id = $product_id and t.locale = s.locale)".exec()?
     let _ = sql"insert into product_search (store_id, product_id, locale, document)
@@ -170,6 +172,7 @@ pub fn reindex(store: str, product_id: str) needs { sql.Db } fails { sql.Error }
             when 'nb' then 'norwegian' when 'no' then 'norwegian' when 'pt' then 'portuguese' when 'sv' then 'swedish'
             else 'simple' end)::regconfig as cfg) c
         where t.store_id = $store and t.resource_type = 'product' and t.resource_id = $product_id
+            and (${locale}::text is null or t.locale = ${locale}::text)
         on conflict (store_id, product_id, locale) do update set document = excluded.document
         where product_search.document is distinct from excluded.document".exec()?
 }

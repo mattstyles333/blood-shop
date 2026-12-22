@@ -1,12 +1,12 @@
 /// Runs the translation operations, and adds them to the server.
 namespace text
 
-priv fn answer(mut at: http.At<Translations.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Translations.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, ProductSearch } {
     provide { Translations.Live } { Translations.handle(mut at) }
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, ProductSearch } {
     kit.serve<Translations.Routes>(mut w, { () -> http.ApiContract => Translations.contract() }, { () -> Vec<kit.OpDoc> => Translations.docs() }, []) { mut at => answer(mut at) }
 }
 
@@ -49,7 +49,7 @@ priv fn resource_entries(store: str, locale: str, kind: str, key: str, storefron
     rows
 }
 
-pub layer Translations.Live: Translations needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer Translations.Live: Translations needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, ProductSearch } {
     fn translations_list(locale: str, status: Option<str>, resource: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<TranslationEntry> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let tag = need_locale(locale)?
@@ -119,6 +119,7 @@ pub layer Translations.Live: Translations needs { sql.Db, sql.pg.Pg, kit.Ctx, st
                 save_translation(store, kind, id, tag, std.json.encode(input.fields), std.json.encode(sources))?
             }
             if changed {
+                if kind == "product" { ProductSearch.translated(store, id, tag)? }
                 kit.emit("translation.updated", kind, id, kit.json(std.json.encode(Changed { locale: tag.clone() })))?
             }
         } catch {
