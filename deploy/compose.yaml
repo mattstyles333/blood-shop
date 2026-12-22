@@ -1,0 +1,168 @@
+# The whole shop on one machine. Run it with deploy/start.sh; docs/operate.md explains it.
+name: bloodshop
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "5" }
+
+x-caddy: &caddy caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+x-postgres: &postgres postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+
+x-app: &app
+  image: ${IMAGE:-bloodshop:local}
+  # Settings the compose file does not name (WORKERS, timeouts, provider keys) come from .env.
+  env_file:
+    - { path: .env, required: false }
+  volumes:
+    - secrets:/run/shop:ro
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging: *logging
+
+services:
+  # Makes the database password and TOKEN_SECRET on the first start.
+  init:
+    image: *postgres
+    entrypoint: [sh, /secrets.sh]
+    volumes:
+      - secrets:/run/shop
+      - ./secrets.sh:/secrets.sh:ro
+    network_mode: none
+    logging: *logging
+
+  db:
+    image: *postgres
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_DB: shop
+      POSTGRES_PASSWORD_FILE: /run/shop/db_password
+    volumes:
+      - db:/var/lib/postgresql/data
+      - secrets:/run/shop:ro
+    networks: [data]
+    depends_on:
+      init: { condition: service_completed_successfully }
+    healthcheck:
+      # Over TCP: during first start Postgres listens on its socket only and then restarts.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, shop, -d, shop]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    shm_size: 128m
+    mem_limit: ${DB_MEMORY:-1g}
+    stop_grace_period: 60s
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: [migrate]
+    networks: [data]
+    depends_on:
+      db: { condition: service_healthy }
+    mem_limit: 256m
+    restart: "no"
+
+  app:
+    <<: *app
+    environment:
+      PORT: "8080"
+      PUBLIC_URL: ${PUBLIC_URL:-https://localhost:8443}
+      WEBHOOKS_ENABLED: ${WEBHOOKS_ENABLED:-false}
+      PAYMENTS_LIVE: ${PAYMENTS_LIVE:-false}
+      STRIPE_API_BASE: http://egress:3128/api.stripe.com
+      REVOLUT_API_BASE: http://egress:3128/merchant.revolut.com
+    # Internal networks only: the server has no route to the internet except through `egress`.
+    networks: [data, front, outbound]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - 'exec 3<>/dev/tcp/127.0.0.1/8080; printf "GET /readyz HTTP/1.0\r\n\r\n" >&3; head -n1 <&3 | grep -q " 200 "'
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    init: true
+    mem_limit: ${APP_MEMORY:-512m}
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  caddy:
+    image: *caddy
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    ports:
+      - "${BIND:-127.0.0.1}:${HTTP_PORT:-8181}:80"
+      - "${BIND:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    networks: [front, public]
+    healthcheck:
+      test: [CMD, nc, -z, 127.0.0.1, "443"]
+      interval: 10s
+      start_period: 10s
+      start_interval: 1s
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  egress:
+    image: *caddy
+    entrypoint: [sh, /egress.sh]
+    environment:
+      EGRESS_HOSTS: ${EGRESS_HOSTS-api.stripe.com merchant.revolut.com}
+    volumes:
+      - ./egress.sh:/egress.sh:ro
+    networks: [outbound, public]
+    healthcheck:
+      test: [CMD, nc, -z, 127.0.0.1, "3128"]
+      interval: 10s
+      start_period: 10s
+      start_interval: 1s
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+
+  backup:
+    image: *postgres
+    entrypoint: [sh, /backup.sh]
+    volumes:
+      - backups:/backups
+      - secrets:/run/shop:ro
+      - ./backup.sh:/backup.sh:ro
+    networks: [data]
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      # Unhealthy when there has been no dump for 26 hours.
+      test: [CMD-SHELL, 'test -n "$$(find /backups -name "shop-*.dump" -mmin -1560)"']
+      interval: 1m
+      start_period: 30s
+      start_interval: 1s
+    init: true
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  data: { internal: true }
+  front: { internal: true }
+  outbound: { internal: true }
+  public: {}
+
+volumes:
+  db: {}
+  secrets: {}
+  backups: {}
+  caddy_data: {}
