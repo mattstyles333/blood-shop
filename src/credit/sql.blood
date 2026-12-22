@@ -5,6 +5,10 @@
 /// that locked it. A failure must end that transaction (or roll back to a savepoint): the
 /// functions write several rows.
 ///
+/// Spending needs the signed-in customer (`kit.signed_in()`): a cart or order token never
+/// spends its owner's credit. `retake`, for a late payment, is the one exception, and only takes
+/// back what the same order gave back.
+///
 /// They write the payment or refund row, the credit entry and that row's own ledger entry
 /// (`payment` or `refund`). The order's `charge`, `credit_note`, totals, statuses and events are
 /// the caller's.
@@ -29,7 +33,7 @@ priv struct OrderRow {
     company_id: Option<str>,
     currency: str,
     status: str,
-    total: i64,
+    hold: Option<str>,
 }
 
 @derive(sql.Row)
@@ -45,8 +49,10 @@ priv struct PaidRow {
 priv fn refuse(code: str, detail: str) -> http.Answered { kit.refuse(code, detail) }
 
 /// THE lock of an account, made on first use. In the lock order it comes after quote, cart,
-/// order, payment and company, and before discounts, codes and stock. For an order that already
-/// exists and may be refunded, use `lock_order`.
+/// order, payment, company and customer, and before discounts, codes and stock. It holds the
+/// customer's row `FOR SHARE`: a transaction that also updates that row locks it
+/// `FOR NO KEY UPDATE` first, or two of them deadlock. For an order that already exists and may
+/// be refunded, use `lock_order`.
 ///
 /// Refuses: `not_found` for a customer the store does not have, `conflict` for a deleted one.
 pub fn lock(store: str, customer: str, currency: str) -> LockedAccount needs { sql.Db } fails { sql.Error, http.Answered } {
@@ -62,8 +68,9 @@ pub fn lock(store: str, customer: str, currency: str) -> LockedAccount needs { s
     LockedAccount { store: store.clone(), account, customer: customer.clone(), currency: currency.clone(), order: "", tx }
 }
 
-/// Locks an order, its payments and then the account of its customer in its currency: the start
-/// of a refund, an expiry, a late payment and `orders.pay`.
+/// Locks an order, its payments and then the account of its customer in its currency, for a
+/// refund, an expiry, a late payment or `orders.pay`. Call it only when credit is involved: it
+/// refuses a guest's and a company's order, which must still expire, refund and revive.
 ///
 /// Refuses: `not_found` for an unknown order; `not_offered` for a company's order or one without
 /// a customer; `conflict` for a deleted customer.
@@ -84,49 +91,104 @@ priv fn still_locked(held: LockedAccount) needs { sql.Db } fails { sql.Error, ht
     if tx != held.tx { fail refuse("internal", "The credit account is not locked by this transaction.") }
 }
 
-/// The locked account's balance.
+/// What the signed-in customer may split with: the locked balance, or 0 when the account is
+/// another customer's, as through an order or cart link.
 ///
 /// Refuses: `internal` outside the transaction that locked it.
-pub fn locked_balance(held: LockedAccount) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
+pub fn locked_balance(held: LockedAccount, who: kit.SignedIn) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
+    let balance = balance_of(held)?
+    if who.id() == held.customer { balance } else { 0 }
+}
+
+priv fn balance_of(held: LockedAccount) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
     still_locked(held)?
     sql"select balance from credit_account where store_id = ${held.store} and id = ${held.account}".scalar<i64>()?
 }
 
-/// What a cart may offer to spend, read without a lock: checkout decides again under one. 0 for
-/// a company's cart, a deleted or unknown customer and a currency never credited.
-pub fn available(store: str, customer: str, company: Option<str>, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
+/// What a cart may offer to spend, read without a lock: checkout decides again under one. 0
+/// unless the signed-in customer is the cart's (`cart.customer_id`), and for a company's cart, a
+/// deleted customer and a currency never credited.
+pub fn available(store: str, who: kit.SignedIn, cart_customer: Option<str>, company: Option<str>, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
     if company is .Some(_) { return 0 }
+    let customer = who.id()
+    if (cart_customer ?? "") != customer { return 0 }
     let found = sql"select a.balance from credit_account a join customer c on c.store_id = a.store_id and c.id = a.customer_id
         where a.store_id = $store and a.customer_id = $customer and a.currency = $currency and c.status <> 'deleted'".scalar_opt<i64>()?
     found ?? 0
 }
 
-priv fn read_order(store: str, order: str) -> Option<OrderRow> needs { sql.Db } fails { sql.Error } {
-    sql"select customer_id, company_id, currency, status, total from orders where store_id = $store and id = $order".query_opt<OrderRow>()?
+/// The ledger's `owed` of an order in one currency: charges less credit notes and payments, plus
+/// refunds. Money captured in another currency never pays a charge.
+pub fn owed(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(case when kind in ('charge', 'refund') then amount else -amount end), 0)::bigint
+        from money_entry where store_id = $store and order_id = $order and currency = $currency".scalar<i64>()?
 }
 
-/// Takes `amount` for an order: writes its `store_credit` payment (already `paid`), the spend and
-/// the ledger's `payment` entry. Returns the payment's ID. Work `amount` out with
-/// `engine.split_tender` from `locked_balance`; when it gives 0, do not call.
+priv fn read_order(store: str, order: str) -> Option<OrderRow> needs { sql.Db } fails { sql.Error } {
+    sql"select customer_id, company_id, currency, status, hold from orders where store_id = $store and id = $order".query_opt<OrderRow>()?
+}
+
+/// Takes `amount` of the signed-in customer's credit for their own order: writes its
+/// `store_credit` payment (already `paid`), the spend and the ledger's `payment` entry. Returns
+/// the payment's ID. The order's `charge` is written first. Work `amount` out with
+/// `engine.split_tender` from `owed` and `locked_balance`; when it gives 0, do not call. The
+/// provider payment for the rest is inserted afterwards.
 ///
 /// Refuses: `internal` outside the locking transaction; `invalid_input` for an amount of 0 or
-/// less, or above what the order's total still needs after the money taken and not given back; `not_found` for an unknown order; `not_offered` for a
-/// company's order; `conflict` for another customer's, a cancelled order, another currency or a
-/// balance below `amount`.
-pub fn spend(held: LockedAccount, order: str, amount: i64) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
-    let balance = locked_balance(held)?
+/// less, or above the ledger's `owed`; `not_found` for an unknown order; `not_offered` for a
+/// company's order; `conflict` for a lock on another order, another customer's account or order,
+/// a cancelled or held order, one with a live provider payment, another currency or a balance
+/// below `amount`.
+pub fn spend(held: LockedAccount, who: kit.SignedIn, order: str, amount: i64) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    if who.id() != held.customer { fail refuse("conflict", "Only the signed-in customer's own credit is spent.") }
+    let balance = balance_of(held)?
+    let o = spendable(held, order)?
+    if o.status == "cancelled" { fail refuse("conflict", "A cancelled order takes no credit: revive it first.") }
+    if !fits(amount, owed(held.store, order, held.currency)?) { fail refuse("invalid_input", "Take more than 0 and no more than the order still owes.") }
+    if !fits(amount, balance) { fail refuse("conflict", "There is not enough store credit.") }
+    take(held, order, amount)?
+}
+
+/// A late payment revives an order: takes back what is still owed, and only as much as the
+/// order's credit refunds gave back. No signed-in customer is needed. Call it after the order is
+/// set `confirmed` and its `charge` written again, so that it ends at `owed` 0. Returns the new
+/// payment's ID, or none when nothing is owed.
+///
+/// Refuses: as `spend`, and `conflict` for an order with no late provider money, one owed money
+/// back, or one that owes more than its credit gave back or than the balance. After a refusal,
+/// roll the whole revival back and set `hold = late_payment`.
+pub fn retake(held: LockedAccount, order: str) -> Option<str> needs { sql.Db } fails { sql.Error, http.Answered } {
+    if held.order != order { fail refuse("internal", "Lock the order first: credit.lock_order.") }
+    let balance = balance_of(held)?
+    let o = spendable(held, order)?
+    if o.status != "confirmed" { fail refuse("conflict", "Revive the order first.") }
+    let amount = owed(held.store, order, held.currency)?
+    if amount == 0 { return .None }
+    let late = sql"select count(*) from payment where store_id = ${held.store} and order_id = $order
+        and provider <> 'store_credit' and status = 'paid'".scalar<i64>()?
+    let back = sql"select coalesce(sum(r.amount), 0)::bigint from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
+        where r.store_id = ${held.store} and r.order_id = $order and r.status = 'done' and p.provider = 'store_credit'".scalar<i64>()?
+    if late == 0 || !fits(amount, back) { fail refuse("conflict", "Only the credit this order gave back is taken again.") }
+    if !fits(amount, balance) { fail refuse("conflict", "There is not enough store credit.") }
+    .Some(take(held, order, amount)?)
+}
+
+/// The order, when credit of this account may pay it now.
+priv fn spendable(held: LockedAccount, order: str) -> OrderRow needs { sql.Db } fails { sql.Error, http.Answered } {
+    if held.order.len() > 0u64 && held.order != order { fail refuse("conflict", "The lock is another order's.") }
     let found = read_order(held.store, order)?
     let .Some(o) = found else { fail refuse("not_found", "This store has no such order.") }
     if o.company_id != .None { fail refuse("not_offered", "A company's order takes no store credit.") }
     if (o.customer_id ?? "") != held.customer { fail refuse("conflict", "This order is another customer's.") }
     if o.currency != held.currency { fail refuse("conflict", "Credit is never used in another currency.") }
-    if o.status == "cancelled" { fail refuse("conflict", "A cancelled order takes no credit: revive it first.") }
-    // Money already taken and not given back, so that no order is paid twice.
-    let paid = sql"select (coalesce((select sum(captured_amount) from payment where store_id = ${held.store} and order_id = $order
-            and status = 'paid' and captured_currency = ${held.currency}), 0)
-        - coalesce((select sum(amount) from refund where store_id = ${held.store} and order_id = $order and status = 'done'), 0))::bigint".scalar<i64>()?
-    if !fits(amount, o.total - paid) { fail refuse("invalid_input", "Take more than 0 and no more than the order still needs.") }
-    if !fits(amount, balance) { fail refuse("conflict", "There is not enough store credit.") }
+    if o.hold != .None { fail refuse("conflict", "A held order takes no payment.") }
+    let live = sql"select count(*) from payment where store_id = ${held.store} and order_id = $order
+        and status in ('created', 'requires_action', 'authorised')".scalar<i64>()?
+    if live != 0 { fail refuse("conflict", "Close the order's live payment first.") }
+    o
+}
+
+priv fn take(held: LockedAccount, order: str, amount: i64) -> str needs { sql.Db } fails { sql.Error } {
     let currency = held.currency.clone()
     let payment = sql"insert into payment (store_id, order_id, provider, status, amount, captured_amount, currency, captured_currency, attempt)
         select ${held.store}, ${order}, 'store_credit', 'paid', $amount, $amount, $currency, $currency, coalesce(max(attempt), 0) + 1
@@ -202,7 +264,7 @@ pub fn issue_from_refund(held: LockedAccount, payment: str, amount: i64, key: st
 
 /// An admin change: an `issue` above 0, a `remove` below. Returns the entry's ID.
 pub fn change(held: LockedAccount, amount: i64, reason: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
-    let balance = locked_balance(held)?
+    let balance = balance_of(held)?
     let kind: str = if amount > 0 { "issue" } else { "remove" }
     if amount < 0 && !fits(0 - amount, balance) { fail refuse("conflict", "The balance is below what is being removed.") }
     let size: i64 = if amount > 0 { amount } else { 0 - amount }
@@ -247,7 +309,7 @@ pub fn forfeit(store: str, customer: str) -> Vec<StoreCreditBalance> needs { sql
     for b in balances_of(store, customer)? {
         let currency = b.currency.clone()
         let held = lock(store, customer, currency)?
-        let balance = locked_balance(held)?
+        let balance = balance_of(held)?
         if balance == 0 { continue }
         let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
             values (${held.store}, ${held.account}, 'remove', $balance, 'system', 'Given up when the customer was deleted')".exec()?

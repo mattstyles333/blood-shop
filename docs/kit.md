@@ -172,6 +172,7 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_store()` | the store every query filters by | 401 |
 | `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
 | `kit.need_customer()` | customer ID | 401 `sign_in_required` |
+| `kit.signed_in()` | `Option<kit.SignedIn>`: proof of a signed-in customer (`who.id()`), for what a cart or order token must not do, such as spending credit | |
 | `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
 | `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
 | `kit.open_to(..)`, the same arguments | the same as a `bool` | |
