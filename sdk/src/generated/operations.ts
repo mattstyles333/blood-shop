@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store } from "./types.ts";
+import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store, Storefront, StorefrontInput, StorefrontList } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -20,11 +20,43 @@ import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store } 
 export interface Shop {
   store: {
     /**
-     * The store: name, brand, contact, policies, markets, payment methods and capabilities.
+     * The storefront: name, brand, contact, policies, markets, languages and payment methods.
      *
      * `GET /v1/store`. Any key of the store. Also reads the customer token.
      */
-    get(options?: CallOptions): Promise<Store>;
+    get(query?: {
+      /** the visitor's ISO-3166 alpha-2 country, for `suggested`. */
+      country?: string;
+      /** the language to answer in; else `Accept-Language`. */
+      locale?: string;
+    }, options?: CallOptions): Promise<Store>;
+  };
+  storefronts: {
+    /**
+     * The store's storefronts, by code.
+     *
+     * `GET /v1/admin/storefronts`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<StorefrontList>;
+    /**
+     * One storefront.
+     *
+     * `GET /v1/admin/storefronts/{code}`. Needs the secret key.
+     * @param code the storefront's code.
+     */
+    get(code: string, options?: CallOptions): Promise<Storefront>;
+    /**
+     * Creates or replaces a storefront. Idempotent.
+     *
+     * `PUT /v1/admin/storefronts/{code}`. Needs the secret key.
+     * @param code the storefront's code.
+     */
+    put(code: string, body: StorefrontInput, options?: CallOptions): Promise<Storefront>;
   };
   markets: {
     /**
@@ -78,7 +110,12 @@ export interface Shop {
 
 export const operations: Record<string, Record<string, Operation>> = {
   store: {
-    get: {"method":"GET","path":"/v1/store","tokens":["customer"]},
+    get: {"method":"GET","path":"/v1/store","query":true,"tokens":["customer"]},
+  },
+  storefronts: {
+    list: {"method":"GET","path":"/v1/admin/storefronts","query":true},
+    get: {"method":"GET","path":"/v1/admin/storefronts/{code}"},
+    put: {"method":"PUT","path":"/v1/admin/storefronts/{code}","body":"json"},
   },
   markets: {
     list: {"method":"GET","path":"/v1/admin/markets","query":true},

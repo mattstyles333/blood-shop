@@ -1,0 +1,321 @@
+/// Contract section 19: how a store is reached, its policies and its look, and what a `PUT` checks.
+namespace store
+
+/// How to reach the store.
+@derive(std.Json, kit.Shape)
+pub struct Contact {
+    /// Where shoppers write.
+    @kit.Shape(example: "hello@example.com", format: "email")
+    pub email: Option<str> = .None,
+    /// As it should be shown.
+    @kit.Shape(example: "+44 20 7946 0000")
+    pub phone: Option<str> = .None,
+    /// Opening hours, as text.
+    @kit.Shape(example: "Monday to Friday, 9 to 5")
+    pub hours: Option<str> = .None,
+    /// Postal address as one line.
+    @kit.Shape(example: "1 Example Street, London")
+    pub address: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum PolicyCode {
+    Returns,
+    Delivery,
+    Privacy,
+    Terms,
+    Other,
+}
+
+/// A link to one of the store's policy pages.
+@derive(std.Json, kit.Shape)
+pub struct Policy {
+    /// Which policy it is.
+    pub code: PolicyCode,
+    /// Text of the link.
+    @kit.Shape(example: "Returns")
+    pub title: str,
+    /// An `https` address, or a path of the storefront starting with `/`.
+    @kit.Shape(example: "/pages/returns")
+    pub url: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct Logo {
+    /// An `https` address, or a path of the storefront starting with `/`.
+    @kit.Shape(example: "https://shop.example.com/logo.svg")
+    pub url: str,
+    /// What a screen reader says.
+    @kit.Shape(example: "Example Shop")
+    pub alt: str,
+    /// Pixels.
+    @kit.Shape(example: "160")
+    pub width: u32,
+    /// Pixels.
+    @kit.Shape(example: "40")
+    pub height: u32,
+}
+
+/// A font the device has, or a WOFF2 of the storefront's own.
+@derive(std.Json, kit.Shape)
+pub struct Font {
+    /// CSS family names.
+    @kit.Shape(example: "Inter, system-ui")
+    pub family: str,
+    /// A `.woff2` on one of the storefront's `urls`.
+    @kit.Shape(example: "https://shop.example.com/inter.woff2")
+    pub url: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum CaseHead {
+    None,
+    Uppercase,
+}
+
+/// The look of the pages. The names are the CSS variables; what is left out takes the page's
+/// default. Colours are `#rgb` or `#rrggbb`.
+@derive(std.Json, kit.Shape)
+pub struct Brand {
+    pub logo: Option<Logo> = .None,
+    /// Links and buttons.
+    @kit.Shape(example: "#0f5c63")
+    pub accent: Option<str> = .None,
+    /// Text on the accent colour.
+    @kit.Shape(example: "#ffffff")
+    pub on_accent: Option<str> = .None,
+    /// Text.
+    @kit.Shape(example: "#1c2430")
+    pub ink: Option<str> = .None,
+    /// Quieter text.
+    @kit.Shape(example: "#535c6b")
+    pub muted: Option<str> = .None,
+    /// The page.
+    @kit.Shape(example: "#ffffff")
+    pub paper: Option<str> = .None,
+    /// Panels on the page.
+    @kit.Shape(example: "#f4f2ee")
+    pub wash: Option<str> = .None,
+    /// Dividing lines.
+    @kit.Shape(example: "#d5d1c9")
+    pub line: Option<str> = .None,
+    /// Edges of fields.
+    @kit.Shape(example: "#767d89")
+    pub edge: Option<str> = .None,
+    /// The header.
+    @kit.Shape(example: "#ffffff")
+    pub head_bg: Option<str> = .None,
+    /// Text of the header.
+    @kit.Shape(example: "#1c2430")
+    pub head_ink: Option<str> = .None,
+    /// Corner radius.
+    @kit.Shape(example: "4")
+    pub radius_px: Option<u32> = .None,
+    pub font: Option<Font> = .None,
+    pub font_head: Option<Font> = .None,
+    /// CSS weight of headings.
+    @kit.Shape(example: "700")
+    pub weight_head: Option<u32> = .None,
+    pub case_head: Option<CaseHead> = .None,
+}
+
+priv fn first(top: Option<str>, base: Option<str>) -> Option<str> {
+    match top {
+        .Some(v) => .Some(v.clone()),
+        .None => base.clone(),
+    }
+}
+
+/// `top` over `base`, field by field.
+pub fn brand_over(base: Brand, top: Brand) -> Brand {
+    Brand {
+        logo: match top.logo { .Some(v) => .Some(v.clone()), .None => base.logo.clone() },
+        accent: first(top.accent, base.accent),
+        on_accent: first(top.on_accent, base.on_accent),
+        ink: first(top.ink, base.ink),
+        muted: first(top.muted, base.muted),
+        paper: first(top.paper, base.paper),
+        wash: first(top.wash, base.wash),
+        line: first(top.line, base.line),
+        edge: first(top.edge, base.edge),
+        head_bg: first(top.head_bg, base.head_bg),
+        head_ink: first(top.head_ink, base.head_ink),
+        radius_px: match top.radius_px { .Some(v) => .Some(v), .None => base.radius_px },
+        font: match top.font { .Some(v) => .Some(v.clone()), .None => base.font.clone() },
+        font_head: match top.font_head { .Some(v) => .Some(v.clone()), .None => base.font_head.clone() },
+        weight_head: match top.weight_head { .Some(v) => .Some(v), .None => base.weight_head },
+        case_head: match top.case_head { .Some(v) => .Some(v.clone()), .None => base.case_head.clone() },
+    }
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    let low = c | 32u8
+    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10u8) } else { .None }
+}
+
+priv fn channel(value: u8) -> f64 {
+    let c: f64 = value.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// The relative luminance of WCAG 2.2, or `None` when `colour` is not `#rgb` or `#rrggbb`.
+pub fn luminance(colour: str) -> Option<f64> {
+    let b: [u8] = colour
+    if !(b.len == 4u64 || b.len == 7u64) || b[0u64] != '#' { return .None }
+    let wide = b.len == 7u64
+    let parts: Vec<f64> = []
+    for i in 0u64..3u64 {
+        let first: u64 = if wide { 1u64 + 2u64 * i } else { 1u64 + i }
+        let second: u64 = if wide { first + 1u64 } else { first }
+        let .Some(high) = hex(b[first]) else { return .None }
+        let .Some(low) = hex(b[second]) else { return .None }
+        parts.push(channel(high * 16u8 + low))
+    }
+    .Some(0.2126 * parts[0u64] + 0.7152 * parts[1u64] + 0.0722 * parts[2u64])
+}
+
+/// The contrast ratio of two colours, 1 to 21.
+pub fn contrast(a: str, b: str) -> Option<f64> {
+    let .Some(first) = luminance(a) else { return .None }
+    let .Some(second) = luminance(b) else { return .None }
+    let (high, low) = if first > second { (first, second) } else { (second, first) }
+    .Some((high + 0.05) / (low + 0.05))
+}
+
+priv fn starts(text: str, prefix: str) -> bool {
+    let a: [u8] = text
+    let b: [u8] = prefix
+    if a.len < b.len { return false }
+    for i in 0u64..b.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Nothing that could end an attribute, a CSS string or a header.
+priv fn plain_url(url: str) -> bool {
+    let b: [u8] = url
+    if b.len == 0u64 || b.len > 2000u64 { return false }
+    for i in 0u64..b.len {
+        let c = b[i]
+        if c <= 32u8 || c == 127u8 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' { return false }
+    }
+    true
+}
+
+/// An `https` address or a path of the site; never `javascript:` or `//elsewhere`.
+pub fn link_ok(url: str) -> bool {
+    plain_url(url) && ((starts(url, "https://") && url.len() > 8u64) || (starts(url, "/") && !starts(url, "//")))
+}
+
+/// The origin of an absolute address: `https://host[:port]`, or `http://` for this machine.
+pub fn origin_of(url: str) -> Option<str> {
+    if !plain_url(url) { return .None }
+    let secure = starts(url, "https://")
+    if !secure && !starts(url, "http://") { return .None }
+    let b: [u8] = url
+    let from: u64 = if secure { 8u64 } else { 7u64 }
+    let out: str = if secure { "https://" } else { "http://" }
+    let host: str = ""
+    let i = from
+    while i < b.len && b[i] != '/' && b[i] != '?' && b[i] != '#' {
+        let c = b[i]
+        if c == '@' { return .None }
+        host.push_byte(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+        i += 1u64
+    }
+    if host.len() == 0u64 { return .None }
+    let local = host == "localhost" || host == "127.0.0.1" || starts(host, "localhost:") || starts(host, "127.0.0.1:")
+    if !secure && !local { return .None }
+    out.push(host)
+    .Some(out)
+}
+
+priv fn font_faults(path: str, font: Font, origins: Vec<str>, mut faults: Vec<kit.FieldError>) {
+    let b: [u8] = font.family
+    let named = b.len > 0u64 && b.len <= 200u64
+    let clean = true
+    for i in 0u64..b.len {
+        let c = b[i]
+        let letter = (c | 32u8) >= 'a' && (c | 32u8) <= 'z'
+        if !(letter || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_' || c == ',' || c == '"' || c == '\'' || c >= 128u8) { clean = false }
+    }
+    if !named || !clean {
+        faults.push(kit.field_error("$path.family", "invalid", "Use CSS family names."))
+    }
+    let .Some(url) = font.url else { return }
+    let file: [u8] = url
+    let woff2 = file.len > 6u64 && (std.bytes.to_str(file[(file.len - 6u64)..file.len]) ?? "") == ".woff2"
+    let ours = match origin_of(url) {
+        .Some(origin) => origins.contains(origin),
+        .None => false,
+    }
+    if !woff2 || !ours {
+        faults.push(kit.field_error("$path.url", "invalid", "Use a .woff2 file on one of the storefront's urls."))
+    }
+}
+
+/// The colours a page uses when the brand names none.
+priv fn shown(colour: Option<str>, fallback: str) -> str {
+    match colour {
+        .Some(c) => c.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+/// What is refused in `look`, the brand as a page will show it. `origins` are those a font may be
+/// loaded from; `path` is where the brand stands in the body.
+pub fn brand_faults(path: str, look: Brand, origins: Vec<str>) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    let colours: Vec<(str, str)> = [
+        ("accent", shown(look.accent, "#0f5c63")),
+        ("on_accent", shown(look.on_accent, "#ffffff")),
+        ("ink", shown(look.ink, "#1c2430")),
+        ("muted", shown(look.muted, "#535c6b")),
+        ("paper", shown(look.paper, "#ffffff")),
+        ("wash", shown(look.wash, "#f4f2ee")),
+        ("line", shown(look.line, "#d5d1c9")),
+        ("edge", shown(look.edge, "#767d89")),
+        ("head_bg", shown(look.head_bg, "#ffffff")),
+        ("head_ink", shown(look.head_ink, "#1c2430")),
+    ]
+    for (name, colour) in colours {
+        if luminance(colour) == .None {
+            faults.push(kit.field_error("$path.$name", "invalid", "Use #rgb or #rrggbb."))
+        }
+    }
+    if faults.len() == 0u64 {
+        // Text needs 4.5:1, the edge of a field 3:1 (contract section 19).
+        let pairs: Vec<(u64, u64, f64)> = [(2u64, 4u64, 4.5), (3u64, 4u64, 4.5), (2u64, 5u64, 4.5), (3u64, 5u64, 4.5), (1u64, 0u64, 4.5), (0u64, 4u64, 4.5), (9u64, 8u64, 4.5), (7u64, 4u64, 3.0)]
+        for (fore, back, least) in pairs {
+            let ratio = contrast(colours[fore].1, colours[back].1) ?? 0.0
+            if ratio < least {
+                let first: str = colours[fore].0.clone()
+                let second: str = colours[back].0.clone()
+                let needed: str = if least > 3.0 { "4.5" } else { "3" }
+                faults.push(kit.field_error("$path.$first", "contrast", "$first on $second needs a contrast of $needed:1."))
+            }
+        }
+    }
+    if look.logo is .Some(logo) {
+        if !link_ok(logo.url) { faults.push(kit.field_error("$path.logo.url", "invalid", "Use an https address or a path.")) }
+    }
+    if look.font is .Some(font) { font_faults("$path.font", font, origins, mut faults) }
+    if look.font_head is .Some(font) { font_faults("$path.font_head", font, origins, mut faults) }
+    faults
+}
+
+/// What is refused in the policy links.
+pub fn policy_faults(path: str, policies: Vec<Policy>) -> Vec<kit.FieldError> {
+    let faults: Vec<kit.FieldError> = []
+    let i: u64 = 0u64
+    for policy in policies {
+        if policy.title.len() == 0u64 { faults.push(kit.field_error("$path[$i].title", "required", "Give the link a text.")) }
+        if !link_ok(policy.url) { faults.push(kit.field_error("$path[$i].url", "invalid", "Use an https address or a path.")) }
+        i += 1u64
+    }
+    faults
+}

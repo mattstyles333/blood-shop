@@ -346,7 +346,8 @@ priv fn lease_refund(tx: u64, store: str, id: str) -> Result<i64, http.Answered>
     // the rule for sending again. Only the holder of the lease calls it.
     let leased = kit.tx { tx => try lease_refund(tx, store, id) }?
     if leased == 1i64 {
-        // Call the provider here (no transaction is open), then record the result in a `kit.tx`.
+        // Call the domain's one provider function here (no transaction is open): it looks up
+        // before it sends again, and records the result only while this lease is still its own.
     }
     read_refund(store, id)?
 ```
@@ -551,7 +552,7 @@ kit.Ctx.made(id)                                       // in the transaction tha
 - In an `own_tx` operation, `kit.tx` refuses before its body when `replay()` was not asked. A success
   that recorded nothing is answered `internal` and **keeps the key** for 24 hours (repeats get
   `idempotency_in_flight`), because what it wrote cannot be taken back. So does a refusal after a
-  `kit.tx` committed a write and nothing was named.
+  `kit.tx` committed a write or a row lock and nothing was named.
 - **`own_tx`: call `made` in the first `kit.tx` that writes**, which with a provider is the one that
   creates the row, before any provider call. A replay then **resumes** what is unfinished for that
   row.
