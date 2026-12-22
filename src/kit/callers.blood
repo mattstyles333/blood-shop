@@ -1,0 +1,204 @@
+/// What a handler asks about its caller: store, scope, customer, company, holder tokens, market.
+namespace kit
+
+/// The one answer for something that is not there, or not the caller's to see. A domain uses it
+/// for a missing row, so a wrong token and an unknown ID read the same.
+pub fn not_found() -> http.Answered { kit.refuse("not_found", "Nothing has this ID.") }
+
+/// For an operation that takes no key (a provider's webhook): the store of the row it found. A
+/// request that already has another store, from its key, is answered as for a missing row.
+pub fn adopt_store(store_id: str) needs { kit.Ctx } fails { http.Answered } {
+    if !kit.Ctx.adopt_store(store_id) { fail not_found() }
+}
+
+/// The store of this request. Every query filters by it.
+pub fn need_store() -> str needs { kit.Ctx } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    let .Some(store) = who.store_id else { fail kit.refuse("invalid_key", "The request names no store.") }
+    store.clone()
+}
+
+/// The store of this request, for a caller that holds `scope`.
+pub fn need_scope(scope: str) -> str needs { kit.Ctx } fails { http.Answered } {
+    let store = need_store()?
+    let who = kit.Ctx.caller()
+    for held in who.scopes {
+        if held == scope { return store }
+    }
+    fail kit.refuse("forbidden", "This needs the $scope scope.")
+}
+
+/// The signed-in customer's ID.
+pub fn need_customer() -> str needs { kit.Ctx } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    let .Some(customer) = who.customer_id else { fail kit.refuse("sign_in_required", "Sign in first.") }
+    customer.clone()
+}
+
+/// The signed-in customer's approved company, for a member of at least `role`.
+pub fn need_company(role: Role) -> Membership needs { kit.Ctx } fails { http.Answered } {
+    let _ = need_customer()?
+    let who = kit.Ctx.caller()
+    let .Some(member) = who.company else { fail kit.refuse("forbidden", "This needs an approved company account.") }
+    if !role_allows(member.role, role) { fail kit.refuse("forbidden", "Your role in the company does not allow this.") }
+    member.clone()
+}
+
+/// What a holder token opens.
+pub enum Holder {
+    Cart,
+    Order,
+    Quote,
+}
+
+priv fn prefix_of(kind: Holder) -> str {
+    match kind {
+        Holder.Cart => "ct_",
+        Holder.Order => "ot_",
+        Holder.Quote => "qt_",
+    }
+}
+
+/// Whether `id` is a row ID of what this kind of token opens (`new_id` in the migrations).
+pub fn id_fits(kind: Holder, id: str) -> bool {
+    match kind {
+        Holder.Cart => id.starts_with("cart_"),
+        Holder.Order => id.starts_with("ord_"),
+        Holder.Quote => id.starts_with("quo_"),
+    }
+}
+
+/// A number, a handle or another row's ID is a mistake in the handler: no token is made or checked.
+priv fn need_row_id(kind: Holder, id: str) needs { std.sys.Stdio } fails { http.Answered } {
+    if !id_fits(kind, id) {
+        let prefix = prefix_of(kind)
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"holder_id\",\"token\":\"$prefix\"}")
+        fail kit.refuse("internal", "The token cannot be checked.")
+    }
+}
+
+/// The holder token of a resource, the same every time: nothing is stored. `id` is the row's ID.
+pub fn holder_token(kind: Holder, id: str) -> str needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    need_row_id(kind, id)?
+    let prefix = prefix_of(kind)
+    let secret = kit.Ctx.held().secret.clone()
+    try { sql"select ${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex')".scalar<str>()? } catch { e => fail kit.db_error(e) }
+}
+
+/// Whether the request carries the holder token of this row. It says nothing about whether the
+/// row exists or belongs to this store: filter by the store as well.
+pub fn holds(kind: Holder, id: str) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    need_row_id(kind, id)?
+    let held = kit.Ctx.held()
+    let given: str = match kind {
+        Holder.Cart => held.cart.clone(),
+        Holder.Order => held.order.clone(),
+        Holder.Quote => held.quote.clone(),
+    }
+    if given.len() == 0u64 { return false }
+    let prefix = prefix_of(kind)
+    let secret = held.secret.clone()
+    // Digests are compared, so the time taken says nothing about how much of a token matched.
+    try { sql"select digest(${given}, 'sha256') = digest(${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex'), 'sha256')".scalar<bool>()? } catch { e => fail kit.db_error(e) }
+}
+
+/// Fails with `kit.not_found()` unless the request carries the holder token of this row.
+pub fn need_holder(kind: Holder, id: str) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    if !holds(kind, id)? { fail not_found() }
+}
+
+/// THE rule for carts, orders, quotes, payments and files: open to the holder token of the cart,
+/// order or quote it is or belongs to, to its customer, and to a member of its company. Pass the
+/// row's own columns; what the row does not have opens nothing. Read the row by store first.
+pub fn open_to(kind: Holder, holder_id: Option<str>, customer_id: Option<str>, company_id: Option<str>) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    let company: Option<str> = match who.company {
+        .Some(m) => .Some(m.company_id.clone()),
+        .None => .None,
+    }
+    if owns(who.customer_id, company, customer_id, company_id) { return true }
+    match holder_id {
+        .Some(id) => holds(kind, id)?,
+        .None => false,
+    }
+}
+
+/// `open_to`, failing with `kit.not_found()`.
+pub fn need_open(kind: Holder, holder_id: Option<str>, customer_id: Option<str>, company_id: Option<str>) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    if !open_to(kind, holder_id, customer_id, company_id)? { fail not_found() }
+}
+
+/// Whether a market's prices are for everyone.
+@derive(std.Eq)
+pub enum Access {
+    Public,
+    SignedIn,
+    ApprovedCompany,
+}
+
+/// The market a request is priced in.
+pub struct Market {
+    pub id: str,
+    pub code: str,
+    pub currency: str,
+    pub locale: str,
+    pub countries: Vec<str>,
+    pub tax_inclusive: bool,
+    pub price_access: Access,
+}
+
+@derive(sql.Row)
+priv struct MarketFound {
+    id: str,
+    code: str,
+    currency: str,
+    locale: str,
+    countries: str,
+    tax_inclusive: bool,
+    price_access: str,
+    status: str,
+}
+
+/// THE choice of market: the `market` parameter, else the cart's (`cart.market_id`), else the
+/// store's default. An unknown or disabled one is refused. The choice is kept in `kit.Ctx`.
+pub fn need_market(asked: Option<str>, cart_market_id: Option<str>) -> Market needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let store = need_store()?
+    let found: Option<MarketFound> = try {
+        if asked is .Some(code) {
+            sql"select id, code, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, status from market where store_id = $store and code = $code".query_opt<MarketFound>()?
+        } else if cart_market_id is .Some(id) {
+            sql"select id, code, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, status from market where store_id = $store and id = $id".query_opt<MarketFound>()?
+        } else {
+            sql"select id, code, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, status from market where store_id = $store and is_default and status = 'active'".query_opt<MarketFound>()?
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let usable: Option<MarketFound> = match found {
+        .Some(m) => if m.status == "active" { .Some(m.clone()) } else { .None },
+        .None => .None,
+    }
+    let .Some(m) = usable else {
+        if asked is .Some(_) { fail kit.invalid([kit.field_error("market", "unknown", "The store has no active market with this code.")]) }
+        if cart_market_id is .Some(_) { fail kit.refuse("conflict", "The cart's market is no longer open.") }
+        fail kit.refuse("conflict", "The store has no default market.")
+    }
+    let countries: Vec<str> = try { std.json.decode<Vec<str>>(m.countries)? } catch { _ => fail kit.refuse("internal", "The market cannot be read.") }
+    let market = Market {
+        id: m.id.clone(),
+        code: m.code.clone(),
+        currency: m.currency.clone(),
+        locale: m.locale.clone(),
+        countries,
+        tax_inclusive: m.tax_inclusive,
+        price_access: match m.price_access {
+            "signed_in" => Access.SignedIn,
+            "approved_company" => Access.ApprovedCompany,
+            "public" => Access.Public,
+            // An unknown value shows prices to the fewest.
+            _ => Access.ApprovedCompany,
+        },
+    }
+    kit.Ctx.set_market(market)
+    market
+}

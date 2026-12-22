@@ -3,8 +3,8 @@
 A headless ecommerce server written in [Blood](https://github.com/anomalyco/blood):
 one binary and one Postgres 17 database.
 
-So far it has the kit every domain is written on and the store domain (store, markets,
-settings). Callers, keys and idempotency are not built yet: a development setting stands in.
+So far it has the kit every domain is written on, API keys and callers, and the store domain
+(store, markets, settings). Idempotency is not built yet.
 The shared types of the pricing engines are in `src/engine/types.blood`.
 
 No licence has been chosen, so the repository is private.
@@ -23,15 +23,22 @@ blood build        # writes ./shop
 
 ```sh
 export DATABASE_URL=postgres://user:password@127.0.0.1:5432/bloodshop
-./shop migrate               # reads ./migrations (or MIGRATIONS_DIR)
+export TOKEN_SECRET=$(openssl rand -hex 32)   # keep it: it signs cart and order tokens
+./shop migrate                                # reads ./migrations (or MIGRATIONS_DIR)
 ./shop store create demo
-PORT=8080 DEV_STORE=demo ./shop serve
+./shop keys create demo --kind secret         # printed once; only its hash is kept
+./shop keys create demo --kind publishable
+./shop keys create demo --kind secret --scopes read   # default: read,write,private
+PORT=8080 ./shop serve
+curl -H "Authorization: Bearer pk_..." http://127.0.0.1:8080/v1/store
 ```
 
-`DEV_STORE` gives every request full access to that store without a key, so the server then
-listens on loopback only. Without it the server listens on all addresses and every store
-operation answers 401. `./shop openapi` prints the API description. Other settings: `WORKERS`
-(request threads, each with up to 2 database connections, 8), `STATEMENT_TIMEOUT_MS` (10000),
-`LOCK_TIMEOUT_MS` (3000) and `IDLE_TX_TIMEOUT_MS` (30000). A bad setting exits with status 2.
+A publishable key is safe in a browser and reaches the storefront routes only; a secret key
+reaches everything. The server does not start without `TOKEN_SECRET` of at least 32 characters.
+It serves plain HTTP: put TLS in front of it. `TOKEN_SECRET` reaches Postgres as a query
+parameter, so do not log statement parameters there. `./shop openapi` prints the API description. Other
+settings: `WORKERS` (request threads, each with up to 2 database connections, 8),
+`STATEMENT_TIMEOUT_MS` (10000), `LOCK_TIMEOUT_MS` (3000) and `IDLE_TX_TIMEOUT_MS` (30000). A bad
+setting exits with status 2.
 
 Contributors: read [AGENTS.md](AGENTS.md).

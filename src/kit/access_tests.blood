@@ -1,0 +1,68 @@
+namespace kit
+
+test "a publishable key never reaches admin" {
+    assert route_refusal("/v1/admin/markets", true, Kind.Publishable, ["read", "write"]) == .Some("forbidden")
+    assert route_refusal("/v1/admin", true, Kind.Publishable, []) == .Some("forbidden")
+    assert route_refusal("/v1/admin/webhooks/{id}", false, Kind.Anonymous, []) == .Some("invalid_key")
+}
+
+test "admin reads need the read scope, everything else write" {
+    assert route_refusal("/v1/admin/markets", true, Kind.Secret, ["read"]) == .None
+    assert route_refusal("/v1/admin/markets", false, Kind.Secret, ["read"]) == .Some("forbidden")
+    assert route_refusal("/v1/admin/markets", true, Kind.Secret, ["write", "private"]) == .Some("forbidden")
+    assert route_refusal("/v1/admin/markets", false, Kind.Secret, ["write"]) == .None
+    assert route_refusal("/v1/admin/markets", true, Kind.Secret, []) == .Some("forbidden")
+    assert route_refusal("/v1/store", false, Kind.Secret, []) == .None
+}
+
+test "storefront routes need a key, except the keyless ones" {
+    assert route_refusal("/v1/store", true, Kind.Anonymous, []) == .Some("invalid_key")
+    assert route_refusal("/v1/store", true, Kind.Publishable, []) == .None
+    assert route_refusal("/v1/webhooks/{provider}", false, Kind.Anonymous, []) == .None
+    assert route_refusal("/v1/test_payments/{id}", false, Kind.Anonymous, []) == .None
+    assert route_refusal("/v1/administrators", true, Kind.Anonymous, []) == .Some("invalid_key")
+}
+
+test "a guest owns no guest's resource" {
+    assert !owns(.None, .None, .None, .None)
+    assert !owns(.None, .None, .Some("cus_1"), .Some("comp_1"))
+    assert !owns(.Some("cus_1"), .Some("comp_1"), .None, .None)
+    assert !owns(.Some(""), .None, .Some(""), .None)
+    assert owns(.Some("cus_1"), .None, .Some("cus_1"), .None)
+    assert owns(.Some("cus_2"), .Some("comp_1"), .Some("cus_1"), .Some("comp_1"))
+    assert !owns(.Some("cus_2"), .Some("comp_2"), .Some("cus_1"), .Some("comp_1"))
+}
+
+test "a holder token is for the row ID of its kind" {
+    assert id_fits(Holder.Cart, "cart_1")
+    assert id_fits(Holder.Order, "ord_1")
+    assert id_fits(Holder.Quote, "quo_1")
+    assert !id_fits(Holder.Order, "1042")
+    assert !id_fits(Holder.Order, "cart_1")
+}
+
+test "only a well formed bearer header gives a key" {
+    assert bearer("Bearer pk_abc") == .Some("pk_abc")
+    assert bearer("bearer sk_1") == .Some("sk_1")
+    assert bearer("Basic cGs6") == .None
+    assert bearer("Bearer ") == .None
+    assert bearer("Bearer pk_a pk_b") == .None
+    assert bearer("pk_abc") == .None
+}
+
+test "roles are ordered viewer, buyer, admin" {
+    assert role_allows(Role.Admin, Role.Buyer)
+    assert role_allows(Role.Buyer, Role.Buyer)
+    assert !role_allows(Role.Viewer, Role.Buyer)
+    assert !role_allows(Role.Buyer, Role.Admin)
+    assert role_of("buyer") == Role.Buyer
+    assert role_of("owner") == Role.Viewer
+}
+
+test "a dead customer token is refused everywhere but signing in" {
+    assert dead_session("/v1/store", "cust_old", .None)
+    assert dead_session("/v1/admin/markets", "cust_old", .None)
+    assert !dead_session("/v1/store", "", .None)
+    assert !dead_session("/v1/store", "cust_live", .Some("sess_1"))
+    assert !dead_session("/v1/auth/sessions", "cust_old", .None)
+}
