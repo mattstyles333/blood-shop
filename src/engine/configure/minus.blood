@@ -1,0 +1,92 @@
+/// Plus cylinder prescriptions turned into minus cylinder form.
+namespace engine.configure
+
+/// The value of a form field as the shopper wrote it, before any check.
+priv fn raw_number(v: std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) {
+        .Some(n) => number_of(n),
+        .None => .None,
+    }
+}
+
+/// A preset prescription written with a plus cylinder, turned into the same lens in minus form.
+struct Minus {
+    sphere: i64,
+    cylinder: i64,
+    axis: Option<i64>,
+}
+
+priv fn to_minus(sphere: i64, cylinder: i64, axis: Option<i64>) -> Minus {
+    let turned: Option<i64> = match axis {
+        .Some(a) => .Some(if a > 90 * SCALE { a - 90 * SCALE } else { a + 90 * SCALE }),
+        .None => .None,
+    }
+    Minus { sphere: sphere + cylinder, cylinder: 0 - cylinder, axis: turned }
+}
+
+priv fn number_value(scaled: i64) -> std.json.Value {
+    std.json.Value.Number { value: std.json.Number { text: decimal_text(scaled) } }
+}
+
+/// One form as written, with each preset eye in minus cylinder form and a zero cylinder dropped.
+/// Values that cannot be converted are left as written, for the checks to refuse.
+pub fn minus_form(step: Step, v: std.json.Value) -> std.json.Value {
+    if !v.is_object() || member_count(v) > MAX_OPTIONS { return v.clone() }
+    let changes: Map<str, std.json.Value> = Map.new()
+    let sides: [str; 2] = ["right", "left"]
+    for i in 0u64..2 {
+        let s: str = sides[i].clone()
+        let .Some(cylinder) = raw_number(v, "${s}_cylinder") else { continue }
+        if cylinder == 0 {
+            changes.insert("${s}_cylinder", std.json.Value.Null)
+            changes.insert("${s}_axis", std.json.Value.Null)
+            continue
+        }
+        let .Some(sphere) = raw_number(v, "${s}_sphere") else { continue }
+        let axis: Option<i64> = raw_number(v, "${s}_axis")
+        if cylinder < 0 { continue }
+        if find_field(step.fields, "${s}_cylinder") is .Some(at) {
+            // Only a value that is allowed as written is converted, so nothing wrong is hidden.
+            let limit: i64 = step.fields[at].max ?? 0
+            if cylinder > limit || cylinder % (step.fields[at].step ?? 1) != 0 { continue }
+        }
+        if axis is .Some(a) && (a < SCALE || a > 180 * SCALE) { continue }
+        let out: Minus = to_minus(sphere, cylinder, axis)
+        changes.insert("${s}_sphere", number_value(out.sphere))
+        changes.insert("${s}_cylinder", number_value(out.cylinder))
+        if out.axis is .Some(a) { changes.insert("${s}_axis", number_value(a)) }
+    }
+    let object: std.json.ObjectBuilder = std.json.object()
+    for i in 0..member_count(v) {
+        let key: str = member_key(v, i)
+        let value: std.json.Value = match changes.get_view(key) {
+            .Some(changed) => changed.to_owned(),
+            .None => match v.get_view(key) {
+                .Some(written) => written.to_owned(),
+                .None => std.json.Value.Null,
+            },
+        }
+        object.push(key, value)
+    }
+    (move object).finish()
+}
+
+/// The answers with every `optical_rx` prescription in minus cylinder form, which is what
+/// [[configure]] checks and what a caller should store.
+pub fn normalize_answers(doc: Doc, answers: std.json.Value) -> std.json.Value {
+    if !answers.is_object() || member_count(answers) > MAX_OPTIONS { return answers.clone() }
+    let object: std.json.ObjectBuilder = std.json.object()
+    for i in 0..member_count(answers) {
+        let key: str = member_key(answers, i)
+        let value: std.json.Value = match answers.get_view(key) {
+            .Some(written) => written.to_owned(),
+            .None => std.json.Value.Null,
+        }
+        let out: std.json.Value = match find_step(doc.steps, key) {
+            .Some(at) => if doc.steps[at].optical { minus_form(doc.steps[at], value) } else { value },
+            .None => value,
+        }
+        object.push(key, out)
+    }
+    (move object).finish()
+}

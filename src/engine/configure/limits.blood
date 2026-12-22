@@ -1,0 +1,164 @@
+/// What one product takes away from a document: reading limits and checking them against it.
+///
+/// Limits that do not fit their document would narrow nothing and sell what the shop meant to
+/// stop, so [[configure]] and [[resolve]] refuse them. Call [[check_limits]] whenever limits or
+/// their document are saved.
+namespace engine.configure
+
+/// Reads product limits: `{"fields":{"step.field":{"min":-6,"max":4}},
+/// "remove_options":{"step":["option"]},"unavailable_steps":{"step":"reason"}}`.
+pub fn parse_limits(json: str) -> engine.ConfiguratorLimits fails { DocFault } {
+    let f: Faults = Faults { list: [], broken: [] }
+    let out: engine.ConfiguratorLimits = engine.ConfiguratorLimits.new()
+    if json.len() > MAX_DOC_BYTES {
+        f.add("limits", "too_long", "Limits are at most 100000 bytes.")
+        fail DocFault { faults: f.list }
+    }
+    let bytes: Vec<u8> = std.bytes.of_str(json)
+    let v: std.json.Value = try {
+        std.json.decode_value_bytes(bytes.view_of(), MAX_JSON_DEPTH)?
+    } catch {
+        std.json.Bad { .. } => {
+            f.add("limits", "invalid_json", "Not JSON, or nested too deep.")
+            fail DocFault { faults: f.list }
+        },
+    }
+    check_object(mut f, v, "limits", ["fields", "remove_options", "unavailable_steps"])
+    if member(v, "fields") is .Some(fields) {
+        if fields.is_object() && member_count(fields) <= 500 {
+            check_repeats(mut f, fields, "limits.fields")
+            for i in 0..member_count(fields) {
+                let path: str = member_key(fields, i)
+                let .Some(bounds) = fields.get_view(path) else { continue }
+                let here: str = "limits.fields.$path"
+                if !check_object(mut f, bounds, here, ["min", "max"]) { continue }
+                out.fields.insert(path, engine.FieldLimit {
+                    min: decimal_at(mut f, bounds, here, "min"),
+                    max: decimal_at(mut f, bounds, here, "max"),
+                })
+            }
+        } else {
+            f.add("limits.fields", "invalid_value", "Must be an object of at most 500 fields.")
+        }
+    }
+    if member(v, "remove_options") is .Some(removed) {
+        if removed.is_object() && member_count(removed) <= MAX_STEPS {
+            check_repeats(mut f, removed, "limits.remove_options")
+            for i in 0..member_count(removed) {
+                let step: str = member_key(removed, i)
+                out.removed_options.insert(step.clone(),
+                    texts_at(mut f, removed, "limits.remove_options", step, MAX_OPTIONS))
+            }
+        } else {
+            f.add("limits.remove_options", "invalid_value", "Must map step ids to option ids.")
+        }
+    }
+    if member(v, "unavailable_steps") is .Some(gone) {
+        if gone.is_object() && member_count(gone) <= MAX_STEPS {
+            check_repeats(mut f, gone, "limits.unavailable_steps")
+            for i in 0..member_count(gone) {
+                let step: str = member_key(gone, i)
+                out.unavailable_steps.insert(step.clone(),
+                    text_at(mut f, gone, "limits.unavailable_steps", step, 300))
+            }
+        } else {
+            f.add("limits.unavailable_steps", "invalid_value", "Must map step ids to a reason.")
+        }
+    }
+    if !f.list.is_empty() { fail DocFault { faults: f.list } }
+    out
+}
+
+priv fn check_field_limit(mut f: Faults, doc: Doc, name: str, limit: engine.FieldLimit) {
+    let here: str = "limits.fields.$name"
+    let step: str = name.clone()
+    let field: str = ""
+    for i in 0..name.len() {
+        if name.byte(i) == '.' {
+            step = name[0..i].clone()
+            field = name[i + 1..].clone()
+            break
+        }
+    }
+    let .Some(at) = find_step(doc.steps, step) else {
+        f.add(here, "unknown_id", "The document has no such step.")
+        return
+    }
+    if doc.steps[at].kind != .Form {
+        f.add(here, "wrong_kind", "Only a number field of a form step has bounds.")
+        return
+    }
+    let .Some(i) = find_field(doc.steps[at].fields, field) else {
+        f.add(here, "unknown_id", "The step has no such field.")
+        return
+    }
+    if doc.steps[at].fields[i].kind != .Number {
+        f.add(here, "wrong_kind", "Only a number field has bounds.")
+        return
+    }
+    let low: Option<i64> = doc.steps[at].fields[i].min
+    let high: Option<i64> = doc.steps[at].fields[i].max
+    if limit.min is .Some(n) {
+        if low is .Some(m) && n < m { f.add("$here.min", "widens", "Below the document's lowest value.") }
+        low = .Some(n)
+    }
+    if limit.max is .Some(n) {
+        if high is .Some(m) && n > m { f.add("$here.max", "widens", "Above the document's highest value.") }
+        high = .Some(n)
+    }
+    if low is .Some(a) && high is .Some(b) && a > b {
+        f.add(here, "min_above_max", "No value is left: the lowest is above the highest.")
+    }
+}
+
+priv fn check_removed(mut f: Faults, doc: Doc, step: str, options: Vec<str>) {
+    let here: str = "limits.remove_options.$step"
+    let .Some(at) = find_step(doc.steps, step) else {
+        f.add(here, "unknown_id", "The document has no such step.")
+        return
+    }
+    if doc.steps[at].kind != .Choice && doc.steps[at].kind != .MultiChoice {
+        f.add(here, "wrong_kind", "Only a choice step has options to remove.")
+        return
+    }
+    for i in 0..options.len() {
+        if find_choice(doc.steps[at].options, options[i]).is_none() {
+            f.add("$here[$i]", "unknown_id", "The step has no such option.")
+        }
+    }
+}
+
+priv fn check_unavailable(mut f: Faults, doc: Doc, step: str) {
+    let here: str = "limits.unavailable_steps.$step"
+    if find_step(doc.steps, step).is_none() {
+        f.add(here, "unknown_id", "The document has no such step.")
+        return
+    }
+    for t in doc.tables {
+        if holds(t.keys, step) {
+            f.add(here, "price_table_key",
+                "This step picks a price in table ${t.id}, so it cannot be taken away. Keep it and remove_options every option but the one that applies.")
+        }
+    }
+}
+
+/// Every way these limits do not fit the document: unknown step, option or field ids, a kind of
+/// step or field the limit cannot apply to, a bound wider than the document's, a lowest value
+/// above the highest, and an unavailable step that a price table needs. Empty when they fit.
+pub fn check_limits(doc: Doc, limits: engine.ConfiguratorLimits) -> Vec<engine.ProblemField> {
+    let fields: Vec<str> = []
+    limits.fields.for_each { k, _ => fields.push(k.clone()) }
+    let removed: Vec<str> = []
+    limits.removed_options.for_each { k, _ => removed.push(k.clone()) }
+    let gone: Vec<str> = []
+    limits.unavailable_steps.for_each { k, _ => gone.push(k.clone()) }
+    let f: Faults = Faults { list: [], broken: [] }
+    for name in fields {
+        if limits.fields.get_view(name) is .Some(limit) { check_field_limit(mut f, doc, name, limit.to_owned()) }
+    }
+    for step in removed {
+        if limits.removed_options.get_view(step) is .Some(options) { check_removed(mut f, doc, step, options.to_owned()) }
+    }
+    for step in gone { check_unavailable(mut f, doc, step) }
+    f.list
+}

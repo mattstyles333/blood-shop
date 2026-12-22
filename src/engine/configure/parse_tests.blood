@@ -1,0 +1,23 @@
+/// Documents that cannot be run are refused when they are published.
+namespace engine.configure.tests
+
+test "every fault in a document is reported with its path" {
+    assert faults_of(r#"{"steps":[{"id":"a","label":"A","kind":"choice","when":{"is":["b","x"]},"options":[{"id":"x","label":"X","price":{"gbp":-1}},{"id":"x","label":"Y"}]},{"id":"a","label":"B","kind":"text","max_length":99999,"may_defer":true}],"price_tables":[{"id":"t","keys":["nope"],"rows":[]}],"extra":1}"#) == "[doc.extra unknown_field][steps[0].options[0].price.gbp invalid_value][steps[0].options[0].price.gbp out_of_range][steps[0].options[1].id duplicate][steps[0].when.is unknown_id][steps[1].may_defer unknown_field][steps[1].id duplicate][steps[1].max_length out_of_range][price_tables[0].keys unknown_id][a.x duplicate]"
+}
+
+test "text that is not JSON is a fault" {
+    assert faults_of("{") == "[doc invalid_json]"
+}
+
+test "very deep JSON is a fault, not a stack overflow" {
+    assert faults_of(r#"{"steps":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#) == "[doc invalid_json]"
+}
+
+test "a condition nested too deep is a fault" {
+    assert faults_of(r#"{"steps":[{"id":"a","label":"A","kind":"text"},{"id":"b","label":"B","kind":"text","when":{"not":{"not":{"not":{"not":{"not":{"not":{"not":{"not":{"answered":"a"}}}}}}}}}}]}"#) == "[steps[1].when.not.not.not.not.not.not.not.not too_deep]"
+}
+
+test "a misspelt step kind is the only fault reported for that step" {
+    assert faults_of(r#"{"sides":{"step":"a","left":["x"],"right":["x"]},"steps":[{"id":"a","label":"A","kind":"chioce","options":[{"id":"x","label":"X"}]},{"id":"b","label":"B","kind":"text","when":{"all":[{"is":["a","x"]},{"answered":"a"},{"present":"a.f"},{"gte":["a.f",1]}]}}],"price_tables":[{"id":"t","keys":["a"],"rows":[{"at":["x"],"price":{"GBP":1}}]}]}"#) == "[steps[0].kind invalid_value]"
+}
+

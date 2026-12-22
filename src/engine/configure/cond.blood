@@ -1,0 +1,195 @@
+/// Conditions and their three truth values.
+namespace engine.configure
+
+/// The value of a condition. `Unknown` means an answer it reads is still to come.
+///
+/// | a       | not a   |
+/// |---------|---------|
+/// | True    | False   |
+/// | False   | True    |
+/// | Unknown | Unknown |
+///
+/// | all of (a, b) | True    | False | Unknown |
+/// |---------------|---------|-------|---------|
+/// | True          | True    | False | Unknown |
+/// | False         | False   | False | False   |
+/// | Unknown       | Unknown | False | Unknown |
+///
+/// | any of (a, b) | True | False   | Unknown |
+/// |---------------|------|---------|---------|
+/// | True          | True | True    | True    |
+/// | False         | True | False   | Unknown |
+/// | Unknown       | True | Unknown | Unknown |
+///
+/// `Moot` is only met in a rule: it is what a field of a side that is not in the job reads as.
+/// `not` keeps it, `all` and `any` leave such parts out, and are `Moot` when nothing else is left.
+///
+/// Only `True` shows a step or option, includes an option at no cost or charges a fee. A rule
+/// fails only when its `when` is `True` and its `require` is `False`.
+@derive(Copy, Eq)
+pub enum Truth {
+    True
+    False
+    Unknown
+    Moot
+}
+
+/// The accepted value of a form field.
+pub enum FieldValue {
+    Number(i64)
+    Text(str)
+}
+
+/// What is known about one step's answer.
+pub enum Answer {
+    /// Not answered, not shown, or refused.
+    Absent
+    /// Hidden because its `when` is unknown, so an answer may still be wanted later.
+    Pending
+    /// The shopper will answer after ordering.
+    Deferred
+    /// Chosen option ids.
+    Picked(Vec<str>)
+    /// Free text.
+    Written(str)
+    /// Accepted form fields by id.
+    Filled(Map<str, FieldValue>)
+    /// An accepted file.
+    Attached
+}
+
+/// What conditions read: the answers of the steps so far.
+pub struct Known {
+    pub answers: Map<str, Answer>,
+    /// Form fields, as `step.field`, whose side is not in the job.
+    pub off_side: Vec<str>,
+}
+
+/// What a condition is being read for.
+@derive(Copy, Eq)
+pub enum Reading {
+    /// A `when` or `included_when`.
+    Guard
+    /// A rule's `require`: a deferred value is unknown, so the rule waits, and a field of a side
+    /// that is not in the job is `Moot`.
+    Requirement
+}
+
+/// Truth of `not a`.
+pub fn Truth.negate(a: Truth) -> Truth {
+    match a {
+        .True => .False,
+        .False => .True,
+        .Unknown => .Unknown,
+        .Moot => .Moot,
+    }
+}
+
+/// Truth of a yes or no.
+pub fn Truth.of(yes: bool) -> Truth {
+    if yes { .True } else { .False }
+}
+
+priv fn compare(known: Known, reading: Reading, step: str, field: str, bound: i64, least: bool) -> Truth {
+    if reading == .Requirement && holds(known.off_side, "$step.$field") { return .Moot }
+    let .Some(answer) = known.answers.get_view(step) else { return .False }
+    match answer {
+        .Deferred => .Unknown,
+        .Pending => .Unknown,
+        .Filled(values) => match values.get_view(field) {
+            .Some(value) => match value {
+                .Number(n) => Truth.of(if least { n >= bound } else { n <= bound }),
+                .Text(_) => .False,
+            },
+            .None => .False,
+        },
+        _ => .False,
+    }
+}
+
+/// The truth of `e`. Recursion is bounded by [[MAX_COND_DEPTH]].
+pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading) -> Truth {
+    match e {
+        .Chosen { step, options } => match known.answers.get_view(step) {
+            .Some(answer) => match answer {
+                .Deferred => .Unknown,
+                .Pending => .Unknown,
+                .Picked(picked) => {
+                    for id in picked {
+                        if options.contains(id) { return .True }
+                    }
+                    .False
+                },
+                _ => .False,
+            },
+            .None => .False,
+        },
+        .Answered(step) => match known.answers.get_view(step) {
+            .Some(answer) => match answer {
+                .Absent => .False,
+                .Pending => .Unknown,
+                _ => .True,
+            },
+            .None => .False,
+        },
+        .Present { step, field } => {
+            if reading == .Requirement && holds(known.off_side, "$step.$field") { return .Moot }
+            let .Some(answer) = known.answers.get_view(step) else { return .False }
+            match answer {
+                .Absent => .False,
+                .Pending => .Unknown,
+                .Deferred => if reading == .Requirement { .Unknown } else { .False },
+                .Filled(values) => Truth.of(field.is_empty() || values.contains(field)),
+                _ => Truth.of(field.is_empty()),
+            }
+        },
+        .Gte { step, field, bound } => compare(known, reading, step, field, bound, true),
+        .Lte { step, field, bound } => compare(known, reading, step, field, bound, false),
+        .Product { attribute, value } => match facts.attributes.get_view(attribute) {
+            .Some(values) => Truth.of(holds(values, value)),
+            .None => .False,
+        },
+        .All(parts) => {
+            let out: Truth = .Moot
+            for p in parts {
+                match eval(p, known, facts, reading) {
+                    .False => return .False,
+                    .Unknown => out = .Unknown,
+                    .True => if out == .Moot { out = .True },
+                    .Moot => {},
+                }
+            }
+            out
+        },
+        .Any(parts) => {
+            let out: Truth = .Moot
+            for p in parts {
+                match eval(p, known, facts, reading) {
+                    .True => return .True,
+                    .Unknown => out = .Unknown,
+                    .False => if out == .Moot { out = .False },
+                    .Moot => {},
+                }
+            }
+            out
+        },
+        .Not(parts) => eval(parts[0], known, facts, reading).negate(),
+    }
+}
+
+/// True when a value still to come could change the guard: to `present`, a deferred value is not
+/// there yet rather than absent. Nothing with a price may be dropped while this holds.
+pub fn awaits(when: Option<Cond>, known: Known, facts: engine.ProductFacts) -> bool {
+    match when {
+        .Some(c) => eval(c.expr, known, facts, .Requirement) == .Unknown,
+        .None => false,
+    }
+}
+
+/// The truth of an optional guard: `True` when there is none.
+pub fn guard(when: Option<Cond>, known: Known, facts: engine.ProductFacts) -> Truth {
+    match when {
+        .Some(c) => eval(c.expr, known, facts, .Guard),
+        .None => .True,
+    }
+}
