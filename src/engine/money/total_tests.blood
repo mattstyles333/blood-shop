@@ -379,7 +379,7 @@ test "a code that would move a rounded penny off the taxed line is not applied" 
 test "an on-request delivery rate makes the total partial and is never priced as zero" {
     let courier = DeliveryRate { code: "courier", currency: "GBP", amount: .None, free_from: .None, min_weight_g: .None, max_weight_g: .None }
     let c = money_cart(false, [money_item("a", 1000, 1, "std")])
-    c.zones = [money_zone("main", [], [], [courier])]
+    c.zones = [money_zone("main", [], [], [courier.clone()])]
     let r = total_cart(c)?
     assert r.delivery_options.len() == 1 && r.delivery_options[0].amount.is_none() && r.delivery_options[0].selected
     assert r.total_is_partial && r.shipping_on_request
@@ -389,4 +389,11 @@ test "an on-request delivery rate makes the total partial and is never priced as
     c.discounts = [d]
     let free = total_cart(c)?
     assert free.total_is_partial && free.delivery_options[0].amount.is_none()
+    // Nor when it does apply, to the known rate selected beside it.
+    let std = DeliveryRate { code: "std", currency: "GBP", amount: .Some(500), free_from: .None, min_weight_g: .None, max_weight_g: .None }
+    c.zones = [money_zone("main", [], [], [std, courier])]
+    c.selected_rate = .Some("std")
+    let both = total_cart(c)?
+    assert both.delivery_options.len() == 2 && both.delivery_options.any({ o => o.code == "courier" && o.amount.is_none() })
+    assert !both.total_is_partial && !both.shipping_on_request
 }
