@@ -22,14 +22,15 @@ without backward compatibility. For you that means:
 | `app` | the server, as an unprivileged user with a read-only file system |
 | `caddy` | TLS in front of the server, the only published ports |
 | `egress` | adds TLS to outgoing calls; refuses every host that is not listed |
-| `backup` | one `pg_dump` a day, the newest 14 kept |
+| `backup` | one `pg_dump` a day, the newest 14 daily and 14 manual dumps kept |
 
 `app` is on internal networks only: it cannot reach the internet except through `egress`.
 
 ## Start
 
 You need x86-64 Linux (a CPU from about 2009 or later), Docker, and Compose 2.24 or newer. The
-build downloads Blood and its packages from GitHub.
+build downloads Blood and its packages from GitHub. The healthchecks use `start_interval`, which
+needs Docker Engine 25 or newer.
 
 ```sh
 deploy/start.sh          # or: deploy/start.sh <store handle>
@@ -78,6 +79,9 @@ It takes a backup, builds, runs `migrate` while the old server keeps serving, an
 replaces the server (a few seconds without answers). If the build or a migration fails, nothing
 that runs is changed; a failed migration leaves the database as it was.
 
+When the new server does not become healthy within 2 minutes, `upgrade.sh` puts the previous
+image back by itself, says so and exits with status 1. Migrations already applied stay applied.
+
 **Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
 migrates. `start.sh` refuses to run while the server is up for this reason.
 
@@ -88,25 +92,33 @@ docker tag bloodshop:previous bloodshop:local && docker compose up -d --wait
 ```
 
 This does not undo a migration. If the old version cannot run on the new schema, restore the
-backup `upgrade.sh` took.
+backup `upgrade.sh` took. **Restoring loses everything written since that dump, orders included.**
 
 ## Back up
 
-`backup` writes `shop-<UTC time>.dump` when the newest is a day old, and keeps 14. It turns
-unhealthy when there has been none for 26 hours.
+`backup` writes `shop-<UTC time>.dump` when the newest is a day old. A dump you ask for, and the
+one `upgrade.sh` takes, is `manual-<UTC time>.dump`. The newest 14 of each kind are kept. It turns
+unhealthy when there has been no daily dump for 26 hours.
 
 ```sh
 docker compose exec backup sh /backup.sh now     # one now
 docker compose exec backup ls -l /backups
-docker compose cp backup:/backups ./backups      # copy them off the volume
-docker compose cp app:/run/shop ./secrets        # keep these somewhere safe, once
+
+# copy them off the volume
+docker compose cp backup:/backups/. ./backups && chmod -R go-rwx ./backups
+# keep these somewhere safe, once
+docker compose cp app:/run/shop/. ./secrets && chmod -R go-rwx ./secrets
 ```
 
+The copies hold customer data and secrets; the `chmod` keeps other users of the machine out.
 The dumps are on the same disk as the database: **copy them to another machine yourself**.
 The dumps do not hold the secrets. Without the old `TOKEN_SECRET`, every cart and order token
 already given out stops working.
 
 ## Restore
+
+**A restore replaces the database: everything written since the dump was taken is lost, orders
+included.** Payments taken since then still exist at the payment provider.
 
 ```sh
 deploy/restore.sh shop-20260101T000000Z.dump     # a dump in the backup volume
