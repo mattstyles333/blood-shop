@@ -11,6 +11,8 @@ cd "$(dirname "$0")"
 
 docker compose up -d --wait db
 if [ -n "${file:-}" ]; then
+    # `cp` needs the container to exist; on a new machine it does not yet.
+    docker compose up --no-start --no-deps backup
     docker compose cp "$file" backup:/backups/restore.tmp
     name=restore.tmp
 else
