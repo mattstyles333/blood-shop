@@ -1,0 +1,109 @@
+/// The one overlay every domain puts over the texts a shopper reads (contract section 14).
+namespace text
+
+/// What a text belongs to: `translation.resource_type`.
+pub enum Kind {
+    Product,
+    Collection,
+    Attribute,
+    Configurator,
+    Page,
+    Menu,
+    Discount,
+    ShippingRate,
+    Storefront,
+}
+
+pub fn kind_name(kind: Kind) -> str {
+    match kind {
+        Kind.Product => "product",
+        Kind.Collection => "collection",
+        Kind.Attribute => "attribute",
+        Kind.Configurator => "configurator",
+        Kind.Page => "page",
+        Kind.Menu => "menu",
+        Kind.Discount => "discount",
+        Kind.ShippingRate => "shipping_rate",
+        Kind.Storefront => "storefront",
+    }
+}
+
+/// One stored translation: a resource's texts in one locale.
+pub struct Found {
+    pub id: str,
+    pub locale: str,
+    /// Path to text.
+    pub fields: Map<str, str>,
+}
+
+/// The translated texts of some resources, one per resource and path.
+pub struct Texts {
+    pub by_field: Map<str, str>,
+}
+
+priv fn field_key(id: str, path: str) -> str { "$id\n$path" }
+
+/// Lays the rows over each other in the order of `chain`, so that each path takes its text from the
+/// closest locale that has one. An empty text is no text.
+pub fn merge(rows: Vec<Found>, chain: Vec<str>) -> Texts {
+    let by_field: Map<str, str> = Map.new()
+    for locale in chain {
+        for row in rows {
+            if row.locale != locale { continue }
+            let paths = row.fields.keys_view()
+            let texts = row.fields.values_view()
+            for i in 0u64..paths.len {
+                if texts[i].len() == 0u64 { continue }
+                let key = field_key(row.id, paths[i])
+                if !by_field.contains_str(key) { by_field.insert(key, texts[i].clone()) }
+            }
+        }
+    }
+    Texts { by_field }
+}
+
+/// The text of `path` of the resource `id`, or `own`, the text in the store's language. A source
+/// that is now empty stays empty.
+pub fn Texts.pick(t: Texts, id: str, path: str, own: str) -> str {
+    if own.len() == 0u64 { return "" }
+    if t.by_field.get_view_str(field_key(id, path)) is .Some(found) { return found.to_owned() }
+    own.clone()
+}
+
+/// The same for a text that may not be there.
+pub fn Texts.pick_opt(t: Texts, id: str, path: str, own: Option<str>) -> Option<str> {
+    match own {
+        .Some(text) => .Some(t.pick(id, path, text)),
+        .None => .None,
+    }
+}
+
+@derive(sql.Row)
+priv struct TranslationRow {
+    resource_id: str,
+    locale: str,
+    fields: str,
+}
+
+/// The texts of the resources `ids` of one kind in the caller's language. One query whatever the
+/// number of rows, and none when `locale` or `ids` is empty. In the store's own language the query
+/// finds nothing: its own text always wins there.
+pub fn overlay(store: str, kind: Kind, ids: Vec<str>, locale: str) -> Texts needs { sql.Db } fails { sql.Error } {
+    let chain = locale_chain(locale)
+    let found: Vec<Found> = []
+    if chain.len() == 0u64 || ids.len() == 0u64 { return merge(found, chain) }
+    let kind_text = kind_name(kind)
+    let id_list = std.json.encode(ids)
+    let locale_list = std.json.encode(chain)
+    let full = chain[0u64].clone()
+    let rows = sql"select resource_id, locale, fields::text as fields from translation
+        where store_id = $store and resource_type = $kind_text
+            and resource_id in (select jsonb_array_elements_text(${id_list}::jsonb))
+            and locale in (select jsonb_array_elements_text(${locale_list}::jsonb))
+            and not exists (select 1 from store where id = $store and locale = $full)".query_as<TranslationRow>()?
+    for row in rows {
+        let fields: Map<str, str> = try { std.json.decode<Map<str, str>>(row.fields)? } catch { _ => fail sql.Error.Decode }
+        found.push(Found { id: row.resource_id.clone(), locale: row.locale.clone(), fields })
+    }
+    merge(found, chain)
+}
