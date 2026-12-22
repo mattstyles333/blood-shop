@@ -1,0 +1,54 @@
+/// The basket's states, by what they must and must not hold.
+namespace cart.view
+
+priv fn page_of(v: BasketView) -> str { basket_page(.En, sample_site(), v) }
+
+test "a ready basket offers checkout, wallets and its codes" {
+    let h: str = page_of(BasketView { cart: sample_cart() })
+    assert h.contains("data-op=\"carts.get\" novalidate class=\"only-sm\"><button class=\"go\">Checkout</button>")
+    assert h.contains("data-wallet=\"apple_pay\">Apple Pay</button>")
+    assert h.contains("Code AUTUMN10</dt><dd data-amount=\"discount\">−£22.00</dd>")
+    assert h.contains("<dt>Total before delivery</dt><dd data-amount=\"total\">£198.00</dd>")
+}
+
+test "a blocked basket says why and offers no checkout" {
+    let c = sample_cart()
+    c.blockers = [engine.Next { code: "sold_out", message: "Gone", field: .None, line_id: .Some("a"), operation: "carts.remove_line" }]
+    let h: str = page_of(BasketView { cart: c })
+    assert h.contains("<a href=\"#line-a\">Gone</a>")
+    assert !h.contains(">Checkout</button>")
+    assert !h.contains("data-wallet=")
+    assert h.contains("Apple Pay and Google Pay appear once")
+}
+
+test "an empty basket and a closed checkout" {
+    let e = sample_cart()
+    e.lines = []
+    assert page_of(BasketView { cart: e }).contains("Your basket is empty.")
+    let h: str = page_of(BasketView { cart: sample_cart(), closed: true })
+    assert h.contains("Checkout is closed for now")
+    assert !h.contains(">Checkout</button>")
+    assert !h.contains("data-op=\"carts.update_line\"")
+}
+
+test "a gated shop shows sign-in and no amount" {
+    let c = sample_cart()
+    c.prices_hidden = true
+    c.totals = cart.types.Totals {}
+    for l in mut c.lines { l.total = .None }
+    c.discounts = []
+    let h: str = page_of(BasketView { cart: c })
+    assert h.contains("data-op=\"auth.request_code\"")
+    assert h.contains("Sign in to see the price")
+    assert !h.contains("£")
+    assert !h.contains("data-wallet=")
+}
+
+test "an unpaid order leaves the items fixed" {
+    let c = sample_cart()
+    c.open_order = .Some(cart.types.OpenOrder { id: "o", express: true })
+    let h: str = page_of(BasketView { cart: c })
+    assert h.contains("data-op=\"carts.reopen\"")
+    assert !h.contains("data-op=\"carts.update_line\"")
+    assert !h.contains(">Continue to payment</button>")
+}
