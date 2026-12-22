@@ -11,6 +11,7 @@ priv struct Found {
     company_id: str,
     role: str,
     now: str,
+    zone: str,
 }
 
 priv fn present(id: str) -> Option<str> { if id.len() == 0u64 { .None } else { .Some(id.clone()) } }
@@ -25,8 +26,10 @@ priv fn present(id: str) -> Option<str> { if id.len() == 0u64 { .None } else { .
 pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
     let row = sql"select k.store_id, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
-            coalesce(m.company_id, '') as company_id, coalesce(m.role, '') as role, to_jsonb(now()) #>> '{}' as now
+            coalesce(m.company_id, '') as company_id, coalesce(m.role, '') as role, to_jsonb(now()) #>> '{}' as now,
+            coalesce(st.settings->>'timezone', 'UTC') as zone
         from api_key k
+        join store st on st.id = k.store_id
         left join lateral (select cs.id, cs.customer_id from customer_session cs
             join customer c on c.store_id = cs.store_id and c.id = cs.customer_id and c.status = 'active'
             where cs.store_id = k.store_id and cs.token_hash = digest(${session}, 'sha256') and cs.expires_at > now()) s on true
@@ -52,6 +55,7 @@ pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> n
         session_id: present(f.session_id),
         company,
         now: f.now.clone(),
+        zone: f.zone.clone(),
     })
 }
 
