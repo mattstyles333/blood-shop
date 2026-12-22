@@ -1,0 +1,252 @@
+/// Every query of the translation admin. Each one filters by the store.
+namespace text
+
+/// THE list of translatable paths: one row per text a resource of this store really has. What is
+/// not here (a price, a code, a handle, a condition) cannot be translated. A new translatable text
+/// is a branch here and a line in docs/kit.md.
+/// `forms` is the JSON of [[ConfiguredText]] rows.
+priv fn sources(store: str, forms: str) -> sql.Query {
+    sql"""
+    select 'product' as kind, p.id, p.handle as key, '' as storefront, s.path, s.source
+    from product p cross join lateral (
+        values ('title', p.title), ('subtitle', p.subtitle), ('description', p.description),
+            ('seo.title', p.seo ->> 'title'), ('seo.description', p.seo ->> 'description')
+        union all
+        select 'content.' || c.key, c.value #>> '{}'
+        from jsonb_each(case when jsonb_typeof(p.content) = 'object' then p.content else '{}' end) c
+        where jsonb_typeof(c.value) = 'string'
+    ) s (path, source)
+    where p.store_id = $store
+    union all
+    select 'product', p.id, p.handle, '', 'options.' || o.code || '.label', o.label
+    from product p join product_option o on o.store_id = p.store_id and o.product_id = p.id
+    where p.store_id = $store
+    union all
+    select 'product', p.id, p.handle, '', 'options.' || o.code || '.values.' || v.code || '.label', v.label
+    from product p join product_option o on o.store_id = p.store_id and o.product_id = p.id
+        join product_option_value v on v.store_id = o.store_id and v.option_id = o.id
+    where p.store_id = $store
+    union all
+    select 'product', p.id, p.handle, '', 'media.' || m.id || '.alt', m.alt
+    from product p join media m on m.store_id = p.store_id and m.product_id = p.id
+    where p.store_id = $store
+    union all
+    select 'product', p.id, p.handle, '', 'limits.unavailable_steps.' || r.key, r.value
+    from product p cross join lateral jsonb_each_text(
+        case when jsonb_typeof(p.configurator_limits -> 'unavailable_steps') = 'object'
+            then p.configurator_limits -> 'unavailable_steps' else '{}' end) r
+    where p.store_id = $store
+    union all
+    select 'product', p.id, p.handle, '', 'limits.unavailable_options.' || t.key || '.' || r.key, r.value
+    from product p cross join lateral jsonb_each(
+        case when jsonb_typeof(p.configurator_limits -> 'unavailable_options') = 'object'
+            then p.configurator_limits -> 'unavailable_options' else '{}' end) t
+        cross join lateral jsonb_each_text(case when jsonb_typeof(t.value) = 'object' then t.value else '{}' end) r
+    where p.store_id = $store
+    union all
+    select 'collection', c.id, c.handle, '', s.path, s.source
+    from collection c cross join lateral (
+        values ('title', c.title), ('description', c.description),
+            ('seo.title', c.seo ->> 'title'), ('seo.description', c.seo ->> 'description')
+        union all
+        select 'content.' || e.key, e.value #>> '{}'
+        from jsonb_each(case when jsonb_typeof(c.content) = 'object' then c.content else '{}' end) e
+        where jsonb_typeof(e.value) = 'string'
+    ) s (path, source)
+    where c.store_id = $store
+    union all
+    select 'attribute', a.id, a.code, '', s.path, s.source
+    from attribute a cross join lateral (values ('label', a.label), ('unit', a.unit)) s (path, source)
+    where a.store_id = $store
+    union all
+    -- The values products and variants really have. The value stays what is filtered by.
+    select 'attribute', a.id, a.code, '', 'values.' || u.value, u.value
+    from attribute a join (
+        select distinct e.key as code, v.value
+        from (select attributes from product where store_id = $store
+            union all select attributes from variant where store_id = $store) held
+            cross join lateral jsonb_each(
+                case when jsonb_typeof(held.attributes) = 'object' then held.attributes else '{}' end) e
+            cross join lateral jsonb_array_elements_text(
+                case when jsonb_typeof(e.value) = 'array' then e.value else jsonb_build_array(e.value) end) v (value)
+    ) u on u.code = a.code
+    where a.store_id = $store and a.type in ('choice', 'multi_choice')
+    union all
+    select 'configurator', c.id, c.code, '', s.path, s.source
+    from configurator c
+        join configurator_version v on v.store_id = c.store_id and v.configurator_id = c.id and v.version = c.live_version
+        cross join lateral (
+            with step as (
+                select e as step from jsonb_array_elements(
+                    case when jsonb_typeof(v.doc -> 'steps') = 'array' then v.doc -> 'steps' else '[]' end) e
+            ), choice as (
+                select step ->> 'id' as step_id, o from step cross join lateral jsonb_array_elements(
+                    case when jsonb_typeof(step -> 'options') = 'array' then step -> 'options' else '[]' end) o
+            )
+            select 'steps.' || (step ->> 'id') || '.' || f.name, step ->> f.name
+            from step cross join (values ('label'), ('help')) f (name)
+            union all
+            select 'steps.' || step_id || '.options.' || (o ->> 'id') || '.' || f.name, o ->> f.name
+            from choice cross join (values ('label'), ('help'), ('unavailable'), ('unavailable_message')) f (name)
+            where jsonb_typeof(o -> f.name) = 'string'
+            union all
+            select 'price_tables.' || (x ->> 'id') || '.label', x ->> 'label'
+            from jsonb_array_elements(
+                case when jsonb_typeof(v.doc -> 'price_tables') = 'array' then v.doc -> 'price_tables' else '[]' end) x
+            union all
+            select 'fees.' || (x ->> 'id') || '.label', x ->> 'label'
+            from jsonb_array_elements(
+                case when jsonb_typeof(v.doc -> 'fees') = 'array' then v.doc -> 'fees' else '[]' end) x
+        ) s (path, source)
+    where c.store_id = $store
+    union all
+    select 'configurator', x.id, x.key, '', x.path, x.source
+    from jsonb_to_recordset(${forms}::jsonb) as x (id text, key text, path text, source text)
+    union all
+    select 'page', p.id, p.handle, coalesce(f.code, ''), s.path, s.source
+    from page p left join storefront f on f.store_id = p.store_id and f.id = p.storefront_id
+        cross join lateral (values ('title', p.title), ('summary', p.summary), ('body_markdown', p.body_markdown),
+            ('seo.title', p.seo ->> 'title'), ('seo.description', p.seo ->> 'description')) s (path, source)
+    where p.store_id = $store
+    union all
+    -- The paths are those of [[menu_label_paths]]: items of one url are counted in reading order.
+    select 'menu', m.id, m.handle, coalesce(f.code, ''),
+        'items.' || i.url || case when i.n > 1 then '~' || i.n else '' end || '.label', i.label
+    from menu m left join storefront f on f.store_id = m.store_id and f.id = m.storefront_id
+        cross join lateral (
+            with recursive item (at, item) as (
+                select array[o], e
+                from jsonb_array_elements(case when jsonb_typeof(m.items) = 'array' then m.items else '[]' end)
+                    with ordinality t (e, o)
+                union all
+                select item.at || t.o, t.e from item cross join lateral jsonb_array_elements(
+                    case when jsonb_typeof(item.item -> 'items') = 'array' then item.item -> 'items' else '[]' end)
+                    with ordinality t (e, o)
+            )
+            select coalesce(item ->> 'url', '') as url, item ->> 'label' as label,
+                row_number() over (partition by coalesce(item ->> 'url', '') order by at) as n
+            from item
+        ) i
+    where m.store_id = $store
+    union all
+    select 'discount', d.id, d.key, '', 'title', d.title from discount d where d.store_id = $store
+    union all
+    select 'shipping_rate', r.id, r.key, '', s.path, s.source
+    from (
+        -- One rate code has a row per currency: one translation serves them all.
+        select distinct on (z.id, r.code) z.id || '/' || r.code as id, z.name || ':' || r.code as key, r.name, r.description
+        from shipping_rate r join shipping_zone z on z.store_id = r.store_id and z.id = r.zone_id
+        where r.store_id = $store
+        order by z.id, r.code, r.currency
+    ) r cross join lateral (values ('name', r.name), ('description', r.description)) s (path, source)
+    union all
+    select 'storefront', f.id, f.code, '', 'name', f.name from storefront f where f.store_id = $store
+    """
+}
+
+/// One translatable text with what is stored for it.
+@derive(sql.Row)
+priv struct EntryRow {
+    sort: str,
+    kind: str,
+    id: str,
+    key: str,
+    storefront: str,
+    path: str,
+    source: str,
+    text: Option<str>,
+    status: str,
+}
+
+@derive(sql.Row)
+priv struct DocRow {
+    id: str,
+    code: str,
+    doc: str,
+}
+
+/// The texts of the store's live forms, as the JSON the sources take.
+priv fn forms_of(store: str) -> str needs { sql.Db } fails { sql.Error } {
+    let docs = sql"""
+    select c.id, c.code, v.doc::text as doc from configurator c
+        join configurator_version v on v.store_id = c.store_id and v.configurator_id = c.id and v.version = c.live_version
+    where c.store_id = $store
+    """.query_as<DocRow>()?
+    let all: Vec<ConfiguredText> = []
+    for d in docs {
+        for t in form_texts(d.id, d.code, d.doc) {
+            all.push(ConfiguredText { id: t.id.clone(), key: t.key.clone(), path: t.path.clone(), source: t.source.clone() })
+        }
+    }
+    std.json.encode(all)
+}
+
+/// Every text of the sources with its translation into `locale`, as `entry`.
+priv fn entries(store: str, locale: str, forms: str) -> sql.Query {
+    let all = sources(store, forms)
+    sql"""
+    select concat_ws(chr(1), s.kind, s.key, s.storefront, s.path) collate "C" as sort,
+        s.kind, s.id, s.key, s.storefront, s.path, s.source, t.fields ->> s.path as text,
+        case when t.fields ->> s.path is null then 'missing'
+            when t.source_hashes ->> s.path is distinct from encode(digest(s.source, 'sha256'), 'hex') then 'stale'
+            else 'translated' end as status
+    from ($all) s
+        left join translation t on t.store_id = $store and t.resource_type = s.kind and t.resource_id = s.id and t.locale = $locale
+    where s.source <> ''
+    """
+}
+
+/// Postgres guesses that the sources are huge and spends seconds compiling the query
+/// (3.5 s against 25 ms for a handful of rows), so the transaction around it says not to. Outside
+/// a transaction this does nothing: every caller is in one.
+priv fn no_jit() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"set local jit = off".exec()?
+}
+
+/// Up to `limit` texts after the cursor `after`. An empty `status` means missing and stale; an
+/// empty `kind` every kind.
+priv fn entries_after(store: str, locale: str, status: str, kind: str, after: str, limit: u64) -> Vec<EntryRow> needs { sql.Db } fails { sql.Error } {
+    let entry = entries(store, locale, forms_of(store)?)
+    let take = limit.to_i64()
+    no_jit()?
+    sql"""
+    select * from ($entry) e
+    where sort > $after and ($kind = '' or kind = $kind)
+        and case when $status = '' then status <> 'translated' else status = $status end
+    order by sort limit $take
+    """.query_as<EntryRow>()?
+}
+
+/// Every text of one resource; none when there is no such resource.
+priv fn entries_of(store: str, locale: str, kind: str, key: str, storefront: str) -> Vec<EntryRow> needs { sql.Db } fails { sql.Error } {
+    let entry = entries(store, locale, forms_of(store)?)
+    no_jit()?
+    sql"select * from ($entry) e where kind = $kind and storefront = $storefront
+        -- A discount's key is citext.
+        and case when $kind = 'discount' then lower(key) = lower($key) else key = $key end
+        order by sort".query_as<EntryRow>()?
+}
+
+/// The language the store's catalogue is written in.
+priv fn store_locale(store: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select locale from store where id = $store".scalar<str>()?
+}
+
+/// Writes the whole translation with the hash of each text's source. True when it changed.
+priv fn save_translation(store: str, kind: str, id: str, locale: str, fields: str, sources: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+    insert into translation (store_id, resource_type, resource_id, locale, fields, source_hashes)
+    values ($store, $kind, $id, $locale, ${fields}::jsonb,
+        (select coalesce(jsonb_object_agg(key, encode(digest(value, 'sha256'), 'hex')), '{}') from jsonb_each_text(${sources}::jsonb)))
+    on conflict (store_id, resource_type, resource_id, locale)
+    do update set fields = excluded.fields, source_hashes = excluded.source_hashes
+    where (translation.fields, translation.source_hashes) is distinct from (excluded.fields, excluded.source_hashes)
+    """.exec()?
+    rows > 0
+}
+
+/// True when there was one to remove.
+priv fn delete_translation(store: str, kind: str, id: str, locale: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"delete from translation where store_id = $store and resource_type = $kind and resource_id = $id and locale = $locale".exec()?
+    rows > 0
+}

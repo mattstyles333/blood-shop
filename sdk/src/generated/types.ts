@@ -278,6 +278,311 @@ export interface SettingsInput {
   checkout?: JsonValue;
 }
 
+/** Who may use a list. */
+export type Audience = "everyone" | "companies";
+
+/** Only an active list prices anything. */
+export type PriceListStatus = "draft" | "active" | "archived";
+
+/** A price list without its rows. */
+export interface PriceListSummary {
+  /** @example "trade" */
+  code: string;
+  /** @example "Trade" */
+  name: string;
+  /** @example "uk" */
+  market: string;
+  /** @example 10 */
+  priority: number;
+  audience: Audience;
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at: string | null;
+  status: PriceListStatus;
+}
+
+export interface PriceListSummaryList {
+  data: PriceListSummary[];
+  page: PageInfo;
+}
+
+/** One price of a variant. */
+export interface VariantPrice {
+  /**
+   * The variant's SKU.
+   * @example "MUG-BLUE"
+   */
+  sku: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /**
+   * From this many units.
+   * @example 1
+   */
+  min_quantity: number;
+  /**
+   * Price of one unit in minor units; left out only with `on_request`.
+   * @example 1250
+   */
+  amount: number | null;
+  /**
+   * Former or recommended price of one unit, in minor units.
+   * @example 1500
+   */
+  compare_at: number | null;
+  /** Priced by a quote or a confirmed order. */
+  on_request: boolean;
+}
+
+/** One price of a variant. */
+export interface VariantPriceInput {
+  /**
+   * The variant's SKU.
+   * @example "MUG-BLUE"
+   */
+  sku: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * From this many units.
+   * @example 1
+   */
+  min_quantity?: number;
+  /**
+   * Price of one unit in minor units; left out only with `on_request`.
+   * @example 1250
+   */
+  amount?: number | null;
+  /**
+   * Former or recommended price of one unit, in minor units.
+   * @example 1500
+   */
+  compare_at?: number | null;
+  /** Priced by a quote or a confirmed order. */
+  on_request?: boolean;
+}
+
+/** One price of a configurator key. */
+export interface ConfiguratorPrice {
+  /**
+   * The configurator's code.
+   * @example "lenses"
+   */
+  configurator: string;
+  /**
+   * `step.option`, `step`, `step.option.<id>`, `fees.<id>` or `tables.<id>.<a>.<b>`.
+   * @example "coating.premium"
+   */
+  key: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /**
+   * Price in minor units; left out only with `on_request`.
+   * @example 500
+   */
+  amount: number | null;
+  on_request: boolean;
+}
+
+/** One price of a configurator key. */
+export interface ConfiguratorPriceInput {
+  /**
+   * The configurator's code.
+   * @example "lenses"
+   */
+  configurator: string;
+  /**
+   * `step.option`, `step`, `step.option.<id>`, `fees.<id>` or `tables.<id>.<a>.<b>`.
+   * @example "coating.premium"
+   */
+  key: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * Price in minor units; left out only with `on_request`.
+   * @example 500
+   */
+  amount?: number | null;
+  on_request?: boolean;
+}
+
+/** A price list as stored. */
+export interface PriceListDetail {
+  /** @example "trade" */
+  code: string;
+  /** @example "Trade" */
+  name: string;
+  /** @example "uk" */
+  market: string;
+  /** @example 10 */
+  priority: number;
+  audience: Audience;
+  /** @example [] */
+  companies: string[];
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at: string | null;
+  status: PriceListStatus;
+  prices: VariantPrice[];
+  configurator_prices: ConfiguratorPrice[];
+}
+
+/**
+ * The body of `PUT /v1/admin/price_lists/{code}`. The whole list: what is left out takes its
+ * default.
+ */
+export interface PriceListInput {
+  /**
+   * The store's own name for the list.
+   * @example "Trade"
+   */
+  name: string;
+  /**
+   * The market's code.
+   * @example "uk"
+   */
+  market: string;
+  /**
+   * The higher wins.
+   * @example 10
+   */
+  priority?: number;
+  audience?: Audience;
+  /**
+   * Company IDs, for `companies`.
+   * @example []
+   */
+  companies?: string[];
+  /**
+   * First moment the list applies, RFC 3339.
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at?: string | null;
+  /**
+   * The list no longer applies from this moment, RFC 3339.
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at?: string | null;
+  status?: PriceListStatus;
+  prices?: VariantPriceInput[];
+  configurator_prices?: ConfiguratorPriceInput[];
+}
+
+/** Where a text stands. */
+export type TextStatus = "missing" | "stale" | "translated";
+
+/** One text of one resource in a listed language. */
+export interface TranslationEntry {
+  /**
+   * The kind of resource, for example `product`.
+   * @example "product"
+   */
+  resource: string;
+  /**
+   * The key to put it under.
+   * @example "oak-chair"
+   */
+  key: string;
+  /**
+   * The storefront's code when the page or menu is its own.
+   * @example "trade"
+   */
+  storefront: string | null;
+  /**
+   * Which text of the resource, for example `options.colour.label`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+export interface TranslationEntryList {
+  data: TranslationEntry[];
+  page: PageInfo;
+}
+
+/** One translatable text of a resource. */
+export interface TranslationText {
+  /**
+   * Which text, for example `seo.title`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+/** A resource's texts in one language. */
+export interface Translation {
+  /** @example "product" */
+  resource: string;
+  /** @example "oak-chair" */
+  key: string;
+  /**
+   * BCP 47, as stored.
+   * @example "fr"
+   */
+  locale: string;
+  /** Every translatable path of the resource, translated or not, by path. */
+  texts: TranslationText[];
+}
+
+/** The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`. */
+export interface TranslationInput {
+  /**
+   * Path to translated text, for example `title`.
+   * @example {"title":"Chaise en chêne","options.colour.label":"Couleur"}
+   */
+  fields: Record<string, string>;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

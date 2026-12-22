@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store } from "./types.ts";
+import type { Market, MarketInput, MarketList, PriceListDetail, PriceListInput, PriceListSummaryList, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -74,6 +74,95 @@ export interface Shop {
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
   };
+  price: {
+    /**
+     * The store's price lists, by code, without their rows.
+     *
+     * `GET /v1/admin/price_lists`. Needs the secret key.
+     */
+    lists_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<PriceListSummaryList>;
+    /**
+     * One price list with its companies and every row.
+     *
+     * `GET /v1/admin/price_lists/{code}`. Needs the secret key.
+     * @param code the list's code.
+     */
+    lists_get(code: string, options?: CallOptions): Promise<PriceListDetail>;
+    /**
+     * Creates or replaces a price list: the companies and rows in the body are all it has after.
+     * Idempotent; the same body twice changes nothing.
+     * A row naming an unknown SKU, configurator or company, or two rows for one SKU, currency and
+     * quantity, is refused with its path.
+     *
+     * `PUT /v1/admin/price_lists/{code}`. Needs the secret key.
+     * @param code the list's code.
+     * Refuses: ``invalid_input`` (undefined undefined). undefined
+     */
+    lists_put(code: string, body: PriceListInput, options?: CallOptions): Promise<PriceListDetail>;
+    /**
+     * Removes a price list and its rows.
+     *
+     * `DELETE /v1/admin/price_lists/{code}`. Needs the secret key.
+     * @param code the list's code.
+     */
+    lists_delete(code: string, options?: CallOptions): Promise<void>;
+  };
+  translations: {
+    /**
+     * The texts of every resource in one language, with what each still needs. By default the
+     * missing and the stale ones, ordered by resource, key and path.
+     *
+     * `GET /v1/admin/translations`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query: {
+      /** the language, for example `fr` or `fr-CA`. */
+      locale: string;
+      /** only `missing`, `stale` or `translated` texts. */
+      status?: string;
+      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront. */
+      resource?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<TranslationEntryList>;
+    /**
+     * Every translatable path of one resource, with its source text and translation.
+     *
+     * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(resource: string, key: string, locale: string, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+    /**
+     * Replaces the translation of one resource in one language. Idempotent. A path left out is no
+     * longer translated; an empty `fields` removes the translation. Each text is taken as made from
+     * the source text of this moment. The store's own language is refused: change the resource.
+     *
+     * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key as in `translations.get`.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    put(resource: string, key: string, locale: string, body: TranslationInput, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -89,5 +178,16 @@ export const operations: Record<string, Record<string, Operation>> = {
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+  },
+  price: {
+    lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
+    lists_get: {"method":"GET","path":"/v1/admin/price_lists/{code}"},
+    lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
+    lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},
+  },
+  translations: {
+    list: {"method":"GET","path":"/v1/admin/translations","query":true},
+    get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
+    put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true},
   },
 };
