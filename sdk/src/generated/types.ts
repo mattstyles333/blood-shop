@@ -44,41 +44,27 @@ export interface Problem {
   request_id: string;
 }
 
+/** How to reach the store (contract section 19, Store). */
 export interface Contact {
-  /**
-   * Where shoppers write.
-   * Format: email.
-   * @example "hello@example.com"
-   */
+  /** Where shoppers write. */
   email: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** When someone answers, as it should be shown. */
+  hours: string | null;
+  /** Postal address as one line. */
   address: string | null;
 }
 
+/** How to reach the store (contract section 19, Store). */
 export interface ContactInput {
-  /**
-   * Where shoppers write.
-   * Format: email.
-   * @example "hello@example.com"
-   */
+  /** Where shoppers write. */
   email?: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone?: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** When someone answers, as it should be shown. */
+  hours?: string | null;
+  /** Postal address as one line. */
   address?: string | null;
 }
 
@@ -159,7 +145,10 @@ export interface Store {
    * @example {"accent":"#0a6c5b"}
    */
   brand: JsonValue;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact: Contact;
   /** Terms, returns, privacy and the like. */
   policies: Policy[];
@@ -239,7 +228,10 @@ export interface Settings {
    * @example "Example Shop"
    */
   name: string;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact: Contact;
   /** Terms, returns, privacy and the like. */
   policies: Policy[];
@@ -262,7 +254,10 @@ export interface SettingsInput {
    * @example "Example Shop"
    */
   name: string;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact?: ContactInput;
   /** Terms, returns, privacy and the like. */
   policies?: Policy[];
