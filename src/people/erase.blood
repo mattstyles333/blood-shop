@@ -23,6 +23,12 @@ priv fn hold_records(store: str, customer: str, email: str) -> Theirs needs { sq
     Theirs { quotes: q, carts: c, orders: o }
 }
 
+priv fn refuse_open_orders(store: str, customer: str, email: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let open = sql"select exists (select 1 from orders where store_id = $store and status not in ('completed', 'cancelled')
+            and (customer_id = $customer or (customer_id is null and email = ${email}::citext)))".scalar<bool>()?
+    if open { fail kit.refuse("open_orders", "An order is not finished yet.") }
+}
+
 /// Erases a customer inside the caller's transaction and returns the store credit given up. An
 /// order keeps its number, lines, amounts, the buyer's name and billing address, and the country
 /// and region it was sent to. A customer already erased is left as it is.
@@ -37,14 +43,15 @@ pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Vec<credit.Stor
         let email = sql"select email::text from customer where store_id = $store and id = $customer".scalar<str>()?
         lock_email(store, email)?
         let theirs = hold_records(store, customer, email)?
-        let open = sql"select exists (select 1 from orders where store_id = $store and status not in ('completed', 'cancelled')
-                and id = any(string_to_array(${theirs.orders}, ',')))".scalar<bool>()?
-        if open { fail kit.refuse("open_orders", "An order is not finished yet.") }
+        refuse_open_orders(store, customer, email)?
         // Before the address is emptied: the invites to it are found by it.
         company.leave_companies(store, customer)?
         if credit.left(store, customer)?.len() > 0u64 && !forfeit_credit {
             fail kit.refuse("credit_left", "Store credit is left: send forfeit_credit to give it up.")
         }
+        // Again, with the customer's row held by `credit.left`: a cart checked out since the first
+        // look would leave a deleted customer with an order whose credit can never go back.
+        refuse_open_orders(store, customer, email)?
         let given_up = credit.forfeit(store, customer)?
         take_guest_records(store, customer, theirs)?
         files.erase_customer(customer)?
