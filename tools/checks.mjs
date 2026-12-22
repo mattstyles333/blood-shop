@@ -5,6 +5,11 @@ export function checkDocument(doc, problemSource) {
   const problems = [];
   for (const [path, item] of Object.entries(doc.paths)) {
     for (const [method, op] of Object.entries(item)) {
+      for (const code of op["x-problem-codes"] ?? []) {
+        if (!doc["x-problem-codes"][code]) {
+          problems.push(`${method.toUpperCase()} ${path}: \`Refuses: ${code}\` is not a code of src/kit/problem.blood`);
+        }
+      }
       const bodies = [op.requestBody, ...Object.values(op.responses)];
       for (const body of bodies) {
         const json = body?.content?.["application/json"];

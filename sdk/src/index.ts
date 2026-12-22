@@ -13,10 +13,10 @@
 import { operations, type Shop } from "./generated/operations.ts";
 import type { ShopOptions } from "./options.ts";
 import { call } from "./request.ts";
-import { memoryStorage } from "./tokens.ts";
+import { defaultStorage } from "./tokens.ts";
 
 export function createShop(options: ShopOptions): Shop {
-  const storage = options.storage ?? memoryStorage();
+  const storage = options.storage ?? defaultStorage();
   const shop: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>> = {};
   for (const [group, members] of Object.entries(operations)) {
     const made: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
@@ -33,4 +33,5 @@ export type { Shop } from "./generated/operations.ts";
 export type * from "./generated/types.ts";
 export type { CallOptions, ShopOptions } from "./options.ts";
 export { ShopProblem } from "./problem.ts";
+export { type CookieOptions, type CookieStorage, cookieStorage } from "./cookies.ts";
 export { memoryStorage, type TokenKind, type TokenStorage, webStorage } from "./tokens.ts";

@@ -10,6 +10,8 @@ export function typeOf(schema, used = new Set()) {
   }
   if (schema.allOf) return schema.allOf.map((part) => typeOf(part, used)).join(" & ");
   if (schema.anyOf || schema.oneOf) return [...new Set((schema.anyOf ?? schema.oneOf).map((part) => typeOf(part, used)))].join(" | ");
+  if (schema.const !== undefined) return JSON.stringify(schema.const);
+  if (schema.prefixItems) return `[${schema.prefixItems.map((part) => typeOf(part, used)).join(", ")}]`;
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(" | ");
   switch (schema.type) {
     case "null":

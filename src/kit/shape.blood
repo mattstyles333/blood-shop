@@ -79,6 +79,19 @@ impl<T: Shape> Shape for Option<T> {
     }
 }
 
+impl<T: Shape> Shape for Map<str, T> {
+    fn shape(mut seen: Vec<str>) -> SchemaNode {
+        let n = Shape.shape<T>(mut seen)
+        // No target: the keys are free, so the unknown-field check stops here.
+        SchemaNode { json: "{\"type\":\"object\",\"additionalProperties\":${n.json}}", defs: n.defs.clone() }
+    }
+}
+
+/// `@http.request`: nothing of it is documented.
+impl Shape for http.Request {
+    fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{}") }
+}
+
 /// The schema of `T`.
 pub fn shape_of<T: Shape>() -> SchemaNode {
     let seen: Vec<str> = []
@@ -210,6 +223,63 @@ pub fn schema_enum(name: str, doc: str, wire: Vec<str>) -> SchemaNode {
         defs: [SchemaDef { name: name.clone(), json: "{\"type\":\"string\"$about,\"enum\":[$values]}", props: [] }],
     }
 }
+
+// Unions, for a type whose JSON is one of several shapes: hand-write its `Shape` with these.
+// docs/kit.md has an example. The unknown-field check does not look inside a union.
+
+/// A `$$ref` to the union `name`, for where a union holds itself.
+pub fn union_ref(name: str) -> SchemaNode {
+    SchemaNode { json: "{\"$$ref\":\"#/components/schemas/$name\"}" }
+}
+
+/// Registers the union `name`. A value must match exactly one branch. `example` is JSON text.
+pub fn union_schema(name: str, doc: str, example: str, move branches: Vec<SchemaNode>) -> SchemaNode {
+    let all: str = ""
+    let defs: Vec<SchemaDef> = []
+    for b in branches {
+        if all.len() > 0u64 { all.push(",") }
+        all.push(b.json)
+        for d in b.defs { defs.push(d.clone()) }
+    }
+    let about: str = if doc.len() > 0u64 { "\"description\":${std.json.encode(doc)}," } else { "" }
+    let sample: str = if example.len() > 0u64 { ",\"example\":$example" } else { "" }
+    defs.push(SchemaDef { name: name.clone(), json: "{$about\"oneOf\":[$all]$sample}", props: [] })
+    let out = union_ref(name)
+    out.defs = defs
+    out
+}
+
+/// An object with exactly these keys, all of them required.
+pub fn object_schema(move keys: Vec<(str, SchemaNode)>) -> SchemaNode {
+    let body: str = ""
+    let names: str = ""
+    let defs: Vec<SchemaDef> = []
+    for (key, node) in keys {
+        if body.len() > 0u64 {
+            body.push(",")
+            names.push(",")
+        }
+        body.push("${std.json.encode(key)}:${node.json}")
+        names.push(std.json.encode(key))
+        for d in node.defs { defs.push(d.clone()) }
+    }
+    SchemaNode { json: "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{$body},\"required\":[$names]}", defs }
+}
+
+/// A list of fixed length, one schema per place: `["step","option"]`.
+pub fn tuple_schema(move items: Vec<SchemaNode>) -> SchemaNode {
+    let all: str = ""
+    let defs: Vec<SchemaDef> = []
+    for n in items {
+        if all.len() > 0u64 { all.push(",") }
+        all.push(n.json)
+        for d in n.defs { defs.push(d.clone()) }
+    }
+    SchemaNode { json: "{\"type\":\"array\",\"prefixItems\":[$all],\"minItems\":${items.len()},\"maxItems\":${items.len()}}", defs }
+}
+
+/// Exactly this value, given as JSON text: `literal_schema("true")`.
+pub fn literal_schema(json: str) -> SchemaNode { plain_schema("{\"const\":$json}") }
 
 priv fn keywords(attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
     let out: str = ""

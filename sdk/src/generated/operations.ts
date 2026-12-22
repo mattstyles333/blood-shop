@@ -4,7 +4,17 @@ import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
 import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store } from "./types.ts";
 
-/** Every operation of the server, grouped as its operation ID: `shop.store.get()`. */
+/**
+ * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
+ *
+ * Any operation can also be refused with:
+ * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+ * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
+ * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+ * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+ * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+ * Refuses: `internal` (500 Internal error). Retry. If it happens again, quote the request_id.
+ */
 export interface Shop {
   store: {
     /**
