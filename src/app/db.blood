@@ -1,0 +1,113 @@
+/// The database connections of the worker threads.
+///
+/// Each worker has a small pool of its own and a request holds one for its whole life, so the
+/// pool's "last server error" is this request's. Every new backend gets the three timeouts.
+namespace app
+
+/// Connections per worker: a transaction, and one read beside it.
+priv const PER_SLOT: u64 = 2u64
+
+pub struct Slots {
+    pub pools: Vec<sql.pg.Pool>,
+    /// The `set` statements a new backend runs.
+    pub settings: str,
+    pub free: std.sync.Mutex<Vec<u64>>,
+    /// Per slot, how many connections its pool had opened when they last got their settings.
+    pub settled: std.sync.Mutex<Vec<u64>>,
+}
+
+pub fn open_slots(config: Config) -> Slots needs { std.sys.Net, std.sys.Poll } fails { Stop } {
+    let pools: Vec<sql.pg.Pool> = []
+    let free: Vec<u64> = []
+    let settled: Vec<u64> = []
+    for i in 0u64..config.workers {
+        match (try open_pool(config, PER_SLOT)) {
+            .Ok(pool) => pools.push(move pool),
+            .Err(stop) => {
+                close_pools(move pools)
+                fail stop
+            },
+        }
+        free.push(i)
+        settled.push(0u64)
+    }
+    Slots {
+        pools,
+        settings: "set statement_timeout = ${config.statement_timeout_ms}; set lock_timeout = ${config.lock_timeout_ms}; set idle_in_transaction_session_timeout = ${config.idle_tx_timeout_ms}",
+        free: std.sync.Mutex.new(free),
+        settled: std.sync.Mutex.new(settled),
+    }
+}
+
+pub fn close_pools(move pools: Vec<sql.pg.Pool>) needs { std.sys.Net, std.sys.Poll } {
+    for pool in move pools { pool.close() }
+}
+
+/// Closes every connection.
+pub fn close_slots(move slots: Slots) needs { std.sys.Net, std.sys.Poll } {
+    let Slots { pools, settings: _, free, settled } = move slots
+    let _ = std.sync.Mutex.into_inner<Vec<u64>>(move free)
+    let _ = std.sync.Mutex.into_inner<Vec<u64>>(move settled)
+    close_pools(move pools)
+}
+
+/// A free pool's number. There are as many as workers, so one is always free.
+pub fn take_slot(slots: Slots) -> u64 {
+    let out: u64 = 0u64
+    std.sync.Mutex.with<Vec<u64>, ()>(slots.free, |mut free: Vec<u64>| { out = (try free.pop()).ok() ?? 0u64 })
+    out
+}
+
+pub fn give_slot(slots: Slots, slot: u64) {
+    std.sync.Mutex.with<Vec<u64>, ()>(slots.free, |mut free: Vec<u64>| { free.push(slot) })
+}
+
+priv fn settled_at(slots: Slots, slot: u64) -> u64 {
+    let out: u64 = 0u64
+    std.sync.Mutex.with<Vec<u64>, ()>(slots.settled, |mut held: Vec<u64>| { out = held[slot] })
+    out
+}
+
+priv fn mark_settled(slots: Slots, slot: u64, made: u64) {
+    std.sync.Mutex.with<Vec<u64>, ()>(slots.settled, |mut held: Vec<u64>| { held[slot] = made })
+}
+
+priv fn set_timeouts(slots: Slots, mut lease: sql.pg.Lease) -> bool needs { std.sys.Net, std.sys.Poll } {
+    try {
+        let _ = lease.conn.simple_query(slots.settings)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+/// Opens the slot's connections and gives new ones their settings. False when the database is
+/// not to be had.
+pub fn ready_slot(slots: Slots, slot: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let pool = slots.pools[slot]
+    try {
+        let first = pool.acquire()?
+        let second = match (try pool.acquire()) {
+            .Ok(lease) => move lease,
+            .Err(e) => {
+                pool.release(move first)
+                fail e
+            },
+        }
+        // The pool counts every connection it opens, and both of them are in hand here.
+        let made = pool.stats().misses
+        if made == settled_at(slots, slot) {
+            pool.release(move first)
+            pool.release(move second)
+            return true
+        }
+        let a = set_timeouts(slots, mut first)
+        let b = set_timeouts(slots, mut second)
+        if a { pool.release(move first) } else { pool.discard(move first) }
+        if b { pool.release(move second) } else { pool.discard(move second) }
+        if a && b { mark_settled(slots, slot, made) }
+        a && b
+    } catch {
+        _ => false,
+    }
+}

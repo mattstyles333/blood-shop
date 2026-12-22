@@ -1,0 +1,164 @@
+/// Puts many services behind one router. A domain's `mount` calls `kit.serve` once.
+///
+/// The domains are walked once at start, to build the routes, and once per request, to reach the
+/// one service that answers it. The server (`app/server.blood`) adds the worker thread, the
+/// body checks and the transaction.
+namespace kit
+
+/// The largest request body an operation accepts unless it says `max_body:`.
+pub const MAX_BODY: u64 = 1048576u64
+
+/// One mounted operation.
+pub struct Route {
+    /// For example `store.get`.
+    pub operation: str,
+    pub ep: http.EndpointContract,
+    pub doc: kit.OpDoc,
+    /// The server opens no transaction; the handler uses `kit.tx`.
+    pub own_tx: bool,
+    /// Which `kit.serve` call mounted it, and that service's first route ID.
+    pub service: u32,
+    pub base: u32,
+}
+
+/// Carries either the collection of routes (at start) or one request (in a worker).
+pub struct Walk {
+    pub routes: Vec<Route> = [],
+    /// Why the server must not start.
+    pub faults: Vec<str> = [],
+    /// `kit.serve` calls so far in this walk.
+    pub services: u32 = 0u32,
+    /// The request to answer; empty while collecting.
+    pub req: Option<http.Request> = .None,
+    /// The service that answers it, and its first route ID.
+    pub service: u32 = 0u32,
+    pub base: u32 = 0u32,
+    pub response: Option<http.Response> = .None,
+}
+
+pub fn operation_id(name: str) -> str {
+    match (try name.find("_")).ok() {
+        .Some(at) => {
+            let bytes: [u8] = name
+            let head: str = std.bytes.to_str(bytes[0u64..at]) ?? ""
+            let tail: str = std.bytes.to_str(bytes[at + 1u64..bytes.len]) ?? ""
+            "$head.$tail"
+        },
+        .None => name.clone(),
+    }
+}
+
+/// Mounts one service. `contract` and `docs` are only called at start; `run` provides the
+/// implementation and calls its `handle`. `own_tx` names the functions that manage their own
+/// transactions (see docs/kit.md).
+pub fn serve<R: http.ApiTable>(
+    mut w: Walk,
+    contract: || -> http.ApiContract from { contract },
+    docs: || -> Vec<kit.OpDoc> from { docs },
+    own_tx: Vec<str>,
+    run: |mut http.At<R>| -> http.Response from { run },
+) {
+    let mine = w.services
+    w.services = mine + 1u32
+    let .Some(req) = w.req.take() else {
+        collect(mut w, mine, contract(), docs(), own_tx)
+        return
+    }
+    if mine != w.service {
+        w.req = .Some(req)
+        return
+    }
+    let (table, _) = http.internal.layout_mount<R>(w.base, 0u8)
+    let at = http.At.new(move req, move table)
+    let res: http.Response = run(mut at)
+    w.response = .Some(res)
+    w.req = .Some(http.At.into_request(move at))
+}
+
+priv fn collect(mut w: Walk, service: u32, contract: http.ApiContract, docs: Vec<kit.OpDoc>, own_tx: Vec<str>) {
+    for name in own_tx {
+        let found = false
+        for ep in contract.endpoints {
+            if ep.operation == name { found = true }
+        }
+        if !found { w.faults.push("own_tx names `$name`, which the service does not have") }
+    }
+    let base = w.routes.len().to_u32()
+    let i: u64 = 0u64
+    for ep in contract.endpoints {
+        w.routes.push(Route {
+            operation: operation_id(ep.operation),
+            ep: ep.clone(),
+            doc: docs[i].clone(),
+            own_tx: own_tx.contains(ep.operation),
+            service,
+            base,
+        })
+        i += 1u64
+    }
+}
+
+/// What a JSON body is checked against before the handler runs.
+pub struct BodyCheck {
+    /// Component name of the body; empty when it is free-form.
+    pub target: str,
+    pub defs: Vec<kit.SchemaDef>,
+}
+
+/// The check of a route, if it takes a JSON body.
+pub fn body_check(route: Route) -> Option<BodyCheck> {
+    for p in route.ep.params {
+        if !(p.location is http.ParamIn.Body) { continue }
+        for d in route.doc.params {
+            if d.name == p.name { return .Some(BodyCheck { target: d.node.target.clone(), defs: d.node.defs.clone() }) }
+        }
+    }
+    .None
+}
+
+/// The refusal of a body that is not JSON (400) or has a field the type lacks (422).
+pub fn check_body(body: [u8], check: BodyCheck) -> Option<http.Response> {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else {
+        return .Some(kit.problem_response(kit.problem("bad_request", "The body is not valid JSON.")))
+    }
+    let found: Vec<kit.FieldError> = []
+    walk_value(value, check.target, check.defs, "", mut found)
+    if found.len() == 0u64 { return .None }
+    let problem = kit.problem("unknown_field", "The body has a field this operation does not take.")
+    for f in found { problem.fields.push(f.clone()) }
+    .Some(kit.problem_response(problem))
+}
+
+priv fn walk_value(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>, path: str, mut found: Vec<kit.FieldError>) {
+    if target.len() == 0u64 || found.len() >= 20u64 { return }
+    match value {
+        std.json.Value.List { items } => {
+            for i in 0u64..items.len() {
+                walk_value(items[i], target, defs, "$path[$i]", mut found)
+            }
+        },
+        std.json.Value.Object { keys, values } => {
+            for def in defs {
+                if def.name != target { continue }
+                for i in 0u64..keys.len() {
+                    let at: str = if path.len() == 0u64 { keys[i].clone() } else { "$path.${keys[i]}" }
+                    let known = false
+                    for prop in def.props {
+                        if prop.key == keys[i] {
+                            known = true
+                            walk_value(values[i], prop.target, defs, at, mut found)
+                        }
+                    }
+                    if !known { found.push(kit.field_error(at, "unknown_field", "Not a field of $target.")) }
+                }
+                return
+            }
+        },
+        _ => (),
+    }
+}

@@ -1,0 +1,44 @@
+/// Transactions for operations named in `own_tx`.
+namespace kit
+
+/// Runs `body` in one transaction: commits on `.Ok`, rolls back on `.Err`. After a deadlock or
+/// serialisation failure it runs `body` again, up to 3 times; then it answers 503.
+///
+/// Write it as `kit.tx { tx => try my_step(tx, ..) }?`. The step is a named function that does
+/// its work inside `provide { sql.InTx(tx) } { .. }` (without that line each statement commits on
+/// its own) and turns `sql.Error` into an answer with `kit.db_error`, as a handler does. It may
+/// run more than once, so it must only touch the database.
+pub fn tx<T>(
+    body: |u64| -> Result<T, http.Answered> from { body },
+) -> T needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let left: u64 = 3u64
+    loop {
+        kit.Ctx.clear_busy()
+        let tx = match (try sql.Db.begin(sql.TxMode.Immediate)) {
+            .Ok(id) => id,
+            .Err(e) => fail db_error(e),
+        }
+        let done = false
+        defer {
+            if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        match body(tx) {
+            .Ok(out) => {
+                match (try sql.Db.commit(tx)) {
+                    .Ok(_) => {
+                        done = true
+                        return out
+                    },
+                    .Err(e) => {
+                        let answered = db_error(e)
+                        if left == 0u64 || !kit.Ctx.was_busy() { fail answered }
+                    },
+                }
+            },
+            .Err(answered) => {
+                if left == 0u64 || !kit.Ctx.was_busy() { fail answered }
+            },
+        }
+        left -= 1u64
+    }
+}
