@@ -277,6 +277,29 @@ When a `try` block both refuses and queries, pass the refusal through:
 
 ## Types
 
+### Examples and the SDK
+
+`/openapi.json` has one request and one response example per operation, composed from the
+`example` of each field. So give every plain string field one, and any value that would otherwise
+read as `1` or `false`. For a field that is not a string, write JSON text:
+
+```blood
+    @kit.Shape(example: "Call back on Monday")
+    pub text: str,
+    @kit.Shape(example: "[\"GB\"]")
+    pub countries: Vec<str>,
+    @kit.Shape(example: "1999")
+    pub amount: i64,
+```
+
+A time is `format: "date-time"` on a `str`. A nullable field without an example shows `null`.
+A type that is both read and sent, with defaults or `Option`s, is listed as `Name` (responses,
+every field) and `NameInput` (requests).
+
+After changing an operation or a type run `tools/generate.sh` and commit `sdk/`. The push hook
+refuses stale files, a field with no example, and a new code missing from `kit.code_names`.
+Which key and tokens an operation takes follows from its path (`src/app/security.blood`).
+
 `@derive(kit.Shape)` takes structs and enums without fields. A type may contain itself. Field names are the wire names. A
 field with a default, or an `Option`, may be left out of a request. Field attributes:
 `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
