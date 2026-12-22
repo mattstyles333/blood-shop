@@ -289,6 +289,112 @@ Entries of one account are serialised by its row lock: a second spend waits, the
 balance. The checks bind the insert of an entry. A `store_credit` payment and a credited refund
 stay as they were, but the order is not checked again if it changes afterwards.
 
+### Using it (`src/credit`)
+
+Only `credit.lock(store, customer, currency)` and `credit.lock_order(store, order)` give a
+`LockedAccount`, and `spend`, `give_back` and `issue_from_refund` take one. It works only in the
+transaction that locked it. They write the payment or refund row, the credit entry and that row's
+own ledger entry (`payment` or `refund`); `charge`, `credit_note`, order statuses and events are
+the caller's. A failure ends the transaction (or rolls back to a savepoint). `available` reads
+without a lock, for the cart view. Lock order: quote, cart, order, payment, company, credit
+account, discounts, codes, stock.
+
+**1. Paying with credit, in part or in full** (checkout, `orders.pay`, `quotes.accept`):
+
+1. Lock the cart; insert the order and lines (`orders.pay`: `lock_order` instead of step 2).
+2. `held = credit.lock(..)`, then count discounts and reserve stock.
+3. `t = engine.split_tender(owed, credit.locked_balance(held), smallest)`; compare `t.due` with
+   `expected_due`. Write the `charge` entry.
+4. `t.applied > 0`: `credit.spend(held, order, t.applied)` inserts the `store_credit` payment
+   (`paid`), the `spend` and the `payment` entry. At 0 do not call.
+5. `t.due == 0`: order `confirmed`, `paid`, no provider. Else insert the provider payment for
+   `t.due`, commit, then call the provider.
+
+```text
+in full, order 800   before: pending_payment unpaid, balance 1000
+                     after:  confirmed paid, balance 200, payments store_credit:800,
+                             entries spend:800, ledger charge:800 payment:800
+in part, order 1000  before: pending_payment unpaid, balance 200
+                     after:  pending_payment, balance 0, payments store_credit:200,
+                             ledger charge:1000 payment:200
+  provider takes 800 after:  confirmed paid, payments store_credit:200 test:800
+```
+
+**2. A refund** (`to: store_credit`; the `original` credit part is the same `give_back`):
+
+1. `held = credit.lock_order(store, order)`: order, its payments, account.
+2. Per part, all under one key: provider or `manual` money `credit.issue_from_refund(held,
+   payment, amount, key, reason, actor)`; spent credit `credit.give_back(..)`. Each inserts the
+   `done` refund, the `refund` entry, then the `issue` or `return`.
+3. Write `credit_note` entries and the order's `refunded_total` and `payment_status`.
+
+A `manual` refund that staff sent is instead a `done` row with `sent_at`, written without this
+module. One or the other: neither, or both, is refused by the database.
+
+```text
+order 1000 = 200 credit + 800 card; refund 500 of the card to credit and 200 of credit
+  before: balance 0,   ledger charge:1000 payment:200 payment:800
+  after:  balance 700, refunds 500:done 200:done, entries issue:500 return:200,
+          ledger .. refund:500 refund:200
+```
+
+**3. An expired (or cancelled) order:**
+
+1. Close the live payment at the provider (outside any transaction).
+2. `held = credit.lock_order(..)`; recheck the order; set it `cancelled`; write the
+   `credit_note`.
+3. `credit.give_back(held, payment, amount, "expiry", ..)` per `store_credit` payment that is
+   not yet given back; then stock, discount uses, the cart.
+
+```text
+order 900, 700 of it credit, unpaid
+  before: pending_payment, balance 0,   payments store_credit:700, ledger charge:900 payment:700
+  after:  cancelled,       balance 700, refunds 700:done, entries return:700,
+          ledger .. credit_note:900 refund:700
+```
+
+**4. A late payment** (the provider's 200 is already recorded as `paid`):
+
+1. `held = credit.lock_order(..)`; recheck that the order may revive; savepoint.
+2. Order `confirmed`, `cancelled_at` cleared (`spend` refuses a cancelled order); the `charge`
+   again; stock and discount uses.
+3. `credit.spend(held, order, amount)`: a new `store_credit` payment. Check
+   `locked_balance(held) >= amount` first; if not, roll the revival back and set
+   `hold = late_payment`.
+
+```text
+  before: cancelled, balance 700, payments store_credit:700 test:200, refunds 700:done
+  after:  confirmed paid, balance 0, payments .. store_credit:700, entries spend:700,
+          ledger .. charge:900 payment:700
+  credit gone meanwhile: spend refuses (409 conflict), the order stays cancelled, nothing written
+```
+
+### A customer who leaves (`me.delete`, admin erase)
+
+In the deleting transaction: `credit.left(store, customer)` and, when it gives something and
+`forfeit_credit` is not true, 409 `credit_left`; else `credit.forfeit(store, customer)` (a
+`remove` per currency); then mark the customer `deleted`. Both hold the customer row `FOR NO KEY
+UPDATE`, which every `lock` waits for (`FOR SHARE`), so no credit arrives in between.
+
+An open order that holds spent credit is 409 `open_orders`. **Credit that would come back after
+the deletion cannot:** `lock` and `lock_order` refuse a deleted customer. For a refund of a
+finished order, the card or `manual` part can still go `to: original`; the part paid with credit
+cannot be refunded in the system (the database refuses a `done` refund of it without its
+`return`), so staff settle it outside or not at all. A late payment cannot take credit again and
+ends as `late_payment`.
+
+### The check that everything adds up
+
+No row is the pass.
+
+```sql
+SELECT a.store_id, a.id, a.balance,
+    coalesce(sum(CASE WHEN e.kind IN ('issue', 'return') THEN e.amount ELSE -e.amount END), 0) AS entries
+FROM credit_account a LEFT JOIN credit_entry e ON e.store_id = a.store_id AND e.account_id = a.id
+GROUP BY a.store_id, a.id, a.balance
+HAVING a.balance <> coalesce(sum(CASE WHEN e.kind IN ('issue', 'return') THEN e.amount ELSE -e.amount END), 0);
+```
+
 ## What the database does not hold
 
 A request that writes a `refund` sets `leased_until` in the insert, so the runner does not look it

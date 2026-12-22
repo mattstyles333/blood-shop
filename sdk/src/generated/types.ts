@@ -278,91 +278,151 @@ export interface SettingsInput {
   checkout?: JsonValue;
 }
 
-/** Where a text stands. */
-export type TextStatus = "missing" | "stale" | "translated";
-
-/** One text of one resource in a listed language. */
-export interface TranslationEntry {
+/** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */
+export interface Money {
   /**
-   * The kind of resource, for example `product`.
-   * @example "product"
+   * Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
+   * @example 1999
    */
-  resource: string;
+  amount: number;
   /**
-   * The key to put it under.
-   * @example "oak-chair"
+   * ISO 4217.
+   * @example "GBP"
    */
-  key: string;
+  currency: string;
   /**
-   * The storefront's code when the page or menu is its own.
-   * @example "trade"
+   * The amount written for a shopper; show it as it is.
+   * @example "£19.99"
    */
-  storefront: string | null;
-  /**
-   * Which text of the resource, for example `options.colour.label`.
-   * @example "title"
-   */
-  path: string;
-  /**
-   * The text in the store's language.
-   * @example "Oak chair"
-   */
-  source: string;
-  /**
-   * The translation; `null` when missing.
-   * @example "Chaise en chêne"
-   */
-  text: string | null;
-  status: TextStatus;
+  display: string;
 }
 
-export interface TranslationEntryList {
-  data: TranslationEntry[];
+/** What is left in one currency. */
+export interface StoreCreditBalance {
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /** Never below 0. */
+  balance: Money;
+}
+
+/** One movement of credit, as staff see it. Entries never change. */
+export interface StoreCreditEntry {
+  /**
+   * The entry's ID.
+   * @example "cent_0123456789abcdef"
+   */
+  id: string;
+  /**
+   * `issue`, `spend`, `return` or `remove`.
+   * @example "issue"
+   */
+  kind: string;
+  /** Always above 0; `kind` says which way. */
+  amount: Money;
+  /**
+   * Who did it: `staff`, `system` (credit given up on leaving) or a customer's ID.
+   * @example "staff"
+   */
+  actor: string;
+  /**
+   * Why.
+   * @example "Goodwill for a late parcel"
+   */
+  reason: string | null;
+  /**
+   * The `store_credit` payment of a spend.
+   * @example "pay_0123456789abcdef"
+   */
+  payment_id: string | null;
+  /**
+   * The refund of a return, or of credit issued instead of money.
+   * @example "rfd_0123456789abcdef"
+   */
+  refund_id: string | null;
+  /**
+   * When.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface StoreCreditEntryList {
+  data: StoreCreditEntry[];
   page: PageInfo;
 }
 
-/** One translatable text of a resource. */
-export interface TranslationText {
-  /**
-   * Which text, for example `seo.title`.
-   * @example "title"
-   */
-  path: string;
-  /**
-   * The text in the store's language.
-   * @example "Oak chair"
-   */
-  source: string;
-  /**
-   * The translation; `null` when missing.
-   * @example "Chaise en chêne"
-   */
-  text: string | null;
-  status: TextStatus;
+/** A customer's credit, for staff. */
+export interface StoreCreditHistory {
+  /** One per currency the customer ever had. */
+  balances: StoreCreditBalance[];
+  /** Newest first. */
+  entries: StoreCreditEntryList;
 }
 
-/** A resource's texts in one language. */
-export interface Translation {
-  /** @example "product" */
-  resource: string;
-  /** @example "oak-chair" */
-  key: string;
+/** The body of `POST /v1/admin/customers/{id}/credit`. */
+export interface StoreCreditInput {
   /**
-   * BCP 47, as stored.
-   * @example "fr"
+   * ISO 4217.
+   * @example "GBP"
    */
-  locale: string;
-  /** Every translatable path of the resource, translated or not, by path. */
-  texts: TranslationText[];
+  currency: string;
+  /**
+   * Minor units. Above 0 gives credit, below 0 removes it.
+   * @example 500
+   */
+  amount: number;
+  /**
+   * Why, for staff. The customer does not see it.
+   * @example "Goodwill for a late parcel"
+   */
+  reason: string;
 }
 
-/** The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`. */
-export interface TranslationInput {
+/** What an admin change made. */
+export interface StoreCreditChanged {
+  /** The entry written. */
+  entry: StoreCreditEntry;
+  /** The balance in that currency now. */
+  balance: Money;
+}
+
+/** One movement, as its customer sees it. */
+export interface MyStoreCreditEntry {
   /**
-   * Path to translated text, for example `title`.
-   * @example {"title":"Chaise en chêne","options.colour.label":"Couleur"}
+   * The entry's ID.
+   * @example "cent_0123456789abcdef"
    */
-  fields: Record<string, string>;
+  id: string;
+  /**
+   * `issue`, `spend`, `return` or `remove`.
+   * @example "spend"
+   */
+  kind: string;
+  /** Always above 0; `kind` says which way. */
+  amount: Money;
+  /**
+   * When.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00+00:00"
+   */
+  created_at: DateTime;
+}
+
+export interface MyStoreCreditEntryList {
+  data: MyStoreCreditEntry[];
+  page: PageInfo;
+}
+
+/** The signed-in customer's credit. */
+export interface MyStoreCredit {
+  /** One per currency the customer ever had. */
+  balances: StoreCreditBalance[];
+  /** Newest first. */
+  entries: MyStoreCreditEntryList;
 }
 
 /** Every `code` a refusal of this server can carry. */
@@ -377,22 +437,14 @@ export type ProblemCode =
   | "invalid_key"
   /** 403 Forbidden. Use a key or account with the needed scope. */
   | "forbidden"
-  /** 403 Storefront disabled. This site is closed. Use the key of an open storefront. */
-  | "storefront_disabled"
   /** 404 Not found. Check the path and the ID. */
   | "not_found"
   /** 405 Method not allowed. See /openapi.json for the methods of this path. */
   | "method_not_allowed"
   /** 409 Conflict. Read the resource again, then retry. */
   | "conflict"
-  /** 409 Over the credit limit. Pay now instead, or pay what the company owes first. */
-  | "credit_limit"
-  /** 409 Over your order limit. Pay now instead, or ask a company admin. */
-  | "order_limit"
-  /** 409 Not offered. This shop or account does not offer it. */
+  /** 409 Not offered. This is not available here; choose another way. */
   | "not_offered"
-  /** 409 Last admin of a company. Make another member an admin first. */
-  | "last_admin"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
