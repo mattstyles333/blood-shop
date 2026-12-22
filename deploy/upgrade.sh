@@ -9,7 +9,8 @@ running=$(docker compose ps -q app)
 image=$(docker inspect -f '{{.Config.Image}}' "$running")
 previous="${image%:*}:previous"
 
-health_of() { docker inspect -f '{{.State.Health.Status}}' "$1"; }
+# A container that was made but never started has no health yet.
+health_of() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1"; }
 
 # A server's health once it is decided. A crash loop stays `starting`, so 3 restarts end the wait.
 settled() {
