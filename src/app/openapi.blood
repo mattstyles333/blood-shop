@@ -41,6 +41,59 @@ priv fn split_doc(doc: str) -> (str, Vec<(str, str)>) {
     (text, params)
 }
 
+/// Takes the sentence starting `marker` out of an operation's text: `Refuses: a, b.` may run
+/// over several lines, up to the one ending in a full stop. Returns the other text and what
+/// followed the marker, without the stop.
+pub fn take_marked(text: str, marker: str) -> (str, str) {
+    let rest: str = ""
+    let found: str = ""
+    let open = false
+    for line in text.split("\n") {
+        let item: str = line.trim().clone()
+        if !open && !item.starts_with(marker) {
+            if rest.len() > 0u64 { rest.push("\n") }
+            rest.push(line)
+            continue
+        }
+        let part: str = if open { item.clone() } else { item.replace(marker, "").trim().clone() }
+        if found.len() > 0u64 { found.push(" ") }
+        found.push(part)
+        open = !item.ends_with(".")
+    }
+    let bytes: [u8] = found
+    if found.ends_with(".") { found = (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() }
+    (rest.trim().clone(), found)
+}
+
+/// The codes of a `Refuses:` line, as a JSON list.
+priv fn code_list(listed: str) -> str {
+    let out: str = ""
+    for part in listed.split(",") {
+        let code: str = part.trim().clone()
+        if code.len() == 0u64 { continue }
+        if out.len() > 0u64 { out.push(",") }
+        out.push(quoted(code))
+    }
+    "[$out]"
+}
+
+/// Refusals any operation can answer, listed once for the document. A name not yet in the code
+/// table is left out.
+priv fn common_codes() -> str {
+    let out: str = ""
+    for code in ["bad_request", "invalid_key", "forbidden", "session_ended", "idempotency_in_flight", "rate_limited", "unavailable", "internal"] {
+        if !kit.code_names().contains(code) { continue }
+        if out.len() > 0u64 { out.push(",") }
+        out.push(quoted(code))
+    }
+    "[$out]"
+}
+
+/// The `filter[code]=a,b` query of a list, declared by a `Filters:` line.
+priv fn filter_parameter(about: str) -> str {
+    "{\"name\":\"filter\",\"in\":\"query\",\"required\":false,\"style\":\"deepObject\",\"explode\":true,\"description\":${quoted(about)},\"schema\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+}
+
 priv fn location(at: http.ParamIn) -> str {
     match at {
         http.ParamIn.Path => "path",
@@ -67,7 +120,9 @@ priv fn method_name(method: http.Method) -> str {
 }
 
 priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -> str {
-    let (about, notes) = split_doc(route.doc.doc)
+    let (whole, notes) = split_doc(route.doc.doc)
+    let (unfiltered, filters) = take_marked(whole, "Filters:")
+    let (about, refuses) = take_marked(unfiltered, "Refuses:")
     let lines: Vec<str> = []
     for line in about.split("\n") { lines.push(line.clone()) }
     let summary: str = if lines.len() > 0u64 && lines[0u64].len() > 0u64 { lines[0u64].clone() } else { route.operation.clone() }
@@ -109,12 +164,17 @@ priv fn operation_json(route: kit.Route, all: Vec<Component>, split: Vec<str>) -
         .None => "{\"description\":\"Done, with no body.\"}",
     }
     let refusal: str = "{\"description\":\"Refused.\",\"content\":{\"application/problem+json\":{\"schema\":{\"$$ref\":\"#/components/schemas/Problem\"}}}}"
+    if filters.len() > 0u64 {
+        if params.len() > 0u64 { params.push(",") }
+        params.push(filter_parameter("$filters. Sent as filter[code]=a,b."))
+    }
     let method = method_name(route.ep.method)
     if takes_idempotency_key(method, route.ep.path) {
         if params.len() > 0u64 { params.push(",") }
         params.push(IDEMPOTENCY_PARAMETER)
     }
-    "{\"security\":${security_of(method, route.ep.path)},\"operationId\":${quoted(route.operation)},\"summary\":${quoted(summary)},\"description\":${quoted(about)},\"tags\":[${quoted(tag_of(route.operation))}],\"parameters\":[$params]$body,\"responses\":{\"${route.ep.status}\":$ok,\"4XX\":$refusal,\"default\":$refusal}}"
+    let codes: str = if refuses.len() > 0u64 { "\"x-problem-codes\":${code_list(refuses)}," } else { "" }
+    "{$codes\"security\":${security_of(method, route.ep.path)},\"operationId\":${quoted(route.operation)},\"summary\":${quoted(summary)},\"description\":${quoted(about)},\"tags\":[${quoted(tag_of(route.operation))}],\"parameters\":[$params]$body,\"responses\":{\"${route.ep.status}\":$ok,\"4XX\":$refusal,\"default\":$refusal}}"
 }
 
 /// `{"anyOf":[X,{"type":"null"}]}` back to `X`.
@@ -207,5 +267,5 @@ pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
         if tag_json.len() > 0u64 { tag_json.push(",") }
         tag_json.push("{\"name\":${quoted(tag)},\"description\":${quoted(tag)}}")
     }
-    "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Bloodshop\",\"version\":\"0.1.0\",\"license\":{\"name\":\"Proprietary\",\"identifier\":\"LicenseRef-Proprietary\"}},\"servers\":[{\"url\":\"/\"}],\"tags\":[$tag_json],\"x-problem-codes\":${problem_codes()},\"paths\":{$path_json},\"components\":{\"securitySchemes\":$SCHEMES,\"schemas\":{$schemas}}}"
+    "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Bloodshop\",\"version\":\"0.1.0\",\"license\":{\"name\":\"Proprietary\",\"identifier\":\"LicenseRef-Proprietary\"}},\"servers\":[{\"url\":\"/\"}],\"tags\":[$tag_json],\"x-problem-codes\":${problem_codes()},\"x-common-problem-codes\":${common_codes()},\"paths\":{$path_json},\"components\":{\"securitySchemes\":$SCHEMES,\"schemas\":{$schemas}}}"
 }
