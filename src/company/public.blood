@@ -1,0 +1,162 @@
+/// What other domains call. Company tables are read and written here and nowhere else.
+namespace company
+
+/// A customer's companies, in the shape `companies[]` of `me.get`, every status included, by name.
+pub fn memberships(store: str, customer_id: str) -> Vec<Company> needs { sql.Db } fails { sql.Error } {
+    memberships_of(store, customer_id, "")?
+}
+
+/// Applies for a company account for this customer, from a sign-up form, inside the caller's
+/// transaction. Returns the company ID. Check the form with `application_faults` when it arrives.
+///
+/// A form that names a company the person already belongs to makes nothing new and returns that
+/// one; a rejected company they administer is reopened on its own row. 409 `not_offered` on a
+/// storefront of kind `retail`.
+pub fn apply_from_sign_up(store: str, customer_id: str, input: CompanyApplication) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    need_offered()?
+    let faults = application_faults("sign_up.company.", input)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    match apply_company(store, customer_id, input)? {
+        Applied.New(id) | Applied.Reopened(id) | Applied.Already(id) => id.clone(),
+    }
+}
+
+/// Whether the request's storefront takes applications and offers terms: kind `trade` or `both`.
+pub fn offered() -> bool needs { kit.Ctx } {
+    match kit.Ctx.storefront() {
+        .Some(front) => !(front.kind is kit.StorefrontKind.Retail),
+        .None => false,
+    }
+}
+
+priv fn need_offered() needs { kit.Ctx } fails { http.Answered } {
+    if !offered() { fail kit.refuse("not_offered", "This site does not take company applications.") }
+}
+
+/// What became of an application, with the company ID.
+priv enum Applied {
+    New(str),
+    Reopened(str),
+    Already(str),
+}
+
+@derive(sql.Row)
+priv struct Known {
+    id: str,
+    status: str,
+}
+
+priv fn apply_company(store: str, customer: str, input: CompanyApplication) -> Applied needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let name: str = input.name.trim().clone()
+    let vat: str = (input.vat_number ?? "").clone()
+    let registration: str = (input.registration_number ?? "").clone()
+    try {
+        // Two applications of one person at once must not make two companies.
+        let _ = sql"select id from customer where store_id = $store and id = $customer for no key update".scalar_opt<str>()?
+        let known = sql"select co.id, co.status from company co
+            join company_member cm on cm.store_id = co.store_id and cm.company_id = co.id and cm.customer_id = $customer
+            where co.store_id = $store
+                and (lower(co.name) = lower($name)
+                    or (co.status = 'rejected' and (co.vat_number = nullif($vat, '') or co.registration_number = nullif($registration, ''))))
+                and (co.status <> 'rejected' or cm.role = 'admin')
+            order by (co.status = 'rejected'), co.created_at, co.id
+            limit 1".query_opt<Known>()?
+        if known is .Some(found) {
+            if found.status != "rejected" { return Applied.Already(found.id.clone()) }
+            let _ = sql"update company set name = $name, vat_number = ${input.vat_number}, registration_number = ${input.registration_number},
+                    website = ${input.website}, status = 'applied', updated_at = now()
+                where store_id = $store and id = ${found.id} and status = 'rejected'".exec()?
+            if input.address is .Some(address) { save_address(store, found.id, address)? }
+            kit.emit("company.applied", "company", found.id, kit.empty_object())?
+            return Applied.Reopened(found.id.clone())
+        }
+        let id = sql"insert into company (store_id, name, vat_number, registration_number, website)
+            values ($store, $name, ${input.vat_number}, ${input.registration_number}, ${input.website}) returning id".scalar<str>()?
+        let _ = sql"insert into company_member (store_id, company_id, customer_id, role) values ($store, $id, $customer, 'admin')".exec()?
+        if input.address is .Some(address) { save_address(store, id, address)? }
+        kit.emit("company.applied", "company", id, kit.empty_object())?
+        Applied.New(id)
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The company's own address, replaced as a whole.
+priv fn save_address(store: str, company: str, a: Address) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from address where store_id = $store and company_id = $company".exec()?
+    let _ = sql"insert into address (store_id, company_id, first_name, last_name, company, line1, line2, city, region, postcode, country, phone, is_default_shipping, is_default_billing)
+        values ($store, $company, ${a.first_name}, ${a.last_name}, ${a.company}, ${a.line1}, ${a.line2}, ${a.city}, ${a.r#region}, ${a.postcode}, ${a.country}, ${a.phone}, true, true)".exec()?
+}
+
+@derive(sql.Row)
+priv struct InvitationRow {
+    id: str,
+    company_id: str,
+    company_name: str,
+    role: str,
+    expires_at: str,
+}
+
+/// The invites that wait for this email address: `invites[]` of `auth.sign_in`, and what makes an
+/// address known on an `invite_only` storefront. Call it for an address the caller has proved.
+pub fn invites_for(store: str, email: str) -> Vec<CompanyInvitation> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select i.id, i.company_id, co.name as company_name, i.role, to_jsonb(i.expires_at) #>> '{}' as expires_at
+        from company_invite i join company co on co.store_id = i.store_id and co.id = i.company_id
+        where i.store_id = $store and i.email = ${email}::citext and i.accepted_at is null and i.revoked_at is null and i.expires_at > now()
+        order by i.created_at, i.id".query_as<InvitationRow>()?
+    let out: Vec<CompanyInvitation> = []
+    for r in rows {
+        out.push(CompanyInvitation { id: r.id.clone(), company_id: r.company_id.clone(), company_name: r.company_name.clone(), role: role_named(r.role), expires_at: r.expires_at.clone() })
+    }
+    out
+}
+
+/// Takes a person who is leaving out of every company, inside the caller's transaction
+/// (`me.delete`, and the admin erase). 409 `last_admin` while they are the only admin of an
+/// approved or suspended company that has other members or not. It also closes the invites they
+/// sent, and closes and blanks the invites to their address: call it before the address is emptied.
+pub fn leave_companies(store: str, customer_id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        // In ID order, so that two people leaving at once cannot deadlock.
+        let held = sql"select co.id, co.status from company co
+            join company_member cm on cm.store_id = co.store_id and cm.company_id = co.id and cm.customer_id = $customer_id
+            where co.store_id = $store order by co.id for no key update of co".query_as<Known>()?
+        for row in held {
+            let company = row.id.clone()
+            let stuck = sql"select exists (select 1 from company co
+                    join company_member me on me.store_id = co.store_id and me.company_id = co.id and me.customer_id = $customer_id and me.role = 'admin'
+                    where co.store_id = $store and co.id = $company and co.status in ('approved', 'suspended'))
+                and not exists (select 1 from company_member cm
+                    join customer c on c.store_id = cm.store_id and c.id = cm.customer_id and c.status = 'active'
+                    where cm.store_id = $store and cm.company_id = $company and cm.role = 'admin' and cm.customer_id <> $customer_id)".scalar<bool>()?
+            if stuck { fail kit.refuse("last_admin", "You are the only admin of a company: make another member an admin first.") }
+        }
+        let _ = sql"delete from company_member where store_id = $store and customer_id = $customer_id".exec()?
+        let _ = sql"update company_invite set revoked_at = now()
+            where store_id = $store and invited_by = $customer_id and accepted_at is null and revoked_at is null".exec()?
+        let _ = sql"update company_invite set
+                revoked_at = case when accepted_at is null and revoked_at is null then now() else revoked_at end,
+                email = null
+            where store_id = $store and email = (select email from customer where store_id = $store and id = $customer_id)".exec()?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The company cart rule (contract section 12): the open cart in hand moves to the company only
+/// when it is this person's or nobody's and acts for no company yet. The caller has checked the
+/// `Cart-Token`. True when it moved; `version` is then one higher and `seen_*` are kept.
+pub fn take_cart(store: str, cart_id: str, customer_id: str, company_id: str) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let front: str = match kit.Ctx.storefront() {
+        .Some(f) => f.id.clone(),
+        .None => "",
+    }
+    let moved = sql"update cart set company_id = $company_id, customer_id = $customer_id, version = version + 1, updated_at = now()
+        where store_id = $store and id = $cart_id and storefront_id = $front and status = 'open' and not express
+            and company_id is null and (customer_id is null or customer_id = $customer_id)
+            and exists (select 1 from company_member cm
+                join company co on co.store_id = cm.store_id and co.id = cm.company_id and co.status = 'approved'
+                where cm.store_id = $store and cm.company_id = $company_id and cm.customer_id = $customer_id)".exec()?
+    moved == 1i64
+}

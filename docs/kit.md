@@ -486,6 +486,63 @@ validate, so check the value in `logic`.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
 
+## Companies
+
+`src/company/` owns every company table (`company`, `company_member`, `company_invite`, company
+addresses). Other domains call these, never a query of their own. Every one works inside the
+caller's transaction.
+
+| Call | Gives |
+|---|---|
+| `company.memberships(store, customer_id)` | `Vec<company.Company>`: `companies[]` of `me.get`, every status |
+| `company.apply_from_sign_up(store, customer_id, application)` | the company ID; 409 `not_offered` on a retail storefront |
+| `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
+| `company.offered()` | whether this storefront takes applications |
+| `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
+| `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule, after you checked the `Cart-Token` |
+| `company.leave_companies(store, customer_id)` | `me.delete`: 409 `last_admin`; closes and blanks their invites |
+
+Sign-in (after the code proved the address, `store` from the key):
+
+```blood
+    if sign_up.company is .Some(form) { let _ = company.apply_from_sign_up(store, customer, form)? }
+    let companies = company.memberships(store, customer)?
+    let invites = company.invites_for(store, email)?
+    // The session acts for a company when exactly one membership is approved
+    // (`customer_session.company_id`); then `take_cart` on the cart in hand.
+```
+
+`application` is `company.CompanyApplication { name, vat_number, registration_number, website,
+address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
+contract's `Address`.
+
+### Ordering on account
+
+Lock in this order: quote, cart, order, payment, **company**, credit account, discounts, codes,
+stock. In the transaction that puts an order on account (`carts.checkout`, `quotes.accept`,
+`orders.pay` with `invoice`, admin `confirm`):
+
+```blood
+    // 1. the cart / order / payment locks, then:
+    let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
+    // 2. BEFORE the order's charge entry and `terms_due_at` exist:
+    let terms = company.check_terms(locked, company.Orderer.Buyer(customer), total, currency)?
+    // 3. then, same transaction: the order with `payment_status = 'on_account'`,
+    //    `terms_due_at = now() + terms.days`, its charge entry, then stock.
+```
+
+- `amount` is what this order adds to what is owed, minor units of the order's currency: the total
+  at checkout, acceptance and `confirm`; the ledger's `owed` for `orders.pay`.
+- `confirm` passes `company.Orderer.Confirming(order.customer_id)`.
+- `lock_company` outside a transaction, or a lock kept past it, is refused by `check_terms`
+  (500), so it cannot pass a limit unnoticed.
+- `company.company_exposure(locked)` is what the company owes on account. It counts orders with
+  `terms_due_at` or `payment_status = 'on_account'`, so **set one of them when an order goes on
+  account and never clear `terms_due_at`**.
+- Paying now needs no check: `order_limit` and the credit limit cover orders on account only. That a
+  member with an `order_limit` orders in the company's currency only (contract section 12) is the
+  cart's and checkout's to enforce: `memberships` gives `order_limit` and `currency`.
+
 ## Idempotency keys
 
 The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
