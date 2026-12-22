@@ -190,14 +190,14 @@ The server:
 | `LOCK_TIMEOUT_MS` | `3000` | longest wait for a lock |
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
-| `WEBHOOKS_ENABLED` | `false` | send webhooks |
+| `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | allow real payment providers |
 
-`PUBLIC_URL`, `WEBHOOKS_ENABLED` and `PAYMENTS_LIVE` are passed on, but the server does not read
-them yet: it has no webhooks or live payments.
+`PUBLIC_URL` and `PAYMENTS_LIVE` are passed on, but the server does not read them yet: it has no
+live payments.
 
 Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
-`MIGRATIONS_DIR`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
+`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
 password is made once and is not a setting.
 
 ## What you still do yourself

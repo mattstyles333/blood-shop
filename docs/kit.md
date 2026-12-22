@@ -312,7 +312,7 @@ pub fn expire_carts() -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { 
         let old = sql"select id, store_id from cart where status = 'open' and expires_at < now() limit 100 for no key update skip locked".query_as<OldCart>()?
         for cart in old {
             let _ = sql"update cart set status = 'expired' where store_id = ${cart.store_id} and id = ${cart.id}".exec()?
-            provide { kit.Request(kit.Caller { store_id: .Some(cart.store_id.clone()) }, kit.Held {}) } {
+            provide { kit.Request(kit.Caller { store_id: .Some(cart.store_id.clone()) }, kit.Held {}, "") } {
                 kit.emit("cart.expired", "cart", cart.id, kit.empty_object())?
             }
             count += 1u64
@@ -532,8 +532,4 @@ kit.Ctx.made(id)                                       // in the transaction tha
 
 ### Purge
 
-Rows older than 24 hours are no longer used. The runner (slice d12) deletes them:
-
-```sql
-DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
-```
+Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
