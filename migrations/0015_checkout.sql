@@ -1,0 +1,177 @@
+SET LOCAL lock_timeout = '5s';
+
+-- Orders on a storefront, custom lines, paying in the page, hosted checkout.
+
+ALTER TABLE orders
+    ADD COLUMN storefront_id text,
+    ADD COLUMN locale text,
+    -- The rate of the day of sale, so that reports can add currencies up.
+    ADD COLUMN base_currency text CONSTRAINT orders_base_currency_check CHECK (base_currency ~ '^[A-Z]{3}$'),
+    ADD COLUMN base_rate numeric(20, 10) CONSTRAINT orders_base_rate_check CHECK (base_rate > 0),
+    ADD COLUMN created_at timestamptz,
+    -- Made by an express wallet. Set at insert.
+    ADD COLUMN express boolean NOT NULL DEFAULT false;
+ALTER TABLE orders DISABLE TRIGGER orders_updated_at;
+UPDATE orders o SET storefront_id = c.storefront_id, locale = c.locale,
+        base_currency = o.currency, base_rate = 1, created_at = o.placed_at
+    FROM cart c WHERE c.store_id = o.store_id AND c.id = o.cart_id;
+ALTER TABLE orders ENABLE TRIGGER orders_updated_at;
+ALTER TABLE orders
+    ALTER COLUMN storefront_id SET NOT NULL,
+    ALTER COLUMN locale SET NOT NULL,
+    ALTER COLUMN base_currency SET NOT NULL,
+    ALTER COLUMN base_rate SET NOT NULL,
+    ALTER COLUMN created_at SET DEFAULT now(),
+    ALTER COLUMN created_at SET NOT NULL,
+    -- placed_at is now set by the placing step, not by the insert.
+    ALTER COLUMN placed_at DROP DEFAULT,
+    ALTER COLUMN placed_at DROP NOT NULL,
+    ALTER COLUMN number DROP NOT NULL,
+    ADD CONSTRAINT orders_number_needed_check
+        CHECK (number IS NOT NULL OR status NOT IN ('awaiting_confirmation', 'confirmed', 'completed')),
+    ADD CONSTRAINT orders_storefront_pair_key UNIQUE (store_id, id, storefront_id),
+    ADD CONSTRAINT orders_storefront_fkey FOREIGN KEY (store_id, cart_id, storefront_id)
+        REFERENCES cart (store_id, id, storefront_id);
+CREATE TRIGGER orders_number_fixed BEFORE UPDATE OF number ON orders
+    FOR EACH ROW WHEN (OLD.number IS NOT NULL AND NEW.number IS DISTINCT FROM OLD.number)
+    EXECUTE FUNCTION refuse_fixed('orders_number_fixed');
+CREATE TRIGGER orders_express_fixed BEFORE UPDATE OF express ON orders
+    FOR EACH ROW WHEN (NEW.express IS DISTINCT FROM OLD.express) EXECUTE FUNCTION refuse_fixed('orders_express_fixed');
+
+-- An order is made with its cart's market, currency and company.
+CREATE FUNCTION check_order_place() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.market_code = OLD.market_code AND NEW.currency = OLD.currency
+            AND NEW.company_id IS NOT DISTINCT FROM OLD.company_id
+        THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM cart c JOIN market m ON m.store_id = c.store_id AND m.id = c.market_id
+        WHERE c.store_id = NEW.store_id AND c.id = NEW.cart_id AND m.code = NEW.market_code
+            AND c.currency = NEW.currency AND c.company_id IS NOT DISTINCT FROM NEW.company_id)
+    THEN
+        RAISE EXCEPTION 'an order has the market, currency and company of its cart'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'orders_match_cart';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER orders_place BEFORE INSERT OR UPDATE OF market_code, currency, company_id ON orders
+    FOR EACH ROW EXECUTE FUNCTION check_order_place();
+
+-- Lists show orders with a number and page by (created_at, id); placed_at may be null on one.
+DROP INDEX orders_list_idx, orders_status_idx, orders_customer_idx, orders_company_idx;
+-- Query: admin order list.
+CREATE INDEX orders_list_idx ON orders (store_id, created_at DESC, id DESC) WHERE number IS NOT NULL;
+-- Query: admin order list with include=unplaced.
+CREATE INDEX orders_all_idx ON orders (store_id, created_at DESC, id DESC);
+-- Query: admin order list by status.
+CREATE INDEX orders_status_idx ON orders (store_id, status, created_at DESC, id DESC);
+-- Query: me.orders, company orders, open orders and company credit exposure.
+CREATE INDEX orders_customer_idx ON orders (store_id, customer_id, created_at DESC, id DESC) WHERE customer_id IS NOT NULL;
+CREATE INDEX orders_company_idx ON orders (store_id, company_id, created_at DESC, id DESC) WHERE company_id IS NOT NULL;
+-- Query: reports.sales, by the day the order was placed.
+CREATE INDEX orders_placed_idx ON orders (store_id, placed_at) WHERE placed_at IS NOT NULL;
+
+-- A custom line is one the shop's own server priced: no variant, and nothing reserved. The keys
+-- of stock_movement carry variant_id, which is never null there, so none can name a custom line.
+ALTER TABLE cart_line
+    ADD COLUMN source text NOT NULL DEFAULT 'product' CONSTRAINT cart_line_source_check CHECK (source IN ('product', 'custom')),
+    -- The shop's identifier of a custom line.
+    ADD COLUMN item text,
+    ADD COLUMN valid_until timestamptz,
+    ADD COLUMN custom_unit_amount bigint CONSTRAINT cart_line_custom_unit_check CHECK (custom_unit_amount >= 0),
+    ADD COLUMN custom_compare_at bigint CONSTRAINT cart_line_custom_compare_at_check CHECK (custom_compare_at >= 0),
+    ADD COLUMN max_quantity integer,
+    -- title, tax_class, ships, weight_g, image, url, options, groups, data.
+    ADD COLUMN custom jsonb CONSTRAINT cart_line_custom_check CHECK (custom IS NULL OR (jsonb_typeof(custom) = 'object'
+        AND coalesce(jsonb_typeof(custom -> 'title'), '') = 'string'
+        AND coalesce(jsonb_typeof(custom -> 'tax_class'), '') = 'string')),
+    ALTER COLUMN variant_id DROP NOT NULL,
+    ADD CONSTRAINT cart_line_custom_columns_check CHECK (CASE source
+        WHEN 'custom' THEN num_nonnulls(item, custom, custom_unit_amount) = 3
+            AND variant_id IS NULL AND configurator_version_id IS NULL
+        ELSE variant_id IS NOT NULL
+            AND num_nonnulls(item, custom, custom_unit_amount, custom_compare_at, max_quantity, valid_until) = 0 END),
+    ADD CONSTRAINT cart_line_max_quantity_check CHECK (max_quantity >= 1 AND quantity <= max_quantity);
+CREATE UNIQUE INDEX cart_line_item_key ON cart_line (store_id, cart_id, item) WHERE item IS NOT NULL;
+
+ALTER TABLE order_line
+    ADD COLUMN source text NOT NULL DEFAULT 'product' CONSTRAINT order_line_source_check CHECK (source IN ('product', 'custom')),
+    ADD COLUMN item text,
+    ADD COLUMN custom jsonb CONSTRAINT order_line_custom_check CHECK (jsonb_typeof(custom) = 'object'),
+    -- What the shopper read, when not in the store's language.
+    ADD COLUMN shown jsonb CONSTRAINT order_line_shown_check CHECK (jsonb_typeof(shown) = 'object'),
+    ALTER COLUMN variant_id DROP NOT NULL,
+    ALTER COLUMN sku DROP NOT NULL,
+    ALTER COLUMN handle DROP NOT NULL,
+    ADD CONSTRAINT order_line_custom_columns_check CHECK (CASE source
+        WHEN 'custom' THEN num_nonnulls(variant_id, sku, handle, configurator_version_id) = 0
+            AND num_nonnulls(item, custom) = 2
+        ELSE num_nonnulls(variant_id, sku, handle) = 3 AND num_nonnulls(item, custom) = 0 END);
+
+-- Paying.
+ALTER TABLE payment
+    DROP CONSTRAINT payment_provider_check,
+    ADD CONSTRAINT payment_provider_check CHECK (provider IN ('test', 'stripe', 'revolut', 'manual', 'store_credit')),
+    -- What was used, as the provider reports it.
+    ADD COLUMN method text,
+    -- The runner's: when to read the payment next, and how long a caller's claim lasts.
+    ADD COLUMN next_at timestamptz NOT NULL DEFAULT now() + interval '2 minutes',
+    ADD COLUMN leased_until timestamptz,
+    ADD COLUMN sent_at timestamptz,
+    -- Store credit is taken in the transaction that writes the payment: it is never live.
+    ADD CONSTRAINT payment_store_credit_check CHECK (provider <> 'store_credit'
+        OR (status = 'paid' AND captured_amount = amount AND captured_currency = currency));
+-- Query: the runner reading live payments.
+CREATE INDEX payment_due_idx ON payment (next_at) WHERE status IN ('created', 'requires_action', 'authorised');
+
+-- One request's key may refund both parts of an order: a row per payment.
+ALTER TABLE refund
+    ADD COLUMN sent_at timestamptz,
+    DROP CONSTRAINT refund_idempotency_key_key,
+    ADD CONSTRAINT refund_idempotency_key_key UNIQUE (store_id, payment_id, idempotency_key);
+-- Query: the refunds of an order made under a key (a repeat of the request).
+CREATE INDEX refund_order_key_idx ON refund (store_id, order_id, idempotency_key);
+
+-- The sites registered with a provider for its wallet buttons.
+CREATE TABLE provider_domain (
+    store_id text NOT NULL CONSTRAINT provider_domain_store_fkey REFERENCES store (id),
+    provider text NOT NULL CONSTRAINT provider_domain_provider_check CHECK (provider IN ('test', 'stripe', 'revolut')),
+    host text NOT NULL,
+    status text NOT NULL,
+    checked_at timestamptz,
+    CONSTRAINT provider_domain_pkey PRIMARY KEY (store_id, provider, host)
+);
+
+-- The step from a storefront to the hosted checkout: a code used once, then a cookie.
+CREATE TABLE handoff (
+    id text CONSTRAINT handoff_pkey PRIMARY KEY DEFAULT new_id('hand'),
+    store_id text NOT NULL CONSTRAINT handoff_store_fkey REFERENCES store (id),
+    storefront_id text NOT NULL,
+    cart_id text,
+    order_id text,
+    customer_session_id text,
+    return_url text,
+    code_hash bytea NOT NULL,
+    expires_at timestamptz NOT NULL,
+    used_at timestamptz,
+    ends_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT handoff_code_key UNIQUE (store_id, code_hash),
+    CONSTRAINT handoff_storefront_fkey FOREIGN KEY (store_id, storefront_id) REFERENCES storefront (store_id, id) ON DELETE CASCADE,
+    CONSTRAINT handoff_cart_fkey FOREIGN KEY (store_id, cart_id, storefront_id) REFERENCES cart (store_id, id, storefront_id) ON DELETE CASCADE,
+    CONSTRAINT handoff_order_fkey FOREIGN KEY (store_id, order_id, storefront_id) REFERENCES orders (store_id, id, storefront_id),
+    -- Signing out ends the checkout's cookie with the session.
+    CONSTRAINT handoff_session_fkey FOREIGN KEY (store_id, customer_session_id) REFERENCES customer_session (store_id, id) ON DELETE CASCADE
+);
+CREATE INDEX handoff_cart_idx ON handoff (store_id, cart_id) WHERE cart_id IS NOT NULL;
+CREATE INDEX handoff_order_idx ON handoff (store_id, order_id) WHERE order_id IS NOT NULL;
+CREATE INDEX handoff_session_idx ON handoff (store_id, customer_session_id) WHERE customer_session_id IS NOT NULL;
+-- A used code stays used, and a handoff cannot be given a new one.
+CREATE TRIGGER handoff_used_once BEFORE UPDATE OF used_at, code_hash ON handoff
+    FOR EACH ROW WHEN (NEW.code_hash IS DISTINCT FROM OLD.code_hash
+        OR (OLD.used_at IS NOT NULL AND NEW.used_at IS DISTINCT FROM OLD.used_at))
+    EXECUTE FUNCTION refuse_fixed('handoff_used_once');
