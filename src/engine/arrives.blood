@@ -1,0 +1,167 @@
+/// When a parcel would arrive (contract section 19, "Arrival dates"). Values only: the caller
+/// gives the local date and time of the store's time zone, so a clock change cannot move a date.
+namespace engine
+
+/// A store's working week, `settings.dispatch`. Days are 1 (Monday) to 7 (Sunday).
+pub struct Dispatch {
+    /// `HH:MM`, local: from this time on, today's parcels have left.
+    pub cutoff: str,
+    /// The days parcels leave.
+    pub days: Vec<i64>,
+    /// The days carriers deliver.
+    pub delivery_days: Vec<i64>,
+    /// Dates, `YYYY-MM-DD`, with neither dispatch nor delivery.
+    pub closed: Vec<str>,
+}
+
+/// The two dates of `shipping_options[].arrives`.
+pub struct Arrival {
+    pub from: str,
+    pub to: str,
+}
+
+/// The most days searched for a day to send or deliver on.
+priv const ARRIVAL_SEARCH: i64 = 366
+
+priv fn digits(bytes: [u8], from: u64, count: u64) -> Option<i64> {
+    let n: i64 = 0
+    for i in from..from + count {
+        let c = bytes[i]
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date.
+priv fn days_of(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let in_era = y - era * 400
+    let shifted = if month > 2 { month - 3 } else { month + 9 }
+    let of_year = (153 * shifted + 2) / 5 + day - 1
+    let of_era = in_era * 365 + in_era / 4 - in_era / 100 + of_year
+    era * 146097 + of_era - 719468
+}
+
+priv fn date_text(number: i64) -> str {
+    let z = number + 719468
+    let era = z / 146097
+    let of_era = z - era * 146097
+    let in_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * in_era + in_era / 4 - in_era / 100)
+    let shifted = (5 * of_year + 2) / 153
+    let day = of_year - (153 * shifted + 2) / 5 + 1
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 }
+    let year = in_era + era * 400 + (if month <= 2 { 1 } else { 0 })
+    let m: str = if month < 10 { "0$month" } else { "$month" }
+    let d: str = if day < 10 { "0$day" } else { "$day" }
+    "$year-$m-$d"
+}
+
+/// The day number of `YYYY-MM-DD`; none unless it is a real date from 1900 to 9000.
+priv fn day_number(text: str) -> Option<i64> {
+    let bytes: [u8] = text
+    if bytes.len != 10u64 || bytes[4u64] != '-' || bytes[7u64] != '-' { return .None }
+    let .Some(year) = digits(bytes, 0u64, 4u64) else { return .None }
+    let .Some(month) = digits(bytes, 5u64, 2u64) else { return .None }
+    let .Some(day) = digits(bytes, 8u64, 2u64) else { return .None }
+    if year < 1900 || year > 9000 || month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let number = days_of(year, month, day)
+    // 30 February comes back as a day in March.
+    if date_text(number) != text { return .None }
+    .Some(number)
+}
+
+priv fn time_ok(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len != 5u64 || bytes[2u64] != ':' { return false }
+    let .Some(hour) = digits(bytes, 0u64, 2u64) else { return false }
+    let .Some(minute) = digits(bytes, 3u64, 2u64) else { return false }
+    hour < 24 && minute < 60
+}
+
+priv fn week_ok(days: [i64]) -> bool {
+    if days.len == 0u64 { return false }
+    for i in 0u64..days.len {
+        if days[i] < 1 || days[i] > 7 { return false }
+    }
+    true
+}
+
+/// The names of the fields of `dispatch` that cannot be used; empty when it can.
+pub fn dispatch_faults(dispatch: Dispatch) -> Vec<str> {
+    let faults: Vec<str> = []
+    if !time_ok(dispatch.cutoff) { faults.push("cutoff") }
+    if !week_ok(dispatch.days.view_of()) { faults.push("days") }
+    if !week_ok(dispatch.delivery_days.view_of()) { faults.push("delivery_days") }
+    if dispatch.closed.len() > 1000u64 {
+        faults.push("closed")
+    } else {
+        for date in dispatch.closed {
+            if day_number(date).is_none() {
+                faults.push("closed")
+                break
+            }
+        }
+    }
+    faults
+}
+
+priv fn open_on(number: i64, days: [i64], closed: [str]) -> bool {
+    // 1970-01-01 was a Thursday, day 4.
+    let weekday = (number + 3) % 7 + 1
+    let listed = false
+    for i in 0u64..days.len {
+        if days[i] == weekday { listed = true }
+    }
+    if !listed { return false }
+    let date = date_text(number)
+    for i in 0u64..closed.len {
+        if closed[i] == date { return false }
+    }
+    true
+}
+
+/// The day a parcel leaves and then arrives: ready after `lead` calendar days, sent on the next
+/// dispatch day, then `transit` delivery days later.
+priv fn arrival_day(dispatch: Dispatch, today: i64, late: bool, lead: i64, transit: i64) -> Option<i64> {
+    let day = today + lead
+    if lead == 0 && late { day += 1 }
+    let tries: i64 = 0
+    while !open_on(day, dispatch.days.view_of(), dispatch.closed.view_of()) {
+        day += 1
+        tries += 1
+        if tries >= ARRIVAL_SEARCH { return .None }
+    }
+    let left = transit
+    let passed: i64 = 0
+    while left > 0 {
+        day += 1
+        passed += 1
+        if open_on(day, dispatch.delivery_days.view_of(), dispatch.closed.view_of()) {
+            left -= 1
+            passed = 0
+        }
+        if passed >= ARRIVAL_SEARCH { return .None }
+    }
+    .Some(day)
+}
+
+/// The arrival dates of one delivery option, or none when they cannot be promised: `lead` is
+/// none whenever the start is not known (an open or deferred answer, an item still to come,
+/// anything waiting for staff, a backorder or made-to-order line without a lead time), and a rate
+/// without `min_days` and `max_days` promises nothing. `today` is `YYYY-MM-DD` and `time` is
+/// `HH:MM`, both local.
+pub fn arrives(dispatch: Dispatch, today: str, time: str, lead: Option<LeadDays>, min_days: Option<i64>, max_days: Option<i64>) -> Option<Arrival> {
+    let .Some(ready) = lead else { return .None }
+    let .Some(least) = min_days else { return .None }
+    let .Some(most) = max_days else { return .None }
+    if !dispatch_faults(dispatch).is_empty() || !time_ok(time) { return .None }
+    let .Some(now) = day_number(today) else { return .None }
+    if ready.max < ready.min || ready.max > 3650u32 || least < 0 || most < least || most > 1000 { return .None }
+    let late = time >= dispatch.cutoff
+    let .Some(first) = arrival_day(dispatch, now, late, ready.min.to_i64(), least) else { return .None }
+    let .Some(last) = arrival_day(dispatch, now, late, ready.max.to_i64(), most) else { return .None }
+    .Some(Arrival { from: date_text(first), to: date_text(last) })
+}
