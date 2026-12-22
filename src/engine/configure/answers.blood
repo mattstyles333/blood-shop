@@ -17,8 +17,7 @@ pub struct Checked {
     pub problems: Vec<engine.Next>,
     pub complete: bool,
     pub valid: bool,
-    /// Forms an answer still to come may make necessary, and whose absence then matters: they are
-    /// unavailable or have a price.
+    /// Steps whose need, or whose rules, an answer still to come decides: staff see these first.
     pub awaiting_needed: Vec<str>,
 }
 
@@ -517,7 +516,8 @@ pub fn check(
                     c.valid = false
                     c.complete = false
                     if !given { note(mut c, "not_available", reason.to_owned(), path) }
-                } else if needed == .Unknown || (awaits(step.when, c.known, facts) && may_be_needed(step, limits)) {
+                } else if needed == .Unknown || (awaits(step.when, c.known, facts)
+                    && still_needed(mut c, step, limits, facts) != .False) {
                     c.awaiting_needed.push(step.id.clone())
                 }
             }
@@ -527,16 +527,22 @@ pub fn check(
         let shown: Truth = guard(step.when, c.known, facts)
         if shown != .True {
             if given { refuse(mut c, "not_applicable", "That step does not apply to these answers.", path) }
-            c.known.answers.insert(step.id.clone(), if shown == .Unknown || awaits(step.when, c.known, facts) { .Pending } else { .Absent })
+            let later: bool = shown == .Unknown || awaits(step.when, c.known, facts)
+            if later && !given && still_needed(mut c, step, limits, facts) != .False {
+                c.awaiting_needed.push(step.id.clone())
+            }
+            c.known.answers.insert(step.id.clone(), if later { .Pending } else { .Absent })
             continue
         }
         c.visible.push(step.id.clone())
         if !given {
             let needed: Truth = still_needed(mut c, step, limits, facts)
             if needed == .True { missing(mut c, path) }
-            if needed == .Unknown && step_priced(doc, step, prices) { c.awaiting_needed.push(step.id.clone()) }
-            if step.kind == .Form { c.known.left_out.push(step.id.clone()) }
-            c.known.answers.insert(step.id.clone(), .Absent)
+            if needed == .Unknown { c.awaiting_needed.push(step.id.clone()) }
+            // A form not known to be asked has unknown numbers, not blank ones.
+            let unsure: bool = step.kind == .Form && (needed == .Unknown || awaits(step.when, c.known, facts))
+            if step.kind == .Form && !unsure { c.known.left_out.push(step.id.clone()) }
+            c.known.answers.insert(step.id.clone(), if unsure { .Pending } else { .Absent })
             continue
         }
         let answer: Answer = check_value(mut c, doc, step, written, path, limits, facts, prices)
@@ -553,8 +559,9 @@ pub fn check(
         let filled: bool = answer is .Filled(_)
         let later: bool = step.kind == .Form && answer is .Deferred
         c.known.answers.insert(step.id.clone(), move answer)
-        if filled { check_rules(mut c, step, path, limits, facts, .Guard) }
-        if later { check_rules(mut c, step, path, limits, facts, .Awaiting) }
+        if filled || later { check_rules(mut c, step, path, limits, facts) }
+        // A deferred form's own rules are checked when its values arrive.
+        if filled && rules_hold(step, c.known, facts) == .Unknown { c.awaiting_needed.push(step.id.clone()) }
     }
     c
 }
