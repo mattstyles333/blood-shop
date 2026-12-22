@@ -49,8 +49,14 @@ priv fn admin_menu(store: str, front: Option<str>, menu: StoredMenu) -> AdminMen
 
 priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_scope("write")?
-    let _ = kit.replay()
+    let done = kit.replay()
     try {
+        // A repeat of an old publish must not undo a later hide.
+        if done is .Some(made) {
+            let .Some(review) = find_admin_review(store, made)? else { fail missing("No review has this ID.") }
+            kit.Ctx.made(made)
+            return review
+        }
         if !set_review_status(store, id, status)? { fail missing("No review has this ID.") }
         kit.emit(event, "review", id, kit.empty_object())?
         kit.Ctx.made(id)
@@ -337,7 +343,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             let start: str = if shop_path(to_path) { redirect_path(to_path) } else { "" }
             for view in views {
                 let hops = walk(store, view.clone(), start)?
-                let looped: bool = hops.len() > 20u64
+                // The new row is one step itself, and a chain is followed for 20.
+                let looped: bool = hops.len() > 19u64
                 for hop in hops {
                     if hop.rule_id == id { looped = true }
                 }
@@ -359,8 +366,9 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         try {
             let front = storefront_id_of(store, storefront)?
             lock_redirects(store)?
-            if !delete_redirect(store, front, path)? { fail missing("No redirect starts at this path.") }
-            kit.emit("redirect.deleted", "redirect", path, kit.empty_object())?
+            let gone = delete_redirect(store, front, path)?
+            let .Some(id) = gone else { fail missing("No redirect starts at this path.") }
+            kit.emit("redirect.deleted", "redirect", id, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

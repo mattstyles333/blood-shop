@@ -130,12 +130,12 @@ pub fn handle_text(text: str) -> bool {
 pub fn redirect_faults(input: RedirectInput) -> Vec<kit.FieldError> {
     let faults: Vec<kit.FieldError> = []
     let from = input.from_path
-    if !shop_path(from) || has_control(from) || from.len() > 2000u64 {
+    if !shop_path(from) || has_control(from) || encoded(from).len() > 2000u64 {
         faults.push(kit.field_error("from_path", "invalid", "Use a path that starts with one /."))
     } else if index_of(from, '?', '#') < from.len() {
         faults.push(kit.field_error("from_path", "invalid", "Leave out the query and fragment: paths are matched without them."))
     }
-    if !link_url(input.to_path) {
+    if !link_url(input.to_path) || encoded(input.to_path).len() > 2000u64 {
         faults.push(kit.field_error("to_path", "invalid", "Use a path of the shop or an https address."))
     }
     if input.code != 301 && input.code != 302 {
@@ -249,13 +249,44 @@ pub fn menu_words(items: Vec<MenuLink>) -> Vec<str> {
     out
 }
 
-/// Whether `word` stands in `text` as a word of its own, in any case of the ASCII letters.
-priv fn has_word(text: str, word: str) -> bool {
+/// The words of a name: what stands between spaces and punctuation.
+priv fn name_words(text: str) -> Vec<str> {
     let cleaned: str = text.clone()
-    for mark in [".", ",", "-", "_", "(", ")"] { cleaned = cleaned.replace(mark, " ") }
+    for mark in [".", ",", "-", "_", "(", ")", "'"] { cleaned = cleaned.replace(mark, " ") }
+    let out: Vec<str> = []
     for w in cleaned.split(" ") {
-        let one: str = w.clone()
-        if one.eq_ignore_ascii_case(word) { return true }
+        if w.len() > 0u64 { out.push(w.clone()) }
+    }
+    out
+}
+
+/// Whether the words of `part` stand in `words`, one after another, in any case of ASCII letters.
+priv fn holds_words(words: Vec<str>, part: Vec<str>) -> bool {
+    if part.len() == 0u64 || part.len() > words.len() { return false }
+    for from in 0u64..words.len() - part.len() + 1u64 {
+        let same: bool = true
+        for i in 0u64..part.len() {
+            let a: str = (words.get_view(from + i) ?? "").to_owned()
+            if !a.eq_ignore_ascii_case(part[i]) { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// Whether `name` shows the surname `last`: all of it, its last word, or a half of a hyphenated one.
+priv fn shows_surname(name: str, last: str) -> bool {
+    let words = name_words(name)
+    let surname = name_words(last)
+    if holds_words(words, surname) { return true }
+    if surname.len() > 1u64 && surname[surname.len() - 1u64].len() > 2u64 {
+        if holds_words(words, [surname[surname.len() - 1u64].clone()]) { return true }
+    }
+    if last.contains("-") {
+        for half in last.split("-") {
+            let part = name_words(half.clone())
+            if half.len() > 2u64 && holds_words(words, part) { return true }
+        }
     }
     false
 }
@@ -263,7 +294,7 @@ priv fn has_word(text: str, word: str) -> bool {
 /// The name shown with a review when the customer gave none: the first name, unless it is no name.
 pub fn shown_name(first: str, last: str) -> str {
     let name: str = first.trim().clone()
-    if name.len() == 0u64 || name.len() > 60u64 || name.contains("@") || (last.len() > 0u64 && has_word(name, last)) {
+    if name.len() == 0u64 || name.len() > 60u64 || name.contains("@") || shows_surname(name, last) {
         return "Customer"
     }
     name
@@ -284,7 +315,7 @@ pub fn review_faults(input: ReviewInput, last: str) -> Vec<kit.FieldError> {
     if input.author is .Some(author) {
         if author.trim().len() == 0u64 || author.len() > 60u64 || has_control(author) {
             faults.push(kit.field_error("author", "invalid", "Use 1 to 60 characters."))
-        } else if author.contains("@") || (last.trim().len() > 0u64 && has_word(author, last.trim())) {
+        } else if author.contains("@") || shows_surname(author, last) {
             faults.push(kit.field_error("author", "invalid", "Leave out email addresses and your surname."))
         }
     }
