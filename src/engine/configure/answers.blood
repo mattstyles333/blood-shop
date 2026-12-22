@@ -17,8 +17,9 @@ pub struct Checked {
     pub problems: Vec<engine.Next>,
     pub complete: bool,
     pub valid: bool,
-    /// Unavailable steps that an answer still to come may make necessary.
-    pub awaiting_unavailable: Vec<str>,
+    /// Forms an answer still to come may make necessary, and whose absence then matters: they are
+    /// unavailable or have a price.
+    pub awaiting_needed: Vec<str>,
 }
 
 pub fn note(mut c: Checked, code: str, message: str, field: str) {
@@ -462,7 +463,7 @@ pub fn check(
         problems: [],
         complete: true,
         valid: true,
-        awaiting_unavailable: [],
+        awaiting_needed: [],
     }
     let usable: bool = answers.is_object() && member_count(answers) <= MAX_OPTIONS
     if !usable && !answers.is_null() {
@@ -508,12 +509,17 @@ pub fn check(
             // Nobody can fill in an unavailable form, so a product that needs it cannot be made.
             if step.kind != .Form {
                 // Its absence says nothing more: the product just does not offer it.
-            } else if guard(step.when, c.known, facts) == .True && still_needed(mut c, step, limits, facts) {
-                c.valid = false
-                c.complete = false
-                if !given { note(mut c, "not_available", reason.to_owned(), path) }
-            } else if awaits(step.when, c.known, facts) && may_be_needed(step, limits) {
-                c.awaiting_unavailable.push(step.id.clone())
+            } else {
+                let needed: Truth = if guard(step.when, c.known, facts) == .True {
+                    still_needed(mut c, step, limits, facts)
+                } else { .False }
+                if needed == .True {
+                    c.valid = false
+                    c.complete = false
+                    if !given { note(mut c, "not_available", reason.to_owned(), path) }
+                } else if needed == .Unknown || (awaits(step.when, c.known, facts) && may_be_needed(step, limits)) {
+                    c.awaiting_needed.push(step.id.clone())
+                }
             }
             c.known.answers.insert(step.id.clone(), .Absent)
             continue
@@ -526,7 +532,9 @@ pub fn check(
         }
         c.visible.push(step.id.clone())
         if !given {
-            if still_needed(mut c, step, limits, facts) { missing(mut c, path) }
+            let needed: Truth = still_needed(mut c, step, limits, facts)
+            if needed == .True { missing(mut c, path) }
+            if needed == .Unknown && step_priced(doc, step, prices) { c.awaiting_needed.push(step.id.clone()) }
             if step.kind == .Form { c.known.left_out.push(step.id.clone()) }
             c.known.answers.insert(step.id.clone(), .Absent)
             continue
@@ -546,7 +554,7 @@ pub fn check(
         let later: bool = step.kind == .Form && answer is .Deferred
         c.known.answers.insert(step.id.clone(), move answer)
         if filled { check_rules(mut c, step, path, limits, facts, .Guard) }
-        if later { check_rules(mut c, step, path, limits, facts, .Requirement) }
+        if later { check_rules(mut c, step, path, limits, facts, .Awaiting) }
     }
     c
 }
