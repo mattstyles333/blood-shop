@@ -21,7 +21,9 @@ priv fn create_store(config: app.Config, handle: str) needs { std.sys.Net, std.s
     defer pool.close()
     let made: Option<str> = provide { sql.pg.Pooled(pool) } {
         try {
-            sql"insert into store (handle, name) values ($handle, $handle) on conflict (handle) do nothing returning id".scalar_opt<str>()?
+            sql"with made as (insert into store (handle, name) values ($handle, $handle) on conflict (handle) do nothing returning id, name),
+                    front as (insert into storefront (store_id, code, name) select id, 'main', name from made)
+                select id from made".scalar_opt<str>()?
         } catch {
             e => fail app.Stop { code: 1u8, message: "database: $e" },
         }
@@ -54,8 +56,10 @@ priv fn create_key(config: app.Config, handle: str, kind: str, wanted: Option<st
     let made: Option<str> = provide { sql.pg.Pooled(pool) } {
         try {
             sql"with made as (select ${prefix} || '_' || encode(gen_random_bytes(24), 'hex') as token),
-                    kept as (insert into api_key (store_id, kind, name, token_hash, last4, scopes)
-                        select s.id, ${kind}, ${kind}, digest(made.token, 'sha256'), right(made.token, 4), ${scopes}::text[]
+                    kept as (insert into api_key (store_id, storefront_id, kind, name, token_hash, last4, scopes)
+                        select s.id, case when ${kind} = 'publishable' then
+                                (select f.id from storefront f where f.store_id = s.id and f.code = 'main') end,
+                            ${kind}, ${kind}, digest(made.token, 'sha256'), right(made.token, 4), ${scopes}::text[]
                         from store s, made where s.handle = ${handle} returning 1)
                 select made.token from made, kept".scalar_opt<str>()?
         } catch {

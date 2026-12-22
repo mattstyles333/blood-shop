@@ -1,7 +1,7 @@
 # Data model
 
-Postgres 17. The SQL is in `migrations/`, applied in file-name order by `sql.migrate`, one
-transaction per file. An applied file is never edited (its checksum is recorded): add a new one.
+Postgres 17. The SQL is in `migrations/`, applied in file-name order by `bloodshop
+migrate`, all pending files in one transaction. An applied file is never edited: only its version is recorded, so an edit would never run. Add a new one.
 
 ## Rules everywhere
 
@@ -19,12 +19,14 @@ transaction per file. An applied file is never edited (its checksum is recorded)
   and need no lease.
 - Cascades stay inside one catalogue, people, cart or content parent. Orders, payments and ledgers
   restrict deletion.
+- A column "fixed after insert" is held by a trigger that fires only when the value would change
+  (`refuse_fixed`).
 
 ## Areas
 
 ### Store (`0002`)
 
-A store is the tenant. It has keys (only the token's hash is kept), markets, tax rates, number
+A store is the tenant; `store.locale` is the catalogue's language. It has keys (only the token's hash is kept), markets, tax rates, number
 counters and a log of private reads.
 
 `store`, `api_key`, `market`, `tax_rate`, `counter`, `private_access`
@@ -92,6 +94,56 @@ order. Never page by `id`.
 `page`, `menu`, `redirect`, `review`, `event`, `webhook_endpoint`, `webhook_delivery`,
 `idempotency`
 
+### Storefronts (`0011`)
+
+A storefront is one site or channel of a store and lists the markets it sells in. Every store has
+`main`. A storefront's `default_market_id` is one of its own markets, so it is written last: the
+storefront, its `storefront_market` rows, then the default (a new row with the default already set
+is refused). Removing that market from the storefront clears the default, so a write that
+replaces the rows sets it again. A publishable key belongs to one storefront, a secret key to none. Products and
+collections are on every storefront unless `all_storefronts` is off, then on those listed. A page,
+menu, redirect or discount with a null `storefront_id` is for all of them.
+
+`storefront`, `storefront_market`, `product_storefront`, `collection_storefront`
+
+### Sign-up and mail (`0012`)
+
+A sign-in code also carries a sign-up form or an email change. A session may act for one company
+the person belongs to. A deleted customer keeps the row and has no email. `message` is the
+outgoing mail queue.
+
+`company_invite`, `message`
+
+### Currencies and languages (`0013`)
+
+A market may offer currencies beside its own; a price row names its currency. Carts record
+storefront, market, currency and language. Texts in other languages lie in `translation`;
+`product_search` holds one search document per translated locale, written by the server.
+
+`market_currency`, `translation`, `product_search`
+
+### Discount codes and store credit (`0014`)
+
+A discount has any number of codes (none: it applies by itself). A cart's codes are rows of
+`cart_discount`, as entered. A credit account's balance is the sum of its entries.
+
+`discount_code`, `cart_discount`, `credit_account`, `credit_entry`
+
+### Checkout (`0015`)
+
+`orders.created_at` is when the row was made; `placed_at` is when it was placed and may be null
+even on an order with a number. Lists show orders with a number and page by `created_at, id`.
+A custom line has no variant, so no stock row can name it: `stock_movement.variant_id` is never
+null and is part of its key to the order line. A `store_credit` payment is inserted already paid,
+and its spend written before the commit; so is the return of a done refund of it.
+
+`orders.completed_at` is set by the statement that completes an order, `quote.ended_at` by the one
+that declines or expires a quote; `cancelled_at` goes with `cancelled`. A revival clears
+`cancelled_at`, or `ended_at` of an expired quote. The private data clock counts from them.
+`file.content` is stored uncompressed (`EXTERNAL`): uploads are compressed formats.
+
+`provider_domain`, `handoff`
+
 ## Diagram
 
 Main relations only; every table also belongs to a `store`.
@@ -143,6 +195,20 @@ erDiagram
     product ||--o{ review : reviewed
     event ||--o{ webhook_delivery : sent
     webhook_endpoint ||--o{ webhook_delivery : receives
+    storefront ||--o{ storefront_market : sells_in
+    market ||--o{ storefront_market : on
+    storefront |o--o{ api_key : publishes
+    storefront ||--o{ cart : holds
+    market ||--o{ market_currency : offers
+    discount ||--o{ discount_code : has
+    cart ||--o{ cart_discount : entered
+    customer ||--o{ credit_account : owns
+    credit_account ||--o{ credit_entry : sums
+    payment |o--o{ credit_entry : spends
+    refund |o--o| credit_entry : returns
+    cart |o--o{ handoff : opens
+    orders |o--o{ handoff : opens
+    company ||--o{ company_invite : invites
 ```
 
 ## Invariants
@@ -150,7 +216,17 @@ erDiagram
 | Invariant | Held by |
 |---|---|
 | No reference crosses stores | composite foreign keys |
-| One live payment per order | index `payment_one_live_per_order` |
+| One live payment per order; a store credit part is never live | index `payment_one_live_per_order`, `payment_store_credit_check` |
+| A publishable key has a storefront, a secret key none | `api_key_storefront_check` |
+| A cart's market is on its storefront, its currency is the market's or one it offers (when set or changed) | trigger `check_cart_place`: `cart_market_on_storefront`, `cart_currency_offered` |
+| An order has its cart's storefront, market, currency and company | `orders_storefront_fkey`, trigger `check_order_place`: `orders_match_cart` |
+| Storefront and express of a cart, express and a given number of an order never change | `refuse_fixed` triggers |
+| An order awaiting confirmation, confirmed or completed has a number | `orders_number_needed_check` |
+| A session's company is one the person belongs to | `customer_session_member_fkey` (cleared when the membership goes) |
+| A custom line, and only it, has no variant, SKU or handle | `..._line_custom_columns_check` |
+| One open invite per company and email | `company_invite_open_key` |
+| A handoff is used once | trigger `handoff_used_once` |
+| An amount on a discount or delivery rate has a currency | `discount_amount_currency_check`, `shipping_rate.currency` not null |
 | One non-cancelled order per cart | index `orders_one_live_per_cart` |
 | A cart is completed exactly when it has an order, its own | `cart_completed_order_check`, `cart_order_fkey` |
 | A quote is accepted exactly when it has an order for its cart | `quote_accepted_order_check`, `quote_order_fkey` |
@@ -169,9 +245,15 @@ erDiagram
 | A file moves only between its cart and that cart's orders | trigger `file_owner_move` |
 | One tax rate per country, class and region (or none) | `tax_rate_place_key` |
 | An offered quote has a total and an expiry; one quote per quote cart | `quote_offered_check`, `quote_cart_key` |
+| `created_at` and `placed_at` of an order, `completed_at`, never change | `refuse_fixed` triggers |
+| Completed orders have `completed_at`; cancelled orders, and only they, `cancelled_at` | `orders_completed_at_check`, `orders_cancelled_at_check` |
+| Declined and expired quotes, and only they, have `ended_at` | `quote_ended_at_check`, trigger `quote_ended_at_fixed` |
+| A handoff is for a cart or an order, and with both the order is that cart's | `handoff_target_check`, `handoff_order_cart_fkey` |
+| A storefront's default market is one of its markets | `storefront_default_market_fkey` |
+| A sent refund stays recorded and sent | triggers `refund_sent_kept`, `refund_sent_undeletable` |
 | A discount has one key | `discount_key_key` |
 | Pending and done refunds ≤ captured | trigger `refund_within_captured` |
-| A discount is not used past its limit | trigger `discount_usage_limit` |
+| Neither a discount nor a code is used past its limit | triggers `discount_usage_limit`, `discount_code_usage_limit` |
 | One SKU per store; one code per discount, ignoring case | `variant_sku_key`, `discount_code_key` |
 | A price is an amount or on request | `price_amount_or_request_check`, `config_price_amount_or_request_check` |
 | Ledger, movements and versions never change; events only gain a `seq` | triggers `money_entry_immutable`, `stock_movement_immutable`, `event_immutable`, `event_seq_unset`, `configurator_version_immutable` |
@@ -185,6 +267,25 @@ The triggers bind the application, not a database owner, who can disable them. A
 needs `pg_restore --disable-triggers`: the guards refuse rows such as an event that already has a
 `seq`.
 
+## Store credit
+
+| Rule | Held by | Cost per write |
+|---|---|---|
+| Balance ≥ 0 | check `credit_account_balance_check` | one comparison per account update |
+| Balance = entries | trigger `credit_entry_apply` moves it; `credit_account_guard` refuses any other change | per entry: the account row locked and updated; per account write: a comparison |
+| Entries never change | triggers `credit_entry_no_change`, `..._no_truncate` | nothing on insert |
+| One spend per payment, one return or issue per refund | partial unique indexes | one index insert |
+| A spend is a `store_credit` payment of the customer's own order, amount and currency | trigger `credit_entry_apply` | two primary-key reads |
+| A return or issue is of a `done` refund; an issue of one never sent to a provider | trigger `credit_entry_apply` | the refund's row locked, its joins |
+| It names no other payment; returned ≤ spent; given back ≤ taken | trigger `credit_entry_apply`, `credit_entry_named_check` | two sums over the payment's refunds |
+| A refund credit was given for keeps status, amount, payment, `sent_at`, `provider_ref` | trigger `refund_credited_fixed` | one index probe, only when one of them changes |
+| A `store_credit` payment's money never changes | trigger `payment_store_credit_fixed` | a comparison |
+| A `store_credit` payment has its spend, its done refund a return | deferred triggers `payment_credit_spent`, `refund_credit_returned` | at commit, one or two index probes |
+
+Entries of one account are serialised by its row lock: a second spend waits, then sees the new
+balance. The checks bind the insert of an entry; they are not repeated if the payment or order is
+changed afterwards.
+
 ## What the database does not hold
 
 A request that writes a `refund` sets `leased_until` in the insert, so the runner does not look it
@@ -196,7 +297,15 @@ unless the variant is `backorder`), not by a constraint, because backorders are 
 Primary keys, `customer_id` and `email` are the server's to control: no constraint or trigger stops
 them being changed where no foreign key names them.
 
+A discount limited to one storefront can still be recorded in `discount_use` for an order of
+another: the server refuses that.
+
+Search: ranking reads every match, so a word in half of 50,000 products takes tens of
+milliseconds. The server takes at most 1000 matches, then ranks them.
+
 The server must: move order and payment statuses only along allowed steps; keep `stock.reserved`
-equal to what movements hold; keep `orders.refunded_total`, `discount.used` and the
+equal to what movements hold; put a new market on a storefront; write the credit entry with every
+`store_credit` payment and every refund of one; set `placed_at` once; keep
+`orders.refunded_total`, `discount.used`, `discount_code.used` and the
 `shipped`/`returned` quantities in step with their rows; and keep a collection tree free of loops
 longer than one.
