@@ -63,6 +63,8 @@ pub struct Known {
     pub answers: Map<str, Answer>,
     /// Form fields, as `step.field`, whose side is not in the job.
     pub off_side: Vec<str>,
+    /// Steps and form fields whose answer was refused, as `step` or `step.field`.
+    pub refused: Vec<str>,
 }
 
 /// What a condition is being read for.
@@ -174,6 +176,27 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
             out
         },
         .Not(parts) => eval(parts[0], known, facts, reading).negate(),
+    }
+}
+
+/// True when the condition reads an answer that was refused.
+pub fn reads_refused(e: Expr, refused: Vec<str>) -> bool {
+    match e {
+        .Chosen { step, .. } => holds(refused, step),
+        .Answered(step) => holds(refused, step),
+        .Present { step, field } => holds(refused, step) || holds(refused, "$step.$field"),
+        .Gte { step, field, .. } => holds(refused, step) || holds(refused, "$step.$field"),
+        .Lte { step, field, .. } => holds(refused, step) || holds(refused, "$step.$field"),
+        .Product { .. } => false,
+        .All(parts) => {
+            for p in parts { if reads_refused(p, refused) { return true } }
+            false
+        },
+        .Any(parts) => {
+            for p in parts { if reads_refused(p, refused) { return true } }
+            false
+        },
+        .Not(parts) => reads_refused(parts[0], refused),
     }
 }
 
