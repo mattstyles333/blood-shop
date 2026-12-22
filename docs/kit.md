@@ -362,6 +362,132 @@ answers 503. So a wrapped handler, and every `kit.tx` body, **must not do anythi
 does not undo**: no outside calls, mail, files or counters in memory. Such work goes between two
 `kit.tx` calls. Every `sql.Error` must reach `kit.db_error`, or there is no retry.
 
+## Background jobs
+
+Beside the request workers each server runs one thread for jobs that only use the database
+(`events.Lane.Database`: numbering, expiry, purges) and one for jobs that call somebody
+(`events.Lane.Calls`: payment reads, refunds, mail), so a slow provider holds up only other
+calls. **A job is a lane, a name, how often, and a function that claims a batch, works on it and
+returns how many rows it did.** It is one line in `run_jobs` (`src/events/jobs.blood`):
+
+```blood
+    every(mut s, Lane.Database, "send_reminders", 60u64, server, { => ready() }, { => try send_reminders() })
+```
+
+The function is called again while it returns more than 0, for at most 5 s, then the lane's other
+jobs have their turn. An `Err` is logged with the job's name and tried at the next interval. A job
+that emits events takes one transaction per row:
+
+```blood
+namespace events
+
+@derive(sql.Row)
+priv struct DueReminder {
+    store_id: str,
+    id: str,
+    attempt: i64,
+}
+
+/// Does one reminder that is due. A row that fails waits and is tried again, five times in all.
+pub fn send_reminders() -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
+    // Claiming commits by itself: the attempt counts even if what follows kills the process.
+    let due = sql"with due as materialized (
+            select store_id, id from reminder where status = 'pending' and next_at <= now()
+            order by next_at limit 1 for no key update skip locked)
+        update reminder r set attempt = r.attempt + 1, next_at = now() + make_interval(mins => 5 * (r.attempt + 1))
+        from due where r.store_id = due.store_id and r.id = due.id
+        returning r.store_id, r.id, r.attempt::bigint as attempt".query_opt<DueReminder>()?
+    let .Some(row) = due else { return 0u64 }
+    if row.attempt > 5i64 {
+        let _ = sql"update reminder set status = 'failed' where store_id = ${row.store_id} and id = ${row.id}".exec()?
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"reminder_failed\",\"id\":\"${row.id}\"}")
+    } else if (try finish_reminder(row)) is .Err(e) {
+        // Left pending with a later next_at; the next call takes the next row.
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"reminder\",\"id\":\"${row.id}\",\"error\":\"$e\"}")
+    }
+    1u64
+}
+
+priv fn finish_reminder(row: DueReminder) needs { sql.Db } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    provide { sql.InTx(tx) } {
+        let _ = sql"update reminder set status = 'sent' where store_id = ${row.store_id} and id = ${row.id}".exec()?
+        provide { kit.Request(kit.Caller { store_id: .Some(row.store_id.clone()) }, kit.Held {}, "") } {
+            kit.emit("reminder.sent", "reminder", row.id, kit.empty_object())?
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+}
+```
+
+The rules:
+
+- **Two servers run every job.** Claim with `for no key update skip locked` (never `for update`,
+  except to delete).
+- **One row, one transaction.** A batch in one transaction is rolled back by its worst row, and
+  that row is claimed again at every turn. Count the attempt, or move `next_at` on, before the work.
+- **A call outside is claimed, made and recorded** in three steps with no transaction open during
+  the call: a lease (`leased_until`) or a later `next_at` in a statement that commits, the call,
+  then the result.
+- **One outside call per claim.** The runner looks for SIGTERM between calls of your function, not
+  inside it, and the server has 30 s to stop.
+- **Never panic on a row.** A panic stops the server, and the row is there again at the next
+  start. Mark it failed past the last attempt, log its ID, and return 1 so that the rest go on.
+- A job has no caller: its query takes rows of every store, and everything after works by the
+  `store_id` of the row. `kit.emit` needs the caller's store, hence the `provide` above.
+- Outside calls only to hosts the egress proxy lists (`EGRESS_HOSTS`).
+
+## Webhooks
+
+`kit.emit` queues the deliveries in the statement that writes the event; a domain does nothing.
+It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they carry
+`bloodshop.webhooks = on`), so a command line tool that writes queues none.
+
+| Setting | Default | |
+|---|---|---|
+| `WEBHOOKS_ENABLED` | `false` | queue and send |
+| `WEBHOOK_PROXY` | empty | for example `http://egress:3128`: sent as `$WEBHOOK_PROXY/<host><path>` |
+| `WEBHOOKS_ALLOW_PRIVATE` | `false` | development only: `http`, any port and private addresses; no proxy |
+
+Each server has four senders, each on its own thread and connections, and one send in flight per
+endpoint, so a slow receiver holds up only its own queue (while at most three are slow at once on
+a server). After an unanswered send the whole endpoint is left alone for 1, 5, 30, 120, then 720
+minutes; a delivery counts an attempt only when it is sent, and is `failed` after six.
+
+What a receiver is told:
+
+- A delivery is a `POST` of `{"id","type","created_at","subject":{"type","id"},"data"}`. A 2xx
+  answer within 10 s delivers; anything else, a redirect included, is retried.
+- **At least once, in no order.** Drop an `id` you have already handled, and read the resource
+  again rather than trust the order of arrival.
+- **Check the signature** `Bloodshop-Signature: t=<unix seconds>,v1=<hex>`: the HMAC-SHA256 of
+  `<t>.<raw body>`, the bytes as received and not re-encoded, keyed with the whole `whsec_…`
+  string. Compare in constant time and refuse a `t` more than 5 minutes old.
+- `PUT` with `rotate_secret: true` makes a new secret and returns it; what is queued is signed
+  with the new one. Every such call makes another.
+- A changed address applies to what is already queued.
+- **Nothing is queued for an endpoint while it is disabled**, so what happens then is never sent;
+  what was queued before waits and is sent when it is enabled. A changed address, status or secret
+  ends the backoff.
+- With `WEBHOOKS_ENABLED` turned off nothing is queued or sent; what was queued waits and is sent
+  when it is on again. What happened in between is never queued.
+- **To catch up**, page `GET /v1/admin/events?after=<last seq handled>`: it has every event,
+  whatever webhooks did.
+- `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait
+  and failed. Finished deliveries are dropped after 30 days.
+- `DELETE` removes the queue in batches. If it does not finish, send it again.
+
+**Through the proxy** a host that is not in `EGRESS_HOSTS` is answered 403, and counts as a failed
+send. The server cannot resolve outside names there, so the guards against reaching something
+private are `EGRESS_HOSTS` and the proxy's certificate check; the server's own refusal covers
+literal addresses and inside-looking names. Without a proxy the HTTP client refuses a private
+address as it dials.
+
 ## Refusing
 
 - `fail kit.refuse("not_found", "No note has this ID.")`
@@ -623,8 +749,4 @@ kit.Ctx.made(id)                                       // in the transaction tha
 
 ### Purge
 
-Rows older than 24 hours are no longer used. The runner (slice d12) deletes them:
-
-```sql
-DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
-```
+Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.

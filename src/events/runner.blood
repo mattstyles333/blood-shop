@@ -1,0 +1,71 @@
+/// The background runner: a fixed list of jobs (`jobs.blood`), each run every so often, on one
+/// thread per lane beside the request workers. Two servers may run it on one database: a job
+/// claims its rows with `for no key update skip locked`.
+namespace events
+
+/// What a job has to know from the server's settings.
+pub struct Settings {
+    pub webhooks_enabled: bool,
+    pub allow_private: bool,
+    /// The egress proxy, for example `http://egress:3128`; empty to call directly.
+    pub proxy: str,
+}
+
+/// Which thread a job runs on.
+@derive(Copy, std.Eq)
+pub enum Lane {
+    Database,
+    Calls,
+}
+
+/// One lane's memory of when each of its jobs last ran. Kept by the caller between rounds.
+pub struct Schedule {
+    pub lane: Lane,
+    pub names: Vec<str> = [],
+    pub ran: Vec<u64> = [],
+}
+
+/// How long one job may keep claiming before the others get a turn.
+priv const TURN_NS: u64 = 5000000000u64
+
+priv fn due(mut s: Schedule, name: str, seconds: u64) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for i in 0u64..s.names.len() {
+        if s.names[i] == name {
+            if std.u64.saturating_sub(now, s.ran[i]) < seconds * 1000000000u64 { return false }
+            s.ran[i] = now
+            return true
+        }
+    }
+    s.names.push(name.clone())
+    s.ran.push(now)
+    true
+}
+
+/// Runs `work`, on its lane, when `seconds` have passed since it last ran. `work` claims one batch and returns
+/// how many rows it did; it is called again while it does any, until the server is stopping or
+/// its turn is over. A job that fails is logged by name and tried again next time.
+pub fn every(
+    mut schedule: Schedule,
+    lane: Lane,
+    name: str,
+    seconds: u64,
+    server: http.ServerHandle,
+    ready: || -> bool from { ready },
+    work: || -> Result<u64, sql.Error> from { work },
+) needs { std.sys.Clock, std.sys.Stdio } {
+    if !(schedule.lane == lane) || server.is_stopping() || !due(mut schedule, name, seconds) || !ready() { return }
+    let began = std.sys.Clock.now()
+    loop {
+        match work() {
+            .Ok(done) => {
+                if done == 0u64 { return }
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"$name\",\"error\":\"$e\"}")
+                return
+            },
+        }
+        if server.is_stopping() || std.u64.saturating_sub(std.sys.Clock.now(), began) > TURN_NS { return }
+    }
+}
