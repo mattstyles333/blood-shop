@@ -340,11 +340,11 @@ priv fn lease_refund(tx: u64, store: str, id: str) -> Result<i64, http.Answered>
     let key = kit.need_key()?
     let id: str = match kit.replay() {
         .Some(made) => made.clone(),
-        .None => kit.tx { tx => try start_refund(tx, store, payment, amount, key) }?,
+        .None => kit.tx { tx => start_refund(tx, store, payment, amount, key) }?,
     }
     // The kit's key guards our own rows, never the provider; the domain that calls a provider owns
     // the rule for sending again. Only the holder of the lease calls it.
-    let leased = kit.tx { tx => try lease_refund(tx, store, id) }?
+    let leased = kit.tx { tx => lease_refund(tx, store, id) }?
     if leased == 1i64 {
         // Call the domain's one provider function here (no transaction is open): it looks up
         // before it sends again, and records the result only while this lease is still its own.

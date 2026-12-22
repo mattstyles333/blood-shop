@@ -37,9 +37,9 @@ blood build        # writes ./shop
 export DATABASE_URL=postgres://user:password@127.0.0.1:5432/bloodshop
 export TOKEN_SECRET=$(openssl rand -hex 32)   # keep it: it signs cart and order tokens
 ./shop migrate                                # reads ./migrations (or MIGRATIONS_DIR)
-./shop store create demo
+./shop store create demo                        # --timezone Europe/London --locale en-GB
 ./shop keys create demo --kind secret         # printed once; only its hash is kept
-./shop keys create demo --kind publishable
+./shop keys create demo --kind publishable      # --storefront <code>, default main
 ./shop keys create demo --kind secret --scopes read   # default: read,write,private
 PORT=8080 ./shop serve
 curl -H "Authorization: Bearer pk_..." http://127.0.0.1:8080/v1/store
