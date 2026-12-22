@@ -41,23 +41,11 @@ priv fn attribute_texts(store: str, defined: Vec<Attribute>, locale: str) -> tex
     text.overlay(store, text.Kind.Attribute, ids, locale)?
 }
 
-/// The market, currency and price access of this request.
-pub struct At {
-    pub currency: str,
-    pub tax_inclusive: bool,
-    pub hidden: bool,
-}
-
-pub fn at_market(market: Option<str>) -> At needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
-    let found = kit.need_market(market, .None)?
-    let who = kit.Ctx.caller()
-    let secret = who.kind is .Secret
-    let hidden = !secret && match found.price_access {
-        kit.Access.Public => false,
-        kit.Access.SignedIn => who.customer_id == .None,
-        kit.Access.ApprovedCompany => who.company is .None,
-    }
-    At { currency: found.currency.clone(), tax_inclusive: found.tax_inclusive, hidden }
+/// The market and currency of this request, and what the caller may see there.
+pub fn at_market(market: Option<str>) -> price.Context needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let _ = kit.need_market(market, .None)?
+    let _ = kit.need_currency(.None, .None)?
+    price.context()?
 }
 
 priv fn id_list(products: Vec<AdminProduct>) -> str {
@@ -66,7 +54,8 @@ priv fn id_list(products: Vec<AdminProduct>) -> str {
     std.json.encode(ids)
 }
 
-priv fn showing(store: str, at: At, locale: str, products: Vec<AdminProduct>, paths: Option<Vec<str>>) -> Showing needs { sql.Db } fails { sql.Error } {
+/// Everything the reply shows of these products. `variants` asks a price for each variant too.
+priv fn showing(store: str, at: price.Context, locale: str, products: Vec<AdminProduct>, paths: Option<Vec<str>>, variants: bool) -> Showing needs { sql.Db } fails { sql.Error } {
     let defined = all_attributes(store)?
     let ids: Vec<str> = []
     for p in products { ids.push(p.id.clone()) }
@@ -76,8 +65,21 @@ priv fn showing(store: str, at: At, locale: str, products: Vec<AdminProduct>, pa
     }
     let stock: Map<str, i64> = Map.new()
     for row in stock_of(store, id_list(products))? { stock.insert(row.variant_id.clone(), row.available) }
+    let price_at: Map<str, u64> = Map.new()
+    let prices = price.products(at, ids)?
+    for i in 0u64..ids.len() { price_at.insert(ids[i].clone(), i) }
+    if variants {
+        let wanted: Vec<price.Wanted> = []
+        for p in products {
+            for v in p.variants {
+                price_at.insert(v.id.clone(), ids.len() + wanted.len())
+                wanted.push(price.Wanted { variant_id: v.id.clone(), quantity: 1 })
+            }
+        }
+        for found in price.rows(at, wanted)? { prices.push(found.clone()) }
+    }
     let labels = attribute_texts(store, defined, locale)?
-    Showing { defined, attribute_texts: labels, texts, stock, currency: at.currency.clone(), tax_inclusive: at.tax_inclusive, hidden: at.hidden }
+    Showing { defined, attribute_texts: labels, texts, stock, prices, price_at, no_price: price.hidden(at) }
 }
 
 /// The facets in the order of the attributes, then the options.
@@ -155,10 +157,10 @@ priv fn facet_views(store: str, counted: Vec<Counted>, locale: str) -> Vec<Facet
 }
 
 /// The page of products that `ask` names.
-pub fn product_page(store: str, storefront: str, at: At, locale: str, ask: Ask, limit: u64) -> ProductList needs { sql.Db } fails { sql.Error } {
+pub fn product_page(store: str, storefront: str, at: price.Context, locale: str, ask: Ask, limit: u64) -> ProductList needs { sql.Db } fails { sql.Error } {
     let sort = ask.sort.clone()
     let wants_facets = ask.facets
-    let found = list_products(store, storefront, ask)?
+    let found = list_products(store, storefront, at, ask)?
     let listed: Listed = try { std.json.decode<Listed>(found)? } catch { _ => fail sql.Error.Decode }
     let more = listed.rows.len() > limit
     let ids: Vec<str> = []
@@ -171,7 +173,7 @@ pub fn product_page(store: str, storefront: str, at: At, locale: str, ask: Ask, 
     let next: Option<str> = .None
     if more { next = .Some(cursor_of(last)) }
     let products = product_docs(store, std.json.encode(ids))?
-    let show = showing(store, at, locale, products, .Some(card_paths(products)))?
+    let show = showing(store, at, locale, products, .Some(card_paths(products)), false)?
     let data: Vec<ProductCard> = []
     for p in products { data.push(card(show, p)) }
     let facets: Option<Vec<Facet>> = .None
@@ -232,11 +234,11 @@ pub fn collection_views(store: str, storefront: str, locale: str) -> Vec<Collect
 }
 
 /// One product of the storefront.
-pub fn product_of(store: str, storefront: str, at: At, locale: str, id: str) -> Option<Product> needs { sql.Db } fails { sql.Error } {
+pub fn product_of(store: str, storefront: str, at: price.Context, locale: str, id: str) -> Option<Product> needs { sql.Db } fails { sql.Error } {
     let ids: Vec<str> = [id.clone()]
     let products = product_docs(store, std.json.encode(ids))?
     if products.len() == 0u64 { return .None }
-    let show = showing(store, at, locale, products, .None)?
+    let show = showing(store, at, locale, products, .None, true)?
     let held = shown_collections(store, storefront)?
     let holding: Map<str, bool> = Map.new()
     for row in collections_holding(store, id, held)? {

@@ -94,6 +94,7 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     if std.json.encode(after[0u64]) != before {
         if before.len() > 0u64 { bump_revision(store, id)? }
         reindex(store, id)?
+        price.changed(store, [id.clone()])?
         kit.emit("product.updated", "product", id, kit.empty_object())?
     }
     after[0u64].clone()
@@ -131,7 +132,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             if short.len() > 0u64 { asked = .Some(short) }
         }
         let order = sort_of(sort, asked is .Some(_), collection is .Some(_))?
-        if at.hidden && (price_min is .Some(_) || price_max is .Some(_) || order.starts_with("price")) {
+        if !at.sees && (price_min is .Some(_) || price_max is .Some(_) || order.starts_with("price")) {
             fail kit.refuse("sign_in_required", "Sign in to filter or sort by price.")
         }
         let filters: Vec<(str, Vec<str>)> = []
@@ -313,6 +314,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         try {
             let .Some(id) = lock_product(store, clean(handle))? else { fail missing("product") }
             remove_product(store, id)?
+            price.changed(store, [id.clone()])?
             kit.emit("product.deleted", "product", id, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

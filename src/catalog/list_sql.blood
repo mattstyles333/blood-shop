@@ -21,18 +21,13 @@ pub struct Ask {
     pub take: i64,
 }
 
-/// What this caller pays for the cheapest variant of `p`, in minor units. The one place a list
-/// reads a price: null, which is `unpriced`, until the price resolver is wired in.
-priv fn price_amount() -> sql.Query { sql"null::bigint" }
-
 /// The text a sort orders by, ascending; the product ID breaks ties.
 priv fn sort_key(sort: str) -> sql.Query {
-    let price = price_amount()
     match sort {
         "newest" => sql"lpad((9999999999999999 - (extract(epoch from p.created_at) * 1000000)::bigint)::text, 16, '0')",
         "title" => sql"lower(p.title)",
-        "price_asc" => sql"lpad(coalesce($price, 999999999999999)::text, 15, '0')",
-        "price_desc" => sql"lpad((999999999999999 - coalesce($price, 0))::text, 15, '0')",
+        "price_asc" => sql"lpad(coalesce(f.amount, 999999999999999)::text, 15, '0')",
+        "price_desc" => sql"lpad((999999999999999 - coalesce(f.amount, 0))::text, 15, '0')",
         "relevance" => sql"(case when h.exact then '0' else '1' end) || lpad((1000000000 - least(h.score * 1000000, 999999999)::bigint)::text, 10, '0')",
         "collection" => sql"coalesce('0' || lpad((cp.position::bigint + 2147483648)::text, 10, '0'), '1' || lpad((p.rank::bigint + 2147483648)::text, 10, '0'))",
         _ => sql"lpad((p.rank::bigint + 2147483648)::text, 10, '0')",
@@ -110,7 +105,7 @@ priv fn facet_part(store: str) -> sql.Query {
 }
 
 /// `{"total":n,"rows":[{"id","key"}],"facets":[{"code","value","count","product"}]|null}`.
-pub fn list_products(store: str, storefront: str, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
+pub fn list_products(store: str, storefront: str, prices: price.Context, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
     let searched: sql.Query = sql""
     let from_hits: sql.Query = sql""
     if ask.q is .Some(q) {
@@ -126,14 +121,13 @@ pub fn list_products(store: str, storefront: str, ask: Ask) -> str needs { sql.D
         from_collection = sql"left join collection_product cp on cp.store_id = $store and cp.collection_id = $collection_id and cp.product_id = p.id"
     }
     if ask.brand is .Some(brand) { conditions.push(sql"p.brand = ${brand.clone()}") }
-    if ask.price_min is .Some(low) {
-        let price = price_amount()
-        conditions.push(sql"$price >= ${low}")
+    // The stored `from` of the resolver, joined only when the list sorts or filters by it.
+    let from_prices: sql.Query = sql""
+    if ask.price_min is .Some(_) || ask.price_max is .Some(_) || ask.sort.starts_with("price") {
+        from_prices = sql"left join price_listed($store, ${prices.market_id}, ${prices.currency}, ${prices.company}, ${prices.sees}, ${prices.now}::timestamptz) f on f.product_id = p.id"
     }
-    if ask.price_max is .Some(high) {
-        let price = price_amount()
-        conditions.push(sql"$price <= ${high}")
-    }
+    if ask.price_min is .Some(low) { conditions.push(sql"f.amount >= ${low}") }
+    if ask.price_max is .Some(high) { conditions.push(sql"f.amount <= ${high}") }
     if ask.in_stock {
         conditions.push(sql"exists (select 1 from variant x where x.store_id = $store and x.product_id = p.id and x.status = 'active'
             and (x.stock_policy <> 'tracked' or (select sum(s.on_hand - s.reserved) from stock s
@@ -157,7 +151,7 @@ pub fn list_products(store: str, storefront: str, ask: Ask) -> str needs { sql.D
     sql"with $searched
         base as materialized (
             select p.id, (($key)::text) collate \"C\" as key, $failed as failed
-            from product p $from_hits $from_collection
+            from product p $from_hits $from_collection $from_prices
             where $where_all),
         kept as (select id, key from base where cardinality(failed) = 0),
         page as (select id, key from kept where (key, id) > (${after_key}::text, ${after_id}::text) order by key, id limit $take)

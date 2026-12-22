@@ -9,18 +9,19 @@ pub struct Showing {
     pub texts: text.Texts,
     /// Free to sell, by variant ID.
     pub stock: Map<str, i64>,
-    pub currency: str,
-    pub tax_inclusive: bool,
-    /// The market hides prices from this caller.
-    pub hidden: bool,
+    /// The resolver's answers, and where each product and variant ID stands among them.
+    pub prices: Vec<kit.Price>,
+    pub price_at: Map<str, u64>,
+    /// What a row without an answer shows.
+    pub no_price: kit.Price,
 }
 
-/// THE price of a variant or product in this reply. It is `unpriced`, or `sign_in` where the market
-/// hides prices, until the price resolver is wired in.
-pub fn shown_price(s: Showing) -> ShownPrice {
-    let status: str = if s.hidden { "sign_in" } else { "unpriced" }
-    let tax: str = if s.tax_inclusive { "included" } else { "excluded" }
-    ShownPrice { status, tax, min_quantity: 1i64, breaks: [] }
+priv fn price_of(s: Showing, id: str) -> kit.Price {
+    if s.price_at.get_view_str(id) is .Some(at) {
+        let i = at + 0u64
+        if i < s.prices.len() { return s.prices[i].clone() }
+    }
+    s.no_price.clone()
 }
 
 priv fn lead_of(p: AdminProduct) -> Option<LeadDays> {
@@ -194,7 +195,7 @@ pub fn card(s: Showing, p: AdminProduct) -> ProductCard {
         brand: p.brand.clone(),
         kind: p.kind.clone(),
         image,
-        price: shown_price(s),
+        price: price_of(s, p.id),
         availability: product_availability(s, p),
         options: shown_options(s, p),
         configurable: p.configurator != .None,
@@ -241,7 +242,7 @@ pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink
             options: v.options.clone(),
             attributes: shown_attributes(s, v.attributes),
             weight_g: v.weight_g,
-            price: shown_price(s),
+            price: price_of(s, v.id),
             availability: variant_availability(s, p, v),
         })
     }
@@ -261,7 +262,7 @@ pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink
         options: shown_options(s, p),
         variants,
         media,
-        price: shown_price(s),
+        price: price_of(s, p.id),
         availability: product_availability(s, p),
         collections: collections.clone(),
         configurable: p.configurator != .None,
