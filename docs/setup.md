@@ -27,6 +27,9 @@ prek install -t pre-push    # worktrees share the hook
 blood pkg fetch
 ```
 
+Inside a linked worktree, Git older than 2.54 makes prek refuse; use
+`prek install -t pre-push --scope repo` there.
+
 The first `blood check` in a new checkout or worktree takes longer than later ones. Do not run
 two at once in the same worktree.
 
