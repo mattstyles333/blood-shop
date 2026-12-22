@@ -265,14 +265,12 @@ priv fn lease_refund(tx: u64, store: str, id: str) -> Result<i64, http.Answered>
         .Some(made) => made.clone(),
         .None => kit.tx { tx => try start_refund(tx, store, payment, amount, key) }?,
     }
-    // First run or repeat alike.
+    // The kit's key guards our own rows, never the provider; the domain that calls a provider owns
+    // the rule for sending again. Only the holder of the lease calls it.
     let leased = kit.tx { tx => try lease_refund(tx, store, id) }?
     if leased == 1i64 {
-        // No transaction is open and no lock is held. Look the refund up at the provider by our ID.
-        // Found: record it. Certainly not there: send it. Not certain: do NOT send; leave the row
-        // for the runner. Record a result in another `kit.tx` that locks the order, then the refund.
+        // Call the provider here (no transaction is open), then record the result in a `kit.tx`.
     }
-    // Whoever called or not, answer from the stored row: `pending` until it says otherwise.
     read_refund(store, id)?
 ```
 
@@ -437,19 +435,7 @@ kit.Ctx.made(id)                                       // in the transaction tha
   `kit.tx` committed a write and nothing was named.
 - **`own_tx`: call `made` in the first `kit.tx` that writes**, which with a provider is the one that
   creates the row, before any provider call. A replay then **resumes** what is unfinished for that
-  row. It never only reads: a checkout that died before the provider call would poll for ever.
-- **One caller at a time.** A replay, or another key, can arrive while the first call is still
-  running, and a provider's own key is not proven to be honoured everywhere. Every call that creates,
-  closes or refunds at a provider goes through one function:
-  1. A short `kit.tx` takes a lease on our `payment` or `refund` row (`leased_until`, longer than the
-     call's deadline; `payment.leased_until` comes with k2b). Whoever does not get it calls nobody and
-     answers `poll` (payment) or `pending` (refund).
-  2. On any resume, first look up by our own ID at the provider. Found: use it. Certainly not there:
-     send, with the row's ID as the provider's key. **Not certain: do not send**; leave the row for the
-     runner.
-  3. After the call, lock the order again. When it is no longer payable, close the payment just made at
-     once.
-  4. Write the reply from the stored row, never from the call's own answer.
+  row.
 - Write only inside `kit.tx`. A server that dies, or a run over 60 seconds, before `made` is committed
   lets a repeat run the handler again.
 - A refusal is never stored: while nothing is committed, the key is free again.
@@ -465,27 +451,6 @@ kit.Ctx.made(id)                                       // in the transaction tha
   after 60 seconds. Keys are kept 24 hours.
 - A key belongs to the store, the operation and the holder: the cart, order, quote or customer token
   **that the route takes** (always the API key under `/v1/admin`), else the API key.
-
-### Checkout
-
-Contract section 7 is the rule; this is how it meets the key.
-
-- Ask `kit.replay()` before the cart checks: a finished checkout has a completed cart.
-- `kit.Ctx.made(order)` in the transaction that writes the order, and in the one that finds the cart
-  already completed.
-- A completed cart: an ordinary checkout answers with the same order, its token and its payment, and
-  resumes a payment that never reached the provider, **whatever key** the request carries (a shopper
-  who reloads sends a new one). An express checkout answers 409 `cart_completed` unless it repeats its
-  own key (`kit.replay()` is `.Some`).
-- The provider is called only as under "One caller at a time": never a new payment, and no lease, no
-  call (`action.kind="poll"`).
-
-### `carts.reopen`
-
-- `kit.Ctx.made` names the **order it ends**, in its first `kit.tx`, also when it answers `pending`;
-  a repeat acts on that order only, so it can never end a newer one.
-- Closing the payment at the provider follows "One caller at a time".
-- After it, each checkout needs a new key.
 
 ### Purge
 
