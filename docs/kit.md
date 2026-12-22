@@ -441,6 +441,7 @@ files.swap_ids(json: str, pairs: Vec<(str, str)>) -> str          // pure
 - `to_order`: checkout, quote accept, late payment. Call it **after** the order lines are inserted;
   answers follow `order_line.cart_line_id`, all the cart's files go to the order. It does not check
   the caller. False: that order is not this store's order of that cart, and nothing moved.
+  Take the cart out of `open` in the same transaction, or a waiting write lands on the cart line.
 - `to_cart`: reopen and expiry. Gives both back and restarts the cart's clock. Restart
   `expires_at` in the same transaction.
 - A move replaces what the target line already holds for the same field.
