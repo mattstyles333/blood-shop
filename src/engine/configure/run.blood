@@ -162,6 +162,26 @@ priv fn price_step(
     }
 }
 
+/// Something with a price may apply once a deferred answer is given, so staff must confirm before
+/// it is sold: otherwise the line would be charged without it.
+priv fn wait_for_staff(mut s: Sum, field: str) {
+    if s.needs_confirmation { return }
+    s.needs_confirmation = true
+    trouble(mut s, "needs_confirmation", "Part of the price depends on an answer still to come.", field)
+}
+
+/// True when the step has a price of its own, on an option, or in a table.
+priv fn step_priced(doc: Doc, step: Step, prices: engine.PriceMap) -> bool {
+    if step.price.is_some() || prices.keys.contains(step.id) { return true }
+    for o in step.options {
+        if o.price.is_some() || prices.keys.contains("${step.id}.${o.id}") { return true }
+    }
+    for t in doc.tables {
+        if holds(t.keys, step.id) { return true }
+    }
+    false
+}
+
 /// A table is read once every one of its key steps has a choice.
 priv fn price_table(
     mut s: Sum, doc: Doc, table: Table, checked: Checked, facts: engine.ProductFacts,
@@ -341,13 +361,22 @@ pub fn configure(
     let summary: Vec<engine.SummaryRow> = []
     for step in doc.steps {
         price_step(mut s, step, checked, facts, prices)
+        if checked.known.answers.get_view(step.id) is .Some(state) {
+            if state is .Pending && needs_answer(step) && step_priced(doc, step, prices) {
+                wait_for_staff(mut s, "answers.${step.id}")
+            }
+        }
         if checked.known.answers.get_view(step.id) is .Some(answer) {
             if summary_of(step, answer) is .Some(row) { summary.push(move row) }
         }
     }
     for table in doc.tables { price_table(mut s, doc, table, checked, facts, prices) }
     for fee in doc.fees {
-        if guard(fee.when, checked.known, facts) != .True { continue }
+        let due: Truth = guard(fee.when, checked.known, facts)
+        if due == .Unknown && (fee.price.is_some() || prices.keys.contains("fees.${fee.id}")) {
+            wait_for_staff(mut s, "answers")
+        }
+        if due != .True { continue }
         add_lead(mut s, fee.lead_days)
         part(mut s, "fees.${fee.id}", fee.label, fee.charge, fee.price, false, false, facts, prices)
     }

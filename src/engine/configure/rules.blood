@@ -57,3 +57,36 @@ pub fn check_rules(mut c: Checked, step: Step, path: str, facts: engine.ProductF
         }
     }
 }
+
+/// True when the condition reads nothing but the fields of `step`.
+priv fn reads_only(e: Expr, step: str) -> bool {
+    match e {
+        .Present { step: at, .. } => at == step,
+        .Gte { step: at, .. } => at == step,
+        .Lte { step: at, .. } => at == step,
+        .All(parts) => {
+            for p in parts { if !reads_only(p, step) { return false } }
+            true
+        },
+        .Any(parts) => {
+            for p in parts { if !reads_only(p, step) { return false } }
+            true
+        },
+        .Not(parts) => reads_only(parts[0], step),
+        _ => false,
+    }
+}
+
+/// True when whatever the other answers, leaving the step out is incomplete: it needs an answer,
+/// or an unconditional error rule about its own fields fails on an empty form.
+pub fn always_needed(step: Step, facts: engine.ProductFacts) -> bool {
+    if needs_answer(step) { return true }
+    let known: Known = Known { answers: Map.new(), off_side: [] }
+    let nothing: Map<str, FieldValue> = Map.new()
+    known.answers.insert(step.id.clone(), .Filled(nothing))
+    for rule in step.rules {
+        if rule.warning || rule.when.is_some() || !reads_only(rule.require.expr, step.id) { continue }
+        if eval(rule.require.expr, known, facts, .Requirement) == .False { return true }
+    }
+    false
+}
