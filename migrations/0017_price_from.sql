@@ -24,6 +24,8 @@ CREATE TABLE price_from (
     CONSTRAINT price_from_market_fkey FOREIGN KEY (store_id, market_id) REFERENCES market (store_id, id) ON DELETE CASCADE,
     CONSTRAINT price_from_product_fkey FOREIGN KEY (store_id, product_id) REFERENCES product (store_id, id) ON DELETE CASCADE
 );
+-- Query: a list sorted or filtered by price.
+CREATE INDEX price_from_sort_idx ON price_from (store_id, market_id, currency, book, amount, product_id);
 -- Query: writing one product again.
 CREATE INDEX price_from_product_idx ON price_from (store_id, product_id);
 
@@ -198,13 +200,23 @@ LANGUAGE sql STABLE AS $$
         CASE WHEN p_see THEN f.compare_at END,
         CASE WHEN p_see THEN f.min_quantity ELSE 1 END
     FROM price_from f
-    WHERE f.store_id = p_store AND f.market_id = p_market AND f.currency = p_currency
+    WHERE f.store_id = p_store AND f.market_id = p_market AND f.currency = p_currency AND f.book = ''
         AND f.starts_at <= p_now AND p_now < f.ends_at
         AND NOT EXISTS (SELECT 1 FROM price_stale s WHERE s.store_id = p_store AND s.product_id = f.product_id)
-        AND (f.book = (SELECT price_book(p_store, p_market, p_company))
-            OR (f.book = '' AND NOT EXISTS (SELECT 1 FROM price_from g
-                WHERE g.store_id = p_store AND g.market_id = p_market AND g.currency = p_currency
-                    AND g.book = (SELECT price_book(p_store, p_market, p_company)) AND g.book <> '' AND g.product_id = f.product_id)))
+        AND NOT EXISTS (SELECT 1 FROM price_from g
+            WHERE g.store_id = p_store AND g.market_id = p_market AND g.currency = p_currency
+                AND g.book = (SELECT nullif(price_book(p_store, p_market, p_company), '')) AND g.product_id = f.product_id)
+    UNION ALL
+    SELECT f.product_id,
+        CASE WHEN p_see THEN f.status ELSE 'sign_in' END,
+        CASE WHEN p_see THEN f.amount END,
+        CASE WHEN p_see THEN f.compare_at END,
+        CASE WHEN p_see THEN f.min_quantity ELSE 1 END
+    FROM price_from f
+    WHERE f.store_id = p_store AND f.market_id = p_market AND f.currency = p_currency
+        AND f.book = (SELECT nullif(price_book(p_store, p_market, p_company), ''))
+        AND f.starts_at <= p_now AND p_now < f.ends_at
+        AND NOT EXISTS (SELECT 1 FROM price_stale s WHERE s.store_id = p_store AND s.product_id = f.product_id)
 $$;
 
 -- What is here before this migration has to be worked out once.

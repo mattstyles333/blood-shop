@@ -491,6 +491,10 @@ with no number from every call, and `engine.KeyPrice.Hidden` for every configura
 (or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
 order and filters cannot leak one. Never read `price_from` itself.
 
+Join it only to sort or filter a whole list (20,000 products: 70-100 ms here). For the prices of
+products you already have, call `price.products`; in your own SQL restrict with
+`product_id = any(array(...))`, which uses the index, not `in (select ...)`, which does not.
+
 ```sql
 select p.id, f.status, f.amount from product p
 left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
@@ -501,7 +505,7 @@ order by f.amount nulls last, p.id
 
 **After writing a product** (variants, limits or configurator), in the same transaction:
 `price.changed(store_id, product_ids)`. After publishing a configurator or changing a market's
-currencies or rates: `price.settle(store_id)`. A product marked but not yet settled has no row.
+currencies or rates: `price.settle(store_id)` (also after `markets_put` changes a market's currency). A product marked but not yet settled has no row.
 
 **Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
 before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The
