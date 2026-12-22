@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store } from "./types.ts";
+import type { Market, MarketInput, MarketList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -310,6 +310,57 @@ export interface Shop {
      */
     codes_disable(key: string, code: string, options?: CallOptions): Promise<void>;
   };
+  translations: {
+    /**
+     * The texts of every resource in one language, with what each still needs. By default the
+     * missing and the stale ones, ordered by resource, key and path.
+     *
+     * `GET /v1/admin/translations`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query: {
+      /** the language, for example `fr` or `fr-CA`. */
+      locale: string;
+      /** only `missing`, `stale` or `translated` texts. */
+      status?: string;
+      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront. */
+      resource?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<TranslationEntryList>;
+    /**
+     * Every translatable path of one resource, with its source text and translation.
+     *
+     * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(resource: string, key: string, locale: string, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+    /**
+     * Replaces the translation of one resource in one language. Idempotent. A path left out is no
+     * longer translated; an empty `fields` removes the translation. Each text is taken as made from
+     * the source text of this moment. The store's own language is refused: change the resource.
+     *
+     * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param key as in `translations.get`.
+     * @param locale the language.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    put(resource: string, key: string, locale: string, body: TranslationInput, query?: {
+      /** the storefront's own page or menu; without it the shared one. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Translation>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -361,5 +412,10 @@ export const operations: Record<string, Record<string, Operation>> = {
     codes_list: {"method":"GET","path":"/v1/admin/discounts/{key}/codes","query":true},
     codes_create: {"method":"POST","path":"/v1/admin/discounts/{key}/codes","body":"json","idempotent":true},
     codes_disable: {"method":"DELETE","path":"/v1/admin/discounts/{key}/codes/{code}","response":"none"},
+  },
+  translations: {
+    list: {"method":"GET","path":"/v1/admin/translations","query":true},
+    get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
+    put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true},
   },
 };
