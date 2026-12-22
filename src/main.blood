@@ -17,7 +17,7 @@ priv fn create_store(config: app.Config, handle: str) needs { std.sys.Net, std.s
     if !usable_handle(handle) {
         fail app.Stop { code: 2u8, message: "a handle is up to 63 of a-z, 0-9 and -" }
     }
-    let pool = app.open_pool(config)?
+    let pool = app.open_pool(config, 1u64)?
     defer pool.close()
     let made: Option<str> = provide { sql.pg.Pooled(pool) } {
         try {
@@ -34,7 +34,7 @@ priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, s
     let command: str = if args.len() > 0u64 { args[0u64].clone() } else { "" }
     // `openapi` needs no database, so it needs no settings either.
     let config: app.Config = if command == "openapi" {
-        app.Config { database_url: "postgres://none:none@127.0.0.1:1/none", port: 0u16, dev_store: "", migrations_dir: "", db_pool: 1u64, workers: 1u64 }
+        app.Config { database_url: "postgres://none:none@127.0.0.1:1/none", port: 0u16, dev_store: "", migrations_dir: "", workers: 1u64, statement_timeout_ms: 0u64, lock_timeout_ms: 0u64, idle_tx_timeout_ms: 0u64 }
     } else {
         try { app.load_config()? } catch { app.BadConfig { why } => fail app.Stop { code: 2u8, message: why } }
     }
@@ -43,9 +43,10 @@ priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, s
         "migrate" if args.len() == 1u64 => app.migrate(config)?,
         "store" if args.len() == 3u64 && args[1u64] == "create" => create_store(config, args[2u64])?,
         "openapi" if args.len() == 1u64 => {
-            let pool = app.open_pool(config)?
+            let pool = app.open_pool(config, 1u64)?
             defer pool.close()
-            let spec = try { app.openapi(app.routes_of(pool))? } catch {
+            let spec = try { app.openapi(app.routes_of(pool)?)? } catch {
+                app.Stop { code, message } => fail app.Stop { code, message },
                 app.BadRoutes { why } => fail app.Stop { code: 1u8, message: why },
             }
             try { std.sys.Stdio.write_out("$spec\n")? } catch {

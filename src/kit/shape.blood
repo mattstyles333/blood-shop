@@ -26,12 +26,15 @@ pub struct SchemaNode {
     /// Whether the key may be left out of a request.
     pub optional: bool = false,
     pub defs: Vec<SchemaDef> = [],
+    /// Set for a body that is not JSON: its media type.
+    pub media: str = "",
 }
 
 /// The JSON Schema of `Self`. Derive it; hand-write it only for a type with its own wire form.
-@deriver(kit.derive_shape, attrs: kit.ShapeAttrs, uses: [kit.schema_field, kit.schema_object, kit.schema_enum, std.json.encode])
+@deriver(kit.derive_shape, attrs: kit.ShapeAttrs, uses: [kit.schema_field, kit.schema_object, kit.schema_enum, kit.schema_seen, kit.schema_ref, std.json.encode])
 pub trait Shape {
-    fn shape() -> SchemaNode
+    /// `seen` names the structs already being described, so a type may contain itself.
+    fn shape(mut seen: Vec<str>) -> SchemaNode
 }
 
 /// Field attributes: `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`.
@@ -45,31 +48,56 @@ pub struct ShapeAttrs {
 /// A schema with no name of its own.
 pub fn plain_schema(json: str) -> SchemaNode { SchemaNode { json: json.clone() } }
 
-impl Shape for str { fn shape() -> SchemaNode { plain_schema("{\"type\":\"string\"}") } }
-impl Shape for bool { fn shape() -> SchemaNode { plain_schema("{\"type\":\"boolean\"}") } }
-impl Shape for u8 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}") } }
-impl Shape for u16 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535}") } }
-impl Shape for u32 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295}") } }
-impl Shape for u64 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0}") } }
-impl Shape for i32 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"integer\",\"format\":\"int32\"}") } }
-impl Shape for i64 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"integer\",\"format\":\"int64\"}") } }
-impl Shape for f32 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"number\"}") } }
-impl Shape for f64 { fn shape() -> SchemaNode { plain_schema("{\"type\":\"number\"}") } }
+impl Shape for str { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"string\"}") } }
+impl Shape for bool { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"boolean\"}") } }
+impl Shape for u8 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}") } }
+impl Shape for u16 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535}") } }
+impl Shape for u32 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295}") } }
+impl Shape for u64 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"integer\",\"minimum\":0}") } }
+impl Shape for i32 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"integer\",\"format\":\"int32\"}") } }
+impl Shape for i64 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"integer\",\"format\":\"int64\"}") } }
+impl Shape for f32 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"number\"}") } }
+impl Shape for f64 { fn shape(mut _seen: Vec<str>) -> SchemaNode { plain_schema("{\"type\":\"number\"}") } }
 
 impl<T: Shape> Shape for Vec<T> {
-    fn shape() -> SchemaNode {
-        let n = Shape.shape<T>()
+    fn shape(mut seen: Vec<str>) -> SchemaNode {
+        let n = Shape.shape<T>(mut seen)
         SchemaNode { json: "{\"type\":\"array\",\"items\":${n.json}}", target: n.target.clone(), defs: n.defs.clone() }
     }
 }
 
 impl<T: Shape> Shape for Option<T> {
-    fn shape() -> SchemaNode {
-        let n = Shape.shape<T>()
+    fn shape(mut seen: Vec<str>) -> SchemaNode {
+        let n = Shape.shape<T>(mut seen)
         // "anything or null" is just "anything".
         let json: str = if n.json == "{}" { n.json.clone() } else { "{\"anyOf\":[${n.json},{\"type\":\"null\"}]}" }
         SchemaNode { json, target: n.target.clone(), optional: true, defs: n.defs.clone() }
     }
+}
+
+/// The schema of `T`.
+pub fn shape_of<T: Shape>() -> SchemaNode {
+    let seen: Vec<str> = []
+    Shape.shape<T>(mut seen)
+}
+
+/// Used by the deriver: whether `name` is already being described; marks it if not.
+pub fn schema_seen(mut seen: Vec<str>, name: str) -> bool {
+    for held in seen {
+        if held == name { return true }
+    }
+    seen.push(name.clone())
+    false
+}
+
+/// Used by the deriver: a `$$ref` to the object `name`.
+pub fn schema_ref(name: str) -> SchemaNode {
+    SchemaNode { json: "{\"$$ref\":\"#/components/schemas/$name\"}", target: name.clone() }
+}
+
+/// `-> http.Response`: the handler writes the whole answer (a file, HTML).
+impl Shape for http.Response {
+    fn shape(mut _seen: Vec<str>) -> SchemaNode { SchemaNode { json: "{}", media: "*/*" } }
 }
 
 /// One object property as the deriver found it.
@@ -170,13 +198,19 @@ priv fn plan_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         std.meta.DefShape.Struct { fields, .. } => {
             let mk_field = std.meta.declared_use(s, "kit.schema_field")?
             let mk_object = std.meta.declared_use(s, "kit.schema_object")?
+            let is_seen = std.meta.declared_use(s, "kit.schema_seen")?
+            let mk_ref = std.meta.declared_use(s, "kit.schema_ref")?
+            let seen = std.meta.param(mut b, 0u32)
             let items: Vec<std.meta.Expr> = []
             for f in fields {
                 let dflt = std.meta.bool_lit(mut b, !(f.default is std.meta.Default.Required))
                 let extra: str = keywords(f.attrs.clone())?
-                items.push(quote { $mk_field($(f.name), $(f.doc), $dflt, $extra, $tr.shape::<$(f.ty)>()) })
+                items.push(quote { $mk_field($(f.name), $(f.doc), $dflt, $extra, $tr.shape::<$(f.ty)>(mut $seen)) })
             }
-            quote { $mk_object($(info.name), $(info.doc), [..$items]) }
+            let again = std.meta.param(mut b, 0u32)
+            quote {
+                if $is_seen(mut $again, $(info.name)) { $mk_ref($(info.name)) } else { $mk_object($(info.name), $(info.doc), [..$items]) }
+            }
         },
         std.meta.DefShape.Enum { variants, .. } => {
             let mk_enum = std.meta.declared_use(s, "kit.schema_enum")?

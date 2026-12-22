@@ -16,10 +16,30 @@ pub service Ctx {
     /// Names the resource this request made, for idempotent replay (k1b stores it).
     fn made(resource_id: str)
     fn resource_made() -> str
+    /// Marks that the database gave up on a deadlock or serialisation failure.
+    fn mark_busy()
+    fn was_busy() -> bool
+    /// Forgets what an abandoned attempt left, before the server runs the handler again.
+    fn reset()
 }
 
 pub layer Request(who: Caller): Ctx {
     let resource: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    let busy: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    fn mark_busy() {
+        std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = true })
+    }
+    fn was_busy() -> bool {
+        let out = false
+        std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { out = held })
+        out
+    }
+    fn reset() {
+        std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = false })
+        std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = "" })
+    }
 
     fn caller() -> Caller { who.clone() }
     fn made(resource_id: str) {

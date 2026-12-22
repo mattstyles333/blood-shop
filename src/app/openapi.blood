@@ -64,6 +64,10 @@ priv fn operation_json(route: kit.Route) -> str {
     let params: str = ""
     let body: str = ""
     for p in route.ep.params {
+        if p.location is http.ParamIn.RawBody {
+            body = ",\"requestBody\":{\"required\":true,\"content\":{\"application/octet-stream\":{}}}"
+            continue
+        }
         let schema: str = "{\"type\":\"string\"}"
         for d in route.doc.params {
             // A query or path parameter is never `null` on the wire: use the inner schema.
@@ -71,6 +75,10 @@ priv fn operation_json(route: kit.Route) -> str {
         }
         if p.location is http.ParamIn.Body {
             body = ",\"requestBody\":{\"required\":true,${json_content(schema)}}"
+            continue
+        }
+        if p.location is http.ParamIn.Form {
+            body = ",\"requestBody\":{\"required\":true,\"content\":{\"application/x-www-form-urlencoded\":{\"schema\":$schema}}}"
             continue
         }
         let at = location(p.location)
@@ -85,6 +93,7 @@ priv fn operation_json(route: kit.Route) -> str {
     }
 
     let ok: str = match route.doc.response {
+        .Some(node) if node.media.len() > 0u64 => "{\"description\":\"OK\",\"content\":{${quoted(node.media)}:{}}}",
         .Some(node) => "{\"description\":\"OK\",${json_content(node.json)}}",
         .None => "{\"description\":\"Done, with no body.\"}",
     }
@@ -118,7 +127,7 @@ pub struct BadRoutes {
 /// The OpenAPI 3.1 document of `routes`.
 pub fn openapi(routes: Vec<kit.Route>) -> str fails { BadRoutes } {
     let defs: Vec<kit.SchemaDef> = []
-    for d in kit.Shape.shape<kit.Problem>().defs { add_def(d, mut defs)? }
+    for d in kit.shape_of<kit.Problem>().defs { add_def(d, mut defs)? }
     let paths: Vec<str> = []
     let tags: Vec<str> = []
     for route in routes {

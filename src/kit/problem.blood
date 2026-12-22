@@ -113,22 +113,32 @@ pub fn constraint_code(constraint: str) -> Option<(str, str)> {
     }
 }
 
+/// The SQLSTATE and constraint of the last refusal. Exact: the server gives each request a pool
+/// of its own.
+priv fn last_refusal() -> (str, str) needs { sql.pg.Pg } {
+    if sql.pg.Pg.last_server_error() is .Some(server) {
+        return (server.code.clone(), server.constraint.clone())
+    }
+    ("", "")
+}
+
+/// Whether the last refusal was a deadlock or a serialisation failure.
+priv fn deadlocked() -> bool needs { sql.pg.Pg } {
+    let (state, _) = last_refusal()
+    state == "40P01" || state == "40001"
+}
+
 /// THE place a `sql.Error` becomes a response: `catch { e => fail kit.db_error(e) }`.
-///
-/// The constraint name comes from the pool's last server error, which other requests can
-/// overwrite; it is used only when its SQLSTATE class is integrity (23).
-pub fn db_error(e: sql.Error) -> http.Answered needs { sql.pg.Pg, std.sys.Stdio } {
+pub fn db_error(e: sql.Error) -> http.Answered needs { sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let (state, constraint) = last_refusal()
+    if e is sql.Error.Busy && deadlocked() { kit.Ctx.mark_busy() }
     let class: str = match e {
         sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation => "conflict",
         sql.Error.Constraint => "invalid_input",
         sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout => "unavailable",
+        // Statement, lock and idle-in-transaction timeouts.
+        _ if state == "57014" || state == "55P03" || state == "25P03" => "unavailable",
         _ => "internal",
-    }
-    let constraint: str = ""
-    let state: str = ""
-    if sql.pg.Pg.last_server_error() is .Some(server) {
-        constraint = server.constraint.clone()
-        state = server.code.clone()
     }
     if class == "internal" || class == "unavailable" {
         std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"db\",\"error\":\"$e\",\"sqlstate\":\"$state\"}")
