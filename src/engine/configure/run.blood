@@ -136,7 +136,8 @@ priv fn price_step(
                     .None => false,
                 }
                 let priced: bool = option.price.is_some() || prices.keys.contains("${step.id}.${option.id}")
-                if priced && (awaits(option.when, checked.known, facts) || awaits(option.included_when, checked.known, facts)) {
+                // A free choice waits too: other conditions read it as settled.
+                if awaits(option.when, checked.known, facts) || (priced && awaits(option.included_when, checked.known, facts)) {
                     wait_for_staff(mut s, "answers.${step.id}")
                 }
                 add_lead(mut s, option.lead_days)
@@ -375,13 +376,14 @@ pub fn configure(
     for step in doc.steps {
         price_step(mut s, step, checked, facts, prices)
         if checked.known.answers.get_view(step.id) is .Some(state) {
-            // Shown only because a value is not there yet, or hidden until it is.
+            // Hidden until a value arrives, or answered only because it is not there yet: the
+            // second counts even when free, since other conditions read the answer.
             let open: bool = match state {
-                .Pending => may_be_needed(step),
+                .Pending => may_be_needed(step) && step_priced(doc, step, prices),
                 .Absent => false,
                 _ => awaits(step.when, checked.known, facts),
             }
-            if open && step_priced(doc, step, prices) {
+            if open {
                 wait_for_staff(mut s, "answers.${step.id}")
             }
         }

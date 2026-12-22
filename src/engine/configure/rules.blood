@@ -77,27 +77,34 @@ priv fn reads_only(e: Expr, step: str) -> bool {
     }
 }
 
-/// True when an empty form breaks the rule in a job without the `off` side.
-priv fn empty_breaks(step: Step, rule: Rule, off: Side, facts: engine.ProductFacts) -> bool {
+/// True when an empty form breaks the rule in a job without the `off` side, if one is named.
+priv fn empty_breaks(step: Step, rule: Rule, off: Option<Side>, facts: engine.ProductFacts) -> bool {
     let known: Known = Known { answers: Map.new(), off_side: [] }
     let nothing: Map<str, FieldValue> = Map.new()
     known.answers.insert(step.id.clone(), .Filled(nothing))
     for field in step.fields {
         if field.side is .Some(side) {
-            if side == off { known.off_side.push("${step.id}.${field.id}") }
+            if off is .Some(gone) {
+                if side == gone { known.off_side.push("${step.id}.${field.id}") }
+            }
         }
     }
     eval(rule.require.expr, known, facts, .Requirement) == .False
 }
 
 /// True when whatever the other answers, leaving the step out is incomplete: it needs an answer,
-/// or an unconditional error rule about its own fields fails on an empty form in a job for either
-/// side alone.
-pub fn always_needed(step: Step, facts: engine.ProductFacts) -> bool {
+/// or an unconditional error rule about its own fields fails on an empty form. When the document
+/// has `sides`, it must fail in a job for either side alone.
+pub fn always_needed(step: Step, sided: bool, facts: engine.ProductFacts) -> bool {
     if needs_answer(step) { return true }
     for rule in step.rules {
         if rule.warning || rule.when.is_some() || !reads_only(rule.require.expr, step.id) { continue }
-        if empty_breaks(step, rule, .Left, facts) && empty_breaks(step, rule, .Right, facts) { return true }
+        let needed: bool = if sided {
+            empty_breaks(step, rule, .Some(.Left), facts) && empty_breaks(step, rule, .Some(.Right), facts)
+        } else {
+            empty_breaks(step, rule, .None, facts)
+        }
+        if needed { return true }
     }
     false
 }
