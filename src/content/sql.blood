@@ -288,28 +288,70 @@ priv struct Missing {
 @derive(sql.Row)
 pub struct Hop {
     pub rule_id: str,
+    /// The target of this step, the rest of the path already in its place.
     pub to_path: str,
     pub code: i64,
+    /// Which step of its chain this is, from 1.
+    pub step: i64,
+    /// Whether the path has grown too long to follow.
+    pub overlong: bool,
 }
 
-/// The chain from the canonical path `start` as the storefront sees it (none: shared rows only):
-/// each step takes the longest stored path that is the path or a parent of it, the storefront's
-/// own row before a shared one. At most 21 steps, so a loop comes back as a chain too long.
-pub fn walk(store: str, front: Option<str>, start: str) -> Vec<Hop> needs { sql.Db } fails { sql.Error } {
-    sql"with recursive hop(n, path, rule_id, to_path, code) as (
-            select 0, ${start}::text, null::text, null::text, null::integer
+/// The chains from the canonical paths `starts` as the storefront sees them (none: shared rows
+/// only). Each step takes the exact row of the path, else the longest pattern over it, the
+/// storefront's own row before a shared one of the same `from_path`. A chain stops after 21 steps
+/// or past 4000 characters, so neither a loop nor a growing path goes on for ever.
+pub fn walk(store: str, front: Option<str>, starts: Vec<str>) -> Vec<Hop> needs { sql.Db } fails { sql.Error } {
+    let list = std.json.encode(starts)
+    sql"with recursive hop(start, n, path, rule_id, to_path, code) as (
+            select s, 0, s, null::text, null::text, null::integer from jsonb_array_elements_text(${list}::jsonb) s
             union all
-            select h.n + 1, case when t.bare = '' then '/' else t.bare end, r.id, r.to_path, r.code
+            select h.start, h.n + 1, case when t.bare = '' then '/' else t.bare end, r.id, g.target, r.code
             from hop h cross join lateral (
-                select id, to_path, code from redirect
+                select id, from_path, to_path, code from redirect
                 where store_id = $store and (storefront_id is null or storefront_id = ${front}::text)
                     and from_path = any (array_prepend(h.path, array(
-                        select array_to_string((string_to_array(h.path, '/'))[1:k], '/')
-                        from generate_series(2, least(cardinality(string_to_array(h.path, '/')) - 1, 20)) k)))
-                order by length(from_path) desc, storefront_id nulls last limit 1) r
-            cross join lateral (select rtrim(split_part(split_part(r.to_path, '#', 1), '?', 1), '/') as bare) t
-            where h.n < 21 and h.path like '/%')
-        select rule_id, to_path, code from hop where n > 0 order by n".query_as<Hop>()?
+                        select array_to_string((string_to_array(h.path, '/'))[1:k], '/') || '/*'
+                        from generate_series(1, least(cardinality(string_to_array(h.path, '/')) - 1, 50)) k
+                        where h.path <> '/')))
+                order by from_path = h.path desc, length(from_path) desc, storefront_id nulls last limit 1) r
+            cross join lateral (select case when right(r.from_path, 2) = '/*'
+                then replace(r.to_path, '*', ltrim(substr(h.path, length(r.from_path) - 1), '/'))
+                else r.to_path end as target) g
+            cross join lateral (select rtrim(split_part(split_part(g.target, '#', 1), '?', 1), '/') as bare) t
+            where h.n < 21 and h.path like '/%' and length(h.path) <= 4000)
+        select rule_id, to_path, code, n as step, length(path) > 4000 as overlong from hop where n > 0 order by start, n".query_as<Hop>()?
+}
+
+@derive(sql.Row)
+priv struct StartRow {
+    path: str,
+}
+
+/// Where to look for a loop through a new pattern `from_stem/*` that keeps the rest under
+/// `to_stem`: its target with a segment no row names, every stored path under the target, and the
+/// target for every stored target that leads under the pattern. A loop needs another row, not
+/// `id`, that can lead back under the pattern; without one the first of these is enough, which
+/// spares a walk from every row under a broad target such as `/*`.
+pub fn loop_starts(store: str, id: str, from_stem: str, to_stem: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let below_from: str = "$from_stem/"
+    let below_to: str = "$to_stem/"
+    let led_back = sql"select exists (select 1 from redirect r
+            cross join lateral (select split_part(split_part(r.to_path, '#', 1), '?', 1) as bare) b
+            where r.store_id = $store and r.id <> $id and (starts_with(b.bare, ${below_from})
+                or (right(r.from_path, 2) = '/*' and right(b.bare, 2) = '/*' and starts_with(${below_from}, left(b.bare, -1)))))".scalar<bool>()?
+    if !led_back {
+        let probe: Vec<str> = ["${below_to}%2A"]
+        return probe
+    }
+    let rows = sql"select ${below_to} || '%2A' as path
+        union select replace(from_path, '*', '%2A') from redirect where store_id = $store and starts_with(from_path, ${below_to})
+        union select ${to_stem} || substr(b.bare, length(${from_stem}) + 1) from redirect r
+            cross join lateral (select replace(split_part(split_part(r.to_path, '#', 1), '?', 1), '*', '%2A') as bare) b
+            where r.store_id = $store and starts_with(b.bare, ${below_from})".query_as<StartRow>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.path.clone()) }
+    out
 }
 
 /// One redirect write at a time per store, so that two cannot close a loop between them.

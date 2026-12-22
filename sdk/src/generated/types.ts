@@ -815,12 +815,14 @@ export interface RedirectList {
 /** The body of `PUT /v1/admin/redirects`. */
 export interface RedirectInput {
   /**
-   * The old path. It also catches every path under it that has no redirect of its own.
+   * The old path, matched exactly. Ending in `/*` it catches every path below it instead, not the
+   * path itself.
    * @example "/help/delivery"
    */
   from_path: string;
   /**
-   * A path of the shop or an `https://` address.
+   * A path of the shop or an `https://` address. Where `from_path` ends in `/*`, ending this in
+   * `/*` puts the rest of the visitor's path there.
    * @example "/pages/delivery"
    */
   to_path: string;

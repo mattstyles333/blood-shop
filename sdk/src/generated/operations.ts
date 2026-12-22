@@ -256,8 +256,10 @@ export interface Shop {
   };
   redirects: {
     /**
-     * Where an old address goes. The longest stored path that is the path or a parent of it wins,
-     * chains are followed to their end, and the visitor's query is kept.
+     * Where an old address goes. Ask only when the storefront has no page for the path. A row
+     * matches its exact path; a `from_path` ending in `/*` matches every path below it. The exact
+     * row wins, then the longer pattern, then the storefront's own row over a shared one. Chains
+     * are followed to their end and the visitor's query is kept.
      *
      * `GET /v1/redirects`. Any key of the store. Also reads the customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.

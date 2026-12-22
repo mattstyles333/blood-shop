@@ -122,12 +122,17 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         if !path.starts_with("/") || path.len() > 4000u64 {
             fail kit.invalid([kit.field_error("path", "invalid", "Give a path that starts with /.")])
         }
-        let start = redirect_path(path)
+        let start = lookup_path(path)
         // Postgres takes no NUL in text.
         if start.contains("\0") { fail kit.invalid([kit.field_error("path", "invalid", "Give a path that starts with /.")]) }
-        let hops = try { walk(store, .Some(front.id.clone()), start)? } catch { e => fail kit.db_error(e) }
-        // None, or so many that it is a loop.
-        if hops.len() == 0u64 || hops.len() > 20u64 { fail missing("Nothing redirects from this path.") }
+        if dot_segments(start) { fail missing("Nothing redirects from this path.") }
+        let hops = try { walk(store, .Some(front.id.clone()), [start.clone()])? } catch { e => fail kit.db_error(e) }
+        // None, or a chain that is a loop or grows without end.
+        let endless: bool = hops.len() > 20u64
+        for hop in hops {
+            if hop.overlong { endless = true }
+        }
+        if hops.len() == 0u64 || endless { fail missing("Nothing redirects from this path.") }
         let carried = query_of(path)
         let to_path: str = ""
         let code: i64 = 301
@@ -339,14 +344,25 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             if front == .None {
                 for other in redirect_fronts(store)? { views.push(.Some(other.clone())) }
             }
-            // The path the target is matched under.
-            let start: str = if shop_path(to_path) { redirect_path(to_path) } else { "" }
+            // A pattern that keeps the rest may meet itself again at another path and still end,
+            // so only a chain that does not end refuses it. Any other row that is met again loops.
+            let rest = is_pattern(from_path) && keeps_rest(to_path)
+            let starts: Vec<str> = []
+            if shop_path(to_path) {
+                if rest {
+                    starts = loop_starts(store, id, stem(from_path), stem(to_path))?
+                } else {
+                    starts.push(lookup_path(to_path))
+                }
+            }
+            let groups = batches(starts, 10000u64)
             for view in views {
-                let hops = walk(store, view.clone(), start)?
-                // The new row is one step itself, and a chain is followed for 20.
-                let looped: bool = hops.len() > 19u64
-                for hop in hops {
-                    if hop.rule_id == id { looped = true }
+                let looped: bool = false
+                for group in groups {
+                    for hop in walk(store, view.clone(), group.clone())? {
+                        // The new row is one step itself, and a chain is followed for 20.
+                        if hop.step > 19 || hop.overlong || (!rest && hop.rule_id == id) { looped = true }
+                    }
                 }
                 if looped {
                     fail kit.invalid([kit.field_error("to_path", "loop", "This redirect would lead back to itself, or through more than 20 others.")])

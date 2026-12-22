@@ -60,6 +60,70 @@ pub fn redirect_path(text: str) -> str {
     encoded(part(text, 0u64, to))
 }
 
+/// The path a visitor's address is looked up under. A `*` in it is a character like any other, so
+/// it is escaped and never reads as a stored pattern.
+pub fn lookup_path(address: str) -> str {
+    redirect_path(address).replace("*", "%2A")
+}
+
+/// Whether a path has a `.` or `..` segment, spelt out or escaped. A browser resolves those, so one
+/// kept in a target could climb out of it.
+pub fn dot_segments(path: str) -> bool {
+    for segment in path.split("/") {
+        let s: str = segment.replace("%2E", ".")
+        if s == "." || s == ".." { return true }
+    }
+    false
+}
+
+priv fn stars(text: str) -> u64 {
+    let bytes: [u8] = text
+    let n: u64 = 0u64
+    for i in 0u64..bytes.len {
+        if bytes[i] == '*' { n += 1u64 }
+    }
+    n
+}
+
+/// An address without its query and fragment.
+priv fn bare(address: str) -> str { part(address, 0u64, index_of(address, '?', '#')) }
+
+/// Whether a stored `from_path` catches the paths below it.
+pub fn is_pattern(from_path: str) -> bool { from_path.ends_with("/*") }
+
+/// Whether a target takes the rest of the visitor's path.
+pub fn keeps_rest(to_path: str) -> bool { bare(to_path).ends_with("/*") }
+
+/// The path in front of the `/*` of a pattern or of a target that keeps the rest.
+pub fn stem(address: str) -> str {
+    let path = bare(address)
+    if !path.ends_with("/*") { return path }
+    part(path, 0u64, path.len() - 2u64)
+}
+
+/// Whether a pattern's target that keeps the rest lies under the pattern, which never ends.
+pub fn under_itself(from_path: str, to_path: str) -> bool {
+    if !is_pattern(from_path) || !keeps_rest(to_path) || !shop_path(to_path) { return false }
+    let from = stem(from_path)
+    let to = stem(to_path)
+    to == from || to.starts_with("$from/")
+}
+
+/// The list cut into groups of at most `size`, so that no one query runs over all of it.
+pub fn batches(list: Vec<str>, size: u64) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let group: Vec<str> = []
+    for item in list {
+        group.push(item.clone())
+        if group.len() >= size {
+            out.push(group.clone())
+            group = []
+        }
+    }
+    if group.len() > 0u64 { out.push(group.clone()) }
+    out
+}
+
 /// The query of an address, without `?`; empty without one.
 pub fn query_of(address: str) -> str {
     let bytes: [u8] = address
@@ -126,17 +190,35 @@ pub fn handle_text(text: str) -> bool {
     true
 }
 
+/// An https target that keeps the rest must name its host itself, or the visitor would.
+priv fn own_host(to_path: str) -> bool {
+    if shop_path(to_path) { return true }
+    let front = stem(to_path)
+    let bytes: [u8] = front
+    bytes.len > 8u64 && front.starts_with("https://") && bytes[8u64] != '/'
+}
+
 /// Every refused field of a redirect.
 pub fn redirect_faults(input: RedirectInput) -> Vec<kit.FieldError> {
     let faults: Vec<kit.FieldError> = []
     let from = input.from_path
+    let pattern = is_pattern(redirect_path(from))
     if !shop_path(from) || has_control(from) || encoded(from).len() > 2000u64 {
         faults.push(kit.field_error("from_path", "invalid", "Use a path that starts with one /."))
     } else if index_of(from, '?', '#') < from.len() {
         faults.push(kit.field_error("from_path", "invalid", "Leave out the query and fragment: paths are matched without them."))
+    } else if stars(from) > 0u64 && !(pattern && stars(from) == 1u64) {
+        faults.push(kit.field_error("from_path", "invalid", "Use * only as the whole last segment, /*. Write %2A for a star in an address."))
     }
-    if !link_url(input.to_path) || encoded(input.to_path).len() > 2000u64 {
+    let to = input.to_path
+    if !link_url(to) || encoded(to).len() > 2000u64 {
         faults.push(kit.field_error("to_path", "invalid", "Use a path of the shop or an https address."))
+    } else if stars(to) > 0u64 && !pattern {
+        faults.push(kit.field_error("to_path", "invalid", "Only a from_path ending in /* has a rest to keep: end from_path in /*, or take the * out."))
+    } else if stars(to) > 0u64 && !(stars(to) == 1u64 && keeps_rest(to) && own_host(to)) {
+        faults.push(kit.field_error("to_path", "invalid", "Use * only as the whole last segment of the path, /*, after the host. Write %2A for a star in an address."))
+    } else if under_itself(redirect_path(from), to) {
+        faults.push(kit.field_error("to_path", "loop", "This target lies under from_path, so it would redirect again and again. Point it elsewhere."))
     }
     if input.code != 301 && input.code != 302 {
         faults.push(kit.field_error("code", "invalid", "Use 301 or 302."))
