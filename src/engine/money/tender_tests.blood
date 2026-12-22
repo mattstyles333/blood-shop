@@ -1,0 +1,142 @@
+/// Hand-worked credit splits and refunds, and the rules they keep on random ones.
+namespace engine
+
+/// `applied due`.
+fn money_split(owed: i64, balance: i64, smallest: i64) -> str fails { BadMoneyInput } {
+    let s = split_tender(owed, balance, smallest)?
+    "${s.applied} ${s.due}"
+}
+
+test "credit pays all it can, but leaves the provider nothing or its smallest charge" {
+    assert money_split(1000, 0, 30)? == "0 1000"
+    assert money_split(1000, 400, 30)? == "400 600"
+    assert money_split(1000, 969, 30)? == "969 31"
+    // one penny either side of the smallest charge
+    assert money_split(1000, 970, 30)? == "970 30"
+    assert money_split(1000, 971, 30)? == "970 30"
+    assert money_split(1000, 999, 30)? == "970 30"
+    assert money_split(1000, 1000, 30)? == "1000 0"
+    assert money_split(1000, 5000, 30)? == "1000 0"
+    assert money_split(30, 29, 30)? == "0 30"
+    assert money_split(31, 2, 30)? == "1 30"
+}
+
+test "what is owed under the smallest charge is paid by credit alone or takes none" {
+    assert money_split(29, 29, 30)? == "29 0"
+    assert money_split(29, 28, 30)? == "0 29"
+    assert money_split(29, 0, 30)? == "0 29"
+    assert money_split(0, 100, 30)? == "0 0"
+    let max = std.i64.MAX
+    assert money_split(max, max - 1, max)? == "0 $max"
+}
+
+fn money_paid(payment: str, tender: TenderKind, captured: i64, refunded: i64) -> CapturedPayment {
+    CapturedPayment { payment: payment.clone(), tender: tender, captured: captured, refunded: refunded }
+}
+
+/// `payment:amount:route` for each part.
+fn money_back(paid: Vec<CapturedPayment>, amount: i64, to: RefundTo) -> str fails { BadMoneyInput, RefundTooLarge } {
+    let out: str = ""
+    for p in split_refund(paid.view_of(), amount, to)? {
+        let route: str = match p.route { .Provider => "provider", .IssueCredit => "issue", .ReturnCredit => "return" }
+        out.push("${p.payment}:${p.amount}:$route ")
+    }
+    out
+}
+
+/// 300 of credit listed first, then 700 by card.
+fn money_both() -> Vec<CapturedPayment> {
+    [money_paid("credit", .StoreCredit, 300, 0), money_paid("card", .Provider, 700, 0)]
+}
+
+test "a refund goes to the provider first and then back to credit" {
+    assert money_back(money_both(), 100, .Original)? == "card:100:provider "
+    assert money_back(money_both(), 700, .Original)? == "card:700:provider "
+    assert money_back(money_both(), 800, .Original)? == "card:700:provider credit:100:return "
+    assert money_back(money_both(), 800, .StoreCredit)? == "card:700:issue credit:100:return "
+}
+
+test "what was refunded before is not given back again" {
+    let used: Vec<CapturedPayment> = [money_paid("card", .Provider, 700, 650), money_paid("credit", .StoreCredit, 300, 0)]
+    assert money_back(used, 100, .Original)? == "card:50:provider credit:50:return "
+    let done: Vec<CapturedPayment> = [money_paid("card", .Provider, 700, 700), money_paid("late", .Provider, 700, 0)]
+    assert money_back(done, 1, .Original)? == "late:1:provider "
+}
+
+test "more than the payments hold is refused with what they do hold" {
+    let held: i64 = try { money_back(money_both(), 1001, .Original)?; -1 } catch { RefundTooLarge { refundable } => refundable, _ => -2 }
+    assert held == 1000
+    let none: i64 = try { money_back([], 1, .Original)?; -1 } catch { RefundTooLarge { refundable } => refundable, _ => -2 }
+    assert none == 0
+}
+
+test "two payments too large to add up are still refunded" {
+    let max = std.i64.MAX
+    let paid: Vec<CapturedPayment> = [money_paid("a", .Provider, max, 0), money_paid("b", .StoreCredit, max, 0)]
+    assert money_back(paid, max, .Original)? == "a:$max:provider "
+}
+
+test "a refund of nothing, a repeated payment or an impossible one is refused" {
+    let cases: Vec<i64> = [0, 1, 2]
+    for n in cases {
+        let paid: Vec<CapturedPayment> = match n {
+            0 => money_both(),
+            1 => [money_paid("a", .Provider, 10, 0), money_paid("a", .Provider, 10, 0)],
+            _ => [money_paid("a", .Provider, 10, 11)],
+        }
+        let refused: bool = try { money_back(paid, if n == 0 { 0 } else { 1 }, .Original)?; false } catch { BadMoneyInput { .. } => true, _ => false }
+        assert refused
+    }
+}
+
+fn money_tender_holds(mut t: std.Tape) -> bool fails { BadMoneyInput } {
+    let smallest: i64 = money_pick(mut t, 60)
+    let owed: i64 = money_pick(mut t, 120)
+    let balance: i64 = money_pick(mut t, 150)
+    let s = split_tender(owed, balance, smallest)?
+    let ok: bool = s.applied + s.due == owed && s.applied >= 0 && s.applied <= balance && s.due >= 0
+    if owed == 0 || owed >= smallest { ok = ok && (s.due == 0 || s.due >= smallest) }
+    // No split that keeps the rules takes more credit.
+    for more in s.applied + 1..std.num.min(owed, balance) + 1 {
+        ok = ok && owed - more > 0 && owed - more < smallest
+    }
+    ok
+}
+
+/// Refunds in random pieces until nothing is left: each payment gives back exactly what it took.
+fn money_refunds_all(mut t: std.Tape) -> bool fails { BadMoneyInput, RefundTooLarge } {
+    let paid: Vec<CapturedPayment> = []
+    let total: i64 = 0
+    for i in 0..1 + t.pick(4) {
+        let p = money_paid("p$i", if t.pick(2) == 0 { .Provider } else { .StoreCredit }, money_pick(mut t, 50), 0)
+        total += p.captured
+        paid.push(p)
+    }
+    let ok: bool = true
+    for _ in 0..200 {
+        if total == 0 { break }
+        let amount: i64 = 1 + money_pick(mut t, total.to_u64())
+        let sum: i64 = 0
+        let credit: bool = false
+        for part in split_refund(paid.view_of(), amount, .Original)? {
+            sum += part.amount
+            let before: bool = credit
+            credit = part.route is .ReturnCredit
+            ok = ok && part.amount > 0 && (!before || credit)
+            for i in 0..paid.len() {
+                if paid[i].payment == part.payment { paid[i].refunded += part.amount }
+            }
+        }
+        ok = ok && sum == amount && paid.all({ p => p.refunded <= p.captured })
+        total -= amount
+    }
+    ok && total == 0
+}
+
+test "credit and provider add up to what is owed and keep the smallest charge" {
+    verify.property(seed: 7, trials: 500) { mut t => try { money_tender_holds(mut t)? } catch { _ => false } }
+}
+
+test "refunds in any pieces give back exactly what each payment took" {
+    verify.property(seed: 8, trials: 300) { mut t => try { money_refunds_all(mut t)? } catch { _ => false } }
+}

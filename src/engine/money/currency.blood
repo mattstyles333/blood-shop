@@ -1,0 +1,190 @@
+/// Moving money between currencies: the ISO 4217 decimals, the exchange rate, the rounding of
+/// converted prices and the ladder a price list settles on.
+///
+/// Only the loaders of facts call these, so the rest of the engine sees one currency. A payment is
+/// never converted.
+namespace engine
+
+/// Ten thousand million: the parts of one in the last decimal an exchange rate keeps.
+const RATE_SCALE: i64 = 10_000_000_000
+
+/// How many decimals ISO 4217 gives `currency`: 0 for `JPY`, 2 for `GBP`, 3 for `KWD`. A code of
+/// three capital letters that is not one of the exceptions has 2. Anything else fails with
+/// `BadMoneyInput`.
+pub fn currency_decimals(currency: str) -> i64 fails { BadMoneyInput } {
+    if currency.len() != 3 { fail BadMoneyInput { what: "not a currency code" } }
+    for i in 0..currency.len() {
+        let c = currency.byte(i)
+        if c < 'A' || c > 'Z' { fail BadMoneyInput { what: "not a currency code" } }
+    }
+    match currency {
+        "BIF" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        "CLF" | "UYW" => 4,
+        _ => 2,
+    }
+}
+
+/// How many major units of one currency a major unit of another buys, exact to ten decimals: what
+/// `market_currency.rate`, a `numeric(20,10)`, holds. It is above zero.
+@derive(Copy, Eq)
+pub struct ExchangeRate {
+    /// The part before the decimal point, 0 to 9,999,999,999.
+    pub whole: i64,
+    /// The ten decimals as a whole number, 0 to 9,999,999,999: 0.17 is 1,700,000,000.
+    pub ten_billionths: i64,
+}
+
+/// The rate that changes nothing.
+pub fn ExchangeRate.one() -> ExchangeRate {
+    ExchangeRate { whole: 1, ten_billionths: 0 }
+}
+
+/// Reads a rate written in digits, with or without a decimal point: `1.17`, `190`,
+/// `0.0000010000`. At most ten digits on each side. A sign, an exponent, spaces or zero fail with
+/// `BadMoneyInput`.
+pub fn ExchangeRate.parse(text: str) -> ExchangeRate fails { BadMoneyInput } {
+    let whole: i64 = 0
+    let part: i64 = 0
+    let before: u64 = 0
+    let after: u64 = 0
+    let point: bool = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '.' && !point {
+            point = true
+            continue
+        }
+        if c < '0' || c > '9' { fail BadMoneyInput { what: "not a rate" } }
+        let digit: i64 = (c - '0').to_i64()
+        if point {
+            after += 1
+            if after > 10 { fail BadMoneyInput { what: "rate with more than ten decimals" } }
+            part = part * 10 + digit
+        } else {
+            before += 1
+            if before > 10 { fail BadMoneyInput { what: "rate too large" } }
+            whole = whole * 10 + digit
+        }
+    }
+    if before == 0 || (point && after == 0) { fail BadMoneyInput { what: "not a rate" } }
+    for _ in after..10 { part *= 10 }
+    if whole == 0 && part == 0 { fail BadMoneyInput { what: "rate of zero" } }
+    ExchangeRate { whole: whole, ten_billionths: part }
+}
+
+/// Where a converted price lands: the nearest multiple of `round_to`, halfway going up, less
+/// `ending`. 100 and 1 give prices ending in .99.
+@derive(Copy, Eq)
+pub struct Rounding {
+    /// The multiple, in minor units of the new currency, 1 or more.
+    pub round_to: i64,
+    /// Taken off that multiple, in minor units, 0 or more.
+    pub ending: i64,
+}
+
+/// No rounding beyond the minor unit: for thresholds and fixed discounts (`free_from`,
+/// `min_subtotal`, an `amount` discount).
+pub fn Rounding.plain() -> Rounding {
+    Rounding { round_to: 1, ending: 0 }
+}
+
+priv fn power_of_ten(n: i64) -> i64 {
+    let out: i64 = 1
+    for _ in 0..n { out *= 10 }
+    out
+}
+
+/// `value`, zero or more, moved to `rounding`. A result of 0 or less becomes the first multiple
+/// above `ending`, less `ending`: the price is then between 1 and `round_to`.
+priv fn rounded(value: i64, rounding: Rounding) -> i64 fails { std.Overflow } {
+    let step = rounding.round_to
+    let over = value % step
+    // The multiple at or below `value`.
+    let below = value - over
+    let out: i64 = if over >= step - over {
+        below.checked_add(step - rounding.ending)?
+    } else {
+        below - rounding.ending
+    }
+    if out > 0 { out } else { step - rounding.ending % step }
+}
+
+/// `amount` minor units of `from` in minor units of `to`, at `rate` units of `to` for one unit of
+/// `from`.
+///
+/// The exact product, moved between the two currencies' decimals, is rounded half up to a minor
+/// unit and then moved to `rounding`. Pass `Rounding.plain()` for thresholds and fixed discounts.
+///
+/// Promises: 0 gives 0; an amount above 0 gives an amount above 0; a larger amount never gives a
+/// smaller one (same rate, currencies and rounding). A result too large for an `i64` fails with
+/// `std.Overflow`; a negative amount, a rate that is not above 0, an impossible rounding or a
+/// malformed currency code fail with `BadMoneyInput`.
+///
+/// Example: 1999 GBP at 1.17 into EUR is 2338.83, so 2339; with 100 and 1 it is 2299. 1999 GBP at
+/// 190.5 into JPY is 3808.095 yen, so 3808.
+pub fn convert(amount: i64, rate: ExchangeRate, from: str, to: str, rounding: Rounding) -> i64 fails { std.Overflow, BadMoneyInput } {
+    let shift = currency_decimals(to)? - currency_decimals(from)?
+    if amount < 0 { fail BadMoneyInput { what: "negative amount" } }
+    if rate.whole < 0 || rate.whole >= RATE_SCALE || rate.ten_billionths < 0 || rate.ten_billionths >= RATE_SCALE || (rate.whole == 0 && rate.ten_billionths == 0) {
+        fail BadMoneyInput { what: "rate out of range" }
+    }
+    if rounding.round_to < 1 || rounding.ending < 0 { fail BadMoneyInput { what: "impossible rounding" } }
+    if amount == 0 { return 0 }
+
+    // The result is `amount * r / 10^places`, where `r` is the rate in ten-billionths and may not
+    // fit an i64. So `r` is split into `times * 10^places + rest`, without ever being formed.
+    let places: i64 = 10 - shift
+    let divisor = power_of_ten(places)
+    let times: i64 = 0
+    let rest: i64 = 0
+    if places <= 10 {
+        times = rate.whole * power_of_ten(10 - places) + rate.ten_billionths / divisor
+        rest = rate.ten_billionths % divisor
+    } else {
+        let fold = power_of_ten(places - 10)
+        times = rate.whole / fold
+        rest = (rate.whole % fold) * RATE_SCALE + rate.ten_billionths
+    }
+    let part = mul_divide(amount, rest, divisor)?
+    let value = amount.checked_mul(times)?.checked_add(part.quotient)?
+    if part.remainder >= divisor - part.remainder { value = value.checked_add(1)? }
+    rounded(value, rounding)?
+}
+
+/// One price of a list in the currency its row is written in.
+pub struct CurrencyPrice {
+    /// ISO 4217 code of the row's amounts.
+    pub currency: str,
+    /// The row.
+    pub price: PriceRow,
+}
+
+/// The rows one price list sells in the currency `wanted`, ready for `price_lines`.
+///
+/// Each item (variant or configurator price key) settles on one ladder: its rows in `wanted` when
+/// it has any, else its rows in `base`, the market's own currency, converted at `rate` (units of
+/// `wanted` for one of `base`) with `amount` and `compare_at` moved to `rounding`. The two are
+/// never mixed. Rows in other currencies are dropped, and an item with rows in neither gets none,
+/// so its list does not price it. Rows keep their order, quantities and `on_request`.
+///
+/// Example: with a base ladder from 1 and from 10 and a euro row from 10 only, a shopper in euros
+/// gets just the euro row, so smaller quantities are left to the next list.
+pub fn ladder(rows: [CurrencyPrice], wanted: str, base: str, rate: ExchangeRate, rounding: Rounding) -> Vec<PriceRow> fails { std.Overflow, BadMoneyInput } {
+    let own: Set<str> = []
+    for r in rows {
+        if r.currency == wanted && !own.contains(r.price.item) { own.insert(r.price.item.clone()) }
+    }
+    let out: Vec<PriceRow> = []
+    for r in rows {
+        if r.currency == wanted {
+            out.push(r.price.clone())
+        } else if r.currency == base && !own.contains(r.price.item) {
+            let row = r.price.clone()
+            if row.amount is .Some(a) { row.amount = .Some(convert(a, rate, base, wanted, rounding)?) }
+            if row.compare_at is .Some(a) { row.compare_at = .Some(convert(a, rate, base, wanted, rounding)?) }
+            out.push(row)
+        }
+    }
+    out
+}
