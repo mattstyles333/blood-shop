@@ -135,6 +135,10 @@ priv fn price_step(
                     .Some(cond) => eval(cond.expr, checked.known, facts, .Guard) == .True,
                     .None => false,
                 }
+                let priced: bool = option.price.is_some() || prices.keys.contains("${step.id}.${option.id}")
+                if priced && (awaits(option.when, checked.known, facts) || awaits(option.included_when, checked.known, facts)) {
+                    wait_for_staff(mut s, "answers.${step.id}")
+                }
                 add_lead(mut s, option.lead_days)
                 part(mut s, "${step.id}.${option.id}", option.label, option.charge, option.price,
                     false, included, facts, prices)
@@ -371,7 +375,13 @@ pub fn configure(
     for step in doc.steps {
         price_step(mut s, step, checked, facts, prices)
         if checked.known.answers.get_view(step.id) is .Some(state) {
-            if state is .Pending && may_be_needed(step) && step_priced(doc, step, prices) {
+            // Shown only because a value is not there yet, or hidden until it is.
+            let open: bool = match state {
+                .Pending => may_be_needed(step),
+                .Absent => false,
+                _ => awaits(step.when, checked.known, facts),
+            }
+            if open && step_priced(doc, step, prices) {
                 wait_for_staff(mut s, "answers.${step.id}")
             }
         }
@@ -382,7 +392,7 @@ pub fn configure(
     for table in doc.tables { price_table(mut s, doc, table, checked, facts, prices) }
     for fee in doc.fees {
         let due: Truth = guard(fee.when, checked.known, facts)
-        if due != .True && (due == .Unknown || awaits(fee.when, checked.known, facts)) && (fee.price.is_some() || prices.keys.contains("fees.${fee.id}")) {
+        if (due == .Unknown || awaits(fee.when, checked.known, facts)) && (fee.price.is_some() || prices.keys.contains("fees.${fee.id}")) {
             wait_for_staff(mut s, "answers")
         }
         if due != .True { continue }
