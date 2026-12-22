@@ -290,6 +290,8 @@ export type ProblemCode =
   | "invalid_key"
   /** 403 Forbidden. Use a key or account with the needed scope. */
   | "forbidden"
+  /** 403 Storefront disabled. This site is closed. Use the key of an open storefront. */
+  | "storefront_disabled"
   /** 404 Not found. Check the path and the ID. */
   | "not_found"
   /** 405 Method not allowed. See /openapi.json for the methods of this path. */

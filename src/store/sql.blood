@@ -83,6 +83,20 @@ pub fn upsert_market(store: str, code: str, m: MarketInput) needs { sql.Db } fai
         on conflict (store_id, code) do update set name = excluded.name, currency = excluded.currency, locale = excluded.locale,
             countries = excluded.countries, tax_inclusive = excluded.tax_inclusive, price_access = excluded.price_access,
             is_default = excluded.is_default, status = excluded.status".exec()?
+    list_on_only_storefront(store, code, m.is_default)?
+}
+
+/// A store with one storefront lists every market on it; its first market, and a new default,
+/// become the storefront's default. With more storefronts, each one names its own markets.
+priv fn list_on_only_storefront(store: str, code: str, is_default: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into storefront_market (store_id, storefront_id, market_id, position)
+        select m.store_id, f.id, m.id, (select coalesce(max(position), 0) + 1 from storefront_market where store_id = $store and storefront_id = f.id)
+        from market m join storefront f on f.store_id = m.store_id
+        where m.store_id = $store and m.code = $code and (select count(*) from storefront where store_id = $store) = 1
+        on conflict do nothing".exec()?
+    let _ = sql"update storefront f set default_market_id = m.id from market m
+        where f.store_id = $store and m.store_id = $store and m.code = $code and (f.default_market_id is null or ${is_default})
+            and (select count(*) from storefront where store_id = $store) = 1".exec()?
 }
 
 /// Whether a market was there to remove.

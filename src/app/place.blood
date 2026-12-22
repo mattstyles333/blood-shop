@@ -1,0 +1,43 @@
+/// What the server settles about a request's storefront and language, around the handler.
+namespace app
+
+/// The `locale` query parameter, when the query can be read.
+priv fn asked_locale(req: http.Request) -> Option<str> {
+    let raw: str = std.bytes.to_str(req.query()) ?? ""
+    if raw.len() == 0u64 { return .None }
+    try {
+        for (name, value) in http.parse_query_pairs(raw)? {
+            if name == "locale" && value.len() > 0u64 { return .Some(value.clone()) }
+        }
+        .None
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Settles `caller.locale`, which `kit.Ctx.locale()` answers with.
+fn speak(mut who: kit.Caller, req: http.Request) {
+    let offered: Vec<str> = match who.storefront {
+        .Some(front) => front.locales.clone(),
+        .None => [],
+    }
+    let accept: str = req.header("accept-language") ?? ""
+    who.locale = kit.choose_locale(asked_locale(req), accept, offered, who.store_locale)
+}
+
+/// Whether the request's publishable key is of a disabled storefront. A secret key covers the
+/// store, so it still reads.
+fn closed_storefront(who: kit.Caller) -> bool {
+    if who.kind != kit.Kind.Publishable { return false }
+    match who.storefront {
+        .Some(front) => !front.active,
+        .None => true,
+    }
+}
+
+/// Says which language a storefront answer is in, and what it varies by.
+fn localise(mut w: kit.Walk) needs { kit.Ctx } {
+    if w.response.take() is .Some(res) {
+        w.response = .Some(res.with_header("Content-Language", kit.Ctx.locale()).with_header("Vary", "Accept-Language, Authorization"))
+    }
+}
