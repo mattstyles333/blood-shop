@@ -1,0 +1,179 @@
+/// Price list resolution: which price a shopper gets for one variant, or one configurator price key.
+namespace engine
+
+/// One price in a price list.
+pub struct PriceRow {
+    /// Variant id, or configurator price key, the price is for.
+    pub item: str,
+    /// Smallest quantity this price applies to, 1 or more.
+    pub min_quantity: i64,
+    /// Price of one, in minor units of the market's currency. `None` when no amount is set.
+    pub amount: Option<i64>,
+    /// Former or recommended price of one to show struck through, in minor units.
+    pub compare_at: Option<i64>,
+    /// True when the price is only given by quote or order confirmation.
+    pub on_request: bool,
+}
+
+/// A price list and the rows of it that concern the items being priced.
+pub struct PriceList {
+    /// Code of the list, unique in the store.
+    pub code: str,
+    /// Code of the market the list belongs to.
+    pub market: str,
+    /// Lists with a higher number are looked at first.
+    pub priority: i64,
+    /// True when the list's status lets it be used.
+    pub active: bool,
+    /// `None` for everyone, otherwise the ids of the companies the list is for.
+    pub companies: Option<Vec<str>>,
+    /// First moment the list applies, in Unix seconds. `None` for no start.
+    pub starts_at: Option<i64>,
+    /// Moment the list stops applying, in Unix seconds, itself excluded. `None` for no end.
+    pub ends_at: Option<i64>,
+    /// The list's prices.
+    pub rows: Vec<PriceRow>,
+}
+
+/// Who may see a market's prices.
+@derive(Copy, Eq)
+pub enum PriceAccess {
+    /// Anyone.
+    Public
+    /// Signed-in customers.
+    SignedIn
+    /// Signed-in members of an approved company.
+    ApprovedCompany
+}
+
+/// Who is asking for a price, and when.
+pub struct PriceShopper {
+    /// Code of the market being shopped.
+    pub market: str,
+    /// True for a signed-in customer.
+    pub signed_in: bool,
+    /// Id of the shopper's company, only when that company is approved.
+    pub company: Option<str>,
+    /// The time of the request, in Unix seconds.
+    pub now: i64,
+}
+
+/// What kind of price was found.
+@derive(Copy, Eq)
+pub enum ListPriceStatus {
+    /// There is an amount.
+    Priced
+    /// The market hides its prices from this shopper. No number is given.
+    SignIn
+    /// Priced by quote or order confirmation.
+    OnRequest
+    /// No price: visible, not buyable, never zero. For a configurator key, use the document's price.
+    Unpriced
+}
+
+/// A quantity break of the list that priced an item.
+@derive(Copy, Eq)
+pub struct PriceBreak {
+    /// Smallest quantity of the break.
+    pub min_quantity: i64,
+    /// Price of one from that quantity, in minor units.
+    pub unit: i64,
+}
+
+/// The price of one item at one quantity.
+pub struct ListPrice {
+    /// What kind of price this is.
+    pub status: ListPriceStatus,
+    /// Price of one, in minor units. Only when `status` is `Priced`.
+    pub unit: Option<i64>,
+    /// Struck-through price of one, in minor units.
+    pub compare_at: Option<i64>,
+    /// Smallest quantity the winning list sells. A smaller quantity is `Unpriced`.
+    pub min_quantity: i64,
+    /// Priced breaks of the winning list, smallest quantity first.
+    pub breaks: Vec<PriceBreak>,
+    /// Code of the winning list.
+    pub price_list: Option<str>,
+}
+
+priv fn no_price(status: ListPriceStatus) -> ListPrice {
+    ListPrice { status: status, unit: .None, compare_at: .None, min_quantity: 1, breaks: [], price_list: .None }
+}
+
+priv fn may_see(access: PriceAccess, shopper: PriceShopper) -> bool {
+    match access {
+        .Public => true,
+        .SignedIn => shopper.signed_in,
+        .ApprovedCompany => shopper.signed_in && shopper.company.is_some(),
+    }
+}
+
+priv fn open_to(list: PriceList, shopper: PriceShopper) -> bool {
+    if !list.active || list.market != shopper.market { return false }
+    if list.starts_at is .Some(from) && shopper.now < from { return false }
+    if list.ends_at is .Some(until) && shopper.now >= until { return false }
+    match list.companies {
+        .None => true,
+        .Some(ids) => match shopper.company {
+            .Some(id) => ids.contains(id),
+            .None => false,
+        },
+    }
+}
+
+/// Prices `quantity` of `item` for a shopper.
+///
+/// Eligible lists (market, active, dates, audience) are taken by priority, highest first, and then
+/// by code. The first one with any row for the item wins, and inside it the row with the highest
+/// `min_quantity` that is not above `quantity`. A lower list is never used instead: when the winner
+/// only starts at a higher quantity the item is `Unpriced` here and `min_quantity` says from what.
+///
+/// Example: list A (priority 10) sells 10 or more at 800, list B (priority 0) sells 1 or more at
+/// 1000. At quantity 12 the price is 800; at quantity 2 there is none, and `min_quantity` is 10.
+pub fn price_line(lists: [PriceList], access: PriceAccess, shopper: PriceShopper, item: str, quantity: i64) -> ListPrice fails { BadMoneyInput } {
+    if quantity < 1 { fail BadMoneyInput { what: "quantity below 1" } }
+    if !may_see(access, shopper) { return no_price(.SignIn) }
+    let found: bool = false
+    let best: u64 = 0
+    for i in 0..lists.len() {
+        if !open_to(lists[i], shopper) { continue }
+        let has_item: bool = false
+        for row in lists[i].rows {
+            if row.item == item { has_item = true }
+        }
+        if !has_item { continue }
+        let before = !found || lists[i].priority > lists[best].priority || (lists[i].priority == lists[best].priority && lists[i].code.cmp(lists[best].code) is .Less)
+        if before {
+            found = true
+            best = i
+        }
+    }
+    if !found { return no_price(.Unpriced) }
+
+    let out = no_price(.Unpriced)
+    out.price_list = .Some(lists[best].code.clone())
+    let smallest: i64 = std.i64.MAX
+    let tier: i64 = 0
+    for row in lists[best].rows {
+        if row.item != item { continue }
+        if row.min_quantity < smallest { smallest = row.min_quantity }
+        if row.amount is .Some(a) {
+            if a < 0 { fail BadMoneyInput { what: "negative price" } }
+            if !row.on_request { out.breaks.push(PriceBreak { min_quantity: row.min_quantity, unit: a }) }
+        }
+        if row.min_quantity <= quantity && row.min_quantity > tier {
+            tier = row.min_quantity
+            out.compare_at = row.compare_at
+            if row.on_request {
+                out.status = .OnRequest
+                out.unit = .None
+            } else {
+                out.unit = row.amount
+                out.status = if row.amount.is_some() { .Priced } else { .Unpriced }
+            }
+        }
+    }
+    out.min_quantity = smallest
+    out.breaks.sort_by { a, b => a.min_quantity.cmp(b.min_quantity) }
+    out
+}

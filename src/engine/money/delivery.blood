@@ -1,0 +1,103 @@
+/// Delivery zones and rates.
+namespace engine
+
+/// Where goods are going.
+pub struct Destination {
+    /// ISO 3166 alpha-2 country.
+    pub country: str,
+    /// Region inside the country, as the tax table writes it.
+    pub r#region: Option<str>,
+    /// Postcode as typed; spaces and letter case are ignored when matching.
+    pub postcode: Option<str>,
+}
+
+/// One way of delivering within a zone.
+pub struct DeliveryRate {
+    /// Code the shopper selects, unique in its zone.
+    pub code: str,
+    /// ISO 4217 currency of `amount` and `free_from`.
+    pub currency: str,
+    /// Price in minor units, as the market shows prices (with or without tax).
+    pub amount: i64,
+    /// Discounted goods from which this rate costs nothing, in minor units. The edge is free.
+    pub free_from: Option<i64>,
+    /// Lightest parcel the rate takes, in grams, itself included.
+    pub min_weight_g: Option<i64>,
+    /// Heaviest parcel the rate takes, in grams, itself included.
+    pub max_weight_g: Option<i64>,
+}
+
+/// A group of destinations and the rates that serve it.
+pub struct DeliveryZone {
+    /// Name, unique in the store.
+    pub name: str,
+    /// Countries served. A zone with none serves nowhere.
+    pub countries: Vec<str>,
+    /// Postcode prefixes served; empty means every postcode.
+    pub postcode_include: Vec<str>,
+    /// Postcode prefixes never served by this zone, even when included.
+    pub postcode_exclude: Vec<str>,
+    /// Order among equally specific zones, lowest first.
+    pub position: i64,
+    /// The zone's rates, in the order to offer them.
+    pub rates: Vec<DeliveryRate>,
+}
+
+/// The postcode without spaces, in capitals.
+priv fn squash(postcode: str) -> str {
+    std.text.ascii_upper_str(postcode.replace(" ", ""))
+}
+
+/// How closely a zone fits: the length of the longest included prefix that matches, 0 for a zone
+/// without includes, `None` when the zone does not serve the destination.
+priv fn zone_fit(zone: DeliveryZone, to: Destination) -> Option<u64> {
+    if !zone.countries.contains(to.country) { return .None }
+    let code: str = match to.postcode {
+        .Some(p) => squash(p),
+        .None => "",
+    }
+    for prefix in zone.postcode_exclude {
+        let p = squash(prefix)
+        if !p.is_empty() && code.starts_with(p) { return .None }
+    }
+    if zone.postcode_include.is_empty() { return .Some(0) }
+    let best: u64 = 0
+    for prefix in zone.postcode_include {
+        let p = squash(prefix)
+        if !p.is_empty() && code.starts_with(p) && p.len() > best { best = p.len() }
+    }
+    if best == 0 { .None } else { .Some(best) }
+}
+
+/// The rates open to a parcel of `weight_g` grams going to `to`, in `currency`.
+///
+/// One zone serves a destination: the one whose included prefix matching the postcode is longest;
+/// a zone with no includes comes last; then the lowest `position`, then the name. Its rates in the
+/// currency whose weight bounds take the parcel are offered. No zone, or no such rate, gives none.
+///
+/// Example: zone "mainland" (country GB) and zone "highlands" (GB, includes `IV`): `iv2 3ab` is
+/// served by "highlands" only, `M1 1AA` by "mainland".
+pub fn shipping(zones: [DeliveryZone], to: Destination, currency: str, weight_g: i64) -> Vec<DeliveryRate> fails { BadMoneyInput } {
+    let found: bool = false
+    let best: u64 = 0
+    let best_fit: u64 = 0
+    for i in 0..zones.len() {
+        let .Some(fit) = zone_fit(zones[i], to) else { continue }
+        let better = !found || fit > best_fit || (fit == best_fit && (zones[i].position < zones[best].position || (zones[i].position == zones[best].position && zones[i].name.cmp(zones[best].name) is .Less)))
+        if better {
+            found = true
+            best = i
+            best_fit = fit
+        }
+    }
+    let out: Vec<DeliveryRate> = []
+    if !found { return out }
+    for rate in zones[best].rates {
+        if rate.currency != currency { continue }
+        if rate.amount < 0 { fail BadMoneyInput { what: "negative delivery price" } }
+        if rate.min_weight_g is .Some(low) && weight_g < low { continue }
+        if rate.max_weight_g is .Some(high) && weight_g > high { continue }
+        out.push(rate.clone())
+    }
+    out
+}
