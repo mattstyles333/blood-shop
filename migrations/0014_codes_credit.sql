@@ -72,26 +72,11 @@ ALTER TABLE refund
     ADD COLUMN sent_at timestamptz,
     ADD CONSTRAINT refund_store_id_key UNIQUE (store_id, id);
 
--- A done refund of money received by hand was sent by staff, so it says so: no credit can be
--- issued for it again.
+-- Refunds of money received by hand that are already done were paid back by hand.
 ALTER TABLE refund DISABLE TRIGGER refund_updated_at;
 UPDATE refund r SET sent_at = r.created_at FROM payment p
     WHERE p.store_id = r.store_id AND p.id = r.payment_id AND p.provider = 'manual' AND r.status = 'done';
 ALTER TABLE refund ENABLE TRIGGER refund_updated_at;
-CREATE FUNCTION check_manual_refund_sent() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM payment
-        WHERE store_id = NEW.store_id AND id = NEW.payment_id AND provider = 'manual')
-    THEN
-        RAISE EXCEPTION 'a done refund of a manual payment has no sent_at'
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'refund_manual_sent';
-    END IF;
-    RETURN NEW;
-END
-$$;
-CREATE TRIGGER refund_manual_sent BEFORE INSERT OR UPDATE OF status, payment_id, sent_at ON refund
-    FOR EACH ROW WHEN (NEW.status = 'done' AND NEW.sent_at IS NULL)
-    EXECUTE FUNCTION check_manual_refund_sent();
 
 -- Store credit: money the shop owes a customer. The balance is the sum of the entries, and only
 -- inserting an entry moves it.

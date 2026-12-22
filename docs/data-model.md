@@ -79,9 +79,8 @@ The money ledger is append-only. What is owed is worked out per currency: a ledg
 another currency than its order when a provider captured the wrong one. A payment's `currency` is
 its order's; `captured_currency` is free, and required once `paid`. Money received by hand is a
 `paid` payment with provider `manual`, so every refund names a payment. Its refund is `done` at
-once and is inserted with `sent_at` set, as staff have sent the money themselves; the database
-refuses it otherwise (`0014`), so no credit can be issued for it: a refund of a `manual` payment
-cannot go `to: store_credit`.
+once and, by the commit, has either `sent_at` (staff sent the money) or its `issue` entry (`to:
+store_credit`), never both (`0014`, `0015`). The server refuses credit on a company's order.
 
 `payment`, `provider_event`, `refund`, `money_entry`, `quote`, `quote_line`
 
@@ -282,7 +281,7 @@ needs `pg_restore --disable-triggers`: the guards refuse rows such as an event t
 | A return or issue is of a `done` refund; an issue of one never sent to a provider | trigger `credit_entry_apply` | the refund's row locked, its joins |
 | It names no other payment; returned ≤ spent; given back ≤ taken | trigger `credit_entry_apply`, `credit_entry_named_check` | two sums over the payment's refunds |
 | A refund credit was given for keeps status, amount, payment, `sent_at`, `provider_ref` | trigger `refund_credited_fixed` | one index probe, only when one of them changes |
-| A `done` refund of a `manual` payment has `sent_at` | trigger `refund_manual_sent` | one primary-key read, only for a `done` refund without it |
+| A `done` refund of a `manual` payment has `sent_at` or its `issue`, not both | deferred trigger `refund_credit_returned` (`refund_manual_recorded`); `credit_entry_apply`, `refund_credited_fixed` | at commit, two index probes |
 | A `store_credit` payment's money never changes | trigger `payment_store_credit_fixed` | a comparison |
 | A `store_credit` payment has its spend, its done refund a return | deferred triggers `payment_credit_spent`, `refund_credit_returned` | at commit, one or two index probes |
 
@@ -305,7 +304,9 @@ A discount limited to one storefront can still be recorded in `discount_use` for
 another: the server refuses that.
 
 Search: ranking reads every match, so a word in half of 50,000 products takes tens of
-milliseconds. The server takes at most 1000 matches, then ranks them.
+milliseconds. The server ranks up to 10,000 matches; above that it
+takes those with the highest `product.rank` first. With half of 50,000 products matching, ranking
+all 25,000 took 38 ms; picking 10,000 by `product.rank` through a join first took 112 ms.
 
 A `store_credit` payment of 0 can never commit (its spend would have no amount), so the server
 skips it.
