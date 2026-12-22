@@ -58,6 +58,27 @@ priv fn cursor_parts(cursor: Option<str>, sort: str) -> (str, str) fails { http.
     (parts[1u64].clone(), parts[2u64].clone())
 }
 
+/// Limits must fit the live version of their configurator, else they would narrow nothing.
+priv fn check_product_limits(store: str, configurator_id: str, limits: kit.Json) needs { sql.Db } fails { http.Answered, sql.Error } {
+    let live = sql"select v.doc::text from configurator c join configurator_version v
+            on v.store_id = $store and v.configurator_id = c.id and v.version = c.live_version
+        where c.store_id = $store and c.id = $configurator_id".scalar_opt<str>()?
+    let found: Vec<engine.ProblemField> = try {
+        let parsed = engine.configure.parse_limits(limits.text)?
+        match live {
+            .Some(json) => engine.configure.check_limits(engine.configure.parse(json)?, parsed),
+            .None => [],
+        }
+    } catch {
+        engine.configure.DocFault { faults } => faults,
+    }
+    if found.len() > 0u64 {
+        let out: Vec<kit.FieldError> = []
+        for p in found { out.push(kit.field_error("configurator_limits.${p.path}", p.code.clone(), p.message.clone())) }
+        fail kit.invalid(out)
+    }
+}
+
 /// Writes a product and everything under it; emits an event only when something changed.
 priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProduct needs { sql.Db, kit.Ctx, sql.pg.Pg, std.sys.Stdio } fails { http.Answered, sql.Error } {
     let defined = all_attributes(store)?
@@ -69,6 +90,12 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
             fail kit.invalid([kit.field_error("configurator", "unknown_value", "No configurator has this code. Publish it first.")])
         }
         configurator = .Some(found)
+    }
+    if input.configurator_limits is .Some(limits) {
+        let .Some(held) = configurator else {
+            fail kit.invalid([kit.field_error("configurator_limits", "invalid", "Limits narrow a configurator; name one.")])
+        }
+        check_product_limits(store, held, limits)?
     }
     let body = std.json.encode(input)
     if input.storefronts is .Some(codes) {
