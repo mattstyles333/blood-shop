@@ -21,6 +21,17 @@ test "credit pays all it can, but leaves the provider nothing or its smallest ch
     assert money_split(31, 2, 30)? == "1 30"
 }
 
+test "the smallest charge on offer is the largest one not above what is owed" {
+    let charges: Vec<i64> = [30, 50]
+    assert (smallest_on_offer(40, charges.view_of())? ?? -1) == 30
+    assert money_split(40, 10, 30)? == "10 30"
+    assert (smallest_on_offer(50, charges.view_of())? ?? -1) == 50
+    assert (smallest_on_offer(49, charges.view_of())? ?? -1) == 30
+    assert smallest_on_offer(29, charges.view_of())?.is_none()
+    let none: Vec<i64> = []
+    assert smallest_on_offer(1000, none.view_of())?.is_none()
+}
+
 test "what is owed under the smallest charge is paid by credit alone or takes none" {
     assert money_split(29, 29, 30)? == "29 0"
     assert money_split(29, 28, 30)? == "0 29"
@@ -96,6 +107,8 @@ fn money_tender_holds(mut t: std.Tape) -> bool fails { BadMoneyInput } {
     let s = split_tender(owed, balance, smallest)?
     let ok: bool = s.applied + s.due == owed && s.applied >= 0 && s.applied <= balance && s.due >= 0
     if owed == 0 || owed >= smallest { ok = ok && (s.due == 0 || s.due >= smallest) }
+    // Credit that pays only a part leaves at least the smallest charge.
+    if s.applied > 0 && s.applied < owed { ok = ok && s.due >= smallest }
     // No split that keeps the rules takes more credit.
     for more in s.applied + 1..std.num.min(owed, balance) + 1 {
         ok = ok && owed - more > 0 && owed - more < smallest

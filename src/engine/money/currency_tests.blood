@@ -26,10 +26,15 @@ test "the exact product is rounded half up to a minor unit of the new currency" 
     assert money_to(5, "0.5", "GBP", "EUR", 1, 0)? == 3
 }
 
-test "a price goes to the nearest multiple, halfway up, less the ending" {
+test "a price goes to the nearest multiple less the ending, halfway up" {
     assert money_to(1999, "1.17", "GBP", "EUR", 100, 1)? == 2299
-    assert money_to(1049, "1", "GBP", "EUR", 100, 1)? == 999
-    assert money_to(1050, "1", "GBP", "EUR", 100, 1)? == 1099
+    // between 9.99 and 10.99: 10.48 is nearer the first, 10.49 is halfway
+    assert money_to(1048, "1", "GBP", "EUR", 100, 1)? == 999
+    assert money_to(1049, "1", "GBP", "EUR", 100, 1)? == 1099
+    // between 9.00 and 19.00
+    assert money_to(1490, "1", "GBP", "EUR", 1000, 100)? == 1900
+    // 9.40 is already of the form n x 1.00 less 0.60
+    assert money_to(940, "1", "GBP", "EUR", 100, 60)? == 940
     // 1234.49 yen is 1234 yen, and the nearest ten is 1230
     assert money_to(123449, "1", "GBP", "JPY", 10, 0)? == 1230
 }
@@ -41,10 +46,16 @@ test "zero stays zero and a price above zero never becomes zero" {
     assert money_to(1, "0.000001", "GBP", "EUR", 1, 0)? == 1
     // 20 goes to 0, and 0 less 1 is below 0
     assert money_to(20, "1", "GBP", "EUR", 100, 1)? == 99
-    // an ending as large as the multiple: the first multiple above it, less it
-    assert money_to(3, "1", "GBP", "EUR", 1, 5)? == 1
-    assert money_to(30, "1", "GBP", "EUR", 100, 250)? == 50
-    assert money_to(10, "1", "GBP", "EUR", 1, 5)? == 5
+    // nothing positive is nearer than the first amount, 1.00 less 0.99
+    assert money_to(3, "1", "GBP", "EUR", 100, 99)? == 1
+}
+
+test "an ending that is not below the multiple is refused" {
+    let endings: Vec<i64> = [100, 101, -1]
+    for ending in endings {
+        let refused: bool = try { money_to(1000, "1", "GBP", "EUR", 100, ending)?; false } catch { BadMoneyInput { .. } => true, _ => false }
+        assert refused
+    }
 }
 
 test "the largest results fit and one more is refused" {
@@ -79,7 +90,12 @@ test "a rate is read exactly and anything else is refused" {
 test "currencies have the decimals ISO 4217 gives them" {
     assert currency_decimals("JPY")? == 0
     assert currency_decimals("GBP")? == 2
-    assert currency_decimals("KWD")? == 3
+    let none: Vec<str> = ["BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"]
+    for c in none { assert currency_decimals(c)? == 0 }
+    let three: Vec<str> = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]
+    for c in three { assert currency_decimals(c)? == 3 }
+    let four: Vec<str> = ["CLF", "UYW"]
+    for c in four { assert currency_decimals(c)? == 4 }
     let refused: bool = try { currency_decimals("gbp")?; false } catch { BadMoneyInput { .. } => true }
     assert refused
 }
@@ -126,6 +142,20 @@ test "a struck through price is converted like a price" {
     assert (got[0].compare_at ?? -1) == 2299
 }
 
+test "a converted compare-at that is not above its price is dropped" {
+    // 19.80 was 20.00: 23.17 and 23.40 both go to 22.99
+    let row = money_in("GBP", "v", 1, .Some(1980))
+    row.price.compare_at = .Some(2000)
+    let got = ladder(money_one(row).view_of(), "EUR", "GBP", ExchangeRate.parse("1.17")?, Rounding { round_to: 100, ending: 1 })?
+    assert (got[0].amount ?? -1) == 2299
+    assert got[0].compare_at.is_none()
+}
+
+test "an on request row in the currency wins over a priced base row" {
+    let rows: Vec<CurrencyPrice> = [money_in("GBP", "v", 1, .Some(1000)), money_in("EUR", "v", 1, .None)]
+    assert money_ladder(rows, "EUR")? == "v:1=-1 "
+}
+
 test "a converted trade list keeps the trade price over a public list in the currency" {
     let rate = ExchangeRate.parse("1.17")?
     let plain = Rounding.plain()
@@ -150,7 +180,8 @@ fn money_converts_in_order(mut t: std.Tape) -> bool fails { std.Overflow, BadMon
     let from: str = codes[t.pick(3)].clone()
     let to: str = codes[t.pick(3)].clone()
     let rate = money_random_rate(mut t)
-    let rounding = Rounding { round_to: 1 + money_pick(mut t, 1000), ending: money_pick(mut t, 1001) }
+    let step: i64 = 1 + money_pick(mut t, 1000)
+    let rounding = Rounding { round_to: step, ending: money_pick(mut t, step.to_u64()) }
     let low: i64 = money_pick(mut t, 100000)
     let high: i64 = low + money_pick(mut t, 3)
     let a = convert(low, rate, from, to, rounding)?
@@ -158,6 +189,45 @@ fn money_converts_in_order(mut t: std.Tape) -> bool fails { std.Overflow, BadMon
     a <= b && (low == 0) == (a == 0) && (high == 0) == (b == 0) && a >= 0
 }
 
+/// The nearest of the positive amounts n x `round_to` less `ending`, found by trying those around
+/// `value`; a later, higher one wins a tie.
+fn money_nearest(value: i64, rounding: Rounding) -> i64 {
+    let k = value / rounding.round_to
+    let best: i64 = 0
+    let distance: i64 = std.i64.MAX
+    for n in k - 1..k + 3 {
+        let candidate = n * rounding.round_to - rounding.ending
+        if candidate <= 0 { continue }
+        let d = if candidate > value { candidate - value } else { value - candidate }
+        if d <= distance {
+            best = candidate
+            distance = d
+        }
+    }
+    best
+}
+
+/// A price takes the nearest amount, at most half a step away unless it was lifted above zero, and
+/// one that reaches a threshold still does after both are converted.
+fn money_rounds_nearest(mut t: std.Tape) -> bool fails { std.Overflow, BadMoneyInput } {
+    let rate = money_random_rate(mut t)
+    let step: i64 = 1 + money_pick(mut t, 1000)
+    let rounding = Rounding { round_to: step, ending: money_pick(mut t, step.to_u64()) }
+    let price: i64 = money_pick(mut t, 100000)
+    let threshold: i64 = if t.pick(2) == 0 { price } else { money_pick(mut t, 100000) }
+    let value = convert(price, rate, "GBP", "EUR", Rounding.plain())?
+    let got = convert(price, rate, "GBP", "EUR", rounding)?
+    let at = convert(threshold, rate, "GBP", "EUR", rounding)?
+    let lifted: bool = got == step - rounding.ending && got > value
+    let apart: i64 = if got > value { got - value } else { value - got }
+    let near: bool = price == 0 || (got == money_nearest(value, rounding) && (lifted || apart * 2 <= step))
+    near && (price < threshold || got >= at)
+}
+
 test "conversion keeps zero, keeps prices above zero and keeps their order" {
     verify.property(seed: 6, trials: 500) { mut t => try { money_converts_in_order(mut t)? } catch { _ => false } }
+}
+
+test "a converted price is the nearest and still reaches its converted threshold" {
+    verify.property(seed: 10, trials: 500) { mut t => try { money_rounds_nearest(mut t)? } catch { _ => false } }
 }

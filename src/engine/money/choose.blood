@@ -62,9 +62,9 @@ priv fn entered_at(facts: CartFacts, i: u64) -> u64 {
     0
 }
 
-/// Keeps one entry of each discount in `eligible`, the one whose code was entered first. Each
-/// other code of it is refused as `NotCombinable`; the same code given twice is dropped.
-priv fn one_per_discount(facts: CartFacts, mut eligible: Vec<u64>, mut refused: Vec<RefusedDiscount>) {
+/// Keeps one entry of each discount in `eligible`, the one whose code was entered first, and
+/// returns the entries of its other codes. The same code given twice is dropped.
+priv fn one_per_discount(facts: CartFacts, mut eligible: Vec<u64>) -> Vec<u64> {
     eligible.sort_by { a, b =>
         match entered_at(facts, a).cmp(entered_at(facts, b)) {
             .Equal => a.cmp(b),
@@ -73,10 +73,11 @@ priv fn one_per_discount(facts: CartFacts, mut eligible: Vec<u64>, mut refused: 
     }
     let kept: Map<str, u64> = Map.new()
     let out: Vec<u64> = []
+    let others: Vec<u64> = []
     for i in eligible {
         match kept.lookup(facts.discounts[i].id) {
             .Some(first) => {
-                if (facts.discounts[first].code ?? "") != (facts.discounts[i].code ?? "") { refused.push(refuse_discount(facts.discounts[i], .NotCombinable)) }
+                if (facts.discounts[first].code ?? "") != (facts.discounts[i].code ?? "") { others.push(i) }
             },
             .None => {
                 kept.insert(facts.discounts[i].id.clone(), i)
@@ -85,6 +86,7 @@ priv fn one_per_discount(facts: CartFacts, mut eligible: Vec<u64>, mut refused: 
         }
     }
     eligible = out
+    others
 }
 
 /// Prices a whole cart.
@@ -104,8 +106,9 @@ priv fn one_per_discount(facts: CartFacts, mut eligible: Vec<u64>, mut refused: 
 /// refused as `WouldCostMore`.
 ///
 /// `refused` lists every entered code and every automatic discount that did nothing, each with why.
-/// Of several codes of one discount that would each apply, the one entered first counts and the
-/// others are `NotCombinable`.
+/// Of several usable codes of one discount, the one entered first counts. When the discount
+/// applies the others are `NotCombinable`; when it does not they carry the same reason as the
+/// first.
 ///
 /// A line with no known price has `None` amounts, is left out of every sum, discount and
 /// threshold, still counts towards delivery weight, and sets `total_is_partial`.
@@ -143,7 +146,7 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
             }
         }
     }
-    one_per_discount(facts, mut eligible, mut refused)
+    let other_codes = one_per_discount(facts, mut eligible)
     eligible.sort_by { a, b =>
         match phase(facts.discounts[a]).cmp(phase(facts.discounts[b])) {
             .Equal => facts.discounts[a].id.cmp(facts.discounts[b].id),
@@ -210,6 +213,7 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
         chosen_combines = false
     }
 
+    let reasons: Map<str, DiscountRefusal> = Map.new()
     for i in eligible {
         if best.discounts.any({ a => a.id == facts.discounts[i].id }) { continue }
         let reason: DiscountRefusal = .NoSaving
@@ -228,7 +232,12 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
                 reason = if alone[i] > undiscounted { .WouldCostMore } else if alone[i] == undiscounted { .NoSaving } else { .NotCombinable }
             }
         }
+        reasons.insert(facts.discounts[i].id.clone(), reason)
         refused.push(refuse_discount(facts.discounts[i], reason))
+    }
+    for i in other_codes {
+        // A discount without a reason is one that applied.
+        refused.push(refuse_discount(facts.discounts[i], reasons.lookup(facts.discounts[i].id) ?? .NotCombinable))
     }
     best.refused = refused
     best

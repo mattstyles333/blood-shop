@@ -11,8 +11,28 @@ pub struct Tender {
     pub due: i64,
 }
 
+/// The smallest charge to split `owed` with, given that of each payment method: methods whose
+/// smallest charge is above `owed` are not on offer, and the largest of the rest counts. `.None`
+/// when no method is left. A negative input fails with `BadMoneyInput`.
+///
+/// Cart and checkout call this first and pass what it gives to `split_tender`, whatever method is
+/// then chosen, so they never disagree. On `.None`, credit that covers all of `owed` still pays it
+/// (`split_tender` with any smallest charge); credit that does not is not taken, and the cart has
+/// the blocker `amount_too_small`.
+///
+/// Example: 40 owed, methods at 30 and 50: 30, so 10 of credit leaves 30 to pay.
+pub fn smallest_on_offer(owed: i64, smallest_charges: [i64]) -> Option<i64> fails { BadMoneyInput } {
+    if owed < 0 { fail BadMoneyInput { what: "negative amount owed" } }
+    let out: Option<i64> = .None
+    for s in smallest_charges {
+        if s < 0 { fail BadMoneyInput { what: "negative smallest charge" } }
+        if s <= owed { out = .Some(std.num.max(out ?? 0, s)) }
+    }
+    out
+}
+
 /// Splits `owed` between a credit `balance` and a provider whose smallest charge is `smallest`
-/// (0 when there is none).
+/// (0 when there is none), as `smallest_on_offer` gives it.
 ///
 /// Credit pays as much as it can. When that would leave less than `smallest` for the provider,
 /// less credit is used, never below 0, so that `due` is `smallest`.
