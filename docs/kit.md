@@ -178,8 +178,14 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404 |
 | `kit.holds(kit.Holder.Order, id)` | `bool` | |
 | `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
-| `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
-| `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
+| `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` of this storefront | 422, 409 |
+| `kit.need_currency(currency_parameter, cart_currency)` | the currency, `str` | 422 |
+| `kit.need_locale(body_locale, cart_locale)` | the language of a resource that keeps its own | |
+| `kit.need_storefront()` | `kit.Storefront` | 401 |
+| `kit.Ctx.storefront()` | `Option<kit.Storefront>`; none without a key | |
+| `kit.Ctx.locale()` | the request's language, always one | |
+| `kit.Ctx.currency()` | `Option<str>`: none until `need_market` or `need_currency` | |
+| `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, storefront, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
 | `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
 
@@ -203,9 +209,10 @@ alone. A handler never reads it, or a token, from the request.
 - A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
   server checks it before the handler. `private` is yours: `kit.need_scope("private")`.
 - `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
-- `company` is the one company the request acts for: only an approved one, for now the oldest
-  such membership. A person may belong to several. `need_open` passes members of that one. A
-  secret key does not stand in for a customer or a holder token.
+- `company` is the company the session acts for (`customer_session.company_id`), with the member's
+  `role`: none when acting for oneself, and as soon as the membership or the approval ends. A cart
+  keeps its own company; its prices, tax and terms follow that, not the session. A secret key does
+  not stand in for a customer or a holder token.
 - A `Customer-Token` that is not live (unknown, expired, signed out, customer disabled) is 401
   `session_ended` on every operation, never a guest; only paths under `/v1/auth/` ignore it.
 - Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
@@ -214,6 +221,76 @@ alone. A handler never reads it, or a token, from the request.
 Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
 a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
 ID, method, operation, status, time and store, never a path, header or body.
+
+## Storefront, language, currency
+
+- **Storefront:** the publishable key's own, `main` for a secret key. A disabled one refuses its
+  keys with 403 `storefront_disabled`; a secret key still reads.
+  `kit.Storefront { id, code, name, kind: Retail|Trade|Both, active, urls, locales, default_market_id }`.
+- **Language:** `?locale=`, else `Accept-Language`, matched against the storefront's `locales`, else
+  its first, else `store.locale`. Storefront replies carry `Content-Language` and `Vary` by
+  themselves. A cart or order keeps its own: pass it to `need_locale`.
+- **Market:** `need_market` offers only the storefront's markets. A cart's own market comes back even
+  when it has been switched off or taken off, with `open` false: show the cart with the blocker
+  `market_closed` and refuse its checkout.
+- **Currency:** the asked one if the market offers it, else the cart's while it is still offered,
+  else the market's own. When it differs from `cart.currency`, the cart cannot be paid in that one.
+- **Carts:** `need_open` and `need_holder` open no cart of another storefront to a publishable key
+  (404). A cart of a company opens only to a member acting for that company: with its token alone,
+  401 `sign_in_required`. So pass the cart's `company_id`, always.
+
+A storefront read:
+
+```blood
+    let store = kit.need_store()?
+    let front = kit.need_storefront()?
+    let market = kit.need_market(market, .None)?      // the `market` parameter
+    let currency = kit.need_currency(currency, .None)? // the `currency` parameter
+    let locale = kit.Ctx.locale()
+    // Only what this storefront sells:
+    //   and (p.all_storefronts or exists (select 1 from product_storefront ps
+    //        where ps.store_id = p.store_id and ps.product_id = p.id and ps.storefront_id = ${front.id}))
+```
+
+A cart write (the row is read by store first, with the columns named here):
+
+```blood
+    let store = kit.need_store()?
+    let found = try { read_cart(store, id)? } catch { e => fail kit.db_error(e) }
+    let .Some(cart) = found else { fail kit.not_found() }
+    kit.need_open(kit.Holder.Cart, .Some(cart.id.clone()), cart.customer_id.clone(), cart.company_id.clone())?
+    let done = kit.replay()
+    let market = kit.need_market(.None, .Some(cart.market_id.clone()))?
+    if !market.open { fail kit.refuse("conflict", "The cart's market has closed.") }
+    let currency = kit.need_currency(input.currency, .Some(cart.currency.clone()))?
+    let locale = kit.need_locale(input.locale, .Some(cart.locale.clone()))
+    if done == .None { save(store, cart.id, currency, locale)? }
+    kit.Ctx.made(cart.id)
+```
+
+A company cart: `need_open` above already asks for a member acting for the cart's company. A change
+asks for the role as well, and a new cart takes the session's company:
+
+```blood
+    if cart.company_id is .Some(_) { let _ = kit.need_company(kit.Role.Buyer)? }
+    // carts.create:
+    let company: Option<str> = match kit.Ctx.caller().company {
+        .Some(member) => .Some(member.company_id.clone()),
+        .None => .None,
+    }
+```
+
+An admin write (the storefront is in the path or body, never taken from the request):
+
+```blood
+    let store = kit.need_scope("write")?
+    let changed = try {
+        sql"update storefront set name = ${input.name} where store_id = $store and code = $code".exec()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    if changed == 0i64 { fail kit.not_found() }
+```
 
 ## Operations that own their transactions
 

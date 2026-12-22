@@ -40,6 +40,12 @@ pub struct Caller {
     pub session_id: Option<str> = .None,
     /// Only an approved company: an applied, suspended or rejected one is not here.
     pub company: Option<Membership> = .None,
+    /// Read it with `kit.Ctx.storefront()`.
+    pub storefront: Option<kit.Storefront> = .None,
+    /// The language the catalogue is written in (`store.locale`).
+    pub store_locale: str = "en",
+    /// The language the request asked for. Read it with `kit.Ctx.locale()`.
+    pub locale: str = "en",
     /// The one "now" of this request, RFC 3339. Bind it as `${now}::timestamptz`.
     pub now: str = "",
 }
@@ -63,6 +69,16 @@ pub service Ctx {
     /// The market `kit.need_market` chose, once it has.
     fn market() -> Option<kit.Market>
     fn set_market(market: kit.Market)
+    /// The storefront: the publishable key's, or `main` for a secret key. None without a key.
+    fn storefront() -> Option<kit.Storefront>
+    /// The language to answer in (BCP 47), one the storefront has.
+    fn locale() -> str
+    /// For `kit.need_locale`.
+    fn set_locale(locale: str)
+    /// The currency of this request, once `kit.need_market` or `kit.need_currency` has chosen.
+    fn currency() -> Option<str>
+    /// For `kit.need_market` and `kit.need_currency`.
+    fn set_currency(currency: str)
     /// For `kit.adopt_store`. False when the request already has another store.
     fn adopt_store(store_id: str) -> bool
     /// For `kit.holds` and the idempotency key.
@@ -100,6 +116,10 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
     let adopted: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     let chosen: std.sync.Mutex<Option<kit.Market>> = std.sync.Mutex.new(.None)
+
+    let spoken: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    let paid: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     let looked: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
@@ -151,6 +171,26 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
         std.sync.Mutex.with<bool, ()>(wrote, |mut held: bool| { held = false })
         std.sync.Mutex.with<str, ()>(adopted, |mut held: str| { held = "" })
         std.sync.Mutex.with<Option<kit.Market>, ()>(chosen, |mut held: Option<kit.Market>| { held = .None })
+        std.sync.Mutex.with<str, ()>(spoken, |mut held: str| { held = "" })
+        std.sync.Mutex.with<str, ()>(paid, |mut held: str| { held = "" })
+    }
+
+    fn storefront() -> Option<kit.Storefront> { who.storefront.clone() }
+    fn locale() -> str {
+        let out: str = ""
+        std.sync.Mutex.with<str, ()>(spoken, |mut held: str| { out = held.clone() })
+        if out.len() > 0u64 { out } else { who.locale.clone() }
+    }
+    fn set_locale(locale: str) {
+        std.sync.Mutex.with<str, ()>(spoken, |mut held: str| { held = locale.clone() })
+    }
+    fn currency() -> Option<str> {
+        let out: str = ""
+        std.sync.Mutex.with<str, ()>(paid, |mut held: str| { out = held.clone() })
+        if out.len() > 0u64 { .Some(out) } else { .None }
+    }
+    fn set_currency(currency: str) {
+        std.sync.Mutex.with<str, ()>(paid, |mut held: str| { held = currency.clone() })
     }
 
     fn caller() -> Caller {
