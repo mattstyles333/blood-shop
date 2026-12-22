@@ -1,0 +1,57 @@
+/// Which key and tokens each operation takes, from its path alone (contract sections 3 and 5),
+/// so that a new domain needs nothing here.
+namespace app
+
+/// Alternative sets of holder token schemes; an empty set means the key alone.
+priv fn holders(method: str, path: str) -> Vec<Vec<str>> {
+    if path == "/v1/carts" { return [[], ["customerToken"]] }
+    if path.starts_with("/v1/carts/") { return [["cartToken"], ["cartToken", "customerToken"]] }
+    if path == "/v1/files" { return [["cartToken"], ["orderToken"], ["cartToken", "customerToken"]] }
+    if path.starts_with("/v1/orders/") || path.starts_with("/v1/payments/") { return [["orderToken"], ["customerToken"]] }
+    if path.starts_with("/v1/quotes/") { return [["quoteToken"], ["customerToken"]] }
+    if path == "/v1/me" || path.starts_with("/v1/me/") || (path == "/v1/auth/sessions" && method == "delete") { return [["customerToken"]] }
+    if path.starts_with("/v1/auth/") { return [[]] }
+    [[], ["customerToken"]]
+}
+
+/// Paths called with no key: providers, and the pages a browser is sent to.
+priv fn keyless(path: str) -> bool {
+    path == "/llms.txt" || path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/")
+}
+
+priv fn requirement(key: str, tokens: Vec<str>) -> str {
+    let out: str = "{\"$key\":[]"
+    for t in tokens { out.push(",\"$t\":[]") }
+    out.push("}")
+    out
+}
+
+/// The operation's `security` list. `method` is lower case.
+pub fn security_of(method: str, path: str) -> str {
+    if keyless(path) { return "[]" }
+    if path.starts_with("/v1/admin/") { return "[{\"secretKey\":[]}]" }
+    let items: Vec<str> = []
+    // The generic guide needs no key.
+    if path == "/v1/guide" { items.push("{}") }
+    for tokens in holders(method, path) {
+        items.push(requirement("publishableKey", tokens))
+        items.push(requirement("secretKey", tokens))
+    }
+    let out: str = ""
+    for item in items {
+        if out.len() > 0u64 { out.push(",") }
+        out.push(item)
+    }
+    "[$out]"
+}
+
+/// Whether a POST takes `Idempotency-Key` (contract section 3).
+pub fn takes_idempotency_key(method: str, path: str) -> bool {
+    method == "post" && !keyless(path) && !path.starts_with("/v1/auth/") && !path.ends_with("/configure")
+}
+
+/// `components.securitySchemes`.
+pub const SCHEMES: str = "{\"publishableKey\":{\"type\":\"http\",\"scheme\":\"bearer\",\"description\":\"A publishable key, pk_..., of one store: storefront operations. Safe in a browser.\"},\"secretKey\":{\"type\":\"http\",\"scheme\":\"bearer\",\"description\":\"A secret key, sk_..., of one store: everything. Keep it on a server.\"},\"cartToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Cart-Token\",\"description\":\"The token carts.create returned.\"},\"orderToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Order-Token\",\"description\":\"The token checkout returned for the order.\"},\"quoteToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Quote-Token\",\"description\":\"The token of a requested quote.\"},\"customerToken\":{\"type\":\"apiKey\",\"in\":\"header\",\"name\":\"Customer-Token\",\"description\":\"The session token of a signed-in customer.\"}}"
+
+/// The header parameter of a POST that writes.
+pub const IDEMPOTENCY_PARAMETER: str = "{\"name\":\"Idempotency-Key\",\"in\":\"header\",\"required\":false,\"schema\":{\"type\":\"string\"},\"description\":\"Send the same key again to repeat a call without doing it twice. Use a random key of 16 characters or more.\"}"
