@@ -1,0 +1,129 @@
+/// Splitting what an order charged over part returns.
+namespace engine
+
+/// One order line as it was charged: the amounts of its `LineTotals`.
+pub struct ChargedLine {
+    /// Id of the order line.
+    pub id: str,
+    /// Units bought.
+    pub quantity: i64,
+    /// Units already refunded by earlier calls.
+    pub returned: i64,
+    /// Discount on the line.
+    pub discount: i64,
+    /// Tax on the line.
+    pub tax: i64,
+    /// What the line cost, tax included.
+    pub total: i64,
+}
+
+/// An order as it was charged.
+pub struct ChargedOrder {
+    /// True when the order's prices contain tax.
+    pub tax_inclusive: bool,
+    /// The lines whose price was known.
+    pub lines: Vec<ChargedLine>,
+    /// Delivery charge, as in `CartTotals.shipping`.
+    pub shipping: i64,
+    /// Tax on delivery.
+    pub shipping_tax: i64,
+    /// True when delivery has been refunded already.
+    pub shipping_refunded: bool,
+}
+
+/// Units of a line to give money back for.
+pub struct ReturnQuantity {
+    /// Id of the order line.
+    pub line: str,
+    /// Units, 1 or more.
+    pub quantity: i64,
+}
+
+/// What one return gives back of one line. `total` is `goods - discount`, plus `tax` in an
+/// exclusive market.
+@derive(Eq)
+pub struct RefundedLine {
+    /// Id of the order line.
+    pub line: str,
+    /// Units.
+    pub quantity: i64,
+    /// Part of the goods, once-only charge included.
+    pub goods: i64,
+    /// Part of the discount.
+    pub discount: i64,
+    /// Part of the tax.
+    pub tax: i64,
+    /// Money to give back for these units.
+    pub total: i64,
+}
+
+/// What one return gives back.
+@derive(Eq)
+pub struct Refund {
+    /// The lines asked for, in that order.
+    pub lines: Vec<RefundedLine>,
+    /// Delivery given back, as charged.
+    pub shipping: i64,
+    /// Tax on that delivery.
+    pub shipping_tax: i64,
+    /// Money to give back.
+    pub total: i64,
+}
+
+/// The part of a line that its first `units` units stand for.
+priv fn first_units(line: ChargedLine, units: i64) -> RefundedLine fails { std.Overflow, BadMoneyInput } {
+    let paid = half_up(line.total, units, line.quantity)?
+    let held: i64 = if line.total == 0 { 0 } else { half_up(line.tax, paid, line.total)? }
+    RefundedLine { line: "", quantity: units, goods: 0, discount: half_up(line.discount, units, line.quantity)?, tax: held, total: paid }
+}
+
+/// What to give back for `returns`, and for delivery when `refund_shipping` is true.
+///
+/// Each line is split by the running count of units returned: the first `k` of `n` units stand for
+/// `total * k / n` rounded half up, and a return is that figure after it less that figure before
+/// it. So the returns of a line add up to exactly what it cost, in any order and size, and never
+/// to more. The once-only line charge is spread over the units like the rest of the total. Tax is
+/// the line's tax in proportion to the money given back, the discount is in proportion to units,
+/// and `goods` is what makes the three agree.
+///
+/// Example: 3 units cost 1000 with tax 167. Returned one at a time they give 333 (tax 56), 334
+/// (tax 55) and 333 (tax 56).
+///
+/// Delivery is given back whole, once. Fails with `BadMoneyInput` for an unknown or repeated line,
+/// more units than are left, or delivery already refunded. The caller records the units returned.
+pub fn refund_for(order: ChargedOrder, returns: [ReturnQuantity], refund_shipping: bool) -> Refund fails { std.Overflow, BadMoneyInput } {
+    let out: Vec<RefundedLine> = []
+    let total: i64 = 0
+    for wanted in returns {
+        if out.any({ r => r.line == wanted.line }) { fail BadMoneyInput { what: "line listed twice" } }
+        let found: bool = false
+        for line in order.lines {
+            if line.id != wanted.line { continue }
+            found = true
+            if line.quantity < 1 || line.returned < 0 || line.returned > line.quantity || line.discount < 0 || line.tax < 0 || line.total < line.tax {
+                fail BadMoneyInput { what: "impossible charged line" }
+            }
+            if wanted.quantity < 1 || wanted.quantity > line.quantity - line.returned { fail BadMoneyInput { what: "more units than are left to refund" } }
+            let before = first_units(line, line.returned)?
+            let after = first_units(line, line.returned + wanted.quantity)?
+            let paid = after.total - before.total
+            let held = after.tax - before.tax
+            let off = after.discount - before.discount
+            let goods = paid.checked_add(off)? - (if order.tax_inclusive { 0 } else { held })
+            out.push(RefundedLine { line: wanted.line.clone(), quantity: wanted.quantity, goods: goods, discount: off, tax: held, total: paid })
+            total = total.checked_add(paid)?
+        }
+        if !found { fail BadMoneyInput { what: "unknown line" } }
+    }
+    let delivery: i64 = 0
+    let delivery_tax: i64 = 0
+    if refund_shipping {
+        if order.shipping_refunded { fail BadMoneyInput { what: "delivery already refunded" } }
+        if order.shipping < 0 || order.shipping_tax < 0 { fail BadMoneyInput { what: "negative delivery charge" } }
+        delivery = order.shipping
+        delivery_tax = order.shipping_tax
+        total = total.checked_add(delivery)?
+        if !order.tax_inclusive { total = total.checked_add(delivery_tax)? }
+    }
+    Refund { lines: out, shipping: delivery, shipping_tax: delivery_tax, total: total }
+}
