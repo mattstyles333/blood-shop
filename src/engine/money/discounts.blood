@@ -78,16 +78,16 @@ pub enum DiscountRefusal {
     /// Used as often as it may be.
     UsedUp
     /// It is for another currency.
-    Currency
+    WrongCurrency
     /// No line it applies to.
     NoMatchingLines
-    /// Not enough value in the lines it applies to.
-    MinSubtotal
-    /// Not enough units in the lines it applies to.
-    MinQuantity
+    /// Not enough value or units in the lines it applies to.
+    BelowMinimum
     /// A better discount applies instead.
-    NotCombined
-    /// It applies, but there is nothing for it to take off.
+    NotCombinable
+    /// It would make the total higher than with no discount, by losing free delivery.
+    WouldCostMore
+    /// It applies, but would not lower the total.
     NoSaving
 }
 
@@ -98,6 +98,8 @@ pub struct RefusedDiscount {
     pub id: Option<str>,
     /// Its code, if it has one.
     pub code: Option<str>,
+    /// Name to show, `None` for an unknown code.
+    pub title: Option<str>,
     /// Why.
     pub reason: DiscountRefusal,
 }
@@ -131,8 +133,8 @@ priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<
     if d.usage_limit is .Some(limit) && d.used >= limit { return .Some(.UsedUp) }
     if d.per_customer_limit is .Some(limit) && d.used_by_customer >= limit { return .Some(.UsedUp) }
     match d.currency {
-        .Some(c) => { if c != currency { return .Some(.Currency) } },
-        .None => { if d.kind is .Amount { return .Some(.Currency) } },
+        .Some(c) => { if c != currency { return .Some(.WrongCurrency) } },
+        .None => { if d.kind is .Amount { return .Some(.WrongCurrency) } },
     }
     let lines: u64 = 0
     let value: i64 = 0
@@ -144,8 +146,8 @@ priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<
         units = units.checked_add(item.quantity)?
     }
     if lines == 0 { return .Some(.NoMatchingLines) }
-    if d.min_subtotal is .Some(least) && value < least { return .Some(.MinSubtotal) }
-    if d.min_quantity is .Some(least) && units < least { return .Some(.MinQuantity) }
+    if d.min_subtotal is .Some(least) && value < least { return .Some(.BelowMinimum) }
+    if d.min_quantity is .Some(least) && units < least { return .Some(.BelowMinimum) }
     .None
 }
 
@@ -165,7 +167,7 @@ priv fn phase(d: Discount) -> u8 {
 ///   rounded half up. 15% of a line of 999 is 149.85, so 150.
 /// * `Percent` on the whole order: the percentage of the whole remaining sum, rounded half up
 ///   once, then split by largest remainder. 10% of 333 + 333 + 333 is 100, split 34, 33, 33.
-/// * `Amount`: `value` once per cart, no more than is left, split over the lines it covers by
+/// * `Amount`: `value` once per cart and not per unit, no more than is left, split over the lines it covers by
 ///   largest remainder. 100 over 333, 333, 333 is 34, 33, 33.
 /// * `QuantityFree`: free units = units in the covered lines / `min_quantity` (rounded down) *
 ///   `value`, taken from the cheapest `unit` first, the earlier line first on a tie. A free unit

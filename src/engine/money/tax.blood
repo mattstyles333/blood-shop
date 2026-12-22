@@ -24,12 +24,30 @@ pub struct Taxed {
     pub gross: i64,
 }
 
+/// The store charges tax in a country but has no rate there for a tax class: a setup fault.
+pub struct TaxRateMissing {
+    /// ISO 3166 alpha-2 country.
+    pub country: str,
+    /// The class without a rate.
+    pub tax_class: str,
+}
+
 /// The rate for a class in a country and region: the region's own row, else the country's row with
-/// no region, else 0.
-pub fn tax_rate(rules: [TaxRule], country: str, r#region: Option<str>, tax_class: str) -> i64 fails { BadMoneyInput } {
+/// no region.
+///
+/// With neither, the rate is 0 when the country has no rows at all, or when the class has rows only
+/// for other regions. A country with rows for other classes and none for this one fails with
+/// `TaxRateMissing`. Example: with only a `standard` row for GB, `standard` in FR is 0 and `books`
+/// in GB fails.
+pub fn tax_rate(rules: [TaxRule], country: str, r#region: Option<str>, tax_class: str) -> i64 fails { BadMoneyInput, TaxRateMissing } {
     let found: i64 = 0
+    let taxed_country: bool = false
+    let has_class: bool = false
     for rule in rules {
-        if rule.country != country || rule.tax_class != tax_class { continue }
+        if rule.country != country { continue }
+        taxed_country = true
+        if rule.tax_class != tax_class { continue }
+        has_class = true
         if rule.rate_ppm < 0 || rule.rate_ppm > 10_000_000 { fail BadMoneyInput { what: "tax rate out of range" } }
         match rule.r#region {
             .None => { found = rule.rate_ppm },
@@ -38,6 +56,7 @@ pub fn tax_rate(rules: [TaxRule], country: str, r#region: Option<str>, tax_class
             },
         }
     }
+    if taxed_country && !has_class { fail TaxRateMissing { country: country.clone(), tax_class: tax_class.clone() } }
     found
 }
 

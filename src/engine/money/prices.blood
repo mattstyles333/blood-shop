@@ -71,13 +71,15 @@ pub enum ListPriceStatus {
     Unpriced
 }
 
-/// A quantity break of the list that priced an item.
+/// A quantity at which the price of an item changes.
 @derive(Copy, Eq)
 pub struct PriceBreak {
-    /// Smallest quantity of the break.
+    /// First quantity the new price applies to.
     pub min_quantity: i64,
-    /// Price of one from that quantity, in minor units.
-    pub unit: i64,
+    /// What the price is from that quantity.
+    pub status: ListPriceStatus,
+    /// Price of one from that quantity, in minor units. Only when `status` is `Priced`.
+    pub unit: Option<i64>,
 }
 
 /// The price of one item at one quantity.
@@ -88,11 +90,13 @@ pub struct ListPrice {
     pub unit: Option<i64>,
     /// Struck-through price of one, in minor units.
     pub compare_at: Option<i64>,
-    /// Smallest quantity the winning list sells. A smaller quantity is `Unpriced`.
+    /// Smallest quantity that has a price or is on request, in any list open to the shopper. A
+    /// smaller quantity is `Unpriced`. 1 when no quantity has either.
     pub min_quantity: i64,
-    /// Priced breaks of the winning list, smallest quantity first.
+    /// Where the price changes, across the lists, smallest quantity first. The first entry is at
+    /// `min_quantity`.
     pub breaks: Vec<PriceBreak>,
-    /// Code of the winning list.
+    /// Code of the list that prices this quantity.
     pub price_list: Option<str>,
 }
 
@@ -121,59 +125,110 @@ priv fn open_to(list: PriceList, shopper: PriceShopper) -> bool {
     }
 }
 
+/// The row that prices some quantity of an item: indexes into the lists and that list's rows.
+@derive(Copy)
+priv struct Offer {
+    list: u64,
+    row: u64,
+}
+
+/// How a row ranks at equal priority: an amount, then on request, then a row holding neither.
+priv fn row_rank(row: PriceRow) -> u8 {
+    if row.on_request { 1 } else if row.amount.is_some() { 0 } else { 2 }
+}
+
+priv fn beats(a: PriceList, a_row: PriceRow, b: PriceList, b_row: PriceRow) -> bool {
+    if a.priority != b.priority { return a.priority > b.priority }
+    if a.companies.is_some() != b.companies.is_some() { return a.companies.is_some() }
+    if row_rank(a_row) != row_rank(b_row) { return row_rank(a_row) < row_rank(b_row) }
+    if row_rank(a_row) == 0 && (a_row.amount ?? 0) != (b_row.amount ?? 0) { return (a_row.amount ?? 0) < (b_row.amount ?? 0) }
+    a.code.cmp(b.code) is .Less
+}
+
+/// The winning row at `quantity` among the lists in `open`, `None` when no list has one.
+priv fn offer_at(lists: [PriceList], open: [u64], item: str, quantity: i64) -> Option<Offer> {
+    let best: Option<Offer> = .None
+    for i in open {
+        // The list's own row: its highest tier not above the quantity.
+        let found: bool = false
+        let row: u64 = 0
+        for r in 0..lists[i].rows.len() {
+            if lists[i].rows[r].item != item || lists[i].rows[r].min_quantity > quantity { continue }
+            if !found || lists[i].rows[r].min_quantity > lists[i].rows[row].min_quantity {
+                found = true
+                row = r
+            }
+        }
+        if !found { continue }
+        let wins: bool = match best {
+            .None => true,
+            .Some(b) => beats(lists[i], lists[i].rows[row], lists[b.list], lists[b.list].rows[b.row]),
+        }
+        if wins { best = .Some(Offer { list: i, row: row }) }
+    }
+    best
+}
+
+priv fn status_of(row: PriceRow) -> ListPriceStatus {
+    match row_rank(row) {
+        0 => .Priced,
+        1 => .OnRequest,
+        _ => .Unpriced,
+    }
+}
+
 /// Prices `quantity` of `item` for a shopper.
 ///
-/// Eligible lists (market, active, dates, audience) are taken by priority, highest first, and then
-/// by code. The first one with any row for the item wins, and inside it the row with the highest
-/// `min_quantity` that is not above `quantity`. A lower list is never used instead: when the winner
-/// only starts at a higher quantity the item is `Unpriced` here and `min_quantity` says from what.
+/// Among the lists open to the shopper (market, active, dates, audience), each offers the row with
+/// its highest `min_quantity` not above `quantity`; a list without one does not count. The highest
+/// priority wins. At equal priority a list for companies beats one for everyone; then the lowest
+/// amount wins, any amount before an on-request row; then the first code.
 ///
 /// Example: list A (priority 10) sells 10 or more at 800, list B (priority 0) sells 1 or more at
-/// 1000. At quantity 12 the price is 800; at quantity 2 there is none, and `min_quantity` is 10.
+/// 1000. At quantity 2 the price is 1000 and at 12 it is 800; `min_quantity` is 1 and the breaks
+/// are 1 at 1000 and 10 at 800.
 pub fn price_line(lists: [PriceList], access: PriceAccess, shopper: PriceShopper, item: str, quantity: i64) -> ListPrice fails { BadMoneyInput } {
     if quantity < 1 { fail BadMoneyInput { what: "quantity below 1" } }
     if !may_see(access, shopper) { return no_price(.SignIn) }
-    let found: bool = false
-    let best: u64 = 0
+    let open: Vec<u64> = []
+    let tiers: Vec<i64> = []
     for i in 0..lists.len() {
         if !open_to(lists[i], shopper) { continue }
-        let has_item: bool = false
+        open.push(i)
         for row in lists[i].rows {
-            if row.item == item { has_item = true }
-        }
-        if !has_item { continue }
-        let before = !found || lists[i].priority > lists[best].priority || (lists[i].priority == lists[best].priority && lists[i].code.cmp(lists[best].code) is .Less)
-        if before {
-            found = true
-            best = i
+            if row.item != item { continue }
+            if row.min_quantity < 1 { fail BadMoneyInput { what: "price tier below 1" } }
+            if row.amount is .Some(a) && a < 0 { fail BadMoneyInput { what: "negative price" } }
+            if !tiers.contains(row.min_quantity) { tiers.push(row.min_quantity) }
         }
     }
-    if !found { return no_price(.Unpriced) }
+    tiers.sort_by { a, b => a.cmp(b) }
 
     let out = no_price(.Unpriced)
-    out.price_list = .Some(lists[best].code.clone())
-    let smallest: i64 = std.i64.MAX
-    let tier: i64 = 0
-    for row in lists[best].rows {
-        if row.item != item { continue }
-        if row.min_quantity < smallest { smallest = row.min_quantity }
-        if row.amount is .Some(a) {
-            if a < 0 { fail BadMoneyInput { what: "negative price" } }
-            if !row.on_request { out.breaks.push(PriceBreak { min_quantity: row.min_quantity, unit: a }) }
-        }
-        if row.min_quantity <= quantity && row.min_quantity > tier {
-            tier = row.min_quantity
-            out.compare_at = row.compare_at
-            if row.on_request {
-                out.status = .OnRequest
-                out.unit = .None
-            } else {
-                out.unit = row.amount
-                out.status = if row.amount.is_some() { .Priced } else { .Unpriced }
-            }
-        }
+    if offer_at(lists, open.view_of(), item, quantity) is .Some(won) {
+        let status = status_of(lists[won.list].rows[won.row])
+        out.status = status
+        if status is .Priced { out.unit = lists[won.list].rows[won.row].amount }
+        out.compare_at = lists[won.list].rows[won.row].compare_at
+        out.price_list = .Some(lists[won.list].code.clone())
     }
-    out.min_quantity = smallest
-    out.breaks.sort_by { a, b => a.min_quantity.cmp(b.min_quantity) }
+
+    // The price can only change where some list has a tier.
+    let last = PriceBreak { min_quantity: 1, status: .Unpriced, unit: .None }
+    let sold: bool = false
+    for tier in tiers {
+        let next = PriceBreak { min_quantity: tier, status: .Unpriced, unit: .None }
+        if offer_at(lists, open.view_of(), item, tier) is .Some(won) {
+            next.status = status_of(lists[won.list].rows[won.row])
+            if next.status is .Priced { next.unit = lists[won.list].rows[won.row].amount }
+        }
+        if next.status == last.status && (next.unit ?? -1) == (last.unit ?? -1) { continue }
+        if !sold && !(next.status is .Unpriced) {
+            sold = true
+            out.min_quantity = tier
+        }
+        if sold { out.breaks.push(next) }
+        last = next
+    }
     out
 }

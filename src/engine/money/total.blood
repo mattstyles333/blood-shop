@@ -31,17 +31,25 @@ priv fn known_goods(facts: CartFacts) -> Vec<Goods> fails { std.Overflow, BadMon
 
 /// Prices a whole cart.
 ///
-/// Discounts that do not combine compete: each one alone, and all the combining ones together, are
-/// priced, and the one giving the lowest `total` is used. On a tie the combining ones win, then
-/// the lowest id. A discount that applies is used even where losing free delivery makes the total
-/// higher than with no discount.
+/// The choice is the lowest `total`, delivery included, among: no discount, all the combining
+/// discounts together, and each non-combining one alone. No discount wins a tie, then the
+/// combining ones, then the lowest id. So the shopper never pays more than with no discount.
+///
+/// A stack is judged only as a whole. When one member costs more than it saves (it loses free
+/// delivery) but the stack still lowers the total, all of it applies; when the stack does not
+/// lower the total, none of it applies, even if some of its members alone would.
+///
+/// Example: goods 2100, free delivery from 2000, else 500, 20% tax added. A 5% code would give
+/// 2394 + 600 = 2994 against 2520 without it, so it is refused as `WouldCostMore`.
 ///
 /// A line with no known price has `None` amounts, is left out of every sum, discount and
 /// threshold, still counts towards delivery weight, and sets `total_is_partial`.
 ///
+/// Fails with `TaxRateMissing` when a priced line, or delivery, needs a rate the store lacks.
+///
 /// Example, exclusive market at 20%: one line of 2 at 1000, 10% off, delivery 500 gives subtotal
 /// 2000, discount 200, shipping 500, tax 360 + 100, total 2760.
-pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoneyInput } {
+pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
     let goods = known_goods(facts)?
     let refused: Vec<RefusedDiscount> = []
     let eligible: Vec<u64> = []
@@ -51,7 +59,7 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
             for d in facts.discounts {
                 if d.code is .Some(c) && c == code { known = true }
             }
-            if !known { refused.push(RefusedDiscount { id: .None, code: .Some(code.clone()), reason: .NotFound }) }
+            if !known { refused.push(RefusedDiscount { id: .None, code: .Some(code.clone()), title: .None, reason: .NotFound }) }
         }
         for i in 0..facts.discounts.len() {
             if facts.discounts[i].code is .Some(c) && !facts.codes.contains(c) { continue }
@@ -75,12 +83,29 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
     }
     singles.sort_by { a, b => facts.discounts[a].id.cmp(facts.discounts[b].id) }
 
-    let chosen: Vec<u64> = stack.clone()
-    if chosen.is_empty() && !singles.is_empty() { chosen.push(singles[0]) }
-    let best = price_with(facts, goods.view_of(), chosen.view_of())?
+    let none: Vec<u64> = []
+    let best = price_with(facts, goods.view_of(), none.view_of())?
+    let undiscounted = best.total
+    let chosen: Vec<u64> = []
+    // The total each eligible discount was judged at: its own, or the stack's.
+    let judged: Vec<i64> = []
+    for _ in 0..facts.discounts.len() {
+        judged.push(undiscounted)
+    }
+    if !stack.is_empty() {
+        let together = price_with(facts, goods.view_of(), stack.view_of())?
+        for i in stack {
+            judged[i] = together.total
+        }
+        if together.total < best.total {
+            best = together
+            chosen = stack.clone()
+        }
+    }
     for i in singles {
         let alone: Vec<u64> = [i]
         let other = price_with(facts, goods.view_of(), alone.view_of())?
+        judged[i] = other.total
         if other.total < best.total {
             best = other
             chosen = alone
@@ -88,9 +113,14 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
     }
 
     for i in eligible {
-        let applied = best.discounts.any({ a => a.id == facts.discounts[i].id })
-        if applied { continue }
-        let reason: DiscountRefusal = if chosen.contains(i) { .NoSaving } else { .NotCombined }
+        if best.discounts.any({ a => a.id == facts.discounts[i].id }) { continue }
+        let reason: DiscountRefusal = if judged[i] > undiscounted {
+            .WouldCostMore
+        } else if judged[i] == undiscounted || chosen.contains(i) {
+            .NoSaving
+        } else {
+            .NotCombinable
+        }
         refused.push(refuse_discount(facts.discounts[i], reason))
     }
     best.refused = refused
@@ -98,11 +128,11 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
 }
 
 priv fn refuse_discount(d: Discount, reason: DiscountRefusal) -> RefusedDiscount {
-    RefusedDiscount { id: .Some(d.id.clone()), code: d.code.clone(), reason: reason }
+    RefusedDiscount { id: .Some(d.id.clone()), code: d.code.clone(), title: .Some(d.title.clone()), reason: reason }
 }
 
 /// The cart priced with exactly the discounts `chosen`, in the order they stack.
-priv fn price_with(facts: CartFacts, goods: [Goods], chosen: [u64]) -> CartTotals fails { std.Overflow, BadMoneyInput } {
+priv fn price_with(facts: CartFacts, goods: [Goods], chosen: [u64]) -> CartTotals fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
     let exempt_inside = facts.tax_exempt && facts.tax_inclusive
     let country: str = match facts.destination {
         .Some(d) => d.country.clone(),
@@ -153,7 +183,8 @@ priv fn price_with(facts: CartFacts, goods: [Goods], chosen: [u64]) -> CartTotal
     let total: i64 = 0
     for n in 0..goods.len() {
         let at = goods[n].line
-        let rate = tax_rate(facts.tax_rules.view_of(), country, r#region, facts.lines[at].tax_class)?
+        // A tax-exempt sale in an exclusive market needs no rate.
+        let rate: i64 = if facts.tax_exempt && !facts.tax_inclusive { 0 } else { tax_rate(facts.tax_rules.view_of(), country, r#region, facts.lines[at].tax_class)? }
         let shown: i64 = goods[n].amount
         let after: i64 = left[n]
         let line_tax: i64 = 0
@@ -208,7 +239,8 @@ priv fn price_with(facts: CartFacts, goods: [Goods], chosen: [u64]) -> CartTotal
         selected = .Some(code.clone())
     }
     let discounted = total_of(left.view_of())?
-    let delivery_rate = tax_rate(facts.tax_rules.view_of(), country, r#region, facts.delivery_tax_class)?
+    let untaxed: bool = offered.is_empty() || (facts.tax_exempt && !facts.tax_inclusive)
+    let delivery_rate: i64 = if untaxed { 0 } else { tax_rate(facts.tax_rules.view_of(), country, r#region, facts.delivery_tax_class)? }
     let options: Vec<DeliveryOption> = []
     let delivery: i64 = 0
     let delivery_saved: i64 = 0
@@ -276,7 +308,7 @@ priv fn price_with(facts: CartFacts, goods: [Goods], chosen: [u64]) -> CartTotal
 
 /// The store's discounts as they apply to `facts`: the ones that took something off, and the ones
 /// that did not and why. The same result as `total_cart`, which is the only way to price them.
-pub fn discounts(facts: CartFacts) -> Vec<AppliedDiscount> fails { std.Overflow, BadMoneyInput } {
+pub fn discounts(facts: CartFacts) -> Vec<AppliedDiscount> fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
     let totals = total_cart(facts)?
     totals.discounts.clone()
 }
