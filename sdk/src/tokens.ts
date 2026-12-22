@@ -23,6 +23,15 @@ export function memoryStorage(): TokenStorage {
   };
 }
 
+/** Keeps nothing: the default outside a browser, where one client may serve many visitors. */
+export const noStorage: TokenStorage = { get: () => undefined, set: () => {} };
+
+/** Memory in a browser, which has one visitor; elsewhere nothing. */
+export function defaultStorage(): TokenStorage {
+  const page = globalThis as { window?: unknown; document?: unknown };
+  return page.window !== undefined && page.document !== undefined ? memoryStorage() : noStorage;
+}
+
 /** Keeps tokens in `localStorage` or anything shaped like it. */
 export function webStorage(
   store: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void },

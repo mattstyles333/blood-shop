@@ -284,6 +284,8 @@ export type ProblemCode =
   | "bad_request"
   /** 401 Sign in required. Send a customer token. */
   | "sign_in_required"
+  /** 401 Session ended. Forget the Customer-Token and repeat the call as a guest, or sign in again. */
+  | "session_ended"
   /** 401 Invalid key. Send Authorization: Bearer with a key of this store. */
   | "invalid_key"
   /** 403 Forbidden. Use a key or account with the needed scope. */

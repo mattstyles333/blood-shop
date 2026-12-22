@@ -160,6 +160,60 @@ test "an empty note is refused on its field" {
 }
 ```
 
+## Callers
+
+The server has checked the key before a handler runs: every operation needs one (401
+`invalid_key`), and a path under `/v1/admin` needs a secret key (403 `forbidden`). The only
+exceptions are the paths in `kit.keyless` (`src/kit/access.blood`). The store comes from the key
+alone. A handler never reads it, or a token, from the request.
+
+| Call | Gives | Fails |
+|---|---|---|
+| `kit.need_store()` | the store every query filters by | 401 |
+| `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
+| `kit.need_customer()` | customer ID | 401 `sign_in_required` |
+| `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
+| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
+| `kit.open_to(..)`, the same arguments | the same as a `bool` | |
+| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404 |
+| `kit.holds(kit.Holder.Order, id)` | `bool` | |
+| `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
+| `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
+| `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
+| `kit.Ctx.market()` | the market `need_market` chose | |
+| `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
+
+- **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
+  same.
+- **Who may see a resource is `kit.need_open`, never a comparison of your own.** `customer_id`,
+  `session_id` and `store_id` of the caller are `Option<str>`, and none equals none: a guest
+  compared with a guest's order would match. Read the row, then pass its columns:
+
+  ```text
+  select id, customer_id, company_id, .. from orders where store_id = $store and number = $number
+  kit.need_open(kit.Holder.Order, .Some(row.id), row.customer_id, row.company_id)?
+  ```
+
+  The holder ID is the cart, order or quote the row is or belongs to: a payment passes its
+  order's. Any role of the company passes; ask `need_company(role)` too before a change.
+- `kit.Ctx.held()` is for `src/kit` only: it carries `TOKEN_SECRET`.
+- **Holder calls take the row's ID only** (`cart_..`, `ord_..`, `quo_..`). A handler that accepts
+  a number or a handle reads the row first. Anything else is answered `internal` and logged.
+- A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
+  server checks it before the handler. `private` is yours: `kit.need_scope("private")`.
+- `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
+- `company` is the one company the request acts for: only an approved one, for now the oldest
+  such membership. A person may belong to several. `need_open` passes members of that one. A
+  secret key does not stand in for a customer or a holder token.
+- A `Customer-Token` that is not live (unknown, expired, signed out, customer disabled) is 401
+  `session_ended` on every operation, never a guest; only paths under `/v1/auth/` ignore it.
+- Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
+  `decode(${kit.hash(token)}, 'hex')` in `customer_session.token_hash`.
+
+Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
+a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
+ID, method, operation, status, time and store, never a path, header or body.
+
 ## Operations that own their transactions
 
 Name a function in `own_tx` (the last list given to `kit.serve`) when the server must not wrap it:
@@ -262,6 +316,60 @@ After changing an operation or a type run `tools/generate.sh` and commit `sdk/`.
 refuses stale files, a field with no example, and a new code missing from `kit.code_names`.
 Which key and tokens an operation takes follows from its path (`src/app/security.blood`).
 
+### Unions
+
+A value that may take several shapes has a hand-written `Shape` on a transparent wrapper, and the
+domain reads the value itself. The builders are `kit.union_schema`, `object_schema` (closed, every
+key required; a `literal_schema` key makes a tagged variant), `tuple_schema`, `literal_schema` and
+`plain_schema`; a `Map<str, T>` field needs nothing. Here the configurator's condition,
+`{"is":["use","varifocal"]}`, `{"not":…}` and so on, which holds itself:
+
+```blood
+@derive(std.Json)
+@std.Json(transparent)
+pub struct Condition { pub value: std.json.Value }
+
+impl kit.Shape for Condition {
+    fn shape(mut seen: Vec<str>) -> kit.SchemaNode {
+        if kit.schema_seen(mut seen, "engine.Condition") { return kit.union_ref("Condition") }
+        let id = kit.plain_schema("{\"type\":\"string\"}")
+        let list = kit.Shape.shape<Vec<Condition>>(mut seen)
+        kit.union_schema("Condition", "When something applies.", "{\"is\":[\"use\",\"varifocal\"]}", [
+            kit.object_schema([("is", kit.tuple_schema([id.clone(), id.clone()]))]),
+            kit.object_schema([("all", list)]),
+            kit.object_schema([("not", kit.Shape.shape<Condition>(mut seen))]),
+        ])
+    }
+}
+```
+
+In TypeScript that is `{ is: [string, string] } | { all: Condition[] } | { not: Condition }`.
+Exactly one branch must match a value, so give two branches of one JSON type as one. The
+unknown-field check does not look inside a union: the domain refuses what it does not know.
+
+### Refusals and filters
+
+Two sentences in an operation's doc comment are read:
+
+```blood
+    /// Places the order.
+    /// Refuses: credit_limit, cart_changed.
+    @http.post(path: "/carts/{id}/checkout")
+```
+
+`Refuses:` lists the codes this operation can answer beyond the common ones (`bad_request`,
+`invalid_key`, `unavailable`, …: see `common_codes` in `src/app/openapi.blood`). Each must be in
+`kit.codes` and `kit.code_names`, or the push hook fails.
+
+`Filters: attributes and options.` declares `filter[code]=a,b`. The operation reads it itself:
+
+```blood
+    @http.get(path: "/products")
+    @http.request(req)
+    fn products_list(req: http.Request, q: Option<str>) -> kit.List<Product> fails { http.Answered }
+    // in the layer: for (code, values) in kit.filters(req)? { … }
+```
+
 `@derive(kit.Shape)` takes structs and enums without fields. A type may contain itself. Field names are the wire names. A
 field with a default, or an `Option`, may be left out of a request. Field attributes:
 `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
@@ -286,21 +394,12 @@ validate, so check the value in `logic`.
 - Writes that touch several rows of one store can deadlock. It is retried, but each one costs a
   second of waiting; lock one parent row first, as `store.upsert_market` does.
 - A connection that breaks during a request is reopened without the timeouts until the next request.
-- Past 256 requests waiting for a worker the server answers 503 itself.
+- Past 256 requests waiting for a worker the server answers 503 itself, as plain text.
 - A body over eight times the limit is refused by the transport, in plain text.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
 
-## For k1b: callers and idempotency
+## Part 2: idempotency
 
-- `app.identify` (`src/app/caller.blood`) returns the `kit.Caller` of a request. Replace it with
-  key and token checks, and delete `DEV_STORE` (config, `serve`'s listen address, README).
-- A POST handler names what it made with `kit.Ctx.made(id)`, inside its own transaction.
-- `app.in_transaction` (`src/app/server.blood`) is where the idempotency row belongs: claim the
-  key after `begin` and before `domains(mut w)`, and before `commit` store
-  `kit.Ctx.resource_made()` and the status. It is inside the retry loop, so a retry claims again.
-- An `own_tx` operation is not wrapped, so it needs a `kit` call that claims the key in its first
-  `kit.tx` and records the result in its last.
-- Replay rebuilds the reply from the resource ID: add to `kit.serve` a domain function
-  `(operation: str, resource_id: str) -> http.Response`, called instead of `run` when the key was
-  already used. It is a plain function of the domain, built from the same queries as its GET.
+`kit.Ctx.made(id)` already names what a POST made; call it inside the transaction that makes it.
+The server does not store it yet. `app.in_transaction` is where the row will belong.

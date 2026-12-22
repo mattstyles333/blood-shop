@@ -12,8 +12,32 @@ priv const JSON: str = "application/json"
 
 priv fn request_id(meta: http.RequestMeta) -> str { "req_${meta.start_ns}_${meta.request_id}" }
 
-priv fn answer(move res: http.Response, id: str) -> http.Outcome {
-    http.Outcome.Reply(kit.finish_problem(move res, id).with_header("X-Request-Id", id))
+/// Finishes a response. `cors` is set on storefront routes only: a browser on any origin may
+/// call them, and never an admin route.
+priv fn answer(move res: http.Response, id: str, cors: bool) -> http.Outcome {
+    let out = kit.finish_problem(move res, id).with_header("X-Request-Id", id)
+    if !cors { return http.Outcome.Reply(move out) }
+    http.Outcome.Reply(out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After"))
+}
+
+priv fn method_name(method: http.Method) -> str {
+    match method {
+        http.Method.Get => "GET",
+        http.Method.Head => "HEAD",
+        http.Method.Post => "POST",
+        http.Method.Put => "PUT",
+        http.Method.Delete => "DELETE",
+        http.Method.Patch => "PATCH",
+        http.Method.Options => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+/// One line per request. No path, query, header or body: any of them may hold a token or
+/// personal data.
+priv fn log_request(id: str, method: str, operation: str, status: u16, started_ns: u64, store: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let ms = std.u64.saturating_sub(std.sys.Clock.now(), started_ns) / 1000000u64
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"request\",\"request_id\":\"$id\",\"method\":\"$method\",\"operation\":\"$operation\",\"status\":$status,\"ms\":$ms,\"store\":\"$store\"}")
 }
 
 priv fn json_response(status: u16, move text: str) -> http.Response {
@@ -23,13 +47,16 @@ priv fn json_response(status: u16, move text: str) -> http.Response {
 /// Collects the routes of every domain. Opens no database connection.
 pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
     let w = kit.Walk {}
-    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}) } { domains(mut w) }
+    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}) } { domains(mut w) }
     if w.faults.len() > 0u64 { fail Stop { code: 1u8, message: w.faults[0u64].clone() } }
     w.routes
 }
 
 /// What a request needs to know about its route, worked out once at start.
 pub struct Plan {
+    pub operation: str,
+    /// The route's pattern, for the access rules.
+    pub path: str,
     pub service: u32,
     pub base: u32,
     /// Whether the server wraps the handler in a transaction.
@@ -43,6 +70,8 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
     let plans: Vec<Plan> = []
     for route in routes {
         plans.push(Plan {
+            operation: route.operation.clone(),
+            path: route.ep.path.clone(),
             service: route.service,
             base: route.base,
             wrapped: !(route.ep.method is http.Method.Get) && !route.own_tx,
@@ -96,54 +125,114 @@ priv fn in_transaction(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
     }
 }
 
-/// One request against its own database connections.
-priv fn dispatch(plan: Plan, meta: http.RequestMeta, mut req: http.Request, dev_store: str, id: str) -> http.Response needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+/// What one request came to, and the store it was for.
+priv struct Done {
+    res: http.Response,
+    store: str,
+}
+
+priv fn refused_key() -> Done {
+    Done { res: kit.problem_response(kit.problem("invalid_key", "The key is missing, unknown or revoked.")), store: "" }
+}
+
+/// The `Customer-Token` sent, or "". One that is there but is not text reads as "?", which names no
+/// session: it is refused like any dead token, never taken for a guest.
+priv fn customer_token(req: http.Request) -> str {
+    if req.header("customer-token") is .Some(token) { return token.clone() }
     try {
-        let who = identify(req, dev_store, id)?
+        let _ = http.header(req.rx.view_of(), req.head, "customer-token")?
+        "?"
+    } catch {
+        NotFound {} => "",
+    }
+}
+
+/// One request against its own database connections: who is calling, whether they may, whether
+/// the body fits, then the handler.
+priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    try {
+        let session: str = customer_token(req)
+        let who: Option<kit.Caller> = match req.header("authorization") {
+            .Some(header) => match kit.bearer(header) {
+                .Some(key) => identify(key, session, id)?,
+                .None => .None,
+            },
+            .None => .Some(anonymous(id)?),
+        }
+        let .Some(who) = who else { return refused_key() }
+        let store: str = (who.store_id ?? "").clone()
+        let reads = req.head.method is http.Method.Get || req.head.method is http.Method.Head
+        if kit.route_refusal(plan.path, reads, who.kind, who.scopes) is .Some(code) {
+            let why: str = if code != "forbidden" {
+                "Send Authorization: Bearer with a key of this store."
+            } else if who.kind == kit.Kind.Secret {
+                "This needs the ${kit.admin_scope(reads)} scope."
+            } else {
+                "Admin operations need a secret key."
+            }
+            return Done { res: kit.problem_response(kit.problem(code, why)), store }
+        }
+        if kit.dead_session(plan.path, session, who.session_id) {
+            return Done { res: kit.problem_response(kit.problem("session_ended", "The customer session is not live.")), store }
+        }
+        if plan.check is .Some(check) {
+            if kit.check_body(req.body_bytes(), check) is .Some(refused) {
+                return Done { res: move refused, store }
+            }
+        }
+        let held = kit.Held {
+            secret: secret.clone(),
+            cart: req.header("cart-token") ?? "",
+            order: req.header("order-token") ?? "",
+            quote: req.header("quote-token") ?? "",
+        }
         // The worker lane wants `req` back; the router gets the real one.
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let w = kit.Walk { req: .Some(move owned), service: plan.service, base: plan.base }
-        provide { kit.Request(who) } {
+        provide { kit.Request(who, held) } {
             if plan.wrapped { in_transaction(mut w) } else { domains(mut w) }
         }
-        w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here."))
+        Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store }
     } catch {
-        e => provide { kit.Request(kit.Caller {}) } { kit.db_error(e).answer },
+        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}) } { kit.db_error(e).answer }, store: "" },
     }
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, dev_store: str): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     defer close_slots(move slots)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let started = std.sys.Clock.now()
         let id = request_id(meta)
+        let method = method_name(req.head.method)
         // The route after the last operation is `/readyz`.
         let at = meta.route_id.to_u64()
-        if at < plans.len() {
-            if req.body_bytes().len > plans[at].limit {
-                return answer(kit.problem_response(kit.problem("payload_too_large", "The body is over ${plans[at].limit} bytes.")), id)
-            }
-            if plans[at].check is .Some(check) {
-                if kit.check_body(req.body_bytes(), check) is .Some(refused) { return answer(move refused, id) }
-            }
+        let operation: str = if at < plans.len() { plans[at].operation.clone() } else { "readyz" }
+        let cors = at >= plans.len() || !kit.admin_path(plans[at].path)
+        if at < plans.len() && req.body_bytes().len > plans[at].limit {
+            let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${plans[at].limit} bytes."))
+            log_request(id, method, operation, res.status, started, "")
+            return answer(move res, id, cors)
         }
         let slot = take_slot(slots)
         defer give_slot(slots, slot)
-        let res: http.Response = if !ready_slot(slots, slot) {
-            unavailable()
+        let done: Done = if !ready_slot(slots, slot) {
+            Done { res: unavailable(), store: "" }
         } else {
             provide { sql.pg.Pooled(slots.pools[slot]) } {
-                if at < plans.len() { dispatch(plans[at], meta, mut req, dev_store, id) } else { ready() }
+                if at < plans.len() { dispatch(plans[at], mut req, secret, id) } else { Done { res: ready(), store: "" } }
             }
         }
-        answer(move res, id)
+        let Done { res, store } = move done
+        if at < plans.len() || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
+        answer(move res, id, cors)
     }
 }
 
 /// Runs on the reactor: routing, and the answers that need no database.
-priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange {
+priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let i: u32 = 0u32
         for route in routes {
@@ -157,12 +246,40 @@ priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange {
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
     }
 
+    /// The transport refuses a request itself when too many wait for a worker; a browser must be
+    /// able to read that too.
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let at = meta.route_id.to_u64()
+        let admin = at < routes.len() && kit.admin_path(routes[at].ep.path)
+        if head.status == 503u16 && !admin && !head.headers.contains("Access-Control-Allow-Origin") {
+            try {
+                head.headers.set("Access-Control-Allow-Origin", "*")?
+                head.headers.set("Access-Control-Expose-Headers", "Retry-After")?
+            } catch {
+                _ => (),
+            }
+        }
+    }
+
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let started = std.sys.Clock.now()
         let id = request_id(meta)
         let health = routes.len().to_u32() + 1u32
+        let path: str = std.bytes.to_str(req.path()) ?? ""
+        let cors = !kit.admin_path(path)
+        // A preflight carries no key and needs no database.
+        if cors && meta.match_status == 405u16 && req.head.method is http.Method.Options {
+            let allowed = http.Response.status(204u16)
+                .with_header("Access-Control-Allow-Methods", req.allow)
+                .with_header("Access-Control-Allow-Headers", kit.ALLOWED_HEADERS)
+                .with_header("Access-Control-Max-Age", "86400")
+            return answer(move allowed, id, true)
+        }
         let res: http.Response = if meta.match_status != 200u16 {
             let refused = http.Response.status(meta.match_status)
-            if meta.match_status == 405u16 { refused.with_header("Allow", req.allow) } else { refused }
+            let out = if meta.match_status == 405u16 { refused.with_header("Allow", req.allow) } else { refused }
+            log_request(id, method_name(req.head.method), "unmatched", out.status, started, "")
+            move out
         } else if meta.route_id == health {
             json_response(200u16, "{\"status\":\"ok\"}")
         } else if meta.route_id == health + 1u32 {
@@ -171,7 +288,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange {
             // A route that needs a worker reached the reactor: the worker lane is missing.
             kit.problem_response(kit.problem("internal", "The request was not dispatched."))
         }
-        answer(move res, id)
+        answer(move res, id, cors)
     }
 }
 
@@ -186,6 +303,9 @@ pub fn open_pool(config: Config, size: u64) -> sql.pg.Pool fails { Stop } {
 
 /// Serves until SIGTERM or SIGINT, then drains.
 pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+    if config.token_secret.len() < 32u64 {
+        fail Stop { code: 2u8, message: "TOKEN_SECRET must be set to at least 32 characters" }
+    }
     let pool = open_pool(config, 1u64)?
     defer pool.close()
     let routes = routes_of(pool)?
@@ -202,9 +322,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
         http.WorkerLimitExceeded { requested, limit } => fail Stop { code: 2u8, message: "WORKERS: $requested is over $limit" },
     }
     defer workers.release()
-    // Only the development store gives access without a key, so it is never exposed.
-    let addr: u32 = if config.dev_store.len() > 0u64 { http.LOOPBACK } else { 0u32 }
-    let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr, port: config.port, config: http.Config { max_body: most * 8u64 } })? } catch {
+    let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr: 0u32, port: config.port, config: http.Config { max_body: most * 8u64 } })? } catch {
         e => fail Stop { code: 1u8, message: "cannot listen on port ${config.port}: $e" },
     }
     defer handle.release()
@@ -225,7 +343,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
         },
     }
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"listening\",\"port\":${config.port},\"operations\":${routes.len()}}")
-    provide { http.SseHub.None, Work(move slots, move plans, config.dev_store) } {
+    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret) } {
         scope {
             let running = fork { workers.run() }
             defer workers.close()
