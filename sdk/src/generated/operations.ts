@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { Market, MarketInput, MarketList, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
+import type { AdminCollection, AdminCollectionList, AdminProduct, AdminProductList, Attribute, AttributeInput, AttributeList, Collection, CollectionInput, CollectionList, Market, MarketInput, MarketList, Product, ProductInput, ProductList, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -74,6 +74,192 @@ export interface Shop {
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
   };
+  products: {
+    /**
+     * Products on this storefront, with search, filters and facets.
+     *
+     * Follow `page.next_cursor` with the same parameters until `page.has_more` is false. Filter
+     * by any attribute or option code: `filter[colour]=black,brown&filter[frame_shape]=round`.
+     * Values of one code are alternatives; codes must all hold.
+     *
+     * `GET /v1/products`. Any key of the store. Also reads the customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** the market's code; left out, the storefront's default. */
+      market?: string;
+      /** words to search for; the last one may be unfinished. Typos in titles are forgiven. */
+      q?: string;
+      /** a collection's handle; its own order is the default sort. */
+      collection?: string;
+      /** exact brand. */
+      brand?: string;
+      /** lowest price in minor units. */
+      price_min?: number;
+      /** highest price in minor units. */
+      price_max?: number;
+      /** only what can be bought from stock now. */
+      in_stock?: boolean;
+      /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`. */
+      sort?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** `true` counts the values of every filter. */
+      facets?: boolean;
+      /** attributes and options. Sent as filter[code]=a,b. */
+      filter?: Record<string, string[]>;
+    }, options?: CallOptions): Promise<ProductList>;
+    /**
+     * One product with its variants, media, prices and availability.
+     *
+     * `GET /v1/products/{handle}`. Any key of the store. Also reads the customer token.
+     * @param handle the product's handle or ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    get(handle: string, query?: {
+      /** the market's code; left out, the storefront's default. */
+      market?: string;
+    }, options?: CallOptions): Promise<Product>;
+    /**
+     * Every product, drafts included, by handle.
+     *
+     * `GET /v1/admin/products`. Needs the secret key.
+     */
+    admin_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<AdminProductList>;
+    /**
+     * One product as stored.
+     *
+     * `GET /v1/admin/products/{handle}`. Needs the secret key.
+     * @param handle the product's handle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    admin_get(handle: string, options?: CallOptions): Promise<AdminProduct>;
+    /**
+     * Creates or replaces a product with its options, variants and media. Idempotent.
+     *
+     * Variants are matched by `sku` and keep their IDs. A variant left out is removed, or
+     * archived when a cart or an order names it. Stock is not changed.
+     *
+     * `PUT /v1/admin/products/{handle}`. Needs the secret key.
+     * @param handle the product's handle.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `unknown_field` (422 Unknown field). Remove the field, or check its spelling in /openapi.json.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
+     */
+    put(handle: string, body: ProductInput, options?: CallOptions): Promise<AdminProduct>;
+    /**
+     * Removes a product, or archives it when a cart or an order names one of its variants.
+     *
+     * `DELETE /v1/admin/products/{handle}`. Needs the secret key.
+     * @param handle the product's handle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(handle: string, options?: CallOptions): Promise<void>;
+  };
+  collections: {
+    /**
+     * Every collection of this storefront with its number of products. `parent` makes the tree.
+     * Not paged.
+     *
+     * `GET /v1/collections`. Any key of the store. Also reads the customer token.
+     */
+    list(options?: CallOptions): Promise<CollectionList>;
+    /**
+     * One collection. Its products: `products.list?collection=<handle>`.
+     *
+     * `GET /v1/collections/{handle}`. Any key of the store. Also reads the customer token.
+     * @param handle the collection's handle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(handle: string, options?: CallOptions): Promise<Collection>;
+    /**
+     * Every collection, by handle.
+     *
+     * `GET /v1/admin/collections`. Needs the secret key.
+     */
+    admin_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<AdminCollectionList>;
+    /**
+     * One collection as stored.
+     *
+     * `GET /v1/admin/collections/{handle}`. Needs the secret key.
+     * @param handle the collection's handle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    admin_get(handle: string, options?: CallOptions): Promise<AdminCollection>;
+    /**
+     * Creates or replaces a collection. Idempotent. Write its products and parent first.
+     *
+     * `PUT /v1/admin/collections/{handle}`. Needs the secret key.
+     * @param handle the collection's handle.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `unknown_field` (422 Unknown field). Remove the field, or check its spelling in /openapi.json.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put(handle: string, body: CollectionInput, options?: CallOptions): Promise<AdminCollection>;
+    /**
+     * Removes a collection that has no collection under it.
+     *
+     * `DELETE /v1/admin/collections/{handle}`. Needs the secret key.
+     * @param handle the collection's handle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    delete(handle: string, options?: CallOptions): Promise<void>;
+  };
+  attributes: {
+    /**
+     * The attributes, by code.
+     *
+     * `GET /v1/admin/attributes`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<AttributeList>;
+    /**
+     * One attribute.
+     *
+     * `GET /v1/admin/attributes/{code}`. Needs the secret key.
+     * @param code the attribute's code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(code: string, options?: CallOptions): Promise<Attribute>;
+    /**
+     * Creates or replaces an attribute. Idempotent.
+     *
+     * `PUT /v1/admin/attributes/{code}`. Needs the secret key.
+     * @param code the attribute's code.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `unknown_field` (422 Unknown field). Remove the field, or check its spelling in /openapi.json.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put(code: string, body: AttributeInput, options?: CallOptions): Promise<Attribute>;
+    /**
+     * Removes an attribute. Values that products hold stay, unshown.
+     *
+     * `DELETE /v1/admin/attributes/{code}`. Needs the secret key.
+     * @param code the attribute's code.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(code: string, options?: CallOptions): Promise<void>;
+  };
   translations: {
     /**
      * The texts of every resource in one language, with what each still needs. By default the
@@ -140,6 +326,28 @@ export const operations: Record<string, Record<string, Operation>> = {
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+  },
+  products: {
+    list: {"method":"GET","path":"/v1/products","query":true,"tokens":["customer"]},
+    get: {"method":"GET","path":"/v1/products/{handle}","query":true,"tokens":["customer"]},
+    admin_list: {"method":"GET","path":"/v1/admin/products","query":true},
+    admin_get: {"method":"GET","path":"/v1/admin/products/{handle}"},
+    put: {"method":"PUT","path":"/v1/admin/products/{handle}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/products/{handle}","response":"none"},
+  },
+  collections: {
+    list: {"method":"GET","path":"/v1/collections","tokens":["customer"]},
+    get: {"method":"GET","path":"/v1/collections/{handle}","tokens":["customer"]},
+    admin_list: {"method":"GET","path":"/v1/admin/collections","query":true},
+    admin_get: {"method":"GET","path":"/v1/admin/collections/{handle}"},
+    put: {"method":"PUT","path":"/v1/admin/collections/{handle}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/collections/{handle}","response":"none"},
+  },
+  attributes: {
+    list: {"method":"GET","path":"/v1/admin/attributes","query":true},
+    get: {"method":"GET","path":"/v1/admin/attributes/{code}"},
+    put: {"method":"PUT","path":"/v1/admin/attributes/{code}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/attributes/{code}","response":"none"},
   },
   translations: {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},

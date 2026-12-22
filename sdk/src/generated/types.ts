@@ -278,6 +278,707 @@ export interface SettingsInput {
   checkout?: JsonValue;
 }
 
+export type ProductKind = "goods" | "made_to_order" | "service";
+
+export type MediaKind = "image" | "video" | "model";
+
+export interface ShownMedia {
+  /** @example "med_01mag26dny5s4db55f0v9cmmkd" */
+  id: string;
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt: string;
+  kind: MediaKind;
+  /** @example "packshot" */
+  role: string | null;
+  width: number | null;
+  height: number | null;
+  /**
+   * The variant it shows; `null` for the whole product.
+   * @example "var_01mag26dnhas5wt37rgh3wd9qv"
+   */
+  variant_id: string | null;
+}
+
+/** Whether there is an amount, and if not why. */
+export type PriceStatus = "priced" | "from" | "sign_in" | "on_request" | "unpriced";
+
+/** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */
+export interface Money {
+  /**
+   * Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
+   * @example 1999
+   */
+  amount: number;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * The amount written for a shopper; show it as it is.
+   * @example "£19.99"
+   */
+  display: string;
+}
+
+/** Whether the amounts of this market already hold tax. */
+export type PriceTax = "included" | "excluded";
+
+/** A quantity at which the price changes. */
+export interface PriceStep {
+  /**
+   * First quantity, in units, this price applies to.
+   * @example 10
+   */
+  min_quantity: number;
+  status: PriceStatus;
+  /** Price of one unit from that quantity; `null` unless `status` is `priced`. */
+  unit: Money | null;
+}
+
+/** The price of a product or variant, for this caller, market and currency. */
+export interface Price {
+  status: PriceStatus;
+  /** Price of one unit; `null` unless `status` is `priced` or `from`. */
+  unit: Money | null;
+  /** Former or recommended price of one unit, to show struck through. */
+  compare_at: Money | null;
+  tax: PriceTax;
+  /**
+   * Smallest quantity, in units, that has a price.
+   * @example 1
+   */
+  min_quantity: number;
+  /** Where the price changes with quantity, smallest first; empty on a product's `from`. */
+  breaks: PriceStep[];
+}
+
+export interface LeadDays {
+  min: number;
+  max: number;
+}
+
+export interface Availability {
+  /**
+   * `in_stock`, `low_stock`, `made_to_order`, `backorder`, `out_of_stock` or `unavailable`.
+   * @example "in_stock"
+   */
+  status: string;
+  /** Only when stock is low. */
+  quantity: number | null;
+  lead_days: LeadDays | null;
+}
+
+export interface ShownOptionValue {
+  /** @example "black" */
+  code: string;
+  /** @example "Black" */
+  label: string;
+  /** @example "#000000" */
+  swatch: string | null;
+}
+
+export interface ShownOption {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  values: ShownOptionValue[];
+}
+
+/** A product in a list. */
+export interface ProductCard {
+  /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
+  id: string;
+  /** @example "aviator" */
+  handle: string;
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle: string | null;
+  /** @example "Acme" */
+  brand: string | null;
+  kind: ProductKind;
+  image: ShownMedia | null;
+  price: Price;
+  availability: Availability;
+  options: ShownOption[];
+  configurable: boolean;
+  requires_configuration: boolean;
+}
+
+export interface FacetValue {
+  /**
+   * Pass as `filter[code]=value`.
+   * @example "black"
+   */
+  value: string;
+  /** @example "Black" */
+  label: string;
+  /** Products you would get by choosing it, whatever is chosen under this code now. */
+  count: number;
+}
+
+export interface Facet {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  values: FacetValue[];
+}
+
+export interface ProductList {
+  data: ProductCard[];
+  page: PageInfo;
+  /** `null` unless `facets=true`. */
+  facets: Facet[] | null;
+}
+
+/** One attribute of a product or variant, ready to show. */
+export interface ShownAttribute {
+  /** @example "frame_width" */
+  code: string;
+  /** @example "Frame width" */
+  label: string;
+  /** @example "mm" */
+  unit: string | null;
+  /**
+   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
+   * value. Show `label`, filter by `value`.
+   * @example {"value":"round","label":"Round"}
+   */
+  value: JsonValue;
+}
+
+export interface ShownVariant {
+  /**
+   * Put this in a cart line.
+   * @example "var_01mag26dnhas5wt37rgh3wd9qv"
+   */
+  id: string;
+  /** @example "AV-100-BLK" */
+  sku: string;
+  /** @example "5012345678900" */
+  gtin: string | null;
+  /** @example "Aviator" */
+  title: string;
+  /**
+   * Option code to value code.
+   * @example {"colour":"black"}
+   */
+  options: Record<string, string>;
+  attributes: ShownAttribute[];
+  weight_g: number | null;
+  price: Price;
+  availability: Availability;
+}
+
+export interface CollectionLink {
+  /** @example "sunglasses" */
+  handle: string;
+  /** @example "Sunglasses" */
+  title: string;
+}
+
+/** One product, with all a product page shows. */
+export interface Product {
+  /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
+  id: string;
+  /**
+   * Its key in URLs, the same in every language.
+   * @example "aviator"
+   */
+  handle: string;
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle: string | null;
+  /**
+   * Markdown.
+   * @example "A light metal frame."
+   */
+  description: string;
+  /** @example "Acme" */
+  brand: string | null;
+  kind: ProductKind;
+  attributes: ShownAttribute[];
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  options: ShownOption[];
+  variants: ShownVariant[];
+  media: ShownMedia[];
+  price: Price;
+  availability: Availability;
+  collections: CollectionLink[];
+  /** Has choices to ask with `products.configurator`. */
+  configurable: boolean;
+  /** Cannot be bought without those choices. */
+  requires_configuration: boolean;
+  intake_required: boolean;
+}
+
+export interface CollectionMedia {
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt: string;
+  kind: MediaKind;
+  /** @example "packshot" */
+  role: string | null;
+  width: number | null;
+  height: number | null;
+  position: number | null;
+}
+
+export interface CollectionMediaInput {
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt?: string;
+  kind?: MediaKind;
+  /** @example "packshot" */
+  role?: string | null;
+  width?: number | null;
+  height?: number | null;
+  position?: number | null;
+}
+
+/** A collection as a shopper sees it. Its products: `products.list?collection=<handle>`. */
+export interface Collection {
+  /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
+  id: string;
+  /** @example "sunglasses" */
+  handle: string;
+  /** @example "Sunglasses" */
+  title: string;
+  /** @example "A light metal frame." */
+  description: string;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  media: CollectionMedia[];
+  /**
+   * The handle of the collection above it; build the tree from this.
+   * @example "eyewear"
+   */
+  parent: string | null;
+  position: number;
+  /** How many products it holds here. */
+  product_count: number;
+}
+
+export interface CollectionList {
+  data: Collection[];
+  page: PageInfo;
+}
+
+/** The values an attribute can hold. */
+export type AttributeType = "text" | "number" | "boolean" | "choice" | "multi_choice";
+
+export interface Attribute {
+  /** @example "attr_01mag26djtdd6qfp3377dsep47" */
+  id: string;
+  /**
+   * The key under `attributes` of products and variants, and in `filter[code]=`.
+   * @example "frame_shape"
+   */
+  code: string;
+  /** @example "Frame shape" */
+  label: string;
+  type: AttributeType;
+  /** @example "mm" */
+  unit: string | null;
+  is_facet: boolean;
+  position: number;
+}
+
+export interface AttributeList {
+  data: Attribute[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/attributes/{code}`. The whole attribute. */
+export interface AttributeInput {
+  /**
+   * The name a shopper sees.
+   * @example "Lens width"
+   */
+  label: string;
+  type: AttributeType;
+  /** @example "mm" */
+  unit?: string | null;
+  /** Whether `products.list?facets=true` counts its values. */
+  is_facet?: boolean;
+  /** Attributes and facets are shown in this order. */
+  position?: number;
+}
+
+export type ProductStatus = "draft" | "active" | "archived";
+
+export interface AdminOptionValue {
+  /** @example "black" */
+  code: string;
+  /** @example "Black" */
+  label: string;
+  /** @example "#000000" */
+  swatch: string | null;
+  position: number;
+}
+
+export interface AdminOption {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  position: number;
+  values: AdminOptionValue[];
+}
+
+export type StockPolicy = "tracked" | "untracked" | "backorder";
+
+export interface AdminVariant {
+  /** @example "var_01mag26dnhas5wt37rgh3wd9qv" */
+  id: string;
+  /** @example "AV-100-BLK" */
+  sku: string;
+  /** @example "5012345678900" */
+  gtin: string | null;
+  /** @example "Aviator" */
+  title: string;
+  /** @example {"colour":"black"} */
+  options: Record<string, string>;
+  /** @example {"frame_shape":"round","lens_width":52} */
+  attributes: JsonValue;
+  weight_g: number | null;
+  stock_policy: StockPolicy;
+  status: ProductStatus;
+  position: number;
+}
+
+export interface AdminMedia {
+  /** @example "med_01mag26dny5s4db55f0v9cmmkd" */
+  id: string;
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt: string;
+  kind: MediaKind;
+  /** @example "packshot" */
+  role: string | null;
+  /** @example "AV-100-BLK" */
+  variant: string | null;
+  width: number | null;
+  height: number | null;
+  position: number;
+}
+
+/** A product as staff see it: the body of its `PUT`, with its IDs. */
+export interface AdminProduct {
+  /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
+  id: string;
+  /** @example "aviator" */
+  handle: string;
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle: string | null;
+  /** @example "A light metal frame." */
+  description: string;
+  /** @example "Acme" */
+  brand: string | null;
+  kind: ProductKind;
+  status: ProductStatus;
+  /** @example "standard" */
+  tax_class: string;
+  /** @example {"frame_shape":"round","lens_width":52} */
+  attributes: JsonValue;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  /** @example "lenses" */
+  configurator: string | null;
+  configurator_limits: JsonValue;
+  requires_configuration: boolean;
+  lead_min_days: number | null;
+  lead_max_days: number | null;
+  intake_required: boolean;
+  rank: number;
+  /** @example "main" */
+  storefronts: string[] | null;
+  options: AdminOption[];
+  variants: AdminVariant[];
+  media: AdminMedia[];
+}
+
+export interface AdminProductList {
+  data: AdminProduct[];
+  page: PageInfo;
+}
+
+export interface OptionValueInput {
+  /**
+   * What variants and `filter[code]=` use.
+   * @example "black"
+   */
+  code: string;
+  /** @example "Black" */
+  label: string;
+  /**
+   * A colour (`#000000`) or an image URL.
+   * @example "#000000"
+   */
+  swatch?: string | null;
+  /** Left out: the order in the list. */
+  position?: number | null;
+}
+
+export interface OptionInput {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  /** Left out: the order in the list. */
+  position?: number | null;
+  values?: OptionValueInput[];
+}
+
+/** One thing that can be bought. Variants are matched by `sku`, and keep their IDs. */
+export interface VariantInput {
+  /**
+   * Unique in the store.
+   * @example "AV-100-BLK"
+   */
+  sku: string;
+  /** @example "5012345678900" */
+  gtin?: string | null;
+  /** @example "Black" */
+  title: string;
+  /**
+   * Option code to value code, one for each option of the product.
+   * @example {"colour":"black"}
+   */
+  options: Record<string, string>;
+  /**
+   * Attribute code to value; these lie over the product's.
+   * @example {"frame_shape":"round","lens_width":52}
+   */
+  attributes?: JsonValue;
+  weight_g?: number | null;
+  stock_policy?: StockPolicy;
+  status?: ProductStatus;
+  /** Left out: the order in the list. */
+  position?: number | null;
+}
+
+export interface MediaInput {
+  /**
+   * Format: uri.
+   * @example "https://cdn.example.com/aviator.jpg"
+   */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt?: string;
+  kind?: MediaKind;
+  /** @example "packshot" */
+  role?: string | null;
+  /**
+   * The SKU of the variant this shows; left out, it shows the product.
+   * @example "AV-100-BLK"
+   */
+  variant?: string | null;
+  width?: number | null;
+  height?: number | null;
+  /** Left out: the order in the list. */
+  position?: number | null;
+}
+
+/**
+ * The body of `PUT /v1/admin/products/{handle}`: the whole product with its options, variants and
+ * media. What is left out takes its default, and a variant or image not listed is removed.
+ */
+export interface ProductInput {
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle?: string | null;
+  /**
+   * Markdown.
+   * @example "A light metal frame."
+   */
+  description?: string;
+  /** @example "Acme" */
+  brand?: string | null;
+  kind?: ProductKind;
+  status?: ProductStatus;
+  /** @example "standard" */
+  tax_class?: string;
+  /**
+   * Attribute code to value: a string for `text` and `choice`, a list of strings for
+   * `multi_choice`, a number or a boolean for the others.
+   * @example {"frame_shape":"round","lens_width":52}
+   */
+  attributes?: JsonValue;
+  /**
+   * The shop's own texts and data, returned as they are.
+   * @example {"care":"Wipe with a soft cloth."}
+   */
+  content?: JsonValue;
+  /**
+   * `title` and `description` for search engines.
+   * @example {"title":"Aviator frames"}
+   */
+  seo?: JsonValue;
+  /**
+   * The code of a configurator.
+   * @example "lenses"
+   */
+  configurator?: string | null;
+  /** What this product narrows in its configurator. */
+  configurator_limits?: JsonValue;
+  requires_configuration?: boolean;
+  lead_min_days?: number | null;
+  lead_max_days?: number | null;
+  /** The shopper sends their own item in; needs `content.intake_instructions` to be active. */
+  intake_required?: boolean;
+  /** Lists sort by this, lowest first. */
+  rank?: number;
+  /**
+   * Storefront codes that sell it; left out, every storefront does.
+   * @example "main"
+   */
+  storefronts?: string[] | null;
+  options?: OptionInput[];
+  variants?: VariantInput[];
+  media?: MediaInput[];
+}
+
+/** One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`. */
+export interface RuleTerm {
+  /** @example "Acme" */
+  brand: string[] | null;
+  /** @example "goods" */
+  kind: string[] | null;
+  /** @example "frame_shape" */
+  attribute: string | null;
+  /** @example "colour" */
+  option: string | null;
+  /**
+   * Any of these values, with `attribute` or `option`.
+   * @example "round"
+   */
+  in: string[] | null;
+  /** At least this number, with `attribute`. */
+  gte: number | null;
+  /** At most this number, with `attribute`. */
+  lte: number | null;
+}
+
+/** One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`. */
+export interface RuleTermInput {
+  /** @example "Acme" */
+  brand?: string[] | null;
+  /** @example "goods" */
+  kind?: string[] | null;
+  /** @example "frame_shape" */
+  attribute?: string | null;
+  /** @example "colour" */
+  option?: string | null;
+  /**
+   * Any of these values, with `attribute` or `option`.
+   * @example "round"
+   */
+  in?: string[] | null;
+  /** At least this number, with `attribute`. */
+  gte?: number | null;
+  /** At most this number, with `attribute`. */
+  lte?: number | null;
+}
+
+/**
+ * Which products a collection holds besides those picked by hand: every term of `all` and, when
+ * there are any, at least one of `any`.
+ */
+export interface Rule {
+  all: RuleTerm[];
+  any: RuleTerm[];
+}
+
+/**
+ * Which products a collection holds besides those picked by hand: every term of `all` and, when
+ * there are any, at least one of `any`.
+ */
+export interface RuleInput {
+  all?: RuleTermInput[];
+  any?: RuleTermInput[];
+}
+
+export interface AdminCollection {
+  /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
+  id: string;
+  /** @example "sunglasses" */
+  handle: string;
+  /** @example "Sunglasses" */
+  title: string;
+  /** @example "A light metal frame." */
+  description: string;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  media: CollectionMedia[];
+  /** @example "eyewear" */
+  parent: string | null;
+  rule: Rule | null;
+  position: number;
+  status: ProductStatus;
+  /** @example "aviator" */
+  products: string[];
+  /** @example "main" */
+  storefronts: string[] | null;
+}
+
+export interface AdminCollectionList {
+  data: AdminCollection[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/collections/{handle}`. The whole collection. */
+export interface CollectionInput {
+  /** @example "Sunglasses" */
+  title: string;
+  /** @example "A light metal frame." */
+  description?: string;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content?: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo?: JsonValue;
+  media?: CollectionMediaInput[];
+  /**
+   * The handle of the collection above it.
+   * @example "eyewear"
+   */
+  parent?: string | null;
+  rule?: RuleInput | null;
+  position?: number;
+  status?: ProductStatus;
+  /**
+   * Handles of products picked by hand, in the order to show them; they come before the rule's.
+   * @example "aviator"
+   */
+  products?: string[];
+  /**
+   * Storefront codes that show it; left out, every storefront does.
+   * @example "main"
+   */
+  storefronts?: string[] | null;
+}
+
 /** Where a text stands. */
 export type TextStatus = "missing" | "stale" | "translated";
 
