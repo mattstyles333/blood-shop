@@ -1,0 +1,88 @@
+/// Which list and tier price an item.
+namespace engine
+
+fn money_row(item: str, min: i64, amount: Option<i64>, on_request: bool) -> PriceRow {
+    PriceRow { item: item.clone(), min_quantity: min, amount: amount, compare_at: .None, on_request: on_request }
+}
+
+fn money_list(code: str, priority: i64, companies: Option<Vec<str>>, rows: Vec<PriceRow>) -> PriceList {
+    PriceList { code: code.clone(), market: "uk", priority: priority, active: true, companies: companies.clone(), starts_at: .None, ends_at: .Some(2000), rows: rows.clone() }
+}
+
+/// One list for everyone with one row from 1.
+fn money_flat(code: str, amount: i64) -> PriceList {
+    money_list(code, 0, .None, [money_row("v", 1, .Some(amount), false)])
+}
+
+fn money_guest() -> PriceShopper {
+    PriceShopper { market: "uk", signed_in: false, company: .None, now: 100 }
+}
+
+fn money_trade() -> PriceShopper {
+    PriceShopper { market: "uk", signed_in: true, company: .Some("c1"), now: 100 }
+}
+
+/// `status unit min_quantity breaks`, unit -1 when there is none.
+fn money_price(lists: Vec<PriceList>, access: PriceAccess, shopper: PriceShopper, quantity: i64) -> str fails { BadMoneyInput } {
+    let p = price_line(lists.view_of(), access, shopper, "v", quantity)?
+    let kind: str = match p.status { .Priced => "priced", .SignIn => "sign_in", .OnRequest => "on_request", .Unpriced => "unpriced" }
+    let unit: i64 = p.unit ?? -1
+    "$kind $unit ${p.min_quantity} ${p.breaks.len()}"
+}
+
+fn money_tiered() -> Vec<PriceList> {
+    [
+        money_list("base", 0, .None, [money_row("v", 1, .Some(1000), false)]),
+        money_list("volume", 10, .None, [money_row("v", 50, .Some(600), false), money_row("v", 10, .Some(800), false)]),
+        money_list("trade", 20, .Some(["c1"]), [money_row("v", 1, .Some(700), false), money_row("v", 5, .None, true)]),
+    ]
+}
+
+test "the highest priority list with a tier at this quantity prices it" {
+    assert money_price(money_tiered(), .Public, money_guest(), 9)? == "priced 1000 1 3"
+    assert money_price(money_tiered(), .Public, money_guest(), 10)? == "priced 800 1 3"
+    assert money_price(money_tiered(), .Public, money_guest(), 50)? == "priced 600 1 3"
+}
+
+test "a company list is used only by its company and can put a tier on request" {
+    assert money_price(money_tiered(), .Public, money_trade(), 4)? == "priced 700 1 2"
+    assert money_price(money_tiered(), .Public, money_trade(), 5)? == "on_request -1 1 2"
+}
+
+test "access rules hide the price until the shopper may see it" {
+    assert money_price(money_tiered(), .SignedIn, money_guest(), 1)? == "sign_in -1 1 0"
+    assert money_price(money_tiered(), .ApprovedCompany, money_trade(), 1)? == "priced 700 1 2"
+}
+
+test "a list stops at its end time, itself excluded" {
+    let late = PriceShopper { market: "uk", signed_in: false, company: .None, now: 2000 }
+    assert money_price([money_flat("a", 1000)], .Public, late, 1)? == "unpriced -1 1 0"
+    let last = PriceShopper { market: "uk", signed_in: false, company: .None, now: 1999 }
+    assert money_price([money_flat("a", 1000)], .Public, last, 1)? == "priced 1000 1 1"
+}
+
+test "at equal priority the lower amount wins and any amount beats on request" {
+    assert money_price([money_flat("a", 1000), money_flat("b", 900)], .Public, money_guest(), 1)? == "priced 900 1 1"
+    let asks = money_list("0", 0, .None, [money_row("v", 1, .None, true)])
+    assert money_price([asks, money_flat("a", 1000)], .Public, money_guest(), 1)? == "priced 1000 1 1"
+}
+
+test "at equal priority a company list beats one for everyone even when dearer" {
+    let own = money_list("z", 0, .Some(["c1"]), [money_row("v", 1, .Some(950), false)])
+    assert money_price([money_flat("b", 900), own], .Public, money_trade(), 1)? == "priced 950 1 1"
+    let asks = money_list("y", 0, .Some(["c1"]), [money_row("v", 1, .None, true)])
+    assert money_price([money_flat("b", 900), asks], .Public, money_trade(), 1)? == "on_request -1 1 1"
+}
+
+test "a list starting at a higher quantity leaves smaller ones on the lower list" {
+    let top = money_list("top", 10, .None, [money_row("v", 10, .Some(800), false)])
+    assert money_price([top.clone(), money_flat("a", 1000)], .Public, money_guest(), 2)? == "priced 1000 1 2"
+    assert money_price([top], .Public, money_guest(), 2)? == "unpriced -1 10 1"
+}
+
+test "compare_at is given only with a price" {
+    let asked = money_row("v", 1, .None, true)
+    asked.compare_at = .Some(1200)
+    let p = price_line([money_list("l", 0, .None, [asked])], .Public, money_guest(), "v", 1)?
+    assert p.compare_at.is_none()
+}

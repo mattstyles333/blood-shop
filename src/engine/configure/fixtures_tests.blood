@@ -1,0 +1,191 @@
+/// Shared helpers for the configurator tests, and copies of the documents in
+/// `examples/configurators/`: a test cannot read files, so change both together.
+namespace engine.configure.tests
+
+const KEEPSAKE: str = r#"{
+  "steps": [
+    {"id":"wood","label":"Wood","kind":"choice","required":true,"options":[
+      {"id":"beech","label":"Beech"},
+      {"id":"walnut","label":"Walnut","price":{"GBP":800,"EUR":950},"charge":"unit","lead_days":{"min":2,"max":4}}]},
+    {"id":"engraving","label":"Engraving","help":"Up to 20 characters.","kind":"text","max_length":20,"price":{"GBP":500,"EUR":600},"charge":"unit","lead_days":{"min":1,"max":2}},
+    {"id":"lettering","label":"Lettering","kind":"choice","required":true,"when":{"answered":"engraving"},"options":[
+      {"id":"block","label":"Block capitals"},
+      {"id":"script","label":"Script","price":{"GBP":150,"EUR":180},"charge":"unit"}]}
+  ],
+  "fees": [
+    {"id":"set_up","label":"Engraving set-up","price":{"GBP":300,"EUR":350},"charge":"line","when":{"answered":"engraving"}}
+  ]
+}"#
+
+const EYEWEAR: str = r#"{
+  "steps": [
+    {"id":"lens_use","label":"What are they for?","kind":"choice","required":true,"options":[
+      {"id":"distance","label":"Distance","price":{"GBP":2000},"charge":"line"},
+      {"id":"reading","label":"Reading","price":{"GBP":2000},"charge":"line"},
+      {"id":"varifocal","label":"Varifocal","price":{"GBP":6000},"charge":"line","lead_days":{"min":3,"max":7}},
+      {"id":"clear","label":"Clear, no prescription"}]},
+    {"id":"index","label":"Lens thickness","kind":"choice","required":true,"options":[
+      {"id":"1.50","label":"Standard"},
+      {"id":"1.60","label":"Thin"},
+      {"id":"1.74","label":"Thinnest","when":{"not":{"is":["lens_use","clear"]}}}]},
+    {"id":"coating","label":"Coating","kind":"choice","required":true,"options":[
+      {"id":"none","label":"No coating"},
+      {"id":"premium","label":"Premium anti-glare"}]},
+    {"id":"extras","label":"Extras","kind":"multi_choice","min":0,"max":3,"options":[
+      {"id":"scratch","label":"Scratch resistance","price":{"GBP":800},"charge":"line","included_when":{"in":["index",["1.60","1.74"]]}},
+      {"id":"uv","label":"UV filter","price":{"GBP":600},"charge":"line","included_when":{"is":["coating","premium"]}},
+      {"id":"blue","label":"Blue light filter","price":{"GBP":1500},"charge":"line","when":{"not":{"is":["lens_use","clear"]}}},
+      {"id":"rimless_polish","label":"Edge polish","price":{"GBP":900},"charge":"line","when":{"product":["rim","rimless"]}}]},
+    {"id":"rx","label":"Your prescription","kind":"form","preset":"optical_rx","private":true,"may_defer":true,
+      "when":{"in":["lens_use",["distance","reading","varifocal"]]},
+      "rules":[
+        {"id":"add_needed","when":{"is":["lens_use","varifocal"]},"require":{"all":[{"present":"rx.right_add"},{"present":"rx.left_add"}]},"message":"Varifocals need an ADD for both eyes."},
+        {"id":"strong_thin","when":{"any":[{"gte":["rx.right_sphere",4]},{"lte":["rx.right_sphere",-4]},{"gte":["rx.left_sphere",4]},{"lte":["rx.left_sphere",-4]}]},"require":{"in":["index",["1.60","1.74"]]},"message":"A thinner lens is recommended for this strength.","severity":"warning"}]},
+    {"id":"rx_photo","label":"Photo of your prescription","kind":"file","private":true,"may_defer":true,"when":{"answered":"rx"},
+      "accept":["image/jpeg","image/png","image/webp","application/pdf"]}
+  ],
+  "price_tables": [
+    {"id":"index_by_coating","keys":["index","coating"],"charge":"unit","rows":[
+      {"at":["1.50","none"],"price":{"GBP":0}},
+      {"at":["1.50","premium"],"price":{"GBP":2500}},
+      {"at":["1.60","none"],"price":{"GBP":3000}},
+      {"at":["1.60","premium"],"price":{"GBP":4200}},
+      {"at":["1.74","premium"],"price":{"GBP":9800}}]}
+  ]
+}"#
+
+const REGLAZING: str = r#"{
+  "steps": [
+    {"id":"frame_kind","label":"What are you sending us?","kind":"choice","required":true,"options":[
+      {"id":"full_rim","label":"Full rim frame"},
+      {"id":"half_rim","label":"Half rim frame","price":{"GBP":700},"charge":"unit"},
+      {"id":"rimless","label":"Rimless frame","price":{"GBP":1800},"charge":"unit","lead_days":{"min":2,"max":3}}]},
+    {"id":"lens","label":"New lenses","kind":"choice","required":true,"options":[
+      {"id":"single_vision","label":"Single vision","price":{"GBP":2500},"charge":"unit"},
+      {"id":"varifocal","label":"Varifocal","price":{"GBP":7900},"charge":"unit"}]},
+    {"id":"rx","label":"Prescription","kind":"form","preset":"optical_rx","required":true,"private":true,"may_defer":true,
+      "rules":[{"id":"add_needed","when":{"is":["lens","varifocal"]},"require":{"all":[{"present":"rx.right_add"},{"present":"rx.left_add"}]},"message":"Varifocals need an ADD for both eyes."}]},
+    {"id":"notes","label":"Anything we should know?","kind":"text","max_length":200,"private":true}
+  ],
+  "fees": [
+    {"id":"reglaze","label":"Reglazing service","price":{"GBP":3500},"charge":"line","lead_days":{"min":5,"max":8}},
+    {"id":"return_post","label":"Insured return","price":{"GBP":450},"charge":"line"}
+  ]
+}"#
+
+const TRADE: str = r#"{
+  "sides": {"step":"job_sides","left":["left","both"],"right":["right","both"]},
+  "steps": [
+    {"id":"job_sides","label":"Which lenses?","kind":"choice","required":true,"options":[
+      {"id":"both","label":"Pair"},
+      {"id":"right","label":"Right only"},
+      {"id":"left","label":"Left only"}]},
+    {"id":"material","label":"Material","kind":"choice","required":true,"options":[
+      {"id":"1.50","label":"1.50"},{"id":"1.59","label":"1.59 impact"},{"id":"1.67","label":"1.67"}]},
+    {"id":"treatment","label":"Treatment","kind":"choice","required":true,"options":[
+      {"id":"hard","label":"Hard coat"},{"id":"ar","label":"Anti-reflective"},{"id":"mirror","label":"Mirror"}]},
+    {"id":"rx","label":"Powers","kind":"form","preset":"optical_rx","required":true,"private":true,"may_defer":true,
+      "fields":[
+        {"id":"right_diameter","label":"Right diameter","kind":"number","min":55,"max":80,"step":5,"side":"right"},
+        {"id":"left_diameter","label":"Left diameter","kind":"number","min":55,"max":80,"step":5,"side":"left"}]},
+    {"id":"edging","label":"Edging","kind":"choice","required":true,"options":[
+      {"id":"uncut","label":"Uncut"},
+      {"id":"edged","label":"Edged to frame","price":{"GBP":900},"charge":"line","lead_days":{"min":1,"max":2}}]},
+    {"id":"extra","label":"Special finish","kind":"choice","options":[
+      {"id":"prism_thin","label":"Prism thinning"},
+      {"id":"hand_polish","label":"Hand polish"}]},
+    {"id":"job_reference","label":"Your job reference","kind":"text","max_length":40}
+  ],
+  "price_tables": [
+    {"id":"blank","label":"Lens","keys":["material","treatment"],"charge":"side","missing":"needs_confirmation","rows":[
+      {"at":["1.50","hard"],"price":{"GBP":450}},
+      {"at":["1.50","ar"],"price":{"GBP":750}},
+      {"at":["1.59","hard"],"price":{"GBP":900}},
+      {"at":["1.59","ar"],"price":{"GBP":1200}},
+      {"at":["1.67","ar"],"price":{"GBP":2300}},
+      {"at":["1.67","mirror"],"status":"on_request"}]},
+    {"id":"finish","keys":["extra"],"charge":"side","rows":[
+      {"at":["prism_thin"],"status":"on_request"},
+      {"at":["hand_polish"],"price":{"GBP":600}}]}
+  ]
+}"#
+
+const RX: str = r#"{"right_sphere":-2.25,"left_sphere":-2,"pd":63}"#
+const RX_ADD: str = r#"{"right_sphere":1,"left_sphere":1,"right_add":2,"left_add":2,"right_pd":31.5,"left_pd":31.5}"#
+
+fn doc_of(text: str) -> engine.configure.Doc needs { std.test.Asserts } {
+    try {
+        engine.configure.parse(text)?
+    } catch {
+        engine.configure.DocFault { faults } => {
+            for f in faults { std.test.fail_msg("${f.path} ${f.code} ${f.message}") }
+            engine.configure.Doc { steps: [], tables: [], fees: [], sides: .None }
+        },
+    }
+}
+
+/// Every fault `parse` finds, as `[path code]`.
+fn faults_of(text: str) -> str {
+    try {
+        let _ = engine.configure.parse(text)?
+        "accepted"
+    } catch {
+        engine.configure.DocFault { faults } => {
+            let s: str = ""
+            for f in faults { s.push("[${f.path} ${f.code}]") }
+            s
+        },
+    }
+}
+
+fn json_of(text: str) -> std.json.Value {
+    try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+fn facts(currency: str, base: i64, quantity: u32) -> engine.ProductFacts {
+    let f: engine.ProductFacts = engine.ProductFacts.new(currency, .Some(.Amount(base)))
+    f.quantity = quantity
+    f.files.insert("file_pdf", "application/pdf")
+    f.files.insert("file_gif", "image/gif")
+    f
+}
+
+fn money(m: Option<engine.Money>) -> str {
+    match m {
+        .Some(x) => "${x.amount}",
+        .None => "-",
+    }
+}
+
+/// The status, the three amounts in minor units, and whether it can be bought.
+fn shown(c: engine.Configuration) -> str {
+    let status: str = std.json.encode(c.status).replace("\"", "")
+    "$status unit=${money(c.unit)} line=${money(c.line_charge)} total=${money(c.line_total)} valid=${c.valid} complete=${c.complete}"
+}
+
+fn run(doc: engine.configure.Doc, f: engine.ProductFacts, answers: str) -> engine.Configuration {
+    engine.configure.configure(doc, engine.ConfiguratorLimits.new(), f, engine.PriceMap.new(), json_of(answers))
+}
+
+/// `run` with one price from the catalogue.
+fn priced(doc: engine.configure.Doc, f: engine.ProductFacts, key: str, price: engine.KeyPrice, answers: str) -> engine.Configuration {
+    let prices: engine.PriceMap = engine.PriceMap.new()
+    prices.keys.insert(key.clone(), price)
+    engine.configure.configure(doc, engine.ConfiguratorLimits.new(), f, prices, json_of(answers))
+}
+
+/// The resolved tree as JSON for a GBP product.
+fn resolved(doc: engine.configure.Doc, p: engine.PriceMap) -> str {
+    try {
+        std.json.encode(engine.configure.resolve(doc, engine.ConfiguratorLimits.new(), facts("GBP", 0, 1), p, "uk")?)
+    } catch {
+        engine.configure.DocFault { .. } => "refused",
+    }
+}
+
+/// The problem codes and fields, as `[code field]`.
+fn problems(c: engine.Configuration) -> str {
+    let s: str = ""
+    for p in c.problems { s.push("[${p.code} ${p.field ?? ""}]") }
+    s
+}

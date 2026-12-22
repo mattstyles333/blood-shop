@@ -1,0 +1,47 @@
+/// Splitting an order's charge over part returns.
+namespace engine
+
+fn money_charged(quantity: i64, returned: i64, refunded: i64, tax: i64, total: i64) -> ChargedLine {
+    ChargedLine { id: "a", quantity: quantity, returned: returned, refunded: refunded, discount: 0, tax: tax, total: total }
+}
+
+fn money_order(inclusive: bool, line: ChargedLine, shipping: i64, shipping_tax: i64) -> ChargedOrder {
+    ChargedOrder { tax_inclusive: inclusive, lines: [line.clone()], shipping: shipping, shipping_tax: shipping_tax, shipping_refunded: false }
+}
+
+/// `goods,discount,tax,total` of the line, then delivery and the sum.
+fn money_refund(order: ChargedOrder, units: i64, delivery: bool) -> str fails { std.Overflow, BadMoneyInput } {
+    let r = refund_for(order, [ReturnQuantity { line: "a", quantity: units }], delivery)?
+    let out: str = ""
+    for l in r.lines {
+        out.push("${l.goods},${l.discount},${l.tax},${l.total}")
+    }
+    "$out ship ${r.shipping},${r.shipping_tax} = ${r.total}"
+}
+
+test "three thirds of a line add up to exactly what it cost" {
+    // running total 1000/3: 333, 667, 1000; running tax of 167: 56, 111, 167
+    assert money_refund(money_order(true, money_charged(3, 0, 0, 167, 1000), 500, 83), 1, false)? == "333,0,56,333 ship 0,0 = 333"
+    assert money_refund(money_order(true, money_charged(3, 1, 333, 167, 1000), 500, 83), 1, false)? == "334,0,55,334 ship 0,0 = 334"
+    assert money_refund(money_order(true, money_charged(3, 2, 667, 167, 1000), 500, 83), 1, false)? == "333,0,56,333 ship 0,0 = 333"
+}
+
+test "a once only charge is shared over the units and delivery is returned whole" {
+    // 2 x 1000 + 500 at 20% = 3000; one unit is half, plus delivery 600
+    assert money_refund(money_order(false, money_charged(2, 0, 0, 500, 3000), 500, 100), 1, true)? == "1250,0,250,1500 ship 500,100 = 2100"
+}
+
+test "no return gives back more than is left on the line" {
+    // staff already gave back 900 of 1000; tax from 150 to 167
+    assert money_refund(money_order(true, money_charged(3, 0, 900, 167, 1000), 0, 0), 1, false)? == "100,0,17,100 ship 0,0 = 100"
+    assert money_refund(money_order(true, money_charged(3, 1, 1000, 167, 1000), 0, 0), 1, false)? == "0,0,0,0 ship 0,0 = 0"
+}
+
+test "more units than are left, or delivery twice, is refused" {
+    let none: bool = try { money_refund(money_order(false, money_charged(2, 2, 3000, 500, 3000), 0, 0), 1, false)?; false } catch { BadMoneyInput { .. } => true, _ => false }
+    assert none
+    let order = money_order(false, money_charged(2, 0, 0, 500, 3000), 500, 100)
+    order.shipping_refunded = true
+    let twice: bool = try { money_refund(order, 1, true)?; false } catch { BadMoneyInput { .. } => true, _ => false }
+    assert twice
+}

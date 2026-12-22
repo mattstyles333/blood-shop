@@ -1,0 +1,208 @@
+/// Rules that hold for any cart, order and price list, tried on random ones. A failure prints a
+/// `bt1_` token; `verify.TrialOptions.replay` reruns that case.
+namespace engine
+
+fn money_pick(mut t: std.Tape, n: u64) -> i64 {
+    t.pick(n).to_i64()
+}
+
+fn money_random_discount(mut t: std.Tape, id: str, scale: u64) -> Discount {
+    let kind: DiscountKind = match t.pick(4) { 0 => .Percent, 1 => .Amount, 2 => .FreeShipping, _ => .QuantityFree }
+    let value: i64 = match kind { .Percent => money_pick(mut t, 10001), .Amount => money_pick(mut t, scale * 3), .FreeShipping => 0, .QuantityFree => 1 + money_pick(mut t, 3) }
+    let d = money_off(id, kind, value)
+    d.combines = t.pick(3) != 0
+    if kind is .QuantityFree { d.min_quantity = .Some(1 + money_pick(mut t, 4)) }
+    if t.pick(3) == 2 { d.applies_to = ["l${t.pick(3)}", "l${t.pick(5)}"] }
+    d
+}
+
+/// Up to 5 lines and 4 discounts, with delivery that may be free from around the goods' value.
+fn money_random_cart(mut t: std.Tape) -> CartFacts {
+    let classes: Vec<str> = ["std", "red", "zero", "odd"]
+    let amounts: Vec<i64> = [2, 7, 100, 1000, 100000]
+    let scale: u64 = amounts[t.pick(5)].to_u64()
+    let lines: Vec<CartItem> = []
+    for i in 0..1 + t.pick(5) {
+        let l = money_item("l$i", money_pick(mut t, scale), 1 + money_pick(mut t, 7), classes[t.pick(4)])
+        if t.pick(3) == 2 { l.line_charge = .Some(money_pick(mut t, scale)) }
+        if t.pick(12) == 11 { l.unit_amount = .None }
+        l.ships = t.pick(8) != 7
+        lines.push(l)
+    }
+    let c = money_cart(t.pick(2) == 0, lines)
+    c.tax_rules.push(TaxRule { country: "GB", r#region: .None, tax_class: "odd", rate_ppm: money_pick(mut t, 1_500_000) })
+    c.tax_exempt = t.pick(6) == 5
+    if t.pick(8) == 7 { c.destination = .None }
+    let free: Option<i64> = if t.pick(3) != 0 { .Some(money_pick(mut t, scale * 8)) } else { .None }
+    c.zones = money_delivery(money_pick(mut t, scale), free)
+    for i in 0..t.pick(5) {
+        c.discounts.push(money_random_discount(mut t, "d$i", scale))
+    }
+    c
+}
+
+/// Every shown figure is a sum of other shown figures, and none is negative.
+fn money_adds_up(facts: CartFacts) -> bool fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    let x = total_cart(facts)?
+    let added: bool = !(facts.tax_inclusive || facts.tax_exempt)
+    let goods: i64 = 0
+    let off: i64 = 0
+    let held: i64 = 0
+    let total: i64 = 0
+    let ok: bool = true
+    for i in 0..x.lines.len() {
+        let .Some(g) = x.lines[i].goods else { continue }
+        let d = x.lines[i].discount ?? -1
+        let tx = x.lines[i].tax ?? -1
+        let tt = x.lines[i].total ?? -1
+        ok = ok && g >= 0 && d >= 0 && d <= g && tx >= 0 && tt >= 0
+        ok = ok && tt == g - d + (if added { tx } else { 0 })
+        ok = ok && g == (x.lines[i].unit_amount ?? -1) * facts.lines[i].quantity + (x.lines[i].line_charge ?? -1)
+        goods += g
+        off += d
+        held += tx
+        total += tt
+    }
+    let named: i64 = 0
+    for a in x.discounts {
+        for d in facts.discounts {
+            if d.id == a.id && !(d.kind is .FreeShipping) { named += a.amount }
+        }
+    }
+    ok = ok && x.subtotal == goods && x.discount == off && named == off && x.tax == held + x.shipping_tax
+    ok = ok && x.total == total + x.shipping + (if added { x.shipping_tax } else { 0 })
+    ok && x.total >= 0 && x.shipping >= 0 && x.shipping_tax >= 0
+}
+
+fn money_never_dearer(mut t: std.Tape) -> bool fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    let facts = money_random_cart(mut t)
+    let with = total_cart(facts)?
+    facts.discounts = []
+    let without = total_cart(facts)?
+    with.total <= without.total
+}
+
+/// At most 5 discounts in all, inside the 8 the rule is promised for.
+fn money_one_more(mut t: std.Tape) -> bool fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    let facts = money_random_cart(mut t)
+    let biggest: i64 = 10
+    for l in facts.lines {
+        biggest = std.num.max(biggest, l.unit_amount ?? 0)
+    }
+    let before = total_cart(facts)?
+    let ids: Vec<str> = ["a", "d05", "d15", "d25", "z"]
+    let id: str = ids[t.pick(5)].clone()
+    facts.discounts.push(money_random_discount(mut t, id, biggest.to_u64()))
+    let after = total_cart(facts)?
+    after.total <= before.total
+}
+
+/// Returns every line in random pieces and order, delivery at a random point.
+fn money_returns_all(mut t: std.Tape) -> bool fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    let facts = money_random_cart(mut t)
+    let x = total_cart(facts)?
+    let added: bool = !(facts.tax_inclusive || facts.tax_exempt)
+    let charged: Vec<ChargedLine> = []
+    let tax_charged: i64 = 0
+    let off_charged: i64 = 0
+    for i in 0..x.lines.len() {
+        let .Some(total) = x.lines[i].total else { continue }
+        let d = x.lines[i].discount ?? 0
+        let tx = x.lines[i].tax ?? 0
+        tax_charged += tx
+        off_charged += d
+        charged.push(ChargedLine { id: x.lines[i].id.clone(), quantity: facts.lines[i].quantity, returned: 0, refunded: 0, discount: d, tax: tx, total: total })
+    }
+    let order = ChargedOrder { tax_inclusive: !added, lines: charged, shipping: x.shipping, shipping_tax: x.shipping_tax, shipping_refunded: false }
+    let back: i64 = 0
+    let back_tax: i64 = 0
+    let back_off: i64 = 0
+    let ok: bool = true
+    // Each round returns a unit or delivery while any is left, so 40 rounds are enough.
+    for _ in 0..40 {
+        let returns: Vec<ReturnQuantity> = []
+        for l in order.lines {
+            let left: i64 = l.quantity - l.returned
+            if left > 0 && (returns.is_empty() || t.pick(2) == 1) { returns.push(ReturnQuantity { line: l.id.clone(), quantity: 1 + money_pick(mut t, left.to_u64()) }) }
+        }
+        let delivery: bool = !order.shipping_refunded && (returns.is_empty() || t.pick(3) == 2)
+        if returns.is_empty() && !delivery { break }
+        let got = refund_for(order, returns.view_of(), delivery)?
+        if delivery { order.shipping_refunded = true }
+        back += got.total
+        for p in got.lines {
+            ok = ok && p.goods >= 0 && p.discount >= 0 && p.tax >= 0 && p.total >= 0
+            ok = ok && p.total == p.goods - p.discount + (if added { p.tax } else { 0 })
+            back_tax += p.tax
+            back_off += p.discount
+            for i in 0..order.lines.len() {
+                if order.lines[i].id == p.line {
+                    order.lines[i].returned += p.quantity
+                    order.lines[i].refunded += p.total
+                }
+            }
+        }
+    }
+    ok && back == x.total && back_tax == tax_charged && back_off == off_charged
+}
+
+fn money_random_list(mut t: std.Tape, code: str) -> PriceList {
+    let rows: Vec<PriceRow> = []
+    for tier in 1..10 {
+        if t.pick(4) != 3 { continue }
+        let kind = t.pick(8)
+        rows.push(money_row("v", tier.to_i64(), if kind < 2 { .None } else { .Some(money_pick(mut t, 5)) }, kind == 0))
+    }
+    let companies: Option<Vec<str>> = if t.pick(3) == 2 { .Some(["c1"]) } else { .None }
+    let list = money_list(code, 0, companies, rows)
+    list.priority = money_pick(mut t, 3)
+    list
+}
+
+/// Every quantity's price is the last break at or below it, and breaks are real changes.
+fn money_breaks_agree(mut t: std.Tape) -> bool fails { BadMoneyInput } {
+    let lists: Vec<PriceList> = []
+    for i in 0..1 + t.pick(4) {
+        lists.push(money_random_list(mut t, "l$i"))
+    }
+    let top = price_line(lists.view_of(), .Public, money_trade(), "v", 100)?
+    let ok: bool = true
+    let first: i64 = 0
+    let changes: u64 = 0
+    let status: ListPriceStatus = .Unpriced
+    let unit: i64 = -1
+    for q in 1..12 {
+        let at = price_line(lists.view_of(), .Public, money_trade(), "v", q.to_i64())?
+        for b in top.breaks {
+            if b.min_quantity == q.to_i64() {
+                ok = ok && !(b.status == status && (b.unit ?? -1) == unit)
+                status = b.status
+                unit = b.unit ?? -1
+                changes += 1
+            }
+        }
+        ok = ok && at.status == status && (at.unit ?? -1) == unit
+        if first == 0 && !(at.status is .Unpriced) { first = q.to_i64() }
+    }
+    ok && changes == top.breaks.len() && top.min_quantity == std.num.max(first, 1)
+}
+
+test "every shown total is the sum of what is shown and none is negative" {
+    verify.property(seed: 1, trials: 300) { mut t => try { money_adds_up(money_random_cart(mut t))? } catch { _ => false } }
+}
+
+test "a discount never raises the total" {
+    verify.property(seed: 2, trials: 300) { mut t => try { money_never_dearer(mut t)? } catch { _ => false } }
+}
+
+test "one more code never raises the total" {
+    verify.property(seed: 3, trials: 400) { mut t => try { money_one_more(mut t)? } catch { _ => false } }
+}
+
+test "part returns in any order give back exactly what was charged" {
+    verify.property(seed: 4, trials: 300) { mut t => try { money_returns_all(mut t)? } catch { _ => false } }
+}
+
+test "price breaks describe the price at every quantity" {
+    verify.property(seed: 5, trials: 300) { mut t => try { money_breaks_agree(mut t)? } catch { _ => false } }
+}

@@ -1,0 +1,314 @@
+/// Reading steps, options, form fields and rules.
+namespace engine.configure
+
+/// The price in member `price`, if there is one.
+pub fn read_price(mut f: Faults, v: std.json.Value, path: str) -> Option<DocPrice> {
+    let .Some(found) = member(v, "price") else { return .None }
+    let here: str = "$path.price"
+    if !found.is_object() || member_count(found) > 20 {
+        f.add(here, "invalid_value", "Must map at most 20 currency codes to minor units.")
+        return .None
+    }
+    let amounts: Map<str, i64> = Map.new()
+    for i in 0..member_count(found) {
+        let code: str = member_key(found, i)
+        let upper: bool = code.len() == 3
+        if upper {
+            for j in 0u64..3 {
+                if code.byte(j) < 'A' || code.byte(j) > 'Z' { upper = false }
+            }
+        }
+        if !upper { f.add("$here.$code", "invalid_value", "Not a currency code.") }
+        let amount: i64 = match found.get_view(code) {
+            .Some(n) => n.as_i64() ?? -1,
+            .None => -1,
+        }
+        if amount < 0 || amount > MAX_PRICE {
+            f.add("$here.$code", "out_of_range", "Must be whole minor units from 0 to 1000000000000.")
+        }
+        if amounts.contains(code) { f.add("$here.$code", "duplicate", "Currency written twice.") }
+        amounts.insert(code, amount)
+    }
+    .Some(DocPrice { amounts: amounts })
+}
+
+/// The `charge` member, `line` when absent.
+pub fn read_charge(mut f: Faults, v: std.json.Value, path: str) -> engine.Charge {
+    let text: str = text_at(mut f, v, path, "charge", 20)
+    if text == "unit" { return .Unit }
+    if text == "side" { return .Side }
+    if !text.is_empty() && text != "line" {
+        f.add("$path.charge", "invalid_value", "Must be line, unit or side.")
+    }
+    .Line
+}
+
+/// The `lead_days` member.
+pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.LeadDays> {
+    let .Some(found) = member(v, "lead_days") else { return .None }
+    let here: str = "$path.lead_days"
+    if !check_object(mut f, found, here, ["min", "max"]) { return .None }
+    let min: u64 = count_at(mut f, found, here, "min", 0, 3650)
+    let max: u64 = count_at(mut f, found, here, "max", min, 3650)
+    if max < min { f.add(here, "invalid_value", "max is less than min.") }
+    .Some(engine.LeadDays.new(min.to_u32(), max.to_u32()))
+}
+
+priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Choice {
+    check_object(mut f, v, path, [
+        "id", "label", "help", "media", "when", "price", "charge", "included_when", "lead_days",
+    ])
+    let id: str = required_text(mut f, v, path, "id")
+    if !id.is_empty() && !valid_id(id, true) {
+        f.add("$path.id", "invalid_value", "Letters, digits, `_`, `-` and `.` only, up to 64.")
+    }
+    Choice {
+        id: id,
+        label: required_text(mut f, v, path, "label"),
+        help: text_at(mut f, v, path, "help", 2000),
+        media: match member(v, "media") {
+            .Some(m) => m.to_owned(),
+            .None => std.json.Value.Null,
+        },
+        when: read_cond(mut f, v, path, "when", steps),
+        price: read_price(mut f, v, path),
+        charge: read_charge(mut f, v, path),
+        included_when: read_cond(mut f, v, path, "included_when", steps),
+        lead_days: read_lead(mut f, v, path),
+    }
+}
+
+priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {
+    check_object(mut f, v, path, [
+        "id", "label", "help", "kind", "required", "min", "max", "step", "options", "max_length",
+        "side",
+    ])
+    let id: str = required_text(mut f, v, path, "id")
+    if !id.is_empty() && (!valid_id(id, false) || id == "defer") {
+        f.add("$path.id", "invalid_value", "Lower case letters, digits and `_`; `defer` is reserved.")
+    }
+    let kind_text: str = text_at(mut f, v, path, "kind", 20)
+    let kind: FieldKind = if kind_text == "number" { .Number }
+        else if kind_text == "choice" { .Choice }
+        else { .Text }
+    if kind == .Text && kind_text != "text" {
+        f.add("$path.kind", "invalid_value", "Must be number, choice or text.")
+    }
+    let min: Option<i64> = decimal_at(mut f, v, path, "min")
+    let max: Option<i64> = decimal_at(mut f, v, path, "max")
+    if min is .Some(a) && max is .Some(b) && a > b {
+        f.add("$path.max", "invalid_value", "max is less than min.")
+    }
+    let step: Option<i64> = decimal_at(mut f, v, path, "step")
+    if step is .Some(s) && s <= 0 { f.add("$path.step", "invalid_value", "Must be above 0.") }
+    let options: Vec<FieldOption> = []
+    for i in 0..list_len(mut f, v, path, "options", MAX_OPTIONS) {
+        let entry: std.json.Value = item(v, "options", i)
+        let here: str = "$path.options[$i]"
+        check_object(mut f, entry, here, ["id", "label"])
+        let oid: str = required_text(mut f, entry, here, "id")
+        for o in options {
+            if o.id == oid { f.add("$here.id", "duplicate", "Option id used twice.") }
+        }
+        options.push(FieldOption { id: oid, label: required_text(mut f, entry, here, "label") })
+    }
+    if kind == .Choice && options.is_empty() {
+        f.add("$path.options", "required", "A choice field needs options.")
+    }
+    let side_text: str = text_at(mut f, v, path, "side", 10)
+    let side: Option<Side> = if side_text == "left" { .Some(.Left) }
+        else if side_text == "right" { .Some(.Right) }
+        else { .None }
+    if side.is_none() && !side_text.is_empty() {
+        f.add("$path.side", "invalid_value", "Must be left or right.")
+    }
+    Field {
+        id: id,
+        label: required_text(mut f, v, path, "label"),
+        help: text_at(mut f, v, path, "help", 2000),
+        kind: kind,
+        required: bool_at(mut f, v, path, "required"),
+        min: min,
+        max: max,
+        step: step,
+        options: options,
+        max_length: count_at(mut f, v, path, "max_length", 200, MAX_TEXT),
+        side: side,
+        sum_with: .None,
+    }
+}
+
+priv fn read_rule(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Rule {
+    check_object(mut f, v, path, ["id", "when", "require", "message", "severity"])
+    let severity: str = text_at(mut f, v, path, "severity", 10)
+    if !severity.is_empty() && severity != "error" && severity != "warning" {
+        f.add("$path.severity", "invalid_value", "Must be error or warning.")
+    }
+    let require: Cond = match move read_cond(mut f, v, path, "require", steps) {
+        .Some(c) => c,
+        .None => {
+            f.add("$path.require", "required", "Is required.")
+            Cond { expr: .All([]), source: std.json.Value.Null }
+        },
+    }
+    Rule {
+        id: required_text(mut f, v, path, "id"),
+        when: read_cond(mut f, v, path, "when", steps),
+        require: require,
+        message: required_text(mut f, v, path, "message"),
+        warning: severity == "warning",
+    }
+}
+
+/// Adds the fields in the array member `key` of `v` to `step`.
+priv fn add_fields(mut f: Faults, v: std.json.Value, path: str, mut step: Step) {
+    for i in 0..list_len(mut f, v, path, "fields", MAX_FIELDS) {
+        let field: Field = read_field(mut f, item(v, "fields", i), "$path.fields[$i]")
+        if find_field(step.fields, field.id).is_some() {
+            f.add("$path.fields[$i].id", "duplicate", "Field id used twice.")
+        }
+        step.fields.push(field)
+    }
+    if step.fields.len() > MAX_FIELDS {
+        f.add("$path.fields", "too_many", "At most 60 fields.")
+    }
+}
+
+/// Adds the rules in the array member `rules` of `v` to the last step of `steps`.
+priv fn add_rules(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Step>) {
+    let at: u64 = steps.len() - 1
+    for i in 0..list_len(mut f, v, path, "rules", MAX_RULES) {
+        let rule: Rule = read_rule(mut f, item(v, "rules", i), "$path.rules[$i]", steps)
+        for r in steps[at].rules {
+            if r.id == rule.id { f.add("$path.rules[$i].id", "duplicate", "Rule id used twice.") }
+        }
+        steps[at].rules.push(rule)
+    }
+    if steps[at].rules.len() > MAX_RULES {
+        f.add("$path.rules", "too_many", "At most 40 rules.")
+    }
+}
+
+/// `{"<key>": <array>}` for the preset's generated text.
+priv fn wrapped(key: str, array: str) -> std.json.Value {
+    try { std.json.Value.parse("{\"$key\":$array}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+/// The keys each kind of step takes beside the common ones.
+priv fn kind_keys(kind: StepKind) -> Vec<str> {
+    match kind {
+        .Choice => ["options"],
+        .MultiChoice => ["options", "min", "max"],
+        .Text => ["max_length", "price", "charge"],
+        .Form => ["fields", "rules", "preset", "price", "charge", "may_defer", "private"],
+        .File => ["accept", "price", "charge", "may_defer", "private"],
+    }
+}
+
+/// Stands in for a step that cannot be read: later references to it are not checked.
+priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
+    if id.is_empty() || find_step(steps, id).is_some() { return }
+    f.broken.push(id.clone())
+    steps.push(Step {
+        id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
+        private: false, may_defer: false, price: .None, charge: .Line, lead_days: .None,
+        options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
+        optical: false,
+    })
+}
+
+/// Reads one step and adds it to `steps`, which holds the earlier ones.
+pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Step>) {
+    let kind_text: str = text_at(mut f, v, path, "kind", 20)
+    let kind: StepKind = if kind_text == "choice" { .Choice }
+        else if kind_text == "multi_choice" { .MultiChoice }
+        else if kind_text == "text" { .Text }
+        else if kind_text == "form" { .Form }
+        else if kind_text == "file" { .File }
+        else {
+            f.add("$path.kind", "invalid_value", "Must be choice, multi_choice, text, form or file.")
+            keep_broken(mut f, text_at(mut f, v, path, "id", 200), mut steps)
+            return
+        }
+    let allowed: Vec<str> = ["id", "label", "help", "kind", "required", "when", "lead_days"]
+    if kind == .Text { allowed.push("private") }
+    for k in kind_keys(kind) { allowed.push(k.clone()) }
+    if !check_object(mut f, v, path, allowed.view_of()) { return }
+
+    let id: str = required_text(mut f, v, path, "id")
+    if !id.is_empty() && (!valid_id(id, false) || id == "fees" || id == "tables") {
+        f.add("$path.id", "invalid_value", "Lower case letters, digits and `_`; not `fees` or `tables`.")
+    }
+    if find_step(steps, id).is_some() { f.add("$path.id", "duplicate", "Step id used twice.") }
+
+    let options: Vec<Choice> = []
+    if kind == .Choice || kind == .MultiChoice {
+        for i in 0..list_len(mut f, v, path, "options", MAX_OPTIONS) {
+            let choice: Choice = read_choice(mut f, item(v, "options", i), "$path.options[$i]", steps)
+            if find_choice(options, choice.id).is_some() {
+                f.add("$path.options[$i].id", "duplicate", "Option id used twice.")
+            }
+            options.push(choice)
+        }
+        if options.is_empty() { f.add("$path.options", "required", "A choice step needs options.") }
+    }
+    let count: u64 = options.len()
+    let ids: Map<str, bool> = Map.new()
+    for o in options { ids.insert(o.id.clone(), true) }
+    let min: u64 = count_at(mut f, v, path, "min", 0, MAX_OPTIONS)
+    let max: u64 = count_at(mut f, v, path, "max", count, MAX_OPTIONS)
+    if kind == .MultiChoice && (min > max || min > count) {
+        f.add("$path.min", "invalid_value", "min is above max or the number of options.")
+    }
+    let price: Option<DocPrice> = read_price(mut f, v, path)
+    let may_defer: bool = bool_at(mut f, v, path, "may_defer")
+    if may_defer && price.is_some() {
+        f.add("$path.may_defer", "invalid_value", "A priced step cannot be deferred.")
+    }
+    let accept: Vec<str> = texts_at(mut f, v, path, "accept", 20)
+    if kind == .File && accept.is_empty() {
+        f.add("$path.accept", "required", "List the content types the step takes.")
+    }
+    let preset: str = text_at(mut f, v, path, "preset", 30)
+    let optical: bool = preset == "optical_rx"
+    if !preset.is_empty() && !optical { f.add("$path.preset", "invalid_value", "Unknown preset.") }
+
+    let step: Step = Step {
+        id: id.clone(),
+        label: required_text(mut f, v, path, "label"),
+        help: text_at(mut f, v, path, "help", 2000),
+        kind: kind,
+        required: bool_at(mut f, v, path, "required"),
+        when: read_cond(mut f, v, path, "when", steps),
+        private: bool_at(mut f, v, path, "private"),
+        may_defer: may_defer,
+        price: price,
+        charge: read_charge(mut f, v, path),
+        lead_days: read_lead(mut f, v, path),
+        options: options,
+        ids: ids,
+        min: min,
+        max: max,
+        max_length: count_at(mut f, v, path, "max_length", 200, MAX_TEXT),
+        fields: [],
+        rules: [],
+        accept: accept,
+        optical: optical,
+    }
+    if kind == .Form {
+        if optical {
+            add_fields(mut f, wrapped("fields", optical_fields()), path, mut step)
+            for field in mut step.fields {
+                if field.id == "right_cylinder" { field.sum_with = .Some("right_sphere") }
+                if field.id == "left_cylinder" { field.sum_with = .Some("left_sphere") }
+            }
+        }
+        add_fields(mut f, v, path, mut step)
+        if step.fields.is_empty() { f.add("$path.fields", "required", "A form needs fields.") }
+    }
+    steps.push(step)
+    if optical && kind == .Form && valid_id(id, false) {
+        add_rules(mut f, wrapped("rules", optical_rules(id)), path, mut steps)
+    }
+    if kind == .Form { add_rules(mut f, v, path, mut steps) }
+}

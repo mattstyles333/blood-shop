@@ -1,0 +1,452 @@
+/// Checking one set of answers against a document.
+///
+/// Answers are a JSON object from step id to value: an option id (choice), a list of option ids
+/// (multi_choice), text, an object of field id to value (form; numbers are JSON numbers), a file
+/// id (file), or `{"defer":true}` on a step that allows it. A missing key, `null` or blank text is
+/// not an answer. A refused answer is ignored by conditions and never priced.
+namespace engine.configure
+
+/// Longest list of problems reported.
+pub const MAX_PROBLEMS: u64 = 200
+
+/// Everything found out about one set of answers.
+pub struct Checked {
+    pub known: Known,
+    /// Ids of the steps that apply, in document order.
+    pub visible: Vec<str>,
+    pub problems: Vec<engine.Next>,
+    pub complete: bool,
+    pub valid: bool,
+}
+
+pub fn note(mut c: Checked, code: str, message: str, field: str) {
+    if c.problems.len() < MAX_PROBLEMS {
+        c.problems.push(engine.Next {
+            code: code.clone(),
+            message: message.clone(),
+            field: .Some(field.clone()),
+            line_id: .None,
+            operation: "products.configure",
+        })
+    }
+}
+
+/// An answer that is refused.
+pub fn refuse(mut c: Checked, code: str, message: str, field: str) {
+    c.valid = false
+    note(mut c, code, message, field)
+}
+
+/// A required answer that is not there.
+priv fn missing(mut c: Checked, field: str) {
+    c.complete = false
+    note(mut c, "required", "An answer is still needed.", field)
+}
+
+/// How one product narrows one field, joined with the document's bounds.
+pub fn bounds(field: Field, step: str, limits: engine.ConfiguratorLimits) -> (Option<i64>, Option<i64>) {
+    let min: Option<i64> = field.min
+    let max: Option<i64> = field.max
+    if limits.fields.get_view("$step.${field.id}") is .Some(limit) {
+        if limit.min is .Some(n) {
+            min = .Some(match min { .Some(m) => if n > m { n } else { m }, .None => n })
+        }
+        if limit.max is .Some(n) {
+            max = .Some(match max { .Some(m) => if n < m { n } else { m }, .None => n })
+        }
+    }
+    (min, max)
+}
+
+/// The option ids this product does not offer for a step.
+pub fn is_removed(limits: engine.ConfiguratorLimits, step: str, option: str) -> bool {
+    match limits.removed_options.get_view(step) {
+        .Some(gone) => holds(gone, option),
+        .None => false,
+    }
+}
+
+/// True when the catalogue's price is below zero, or it gave none and the document prices this only
+/// in other currencies.
+pub fn unpriced(price: Option<DocPrice>, key: str, facts: engine.ProductFacts, prices: engine.PriceMap) -> bool {
+    // A catalogue amount below zero is no price either.
+    if prices.keys.get_view(key) is .Some(found) {
+        return match found {
+            .Amount(n) => n < 0,
+            _ => false,
+        }
+    }
+    match price {
+        .Some(p) => !p.amounts.contains(facts.currency),
+        .None => false,
+    }
+}
+
+/// The sides of the job: `(left, right)`. Both until the sides step is answered.
+pub fn sides_in_job(doc: Doc, known: Known) -> (bool, bool) {
+    if doc.sides is .Some(sides) {
+        if known.answers.get_view(sides.step) is .Some(answer) {
+            if answer is .Picked(picked) {
+                if picked.len() == 1 {
+                    return (holds(sides.left, picked[0]), holds(sides.right, picked[0]))
+                }
+            }
+        }
+    }
+    (true, true)
+}
+
+/// True when the value is exactly `{"defer":true}`.
+priv fn is_deferral(v: std.json.Value) -> bool {
+    member_count(v) == 1 && member_key(v, 0) == "defer"
+        && match v.get_view("defer") {
+            .Some(d) => (d.as_bool() ?? false),
+            .None => false,
+        }
+}
+
+priv fn blank(v: std.json.Value) -> bool {
+    match v {
+        std.json.Value.Null => true,
+        std.json.Value.Str { value } => value.trim().is_empty(),
+        _ => false,
+    }
+}
+
+priv fn characters(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+/// Accepted text of at most `max` characters, else a problem.
+priv fn read_answer_text(mut c: Checked, v: std.json.Value, max: u64, path: str) -> Option<str> {
+    let .Some(text) = v.as_str_view() else {
+        refuse(mut c, "invalid_type", "Must be text.", path)
+        return .None
+    }
+    if text.len() > max * 4 || characters(text.to_owned()) > max {
+        refuse(mut c, "too_long", "At most $max characters.", path)
+        return .None
+    }
+    .Some(text.trim().clone())
+}
+
+/// One option id that may be chosen now, else a problem.
+priv fn check_option(
+    mut c: Checked, step: Step, id: str, path: str,
+    limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+) -> bool {
+    let .Some(at) = find_choice(step.options, id) else {
+        refuse(mut c, "unknown_option", "Not one of the options.", path)
+        return false
+    }
+    if is_removed(limits, step.id, id) {
+        refuse(mut c, "not_available", "This product does not offer that option.", path)
+        return false
+    }
+    if guard(step.options[at].when, c.known, facts) != .True {
+        refuse(mut c, "not_applicable", "That option does not apply to these answers.", path)
+        return false
+    }
+    if unpriced(step.options[at].price, "${step.id}.$id", facts, prices) {
+        refuse(mut c, "unpriced", "That option has no price in this currency.", path)
+        return false
+    }
+    true
+}
+
+priv fn check_choice(
+    mut c: Checked, step: Step, v: std.json.Value, path: str,
+    limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+) -> Answer {
+    let .Some(id) = v.as_str_view() else {
+        refuse(mut c, "invalid_type", "Must be one option id.", path)
+        return .Absent
+    }
+    let chosen: str = id.to_owned()
+    if !check_option(mut c, step, chosen, path, limits, facts, prices) { return .Absent }
+    .Picked([chosen])
+}
+
+priv fn check_multi(
+    mut c: Checked, step: Step, v: std.json.Value, path: str,
+    limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+) -> Answer {
+    if !v.is_array() {
+        refuse(mut c, "invalid_type", "Must be a list of option ids.", path)
+        return .Absent
+    }
+    if v.len() > step.max {
+        refuse(mut c, "too_many", "At most ${step.max} options.", path)
+        return .Absent
+    }
+    let picked: Vec<str> = []
+    let ok: bool = true
+    for i in 0..v.len() {
+        let id: str = match v.at_view(i) {
+            .Some(x) => x.as_str() ?? "",
+            .None => "",
+        }
+        if holds(picked, id) {
+            refuse(mut c, "duplicate", "An option is listed twice.", path)
+            ok = false
+        } else if check_option(mut c, step, id, path, limits, facts, prices) {
+            picked.push(id)
+        } else {
+            ok = false
+        }
+    }
+    if !ok { return .Absent }
+    .Picked(picked)
+}
+
+priv fn check_number(
+    mut c: Checked, step: Step, field: Field, scaled: i64, path: str, limits: engine.ConfiguratorLimits,
+) -> bool {
+    let (min, max) = bounds(field, step.id, limits)
+    if (min is .Some(m) && scaled < m) || (max is .Some(x) && scaled > x) {
+        refuse(mut c, "out_of_range", "Outside the allowed range.", path)
+        return false
+    }
+    if field.step is .Some(by) {
+        if (scaled - (field.min ?? 0)) % by != 0 {
+            refuse(mut c, "wrong_step", "Not one of the allowed increments of ${decimal_text(by)}.", path)
+            return false
+        }
+    }
+    true
+}
+
+priv fn check_form(
+    mut c: Checked, doc: Doc, step: Step, written: std.json.Value, path: str,
+    limits: engine.ConfiguratorLimits,
+) -> Answer {
+    if !written.is_object() {
+        refuse(mut c, "invalid_type", "Must be an object of field values.", path)
+        return .Absent
+    }
+    if member_count(written) > MAX_OPTIONS {
+        refuse(mut c, "too_many", "Too many fields.", path)
+        return .Absent
+    }
+    let v: std.json.Value = if step.optical { minus_form(step, written) } else { written.clone() }
+    for i in 0..member_count(v) {
+        let key: str = member_key(v, i)
+        if find_field(step.fields, key).is_none() {
+            // A private form's unknown keys may be answers themselves, so they are not repeated.
+            let where_: str = if !step.private && valid_id(key, false) { "$path.$key" } else { path.clone() }
+            refuse(mut c, "unknown_field", "The form has no such field.", where_)
+        }
+        for j in 0..i {
+            if member_key(v, j) == key {
+                refuse(mut c, "duplicate", "A field is answered twice.", path)
+                return .Absent
+            }
+        }
+    }
+    let (left, right) = sides_in_job(doc, c.known)
+    let values: Map<str, FieldValue> = Map.new()
+    for field in step.fields {
+        let here: str = "$path.${field.id}"
+        let off: bool = match field.side {
+            .Some(side) => if side == .Left { !left } else { !right },
+            .None => false,
+        }
+        let found: Option<view std.json.Value> = v.get_view(field.id)
+        let empty: bool = match found {
+            .Some(x) => blank(x.to_owned()),
+            .None => true,
+        }
+        if empty {
+            if field.required && !off { missing(mut c, here) }
+            continue
+        }
+        if off {
+            refuse(mut c, "not_applicable", "That side is not part of this job.", here)
+            continue
+        }
+        let .Some(x) = found else { continue }
+        match field.kind {
+            .Number => {
+                let .Some(scaled) = number_of(x.to_owned()) else {
+                    refuse(mut c, "invalid_number", "Must be a number with at most 4 decimal places.", here)
+                    continue
+                }
+                if check_number(mut c, step, field, scaled, here, limits) {
+                    values.insert(field.id.clone(), .Number(scaled))
+                }
+            },
+            .Choice => {
+                let id: str = x.as_str() ?? ""
+                let known: bool = false
+                for o in field.options {
+                    if o.id == id { known = true }
+                }
+                if known {
+                    values.insert(field.id.clone(), .Text(id))
+                } else {
+                    refuse(mut c, "unknown_option", "Not one of the options.", here)
+                }
+            },
+            .Text => {
+                if read_answer_text(mut c, x.to_owned(), field.max_length, here) is .Some(text) {
+                    values.insert(field.id.clone(), .Text(text))
+                }
+            },
+        }
+    }
+    // A field combined with another (sphere with cylinder) must keep the sum in range too.
+    for field in step.fields {
+        let .Some(other) = field.sum_with else { continue }
+        let .Some(at) = find_field(step.fields, other) else { continue }
+        let a: Option<i64> = match values.get_view(field.id) {
+            .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
+            .None => .None,
+        }
+        let b: Option<i64> = match values.get_view(other) {
+            .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
+            .None => .None,
+        }
+        if a is .Some(x) && b is .Some(y) {
+            let (min, max) = bounds(step.fields[at], step.id, limits)
+            let total: i64 = x + y
+            if (min is .Some(m) && total < m) || (max is .Some(n) && total > n) {
+                refuse(mut c, "out_of_range", "Sphere and cylinder together are outside the allowed range.",
+                    "$path.${field.id}")
+                let _ = values.remove(field.id)
+            }
+        }
+    }
+    .Filled(values)
+}
+
+priv fn check_file(mut c: Checked, step: Step, v: std.json.Value, path: str, facts: engine.ProductFacts) -> Answer {
+    let .Some(id) = v.as_str_view() else {
+        refuse(mut c, "invalid_type", "Must be a file id.", path)
+        return .Absent
+    }
+    let .Some(kind) = facts.files.get_view(id.to_owned()) else {
+        refuse(mut c, "unknown_file", "No such file.", path)
+        return .Absent
+    }
+    let allowed: bool = false
+    for a in step.accept {
+        if a == kind { allowed = true }
+    }
+    if !allowed {
+        refuse(mut c, "file_type", "That type of file is not accepted here.", path)
+        return .Absent
+    }
+    .Attached
+}
+
+priv fn check_value(
+    mut c: Checked, doc: Doc, step: Step, v: std.json.Value, path: str,
+    limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+) -> Answer {
+    let flat: bool = step.kind != .Choice && step.kind != .MultiChoice
+    if flat && unpriced(step.price, step.id, facts, prices) {
+        refuse(mut c, "unpriced", "This has no price in this currency.", path)
+        return .Absent
+    }
+    if is_deferral(v) {
+        if !step.may_defer {
+            refuse(mut c, "not_deferrable", "This answer cannot be given later.", path)
+            return .Absent
+        }
+        return .Deferred
+    }
+    match step.kind {
+        .Choice => check_choice(mut c, step, v, path, limits, facts, prices),
+        .MultiChoice => check_multi(mut c, step, v, path, limits, facts, prices),
+        .Form => check_form(mut c, doc, step, v, path, limits),
+        .File => check_file(mut c, step, v, path, facts),
+        .Text => {
+            match read_answer_text(mut c, v, step.max_length, path) {
+                .Some(text) => .Written(text),
+                .None => .Absent,
+            }
+        },
+    }
+}
+
+/// Checks the answers step by step, in document order.
+pub fn check(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    answers: std.json.Value,
+) -> Checked {
+    let c: Checked = Checked {
+        known: Known { answers: Map.new(), off_side: [] },
+        visible: [],
+        problems: [],
+        complete: true,
+        valid: true,
+    }
+    let usable: bool = answers.is_object() && member_count(answers) <= MAX_OPTIONS
+    if !usable && !answers.is_null() {
+        refuse(mut c, "invalid_type", "Answers must be an object from step id to value.", "answers")
+    }
+    if usable {
+        for i in 0..member_count(answers) {
+            let key: str = member_key(answers, i)
+            if find_step(doc.steps, key).is_none() {
+                let where_: str = if valid_id(key, false) { "answers.$key" } else { "answers" }
+                refuse(mut c, "unknown_step", "There is no such step.", where_)
+            }
+            for j in 0..i {
+                if member_key(answers, j) == key {
+                    refuse(mut c, "duplicate", "A step is answered twice.", "answers")
+                    break
+                }
+            }
+        }
+    }
+    for step in doc.steps {
+        let path: str = "answers.${step.id}"
+        let written: std.json.Value = if usable {
+            match answers.get_view(step.id) {
+                .Some(x) => x.to_owned(),
+                .None => std.json.Value.Null,
+            }
+        } else {
+            std.json.Value.Null
+        }
+        // An empty list of choices is no answer.
+        let none_picked: bool = step.kind == .MultiChoice && written.is_array() && written.len() == 0
+        let given: bool = !blank(written) && !none_picked
+        if step.kind == .Form { mark_off_side(mut c, doc, step) }
+        if limits.unavailable_steps.get_view(step.id) is .Some(reason) {
+            if given { refuse(mut c, "not_available", reason.to_owned(), path) }
+            c.known.answers.insert(step.id.clone(), .Absent)
+            continue
+        }
+        let shown: Truth = guard(step.when, c.known, facts)
+        if shown != .True {
+            if given { refuse(mut c, "not_applicable", "That step does not apply to these answers.", path) }
+            c.known.answers.insert(step.id.clone(), if shown == .Unknown || awaits(step.when, c.known, facts) { .Pending } else { .Absent })
+            continue
+        }
+        c.visible.push(step.id.clone())
+        if !given {
+            if still_needed(mut c, step, facts) { missing(mut c, path) }
+            c.known.answers.insert(step.id.clone(), .Absent)
+            continue
+        }
+        let answer: Answer = check_value(mut c, doc, step, written, path, limits, facts, prices)
+        if step.kind == .MultiChoice {
+            if answer is .Picked(picked) {
+                if picked.len() < step.min {
+                    c.complete = false
+                    note(mut c, "too_few", "Choose at least ${step.min}.", path)
+                }
+            }
+        }
+        let filled: bool = answer is .Filled(_)
+        let later: bool = step.kind == .Form && answer is .Deferred
+        c.known.answers.insert(step.id.clone(), move answer)
+        if filled { check_rules(mut c, step, path, facts, .Guard) }
+        if later { check_rules(mut c, step, path, facts, .Requirement) }
+    }
+    c
+}

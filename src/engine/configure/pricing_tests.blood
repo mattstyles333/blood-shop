@@ -1,0 +1,162 @@
+/// Hand-worked prices for the example documents, in minor units.
+namespace engine.configure.tests
+
+test "a free option leaves the base price" {
+    let doc = doc_of(KEEPSAKE)
+    assert shown(run(doc, facts("GBP", 1500, 1), r#"{"wood":"beech"}"#)) == "priced unit=1500 line=0 total=1500 valid=true complete=true"
+}
+
+test "unit parts multiply by quantity and line parts are charged once" {
+    let doc = doc_of(KEEPSAKE)
+    assert shown(run(doc, facts("GBP", 1500, 3), r#"{"wood":"walnut","engraving":"Sam","lettering":"block"}"#)) == "priced unit=2800 line=300 total=8700 valid=true complete=true"
+}
+
+test "each chosen option adds its own price" {
+    let doc = doc_of(KEEPSAKE)
+    assert shown(run(doc, facts("GBP", 1500, 2), r#"{"wood":"walnut","engraving":"Sam","lettering":"script"}"#)) == "priced unit=2950 line=300 total=6200 valid=true complete=true"
+}
+
+test "an answer to a step that is not shown is refused and not charged" {
+    let doc = doc_of(KEEPSAKE)
+    assert shown(run(doc, facts("GBP", 1500, 1), r#"{"wood":"beech","lettering":"script"}"#)) == "priced unit=1500 line=0 total=1500 valid=false complete=true"
+}
+
+test "another currency uses that currency's prices" {
+    let doc = doc_of(KEEPSAKE)
+    assert shown(run(doc, facts("EUR", 1800, 1), r#"{"wood":"walnut","engraving":"Sam","lettering":"block"}"#)) == "priced unit=3350 line=350 total=3700 valid=true complete=true"
+}
+
+test "an option with no price in the currency cannot be bought" {
+    let doc = doc_of(KEEPSAKE)
+    assert shown(run(doc, facts("USD", 1800, 1), r#"{"wood":"walnut"}"#)) == "priced unit=1800 line=0 total=1800 valid=false complete=true"
+}
+
+test "a unit price and a line price are kept apart" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)) == "priced unit=4000 line=2000 total=6000 valid=true complete=true"
+}
+
+test "table and option prices add up over two units" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 2), r#"{"lens_use":"varifocal","index":"1.60","coating":"premium","extras":["scratch","uv","blue"],"rx":{"right_sphere":1,"left_sphere":1,"right_add":2,"left_add":2,"right_pd":31.5,"left_pd":31.5}}"#)) == "priced unit=8200 line=7500 total=23900 valid=true complete=true"
+}
+
+test "a paid extra is charged once per line" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"clear","index":"1.50","coating":"none","extras":["scratch"]}"#)) == "priced unit=4000 line=800 total=4800 valid=true complete=true"
+}
+
+test "a prescription given later still prices the lenses" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"reading","index":"1.74","coating":"premium","rx":{"defer":true}}"#)) == "priced unit=13800 line=2000 total=15800 valid=true complete=true"
+}
+
+test "a combination with no table row is unavailable and shows no amount" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"reading","index":"1.74","coating":"none","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)) == "unavailable unit=- line=- total=- valid=true complete=true"
+}
+
+test "a product attribute opens the option it allows" {
+    let rim = facts("GBP", 4000, 1)
+    rim.attributes.insert("rim", ["rimless"])
+    assert shown(run(doc_of(EYEWEAR), rim, r#"{"lens_use":"distance","index":"1.60","coating":"none","extras":["rimless_polish","scratch"],"rx":{"defer":true}}"#)) == "priced unit=7000 line=2900 total=9900 valid=true complete=true"
+}
+
+test "an option the product does not allow is refused" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"distance","index":"1.50","coating":"none","extras":["rimless_polish"],"rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)) == "priced unit=4000 line=2000 total=6000 valid=false complete=true"
+}
+
+test "a catalogue amount replaces the document price" {
+    let c = priced(doc_of(EYEWEAR), facts("GBP", 4000, 1), "tables.index_by_coating.1.60.premium", .Amount(3000), r#"{"lens_use":"distance","index":"1.60","coating":"premium","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)
+    assert shown(c) == "priced unit=7000 line=2000 total=9000 valid=true complete=true"
+}
+
+test "an on request price hides every total" {
+    let c = priced(doc_of(EYEWEAR), facts("GBP", 4000, 1), "lens_use.distance", .OnRequest, r#"{"lens_use":"distance","index":"1.60","coating":"premium","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)
+    assert shown(c) == "on_request unit=- line=- total=- valid=true complete=true"
+}
+
+test "a hidden price asks for sign in and shows no amount" {
+    let c = priced(doc_of(EYEWEAR), facts("GBP", 4000, 1), "lens_use.distance", .Hidden, r#"{"lens_use":"distance","index":"1.60","coating":"premium","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)
+    assert shown(c) == "sign_in unit=- line=- total=- valid=true complete=true"
+    assert !std.json.encode(c).contains("\"currency\"")
+}
+
+test "a value between two steps of the field is refused" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2.3,"left_sphere":-2,"pd":63}}"#)) == "priced unit=4000 line=2000 total=6000 valid=false complete=true"
+}
+
+test "a half rim job with the prescription sent later" {
+    let doc = doc_of(REGLAZING)
+    assert shown(run(doc, facts("GBP", 0, 1), r#"{"frame_kind":"half_rim","lens":"single_vision","rx":{"defer":true}}"#)) == "priced unit=3200 line=3950 total=7150 valid=true complete=true"
+}
+
+test "a private answer is never repeated back" {
+    let c = run(doc_of(REGLAZING), facts("GBP", 0, 2), r#"{"frame_kind":"rimless","lens":"varifocal","rx":{"right_sphere":1,"left_sphere":1,"right_add":2,"left_add":2,"right_pd":31.5,"left_pd":31.5},"notes":"ZZSECRET"}"#)
+    assert shown(c) == "priced unit=9700 line=3950 total=23350 valid=true complete=true"
+    assert !std.json.encode(c).contains("ZZSECRET")
+}
+
+test "a varifocal without an add breaks its rule" {
+    let doc = doc_of(REGLAZING)
+    assert shown(run(doc, facts("GBP", 0, 1), r#"{"frame_kind":"full_rim","lens":"varifocal","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)) == "priced unit=7900 line=3950 total=11850 valid=false complete=true"
+}
+
+test "side parts are charged for both sides of a pair" {
+    let doc = doc_of(TRADE)
+    assert shown(run(doc, facts("GBP", 0, 1), r#"{"job_sides":"both","material":"1.50","treatment":"ar","edging":"edged","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63}}"#)) == "priced unit=1500 line=900 total=2400 valid=true complete=true"
+}
+
+test "side parts are charged once for a one sided job" {
+    let doc = doc_of(TRADE)
+    assert shown(run(doc, facts("GBP", 0, 4), r#"{"job_sides":"right","material":"1.59","treatment":"hard","edging":"uncut","rx":{"right_sphere":-1,"right_pd":32}}"#)) == "priced unit=900 line=0 total=3600 valid=true complete=true"
+}
+
+test "the other side's values are refused on a one sided job" {
+    let doc = doc_of(TRADE)
+    assert shown(run(doc, facts("GBP", 0, 1), r#"{"job_sides":"right","material":"1.59","treatment":"hard","edging":"uncut","rx":{"right_sphere":-1,"left_sphere":-1,"right_pd":32}}"#)) == "priced unit=900 line=0 total=900 valid=false complete=true"
+}
+
+test "an on request table row shows no amount" {
+    let doc = doc_of(TRADE)
+    assert shown(run(doc, facts("GBP", 0, 1), r#"{"job_sides":"left","material":"1.67","treatment":"mirror","edging":"uncut","rx":{"defer":true}}"#)) == "on_request unit=- line=- total=- valid=true complete=true"
+}
+
+test "a missing row in a confirmable table waits for staff" {
+    let doc = doc_of(TRADE)
+    assert shown(run(doc, facts("GBP", 0, 1), r#"{"job_sides":"both","material":"1.67","treatment":"hard","edging":"uncut","rx":{"defer":true}}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+}
+
+test "an optional table key adds its row when chosen" {
+    let doc = doc_of(TRADE)
+    assert shown(run(doc, facts("GBP", 0, 2), r#"{"job_sides":"both","material":"1.50","treatment":"hard","edging":"uncut","extra":"hand_polish","rx":{"defer":true}}"#)) == "priced unit=2100 line=0 total=4200 valid=true complete=true"
+}
+
+test "an on request extra hides every total" {
+    let doc = doc_of(TRADE)
+    assert shown(run(doc, facts("GBP", 0, 1), r#"{"job_sides":"both","material":"1.50","treatment":"hard","edging":"uncut","extra":"prism_thin","rx":{"defer":true}}"#)) == "on_request unit=- line=- total=- valid=true complete=true"
+}
+
+test "a combination priced only by the catalogue is in the resolved tree at the same price" {
+    let doc = doc_of(r#"{"steps":[{"id":"a","label":"A","kind":"choice","required":true,"options":[{"id":"x.y","label":"X"}]},{"id":"b","label":"B","kind":"choice","required":true,"options":[{"id":"z","label":"Z"}]}],"price_tables":[{"id":"t","keys":["a","b"],"rows":[]}]}"#)
+    let prices: engine.PriceMap = engine.PriceMap.new()
+    prices.keys.insert("tables.t.x.y.z", .Amount(700))
+    let tree: str = resolved(doc, prices)
+    assert tree.contains(r#""at":["x.y","z"]"#)
+    assert tree.contains(r#""amount":700"#)
+    let c = priced(doc, facts("GBP", 100, 1), "tables.t.x.y.z", .Amount(700), r#"{"a":"x.y","b":"z"}"#)
+    assert shown(c) == "priced unit=100 line=700 total=800 valid=true complete=true"
+}
+
+test "an amount too large to add is unavailable, not a trap" {
+    let c = priced(doc_of(KEEPSAKE), facts("GBP", 9223372036854775000, 2), "wood.walnut", .Amount(5000), r#"{"wood":"walnut"}"#)
+    assert shown(c) == "unavailable unit=- line=- total=- valid=true complete=true"
+}
+
+test "a file of a type the step does not accept is refused" {
+    let doc = doc_of(EYEWEAR)
+    assert shown(run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2.25,"left_sphere":-2,"pd":63},"rx_photo":"file_gif"}"#)) == "priced unit=4000 line=2000 total=6000 valid=false complete=true"
+}
+

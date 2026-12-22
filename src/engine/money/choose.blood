@@ -1,7 +1,7 @@
 /// Which discounts a cart gets.
 namespace engine
 
-/// Combining discounts whose every subset is tried when the whole stack loses free delivery.
+/// The most combining discounts whose every subset is tried.
 const SUBSET_LIMIT: u64 = 8
 
 priv fn refuse_discount(d: Discount, reason: DiscountRefusal) -> RefusedDiscount {
@@ -58,9 +58,11 @@ priv fn best_subset(facts: CartFacts, basis: Basis, pool: [u64]) -> Vec<u64> fai
 /// discounts, and each non-combining one alone. No discount wins a tie, then the combining ones,
 /// then the lowest id. So the shopper never pays more than with no discount.
 ///
-/// The combining discounts are applied all together, unless that costs more for delivery than no
-/// discount does. Then every subset is tried and the cheapest is used; of more than 8, only the 8
-/// giving the lowest total on their own (then the lowest ids) are tried.
+/// Every subset of the combining discounts is tried and the cheapest is used, so one more code
+/// never raises the total: applying all of them can cost more, by losing free delivery or because
+/// a spread penny moves off a taxed line. More than 8 are applied all together, unless that costs
+/// more for delivery than no discount does; then only the 8 giving the lowest total on their own
+/// (then the lowest ids) are tried.
 ///
 /// Example: goods 2100, delivery 500 free from 2000, no tax, combining A takes 50 and B 60. A and
 /// B leave 1990 and pay delivery, 2490; A alone gives 2050 and B alone 2040, so B applies and A is
@@ -138,7 +140,7 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
     if !stack.is_empty() {
         let picked = stack.clone()
         let together = price_with(facts, basis, picked.view_of())?
-        if together.shipping > plain_shipping {
+        if stack.len() <= SUBSET_LIMIT || together.shipping > plain_shipping {
             let ranked = stack.clone()
             ranked.sort_by { a, b =>
                 match alone[a].cmp(alone[b]) {
