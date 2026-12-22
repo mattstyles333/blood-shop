@@ -94,17 +94,21 @@ priv fn empty_breaks(step: Step, rule: Rule, off: Option<Side>, facts: engine.Pr
 
 /// True when whatever the other answers, leaving the step out is incomplete: it needs an answer,
 /// or an unconditional error rule about its own fields fails on an empty form. When the document
-/// has `sides`, it must fail in a job for either side alone.
+/// has `sides`, a job for either side alone must each break some rule.
 pub fn always_needed(step: Step, sided: bool, facts: engine.ProductFacts) -> bool {
     if needs_answer(step) { return true }
+    // Each side may be broken by a rule of its own.
+    let left: bool = false
+    let right: bool = false
     for rule in step.rules {
         if rule.warning || rule.when.is_some() || !reads_only(rule.require.expr, step.id) { continue }
-        let needed: bool = if sided {
-            empty_breaks(step, rule, .Some(.Left), facts) && empty_breaks(step, rule, .Some(.Right), facts)
-        } else {
-            empty_breaks(step, rule, .None, facts)
+        if !sided {
+            if empty_breaks(step, rule, .None, facts) { return true }
+            continue
         }
-        if needed { return true }
+        // A job without the right side is the left-only job.
+        if empty_breaks(step, rule, .Some(.Right), facts) { left = true }
+        if empty_breaks(step, rule, .Some(.Left), facts) { right = true }
     }
-    false
+    left && right
 }
