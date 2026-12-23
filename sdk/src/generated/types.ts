@@ -882,6 +882,58 @@ export interface DispatchSettingsInput {
   closed?: string[];
 }
 
+/** Words of one language that mean the same to shoppers. */
+export interface SameWords {
+  /**
+   * The language, such as `fr`; a shopper reading `fr-CA` gets it too.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * Lists of words or short phrases for the same thing.
+   * @example [["progressif","varifocal"]]
+   */
+  same_words: string[][];
+}
+
+/** Words of one language that mean the same to shoppers. */
+export interface SameWordsInput {
+  /**
+   * The language, such as `fr`; a shopper reading `fr-CA` gets it too.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * Lists of words or short phrases for the same thing.
+   * @example [["progressif","varifocal"]]
+   */
+  same_words?: string[][];
+}
+
+/** How the store's products are searched. */
+export interface SearchSettings {
+  /**
+   * Lists of words or short phrases for the same thing, in the store's language: a search for
+   * one finds the others. At most 10 to a list, and 200 lists in all.
+   * @example [["varifocal","progressive"]]
+   */
+  same_words: string[][];
+  /** The same for other languages. */
+  other_languages: SameWords[];
+}
+
+/** How the store's products are searched. */
+export interface SearchSettingsInput {
+  /**
+   * Lists of words or short phrases for the same thing, in the store's language: a search for
+   * one finds the others. At most 10 to a list, and 200 lists in all.
+   * @example [["varifocal","progressive"]]
+   */
+  same_words?: string[][];
+  /** The same for other languages. */
+  other_languages?: SameWordsInput[];
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -925,6 +977,8 @@ export interface Settings {
   private_on_delete: string;
   /** The working week; null when no arrival dates are promised. */
   dispatch: DispatchSettings | null;
+  /** How products are searched. */
+  search: SearchSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -971,6 +1025,8 @@ export interface SettingsInput {
   private_on_delete?: string;
   /** The working week; leave out to promise no arrival dates. */
   dispatch?: DispatchSettingsInput | null;
+  /** How products are searched. */
+  search?: SearchSettingsInput;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -1110,6 +1166,11 @@ export interface ProductList {
   page: PageInfo;
   /** `null` unless `facets=true`. */
   facets: Facet[] | null;
+  /**
+   * What was searched instead of `q`, when a word of it found nothing as typed; else `null`.
+   * @example "swimming goggles"
+   */
+  searched_for: string | null;
 }
 
 /** One attribute of a product or variant, ready to show. */
@@ -5815,10 +5876,10 @@ export interface QuoteSummaryList {
 export interface OfferLine {
   /** A `lines[].id` of the quote. */
   id: string;
-  /** One unit, minor units, as the market states prices (with tax or without). */
-  unit_amount: number;
-  /** A charge once per line, minor units. */
-  line_charge_amount?: number;
+  /** One unit, minor units, as the market states prices (with tax or without). Left out, the price stays. */
+  unit_amount?: number | null;
+  /** A charge once per line, minor units. Left out, the charge stays; 0 removes it. */
+  line_charge_amount?: number | null;
   note?: string | null;
 }
 
