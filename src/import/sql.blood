@@ -99,9 +99,16 @@ pub fn claim(runner: str) -> Option<Job> needs { sql.Db } fails { sql.Error } {
     sql"update import set claimed_by = $runner, claimed_until = now() + interval '30 seconds', served_at = clock_timestamp(),
             status = case when status = 'waiting' then 'running' else status end
         where id = (select i.id from import i where i.finished_at is null and (i.claimed_until < now() or i.claimed_by = $runner)
-                and not exists (select 1 from import o where o.store_id = i.store_id and o.finished_at is null and (o.created_at, o.id) < (i.created_at, i.id))
+                and (i.status = 'cancelled' or not exists (select 1 from import o where o.store_id = i.store_id and o.finished_at is null
+                    and (o.created_at, o.id) < (i.created_at, i.id)))
             order by i.served_at limit 1 for no key update skip locked)
         returning id, store_id, key_id, dry_run, status, starts::bigint as starts".query_opt<Job>()?
+}
+
+/// Keeps the claim for the next line: the import's status, or nothing when another runner holds it.
+pub fn renew(id: str, runner: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"update import set claimed_until = now() + interval '30 seconds' where id = $id and claimed_by = $runner and finished_at is null
+        returning status".scalar_opt<str>()?
 }
 
 /// Whether this transaction is the only one running lines of the import.
@@ -141,15 +148,16 @@ pub fn count_dry_start(id: str) needs { sql.Db } fails { sql.Error } {
 pub fn settle_row(id: str, line: i64, status: str, problem: str, again: bool) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update import_row set status = $status, problem = nullif($problem, ''), again = $again, starts = 0
         where import_id = $id and line = $line".exec()?
-    if status == "written" { let _ = sql"update import set moved = true where id = $id and not moved".exec()? }
 }
 
-/// Puts what may now succeed back in line, if the last pass wrote anything.
+/// Puts what may now succeed back in line, if the last pass wrote anything. Nothing here touches
+/// the import's own row, so that a dry run never stands in the way of a cancel.
 pub fn next_pass(id: str) -> u64 needs { sql.Db } fails { sql.Error } {
-    let moved = sql"select moved from import where id = $id".scalar<bool>()?
-    if !moved { return 0u64 }
-    let _ = sql"update import set moved = false where id = $id".exec()?
-    let back = sql"with back as (update import_row set status = 'pending', again = false where import_id = $id and status = 'failed' and again returning 1)
+    let back = sql"with last as (select coalesce(max(pass), 0) as pass from import_row where import_id = $id),
+        back as (update import_row r set status = 'pending', again = false, pass = last.pass + 1 from last
+            where r.import_id = $id and r.status = 'failed' and r.again
+                and exists (select 1 from import_row w where w.import_id = $id and w.status = 'written' and w.pass = last.pass)
+            returning 1)
         select count(*) from back".scalar<i64>()?
     std.num.max(back, 0i64).to_u64()
 }

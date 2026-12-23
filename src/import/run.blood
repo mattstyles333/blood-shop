@@ -136,6 +136,8 @@ priv fn step(table: Table, job: Job, tx: u64) -> (bool, Outcome) needs { sql.Db,
     } else {
         run_line(table, row, tx)?
     }
+    // What the database still cannot do the third time is the line's result.
+    if out.later && !job.dry_run && row.starts >= MAX_STARTS { out.later = false }
     if !out.busy && !out.later && out.stop.len() == 0u64 {
         provide { sql.InTx(tx) } { settle_row(job.id, row.line, out.status, out.problem, out.again)? }
     }
@@ -173,9 +175,8 @@ priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from
     let busy: u64 = 0u64
     while did < TURN_LINES && !stopping() {
         // Renews the claim and sees a cancel.
-        let .Some(held) = claim(runner)? else { return did }
-        if held.id != job.id { return did }
-        if held.status == "cancelled" {
+        let .Some(status) = renew(job.id, runner)? else { return did }
+        if status == "cancelled" {
             finish(job, "")?
             return did + 1u64
         }
@@ -204,7 +205,8 @@ priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from
         if out.later || out.busy || out.stop.len() > 0u64 {
             sql.Db.rollback(tx)?
             done = true
-            count_start(job.id, row.line, -1)?
+            // A line that is to wait keeps its count, so that it cannot wait for ever.
+            if !out.later { count_start(job.id, row.line, -1)? }
             if out.stop.len() > 0u64 { finish(job, out.stop)? }
             return 0u64
         }
@@ -227,7 +229,22 @@ priv fn dry_run(table: Table, job: Job, stopping: || -> bool from { stopping }) 
         finish(job, "The server stopped each time it ran this dry run.")?
         return 1u64
     }
-    count_dry_start(job.id)?
+    // Counted by itself, and only by who can run it: another server's dry run holds the lock.
+    {
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        let done = false
+        defer {
+            if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        let mine: bool = provide { sql.InTx(tx) } {
+            let free = lock_import(job.id)?
+            if free { count_dry_start(job.id)? }
+            free
+        }
+        if !mine { return 0u64 }
+        sql.Db.commit(tx)?
+        done = true
+    }
     let results: str = ""
     let stop: str = ""
     {

@@ -13,8 +13,6 @@ CREATE TABLE import (
     written bigint NOT NULL DEFAULT 0,
     unchanged bigint NOT NULL DEFAULT 0,
     failed bigint NOT NULL DEFAULT 0,
-    -- Whether the pass under way wrote anything: if so, what failed is tried once more.
-    moved boolean NOT NULL DEFAULT false,
     -- A dry run is one transaction: how often it was begun.
     starts integer NOT NULL DEFAULT 0,
     -- The runner that holds it, until when, and when it last had a turn.
@@ -38,6 +36,8 @@ CREATE TABLE import_row (
     -- The `body` member as JSON text; gone when the import ends.
     body text,
     rank integer NOT NULL,
+    -- The pass it last stood in line for: what failed gets another while a pass writes anything.
+    pass integer NOT NULL DEFAULT 0,
     starts integer NOT NULL DEFAULT 0,
     status text NOT NULL DEFAULT 'pending'
         CONSTRAINT import_row_status_check CHECK (status IN ('pending', 'written', 'unchanged', 'failed')),
