@@ -56,7 +56,8 @@ priv fn still_held(locked: LockedCompany) needs { sql.Db, sql.pg.Pg, kit.Ctx, st
 }
 
 /// What the company owes on account, in minor units of its currency: on-account charges less
-/// payments and credit notes, plus refunds. Negative when the shop owes the company.
+/// payments and credit notes, plus refunds, plus the refunds still pending. Negative when the shop
+/// owes the company.
 pub fn company_exposure(locked: LockedCompany) -> i64 needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     still_held(locked)?
     try { exposure_of(locked.store, locked.id)? } catch { e => fail kit.db_error(e) }
@@ -74,8 +75,8 @@ priv struct MemberTerms {
 /// `check_terms_to_pay` instead.
 ///
 /// Call it BEFORE writing the order's charge entry or its `terms_due_at`, or the order counts
-/// twice; then write both in the same transaction, with `status` `confirmed` and `payment_status`
-/// `on_account`.
+/// twice; then write both in the same transaction, with `status` `confirmed`. `payment_status` comes
+/// from the ledger's one function right after (`on_account`, or `paid` at a total of 0).
 ///
 /// `Orderer.Buyer` is the signed-in customer (`kit.need_customer()`), never a cart's, quote's or
 /// order's.
@@ -137,8 +138,9 @@ priv struct Charged {
 ///    closes nothing.
 /// 2. Close a live payment (section 7, second attempt).
 /// 3. In the next transaction, lock and check the order and run this check again.
-/// 4. In one statement give the number and set `status = 'confirmed'`, `payment_status =
-///    'on_account'` and `terms_due_at` (the database refuses `confirmed` without a number).
+/// 4. In one statement give the number and set `status = 'confirmed'` and `terms_due_at` (the
+///    database refuses `confirmed` without a number); `payment_status` comes from the ledger's one
+///    function right after.
 /// 5. The rest of `place_order()`: `placed_at`, `order.placed`. NO charge entry (the order has its
 ///    one), no stock, no new payment row.
 ///

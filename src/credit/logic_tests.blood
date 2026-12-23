@@ -15,10 +15,38 @@ test "nothing and more than there is are never taken" {
     assert !fits(0 - 1, 500)
 }
 
-test "a refunded overpayment lowers no charge" {
-    // charge 100, captured 120: owed -20, so refunding 120 notes 100.
-    assert note_due(0 - 20, 120) == 100
-    assert note_due(0, 500) == 500
-    assert note_due(700, 200) == 200
-    assert note_due(0 - 900, 200) == 0
+test "an order that owes never reads paid or refunded" {
+    let s = Standing { on_terms: false, cancelled: false, charged: true, owed: 100, late: false, kept: true, noted_refund: true, done_refund: true, had_money: true, noted: true }
+    assert payment_status_of(s) == "unpaid"
+    s.owed = 0
+    assert payment_status_of(s) == "part_refunded"
+    s.noted_refund = false
+    assert payment_status_of(s) == "paid"
+    s.cancelled = true
+    assert payment_status_of(s) == "part_refunded"
+    s.kept = false
+    assert payment_status_of(s) == "refunded"
+    s.had_money = false
+    assert payment_status_of(s) == "unpaid"
+    s.cancelled = false
+    assert payment_status_of(s) == "refunded"
+    s.noted = false
+    assert payment_status_of(s) == "paid"
+    s.on_terms = true
+    s.late = true
+    assert payment_status_of(s) == "on_account"
+}
+
+test "goods are noted, money that was never for goods is not" {
+    assert refund_note("goods", 100, 500, 100, false) == .Some(100)
+    assert refund_note("goods", 101, 0, 100, false) == .None
+    assert refund_note("payment", 100, 100, 0, false) == .Some(0)
+    assert refund_note("payment", 101, 100, 900, false) == .None
+    assert refund_note("payment", 101, 100, 900, true) == .Some(0)
+    assert refund_note("goods", 0, 50, 100, false) == .None
+    assert refund_purpose("goods", 100, 500, true) == .Some("goods")
+    assert refund_purpose("", 100, 100, true) == .Some("payment")
+    assert refund_purpose("", 101, 100, true) == .None
+    assert refund_purpose("", 101, 0, true) == .Some("goods")
+    assert refund_purpose("", 101, 0, false) == .Some("payment")
 }
