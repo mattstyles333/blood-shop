@@ -944,6 +944,120 @@ export interface SearchSettingsInput {
   other_languages?: SameWordsInput[];
 }
 
+/** Who sells, as every document says it. */
+export interface Seller {
+  /**
+   * The legal name of the business.
+   * @example "Example Shop Ltd"
+   */
+  name: string;
+  /**
+   * The registered or business address, a line each.
+   * @example "1 Example Street\nLondon\nEC1A 1AA\nUnited Kingdom"
+   */
+  address: string;
+  /**
+   * The VAT number, when the business is registered for VAT.
+   * @example "GB123456789"
+   */
+  vat_number: string;
+  /**
+   * The company registration number.
+   * @example "01234567"
+   */
+  registration_number: string;
+}
+
+/** Who sells, as every document says it. */
+export interface SellerInput {
+  /**
+   * The legal name of the business.
+   * @example "Example Shop Ltd"
+   */
+  name?: string;
+  /**
+   * The registered or business address, a line each.
+   * @example "1 Example Street\nLondon\nEC1A 1AA\nUnited Kingdom"
+   */
+  address?: string;
+  /**
+   * The VAT number, when the business is registered for VAT.
+   * @example "GB123456789"
+   */
+  vat_number?: string;
+  /**
+   * The company registration number.
+   * @example "01234567"
+   */
+  registration_number?: string;
+}
+
+/** Invoices and credit notes. Off unless `enabled`. */
+export interface InvoiceSettings {
+  /** Issue invoices and credit notes. What was confirmed before gets none by itself. */
+  enabled: boolean;
+  /**
+   * When an invoice is issued: `confirmed`, one for the order, or `shipped`, one for each parcel.
+   * @example "confirmed"
+   */
+  issue: string;
+  /**
+   * Written before an invoice's number.
+   * @example "INV-"
+   */
+  prefix: string;
+  /**
+   * Written before a credit note's number.
+   * @example "CN-"
+   */
+  credit_prefix: string;
+  /** Needed to turn invoices on. */
+  seller: Seller;
+  /**
+   * A sentence printed on every document.
+   * @example "Thank you for your order."
+   */
+  note: string;
+  /**
+   * Payment terms printed on an invoice.
+   * @example "Payment due within 30 days."
+   */
+  terms: string;
+}
+
+/** Invoices and credit notes. Off unless `enabled`. */
+export interface InvoiceSettingsInput {
+  /** Issue invoices and credit notes. What was confirmed before gets none by itself. */
+  enabled?: boolean;
+  /**
+   * When an invoice is issued: `confirmed`, one for the order, or `shipped`, one for each parcel.
+   * @example "confirmed"
+   */
+  issue?: string;
+  /**
+   * Written before an invoice's number.
+   * @example "INV-"
+   */
+  prefix?: string;
+  /**
+   * Written before a credit note's number.
+   * @example "CN-"
+   */
+  credit_prefix?: string;
+  /** Needed to turn invoices on. */
+  seller?: SellerInput;
+  /**
+   * A sentence printed on every document.
+   * @example "Thank you for your order."
+   */
+  note?: string;
+  /**
+   * Payment terms printed on an invoice.
+   * @example "Payment due within 30 days."
+   */
+  terms?: string;
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -989,6 +1103,8 @@ export interface Settings {
   dispatch: DispatchSettings | null;
   /** How products are searched. */
   search: SearchSettings;
+  /** Invoices and credit notes. */
+  invoices: InvoiceSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -1037,6 +1153,8 @@ export interface SettingsInput {
   dispatch?: DispatchSettingsInput | null;
   /** How products are searched. */
   search?: SearchSettingsInput;
+  /** Invoices and credit notes; left out, they stay as they are. */
+  invoices?: InvoiceSettingsInput | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -5696,6 +5814,20 @@ export interface Return {
   lines: Quantity[];
 }
 
+/** An invoice or credit note of an order (contract section 23b). */
+export interface OrderDocument {
+  id: string;
+  /** `invoice` or `credit_note`. */
+  kind: string;
+  /** The number as printed. */
+  number: string;
+  issued_at: string;
+  /** Null where the caller may not see prices. */
+  gross: Money | null;
+  /** Where to fetch it, with the same headers as the order. */
+  url: string;
+}
+
 /** Where the customer's own item is (contract section 4). */
 export type IntakeStatus = "awaiting_item" | "received" | "in_work" | "ready" | "returned";
 
@@ -5835,6 +5967,8 @@ export interface Order {
   refunds: Refund[];
   shipments: Shipment[];
   returns: Return[];
+  /** Invoices and credit notes, oldest first. */
+  documents: OrderDocument[];
   intakes: Intake[];
   needs: Need[];
   /** The newest one with a provider. */
@@ -6746,6 +6880,54 @@ export interface SalesReport {
   rows: SalesRow[];
   /** The rows added up, one for each currency. */
   totals: SalesRow[];
+}
+
+export interface DocumentRow {
+  /** @example "inv_0123456789abcdef" */
+  id: string;
+  /**
+   * `invoice` or `credit_note`.
+   * @example "invoice"
+   */
+  kind: string;
+  /**
+   * The number as printed; numbers of a kind run without gaps.
+   * @example "INV-00001"
+   */
+  number: string;
+  /** @example "ord_0123456789abcdef" */
+  order_id: string;
+  /** @example "1001" */
+  order_number: string;
+  /** @example "2026-12-23T12:00:00+00:00" */
+  issued_at: string;
+  /**
+   * The company's name, else the buyer's.
+   * @example "Ada Lovelace"
+   */
+  buyer: string;
+  /** @example "GBP" */
+  currency: string;
+  /** Without tax, minor units; positive on a credit note too. */
+  net: number;
+  tax: number;
+  /** With tax. */
+  gross: number;
+  /**
+   * On a credit note, the number of the invoice it corrects.
+   * @example "INV-00001"
+   */
+  corrects: string | null;
+}
+
+export interface DocumentRowList {
+  data: DocumentRow[];
+  page: PageInfo;
+}
+
+/** An order's documents. */
+export interface Issued {
+  documents: DocumentRow[];
 }
 
 /** Every `code` a refusal of this server can carry. */

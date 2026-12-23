@@ -1,0 +1,158 @@
+namespace document
+
+priv fn sold(id: str, quantity: i64, total: i64, tax: i64, rate: i64, cancelled: i64 = 0, discount: i64 = 0) -> Sold {
+    Sold { id: id.clone(), title: id.clone(), quantity, cancelled, total, tax, rate_ppm: rate, discount }
+}
+
+/// Two rates, tax inside the price, delivery taxed: 3 x 33.33 and a reduced 10.50, delivery 6.00.
+priv fn order(cancelled: i64, ledger: i64) -> Facts {
+    Facts {
+        lines: [sold("frame", 3, 10000, 1667, 200000, cancelled, 1000), sold("cloth", 1, 1050, 50, 50000)],
+        delivery: 600, delivery_tax: 100, delivery_rate: 200000, ledger,
+    }
+}
+
+priv fn line(l: Line) -> str {
+    let id: str = l.line_id ?? "-"
+    "${l.kind} $id x${l.quantity} ${l.net}+${l.tax}=${l.gross} @${l.rate_ppm}"
+}
+
+priv fn say(docs: Vec<Doc>) -> str {
+    let out: str = ""
+    for d in docs {
+        out = "$out${d.kind}:"
+        for l in d.lines { out = "$out [${line(l)}]" }
+        out = "$out;"
+    }
+    out
+}
+
+priv fn net_of(docs: Vec<Doc>) -> Sums {
+    let s = Sums { net: 0, tax: 0, gross: 0 }
+    for d in docs {
+        let t = sums(d.lines)
+        let sign: i64 = if d.kind == "invoice" { 1 } else { -1 }
+        s.net += sign * t.net
+        s.tax += sign * t.tax
+        s.gross += sign * t.gross
+    }
+    s
+}
+
+priv fn issue(f: Facts, already: Vec<Doc>) -> Vec<Doc> {
+    let have: Vec<Doc> = already.clone()
+    for d in missing(f, have.clone()) {
+        have.push(Doc { kind: d.kind.clone(), shipment: d.shipment.clone(), lines: d.lines.clone() })
+    }
+    have
+}
+
+test "an invoice has the order's lines and delivery, and a second call adds nothing" {
+    let have = issue(order(0, 11650), [])
+    assert say(have.clone()) == "invoice: [goods frame x3 8333+1667=10000 @200000] [goods cloth x1 1000+50=1050 @50000] [delivery - x0 500+100=600 @200000];"
+    assert missing(order(0, 11650), have).len() == 0u64
+}
+
+test "tax on top of the price comes out the same way" {
+    // 20.00 net at 20% and delivery 5.00 net: the order's totals hold the tax.
+    let f = Facts { lines: [sold("frame", 2, 2400, 400, 200000)], delivery: 600, delivery_tax: 100, delivery_rate: 200000, ledger: 3000 }
+    let t = net_of(issue(f, []))
+    assert t.net == 2500 && t.tax == 500 && t.gross == 3000
+}
+
+test "units taken off are credited as units, pennies as the take-off priced them" {
+    let have = issue(order(0, 11650), [])
+    // One of three: 100.00 * 1 / 3 = 33.33.
+    have = issue(order(1, 8317), have)
+    assert say([Doc { kind: have[1].kind.clone(), lines: have[1].lines.clone() }]) == "credit_note: [goods frame x1 2778+555=3333 @200000];"
+    have = issue(order(2, 4984), have)
+    assert net_of(have.clone()).gross == 4984
+    have = issue(order(3, 1650), have)
+    let t = net_of(have.clone())
+    // Cloth and delivery stay, with exactly their tax.
+    assert t.gross == 1650 && t.tax == 150 && t.net == 1500
+}
+
+test "less given off than the units cost is shared over them" {
+    let have = issue(order(1, 10650), issue(order(0, 11650), []))
+    let note = have[1].lines.clone()
+    assert note.len() == 1u64 && note[0].quantity == 1 && note[0].gross == 1000 && note[0].net + note[0].tax == 1000
+}
+
+test "a plain amount is split over the rates, then the rest of all comes to nothing" {
+    let have = issue(order(0, 11650), [])
+    have = issue(order(0, 10649), have)
+    let t = sums(have[1].lines)
+    assert t.gross == 1001 && t.net + t.tax == 1001
+    assert have[1].lines.len() == 2u64
+    have = issue(order(0, 0), have)
+    let all = net_of(have.clone())
+    assert all.gross == 0 && all.tax == 0 && all.net == 0
+    // Each rate on its own, too.
+    let left: Vec<Line> = []
+    for d in have {
+        for l in d.lines {
+            if l.rate_ppm == 50000 { left.push(if d.kind == "invoice" { l.clone() } else { negated(l.clone()) }) }
+        }
+    }
+    let low = sums(left)
+    assert low.gross == 0 && low.tax == 0
+}
+
+priv fn negated(l: Line) -> Line {
+    Line { kind: l.kind.clone(), net: 0 - l.net, tax: 0 - l.tax, rate_ppm: l.rate_ppm, gross: 0 - l.gross }
+}
+
+test "by lines, then an amount, then all the rest" {
+    let have = issue(order(0, 11650), [])
+    have = issue(order(1, 8317), have)
+    have = issue(order(1, 7317), have)
+    have = issue(order(1, 0), have)
+    assert have.len() == 4u64
+    let t = net_of(have.clone())
+    assert t.gross == 0 && t.tax == 0 && t.net == 0
+}
+
+test "what was taken before the invoice is made is invoiced and credited" {
+    let have = issue(order(1, 8317), [])
+    assert have.len() == 2u64 && net_of(have.clone()).gross == 8317
+}
+
+test "without an invoice nothing is credited, and none is made when not asked" {
+    assert missing(order(0, 0), [], false).len() == 0u64
+    let have = issue(order(0, 11650), [])
+    assert missing(order(0, 0), have, false).len() == 1u64
+}
+
+priv fn shipped(cancelled: i64, ledger: i64, shipments: Vec<Sent>) -> Facts {
+    let f = order(cancelled, ledger)
+    Facts { lines: f.lines, delivery: 600, delivery_tax: 100, delivery_rate: 200000, ledger, by_shipment: true, shipments: shipments.clone() }
+}
+
+priv fn parcel(id: str, line: str, units: i64) -> Sent { Sent { id: id.clone(), lines: [(line.clone(), units)] } }
+
+test "a shipment invoices its units, delivery on the first, the last the pennies come out" {
+    let have = issue(shipped(0, 11650, [parcel("a", "frame", 1)]), [])
+    assert say(have.clone()) == "invoice: [goods frame x1 2778+556=3334 @200000] [delivery - x0 500+100=600 @200000];"
+    let two: Vec<Sent> = [parcel("a", "frame", 1), parcel("b", "frame", 2), parcel("c", "cloth", 1)]
+    have = issue(shipped(0, 11650, two), have)
+    assert have.len() == 3u64
+    let t = net_of(have.clone())
+    assert t.gross == 11650 && t.tax == 1817
+}
+
+test "units taken off before they ship are never invoiced nor credited" {
+    let have = issue(shipped(0, 11650, [parcel("a", "frame", 2)]), [])
+    have = issue(shipped(1, 8317, [parcel("a", "frame", 2)]), have)
+    assert have.len() == 1u64
+    have = issue(shipped(1, 8317, [parcel("a", "frame", 2), parcel("b", "cloth", 1)]), have)
+    assert have.len() == 2u64 && net_of(have.clone()).gross == 8317
+}
+
+test "an amount given back after the first parcel credits it, and the later invoice still adds up" {
+    let have = issue(shipped(0, 11650, [parcel("a", "frame", 1)]), [])
+    have = issue(shipped(0, 11150, [parcel("a", "frame", 1)]), have)
+    assert have.len() == 2u64 && sums(have[1].lines).gross == 500
+    have = issue(shipped(0, 11150, [parcel("a", "frame", 1), parcel("b", "frame", 2), parcel("c", "cloth", 1)]), have)
+    assert net_of(have.clone()).gross == 11150
+}

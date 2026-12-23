@@ -1,0 +1,76 @@
+/// `settings.invoices` (contract section 23b).
+namespace document
+
+/// Who sells, as every document says it.
+@derive(std.Json, kit.Shape)
+pub struct Seller {
+    /// The legal name of the business.
+    @kit.Shape(example: "Example Shop Ltd")
+    pub name: str = "",
+    /// The registered or business address, a line each.
+    @kit.Shape(example: "1 Example Street\nLondon\nEC1A 1AA\nUnited Kingdom")
+    pub address: str = "",
+    /// The VAT number, when the business is registered for VAT.
+    @kit.Shape(example: "GB123456789")
+    pub vat_number: str = "",
+    /// The company registration number.
+    @kit.Shape(example: "01234567")
+    pub registration_number: str = "",
+}
+
+/// Invoices and credit notes. Off unless `enabled`.
+@derive(std.Json, kit.Shape)
+pub struct InvoiceSettings {
+    /// Issue invoices and credit notes. What was confirmed before gets none by itself.
+    pub enabled: bool = false,
+    /// When an invoice is issued: `confirmed`, one for the order, or `shipped`, one for each parcel.
+    @kit.Shape(example: "confirmed")
+    pub issue: str = "confirmed",
+    /// Written before an invoice's number.
+    @kit.Shape(example: "INV-")
+    pub prefix: str = "INV-",
+    /// Written before a credit note's number.
+    @kit.Shape(example: "CN-")
+    pub credit_prefix: str = "CN-",
+    /// Needed to turn invoices on.
+    pub seller: Seller = Seller {},
+    /// A sentence printed on every document.
+    @kit.Shape(example: "Thank you for your order.")
+    pub note: str = "",
+    /// Payment terms printed on an invoice.
+    @kit.Shape(example: "Payment due within 30 days.")
+    pub terms: str = "",
+}
+
+pub fn settings_of(text: str) -> InvoiceSettings {
+    try { std.json.decode<InvoiceSettings>(text)? } catch { _ => InvoiceSettings {} }
+}
+
+/// What is wrong with settings that are sent.
+pub fn settings_faults(s: InvoiceSettings) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if s.issue != "confirmed" && s.issue != "shipped" {
+        faults.push(kit.field_error("invoices.issue", "invalid", "Use confirmed or shipped."))
+    }
+    if s.prefix.len() > 12u64 { faults.push(kit.field_error("invoices.prefix", "too_long", "Use 12 characters at most.")) }
+    if s.credit_prefix.len() > 12u64 {
+        faults.push(kit.field_error("invoices.credit_prefix", "too_long", "Use 12 characters at most."))
+    }
+    if s.enabled {
+        if s.seller.name.len() == 0u64 { faults.push(kit.field_error("invoices.seller.name", "required", "Say who sells.")) }
+        if s.seller.address.len() == 0u64 {
+            faults.push(kit.field_error("invoices.seller.address", "required", "Give the seller's address."))
+        }
+    }
+    faults
+}
+
+/// Before invoices are switched on: the orders confirmed so far get none by themselves. Call it
+/// before the settings are saved.
+pub fn before_switching(store: str, on: bool) needs { sql.Db } fails { sql.Error } {
+    if !on { return }
+    let was = sql"select coalesce(settings->'invoices'->>'enabled', 'false') = 'true' from store where id = $store".scalar<bool>()?
+    if was { return }
+    let _ = sql"insert into invoice_skip (store_id, order_id) select store_id, id from orders
+        where store_id = $store and status in ('confirmed', 'completed') on conflict do nothing".exec()?
+}

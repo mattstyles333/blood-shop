@@ -207,6 +207,7 @@ priv struct SettingsRow {
     private_on_delete: str,
     dispatch: Option<str>,
     search: str,
+    invoices: str,
 }
 
 pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sql.Error } {
@@ -217,7 +218,8 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
             case when jsonb_typeof(settings->'private_retention_days') = 'number'
                 then (settings->>'private_retention_days')::numeric::bigint else 730 end as private_retention_days,
             coalesce(settings->>'private_on_delete', 'keep') as private_on_delete,
-            (settings->'dispatch')::text as dispatch, coalesce(settings->'search', '{}')::text as search
+            (settings->'dispatch')::text as dispatch, coalesce(settings->'search', '{}')::text as search,
+            coalesce(settings->'invoices', '{}')::text as invoices
         from store where id = $store".query_opt<SettingsRow>()?
     let .Some(r) = row else { return .None }
     .Some(Settings {
@@ -231,6 +233,7 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
         private_retention_days: r.private_retention_days,
         private_on_delete: r.private_on_delete.clone(),
         search: search_of(r.search),
+        invoices: document.settings_of(r.invoices),
         dispatch: match r.dispatch {
             .Some(text) => dispatch_of(text),
             .None => .None,
@@ -250,6 +253,7 @@ priv struct Stored {
     private_on_delete: str,
     dispatch: Option<DispatchSettings>,
     search: SearchSettings,
+    invoices: Option<document.InvoiceSettings> = .None,
 }
 
 pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { sql.Error } {
@@ -263,6 +267,7 @@ pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { 
         private_on_delete: input.private_on_delete.clone(),
         dispatch: input.dispatch.clone(),
         search: input.search.clone(),
+        invoices: input.invoices.clone(),
     }
     let settings = kit.json(std.json.encode(held))
     let zone: str = (input.timezone ?? "").clone()
