@@ -897,6 +897,16 @@ export interface Shop {
      */
     ship(id: string, body: ShipInput, options?: CallOptions): Promise<Order>;
     /**
+     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing.
+     *
+     * `POST /v1/admin/orders/{id}/shipments/{shipment}/deliver`. Needs the secret key.
+     * @param id the order.
+     * @param shipment the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    deliver(id: string, shipment: string, options?: CallOptions): Promise<Order>;
+    /**
      * Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
      *
      * `POST /v1/admin/orders/{id}/intake`. Needs the secret key.
@@ -2358,6 +2368,8 @@ export interface Shop {
     list(query?: {
       /** `queued`, `sent`, `failed` or `skipped`; left out, all. */
       status?: string;
+      /** only those of the last so many days, 1 to 365; left out, all. */
+      days?: number;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
@@ -2809,6 +2821,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
+    deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/deliver","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
     waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},

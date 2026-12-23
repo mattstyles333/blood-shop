@@ -133,6 +133,8 @@ export interface Brand {
   muted: string;
   paper: string;
   wash: string;
+  /** Behind product pictures; empty for the wash. */
+  picture_bg: string;
   line: string;
   edge: string;
   head_bg: string;
@@ -186,10 +188,19 @@ export interface Policy {
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
 
-/** What delivery costs in a market's own currency, before there is an address. */
+/**
+ * What delivery costs in a market's own currency, before there is an address. Null in a market
+ * whose prices a visitor may not see.
+ */
 export interface MarketDelivery {
   /** The cheapest rate to any of the market's countries. */
   from: Money;
+  /**
+   * Days in transit of that cheapest rate, after dispatch; null when the shop gave none. Say no
+   * time for a product made to order or one sent in first.
+   */
+  min_days: number | null;
+  max_days: number | null;
   /** The lowest basket at which a rate becomes free. Null: none does. */
   free_from: Money | null;
 }
@@ -419,6 +430,11 @@ export interface BrandSettings {
    */
   wash: string | null;
   /**
+   * Behind product pictures, which are often photographed on white; the wash when not said.
+   * @example "#ffffff"
+   */
+  picture_bg: string | null;
+  /**
    * Dividing lines.
    * @example "#d5d1c9"
    */
@@ -493,6 +509,11 @@ export interface BrandSettingsInput {
    */
   wash?: string | null;
   /**
+   * Behind product pictures, which are often photographed on white; the wash when not said.
+   * @example "#ffffff"
+   */
+  picture_bg?: string | null;
+  /**
    * Dividing lines.
    * @example "#d5d1c9"
    */
@@ -529,6 +550,9 @@ export interface BrandSettingsInput {
   case_head?: HeadCase | null;
 }
 
+/** Whose order page a shopper is sent to after paying. */
+export type OrderPage = "hosted" | "own";
+
 /** What a storefront says differently from the store's settings, field by field. */
 export interface StorefrontSettings {
   /** @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"} */
@@ -544,6 +568,11 @@ export interface StorefrontSettings {
    * @example {"enabled":true}
    */
   checkout: JsonValue;
+  /**
+   * `hosted` when not said: the hosted checkout shows its own order page.
+   * @example "own"
+   */
+  order_page: OrderPage | null;
 }
 
 /** What a storefront says differently from the store's settings, field by field. */
@@ -561,6 +590,11 @@ export interface StorefrontSettingsInput {
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
+  /**
+   * `hosted` when not said: the hosted checkout shows its own order page.
+   * @example "own"
+   */
+  order_page?: OrderPage | null;
 }
 
 /** One site or channel of the store. */
@@ -5470,6 +5504,12 @@ export interface DeliveryFrom {
   amount: Money | null;
   /** ISO 3166 alpha-2. */
   country: string;
+  /**
+   * Days in transit of that rate, after dispatch. Null when the shop gave none, and while the
+   * basket holds something made to order or sent in first: then promise no time.
+   */
+  min_days: number | null;
+  max_days: number | null;
 }
 
 /** The unpaid order a cart is waiting on; the cart then shows its lines and sums (contract section 19). */
@@ -5753,6 +5793,39 @@ export interface CartLinePatch {
   version?: number | null;
 }
 
+/** The file behind a row of kind `file`. */
+export interface AnswerFile {
+  /** @example "rx.jpg" */
+  name: string;
+  /**
+   * Where the signed-in customer downloads it; `null` for a guest.
+   * @example "/v1/me/files/file_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  url: string | null;
+}
+
+/** One entered value, ready to draw, in the reply's language. Show it as it is. */
+export interface AnswerRow {
+  /**
+   * Step id.
+   * @example "rx"
+   */
+  step: string;
+  /** @example "SPH" */
+  label: string;
+  /**
+   * `text`, `choice`, `pair` (`right` and `left`), `file` or `later` (to be sent later).
+   * @example "pair"
+   */
+  kind: string;
+  value: string | null;
+  /** @example "−1.25" */
+  right: string | null;
+  /** @example "−1.00" */
+  left: string | null;
+  file: AnswerFile | null;
+}
+
 /**
  * Everything entered for one line, private values included (`carts.line_answers`,
  * `orders.line_answers`).
@@ -5770,6 +5843,8 @@ export interface LineAnswers {
    * @example "rx"
    */
   purged: string[];
+  /** What was entered, ready to draw, in the document's order. */
+  rows: AnswerRow[];
 }
 
 /** What `carts.request_approval` takes. */

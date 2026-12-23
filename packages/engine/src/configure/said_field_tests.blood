@@ -1,0 +1,43 @@
+/// A refusal says which field it is about, and its problem carries that field's path.
+namespace engine.configure
+
+priv fn told(answers: str) -> Vec<str> {
+    let text: str = "{\"steps\":[{\"id\":\"rx\",\"label\":\"Your prescription\",\"kind\":\"form\",\"preset\":\"optical_rx\",\"required\":true,\"may_defer\":true,\"pd\":\"none\",\"add\":false,\"prism\":false}]}"
+    let doc: Doc = try { parse(text)? } catch { DocFault { .. } => { assert false
+        return [] } }
+    let given: std.json.Value = try { std.json.Value.parse(answers)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let facts: engine.ProductFacts = engine.ProductFacts.new("GBP", .Some(.Amount(100)))
+    let made: engine.Configuration = configure(doc, engine.ConfiguratorLimits.new(), facts, engine.PriceMap.new(), given)
+    let out: Vec<str> = []
+    for p in made.problems {
+        if p.code == "unpriced" { continue }
+        out.push("${p.field ?? ""} ${p.message}")
+    }
+    out
+}
+
+test "nothing filled says what is missing and marks each required field" {
+    assert told("{}") == [
+        "answers.rx Your prescription: enter the values for both eyes, or choose to send it later.",
+        "answers.rx.right_sphere Right eye, SPH: enter a value.",
+        "answers.rx.left_sphere Left eye, SPH: enter a value.",
+    ]
+    assert told("{\"rx\":{}}") == told("{}")
+}
+
+test "a wrong number names the eye, the field and what it takes" {
+    assert told("{\"rx\":{\"right_sphere\":\"abc\",\"left_sphere\":25}}") == [
+        "answers.rx.right_sphere Right eye, SPH: enter a number.",
+        "answers.rx.left_sphere Left eye, SPH: between -20.00 and +20.00, in steps of 0.25.",
+    ]
+}
+
+test "a choice with every option still ruled out is not shown, and is asked for only once" {
+    let text: str = "{\"steps\":[{\"id\":\"use\",\"label\":\"Lens type\",\"kind\":\"choice\",\"required\":true,\"options\":[{\"id\":\"d\",\"label\":\"D\"}]},{\"id\":\"design\",\"label\":\"Lens design\",\"kind\":\"choice\",\"required\":true,\"options\":[{\"id\":\"a\",\"label\":\"A\",\"when\":{\"in\":[\"use\",[\"d\"]]}}]}]}"
+    let doc: Doc = try { parse(text)? } catch { DocFault { .. } => { assert false
+        return } }
+    let made: engine.Configuration = configure(doc, engine.ConfiguratorLimits.new(), engine.ProductFacts.new("GBP", .Some(.Amount(100))), engine.PriceMap.new(), std.json.Value.Null)
+    assert made.visible_steps == ["use"]
+    assert !made.complete
+    assert made.problems.len() == 1u64 && made.problems[0].message == "Lens type: choose one."
+}

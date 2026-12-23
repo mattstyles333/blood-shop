@@ -253,6 +253,12 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
             let _ = sql"update return_request set noted_on_account = noted_on_account + $amount
                 where store_id = $store and id = ${ask.return_id}".exec()?
         }
+        // Units taken off have their own mail.
+        if ask.money && to == "account" && !lines && amount > 0 {
+            let entry = sql"select id from money_entry where store_id = $store and order_id = $order and kind = 'credit_note'
+                and created_at = now() order by id desc limit 1".scalar<str>()?
+            tell_buyer(store, order, mail.Kind.AccountCredited, entry)?
+        }
         after_ledger(store, order, !ask.more)?
         return "noted $amount ${o.currency}"
     }
