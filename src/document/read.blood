@@ -3,6 +3,7 @@ namespace document
 
 @derive(sql.Row)
 priv struct Holder {
+    market_code: str,
     customer_id: Option<str>,
     company_id: Option<str>,
 }
@@ -16,6 +17,7 @@ priv struct Stored {
     due: str,
     corrects: str,
     currency: str,
+    gross: i64,
     locale: str,
     lines: str,
     taxes: str,
@@ -36,7 +38,7 @@ priv fn printed(store: str, order: str, document: str, zone: str) -> Option<Prin
             coalesce(shop_time(i.due_at, ${zone}), '') as due,
             coalesce((select c.series || lpad(c.number::text, greatest(5, length(c.number::text)), '0') from invoice c
                 where c.store_id = i.store_id and c.id = i.corrects_id), '') as corrects,
-            i.currency, i.locale, i.lines::text as lines, i.taxes::text as taxes, i.seller::text as seller,
+            i.currency, i.gross, i.locale, i.lines::text as lines, i.taxes::text as taxes, i.seller::text as seller,
             i.buyer::text as buyer, coalesce(i.tax_note = 'tax_exempt', false) as tax_exempt
         from invoice i where i.store_id = $store and i.order_id = $order and i.id = $document".query_opt<Stored>()?
     let .Some(d) = found else { return .None }
@@ -44,10 +46,17 @@ priv fn printed(store: str, order: str, document: str, zone: str) -> Option<Prin
     if d.kind == "invoice" {
         for r in sql"select p.provider, sum(m.amount)::bigint as amount from money_entry m
             join payment p on p.store_id = m.store_id and p.id = m.payment_id
-            where m.store_id = $store and m.order_id = $order and m.kind = 'payment' and m.currency = ${d.currency}
+            join invoice i on i.store_id = m.store_id and i.order_id = m.order_id and i.id = $document
+            join orders o on o.store_id = i.store_id and o.id = i.order_id and o.total = i.gross
+            where m.store_id = $store and m.order_id = $order and m.kind = 'payment' and m.currency = i.currency
+                and m.created_at <= i.issued_at
             group by p.provider order by p.provider".query_as<Paid>()? {
             paid.push((r.provider.clone(), r.amount))
         }
+        // Part of the money, or more than the total, says nothing true about this invoice.
+        let sum: i64 = 0
+        for (_, amount) in paid { sum += amount }
+        if sum != d.gross { paid = [] }
     }
     let lines: Vec<Line> = lines_of(d.lines)?
     let taxes: Vec<TaxSum> = try { std.json.decode<Vec<TaxSum>>(d.taxes)? } catch { _ => fail sql.Error.Decode }
@@ -64,12 +73,18 @@ pub layer DocumentsApi.Live: DocumentsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, st
     fn documents_get(req: http.Request, id: str, document: str) -> http.Response fails { http.Answered } {
         let store = kit.need_store()?
         let holder = try {
-            sql"select customer_id, company_id from orders where store_id = $store and id = $id".query_opt<Holder>()?
+            sql"select market_code, customer_id, company_id from orders where store_id = $store and id = $id".query_opt<Holder>()?
         } catch {
             e => fail kit.db_error(e),
         }
         let .Some(h) = holder else { fail kit.not_found() }
         kit.need_open(kit.Holder.Order, .Some(id.clone()), h.customer_id.clone(), h.company_id.clone())?
+        // A document is all amounts: who may not see the order's prices does not get it.
+        let who = kit.Ctx.caller()
+        let access = try { order.price_access_of(store, h.market_code)? } catch { e => fail kit.db_error(e) }
+        if !price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_)) {
+            fail kit.refuse("sign_in_required", "Sign in to see the prices of this order.")
+        }
         let zone = kit.Ctx.zone()
         let found = try { printed(store, id, document, zone)? } catch { e => fail kit.db_error(e) }
         let .Some(p) = found else { fail kit.not_found() }

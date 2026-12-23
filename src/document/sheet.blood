@@ -97,6 +97,25 @@ priv fn filled(mut out: Vec<(str, str)>, label: str, value: str) {
     if value != "" { out.push((label.clone(), value.clone())) }
 }
 
+/// An amount as the shopper reads it. A currency whose sign the PDF's faces lack is written with
+/// its code, so no amount is left without its currency.
+pub fn amount_text(amount: i64, currency: str, locale: str) -> str {
+    let shown: str = engine.money_display(amount, currency, locale)
+    let (_, lost) = encoded(shown)
+    if !lost { return shown }
+    let digits: i64 = try { engine.currency_decimals(currency)? } catch { _ => 2 }
+    let scale: i64 = 1
+    for _ in 0..digits { scale *= 10 }
+    let size: i64 = if amount < 0 { -amount } else { amount }
+    let number: str = "${size / scale}"
+    if digits > 0 {
+        let part: str = "${scale + size % scale}"
+        number.push(engine.decimal_mark(locale))
+        number.push(part[1u64..part.len()])
+    }
+    if amount < 0 { "-$number $currency" } else { "$number $currency" }
+}
+
 pub fn sheet(p: Printed) -> Sheet {
     let locale: str = p.locale.clone()
     let language = language_of(locale)
@@ -141,29 +160,29 @@ pub fn sheet(p: Printed) -> Sheet {
         }
         let detail: str = if l.sku is .Some(s) { s.clone() } else { "" }
         if l.discount > 0 {
-            let said: str = "${word(locale, "discount_included")} ${engine.money_display(l.discount, currency, locale)}"
+            let said: str = "${word(locale, "discount_included")} ${amount_text(l.discount, currency, locale)}"
             detail = if detail == "" { said } else { "$detail · $said" }
         }
         let units: bool = l.quantity > 0
-        let unit: str = if units { engine.money_display((l.net * 2 + l.quantity) / (l.quantity * 2), currency, locale) } else { "" }
+        let unit: str = if units { amount_text((l.net * 2 + l.quantity) / (l.quantity * 2), currency, locale) } else { "" }
         let count: str = if units { "${l.quantity}" } else { "" }
-        rows.push(Row { title, detail, cells: [count, unit, rate_text(l.rate_ppm, language), engine.money_display(l.net, currency, locale), engine.money_display(l.tax, currency, locale), engine.money_display(l.gross, currency, locale)] })
+        rows.push(Row { title, detail, cells: [count, unit, rate_text(l.rate_ppm, language), amount_text(l.net, currency, locale), amount_text(l.tax, currency, locale), amount_text(l.gross, currency, locale)] })
     }
 
     let taxes: Vec<Vec<str>> = [[word(locale, "tax_summary"), word(locale, "net"), word(locale, "tax"), word(locale, "total")]]
     for t in p.taxes {
-        taxes.push(["${t.name} ${rate_text(t.rate_ppm, language)}", engine.money_display(t.net, currency, locale), engine.money_display(t.tax, currency, locale), engine.money_display(t.gross, currency, locale)])
+        taxes.push(["${t.name} ${rate_text(t.rate_ppm, language)}", amount_text(t.net, currency, locale), amount_text(t.tax, currency, locale), amount_text(t.gross, currency, locale)])
     }
     let sum = sums(p.lines)
     let totals: Vec<(str, str)> = [
-        (word(locale, "net"), engine.money_display(sum.net, currency, locale)),
-        (word(locale, "tax"), engine.money_display(sum.tax, currency, locale)),
-        (word(locale, if credit { "total_credited" } else { "total" }), engine.money_display(sum.gross, currency, locale)),
+        (word(locale, "net"), amount_text(sum.net, currency, locale)),
+        (word(locale, "tax"), amount_text(sum.tax, currency, locale)),
+        (word(locale, if credit { "total_credited" } else { "total" }), amount_text(sum.gross, currency, locale)),
     ]
     let payments: Vec<(str, str)> = []
     for (provider, amount) in p.paid {
         let key: str = if provider == "store_credit" { "store_credit" } else if provider == "manual" { "paid_manual" } else { "paid_online" }
-        payments.push((word(locale, key), engine.money_display(amount, currency, locale)))
+        payments.push((word(locale, key), amount_text(amount, currency, locale)))
     }
     let notes: Vec<str> = []
     if p.tax_exempt { notes.push(word(locale, "tax_exempt")) }

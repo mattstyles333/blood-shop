@@ -579,13 +579,15 @@ password is made once and is not a setting.
 Off until you set them: `PUT /v1/admin/settings` with `invoices` (`enabled`, `issue`, `prefix`,
 `credit_prefix`, `seller`, `note`, `terms`). `seller.name` and `seller.address` are needed to
 switch them on. An order confirmed before that gets no document by itself; `POST
-/v1/admin/orders/{id}/documents` issues it. A document never changes: a refund adds a credit note.
+/v1/admin/orders/{id}/documents` issues it. A document never changes: a refund adds a credit note. "Paid by" is printed when the invoice is
+for the whole order and was paid in full when it was issued.
 
 Each order lists its `documents`. `GET /v1/orders/{id}/documents/{document}` gives a PDF, or a
 page to print with `Accept: text/html`, to whoever may read the order. Both are in the order's
 language (`en`, `fr`, `de`). The PDF uses the built-in Helvetica faces, which hold Western European
-letters: other Latin letters lose their marks (`Łódź` is written `Lódz`), letters of other scripts
-(Greek, Cyrillic, Chinese) become `?` and the PDF says so. The print page shows every letter.
+letters: most Central European letters lose their marks (`Łódź` is written `Lódz`); letters it
+cannot reduce (Vietnamese `ạ`, Greek, Cyrillic, Chinese) become `?` and the PDF says so. A currency
+whose sign it lacks is written with its code. The print page shows every letter.
 
 What a seller normally has to have on an invoice (a summary, not tax advice: check yours with an
 accountant):
