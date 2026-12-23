@@ -5197,6 +5197,8 @@ export interface Line {
   answers: JsonValue;
   /** Steps of a repeated line to ask about again: "still the same?". Set on a cart only. */
   check: string[];
+  /** The lead time the line was sold with. Set on an order only. */
+  lead_days: LeadRange | null;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
   max_quantity: number | null;
   /** A custom line's page. */
@@ -5701,7 +5703,7 @@ export interface Return {
 }
 
 /** Where the customer's own item is (contract section 4). */
-export type IntakeStatus = "awaiting_item" | "received" | "in_work" | "ready" | "returned";
+export type IntakeStatus = "awaiting_item" | "on_its_way" | "received" | "in_work" | "ready" | "returned";
 
 /** The customer's own item sent in for work (contract section 19). */
 export interface Intake {
@@ -5845,6 +5847,8 @@ export interface Order {
   payment: Payment | null;
   payment_methods: PaymentMethod[];
   payment_setup: PaymentSetup[];
+  /** The date it should leave the shop; absent while something is awaited. */
+  expected_dispatch: string | null;
 }
 
 export interface OrderList {
