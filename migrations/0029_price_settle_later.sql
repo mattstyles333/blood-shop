@@ -11,6 +11,8 @@ SET LOCAL lock_timeout = '5s';
 -- price_from is worked out from other tables: empty it and do all again.
 TRUNCATE price_from;
 ALTER TABLE price_from ADD COLUMN lists text[] NOT NULL DEFAULT '{}';
+-- The product's key already names the store, and checking both for every row is slow.
+ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;
 
 -- `what` is a price list's ID, or '' for every product. `after` is the last product ID done.
 CREATE TABLE price_stale_list (

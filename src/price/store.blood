@@ -79,38 +79,57 @@ pub fn release(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.E
 
 @derive(std.Json)
 priv struct LaterRead {
-    what: str,
+    whats: Vec<str>,
     after: str,
+    /// Where the next marks behind these stand, or '' when there are none.
+    next: str,
 }
 
 /// How many products one round of a marked list or store looks at.
 priv const LOOK_AT: i64 = 2000
 
-/// Marks the next chunk of products of one marked list or store. Returns how many it looked at,
-/// one more for the mark it finished, or 0 when there is none to do. The caller holds the lock.
+/// Marks the next chunk of products of the marked lists or store. Lists standing at the same
+/// product go together, so a product priced in many of them is worked out once. Returns how many
+/// products it looked at, plus the marks it finished; 0 when there is nothing to do. The caller
+/// holds the lock.
 pub fn mark_chunk(store: str) -> u64 needs { sql.Db } fails { sql.Error } {
-    let found = sql"select json_build_object('what', what, 'after', after)::text from price_stale_list
-        where store_id = $store order by what limit 1 for update skip locked".scalar_opt<str>()?
+    let found = sql"with first as (select min(after) as after from price_stale_list where store_id = $store)
+        select json_build_object('whats', json_agg(l.what), 'after', l.after, 'next', coalesce((select min(after)
+                from price_stale_list where store_id = $store and after > l.after), ''))::text
+            from price_stale_list l join first on first.after = l.after
+            where l.store_id = $store group by l.after".scalar_opt<str>()?
     let .Some(text) = found else { return 0u64 }
     let later = decoded<LaterRead>(text)?
-    let what = later.what.clone()
+    let whats = std.json.encode(later.whats)
     let after = later.after.clone()
+    let next = later.next.clone()
     let look = LOOK_AT
+    // Stops where the marks behind stand, so the two go on together.
     let chunk = decoded<Vec<str>>(sql"select coalesce(json_agg(id order by id), '[]')::text from (
-            select id from product where store_id = $store and id > $after order by id limit $look) x".scalar<str>()?)?
+            select id from product where store_id = $store and id > $after and ($next = '' or id <= $next)
+                order by id limit $look) x".scalar<str>()?)?
     if chunk.len() == 0u64 {
-        let _ = sql"delete from price_stale_list where store_id = $store and what = $what".exec()?
-        return 1u64
+        if next.len() == 0u64 {
+            let _ = sql"delete from price_stale_list where store_id = $store
+                and what = any(array(select jsonb_array_elements_text(${whats}::jsonb)))".exec()?
+        } else {
+            let _ = sql"update price_stale_list set after = $next where store_id = $store
+                and what = any(array(select jsonb_array_elements_text(${whats}::jsonb)))".exec()?
+        }
+        return later.whats.len()
     }
     let ids = std.json.encode(chunk)
-    let _ = sql"select price_mark(array_agg($store::text), array_agg(c.id))::text
-        from jsonb_array_elements_text(${ids}::jsonb) c(id)
-        where $what = '' or exists (select 1 from variant v join price x on x.store_id = v.store_id and x.variant_id = v.id
-                where v.store_id = $store and v.product_id = c.id and x.price_list_id = $what)
+    let all = later.whats.contains("")
+    let _ = sql"with w as materialized (select array(select jsonb_array_elements_text(${whats}::jsonb)) as lists)
+        select price_mark(array_agg($store::text), array_agg(c.id))::text
+        from jsonb_array_elements_text(${ids}::jsonb) c(id), w
+        where $all or exists (select 1 from variant v join price x on x.store_id = v.store_id and x.variant_id = v.id
+                where v.store_id = $store and v.product_id = c.id and x.price_list_id = any(w.lists))
             or exists (select 1 from product p join config_price x on x.store_id = p.store_id and x.configurator_id = p.configurator_id
-                where p.store_id = $store and p.id = c.id and x.price_list_id = $what)".scalar_opt<str>()?
+                where p.store_id = $store and p.id = c.id and x.price_list_id = any(w.lists))".scalar_opt<str>()?
     let last = chunk[chunk.len() - 1u64].clone()
-    let _ = sql"update price_stale_list set after = $last where store_id = $store and what = $what".exec()?
+    let _ = sql"update price_stale_list set after = $last where store_id = $store
+        and what = any(array(select jsonb_array_elements_text(${whats}::jsonb)))".exec()?
     chunk.len()
 }
 

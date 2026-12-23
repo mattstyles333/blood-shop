@@ -12,6 +12,8 @@ priv const JOB_CALCULATIONS: u64 = 1000u64
 priv const JOB_US: i64 = 5000000
 priv const WRITE_BATCH: i64 = 32
 priv const JOB_BATCH: i64 = 100
+/// The products the job writes in one transaction.
+priv const WRITE_AT_ONCE: u64 = 20u64
 
 /// Take this first in a transaction that writes anything a price depends on (a product, variant,
 /// configurator, currency): it keeps two such writers from blocking each other.
@@ -66,16 +68,25 @@ pub fn settle_pending() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error
     // Read and worked out with no transaction open. A price written meanwhile marks its product
     // again, which ends the claim, so what was worked out from the old one is thrown away.
     let outcome = work_out(store, ids, Allowed { calculations: JOB_CALCULATIONS, until: clock_us()? + JOB_US, over_is_failure: true })?
-    let tx = sql.Db.begin(sql.TxMode.Immediate)?
-    let done = false
-    defer {
-        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    // Written a few products at a time: a write marking one of them waits for its row.
+    let from: u64 = 0u64
+    while from < claims.len() {
+        let some: Vec<Claim> = []
+        for i in from..(if from + WRITE_AT_ONCE < claims.len() { from + WRITE_AT_ONCE } else { claims.len() }) {
+            some.push(Claim { product_id: claims[i].product_id.clone(), until: claims[i].until.clone() })
+        }
+        from += WRITE_AT_ONCE
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        let done = false
+        defer {
+            if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        provide { sql.InTx(tx) } {
+            keep(store, some, outcome)?
+        }
+        sql.Db.commit(tx)?
+        done = true
     }
-    provide { sql.InTx(tx) } {
-        keep(store, claims, outcome)?
-    }
-    sql.Db.commit(tx)?
-    done = true
     claims.len()
 }
 
