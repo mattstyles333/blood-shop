@@ -11,7 +11,9 @@ none, like a blank.
 {"rx":{"right_sphere":-1,"right_cylinder":-0.5,"right_axis":0,"right_add":0,"left_sphere":-1}}
 ```
 
-is checked and stored as a right axis of `180` and no ADD.
+is checked as a right axis of `180` and no ADD, and stored so by a caller that stores
+`normalize_answers`. A prism `0` with a base is refused on purpose: dropping the base in silence
+could lose what somebody meant.
 
 ## Asking for ADD and prism only when they apply
 
@@ -31,6 +33,13 @@ waiting for staff.
 What reads such a field waits with it: a later step whose `when` reads it is not shown yet (an answer
 to it is refused as `not_applicable`), and a line with no `line_total` has no final price lines.
 
+Read `hidden_fields` before a field's `required`: a hidden field is not asked, whatever that says.
+
+## What an order keeps
+
+A cart keeps everything typed. An order is placed with `counted_answers`, which drops hidden fields,
+steps that are not asked and a side not in the job.
+
 ## Two prisms for one eye
 
 `"second_prism":true` adds `right_prism_2` with `right_base_2`, and the same for the left, asked
@@ -40,6 +49,9 @@ refused (`same_axis`).
 ```json
 {"id":"rx","kind":"form","label":"Prescription","preset":"optical_rx","second_prism":true}
 ```
+
+A second prism without a first is refused. A product limit on `right_prism` does not cap
+`right_prism_2`: limit both.
 
 ## A PD asked for after ordering
 

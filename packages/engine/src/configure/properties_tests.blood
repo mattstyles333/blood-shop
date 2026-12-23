@@ -390,12 +390,19 @@ fn answers_of(mut t: Dice, s: Shape) -> Case {
     Case { keys: keys, values: values }
 }
 
-fn evaluate(doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, case: Case) -> engine.Configuration {
-    let parsed: std.json.Value = try { std.json.Value.parse(text_of_case(case))? } catch { std.json.Bad { .. } => std.json.Value.Null }
+fn parsed_case(case: Case) -> std.json.Value {
+    try { std.json.Value.parse(text_of_case(case))? } catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+fn case_facts() -> engine.ProductFacts {
     let facts: engine.ProductFacts = engine.ProductFacts.new("GBP", .Some(.Amount(100)))
     facts.quantity = 2
     facts.files.insert("file_pdf", "application/pdf")
-    engine.configure.configure(doc, limits, facts, engine.PriceMap.new(), parsed)
+    facts
+}
+
+fn evaluate(doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, case: Case) -> engine.Configuration {
+    engine.configure.configure(doc, limits, case_facts(), engine.PriceMap.new(), parsed_case(case))
 }
 
 fn firm(c: engine.Configuration) -> bool { c.valid && c.complete && c.status == .Priced }
@@ -445,6 +452,10 @@ pub struct Found {
     /// Differences in documents that read a conditional field elsewhere: the same result as never
     /// asking, or a condition still open, by the part that differs.
     pub f: Map<str, u64>,
+    /// `counted_answers` compared, and the results it changed or that a second pass changed.
+    pub g_compared: u64,
+    pub g_count: u64,
+    pub g: str,
     pub f_example: Map<str, str>,
     pub e_count: u64,
     pub e: str,
@@ -456,7 +467,7 @@ pub struct Found {
 }
 
 fn found() -> Found {
-    Found { a: "", b: "", d: "", a_count: 0, b_count: 0, d_count: 0, b_asked: 0, b_undecided: 0, c: Map.new(), c_example: Map.new(), documents: 0, a_compared: 0, b_compared: 0, b_prices: 0, d_compared: 0, e_hidden: 0, e_shown: 0, e_waits: 0, e_to_come: 0, e_missing: 0, f: Map.new(), f_example: Map.new(), e_count: 0, e: "", uses: Map.new(), per_eye: 0, refused: 0, firm_deferred: 0 }
+    Found { a: "", b: "", d: "", a_count: 0, b_count: 0, d_count: 0, b_asked: 0, b_undecided: 0, c: Map.new(), c_example: Map.new(), documents: 0, a_compared: 0, b_compared: 0, b_prices: 0, d_compared: 0, e_hidden: 0, e_shown: 0, e_waits: 0, e_to_come: 0, e_missing: 0, f: Map.new(), f_example: Map.new(), g_compared: 0, g_count: 0, g: "", e_count: 0, e: "", uses: Map.new(), per_eye: 0, refused: 0, firm_deferred: 0 }
 }
 
 /// The shorter of two reports, so a failure comes with a small document.
@@ -512,6 +523,7 @@ fn try_document(seed: u64, mut out: Found) {
         let report: str = "${s.doc} limits=${s.limits} answers=${text_of_case(case.clone())}"
         deferred(s, doc, limits, case.clone(), c.clone(), report.clone(), mut out)
         left_out(s, doc, limits, case.clone(), mut out)
+        counted(s, doc, limits, case.clone(), mut out)
         if twin is .Some(always) {
             let pick: u64 = t.pick(1000)
             shown_again(s, doc, always, limits, case.clone(), pick, mut out)
@@ -715,7 +727,7 @@ fn other_eye(
 /// plainly false, so the result is that of never asking. `bad`: something refused or charged that
 /// neither asking always nor never does. Otherwise the condition is open and the reader waits.
 priv fn sort_read(
-    s: Shape, limits: engine.ConfiguratorLimits, case: Case, c: engine.Configuration,
+    s: Shape, asking: engine.configure.Doc, limits: engine.ConfiguratorLimits, case: Case, c: engine.Configuration,
     other: engine.Configuration, part: str, shown: str, mut out: Found,
 ) {
     let text: str = s.doc.clone()
@@ -729,6 +741,7 @@ priv fn sort_read(
     } catch {
         engine.configure.DocFault { .. } => .None
     }
+    let answered: std.json.Value = parsed_case(case.clone())
     let kind: str = part.clone()
     if never is .Some(doc) {
         let n: engine.Configuration = evaluate(doc, limits, case)
@@ -752,11 +765,79 @@ priv fn sort_read(
     } else {
         kind = "unsorted"
     }
+    if kind != "false" && !explained(asking, limits, answered, c, other) { kind = "unexplained" }
+    tally(mut out, kind, shown.clone())
+    // A line the reader never charges because it waits, counted on its own.
+    let gone: bool = false
+    for line in other.price_lines {
+        let there: bool = false
+        for mine in c.price_lines {
+            if mine.id == line.id { there = true }
+        }
+        if !there { gone = true }
+    }
+    if gone && !firm(c) {
+        let total: bool = c.status == .Priced && c.line_total.is_some()
+        // A shown total without the line is only ever on a result that cannot be bought.
+        let kind: str = if !total { "missing_line" } else if c.valid { "missing_unfinished" } else { "missing_refused" }
+        tally(mut out, kind, shown)
+    }
+}
+
+priv fn tally(mut out: Found, kind: str, shown: str) {
     let count: u64 = match out.f.get_view(kind) { .Some(x) => x + 0u64, .None => 0u64 }
     out.f.insert(kind.clone(), count + 1)
     let best: str = match out.f_example.get_view(kind) { .Some(x) => x.to_owned(), .None => "" }
     keep(mut best, shown)
     out.f_example.insert(kind.clone(), best)
+}
+
+/// Whether a condition is unknown in this result, and every step refused only here waits for one.
+priv fn explained(
+    doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, answered: std.json.Value,
+    c: engine.Configuration, other: engine.Configuration,
+) -> bool {
+    let checked: engine.configure.Checked =
+        engine.configure.check(doc, limits, case_facts(), engine.PriceMap.new(), answered)
+    if checked.known.unsure.is_empty() { return false }
+    for p in c.problems {
+        if p.code != "not_applicable" || refusals(other).contains(std.json.encode(p)) { continue }
+        let waits: bool = false
+        for step in doc.steps {
+            let encoded: str = std.json.encode(p)
+            if !encoded.contains("\"answers.${step.id}\"") { continue }
+            if checked.known.answers.get_view(step.id) is .Some(answer) && answer is .Pending { waits = true }
+        }
+        if !waits { return false }
+    }
+    true
+}
+
+/// An order's answers price as the cart's did, and counting them again changes nothing.
+priv fn counted(
+    s: Shape, doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, case: Case, mut out: Found,
+) {
+    let answered: std.json.Value = parsed_case(case.clone())
+    let once: std.json.Value =
+        engine.configure.counted_answers(doc, limits, case_facts(), engine.PriceMap.new(), answered)
+    let twice: std.json.Value =
+        engine.configure.counted_answers(doc, limits, case_facts(), engine.PriceMap.new(), once)
+    let a: engine.Configuration =
+        engine.configure.configure(doc, limits, case_facts(), engine.PriceMap.new(), answered)
+    let b: engine.Configuration =
+        engine.configure.configure(doc, limits, case_facts(), engine.PriceMap.new(), once)
+    out.g_compared += 1
+    // A refused answer that is dropped may let its step wait again; only a valid line is ordered.
+    let same: bool = !a.valid || b.valid && std.json.encode(a.status) == std.json.encode(b.status)
+        && std.json.encode(a.price_lines) == std.json.encode(b.price_lines)
+        && std.json.encode(a.summary) == std.json.encode(b.summary)
+        && std.json.encode(a.unit) == std.json.encode(b.unit)
+        && std.json.encode(a.line_charge) == std.json.encode(b.line_charge)
+        && std.json.encode(a.line_total) == std.json.encode(b.line_total)
+    if !same || std.json.encode(once) != std.json.encode(twice) {
+        out.g_count += 1
+        keep(mut out.g, "${s.doc} limits=${s.limits} answers=${text_of_case(case)}: ${std.json.encode(once)} ${std.json.encode(a)} counted ${std.json.encode(b)}")
+    }
 }
 
 /// Whether the document reads ADD, prism or base outside the preset's own conditions.
@@ -816,7 +897,7 @@ fn shown_again(
             if part.is_empty() { return }
             let shown: str = "$report: ${std.json.encode(evaluate(doc, limits, case.clone()))} never hidden ${std.json.encode(other)}"
             if reads_asked(s) {
-                sort_read(s, limits, case.clone(), c, other, part, shown, mut out)
+                sort_read(s, doc, limits, case.clone(), c, other, part, shown, mut out)
             } else {
                 out.e_count += 1
                 keep(mut out.e, "$part $shown")
@@ -847,6 +928,7 @@ fn shown_again(
             for at in c.hidden_fields { typed.push("\"${at[3..]}\":$v") }
             let given: Case = without.clone()
             given.values[i] = "{${std.text.join(typed, ",")}}"
+            counted(s, doc, limits, given.clone(), mut out)
             let with: str = std.json.encode(evaluate(doc, limits, given.clone()))
             out.e_hidden += 1
             if with != base {
@@ -865,6 +947,9 @@ test "a firm answer is firm, leaving out is no better than empty, the other eye 
     assert out.b == ""
     assert out.d == ""
     assert out.e == ""
+    assert out.g_compared > 100
+    assert out.g == ""
+    assert out.f.get_view("unexplained").is_none()
     assert out.e_hidden > 5 && out.e_shown > 5
     // A reader of ADD or prism may wait while the condition is open, but is never firm for it.
     assert out.f.get_view("firm").is_none() && out.f.get_view("bad").is_none()
