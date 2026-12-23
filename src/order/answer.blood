@@ -1,0 +1,230 @@
+/// Answers after ordering: by the shopper (`orders.answer`) and by staff, who type in what a photo
+/// shows or waive a question (contract sections 6 and 19). An answer is checked against what the
+/// line was sold with, and never changes what it costs.
+namespace order
+
+/// Who answers. Staff may decide where no price can be worked out.
+@derive(std.Eq)
+pub enum Answerer {
+    Shopper
+    Staff
+}
+
+@derive(sql.Row)
+priv struct AnsweredLine {
+    product_id: str,
+    variant_id: str,
+    quantity: i64,
+    version_id: Option<str>,
+    limits: Option<str>,
+    facts: Option<str>,
+    configuration: Option<str>,
+    /// Public answers: the cart line's, with those given since over them.
+    public: str,
+    market_code: str,
+    currency: str,
+    locale: str,
+    tax_inclusive: bool,
+    company_id: Option<str>,
+}
+
+priv fn answered_line(store: str, order: str, line: str) -> Option<AnsweredLine> needs { sql.Db } fails { sql.Error } {
+    sql"select v.product_id, l.variant_id, l.quantity::bigint as quantity, l.configurator_version_id as version_id,
+            l.configurator_limits::text as limits, l.product_facts::text as facts, l.configuration::text as configuration,
+            (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as public,
+            o.market_code, o.currency, o.locale, o.tax_inclusive, o.company_id
+        from order_line l
+        join orders o on o.store_id = l.store_id and o.id = l.order_id
+        join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+        where l.store_id = $store and l.order_id = $order and l.id = $line".query_opt<AnsweredLine>()?
+}
+
+@derive(sql.Row)
+priv struct OpenStep {
+    id: str,
+}
+
+priv fn open_steps(store: str, order: str, line: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select field as id from order_need where store_id = $store and order_id = $order and line_id = $line and status = 'open'
+        order by field".query_as<OpenStep>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.id.clone()) }
+    out
+}
+
+priv fn settle_needs(store: str, order: str, line: str, steps: Vec<str>, status: str) needs { sql.Db } fails { sql.Error } {
+    let fields = std.json.encode(steps)
+    let _ = sql"update order_need set status = $status, answered_at = now(), updated_at = now()
+        where store_id = $store and order_id = $order and line_id = $line and status = 'open'
+            and field in (select jsonb_array_elements_text(${fields}::jsonb))".exec()?
+}
+
+priv fn save_line(store: str, line: str, public: str, configuration: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update order_line set answers = coalesce(answers, '{}'::jsonb) || ${public}::jsonb,
+            configuration = coalesce(${configuration}::jsonb, configuration)
+        where store_id = $store and id = $line".exec()?
+}
+
+priv fn market_id(store: str, code: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select id from market where store_id = $store and code = $code".scalar_opt<str>()? ?? ""
+}
+
+priv fn refused(path: str, code: str, message: str) -> http.Answered {
+    kit.invalid([kit.field_error(path, code, message)])
+}
+
+priv fn object_members(text: str) -> Map<str, kit.Json> fails { http.Answered } {
+    try { std.json.decode<Map<str, kit.Json>>(text)? } catch {
+        _ => fail refused("answers", "invalid_type", "Send the answers as an object: step ID to answer.")
+    }
+}
+
+priv fn object_text(members: Map<str, kit.Json>) -> str {
+    let out: Vec<str> = []
+    members.for_each { key, value => out.push("${std.json.encode(key)}:${value.text}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn parsed(text: str) -> std.json.Value fails { sql.Error } {
+    try { std.json.decode<std.json.Value>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn price_of(c: cart.types.Configuration) -> Option<str> {
+    if c.unit is .None && c.line_charge is .None { return .None }
+    .Some("${std.json.encode(c.unit)} ${std.json.encode(c.line_charge)}")
+}
+
+/// The (form, file) pairs of a document: `read_from`.
+priv fn photo_pairs(doc: engine.configure.Doc) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for step in doc.steps {
+        if !step.read_from.is_empty() { out.push((step.id.clone(), step.read_from.clone())) }
+    }
+    out
+}
+
+/// Checks `sent` (step ID to answer) against the line as sold and keeps it. Only steps with an open
+/// need are taken. The caller has locked the order.
+pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let store = kit.need_store()?
+    let found = answered_line(store, order, line)?
+    let .Some(row) = found else { fail refused("line", "unknown", "This order has no such line that takes answers.") }
+    let given = object_members(sent)?
+    if given.len() == 0u64 { fail refused("answers", "required", "Send at least one answer.") }
+    let open = open_steps(store, order, line)?
+    let names: Vec<str> = []
+    let faults: Vec<engine.ProblemField> = []
+    given.for_each { key, value =>
+        names.push(key.clone())
+        let wanted = open.any({ f => f == key })
+        if !wanted {
+            faults.push(kit.field_error("answers.$key", "not_asked", "Nothing is asked here: it was answered already or never needed."))
+        } else if value.text == "null" || value.text.replace(" ", "") == "{\"defer\":true}" {
+            faults.push(kit.field_error("answers.$key", "required", "Give the answer itself."))
+        }
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+
+    let sold = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
+    let .Some(setup) = sold else { fail kit.refuse("conflict", "What this line was sold with cannot be read. Ask the shop.") }
+    let ctx = price.Context {
+        store_id: store.clone(), market_id: market_id(store, row.market_code)?, currency: row.currency.clone(),
+        base_currency: row.currency.clone(), tax_inclusive: row.tax_inclusive, sees: true, company: row.company_id.clone(),
+        locale: row.locale.clone(), now: kit.Ctx.caller().now.clone(),
+    }
+    let own = price.rows(ctx, [price.Wanted { variant_id: row.variant_id.clone(), quantity: row.quantity }])?
+    let base = price.key_price(own[0u64])
+    let files_there: Map<str, str> = Map.new()
+    for f in files.attached(files.Parent.Order(order.clone()))? { files_there.insert(f.id.clone(), f.content_type.clone()) }
+
+    let before = object_members(row.public)?
+    for held in files.read_answers(files.Line.Order(line.clone()))? { before.insert(held.field.clone(), held.value.clone()) }
+    let after = before.clone()
+    given.for_each { key, value => after.insert(key.clone(), value.clone()) }
+
+    let quantity = row.quantity.to_u32()
+    let done = configurator.evaluate(ctx, setup, base, quantity, files_there, parsed(object_text(after))?)?
+    let .Some(with) = done else { fail kit.refuse("conflict", "What this line was sold with cannot be read. Ask the shop.") }
+    let c = with.configuration.clone()
+    if !c.valid {
+        let wrong: Vec<engine.ProblemField> = []
+        for p in c.problems {
+            if p.code == "needs_confirmation" { continue }
+            let tail: str = (p.field ?? "").clone()
+            let at: str = if tail.len() == 0u64 { "answers" } else if tail.starts_with("answers.") { tail.clone() } else { "answers.$tail" }
+            wrong.push(kit.field_error(at, p.code.clone(), p.message.clone()))
+        }
+        if wrong.len() == 0u64 { wrong.push(kit.field_error("answers", "invalid", "Check these answers.")) }
+        fail kit.invalid(wrong)
+    }
+    let earlier = configurator.evaluate(ctx, setup, base, quantity, files_there, parsed(object_text(before))?)?
+    let was: Option<str> = match earlier {
+        .Some(e) => price_of(e.configuration),
+        .None => .None,
+    }
+    match price_effect(was, price_of(c)) {
+        PriceEffect.Same => {},
+        PriceEffect.Changes => fail refused("answers", "price_would_change", "This answer would change the price. Ask the shop."),
+        PriceEffect.Unproven => {
+            if who == Answerer.Shopper { fail refused("answers", "price_would_change", "The price cannot be checked for this answer. Ask the shop.") }
+        },
+    }
+
+    // What was sent, as the engine stores it, split by where it is kept.
+    let public = object_members(with.public.text)?
+    let secret = object_members(with.private.text)?
+    let keep: Map<str, kit.Json> = Map.new()
+    let hidden: Vec<files.Answer> = []
+    for name in names {
+        if public.get_view_str(name) is .Some(v) { keep.insert(name.clone(), v.to_owned()) }
+        if secret.get_view_str(name) is .Some(v) { hidden.push(files.Answer { field: name.clone(), value: v.to_owned() }) }
+    }
+    if hidden.len() > 0u64 { files.put_answers(files.Line.Order(line.clone()), hidden)? }
+
+    // The words change, what it was sold for does not.
+    let shown: Option<str> = match row.configuration {
+        .Some(text) => {
+            let held: cart.types.Configuration = try { std.json.decode<cart.types.Configuration>(text)? } catch { _ => fail sql.Error.Decode }
+            held.complete = c.complete
+            held.valid = c.valid
+            held.visible_steps = c.visible_steps.clone()
+            held.hidden_fields = c.hidden_fields.clone()
+            held.confirm_pd = c.confirm_pd.clone()
+            held.problems = c.problems.clone()
+            held.summary = c.summary.clone()
+            .Some(std.json.encode(held))
+        },
+        .None => .None,
+    }
+    save_line(store, line, object_text(keep), shown)?
+
+    let pairs: Vec<(str, str)> = []
+    let ready = configurator.ready(ctx, setup, base, quantity, files_there)?
+    if ready is .Some(r) { pairs = photo_pairs(r.doc) }
+    let settled: Vec<str> = []
+    for name in names {
+        for step in settled_by(name, pairs) { settled.push(step.clone()) }
+    }
+    settle_needs(store, order, line, settled, "answered")?
+}
+
+/// Staff waive the open need of one step: nothing is asked and nothing holds shipping.
+pub fn waive_step(order: str, line: str, step: str) needs { sql.Db, kit.Ctx } fails { http.Answered, sql.Error } {
+    let store = kit.need_store()?
+    settle_needs(store, order, line, [step.clone()], "waived")?
+}
+
+/// The shopper's `tracking` for their own parcel to the shop, while the item is awaited. It moves
+/// no status.
+pub fn set_parcel(store: str, order: str, line: str, carrier: Option<str>, number: str) needs { sql.Db, kit.Ctx } fails { http.Answered, sql.Error } {
+    let faults: Vec<engine.ProblemField> = []
+    if !parcel_text_ok(number) { faults.push(kit.field_error("tracking.tracking_number", "invalid", "Use up to 64 letters, digits, spaces and hyphens.")) }
+    if carrier is .Some(name) && !parcel_text_ok(name) {
+        faults.push(kit.field_error("tracking.carrier", "invalid", "Use up to 64 letters, digits, spaces and hyphens."))
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let changed = sql"update intake set carrier = $carrier, tracking_number = $number, tracking_url = null, updated_at = now()
+        where store_id = $store and order_id = $order and line_id = $line and status = 'awaiting_item'".exec()?
+    if changed == 0i64 { fail kit.refuse("conflict", "No item of this line is awaited.") }
+}

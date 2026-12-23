@@ -1,0 +1,67 @@
+/// The implementation of [[FulfilApi]].
+namespace order
+
+/// Adds what happens after checkout to the server. `src/app/wiring.blood` calls it.
+pub fn mount_fulfil(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<FulfilApi.Routes>(mut w, { () -> http.ApiContract => FulfilApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilApi.docs() }, []) { mut at => fulfil_answer(mut at) }
+}
+
+priv fn fulfil_answer(mut at: http.At<FulfilApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { FulfilApi.Live } { FulfilApi.handle(mut at) }
+}
+
+/// The order, locked, once the holder of its token, its customer or a company member asks.
+priv fn own_order(id: str) -> LockedOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    try {
+        let order = lock_order_row(store, id)?
+        kit.need_open(kit.Holder.Order, .Some(order.id.clone()), order.customer_id.clone(), order.company_id.clone())?
+        if order.company_id is .Some(_) && kit.signed_in() is .Some(_) { let _ = kit.need_company(kit.Role.Buyer)? }
+        order
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let refused = kit.invalid([kit.field_error("answers", "invalid", "Without a line, send only answers.phone.")])
+    let .Some(sent) = answers else { fail refused }
+    let members: Map<str, str> = try { std.json.decode<Map<str, str>>(sent.text)? } catch { _ => fail refused }
+    let .Some(phone) = members.get_view_str("phone") else { fail refused }
+    if members.len() != 1u64 { fail refused }
+    let typed: str = phone.to_owned()
+    if !phone_ok(typed) { fail kit.invalid([kit.field_error("answers.phone", "invalid", "Use a phone number.")]) }
+    let _ = sql"update orders set phone = $typed, updated_at = now() where store_id = $store and id = $order".exec()?
+}
+
+pub layer FulfilApi.Live: FulfilApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn orders_answer(id: str, input: OrderAnswerInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = own_order(id)?
+        if kit.replay() is .None {
+            if order.status == "cancelled" { fail kit.refuse("conflict", "A cancelled order takes no answers.") }
+            if input.answers is .None && input.tracking is .None {
+                fail kit.invalid([kit.field_error("answers", "required", "Send answers or tracking.")])
+            }
+            try {
+                match input.line {
+                    .None => {
+                        if input.tracking is .Some(_) { fail kit.invalid([kit.field_error("line", "required", "Say which line's item the parcel holds.")]) }
+                        take_phone(store, id, input.answers.clone())?
+                    },
+                    .Some(line) => {
+                        if input.tracking is .Some(t) { set_parcel(store, id, line, t.carrier.clone(), t.tracking_number.clone())? }
+                        if input.answers is .Some(sent) { answer_line(id, line, sent.text, Answerer.Shopper)? }
+                    },
+                }
+                after_change(store, id)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        kit.Ctx.made(id)
+        read_order(id)?
+    }
+}

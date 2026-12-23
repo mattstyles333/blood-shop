@@ -5493,6 +5493,37 @@ export interface OrderList {
   page: PageInfo;
 }
 
+/** The shopper's parcel to the shop. */
+export interface ParcelInput {
+  /**
+   * Who carries it: up to 64 letters, digits, spaces and hyphens.
+   * @example "Royal Mail"
+   */
+  carrier?: string | null;
+  /**
+   * Its tracking number: up to 64 letters, digits, spaces and hyphens, never a link.
+   * @example "AB123456789GB"
+   */
+  tracking_number: string;
+}
+
+/** What an order was asked for. Send `answers`, `tracking`, or both. */
+export interface OrderAnswerInput {
+  /**
+   * The line answered for, from `needs[].line_id`. Left out only for the phone number.
+   * @example "oln_01"
+   */
+  line?: string | null;
+  /**
+   * Step ID (`needs[].field`) to answer, as `products.configure` takes them; without `line`,
+   * only `phone`.
+   * @example {"engraving":"Ada"}
+   */
+  answers?: JsonValue;
+  /** The parcel with the shopper's own item, for a line with an intake still `awaiting_item`. */
+  tracking?: ParcelInput | null;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */

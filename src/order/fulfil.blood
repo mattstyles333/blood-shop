@@ -1,0 +1,31 @@
+/// What every write after checkout shares: the order's lock and what follows a change.
+namespace order
+
+/// The order's row, locked until the request ends.
+@derive(sql.Row)
+pub struct LockedOrder {
+    pub id: str,
+    pub number: Option<str>,
+    pub status: str,
+    pub payment_status: str,
+    pub held: bool,
+    pub email: str,
+    pub locale: str,
+    pub storefront_id: Option<str>,
+    pub customer_id: Option<str>,
+    pub company_id: Option<str>,
+}
+
+/// Locks an order of the store. 404 when there is none. The caller checks who may have it.
+pub fn lock_order_row(store: str, id: str) -> LockedOrder needs { sql.Db } fails { sql.Error, http.Answered } {
+    let found = sql"select id, number::text as number, status, payment_status, hold is not null as held, email::text as email,
+            locale, storefront_id, customer_id, company_id
+        from orders where store_id = $store and id = $id for no key update".query_opt<LockedOrder>()?
+    let .Some(order) = found else { fail kit.not_found() }
+    order
+}
+
+/// Ends every change of this folder that can move an order on.
+pub fn after_change(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update orders set updated_at = now() where store_id = $store and id = $order".exec()?
+}
