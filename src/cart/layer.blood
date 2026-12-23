@@ -89,8 +89,9 @@ pub layer CartApi.Live: CartApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
             kit.Ctx.made(id)
             return view_of(id, include)?
         }
-        update(id, head, input)?
+        let dropped = update(id, head, input)?
         let out = written(id, include)?
+        if dropped { out.notices.push(address_dropped(out.locale)) }
         if input.shipping_option is .Some(code) && code.len() > 0u64 {
             let offered = false
             for o in out.shipping_options {
@@ -120,6 +121,17 @@ pub layer CartApi.Live: CartApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
         written(id, include)?
     }
 
+    fn carts_line_answers(id: str, line_id: str) -> files.LineAnswers fails { http.Answered } {
+        let head = open_cart(id, false)?
+        let who = kit.Ctx.caller()
+        if who.kind == kit.Kind.Secret {
+            fail kit.refuse("forbidden", "Not for a secret key: read an order's entered values with orders.private_answers.")
+        } else if head.company_id is .Some(company) && who.company is .Some(m) && m.company_id == company && m.role is kit.Role.Viewer {
+            fail kit.refuse("forbidden", "A viewer of the company cannot read what was entered.")
+        }
+        answers_of_line(id, line_id)?
+    }
+
     fn carts_remove_line(id: str, line_id: str, version: Option<i64>, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
         let repeat = kit.replay()
         let head = open_cart(id, true)?
@@ -133,5 +145,31 @@ pub layer CartApi.Live: CartApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
             e => fail kit.db_error(e),
         }
         written(id, include)?
+    }
+
+    fn carts_request_approval(id: str, input: ApprovalRequest, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .None { request_approval(id, head, input)? }
+        kit.Ctx.made(id)
+        view_of(id, include)?
+    }
+
+    fn carts_withdraw_approval(id: str, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let head = open_cart(id, true)?
+        withdraw_approval(id, head)?
+        view_of(id, include)?
+    }
+
+    fn carts_decline_approval(id: str, input: ApprovalDecline, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .None { decline_approval(id, head, input)? }
+        kit.Ctx.made(id)
+        view_of(id, include)?
+    }
+
+    fn me_approvals(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ApprovalSummary> fails { http.Answered } {
+        my_approvals(status, limit, cursor)?
     }
 }

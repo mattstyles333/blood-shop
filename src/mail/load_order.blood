@@ -152,6 +152,60 @@ pub fn answer_needed_facts(store: str, order: str, address: str, secret: str) ->
     Loaded.Ready(Facts.AnswerNeeded { number, page: page_of(store, order, secret)?, asked }, address.clone())
 }
 
+@derive(sql.Row)
+priv struct ApprovalRow {
+    cart_id: str,
+    company: str,
+    note: Option<str>,
+    message: Option<str>,
+    total: i64,
+    currency: str,
+    asked_by: str,
+    decided_by: str,
+    order_id: str,
+    number: str,
+}
+
+priv fn approval_row(store: str, id: str) -> Option<ApprovalRow> needs { sql.Db } fails { sql.Error } {
+    sql"select a.cart_id, co.name as company, a.note, a.message, a.total, a.currency,
+            coalesce(nullif(btrim(concat_ws(' ', r.first_name, r.last_name)), ''), r.email::text, '') as asked_by,
+            coalesce(nullif(btrim(concat_ws(' ', d.first_name, d.last_name)), ''), d.email::text, '') as decided_by,
+            coalesce(a.order_id, '') as order_id, coalesce(o.number::text, '') as number
+        from cart_approval a
+        join company co on co.store_id = a.store_id and co.id = a.company_id
+        join customer r on r.store_id = a.store_id and r.id = a.requested_by
+        left join customer d on d.store_id = a.store_id and d.id = a.decided_by
+        left join orders o on o.store_id = a.store_id and o.id = a.order_id
+        where a.store_id = $store and a.id = $id".query_opt<ApprovalRow>()?
+}
+
+/// The cart waiting for an admin, with what is in it.
+pub fn asked_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
+    let cart: str = r.cart_id.clone()
+    let rows = sql"select coalesce(p.title, l.custom->>'title', '') as title, v.title as variant_title, null::text as picture,
+            l.quantity::bigint as quantity
+        from cart_line l
+        left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        left join product p on p.store_id = v.store_id and p.id = v.product_id
+        where l.store_id = $store and l.cart_id = $cart order by l.position, l.id".query_as<ItemRow>()?
+    Loaded.Ready(Facts.ApprovalAsked {
+        by: r.asked_by.clone(), company: r.company.clone(), note: r.note.clone(), page: "/cart?cart=$cart",
+        items: items(rows), total: r.total, currency: r.currency.clone(),
+    }, address.clone())
+}
+
+pub fn declined_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
+    let cart: str = r.cart_id.clone()
+    Loaded.Ready(Facts.ApprovalDeclined { company: r.company.clone(), message: r.message.clone(), page: "/cart?cart=$cart" }, address.clone())
+}
+
+pub fn approved_facts(store: str, id: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
+    Loaded.Ready(Facts.ApprovalPlaced { by: r.decided_by.clone(), number: r.number.clone(), page: page_of(store, r.order_id, secret)? }, address.clone())
+}
+
 /// An order paid after it was placed: the same facts, told as payment received.
 pub fn paid_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     match placed_facts(store, order, address, secret)? {
