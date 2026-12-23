@@ -35,6 +35,9 @@ export type Event = "change" | "added" | "refused" | "checkout" | "paid";
 
 /** One cart to a page, however often the file is run: an older one stays. */
 const ONE = Symbol.for("bloodshop.cart");
+/** Set once the page's `data-shop-add` buttons are a cart's. */
+const WIRED = Symbol.for("bloodshop.cart.add");
+const WIRE = Symbol.for("bloodshop.cart.wire");
 
 export function createCart(options: CartOptions): ReturnType<typeof make_> {
   const page = window as any;
@@ -42,8 +45,7 @@ export function createCart(options: CartOptions): ReturnType<typeof make_> {
   return (page[ONE] ??= make_(options));
 }
 
-/** `outside`: the page's own buttons that are the cart's. */
-function make_(options: CartOptions, outside?: string) {
+function make_(options: CartOptions) {
   const api = options.url.replace(/\/+$/, "");
   const locale = options.locale ?? document.documentElement.lang;
 
@@ -61,19 +63,26 @@ function make_(options: CartOptions, outside?: string) {
       return [new URL(file.url, `${api}/`).href, file.hash];
     },
     css: ":host{display:inline-block;min-width:10em;min-height:48px}",
-    ...(outside && { outside }),
     calls: ["add", "open", "close", "paid", "use", "token", "sheet", "pay", "ended", "reopen", "refresh", "placed"],
     slots: ["express"],
-    lost: (element) => element.href,
+    // Wasm or the store cannot be had: what waits for an answer is told there is none.
+    lost(more: any) {
+      const n = more?.args?.at(-1);
+      if (more?.name === "token" || more?.name === "use") answer(n, null);
+      else if (more?.name === "pay") answer(n, { ok: false, body: {} });
+      else if (more?.name === "add" || more?.data?.shopAdd) console.warn("cart.js: the basket could not be loaded, so nothing was added");
+      return more?.href;
+    },
   });
 
   // The calls that answer: the app says the number back.
   let asked = 0;
   const waiting = new Map<number, (value: any) => void>();
-  app.on("answered", ({ n, value }: { n: number; value: unknown }) => {
+  function answer(n: number, value: unknown) {
     waiting.get(n)?.(value);
     waiting.delete(n);
-  });
+  }
+  app.on("answered", ({ n, value }: { n: number; value: unknown }) => answer(n, value));
   const ask = <T>(call: (n: number) => void) => new Promise<T>((done) => (waiting.set(++asked, done), call(asked)));
 
   // Wallet buttons, which make carts of their own.
@@ -148,6 +157,7 @@ function make_(options: CartOptions, outside?: string) {
     );
 
   return {
+    [WIRE]: () => app.outside("[data-shop-add]"),
     cart: {
       add(item: Item) {
         app.add(item);
@@ -182,13 +192,16 @@ export type Shop = ReturnType<typeof createCart>;
 export function boot(script: HTMLScriptElement | null = document.querySelector("script[data-key]")): Shop | undefined {
   if (!script?.dataset["key"]) return;
   const page = window as any;
-  return (page.shop = page[ONE] ??= make_(
-    {
-      url: script.dataset["api"] ?? new URL(script.src, location.href).origin,
-      key: script.dataset["key"],
-      ...(script.dataset["market"] && { market: script.dataset["market"] }),
-      ...(script.dataset["locale"] && { locale: script.dataset["locale"] }),
-    },
-    "[data-shop-add]",
-  ));
+  const shop = (page[ONE] ??= make_({
+    url: script.dataset["api"] ?? new URL(script.src, location.href).origin,
+    key: script.dataset["key"],
+    ...(script.dataset["market"] && { market: script.dataset["market"] }),
+    ...(script.dataset["locale"] && { locale: script.dataset["locale"] }),
+  }));
+  // A cart made by `createCart` from npm has no listener for the page's buttons yet.
+  if (!page[WIRED]) {
+    page[WIRED] = true;
+    shop[WIRE]?.();
+  }
+  return (page.shop = shop);
 }

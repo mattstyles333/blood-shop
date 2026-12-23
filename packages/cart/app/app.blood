@@ -72,7 +72,10 @@ pub fn App.write(a: App) -> str {
         "${bit(a.ordered)}${bit(a.broken)}${bit(a.leaving)}${bit(a.unsaid)}${bit(a.open)}${bit(a.making)}",
         a.asked.clone(), a.wallet.clone(),
     ]
-    std.text.join(parts, "\u{1}")
+    // The marks of this text and of the lists inside it are never a shop's words.
+    let bare: Vec<str> = []
+    for i in 0u64..parts.len() { bare.push(parts[i].replace("\u{1}", "")) }
+    std.text.join(bare, "\u{1}")
 }
 
 priv fn number(s: str) -> i64 { std.num.parse_i64(s) ?? 0i64 }
@@ -211,6 +214,10 @@ priv fn forget(mut a: App, mut t: Turn) {
         t.id = ""
         t.token = ""
     }
+    unshow(mut a, mut t)
+}
+
+priv fn unshow(mut a: App, mut t: Turn) {
     a.cart = ""
     a.html = a.empty.clone()
     t.work.push(.Expose { name: "cart", value: "null" })
@@ -856,6 +863,9 @@ pub fn update(state: str, m: web.Message) -> str {
         id: m.kept("id") ?? "", token: m.kept("token") ?? "", customer: m.kept("customer") ?? "",
         work: [],
     }
+    // Where the shopper is now: a checkout leads back there.
+    let here: str = web.part(m.body, "url")
+    if !here.is_empty() { a.url = here }
     match m.kind {
         "start" => {
             a.api = web.of(m.body, "start", "api")
@@ -863,7 +873,6 @@ pub fn update(state: str, m: web.Message) -> str {
             a.market = web.of(m.body, "start", "market")
             a.locale = web.of(m.body, "start", "locale")
             if a.locale.is_empty() { a.locale = web.part(m.body, "lang") }
-            a.url = web.part(m.body, "url")
             let (came, keep) = arrived(a.url, m.kept("campaign") ?? "", t.now)
             if keep is .Some(text) { t.work.push(.Keep { key: "campaign", value: text }) }
             let body: str = create_body(came, a.market, a.locale, "{}")
@@ -954,8 +963,7 @@ priv fn again(mut a: App, mut t: Turn) {
     let ours: str = s.cart_id ?? ""
     // Gone in another tab while something waits here: the machine finds that out itself.
     if t.id != ours && (!t.id.is_empty() || cart.state.saved(s)) {
-        a.cart = ""
-        a.html = a.empty.clone()
+        unshow(mut a, mut t)
         let id: str = if t.id.is_empty() { "null" } else { std.json.encode(t.id) }
         let _ = feed(mut a, mut t, "[\"switch\",$id]")
     } else {
@@ -992,8 +1000,7 @@ priv fn take(mut a: App, mut t: Turn, id: str, token: str) {
     a.ordered = false
     a.pressed = 0i64
     if other {
-        a.cart = ""
-        a.html = a.empty.clone()
+        unshow(mut a, mut t)
         let _ = feed(mut a, mut t, "[\"switch\",${std.json.encode(id)}]")
     } else {
         let _ = feed(mut a, mut t, "[\"refresh\"]")
@@ -1037,6 +1044,8 @@ priv fn made(mut a: App, mut t: Turn, status: i64, text: str) {
     a.asked = ""
 }
 
+priv fn unmarked(s: str) -> str { s.replace("\u{2}", "").replace("\u{3}", "") }
+
 priv fn number_at(args: std.json.Value, i: u64) -> i64 {
     match args.at_view(i) { .Some(x) => x.as_i64() ?? 0i64, .None => 0i64 }
 }
@@ -1053,7 +1062,7 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             let .Some(item) = args.at_view(0u64) else { return }
             let quantity: i64 = if item.get_view("quantity") is .Some(q) { q.as_i64() ?? 0i64 } else { 1i64 }
             let answers: str = if item.get_view("configuration") is .Some(c) { c.encode() } else { "" }
-            add(mut a, mut t, web.part(item, "sku"), web.part(item, "variant"), quantity, answers, web.part(item, "reference"), web.part(item, "title"), web.part(item, "image"))
+            add(mut a, mut t, web.part(item, "sku"), web.part(item, "variant"), quantity, answers, web.part(item, "reference"), unmarked(web.part(item, "title")), unmarked(web.part(item, "image")))
         },
         "open" => open(mut a, mut t),
         "close" => {

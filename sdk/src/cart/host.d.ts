@@ -2,6 +2,8 @@
 export interface Part {
   ready(): Promise<void>;
   get(name: string): any;
+  /** Presses on the page that match are the app's, as `config.outside`. */
+  outside(selector: string): void;
   on(event: string, fn: (detail: any) => void): () => void;
   /** The methods named in `calls`. */
   [call: string]: any;
@@ -18,5 +20,6 @@ export declare function start(config: {
   calls?: string[];
   slots?: string[];
   adapters?: Record<string, (data: any, tell: (result: unknown) => void, box: Element | null) => void>;
-  lost?: (element: { href?: string }) => string | undefined;
+  /** A press or a call that wasm cannot take; the address to go to, if any. */
+  lost?: (more: { href?: string } | undefined) => string | undefined;
 }): Part;
