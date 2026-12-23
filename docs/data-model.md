@@ -686,7 +686,7 @@ the last two with `sent_at`. `refund.note` only records how much of a row was no
 from card and wallet payments first, then `manual`, store credit last, the newest first. A card row
 is inserted free: d8p's `with_refund` claims it in the same transaction. Every refusal writes
 nothing. A result that contradicts a settled refund changes nothing and is answered as its own case,
-for d9a to raise `refund.reversed`.
+and `refund.reversed` is raised.
 
 **On terms** (on account and not cancelled) a refund is a note on the invoice (`to: account`) unless
 the call says otherwise, up to what is left of the charge, also when the invoice is paid: what is
