@@ -5,6 +5,7 @@ import { companiesScreen } from './companies.ts';
 import { orderScreen } from './order.ts';
 import { ordersScreen } from './orders.ts';
 import { quotesScreen } from './quotes.ts';
+import { RESOURCES, resourceScreen } from './resources.ts';
 import { control, problem } from './ui.ts';
 
 type Screen = (parts: string[], query: URLSearchParams) => Promise<Child>;
@@ -12,11 +13,16 @@ type Screen = (parts: string[], query: URLSearchParams) => Promise<Child>;
 const routes: Record<string, Screen> = {
   quotes: quotesScreen,
   companies: companiesScreen,
+  ...Object.fromEntries(Object.keys(RESOURCES).map((slug): [string, Screen] => [slug, (parts, query) => resourceScreen(slug, parts, query)])),
   orders: (parts, query) => parts[0] ? orderScreen(parts[0]) : ordersScreen(query),
 };
 
+const listed = (...slugs: string[]): [string, string][] => slugs.map((slug) => [slug, RESOURCES[slug]!.title]);
 const NAV: [string, [string, string][]][] = [
-  ['Sell', [['orders', 'Orders'], ['quotes', 'Quotes'], ['companies', 'Companies']]],
+  ['Sell', [['orders', 'Orders'], ['quotes', 'Quotes'], ['companies', 'Companies'], ...listed('customers', 'returns', 'reviews')]],
+  ['Catalogue', listed('products', 'collections', 'price_lists', 'stock', 'configurators', 'attributes')],
+  ['Rules', listed('discounts', 'shipping_zones', 'tax_rates', 'locations')],
+  ['Shop', listed('storefronts', 'markets', 'pages', 'menus', 'redirects', 'translations', 'webhooks', 'messages', 'settings')],
 ];
 
 const root = document.getElementById('app')!;
