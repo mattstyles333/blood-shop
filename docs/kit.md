@@ -735,6 +735,79 @@ then `blood check`, which finds the rest.
 | `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
 | `src/engine/…` | `packages/engine/src/…` |
 
+## Stock, delivery, tax and discounts in a checkout
+
+Call these inside the order's own transaction, with the order's rows locked in the order of
+contract section 7:
+
+**quote, cart, order, payment, company, customer, credit account, discounts by ID, discount codes
+by ID, stock by (variant, location)**, and the order number counter last.
+
+`count_uses` locks discounts and codes; `reserve`, `release`, `ship` and `restock` lock stock.
+
+```blood
+pub fn rules.load_rules(ask: rules.RuleAsk) -> rules.RuleFacts needs { sql.Db } fails { sql.Error }
+pub fn rules.cart_facts(facts: rules.RuleFacts, cart: rules.RuleCart) -> engine.CartFacts
+pub fn rules.count_uses(store: str, order_id: str, email: str, uses: Vec<rules.RuleUse>) -> Vec<str>
+pub fn rules.give_back_uses(store: str, order_id: str)
+pub fn stock.reserve(store: str, order_id: str, lines: Vec<stock.StockLine>) -> Vec<stock.StockShort>
+pub fn stock.release(store: str, order_id: str)
+pub fn stock.ship(store: str, takes: Vec<stock.StockTake>) -> stock.StockShipped
+pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.StockShort>
+```
+
+| When | Calls, in this order |
+|---|---|
+| Pricing a cart | `load_rules`, then `cart_facts`; they only read |
+| Placing an order | lock the cart; insert the order and its lines; credit account; `count_uses`, `reserve` |
+| Cancel and expiry | lock quote, cart, order; `give_back_uses`, `release` |
+| Dispatch | lock the order, `ship` |
+| Return received | lock the order, `restock` |
+| Late payment | below |
+
+- **The order number** is taken only when the order is placed (awaiting confirmation, confirmed,
+  on account, or provider money recorded), last in that transaction. Never for `pending_payment`.
+- **`cart_facts` needs everything about the shopper and the lines** that rules cannot read: none of
+  `RuleCart`'s fields has a default. `RuleAsk.country` and `region` are the destination's, else the
+  market's first country.
+- **`RuleFacts.currency_withdrawn` means a cart's checkout refuses.** Reading the cart still works,
+  with what needs a conversion unknown. `quotes.accept` does not refuse: it runs the checkout
+  transaction with the amounts stored in the offer (contract section 7, *A withdrawn currency*), and
+  takes none from `load_rules`, which gives converted rates as unknown.
+- **A non-empty answer means refuse the request.** `count_uses` answers the discounts that are used
+  up and `reserve`, `ship.short` and `restock` the lines that cannot be done. Each then wrote nothing
+  of its own, but what ran before it in the transaction has, so fail the request. A late payment is
+  the exception.
+- `ship.not_held` names lines of tracked variants that never held stock. The rest is shipped; put
+  them on the order for staff.
+- **Call each once per transaction with all its lines.** Two calls start the lock order over and
+  can deadlock.
+- Serving zone and `duties_unpaid`: `rules.serving_zone(facts.zones.view_of(), to)` names the
+  zone. A part of a postcode: show no price when `rules.zone_undecided(zones, country, part)`.
+- Arrival dates: `engine.arrives(dispatch, today, time, lead, min_days, max_days)` with the store's
+  local date and time from Postgres; `lead` is none whenever the start is not known.
+
+### A late payment
+
+The full script is flow 5, *A late payment*, in `docs/data-model.md` (arrives with `feat/s1`): one
+transaction, a savepoint around the revival, the payment committed whether or not the order
+revives. The request must **never** fail on a shortage: a rollback would lose the payment, and the
+webhook's retries would fail the same way for ever. What these functions do in it:
+
+- Inside the savepoint, in this order: the credit account (`credit.lock_order`, only when the order
+  had spent credit), `count_uses`, `reserve`, then the order number from the store's `counter`, then
+  `confirmed` (the database refuses it without a number) and the rest.
+- **Every failure inside the savepoint ends the same way**: a non-empty answer of `count_uses` or
+  `reserve`, a refusal from `credit` (a deleted customer's account is one) or anything else, except
+  a deadlock or serialisation error. That way is `rollback to savepoint`, which undoes uses, stock
+  and the number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
+  cancelled order.
+- Then `hold = late_payment` where no hold is set (one that is set stays), event `payment.late`, the
+  order number (provider money is recorded) and commit.
+- **The same for every payment that may not revive its order at all**: cancelled by staff or the
+  shopper, cart changed since, quote gone, the cart has another order by now, or a second capture on
+  a confirmed order (which keeps its status). It never returns silently.
+- A deadlock or serialisation error stays an error: `kit.tx` runs the whole transaction again.
 
 ## Traps
 

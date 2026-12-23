@@ -1,0 +1,39 @@
+namespace stock
+
+priv fn places() -> Vec<StockPlace> {
+    [StockPlace { location_id: "a", available: 3 }, StockPlace { location_id: "b", available: 2 }]
+}
+
+priv fn shares(out: Option<Vec<StockShare>>) -> str {
+    let .Some(list) = out else { return "short" }
+    let text: str = ""
+    for s in list { text = "$text${s.location_id}${s.quantity};" }
+    text
+}
+
+test "units come from the first location first and spill into the next" {
+    assert shares(allocate(places().view_of(), 2, false)) == "a2;"
+    assert shares(allocate(places().view_of(), 5, false)) == "a3;b2;"
+}
+
+test "more than there is gives nothing, unless backorder takes the rest at the first location" {
+    assert shares(allocate(places().view_of(), 6, false)) == "short"
+    assert shares(allocate(places().view_of(), 6, true)) == "a4;b2;"
+    let empty = [StockPlace { location_id: "a", available: -2 }]
+    assert shares(allocate(empty, 1, false)) == "short"
+    assert shares(allocate(empty, 1, true)) == "a1;"
+}
+
+test "lock order is each id once, sorted" {
+    let out = lock_order(["var_b", "var_a", "var_b"])
+    assert out.len() == 2u64
+    assert out[0u64] == "var_a"
+}
+
+test "a stock change takes exactly one of on_hand and change, and a reason" {
+    assert change_faults(StockChange { sku: "A", on_hand: .Some(0), reason: "count" }).len() == 0u64
+    assert change_faults(StockChange { sku: "A", change: .Some(-1), reason: "lost" }).len() == 0u64
+    assert change_faults(StockChange { sku: "A", on_hand: .Some(1), change: .Some(1), reason: "x" })[0u64].path == "change"
+    assert change_faults(StockChange { sku: "A", reason: "x" })[0u64].path == "on_hand"
+    assert change_faults(StockChange { sku: "A", change: .Some(0), reason: "" }).len() == 2u64
+}
