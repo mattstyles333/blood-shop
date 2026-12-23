@@ -1,18 +1,22 @@
 // Sign-in, navigation and the routes, kept in the address after the `#`.
 import { get, session, Refusal } from './api.ts';
 import { announce, h, type Child, add } from './dom.ts';
+import { companiesScreen } from './companies.ts';
 import { orderScreen } from './order.ts';
 import { ordersScreen } from './orders.ts';
+import { quotesScreen } from './quotes.ts';
 import { control, problem } from './ui.ts';
 
 type Screen = (parts: string[], query: URLSearchParams) => Promise<Child>;
 
 const routes: Record<string, Screen> = {
+  quotes: quotesScreen,
+  companies: companiesScreen,
   orders: (parts, query) => parts[0] ? orderScreen(parts[0]) : ordersScreen(query),
 };
 
 const NAV: [string, [string, string][]][] = [
-  ['Sell', [['orders', 'Orders']]],
+  ['Sell', [['orders', 'Orders'], ['quotes', 'Quotes'], ['companies', 'Companies']]],
 ];
 
 const root = document.getElementById('app')!;
