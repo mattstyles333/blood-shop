@@ -1,0 +1,101 @@
+namespace payment
+
+priv fn st_intent(status: str, more: str) -> StripeIntent fails { std.json.Bad } {
+    std.json.decode<StripeIntent>("{\"id\":\"pi_1\",\"status\":\"$status\",\"amount\":1250,\"amount_received\":1250,\"currency\":\"gbp\",\"client_secret\":\"pi_1_secret_x\"$more}")?
+}
+
+priv fn st_session(status: str, paid: str) -> StripeSession fails { std.json.Bad } {
+    std.json.decode<StripeSession>("{\"id\":\"cs_1\",\"status\":\"$status\",\"payment_status\":\"$paid\",\"amount_total\":500,\"currency\":\"isk\",\"url\":\"https://pay.example/cs_1\"}")?
+}
+
+priv fn st_refund(status: str) -> StripeRefund fails { std.json.Bad } {
+    std.json.decode<StripeRefund>("{\"id\":\"re_1\",\"status\":\"$status\",\"amount\":200,\"currency\":\"gbp\"}")?
+}
+
+test "amounts go as Stripe counts them, and are never rounded" {
+    assert stripe_amount(1250i64, "GBP") == .Some(1250i64)
+    assert stripe_amount(500i64, "JPY") == .Some(500i64)
+    assert stripe_amount(5i64, "ISK") == .Some(500i64)
+    assert stripe_amount(5i64, "UGX") == .Some(500i64)
+    assert stripe_amount(1200i64, "MGA") == .Some(12i64)
+    assert stripe_amount(1234i64, "MGA") is .None
+    assert stripe_amount(5130i64, "KWD") == .Some(5130i64)
+    assert stripe_amount(5124i64, "KWD") is .None
+    assert stripe_amount(1000i64, "LYD") is .None
+    assert stripe_ours(500i64, "ISK") == .Some(5i64)
+    assert stripe_ours(501i64, "ISK") is .None
+    assert stripe_ours(12i64, "MGA") == .Some(1200i64)
+    assert stripe_takes(30i64, "GBP")
+    assert !stripe_takes(29i64, "GBP")
+    assert !stripe_takes(49i64, "JPY")
+    assert stripe_takes(1i64, "VND")
+}
+
+test "a key belongs to its mode" {
+    assert stripe_key_fits("sk_test_a", .Sandbox)
+    assert !stripe_key_fits("sk_live_a", .Sandbox)
+    assert stripe_key_fits("rk_live_a", .Live)
+    assert !stripe_key_fits("pk_test_a", .Live)
+    assert stripe_key_fits("sk_live_a", .Off)
+    assert stripe_key_fits("", .Live)
+}
+
+test "an intent says where it stands" {
+    let open = stripe_intent_found(st_intent("requires_payment_method", ",\"last_payment_error\":{\"type\":\"card_error\",\"code\":\"card_declined\",\"decline_code\":\"insufficient_funds\"}")?, "sandbox", "pk_test_a")
+    assert open.said == .NeedsAction
+    assert open.last_error == .Some(cart.types.PaymentError.InsufficientFunds)
+    assert open.action is .Some(_)
+    assert stripe_intent_found(st_intent("requires_action", "")?, "sandbox", "").action is .None
+    let paid = stripe_intent_found(st_intent("succeeded", ",\"latest_charge\":{\"payment_method_details\":{\"type\":\"card\",\"card\":{\"wallet\":{\"type\":\"apple_pay\"}}}}")?, "live", "pk_live_a")
+    assert paid.said == .Captured { amount: 1250i64, currency: "GBP" }
+    assert paid.method == .Some(cart.types.PaymentCode.ApplePay)
+    assert paid.action is .None
+    assert stripe_intent_found(st_intent("processing", "")?, "live", "").said == .Waits
+    assert stripe_intent_found(st_intent("canceled", "")?, "live", "").said == .Closed
+    assert stripe_intent_found(st_intent("new_word", "")?, "live", "").said == .Unknown
+}
+
+test "a session says where it stands" {
+    let open = stripe_session_found(st_session("open", "unpaid")?)
+    assert open.said == .NeedsAction
+    assert open.action is .Some(_)
+    assert stripe_session_found(st_session("complete", "paid")?).said == .Captured { amount: 5i64, currency: "ISK" }
+    assert stripe_session_found(st_session("complete", "unpaid")?).said == .Waits
+    assert stripe_session_found(st_session("expired", "unpaid")?).said == .Expired
+}
+
+priv fn st_said(status: str) -> RefundSaid fails { std.json.Bad } {
+    match stripe_refund_found(st_refund(status)?) {
+        .Some(found) => found.said,
+        .None => .Unknown,
+    }
+}
+
+priv fn st_about(body: str) -> str {
+    match stripe_told(body) {
+        .Order(id) => "object $id",
+        .Dispute(id) => "dispute $id",
+        .Nothing => "nothing",
+    }
+}
+
+test "refunds, disputes and events" {
+    assert st_said("succeeded")? == .Done
+    assert st_said("requires_action")? == .Pending
+    assert st_said("failed")? == .Failed
+    assert stripe_dispute_state("warning_needs_response") == .Some("needs_response")
+    assert stripe_dispute_state("lost") == .Some("lost")
+    assert stripe_dispute_state("prevented") is .None
+    assert st_about("{\"type\":\"charge.dispute.created\",\"data\":{\"object\":{\"id\":\"dp_1\",\"object\":\"dispute\"}}}") == "dispute dp_1"
+    assert st_about("{\"type\":\"refund.failed\",\"data\":{\"object\":{\"id\":\"re_1\",\"object\":\"refund\"}}}") == "object re_1"
+    assert st_about("{\"type\":\"customer.created\",\"data\":{\"object\":{\"id\":\"cus_1\",\"object\":\"customer\"}}}") == "nothing"
+}
+
+test "a webhook is signed over its time and body, and not an old one" {
+    assert stripe_signed("t=1000,v1=ab", "{}", 1200i64) == .Some("1000.{}")
+    assert stripe_signed("t=1000,v1=ab", "{}", 1301i64) is .None
+    assert stripe_signed("v1=ab", "{}", 1000i64) is .None
+    assert stripe_signed("t=x,v1=ab", "{}", 1000i64) is .None
+    assert stripe_signature_matches("t=1,v0=zz,v1=ab,v1=cd", "cd")
+    assert !stripe_signature_matches("t=1,v0=cd", "cd")
+}

@@ -1,4 +1,4 @@
-/// The one place a request leaves this server for Revolut.
+/// The one place a request leaves this server for a provider.
 namespace payment
 
 /// One request to the provider. The path is the provider's; the address is the server's setting.
@@ -9,6 +9,8 @@ pub struct WireCall {
     /// `Idempotency-Key`, when the call takes one.
     pub key: str = "",
     pub timeout_ms: u64,
+    /// For Stripe: its address and key, and `body` is a form.
+    pub stripe: bool = false,
 }
 
 pub struct WireReply {
@@ -27,22 +29,24 @@ pub fn revolut_base(mode: Mode, set: str) -> str {
 
 /// `.None`: no answer, so nothing is known about what was done. Never logs the key or a body.
 pub fn send_wire(settings: Settings, call: WireCall) -> Option<WireReply> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    if settings.revolut_key.len() == 0u64 { return .None }
-    let base: str = revolut_base(settings.mode, settings.revolut_url)
+    let key: str = if call.stripe { settings.stripe_key.clone() } else { settings.revolut_key.clone() }
+    if key.len() == 0u64 { return .None }
+    let set: str = if call.stripe { settings.stripe_url.clone() } else { settings.revolut_url.clone() }
+    let base: str = if !call.stripe { revolut_base(settings.mode, set) } else if set.len() > 0u64 { set.clone() } else { "https://api.stripe.com" }
     let target: str = "$base${call.path}"
     // An address the operator set, a proxy of theirs, may be private and in the clear.
-    let own: bool = settings.revolut_url.len() > 0u64
+    let own: bool = set.len() > 0u64
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: own, allow_private_ips: own }) } {
         try {
             let started = if call.method == "GET" { http.ClientRequest.get(target) } else { http.ClientRequest.post(target) }
             let request = started
-                .with_header("Authorization", "Bearer ${settings.revolut_key}")?
-                .with_header("Revolut-Api-Version", REVOLUT_VERSION)?
+                .with_header("Authorization", "Bearer $key")?
+                .with_header(if call.stripe { "Stripe-Version" } else { "Revolut-Api-Version" }, if call.stripe { STRIPE_VERSION } else { REVOLUT_VERSION })?
                 .with_header("Accept", "application/json")?
                 .with_timeout(http.ClientTimeout { connect_ms: call.timeout_ms, headers_ms: call.timeout_ms, total_ms: call.timeout_ms, idle_ms: call.timeout_ms })
                 .with_max_response_bytes(1048576u64)
             if call.body.len() > 0u64 {
-                request = request.with_header("Content-Type", "application/json")?.with_text_body(call.body.clone())
+                request = request.with_header("Content-Type", if call.stripe { "application/x-www-form-urlencoded" } else { "application/json" })?.with_text_body(call.body.clone())
             }
             if call.key.len() > 0u64 { request = request.with_header("Idempotency-Key", call.key)? }
             let reply = http.Client.execute(request)?
