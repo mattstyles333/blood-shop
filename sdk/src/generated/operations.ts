@@ -994,7 +994,7 @@ export interface Shop {
      */
     admin_cancel(id: string, body: StaffCancelInput, options?: CallOptions): Promise<StaffOrder>;
     /**
-     * Gives money back, pays for a received return, or takes unshipped units off.
+     * Gives money back, or takes unshipped units off.
      *
      * `POST /v1/admin/orders/{id}/refund`. Needs the secret key.
      * @param id the order.
@@ -1646,7 +1646,7 @@ export interface Shop {
       locale: string;
       /** only `missing`, `stale` or `translated` texts. */
       status?: string;
-      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or market. */
+      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or note. */
       resource?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
@@ -1657,7 +1657,7 @@ export interface Shop {
      * Every translatable path of one resource, with its source text and translation.
      *
      * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
-     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or market.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or note.
      * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
      * @param locale the language.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -1673,7 +1673,7 @@ export interface Shop {
      * the source text of this moment. The store's own language is refused: change the resource.
      *
      * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
-     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or market.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or note.
      * @param key as in `translations.get`.
      * @param locale the language.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -2554,17 +2554,6 @@ export interface Shop {
   };
   documents: {
     /**
-     * The document as a PDF, or with `Accept: text/html` as a page to print. The holder of the
-     * order's `Order-Token`, its customer and members of its company may read it, as `orders.get`.
-     *
-     * `GET /v1/orders/{id}/documents/{document}`. Any key of the store. Also reads the order or customer token.
-     * @param id the order.
-     * @param document the document's ID, from the order's `documents`.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
-     */
-    get(id: string, document: string, options?: CallOptions): Promise<Response>;
-    /**
      * Invoices and credit notes, newest first. Days are of the store's time zone.
      *
      * `GET /v1/admin/documents`. Needs the secret key.
@@ -3032,7 +3021,6 @@ export const operations: Record<string, Record<string, Operation>> = {
     size: {"method":"GET","path":"/media/{store}/{key}/{name}/{width}","response":"raw"},
   },
   documents: {
-    get: {"method":"GET","path":"/v1/orders/{id}/documents/{document}","tokens":["order","customer"],"needs":[["order"],["customer"]],"response":"raw"},
     list: {"method":"GET","path":"/v1/admin/documents","query":true},
     list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
     issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},

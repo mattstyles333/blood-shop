@@ -528,11 +528,25 @@ priv fn number_of(facts: Facts) -> str {
     }
 }
 
+/// The body, then the shop's notes. `clean` counts bytes: its limits here are past any note.
+priv fn noted(body: Vec<Part>, notes: Vec<cart.types.ShopNote>) -> Vec<Part> {
+    let out: Vec<Part> = body.clone()
+    for n in notes {
+        out.push(Part.Gap)
+        if n.title is .Some(title) { out.push(Part.Heading(clean(title, 1000u64))) }
+        let (lines, links) = cart.view.note_plain(n.text)
+        for line in lines { out.push(Part.Para(clean(line, 4000u64))) }
+        for (words, url) in links { out.push(Part.Link(clean(words, 1000u64), url.clone())) }
+    }
+    out
+}
+
 /// The mail of `facts` in the language of `locale` (a BCP 47 tag), for this storefront.
 pub fn render(shop: Shop, locale: str, facts: Facts) -> Mail {
     let most: u64 = 100u64
     loop {
-        let (subject, parts, why) = content(shop, locale, facts.clone(), most)
+        let (subject, body, why) = content(shop, locale, facts.clone(), most)
+        let parts: Vec<Part> = noted(body, shop.notes.clone())
         let html: str = html_of(shop, locale, subject, parts, why, escaped(clean(number_of(facts), 40u64)))
         if html.len() <= HTML_LIMIT || most == 0u64 {
             return Mail { subject: clean(subject, 250u64), text: text_of(shop, locale, parts, why), html }

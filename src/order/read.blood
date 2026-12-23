@@ -101,6 +101,29 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
     out
 }
 
+/// The notes kept from the pay button, then the shop's for the order as it is now.
+priv fn notes_shown(shop: str, order: str, out: cart.types.Order) -> Vec<cart.types.ShopNote> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select coalesce(storefront_id, '') as storefront, notes::text as notes from orders where store_id = $shop and id = $order".query_opt<KeptNotes>()?
+    let .Some(r) = row else { return [] }
+    let shown: Vec<cart.types.ShopNote> = decoded<Vec<cart.types.ShopNote>>(r.notes)?
+    let facts: store.NoteFacts = store.NoteFacts {
+        posts_in: !out.intakes.is_empty(),
+        on_terms: out.payment_status is cart.types.OrderPaymentStatus.OnAccount,
+    }
+    for line in out.lines { if line.configuration is .Some(_) { facts.configured = true } }
+    for n in out.needs { if n.status is cart.types.NeedStatus.Open { facts.needs_open = true } }
+    for n in store.notes_for(store.notes_of(shop, r.storefront, out.locale)?, [cart.types.NotePlace.Order], facts) {
+        shown.push(n.clone())
+    }
+    shown
+}
+
+@derive(sql.Row)
+priv struct KeptNotes {
+    storefront: str,
+    notes: str,
+}
+
 /// When what is left should leave: the longest lead of the lines, in the shop's working days.
 priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let .Some(row) = dispatch_start(store, order, zone)? else { return .None }
@@ -177,6 +200,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     let needs: Vec<cart.types.Need> = []
     for row in need_rows(store, out.id)? { needs.push(need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)) }
     out.needs = move needs
+    out.notes = notes_shown(store, head.id, out)?
     out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
     if head.company_id is .Some(_) {
         if cart.approval_people(store, out.id)? is .Some((asked, placed)) {
