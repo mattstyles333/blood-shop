@@ -1,0 +1,811 @@
+/// Forms made from the server's own `/openapi.json`: a new field of the API needs nothing here.
+/// One tree is built from a schema and a value; drawing and reading both use it.
+namespace admin
+
+@derive(std.Json)
+pub struct Currency {
+    pub currency: str,
+}
+
+@derive(std.Json)
+pub struct Market {
+    pub code: str,
+    pub name: str,
+    pub currency: str = "",
+    pub is_default: bool = false,
+    pub currencies: Vec<Currency> = [],
+}
+
+@derive(std.Json)
+pub struct Storefront {
+    pub code: str,
+    pub name: str,
+    pub locales: Vec<str> = [],
+}
+
+/// The store's own lists, to choose from.
+pub struct Lists {
+    pub storefronts: Vec<Storefront> = [],
+    pub markets: Vec<Market> = [],
+}
+
+pub fn market_name(l: Lists, code: str) -> str {
+    for i in 0u64..l.markets.len() {
+        if l.markets[i].code == code { return l.markets[i].name.clone() }
+    }
+    code.clone()
+}
+
+fn market_currency(l: Lists, code: str) -> str {
+    for i in 0u64..l.markets.len() {
+        if l.markets[i].code == code { return l.markets[i].currency.clone() }
+    }
+    ""
+}
+
+pub fn currencies(l: Lists) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..l.markets.len() {
+        let c = l.markets[i].currency.clone()
+        if !c.is_empty() && !out.contains(c.clone()) { out.push(c) }
+        for j in 0u64..l.markets[i].currencies.len() {
+            let d = l.markets[i].currencies[j].currency.clone()
+            if !out.contains(d.clone()) { out.push(d) }
+        }
+    }
+    out
+}
+
+fn home_currency(l: Lists) -> str {
+    for i in 0u64..l.markets.len() {
+        if l.markets[i].is_default { return l.markets[i].currency.clone() }
+    }
+    if l.markets.is_empty() { "" } else { l.markets[0u64].currency.clone() }
+}
+
+pub struct Resolved {
+    pub schema: std.json.Value,
+    pub nullable: bool,
+    pub description: str,
+    pub name: str,
+    pub kind: str,
+}
+
+fn types_of(s: std.json.Value) -> Vec<str> {
+    let t = member_of(s, "type")
+    if t.as_str() is .Some(x) { return [x.clone()] }
+    let out: Vec<str> = []
+    for v in list_of(t) { out.push(v.as_str() ?? "") }
+    out
+}
+
+/// Follows references and takes "or null" apart.
+pub fn resolve(spec: std.json.Value, given: std.json.Value) -> Resolved {
+    let schema = given.clone()
+    let nullable = false
+    let description = text_of(given, "description")
+    let name: str = ""
+    for _ in 0u64..8u64 {
+        let reference = text_of(schema, "$$ref")
+        let all = list_of(member_of(schema, "allOf"))
+        if !reference.is_empty() {
+            let parts = reference.split("/")
+            name = parts[parts.len() - 1u64].clone()
+            schema = member_of(member_of(member_of(spec, "components"), "schemas"), name)
+        } else if all.len() == 1u64 {
+            schema = all[0u64].clone()
+        } else {
+            let options = list_of(member_of(schema, "anyOf"))
+            if options.is_empty() { options = list_of(member_of(schema, "oneOf")) }
+            let real: Vec<std.json.Value> = []
+            for i in 0u64..options.len() {
+                if text_of(options[i], "type") != "null" { real.push(options[i].clone()) }
+            }
+            if real.len() != 1u64 { break }
+            if real.len() < options.len() { nullable = true }
+            schema = real[0u64].clone()
+        }
+        if description.is_empty() { description = text_of(schema, "description") }
+    }
+    let kind: str = ""
+    for t in types_of(schema) {
+        if t == "null" { nullable = true } else if kind.is_empty() { kind = t.clone() }
+    }
+    if description.is_empty() { description = text_of(schema, "description") }
+    Resolved { schema: schema, nullable: nullable, description: description, name: name, kind: kind }
+}
+
+/// What was read, in the shape the write takes: fields the write does not know are left out.
+pub fn project(spec: std.json.Value, given: std.json.Value, value: Option<std.json.Value>) -> Option<str> {
+    let r = resolve(spec, given)
+    let .Some(v) = value else { return .None }
+    if v.is_null() { return if r.nullable { .Some("null") } else { .None } }
+    let props = member_of(r.schema, "properties")
+    if props.is_object() && v.is_object() {
+        let out: Vec<str> = []
+        for name in keys_of(props) {
+            if project(spec, member_of(props, name), get(v, name)) is .Some(kept) { out.push("${q(name)}:$kept") }
+        }
+        return .Some(object(out))
+    }
+    if r.kind == "array" && v.is_array() {
+        let out: Vec<str> = []
+        let items = member_of(r.schema, "items")
+        for x in list_of(v) { out.push(project(spec, items, .Some(x.clone())) ?? "null") }
+        return .Some(array(out))
+    }
+    // Money is read with its currency and words; it is written as minor units.
+    if r.kind == "integer" && v.is_object() {
+        if member_of(v, "amount").as_i64() is .Some(n) { return .Some("$n") }
+    }
+    .Some(v.encode())
+}
+
+/// Values the API names only in prose. The schema should state them as `enum`; until then they are listed here.
+fn known(key: str) -> Vec<str> {
+    match key {
+        "RuleDiscountInput.kind" => ["percent", "amount", "free_shipping", "quantity_free"],
+        "RuleDiscountInput.status" | "StockLocationInput.status" | "CustomerChange.status" => ["active", "disabled"],
+        "SettingsInput.private_on_delete" => ["keep", "erase"],
+        "RedirectInput.code" => ["301", "302"],
+        _ => [],
+    }
+}
+
+/// Whole numbers that are money in minor units, and the others that are typed scaled.
+pub fn unit_of(key: str, kind: str) -> str {
+    match key {
+        "VariantPriceInput.amount" | "VariantPriceInput.compare_at" | "ConfiguratorPriceInput.amount" | "RuleZoneRateInput.amount" | "RuleZoneRateInput.free_from" | "MarketCurrencyInput.round_to" | "MarketCurrencyInput.ending" | "RuleDiscountInput.min_subtotal" | "StoreCreditInput.amount" => "money",
+        "RuleTaxRateInput.rate_ppm" => "ppm",
+        "RuleDiscountInput.value" => if kind == "percent" { "percent" } else if kind == "amount" { "money" } else { "count" },
+        _ => "",
+    }
+}
+
+pub fn unit_places(unit: str, currency: str) -> u64 {
+    match unit {
+        "money" => if currency.is_empty() { 2u64 } else { places(currency) },
+        "percent" => 2u64,
+        "ppm" => 4u64,
+        _ => 0u64,
+    }
+}
+
+/// `12.5` as the whole number `1250` when `at` is 2; `None` when it is not such a number.
+pub fn scale_up(text: str, at: u64) -> Option<i64> {
+    let s: str = std.text.replace(text.trim(), ",", "")
+    let negative: bool = s.starts_with("-")
+    let digits: str = if negative { s[1u64..s.len()].clone() } else { s.clone() }
+    let halves = digits.split(".")
+    if halves.len() > 2u64 { return .None }
+    let whole: str = halves[0u64].clone()
+    let part: str = if halves.len() > 1u64 { halves[1u64].clone() } else { "" }
+    if whole.is_empty() || part.len() > at { return .None }
+    while part.len() < at {
+        part.push("0")
+    }
+    let joined: str = "$whole$part"
+    for i in 0u64..joined.len() {
+        let b = joined.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+    }
+    try {
+        let n = std.num.parse_i64(joined)?
+        .Some(if negative { 0i64 - n } else { n })
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+pub fn scale_down(n: i64, at: u64, pad: bool) -> str {
+    let sign: str = if n < 0i64 { "-" } else { "" }
+    let digits: str = "${if n < 0i64 { 0i64 - n } else { n }}"
+    while digits.len() < at + 1u64 {
+        digits = "0$digits"
+    }
+    let cut: u64 = digits.len() - at
+    let part: str = digits[cut..digits.len()].clone()
+    if !pad {
+        while part.ends_with("0") {
+            part = part[0u64..part.len() - 1u64].clone()
+        }
+    }
+    if part.is_empty() { "$sign${digits[0u64..cut]}" } else { "$sign${digits[0u64..cut]}.$part" }
+}
+
+pub struct Node {
+    pub path: str,
+    pub label: str,
+    pub hint: str = "",
+    pub kind: str,
+    /// The value as JSON; empty when there is none.
+    pub orig: str = "",
+    /// What the field is drawn with.
+    pub text: str = "",
+    pub options: Vec<(str, str)> = [],
+    pub required: bool = false,
+    pub nullable: bool = false,
+    pub integer: bool = false,
+    pub unit: str = "",
+    pub key: str = "",
+    pub currency: str = "",
+    pub kids: Vec<Node> = [],
+}
+
+/// What a field takes from the object it is in.
+pub struct Env {
+    pub key: str = "",
+    pub currency: str = "",
+    pub kind: str = "",
+}
+
+pub fn top_env(l: Lists) -> Env { Env { currency: home_currency(l) } }
+
+fn long_name(path: str) -> bool {
+    for end in ["description", "body", "html", "markdown", "text", "note", "message", "content"] {
+        if path.ends_with(end) { return true }
+    }
+    false
+}
+
+fn choose(values: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for v in values { out.push((v.clone(), words(v))) }
+    out
+}
+
+fn from_store(l: Lists, key: str, name: str) -> Vec<(str, str)> {
+    let k = known(key)
+    if !k.is_empty() { return choose(k) }
+    let out: Vec<(str, str)> = []
+    if name == "currency" {
+        let codes = currencies(l)
+        for c in codes { out.push((c.clone(), c.clone())) }
+    } else if name == "storefront" || name == "storefronts" {
+        for i in 0u64..l.storefronts.len() { out.push((l.storefronts[i].code.clone(), l.storefronts[i].name.clone())) }
+    } else if name == "market" || name == "markets" || name == "default_market" {
+        for i in 0u64..l.markets.len() { out.push((l.markets[i].code.clone(), l.markets[i].name.clone())) }
+    }
+    out
+}
+
+fn last_word(key: str) -> str {
+    let parts = key.split(".")
+    parts[parts.len() - 1u64].clone()
+}
+
+fn has(options: Vec<(str, str)>, value: str) -> bool {
+    for i in 0u64..options.len() {
+        let (v, _) = options[i].clone()
+        if v == value { return true }
+    }
+    false
+}
+
+fn leaf(kind: str, path: str, label: str, hint: str, orig: str, text: str) -> Node {
+    Node { path: path.clone(), label: label.clone(), hint: hint.clone(), kind: kind.clone(), orig: orig.clone(), text: text.clone() }
+}
+
+pub struct Forms {
+    pub spec: std.json.Value,
+    pub lists: Lists,
+}
+
+pub fn build(f: Forms, given: std.json.Value, value: Option<std.json.Value>, path: str, label: str, required: bool, depth: u64, env: Env) -> Node {
+    let r = resolve(f.spec, given)
+    let hint: str = plain(r.description)
+    let name: str = last_word(env.key)
+    let optional: bool = !required || r.nullable
+    let orig: str = match value { .Some(v) => v.encode(), .None => "" }
+    let absent: bool = orig.is_empty() || orig == "null"
+    let scalar: str = match value { .Some(v) => if v.is_null() { "" } else { plain_text(v) }, .None => "" }
+    let out: Node = leaf("json", path, label, "$hint Written as JSON.".trim().clone(), orig, orig)
+    out.required = !optional
+    out.nullable = r.nullable
+    out.integer = r.kind == "integer"
+    if depth > 5u64 { return out }
+
+    let unit: str = unit_of(env.key, env.kind)
+    if !unit.is_empty() {
+        out.kind = "scaled"
+        out.unit = unit.clone()
+        out.key = env.key.clone()
+        out.currency = env.currency.clone()
+        let at = unit_places(unit, env.currency)
+        out.text = match value { .Some(v) => match v.as_i64() { .Some(n) => scale_down(n, at, unit == "money"), .None => "" }, .None => "" }
+        out.hint = if env.key == "RuleDiscountInput.value" { "A percentage, an amount of money or free units, by the kind." } else if unit == "ppm" { "" } else { std.text.replace(std.text.replace(hint, ", in minor units", ""), " in minor units", "") }
+        let what: str = std.text.replace(label, " ppm", "")
+        out.label = if unit == "money" { "$what (${if env.currency.is_empty() { "in the currency chosen" } else { env.currency.clone() }})" } else if unit == "percent" || unit == "ppm" { "$what (%)" } else { what }
+        return out
+    }
+    let options = from_store(f.lists, env.key, name)
+    if !options.is_empty() && r.kind == "array" {
+        out.kind = "boxes"
+        out.hint = hint.clone()
+        if value is .Some(v) {
+            for x in list_of(v) {
+                let code_: str = plain_text(x)
+                if !has(options, code_) { options.push((code_.clone(), code_)) }
+                out.kids.push(Node { path: path.clone(), label: "", kind: "chosen", text: plain_text(x) })
+            }
+        }
+        out.options = move options
+        return out
+    }
+    let enums: Vec<str> = []
+    for x in list_of(member_of(r.schema, "enum")) {
+        if !x.is_null() { enums.push(plain_text(x)) }
+    }
+    let picks: bool = !options.is_empty() && (r.kind == "string" || r.kind == "integer")
+    if r.kind == "string" && name.ends_with("_at") {
+        out.kind = "time"
+        out.label = "$label (UTC)"
+        out.hint = std.text.replace(std.text.replace(hint, ", RFC 3339", ""), "RFC 3339", "")
+        out.text = if scalar.len() >= 16u64 { scalar[0u64..16u64].clone() } else { "" }
+        return out
+    }
+    if picks || !enums.is_empty() {
+        if !picks { options = choose(enums) }
+        out.kind = "select"
+        if !scalar.is_empty() && !has(options, scalar) { options.push((scalar.clone(), scalar.clone())) }
+        if optional || scalar.is_empty() {
+            let first: Vec<(str, str)> = [("", if optional { "Not set" } else { "Choose" })]
+            for i in 0u64..options.len() { first.push(options[i].clone()) }
+            options = move first
+        }
+        out.options = move options
+        out.text = scalar.clone()
+        out.hint = if known(env.key).is_empty() { hint.clone() } else { "" }
+        return out
+    }
+    if r.kind == "boolean" {
+        out.hint = hint.clone()
+        out.text = scalar.clone()
+        if !optional {
+            out.kind = "check"
+        } else {
+            out.kind = "yesno"
+            out.options = [("", "Not set"), ("true", "Yes"), ("false", "No")]
+        }
+        return out
+    }
+    if r.kind == "integer" || r.kind == "number" {
+        out.kind = "num"
+        out.hint = hint.clone()
+        out.text = scalar.clone()
+        return out
+    }
+    if r.kind == "string" {
+        out.kind = if long_name(path) || scalar.contains("\n") || scalar.len() > 80u64 { "long" } else { "str" }
+        out.hint = hint.clone()
+        out.text = scalar.clone()
+        return out
+    }
+    let items = member_of(r.schema, "items")
+    if r.kind == "array" && items.is_object() {
+        let item = resolve(f.spec, items)
+        let list: Vec<std.json.Value> = match value { .Some(v) => list_of(v), .None => [] }
+        let allowed: Vec<str> = []
+        for x in list_of(member_of(item.schema, "enum")) { allowed.push(plain_text(x)) }
+        if item.kind == "string" || item.kind == "integer" || !allowed.is_empty() {
+            let lines: Vec<str> = []
+            for i in 0u64..list.len() { lines.push(plain_text(list[i])) }
+            let one_of: str = if allowed.is_empty() { "" } else { " One of: ${std.text.join(allowed, ", ")}." }
+            out.kind = "lines"
+            out.hint = "$hint One per line.$one_of".trim().clone()
+            out.text = std.text.join(lines, "\n")
+            out.integer = item.kind == "integer"
+            return out
+        }
+        if member_of(item.schema, "properties").is_object() {
+            out.kind = "items"
+            out.hint = hint.clone()
+            for i in 0u64..list.len() {
+                let kid = build(f, items, .Some(list[i].clone()), "$path[$i]", "$label ${i + 1u64}", true, depth + 1u64, env)
+                let called: str = ""
+                for k in ["title", "name", "label", "sku", "code", "id", "url", "value", "locale", "country"] {
+                    if called.is_empty() { called = member_of(list[i], k).as_str() ?? "" }
+                }
+                kid.text = if called.is_empty() { "New ${std.text.lower(label)}" } else { called }
+                out.kids.push(move kid)
+            }
+            return out
+        }
+    }
+    let props = member_of(r.schema, "properties")
+    if props.is_object() {
+        out.hint = hint.clone()
+        if absent && optional && !path.is_empty() {
+            out.kind = "optional"
+            return out
+        }
+        out.kind = "object"
+        let from: std.json.Value = match value { .Some(v) => v.clone(), .None => std.json.Value.Null }
+        let needed: Vec<str> = []
+        for x in list_of(member_of(r.schema, "required")) { needed.push(plain_text(x)) }
+        let chosen: str = text_of(from, "currency")
+        if chosen.is_empty() { chosen = market_currency(f.lists, text_of(from, "market")) }
+        if chosen.is_empty() && r.name != "RuleDiscountInput" { chosen = env.currency.clone() }
+        let kind: str = text_of(from, "kind")
+        for field_ in keys_of(props) {
+            let at: str = if path.is_empty() { field_.clone() } else { "$path.$field_" }
+            let inner = Env { key: "${r.name}.$field_", currency: chosen.clone(), kind: kind.clone() }
+            out.kids.push(build(f, member_of(props, field_), get(from, field_), at, words(field_), needed.contains(field_.clone()), depth + 1u64, inner))
+        }
+        return out
+    }
+    out
+}
+
+pub struct Complaint {
+    pub path: str,
+    pub message: str,
+}
+
+fn sent(fields: Vec<Typed>, name: str) -> Option<str> {
+    for i in 0u64..fields.len() {
+        if fields[i].name == name { return .Some(fields[i].value.clone()) }
+    }
+    .None
+}
+
+fn sibling(path: str, name: str) -> str {
+    let parts = path.split(".")
+    if parts.len() < 2u64 { return name.clone() }
+    let last: str = parts[parts.len() - 1u64].clone()
+    "${path[0u64..path.len() - last.len()]}$name"
+}
+
+fn empty_of(orig: str) -> Option<str> { if orig == "null" { .Some("null") } else { .None } }
+
+/// What the fields say, as JSON; `None` leaves it out. A value nobody changed is what was read.
+pub fn read_node(f: Forms, n: Node, fields: Vec<Typed>, mut wrong: Vec<Complaint>) -> Option<str> {
+    let kept: Option<str> = if n.orig.is_empty() { .None } else { .Some(n.orig.clone()) }
+    let now: str = sent(fields, n.path) ?? ""
+    match n.kind.clone() {
+        "optional" => kept,
+        "object" => {
+            let out: Vec<str> = []
+            for i in 0u64..n.kids.len() {
+                if read_node(f, n.kids[i], fields, mut wrong) is .Some(v) {
+                    let parts = n.kids[i].path.split(".")
+                    out.push("${q(parts[parts.len() - 1u64])}:$v")
+                }
+            }
+            .Some(object(out))
+        },
+        "items" => {
+            if n.kids.is_empty() && (n.orig.is_empty() || n.orig == "null") { return kept }
+            let out: Vec<str> = []
+            for i in 0u64..n.kids.len() { out.push(read_node(f, n.kids[i], fields, mut wrong) ?? "null") }
+            .Some(array(out))
+        },
+        "boxes" => {
+            let on: Vec<str> = []
+            for i in 0u64..n.options.len() {
+                let (code_, _) = n.options[i].clone()
+                if sent(fields, "${n.path}.$code_").is_some() { on.push(code_.clone()) }
+            }
+            // The order read is kept; a new choice goes last.
+            let list: Vec<str> = []
+            let before: Vec<str> = []
+            for i in 0u64..n.kids.len() {
+                before.push(n.kids[i].text.clone())
+                if on.contains(n.kids[i].text.clone()) { list.push(q(n.kids[i].text)) }
+            }
+            for c in on {
+                if !before.contains(c.clone()) { list.push(q(c)) }
+            }
+            if list.is_empty() && (n.orig.is_empty() || n.orig == "null") { return kept }
+            .Some(array(list))
+        },
+        "scaled" => {
+            let text: str = now.trim().clone()
+            let kind = sent(fields, sibling(n.path, "kind")) ?? ""
+            let unit: str = if kind.is_empty() { n.unit.clone() } else { unit_of(n.key, kind) }
+            let currency: str = sent(fields, sibling(n.path, "currency")) ?? n.currency.clone()
+            if text == n.text && unit == n.unit { return kept }
+            if text.is_empty() { return empty_of(n.orig) }
+            let most = unit_places(unit, currency)
+            match scale_up(text, most) {
+                .Some(v) => .Some("$v"),
+                .None => {
+                    wrong.push(Complaint { path: n.path.clone(), message: if unit == "count" { "${n.label} must be a whole number." } else { "Write a number with at most $most decimal places." } })
+                    kept
+                },
+            }
+        },
+        "select" => {
+            if now == n.text { return kept }
+            if now.is_empty() { return empty_of(n.orig) }
+            .Some(if n.integer { now.clone() } else { q(now) })
+        },
+        "time" => {
+            if now == n.text { return kept }
+            if now.is_empty() { return empty_of(n.orig) }
+            .Some(q("$now:00Z"))
+        },
+        "check" => .Some(if sent(fields, n.path).is_some() { "true" } else { "false" }),
+        "yesno" => if now.is_empty() { empty_of(n.orig) } else { .Some(now.clone()) },
+        "num" => {
+            let text: str = now.trim().clone()
+            if text == n.text { return kept }
+            if text.is_empty() { return empty_of(n.orig) }
+            let ok: bool = if n.integer { scale_up(text, 0u64).is_some() } else { is_number(text) }
+            if !ok {
+                wrong.push(Complaint { path: n.path.clone(), message: "${n.label} must be a ${if n.integer { "whole " } else { "" }}number." })
+                return kept
+            }
+            .Some(text)
+        },
+        "str" | "long" => {
+            let typed: str = std.text.replace(now, "\r\n", "\n")
+            if !n.orig.is_empty() && n.orig != "null" && typed == std.text.replace(n.text, "\r\n", "\n") { return kept }
+            if !typed.is_empty() { return .Some(q(typed)) }
+            if n.orig == "null" { return .Some("null") }
+            if n.required && !n.nullable { .Some("\"\"") } else { .None }
+        },
+        "lines" => {
+            let typed: str = std.text.replace(now, "\r\n", "\n")
+            if typed == n.text { return kept }
+            let out: Vec<str> = []
+            for line in typed.split("\n") {
+                let l: str = line.trim().clone()
+                if l.is_empty() { continue }
+                if n.integer && scale_up(l, 0u64).is_none() {
+                    wrong.push(Complaint { path: n.path.clone(), message: "${n.label}: $l is not a whole number." })
+                    return kept
+                }
+                out.push(if n.integer { l.clone() } else { q(l) })
+            }
+            if out.is_empty() && (n.orig.is_empty() || n.orig == "null") { return kept }
+            .Some(array(out))
+        },
+        _ => {
+            let typed: str = std.text.replace(now, "\r\n", "\n")
+            if typed == n.text { return kept }
+            if typed.trim().is_empty() { return .None }
+            try {
+                .Some(std.json.Value.parse(typed)?.encode())
+            } catch {
+                std.json.Bad { .. } => {
+                    wrong.push(Complaint { path: n.path.clone(), message: "${n.label} is not valid JSON." })
+                    kept
+                },
+            }
+        },
+    }
+}
+
+fn error_at(wrong: Vec<Complaint>, path: str) -> str {
+    for i in 0u64..wrong.len() {
+        if wrong[i].path == path { return wrong[i].message.clone() }
+    }
+    ""
+}
+
+fn inside(wrong: Vec<Complaint>, path: str) -> bool {
+    for i in 0u64..wrong.len() {
+        if wrong[i].path.starts_with(path) { return true }
+    }
+    false
+}
+
+pub fn paths_of(n: Node, mut out: Vec<str>) {
+    if !n.path.is_empty() { out.push(n.path.clone()) }
+    if n.kind == "object" || n.kind == "items" {
+        for i in 0u64..n.kids.len() { paths_of(n.kids[i], mut out) }
+    }
+}
+
+fn group(n: Node, legend: str, wrong: Vec<Complaint>, kids: Vec<cart.html.Html>) -> cart.html.Html {
+    let all: Vec<cart.html.Html> = [tag("legend", legend)]
+    let error = error_at(wrong, n.path)
+    if !error.is_empty() { all.push(el("p", [cls("problem"), a_("role", "alert")], [t(error)])) }
+    if !n.hint.is_empty() { all.push(tag("small", n.hint.clone())) }
+    for i in 0u64..kids.len() { all.push(kids[i].clone()) }
+    el("fieldset", [a_("data-key", "${n.path}-${n.kids.len()}")], all)
+}
+
+fn press_(label: str, what: str, at: str, index: u64, style: str) -> cart.html.Html {
+    el("button", [a_("type", "button"), cls(style), a_("data-do", what), a_("data-at", at), a_("data-index", "$index")], [t(label)])
+}
+
+pub fn draw_node(form_: str, n: Node, wrong: Vec<Complaint>) -> cart.html.Html {
+    let id: str = "$form_-${n.path}"
+    let error = error_at(wrong, n.path)
+    match n.kind.clone() {
+        "object" => {
+            let kids: Vec<cart.html.Html> = []
+            for i in 0u64..n.kids.len() { kids.push(draw_node(form_, n.kids[i], wrong)) }
+            if n.path.is_empty() { el("div", [], kids) } else { group(n, n.label.clone(), wrong, kids) }
+        },
+        "optional" => el("div", [cls("field")], [press_("Add ${std.text.lower(n.label)}", "schema-open", n.path, 0u64, "")]),
+        "items" => {
+            let kids: Vec<cart.html.Html> = []
+            for i in 0u64..n.kids.len() {
+                let at: Vec<cart.html.Attr> = [a_("data-key", n.kids[i].path)]
+                if inside(wrong, n.kids[i].path) { at.push(flag_("open")) }
+                kids.push(el("details", at, [tag("summary", n.kids[i].text.clone()), draw_node(form_, n.kids[i], wrong), press_("Remove", "schema-drop", n.path, i, "danger")]))
+            }
+            kids.push(press_("Add to ${std.text.lower(n.label)}", "schema-add", n.path, 0u64, ""))
+            group(n, "${n.label} (${n.kids.len()})", wrong, kids)
+        },
+        "boxes" => {
+            let on: Vec<str> = []
+            for i in 0u64..n.kids.len() { on.push(n.kids[i].text.clone()) }
+            let kids: Vec<cart.html.Html> = []
+            for i in 0u64..n.options.len() {
+                let (code_, name) = n.options[i].clone()
+                let value: str = if on.contains(code_.clone()) { "true" } else { "" }
+                kids.push(control("$id.$code_", Field { name: "${n.path}.$code_", label: name.clone(), kind: "checkbox", value: value }, ""))
+            }
+            group(n, n.label.clone(), wrong, kids)
+        },
+        _ => {
+            let kind: str = match n.kind.clone() {
+                "select" | "yesno" => "select",
+                "long" | "lines" | "json" => "textarea",
+                "check" => "checkbox",
+                "time" => "datetime",
+                "scaled" => "money",
+                _ => "text",
+            }
+            control(id, Field { name: n.path.clone(), label: n.label.clone(), kind: kind, value: n.text.clone(), options: n.options.clone(), hint: n.hint.clone(), required: n.required }, error)
+        },
+    }
+}
+
+/// One path such as `zones[0].rates` as its steps: names, and `#0` for a place in a list.
+pub fn steps(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in std.text.replace(std.text.replace(path, "[", ".#"), "]", "").split(".") {
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+/// The value with one change at `at`: `add` to a list, `drop` a place of it, or `open` an object.
+pub fn changed(v: std.json.Value, at: Vec<str>, from: u64, what: str, index: u64) -> str {
+    if from == at.len() {
+        if what == "open" { return "{}" }
+        let out: Vec<str> = []
+        let list = list_of(v)
+        for i in 0u64..list.len() {
+            if what != "drop" || i != index { out.push(list[i].encode()) }
+        }
+        if what == "add" { out.push("{}") }
+        return array(out)
+    }
+    let step: str = at[from].clone()
+    if step.starts_with("#") {
+        let list = list_of(v)
+        let out: Vec<str> = []
+        for i in 0u64..list.len() {
+            out.push(if "#$i" == step { changed(list[i], at, from + 1u64, what, index) } else { list[i].encode() })
+        }
+        return array(out)
+    }
+    let out: Vec<str> = []
+    let seen: bool = false
+    for k in keys_of(v) {
+        let child = member_of(v, k)
+        if k == step {
+            seen = true
+            out.push("${q(k)}:${changed(child, at, from + 1u64, what, index)}")
+        } else {
+            out.push("${q(k)}:${child.encode()}")
+        }
+    }
+    if !seen { out.push("${q(step)}:${changed(std.json.Value.Null, at, from + 1u64, what, index)}") }
+    object(out)
+}
+
+pub struct Change {
+    pub path: str,
+    pub was: str,
+    pub now: str,
+}
+
+fn flatten(v: std.json.Value, path: str, mut out: Vec<(str, str)>) {
+    if v.is_array() {
+        let list = list_of(v)
+        let deep: bool = false
+        for i in 0u64..list.len() {
+            if list[i].is_object() || list[i].is_array() { deep = true }
+        }
+        if deep {
+            for i in 0u64..list.len() { flatten(list[i], "$path[$i]", mut out) }
+            return
+        }
+    }
+    if v.is_object() {
+        for k in keys_of(v) { flatten(member_of(v, k), if path.is_empty() { k.clone() } else { "$path.$k" }, mut out) }
+    } else if !v.is_null() {
+        out.push((path.clone(), plain_text(v)))
+    }
+}
+
+fn found(list: Vec<(str, str)>, path: str) -> Option<str> {
+    for i in 0u64..list.len() {
+        let (p, v) = list[i].clone()
+        if p == path { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// What will change, field by field.
+pub fn diff(before: str, after: str) -> Vec<Change> {
+    let a: Vec<(str, str)> = []
+    let b: Vec<(str, str)> = []
+    flatten(parsed(before), "", mut a)
+    flatten(parsed(after), "", mut b)
+    let out: Vec<Change> = []
+    for i in 0u64..a.len() {
+        let (path, was) = a[i].clone()
+        let now = found(b, path)
+        let same: bool = match now { .Some(n) => n == was, .None => false }
+        if !same { out.push(Change { path: path.clone(), was: was.clone(), now: now ?? "" }) }
+    }
+    for i in 0u64..b.len() {
+        let (path, now) = b[i].clone()
+        if found(a, path).is_none() { out.push(Change { path: path.clone(), was: "", now: now.clone() }) }
+    }
+    out
+}
+
+fn references(v: std.json.Value, mut out: Vec<str>) {
+    if v.is_array() {
+        for x in list_of(v) { references(x, mut out) }
+        return
+    }
+    for k in keys_of(v) {
+        let child = member_of(v, k)
+        if k == "$$ref" {
+            let parts = (child.as_str() ?? "").split("/")
+            let name: str = parts[parts.len() - 1u64].clone()
+            if !out.contains(name.clone()) { out.push(name) }
+        } else {
+            references(child, mut out)
+        }
+    }
+}
+
+/// The part of `/openapi.json` one resource needs: its paths without the answers, and the
+/// schemas they name.
+pub fn distill(body: str, resource: str) -> str {
+    let spec = parsed(body)
+    let paths = member_of(spec, "paths")
+    let base: str = "/v1/admin/$resource"
+    let names: Vec<str> = []
+    let kept: Vec<str> = []
+    for path in keys_of(paths) {
+        if path != base && !path.starts_with("$base/") { continue }
+        let methods = member_of(paths, path)
+        let ops: Vec<str> = []
+        for method in keys_of(methods) {
+            let op = member_of(methods, method)
+            let parts: Vec<str> = []
+            for k in ["parameters", "requestBody"] {
+                if get(op, k) is .Some(x) {
+                    references(x, mut names)
+                    parts.push("${q(k)}:${x.encode()}")
+                }
+            }
+            ops.push("${q(method)}:${object(parts)}")
+        }
+        kept.push("${q(path)}:${object(ops)}")
+    }
+    let schemas = member_of(member_of(spec, "components"), "schemas")
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < names.len() {
+        let name: str = names[i].clone()
+        let schema = member_of(schemas, name)
+        references(schema, mut names)
+        out.push("${q(name)}:${schema.encode()}")
+        i += 1u64
+    }
+    "{\"paths\":${object(kept)},\"components\":{\"schemas\":${object(out)}}}"
+}

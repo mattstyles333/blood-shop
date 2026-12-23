@@ -2,7 +2,8 @@
 /// side menu and the routes are here.
 namespace admin
 
-const NAV: str = "Shop health;checkup:Checkup|Sell;orders:Orders,quotes:Quotes,companies:Companies,customers:Customers,segments:Segments|Catalogue;products:Products,collections:Collections,price_lists:Prices,stock:Stock,configurator_templates:Configurators,translations:Translations|Rules;discounts:Discounts,shipping_zones:Shipping zones,tax_rates:Tax rates,locations:Stock locations|Store;storefronts:Storefronts,markets:Markets,pages:Pages,menus:Menus,redirects:Redirects,settings:Settings,webhook_endpoints:Webhooks,api_keys:API keys"
+/// The side menu: `group;slug,slug`. A resource's title is its own.
+const NAV: str = "Shop health;checkup|Sell;orders,quotes,companies,customers,returns,reviews|Catalogue;products,collections,price_lists,stock,configurators,attributes|Rules;discounts,shipping_zones,tax_rates,locations|Shop;storefronts,markets,pages,menus,redirects,translations,webhooks,messages,settings"
 
 @export("bk_app")
 pub fn bk_app(input: [u8], mut out: [u8]) -> i32 {
@@ -17,14 +18,16 @@ pub fn step(input: str) -> str {
         try { std.json.decode(state0)? } catch { std.json.Bad { .. } => App {} }
     }
     let turn = Turn { seed: m.seed.clone(), now: m.now }
-    a.key = m.kept("key") ?? ""
+    a.key = signed_in_key(m)
     match m.kind.clone() {
         "start" => a.route = route_of(web.part(m.body, "url")),
         "url" => {
             move_to(mut a, route_of(web.part(m.body, "url")))
             turn.work.push(.Focus("h1"))
         },
-        "toggle" => if !web.yes(m.body, "open") {
+        "input" => if web.part(m.body, "name") == "search" { a.search = web.part(m.body, "value") },
+        "toggle" => if !web.yes(m.body, "open") && !a.dialog.is_empty() {
+            turn.work.push(.Show { at: "dialog", open: false })
             a.dialog = ""
             a.refused_at = ""
         },
@@ -37,7 +40,7 @@ pub fn step(input: str) -> str {
     let html = draw(mut a, mut turn)
     a.key = ""
     let kept: str = std.json.encode(a)
-    finish(kept, turn, html)
+    web.answer(kept, turn.work.clone(), .Some(html))
 }
 
 /// What follows the `#` of an address.
@@ -55,6 +58,11 @@ fn move_to(mut a: App, route: str) {
     a.dialog = ""
     a.notice = ""
     a.private_of = ""
+    a.draft_form = ""
+    a.draft = ""
+    a.search = ""
+    a.probe = ""
+    a.secret = ""
     a.typed_form = ""
     a.typed = []
     a.stale()
@@ -62,15 +70,6 @@ fn move_to(mut a: App, route: str) {
 
 /// Goes to a route: the address is changed, and `url` comes back with it.
 pub fn go(mut turn: Turn, route: str) { turn.work.push(.Go("#$route")) }
-
-fn sign_out(mut a: App, mut turn: Turn) {
-    a.key = ""
-    turn.stash("key", "")
-    a.seen = []
-    a.writes = []
-    a.stale()
-    a.dialog = ""
-}
 
 fn press(mut a: App, mut turn: Turn, m: web.Message) {
     let to = web.of(m.body, "data", "go")
@@ -85,20 +84,21 @@ fn press(mut a: App, mut turn: Turn, m: web.Message) {
         "download" => {
             a.refused_at = ""
             let file = web.of(m.body, "data", "file")
-            turn.download("dl", "/v1/admin/files/${seg(file)}", a.key, web.of(m.body, "data", "name"))
+            turn.work.push(.Download { id: "dl", url: "/v1/admin/files/${seg(file)}", headers: [("Authorization", "Bearer ${a.key}")], name: web.of(m.body, "data", "name") })
         },
         "open" => {
             a.typed_form = ""
+            a.draft_form = ""
             a.dialog = web.of(m.body, "data", "dialog")
             a.refused_at = ""
             turn.work.push(.Show { at: "dialog", open: true })
         },
-        "close" => a.dialog = "",
         _ => act_press(mut a, mut turn, m),
     }
 }
 
 fn change(mut a: App, mut turn: Turn, m: web.Message) {
+    resource_change(mut a, mut turn, m)
     if web.of(m.body, "data", "watch") == "storefront" {
         go(mut turn, with_query("/checkup", [("storefront", web.part(m.body, "value"))]))
     }
@@ -107,18 +107,7 @@ fn change(mut a: App, mut turn: Turn, m: web.Message) {
 fn submit(mut a: App, mut turn: Turn, m: web.Message) {
     let name = web.of(m.body, "data", "form")
     if name == "signin" {
-        let key = web.of(m.body, "fields", "key").trim().clone()
-        if !key.starts_with("sk_") {
-            a.refused_at = "signin"
-            a.refused_status = 400i64
-            a.refused = "{\"detail\":\"A secret key starts with sk_.\"}"
-            return
-        }
-        a.key = key.clone()
-        turn.stash("key", key)
-        a.refused_at = ""
-        a.stale()
-        need(mut a, mut turn, "/v1/admin/orders?limit=1")
+        sign_in(mut a, mut turn, m)
         return
     }
     a.typed_form = name.clone()
@@ -149,17 +138,10 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
             if a.asked[i] != path { keep.push(a.asked[i].clone()) }
         }
         a.asked = move keep
-        a.seen.push(Reply { path: path.clone(), status: status, body: body.clone() })
-        if path == "/v1/admin/orders?limit=1" && status == 200i64 {
-            turn.work.push(.Focus("h1"))
-        } else if path == "/v1/admin/orders?limit=1" {
-            a.key = ""
-            turn.stash("key", "")
-            a.refused_at = "signin"
-            a.refused_status = status
-            a.refused = body.clone()
-            a.stale()
-        }
+        let held: str = if path.starts_with("/openapi.json#") && status == 200i64 { distill(body, path["/openapi.json#".len()..path.len()].clone()) } else { body.clone() }
+        a.seen.push(Reply { path: path.clone(), status: status, body: held })
+        if path == WHOAMI { whoami(mut a, mut turn, status, body) }
+        if !a.probe.is_empty() && path == a.probe { probed(mut a, mut turn, status, body) }
         return
     }
     if id == "dl" {
@@ -186,14 +168,23 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
             a.dialog = ""
             a.typed_form = ""
             a.typed = []
+            if form != "s:new" {
+                a.draft_form = ""
+                a.draft = ""
+            }
             a.stale()
             a.notice = said.clone()
             if !said.is_empty() { turn.work.push(.Say(said)) }
             after_write(mut a, mut turn, form, body)
         } else {
-            a.refused_at = form
+            a.refused_at = form.clone()
             a.refused_status = status
             a.refused = body.clone()
+            // What the review dialog was refused is shown on the form itself.
+            if form == "s:save" {
+                a.refused_at = "s:edit"
+                a.dialog = ""
+            }
         }
     }
 }
@@ -204,24 +195,14 @@ fn nav(current: str) -> cart.html.Html {
         let halves = group.split(";")
         let links: Vec<cart.html.Html> = []
         for item in halves[1u64].split(",") {
-            let pair = item.split(":")
             let at: Vec<cart.html.Attr> = []
-            if pair[0u64] == current { at.push(a_("aria-current", "page")) }
-            links.push(el("li", [], [link("/${pair[0u64]}", at, [t(pair[1u64])])]))
+            if item == current { at.push(a_("aria-current", "page")) }
+            links.push(el("li", [], [link("/$item", at, [t(resource_title(item))])]))
         }
         groups.push(el("div", [], [el("p", [cls("group")], [t(halves[0u64])]), el("ul", [], links)]))
     }
     groups.push(el("button", [a_("type", "button"), cls("quiet"), a_("data-do", "signout")], [t("Sign out")]))
     el("nav", [cls("side"), a_("aria-label", "Main")], groups)
-}
-
-fn sign_in(a: App) -> cart.html.Html {
-    el("main", [a_("id", "main"), a_("tabindex", "-1")], [
-        el("div", [cls("signin")], [
-            tag("h1", "Shop admin"),
-            form(a, "signin", [Field { name: "key", label: "Secret key", hint: "It is kept for this browser tab only.", required: true }], "Sign in", false, []),
-        ]),
-    ])
 }
 
 fn screen(mut a: App, mut turn: Turn, name: str, rest: Vec<str>, q: Vec<(str, str)>) -> Screen {
@@ -235,14 +216,14 @@ fn screen(mut a: App, mut turn: Turn, name: str, rest: Vec<str>, q: Vec<(str, st
 }
 
 fn draw(mut a: App, mut turn: Turn) -> str {
-    if a.key.is_empty() || a.waiting("/v1/admin/orders?limit=1") {
-        turn.title("Sign in · Shop admin")
-        return sign_in(a).render()
+    if signed_out(a) {
+        turn.work.push(.Title("Sign in · Shop admin"))
+        return sign_in_form(a).render()
     }
     let parts = parts_of(a.route)
     let name: str = if parts.is_empty() {
         // A shop nobody has ordered from yet starts at its checkup.
-        match read(mut a, mut turn, "/v1/admin/orders?limit=1") {
+        match read(mut a, mut turn, WHOAMI) {
             .Ok(b) => if b.contains("\"id\"") { "orders" } else { "checkup" },
             .Refused(_) => "orders",
             .Wait => "",
@@ -251,7 +232,7 @@ fn draw(mut a: App, mut turn: Turn) -> str {
     let rest: Vec<str> = []
     for i in 1u64..parts.len() { rest.push(parts[i].clone()) }
     let shown: Screen = if name.is_empty() { loading("Shop admin") } else { screen(mut a, mut turn, name, rest, query_of(a.route)) }
-    turn.title("${shown.title} · Shop admin")
+    turn.work.push(.Title("${shown.title} · Shop admin"))
     let body: Vec<cart.html.Html> = []
     for i in 0u64..shown.body.len() { body.push(shown.body[i].clone()) }
     cart.html.join([
