@@ -8,7 +8,7 @@ pub struct Destination {
     pub country: str,
     /// Region inside the country, as the tax table writes it.
     pub r#region: Option<str>,
-    /// Postcode as typed; spaces and letter case are ignored when matching.
+    /// Postcode as typed; matching compares `postcode_normal`.
     pub postcode: Option<str>,
 }
 
@@ -46,16 +46,36 @@ pub struct DeliveryZone {
     pub rates: Vec<DeliveryRate>,
 }
 
-/// The postcode without spaces, in capitals.
-priv fn squash(postcode: str) -> str {
+/// The one form of a postcode of `country` that zones compare: capitals, no spaces or hyphens, and
+/// without the country's own letters where people write them in front (`SI-1000` is `1000`).
+pub fn postcode_normal(country: str, postcode: str) -> str {
     let bytes: [u8] = postcode
     let out: Vec<u8> = []
     for i in 0u64..bytes.len {
         let c = bytes[i]
-        if c == 32u8 { continue }
+        if c == 32u8 || c == 45u8 { continue }
         out.push(if c >= 97u8 && c <= 122u8 { c - 32u8 } else { c })
     }
-    std.bytes.to_str(out) ?? ""
+    let code: str = std.bytes.to_str(out) ?? ""
+    let letters: str = match country {
+        "BG" => "BG", "CY" => "CY", "CZ" => "CZ", "EE" => "EE", "GR" => "GR", "HR" => "HR", "HU" => "HU",
+        "LT" => "LT", "LU" => "L", "LV" => "LV", "RO" => "RO", "SI" => "SI", "SK" => "SK",
+        _ => "",
+    }
+    // Hungary is written both `HU-` and `H-`.
+    for prefix in [letters, if country == "HU" { "H" } else { "" }] {
+        let n = prefix.len()
+        if n > 0u64 && code.len() > n && code.starts_with(prefix) && code.byte(n) >= 48u8 && code.byte(n) <= 57u8 {
+            return code[n..code.len()].clone()
+        }
+    }
+    code
+}
+
+/// A zone's prefix in the form compared with an address in `country`. Country letters come off
+/// only in a zone of one country: in a wider one `HU1` is Hull, not Hungary's `1`.
+pub fn prefix_normal(zone: DeliveryZone, country: str, entry: str) -> str {
+    postcode_normal(if zone.countries.len() == 1u64 { country } else { "" }, entry)
 }
 
 /// How closely a zone fits: the length of the longest included prefix that matches, 0 for a zone
@@ -63,17 +83,17 @@ priv fn squash(postcode: str) -> str {
 priv fn zone_fit(zone: DeliveryZone, to: Destination) -> Option<u64> {
     if !zone.countries.contains(to.country) { return .None }
     let code: str = match to.postcode {
-        .Some(p) => squash(p),
+        .Some(p) => postcode_normal(to.country, p),
         .None => "",
     }
     for prefix in zone.postcode_exclude {
-        let p = squash(prefix)
+        let p = prefix_normal(zone, to.country, prefix)
         if !p.is_empty() && code.starts_with(p) { return .None }
     }
     if zone.postcode_include.is_empty() { return .Some(0) }
     let best: u64 = 0
     for prefix in zone.postcode_include {
-        let p = squash(prefix)
+        let p = prefix_normal(zone, to.country, prefix)
         if !p.is_empty() && code.starts_with(p) && p.len() > best { best = p.len() }
     }
     if best == 0 { .None } else { .Some(best) }
