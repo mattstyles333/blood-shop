@@ -1,0 +1,62 @@
+namespace payment
+
+priv fn rv_order(state: str, attempts: str) -> RevolutOrder fails { std.json.Bad } {
+    std.json.decode<RevolutOrder>("{\"id\":\"o-1\",\"token\":\"t\",\"type\":\"payment\",\"state\":\"$state\",\"amount\":1250,\"currency\":\"GBP\",\"checkout_url\":\"https://pay.example/o-1\",\"payments\":[$attempts]}")?
+}
+
+test "a paid order is a capture of its own amount and method" {
+    let found = revolut_found(rv_order("completed", "{\"id\":\"p\",\"state\":\"captured\",\"payment_method\":{\"type\":\"apple_pay\"}}")?)
+    assert found.said == .Captured { amount: 1250i64, currency: "GBP" }
+    assert found.method == .Some(cart.types.PaymentCode.ApplePay)
+    assert found.action is .None
+}
+
+test "a refused card leaves a pending order to be paid again" {
+    let found = revolut_found(rv_order("pending", "{\"state\":\"declined\",\"decline_reason\":\"insufficient_funds\"}")?)
+    assert found.said == .NeedsAction
+    assert found.last_error == .Some(cart.types.PaymentError.InsufficientFunds)
+    assert found.action is .Some(_)
+}
+
+test "the other states" {
+    assert revolut_found(rv_order("processing", "")?).said == .Waits
+    assert revolut_found(rv_order("authorised", "")?).said == .Authorised
+    assert revolut_found(rv_order("cancelled", "")?).said == .Closed
+    assert revolut_found(rv_order("failed", "")?).said == .Expired
+    assert revolut_found(rv_order("something_new", "")?).said == .Unknown
+    assert revolut_refund_found(rv_order("completed", "")?).said == .Done
+    assert revolut_refund_found(rv_order("processing", "")?).said == .Pending
+    assert revolut_refund_found(rv_order("failed", "")?).said == .Failed
+}
+
+test "only listed codes mean that nothing was made" {
+    assert revolut_listed("validation", true)
+    assert revolut_listed("bad_request", false)
+    assert !revolut_listed("bad_request", true)
+    assert !revolut_listed("conflict", false)
+    assert revolut_expiry(5i64) == "PT60S"
+    assert revolut_expiry(1800i64) == "PT1800S"
+    assert revolut_expiry(9999999i64) == "PT2592000S"
+}
+
+test "only a recent time is signed over" {
+    assert revolut_signed("1000000", "{}", 1000000i64 + WEBHOOK_TOLERANCE_MS) == .Some("v1.1000000.{}")
+    assert revolut_signed("1000000", "{}", 1000001i64 + WEBHOOK_TOLERANCE_MS) is .None
+    assert revolut_signed("", "{}", 0i64) is .None
+    assert revolut_signed("12a", "{}", 12i64) is .None
+}
+
+test "one good signature among several is enough" {
+    assert revolut_signature_matches("v1=ab", "ab")
+    assert revolut_signature_matches("v1=00, v1=ab", "ab")
+    assert !revolut_signature_matches("v1=ac", "ab")
+    assert !revolut_signature_matches("ab", "ab")
+    assert !revolut_signature_matches("", "ab")
+}
+
+test "a sandbox server never calls the live host" {
+    assert revolut_base(.Live, "") == "https://merchant.revolut.com"
+    assert revolut_base(.Sandbox, "") == "https://sandbox-merchant.revolut.com"
+    assert revolut_base(.Sandbox, "http://egress:3128/merchant.revolut.com") == "http://egress:3128/sandbox-merchant.revolut.com"
+    assert revolut_base(.Sandbox, "http://127.0.0.1:8282") == "http://127.0.0.1:8282"
+}

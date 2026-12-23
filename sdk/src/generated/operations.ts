@@ -1882,6 +1882,18 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     get(id: string, options?: CallOptions): Promise<Payment>;
+    /**
+     * For the payment provider, not for a shop: it says that a payment or refund changed. The
+     * request is taken only with the provider's signature over its body, and nothing in it is
+     * believed: the provider is asked. 204 when done; on anything else the provider sends again.
+     *
+     * `POST /v1/webhooks/{provider}`. No key needed.
+     * @param provider `revolut`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    webhook(provider: string, body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, options?: CallOptions): Promise<Response>;
   };
   auth: {
     /**
@@ -2590,6 +2602,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     test_page: {"method":"GET","path":"/v1/test_payments/{id}","response":"raw"},
     test_submit: {"method":"POST","path":"/v1/test_payments/{id}","query":true,"response":"raw"},
     get: {"method":"GET","path":"/v1/payments/{id}","tokens":["order","customer"],"needs":[["order"],["customer"]]},
+    webhook: {"method":"POST","path":"/v1/webhooks/{provider}","body":"raw","response":"raw"},
   },
   auth: {
     request_code: {"method":"POST","path":"/v1/auth/codes","body":"json"},

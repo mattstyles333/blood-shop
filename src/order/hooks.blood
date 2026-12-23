@@ -1,0 +1,68 @@
+/// `POST /v1/webhooks/{provider}`: a provider says something changed. The row it names is looked
+/// up at the provider and the money flow run, as for any other look.
+namespace order
+
+priv fn again_later() -> http.Answered { kit.refuse("unavailable", "Send this webhook again.") }
+
+priv fn taken() -> http.Response { http.Response { status: 204u16, content_type: "text/plain", headers: "", body: http.Body.Text("") } }
+
+priv fn look_again(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let done = payment.with_payment<str>(store, payment.Want.Look,
+        { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone(), force: true })) },
+        { tx, verdict => {
+            let unsure: bool = verdict.report.said is payment.Said.Unknown
+            match after_step(tx, store, verdict) {
+                .Ok(order) => .Ok(if unsure { "" } else { order.clone() }),
+                .Err(answered) => .Err(answered),
+            }
+        } })?
+    match done {
+        .Done(order) => { if order.len() == 0u64 { fail again_later() } },
+        _ => fail again_later(),
+    }
+}
+
+priv fn look_at_refund(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let done = payment.with_refund<str>(store, payment.RefundWant.Look,
+        { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone(), force: true })) },
+        { tx, verdict => after_refund(tx, store, verdict) })?
+    match done {
+        .Done(_) => {},
+        _ => fail again_later(),
+    }
+}
+
+/// Answers 204 once what it says is taken care of; anything else makes the provider send it again.
+pub fn hear_webhook(provider: str, signature: str, sent_at: str, body: [u8]) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if provider != "revolut" { fail kit.not_found() }
+    let heard: payment.Heard = try {
+        let .Some(named) = payment.revolut_webhook(sent_at, signature, body)? else {
+            fail kit.refuse("invalid_key", "The signature of this webhook is not good.")
+        }
+        let .Some(ref) = named else { return taken() }
+        payment.revolut_heard(ref)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        payment.ProviderError {} => fail again_later(),
+        e => fail kit.db_error(e),
+    }
+    match heard {
+        .Payment(store, id) => {
+            adopt(store)?
+            look_again(store, id)?
+        },
+        .Refund(store, id) => {
+            adopt(store)?
+            look_at_refund(store, id)?
+        },
+        .Nothing => std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_reference\",\"provider\":\"revolut\"}"),
+    }
+    taken()
+}
+
+priv fn adopt(store: str) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    try { kit.adopt_store(store)? } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}
