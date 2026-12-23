@@ -170,6 +170,7 @@ function make_(options: CartOptions) {
 
   const changed = () => {
     emit("change", cart);
+    wallets();
   };
   const tell = () => {
     // Other tabs read again.
@@ -668,6 +669,46 @@ function make_(options: CartOptions) {
 
   const buy = express(ask, kept, session, create, (order) => emit("paid", order), (code) => drawer.text(code));
   void buy.settle();
+
+  /** `pay.js` draws the wallets; it is fetched only where one can show (contract section 18). */
+  let pay: Promise<{ update(): void }> | undefined;
+  function wallets() {
+    if (!pay && !document.querySelector("shop-express") && !cart?.payment_methods?.some((each: any) => each.express)) return;
+    const lent = {
+      api,
+      locale,
+      market: options.market,
+      ask,
+      random,
+      attempts: buy,
+      cart: () => cart,
+      slot: () => host.querySelector<HTMLElement>('[slot="express"]'),
+      /** The drawer is on screen: what is in it does not move. */
+      shown: () => !!drawer.box.querySelector(".drawer")?.matches(":popover-open, [open]"),
+      text: (code: string) => drawer.text(code),
+      placed,
+      refresh: () => press(["refresh"], { kind: "read" }),
+      ready: start,
+    };
+    (pay ??= import(`${api}/pay.js`).then((file) => file.shop(lent))).then(
+      (each) => each.update(),
+      () => {
+        pay = undefined;
+        host.setAttribute("data-nowallet", lent.shown() ? "kept" : "gone");
+      },
+    );
+  }
+  // A page's own `<shop-express>`, also one a framework draws later.
+  if (!customElements.get("shop-express"))
+    customElements.define(
+      "shop-express",
+      class extends HTMLElement {
+        connectedCallback() {
+          this.style.cssText ||= "display:block;min-height:48px";
+          queueMicrotask(wallets);
+        }
+      },
+    );
 
   if ("requestIdleCallback" in window) requestIdleCallback(() => void start(), { timeout: 3000 });
   else setTimeout(() => void start(), 200);
