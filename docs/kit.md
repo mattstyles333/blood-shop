@@ -694,6 +694,8 @@ pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.Stock
 - **`cart_facts` needs everything about the shopper and the lines** that rules cannot read: none of
   `RuleCart`'s fields has a default. `RuleAsk.country` and `region` are the destination's, else the
   market's first country.
+- **`RuleFacts.currency_withdrawn` means checkout refuses.** Reading the cart still works, with what
+  needs a conversion unknown.
 - **A non-empty answer means refuse the request.** `count_uses` answers the discounts that are used
   up and `reserve`, `ship.short` and `restock` the lines that cannot be done. Each then wrote nothing
   of its own, but what ran before it in the transaction has, so fail the request. A late payment is
@@ -722,7 +724,8 @@ webhook's retries would fail the same way for ever. What these functions do in i
   number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
   cancelled order.
 - Then `hold = late_payment`, event `payment.late`, the order number (provider money is recorded)
-  and commit.
+  and commit. **The same for every payment that may not revive its order at all** (cancelled by
+  staff or the shopper, cart changed since, quote gone): it never returns silently.
 - A deadlock is still an error: `kit.tx` runs the whole transaction again.
 
 ## Traps

@@ -47,12 +47,23 @@ pub struct RuleFacts {
     pub duties_unpaid: Vec<str>,
     pub delivery_tax_class: str,
     pub now: i64,
+    /// The market no longer offers the cart's currency. What needs a conversion is unknown here
+    /// (a rate without an amount, a discount as `wrong_currency`). **Checkout refuses.**
+    pub currency_withdrawn: bool,
 }
 
 /// How to turn the market's own money into the cart's; none when they are the same.
 priv struct Exchange {
     rate: engine.ExchangeRate,
     rounding: engine.Rounding,
+}
+
+priv enum Conversion {
+    /// The cart is in the market's own currency.
+    Same
+    At(Exchange)
+    /// The market no longer offers the cart's currency: there is no rate to convert with.
+    Withdrawn
 }
 
 @derive(sql.Row)
@@ -62,13 +73,13 @@ priv struct ExchangeRow {
     ending: i64,
 }
 
-priv fn exchange(ask: RuleAsk) -> Option<Exchange> needs { sql.Db } fails { sql.Error } {
-    if ask.currency == ask.base_currency { return .None }
+priv fn exchange(ask: RuleAsk) -> Conversion needs { sql.Db } fails { sql.Error } {
+    if ask.currency == ask.base_currency { return .Same }
     let row = sql"select rate::text as rate, round_to::bigint as round_to, ending::bigint as ending from market_currency
         where store_id = ${ask.store} and market_id = ${ask.market_id} and currency = ${ask.currency} and status = 'active'".query_opt<ExchangeRow>()?
-    let .Some(r) = row else { fail sql.Error.Decode }
+    let .Some(r) = row else { return .Withdrawn }
     let rate = try { engine.ExchangeRate.parse(r.rate)? } catch { _ => fail sql.Error.Decode }
-    .Some(Exchange { rate, rounding: engine.Rounding { round_to: r.round_to, ending: r.ending } })
+    .At(Exchange { rate, rounding: engine.Rounding { round_to: r.round_to, ending: r.ending } })
 }
 
 priv fn converted(amount: i64, ex: Exchange, ask: RuleAsk, rounding: engine.Rounding) -> i64 fails { sql.Error } {
@@ -184,7 +195,8 @@ pub fn load_discounts(ask: RuleAsk) -> Vec<engine.Discount> needs { sql.Db } fai
         let value = r.value
         let min_subtotal = r.min_subtotal
         let currency = r.currency.clone()
-        if ex is .Some(x) && r.currency is .Some(of) && of == ask.base_currency {
+        // With no rate it stays in the market's currency, which the engine refuses as wrong.
+        if ex is .At(x) && r.currency is .Some(of) && of == ask.base_currency {
             // The market's own money serves its other currencies, converted.
             if r.kind == "amount" { value = converted(value, x, ask, engine.Rounding.plain())? }
             if r.min_subtotal is .Some(least) { min_subtotal = .Some(threshold(least, x, ask)?) }
@@ -284,9 +296,18 @@ priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
             let amount = r.amount
             let free_from = r.free_from
             if r.currency != ask.currency {
-                let .Some(x) = ex else { fail sql.Error.Decode }
-                if r.amount is .Some(own) { amount = .Some(converted(own, x, ask, x.rounding)?) }
-                if r.free_from is .Some(from) { free_from = .Some(threshold(from, x, ask)?) }
+                match ex {
+                    .At(x) => {
+                        if r.amount is .Some(own) { amount = .Some(converted(own, x, ask, x.rounding)?) }
+                        if r.free_from is .Some(from) { free_from = .Some(threshold(from, x, ask)?) }
+                    },
+                    // Unknown, never free.
+                    .Withdrawn => {
+                        amount = .None
+                        free_from = .None
+                    },
+                    .Same => { fail sql.Error.Decode },
+                }
             }
             rates.push(engine.DeliveryRate { code: r.code.clone(), currency: ask.currency.clone(), amount, free_from, min_weight_g: r.min_weight_g, max_weight_g: r.max_weight_g })
             let id = "${r.zone_id}/${r.code}"
@@ -312,7 +333,7 @@ priv fn load_zones(ask: RuleAsk) -> Zones needs { sql.Db } fails { sql.Error } {
     out
 }
 
-/// Everything this domain adds to `engine.CartFacts`. Reads only; at most nine queries whatever
+/// Everything this domain adds to `engine.CartFacts`. Reads only; at most ten queries whatever
 /// the size of the cart.
 pub fn load_rules(ask: RuleAsk) -> RuleFacts needs { sql.Db } fails { sql.Error } {
     let now = sql"select floor(extract(epoch from ${ask.now}::timestamptz))::bigint".scalar<i64>()?
@@ -328,13 +349,16 @@ pub fn load_rules(ask: RuleAsk) -> RuleFacts needs { sql.Db } fails { sql.Error 
         duties_unpaid,
         delivery_tax_class: class,
         now,
+        currency_withdrawn: exchange(ask)? is .Withdrawn,
     }
 }
 
-/// A threshold written in the market's own money, in the asked currency.
+/// A threshold written in the market's own money, in the asked currency; none when it cannot be
+/// converted.
 pub fn in_currency(ask: RuleAsk, amount: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     match exchange(ask)? {
-        .Some(x) => .Some(threshold(amount, x, ask)?),
-        .None => .Some(amount),
+        .At(x) => .Some(threshold(amount, x, ask)?),
+        .Same => .Some(amount),
+        .Withdrawn => .None,
     }
 }
