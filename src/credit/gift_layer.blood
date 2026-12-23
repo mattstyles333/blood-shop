@@ -1,0 +1,216 @@
+/// Runs the gift card operations, and adds them to the server.
+namespace credit
+
+priv fn answer_gifts(mut at: http.At<GiftCardApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { GiftCardApi.Live } { GiftCardApi.handle(mut at) }
+}
+
+/// Adds the operations to the server. `mount` calls it.
+pub fn mount_gifts(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<GiftCardApi.Routes>(mut w, { () -> http.ApiContract => GiftCardApi.contract() }, { () -> Vec<kit.OpDoc> => GiftCardApi.docs() }, []) { mut at => answer_gifts(mut at) }
+}
+
+@derive(sql.Row)
+priv struct StaffRow {
+    id: str,
+    last4: str,
+    status: str,
+    expired: bool,
+    currency: str,
+    balance: i64,
+    face: i64,
+    expires_at: Option<str>,
+    order_id: Option<str>,
+    order_number: Option<str>,
+    to_email: Option<str>,
+    to_name: Option<str>,
+    message: Option<str>,
+    send_on: Option<str>,
+    reason: Option<str>,
+    created_at: str,
+    generation: i64,
+}
+
+/// The cards `ids` (a JSON array) names, newest first.
+priv fn staff_rows(store: str, ids: str) -> Vec<StaffRow> needs { sql.Db } fails { sql.Error } {
+    sql"select a.id, case when a.last4 is null then '' else a.last4 end as last4, a.status,
+            coalesce(a.expires_at <= now(), false) as expired, a.currency, a.balance, a.face,
+            to_json(a.expires_at) #>> '{}' as expires_at, a.order_id, o.number::text as order_number, a.to_email::text as to_email,
+            a.to_name, a.message, a.send_on::text as send_on, a.reason, to_json(a.created_at) #>> '{}' as created_at,
+            a.generation::bigint as generation
+        from credit_account a left join orders o on o.store_id = a.store_id and o.id = a.order_id
+        where a.store_id = $store and a.kind = 'gift_card' and a.id in (select jsonb_array_elements_text(${ids}::jsonb))
+        order by a.created_at desc, a.id desc".query_as<StaffRow>()?
+}
+
+priv fn card_view(row: StaffRow, locale: str) -> GiftCard needs { kit.Ctx } {
+    GiftCard {
+        id: row.id.clone(), last4: row.last4.clone(), status: row.status.clone(), expired: row.expired,
+        balance: kit.money(row.balance, row.currency.clone(), locale), issued: kit.money(row.face, row.currency.clone(), locale),
+        expires_at: row.expires_at.clone(), order_id: row.order_id.clone(), order_number: row.order_number.clone(),
+        to_email: row.to_email.clone(), to_name: row.to_name.clone(), message: row.message.clone(), send_on: row.send_on.clone(),
+        reason: row.reason.clone(), created_at: row.created_at.clone(),
+    }
+}
+
+priv fn one_card(store: str, id: str) -> StaffRow needs { sql.Db } fails { sql.Error, http.Answered } {
+    let rows = staff_rows(store, "[\"$id\"]")?
+    if rows.len() == 0u64 { fail kit.not_found() }
+    rows[0u64].clone()
+}
+
+priv fn read_card(store: str, id: str) -> GiftCard needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let locale = store_locale(store)?
+    card_view(one_card(store, id)?, locale)
+}
+
+/// A time as a client sends it, checked by the database.
+priv fn time_ok(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    text.len() >= 10u64 && text.len() <= 40u64 && sql"select pg_input_is_valid($text, 'timestamptz')".scalar<bool>()?
+}
+
+priv fn input_faults(input: GiftCardInput) -> Vec<engine.ProblemField> needs { sql.Db } fails { sql.Error } {
+    let faults: Vec<engine.ProblemField> = []
+    if input.currency.len() != 3u64 { faults.push(kit.field_error("currency", "invalid", "Use a currency like GBP.")) }
+    if input.amount < 1 || input.amount > 100000000000 { faults.push(kit.field_error("amount", "out_of_range", "Give an amount above 0.")) }
+    if input.reason.trim().len() == 0u64 || input.reason.len() > 500u64 { faults.push(kit.field_error("reason", "required", "Say why, in at most 500 characters.")) }
+    if input.to_email is .Some(email) && !email.contains("@") { faults.push(kit.field_error("to_email", "invalid", "Enter a complete email address.")) }
+    if (input.to_name ?? "").len() > 100u64 { faults.push(kit.field_error("to_name", "too_long", "Use at most 100 characters.")) }
+    if (input.message ?? "").len() > 500u64 { faults.push(kit.field_error("message", "too_long", "Use at most 500 characters.")) }
+    if (input.locale ?? "en").len() > 35u64 { faults.push(kit.field_error("locale", "invalid", "Use a language like en.")) }
+    if input.expires_at is .Some(at) && !time_ok(at)? { faults.push(kit.field_error("expires_at", "invalid", "Use a time like 2027-12-23T00:00:00Z.")) }
+    faults
+}
+
+pub layer GiftCardApi.Live: GiftCardApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn gift_cards_balance(input: GiftCardCode) -> GiftCardBalance fails { http.Answered } {
+        let store = kit.need_store()?
+        if rules.codes_spent() { fail rules.codes_slow_down() }
+        let locale = kit.Ctx.locale()
+        try {
+            let found: Option<Card> = match normal_code(input.code) {
+                .Some(code) => card_of_code(store, code)?,
+                .None => .None,
+            }
+            let .Some(card) = found else {
+                rules.count_unknown()
+                fail kit.not_found()
+            }
+            let expires = sql"select to_json(expires_at) #>> '{}' from credit_account where store_id = $store and id = ${card.id}".scalar<Option<str>>()?
+            let status: str = if card.blocked { "blocked" } else if card.expired { "expired" } else { "active" }
+            GiftCardBalance { last4: card.last4.clone(), balance: kit.money(card.balance, card.currency.clone(), locale), status, expires_at: expires }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn gift_cards_list(last4: Option<str>, order: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<GiftCard> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let tail: str = (last4 ?? "").clone()
+        let sold_by: str = (order ?? "").clone()
+        let from: str = after.clone()
+        let most: i64 = (size + 1u64).to_i64()
+        try {
+            let ids = sql"select coalesce(json_agg(id), '[]')::text from (
+                    select a.id from credit_account a left join orders o on o.store_id = a.store_id and o.id = a.order_id
+                    where a.store_id = $store and a.kind = 'gift_card' and ($tail = '' or a.last4 = upper($tail))
+                        and ($sold_by = '' or a.order_id = $sold_by or o.number::text = $sold_by)
+                        and ($from = '' or (a.created_at, a.id) < (select created_at, id from credit_account where store_id = $store and id = $from))
+                    order by a.created_at desc, a.id desc limit $most) x".scalar<str>()?
+            let locale = store_locale(store)?
+            let cards: Vec<GiftCard> = []
+            for row in staff_rows(store, ids)? { cards.push(card_view(row, locale)) }
+            kit.page(move cards, size, |c: GiftCard| c.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn gift_cards_get(id: str) -> GiftCardDetail fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let card = read_card(store, id)?
+            let locale = store_locale(store)?
+            GiftCardDetail { card, entries: card_entries(store, id, locale)? }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn gift_cards_create(input: GiftCardInput) -> GiftCardMade fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let _ = kit.need_key()?
+        let secret = kit.Ctx.token_secret()
+        try {
+            if kit.replay() is .Some(made) {
+                let row = one_card(store, made)?
+                let code: Option<str> = if row.generation == 1 { .Some(shown_code(code_of(secret, made, 1)?)) } else { .None }
+                return GiftCardMade { card: read_card(store, made)?, code }
+            }
+            let faults = input_faults(input)?
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            let language: str = match input.locale { .Some(l) => l.clone(), .None => store_locale(store)? }
+            let id = sql"insert into credit_account (store_id, kind, currency, code_hash, face, to_email, to_name, message, locale, reason, expires_at)
+                values ($store, 'gift_card', upper(${input.currency}), gen_random_bytes(32), ${input.amount}, ${input.to_email},
+                    ${input.to_name}, ${input.message}, $language, ${input.reason}, ${input.expires_at}::timestamptz)
+                returning id".scalar<str>()?
+            let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
+                values ($store, $id, 'issue', ${input.amount}, 'staff', ${input.reason})".exec()?
+            let code = set_code(store, id, secret)?
+            queue_gift(store, id)?
+            kit.emit("gift_card.issued", "gift_card", id, kit.empty_object())?
+            kit.Ctx.made(id)
+            GiftCardMade { card: read_card(store, id)?, code: .Some(shown_code(code)) }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn gift_cards_update(id: str, input: GiftCardPatch) -> GiftCard fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let _ = one_card(store, id)?
+            let status: str = (input.status ?? "").clone()
+            if status != "" && status != "active" && status != "blocked" { fail kit.invalid([kit.field_error("status", "invalid", "Use `active` or `blocked`.")]) }
+            if status != "" { let _ = sql"update credit_account set status = $status where store_id = $store and id = $id".exec()? }
+            if input.expires_at is .Some(at) {
+                if at != "" && !time_ok(at)? { fail kit.invalid([kit.field_error("expires_at", "invalid", "Use a time like 2027-12-23T00:00:00Z, or \"\".")]) }
+                let _ = sql"update credit_account set expires_at = nullif($at, '')::timestamptz where store_id = $store and id = $id".exec()?
+            }
+            kit.emit("gift_card.updated", "gift_card", id, kit.empty_object())?
+            read_card(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn gift_cards_resend(id: str, input: GiftCardResend) -> GiftCard fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let _ = kit.need_key()?
+        let secret = kit.Ctx.token_secret()
+        try {
+            if kit.replay() is .Some(made) { return read_card(store, made)? }
+            if input.to_email is .Some(email) && !email.contains("@") { fail kit.invalid([kit.field_error("to_email", "invalid", "Enter a complete email address.")]) }
+            let row = one_card(store, id)?
+            if input.to_email is .None && row.to_email is .None { fail kit.invalid([kit.field_error("to_email", "required", "This card has no address: give one.")]) }
+            if row.status != "active" || row.expired || row.balance <= 0 { fail kit.refuse("conflict", "A blocked, expired or empty card is not mailed.") }
+            let _ = sql"update credit_account set generation = generation + 1, send_on = null,
+                    to_email = coalesce(${input.to_email}, to_email), locale = coalesce(locale, 'en')
+                where store_id = $store and id = $id".exec()?
+            let _ = set_code(store, id, secret)?
+            queue_gift(store, id)?
+            kit.emit("gift_card.resent", "gift_card", id, kit.empty_object())?
+            kit.Ctx.made(id)
+            read_card(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

@@ -395,3 +395,14 @@ pub fn has_customer(store: str, customer: str) -> bool needs { sql.Db } fails { 
     let found = sql"select id from customer where store_id = $store and id = $customer".scalar_opt<str>()?
     found is .Some(_)
 }
+
+/// The newest 100 movements of one gift card.
+pub fn card_entries(store: str, account: str, locale: str) -> Vec<StoreCreditEntry> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select e.id, e.kind, e.amount, a.currency, e.actor, e.reason, e.payment_id, e.refund_id, to_json(e.created_at) #>> '{}' as created_at
+        from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+        where e.store_id = $store and a.id = $account and a.kind = 'gift_card'
+        order by e.created_at desc, e.id desc limit 100".query_as<EntryRow>()?
+    let out: Vec<StoreCreditEntry> = []
+    for row in rows { out.push(entry_of(row, locale)) }
+    out
+}

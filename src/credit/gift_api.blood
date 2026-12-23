@@ -1,0 +1,175 @@
+/// Gift cards (contract section 23f): credit accounts without a customer. See `gift.blood`.
+namespace credit
+
+/// Gift cards.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Gift cards")
+pub service GiftCardApi {
+    /// What is left on the gift card a code opens. For anyone holding the code, so it is sent in
+    /// the body, never in the address. Wrong codes are counted like wrong discount codes.
+    ///
+    /// Refuses: invalid_input, not_found, rate_limited.
+    @http.post(path: "/gift_cards/balance")
+    fn gift_cards_balance(input: GiftCardCode) -> GiftCardBalance fails { http.Answered }
+
+    /// The shop's gift cards, newest first.
+    /// - `last4`: the end of the code.
+    /// - `order`: the ID or number of the order that sold them.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/gift_cards")
+    fn gift_cards_list(last4: Option<str>, order: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<GiftCard> fails { http.Answered }
+
+    /// One gift card and what happened to its money.
+    ///
+    /// Refuses: not_found.
+    @http.get(path: "/admin/gift_cards/{id}")
+    fn gift_cards_get(id: str) -> GiftCardDetail fails { http.Answered }
+
+    /// Makes a gift card by hand. The reply holds its code: it is stored nowhere and cannot be
+    /// asked for again. With `to_email` the code is mailed too. Needs an `Idempotency-Key`.
+    ///
+    /// Refuses: invalid_input, idempotency_mismatch.
+    @http.post(path: "/admin/gift_cards")
+    fn gift_cards_create(input: GiftCardInput) -> GiftCardMade fails { http.Answered }
+
+    /// Blocks or unblocks a card, or changes when it expires. A blocked card pays for nothing and
+    /// takes refunds as before.
+    ///
+    /// Refuses: invalid_input, not_found.
+    @http.patch(path: "/admin/gift_cards/{id}")
+    fn gift_cards_update(id: str, input: GiftCardPatch) -> GiftCard fails { http.Answered }
+
+    /// Mails the card again with a new code. The code before stops working at once; the money
+    /// stays. Needs an `Idempotency-Key`.
+    ///
+    /// Refuses: invalid_input, not_found, conflict, idempotency_mismatch.
+    @http.post(path: "/admin/gift_cards/{id}/resend")
+    fn gift_cards_resend(id: str, input: GiftCardResend) -> GiftCard fails { http.Answered }
+}
+
+/// The body of `POST /v1/gift_cards/balance`.
+@derive(std.Json, kit.Shape)
+pub struct GiftCardCode {
+    /// As printed; spaces, dashes and small letters are fine.
+    @kit.Shape(example: "ABCD-EFGH-2345-6789")
+    pub code: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct GiftCardBalance {
+    /// The end of the code.
+    @kit.Shape(example: "6789")
+    pub last4: str,
+    pub balance: cart.types.Money,
+    /// `active`, `blocked` or `expired`.
+    @kit.Shape(example: "active")
+    pub status: str,
+    @kit.Shape(example: "2027-12-23T00:00:00+00:00", format: "date-time")
+    pub expires_at: Option<str>,
+}
+
+/// A gift card as staff see it. Its code is never here.
+@derive(std.Json, kit.Shape)
+pub struct GiftCard {
+    @kit.Shape(example: "cred_0123456789abcdef")
+    pub id: str,
+    /// The end of the code; empty until the card's mail with the code has gone.
+    @kit.Shape(example: "6789")
+    pub last4: str,
+    /// `active` or `blocked`.
+    @kit.Shape(example: "active")
+    pub status: str,
+    /// Past `expires_at`.
+    pub expired: bool,
+    /// What is left.
+    pub balance: cart.types.Money,
+    /// What it was made with.
+    pub issued: cart.types.Money,
+    @kit.Shape(example: "2027-12-23T00:00:00+00:00", format: "date-time")
+    pub expires_at: Option<str>,
+    /// The order that sold it; none for one staff made.
+    @kit.Shape(example: "ord_0123456789abcdef")
+    pub order_id: Option<str>,
+    @kit.Shape(example: "1042")
+    pub order_number: Option<str>,
+    /// Who it is mailed to.
+    @kit.Shape(example: "sam@example.com")
+    pub to_email: Option<str>,
+    @kit.Shape(example: "Sam")
+    pub to_name: Option<str>,
+    /// The buyer's words to them.
+    @kit.Shape(example: "Happy birthday.")
+    pub message: Option<str>,
+    /// The day chosen for the mail.
+    @kit.Shape(example: "2027-01-15")
+    pub send_on: Option<str>,
+    /// Why staff made it.
+    @kit.Shape(example: "Prize draw")
+    pub reason: Option<str>,
+    @kit.Shape(example: "2026-12-23T10:00:00+00:00", format: "date-time")
+    pub created_at: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct GiftCardDetail {
+    pub card: GiftCard,
+    /// Newest first, at most 100.
+    pub entries: Vec<StoreCreditEntry>,
+}
+
+/// The body of `POST /v1/admin/gift_cards`.
+@derive(std.Json, kit.Shape)
+pub struct GiftCardInput {
+    /// ISO 4217.
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Minor units, above 0.
+    @kit.Shape(example: "5000")
+    pub amount: i64,
+    /// Why, for staff.
+    @kit.Shape(example: "Prize draw")
+    pub reason: str,
+    /// Mails the code to this address.
+    @kit.Shape(example: "sam@example.com")
+    pub to_email: Option<str> = .None,
+    @kit.Shape(example: "Sam")
+    pub to_name: Option<str> = .None,
+    /// The language of the mail; the shop's own when left out.
+    @kit.Shape(example: "en")
+    pub locale: Option<str> = .None,
+    /// Words for the mail, at most 500 characters.
+    @kit.Shape(example: "Enjoy.")
+    pub message: Option<str> = .None,
+    /// It pays for nothing from this moment; left out, it never expires.
+    @kit.Shape(example: "2027-12-23T00:00:00+00:00", format: "date-time")
+    pub expires_at: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct GiftCardMade {
+    pub card: GiftCard,
+    /// Shown this once. Null on a repeat after the card got a new code.
+    @kit.Shape(example: "ABCD-EFGH-2345-6789")
+    pub code: Option<str>,
+}
+
+/// The body of `PATCH /v1/admin/gift_cards/{id}`: what is left out stays.
+@derive(std.Json, kit.Shape)
+pub struct GiftCardPatch {
+    /// `active` or `blocked`.
+    @kit.Shape(example: "blocked")
+    pub status: Option<str> = .None,
+    /// A time, or "" for a card that never expires.
+    @kit.Shape(example: "2027-12-23T00:00:00+00:00")
+    pub expires_at: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct GiftCardResend {
+    /// Another address for it; left out, the one it has.
+    @kit.Shape(example: "sam@example.com")
+    pub to_email: Option<str> = .None,
+}
