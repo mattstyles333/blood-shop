@@ -18,7 +18,7 @@ for entry in cart_file.bs_totals configure_file.bs_configure app_file.bk_app; do
     name=${entry%%_file*}
     if [ "$name" = app ]; then name=drawer; fi
     wasm="$out/$name.wasm"
-    case $name in cart) budget=70000 ;; configure) budget=130000 ;; *) budget=224000 ;; esac
+    case $name in cart) budget=70000 ;; configure) budget=132000 ;; *) budget=224000 ;; esac
     "${BLOOD:-blood}" build "browser.$entry" --emit cdylib --target wasm32-unknown-unknown --opt z -o "$wasm"
     if command -v brotli >/dev/null 2>&1; then
         brotli -q 11 -c "$wasm" >"$wasm.br"

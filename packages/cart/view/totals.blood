@@ -6,6 +6,8 @@ pub struct Sums {
     pub totals: cart.types.Totals,
     pub discounts: Vec<cart.types.Discount> = [],
     pub tax_included: bool = true,
+    /// The reply's own words for whether amounts hold tax.
+    pub words: cart.types.TaxWords = cart.types.TaxWords {},
     pub tax_estimated: bool = false,
     pub duties_unpaid: bool = false,
     pub partial: bool = false,
@@ -33,23 +35,38 @@ priv fn total_key(s: Sums) -> cart.words.Key {
     if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
 }
 
+/// Where lines are said without tax, the total says whether it holds it.
+priv fn taxed(s: Sums, label: str) -> str {
+    let said: str = s.words.total.clone()
+    if s.tax_included || said.is_empty() { label.clone() } else { "$label $said" }
+}
+
+/// Why a way of paying is not offered, a sentence each.
+pub fn withheld(all: Vec<cart.types.WithheldMethod>) -> Vec<cart.html.Html> {
+    let out: Vec<cart.html.Html> = []
+    for w in all {
+        out.push(cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("data-withheld", "")], [cart.html.text(w.message)]))
+    }
+    out
+}
+
 /// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     let credit_used: bool = s.credit is .Some(_)
     if s.settle == .Due {
         let key: cart.words.Key = if credit_used { .Due } else { total_key(s) }
         let amount: Option<cart.types.Money> = amount_said(s, if credit_used { s.totals.due.clone() } else { s.totals.total.clone() })
-        return (cart.words.word(lang, key), written(lang, amount, s.why))
+        return (taxed(s, cart.words.word(lang, key)), written(lang, amount, s.why))
     }
     // With store credit, a paid or on-account order shows what the rest came to.
     if s.settle != .Stated && s.credit is .Some(used) {
         if s.totals.total is .Some(total) {
             let key: cart.words.Key = if s.settle == .Paid { .Paid } else { .Onaccount }
-            return (cart.words.word(lang, key), engine.money_display(total.amount - used.amount, total.currency, s.locale))
+            return (taxed(s, cart.words.word(lang, key)), engine.money_display(total.amount - used.amount, total.currency, s.locale))
         }
     }
     let key: cart.words.Key = if s.partial { .TotalKnown } else { .OrderTotal }
-    (cart.words.word(lang, key), written(lang, amount_said(s, s.totals.total.clone()), s.why))
+    (taxed(s, cart.words.word(lang, key)), written(lang, amount_said(s, s.totals.total.clone()), s.why))
 }
 
 /// What the tax line under the sum says.

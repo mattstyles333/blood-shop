@@ -138,8 +138,10 @@ pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded
         from orders o where o.store_id = $store and o.id = $order and o.status <> 'cancelled'".query_opt<Placed>()?
     let .Some(o) = found else { return Loaded.Stale }
     let inclusive: bool = o.tax_included
+    // Before discount, so the lines add up to the subtotal. A line with no price shows no amount.
     let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity,
-            case when $inclusive then total else total - tax_amount end as total, unit_amount is not null as priced,
+            case when unit_amount is not null then unit_amount * quantity + line_charge_amount
+                when $inclusive then total else total - tax_amount end::bigint as total, unit_amount is not null as priced,
             jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order order by position, id".query_as<SoldRow>()?
