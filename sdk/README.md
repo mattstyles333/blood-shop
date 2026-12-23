@@ -8,6 +8,13 @@ Typed client of a bloodshop server. No runtime dependencies; browsers, Workers a
 On the server's side, once: make the tables, a store and a publishable key (`bloodshop migrate`,
 `bloodshop store create demo`, then `bloodshop keys create demo --kind publishable`).
 
+The package is not published. Pack it in this folder and install the archive in your app:
+
+```sh
+npm install && npm pack
+cd ../my-app && npm install ../bloodshop/sdk/bloodshop-sdk-0.1.0.tgz
+```
+
 <!-- quickstart -->
 ```ts
 import { createShop, webStorage } from "@bloodshop/sdk";
