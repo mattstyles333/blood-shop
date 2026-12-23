@@ -97,7 +97,7 @@ ports 8181, 8443 and 8025 free. Run all blocks from the folder of step 1.
    ```
 
    It answers nothing. When port 8025 is taken, add `MAILPIT_PORT=8026` (any free one) and use
-   that number in step 6.
+   that number for 8025 in steps 6 and 7.
 
 3. Start. The first time builds the server and takes many minutes.
 
