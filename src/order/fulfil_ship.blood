@@ -12,7 +12,7 @@ priv struct ShipRow {
 }
 
 priv fn ship_rows(store: str, order: str) -> Vec<ShipRow> needs { sql.Db } fails { sql.Error } {
-    sql"select l.id, (l.quantity - l.shipped_quantity)::bigint as left, l.variant_id is not null as tracked,
+    sql"select l.id, (l.quantity - l.shipped_quantity - l.cancelled_quantity)::bigint as left, l.variant_id is not null as tracked,
             exists (select 1 from order_need n where n.store_id = l.store_id and n.line_id = l.id and n.status = 'open') as asked,
             (select i.status from intake i where i.store_id = l.store_id and i.line_id = l.id order by i.created_at desc limit 1) as intake
         from order_line l where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<ShipRow>()?
@@ -70,7 +70,7 @@ pub fn send_parcel(store: str, order: LockedOrder, wanted: Vec<(str, i64)>, carr
         let _ = sql"update order_line set shipped_quantity = shipped_quantity + $quantity::int where store_id = $store and id = $line".exec()?
         // The item leaves with the last unit.
         let _ = sql"update intake set status = 'returned', updated_at = now() where store_id = $store and line_id = $line and status = 'ready'
-            and exists (select 1 from order_line l where l.store_id = $store and l.id = $line and l.shipped_quantity = l.quantity)".exec()?
+            and exists (select 1 from order_line l where l.store_id = $store and l.id = $line and l.shipped_quantity + l.cancelled_quantity = l.quantity)".exec()?
     }
     let _ = mail.queue(store, mail.Notice {
         kind: mail.Kind.Shipped, to: order.email.clone(), locale: order.locale.clone(),

@@ -36,7 +36,7 @@ priv struct Counts {
 
 /// Ends every change of this folder that can move an order on.
 pub fn after_change(store: str, order: str) needs { sql.Db } fails { sql.Error } {
-    let c = sql"select coalesce(sum(quantity - shipped_quantity), 0)::bigint as open, coalesce(sum(shipped_quantity), 0)::bigint as shipped,
+    let c = sql"select coalesce(sum(quantity - shipped_quantity - cancelled_quantity), 0)::bigint as open, coalesce(sum(shipped_quantity), 0)::bigint as shipped,
             coalesce(sum(returned_quantity), 0)::bigint as returned,
             not exists (select 1 from shipment where store_id = $store and order_id = $order and status <> 'delivered') as delivered,
             exists (select 1 from intake where store_id = $store and order_id = $order and status in ('received', 'in_work', 'ready')) as working
@@ -44,4 +44,5 @@ pub fn after_change(store: str, order: str) needs { sql.Db } fails { sql.Error }
     let .Some(n) = c else { return }
     let status = fulfilment_of(Progress { open: n.open, shipped: n.shipped, returned: n.returned, delivered: n.delivered, working: n.working })
     let _ = sql"update orders set fulfilment_status = $status, updated_at = now() where store_id = $store and id = $order".exec()?
+    after_ledger(store, order)?
 }
