@@ -1,6 +1,25 @@
 /// Orders as a shopper reads them (contract sections 7 and 19).
 namespace order
 
+/// What `carts.checkout` sends (contract sections 7 and 15).
+@derive(std.Json, kit.Shape)
+pub struct CheckoutInput {
+    /// The cart `version` the shopper saw.
+    pub version: i64,
+    /// Left out: the first online method offered.
+    pub payment_method: Option<cart.types.PaymentCode> = .None,
+    /// The total the button showed, in minor units.
+    pub expected_total: i64,
+    /// Pay with store credit first.
+    pub use_credit: Option<bool> = .None,
+    /// What the button showed as left to pay; needed with `use_credit`.
+    pub expected_due: Option<i64> = .None,
+    /// Where the provider sends the shopper back to; a page of this storefront.
+    pub return_url: Option<str> = .None,
+    /// `test` only: `paid`, `redirect`, `declined` or `timeout`.
+    pub test_outcome: Option<str> = .None,
+}
+
 /// Orders.
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Orders")
@@ -17,4 +36,11 @@ pub service OrderApi {
     /// Refuses: sign_in_required, bad_request.
     @http.get(path: "/me/orders")
     fn me_orders(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> fails { http.Answered }
+
+    /// Places the cart as an order and starts its payment. Send an `Idempotency-Key`; a repeat
+    /// answers the same order.
+    /// - `id`: the cart.
+    /// Refuses: not_found, forbidden, version, cart_not_ready, price_changed, cart_completed, payment_method_required, invalid_input, not_offered, conflict, order_limit, credit_limit, unavailable.
+    @http.post(path: "/carts/{id}/checkout")
+    fn carts_checkout(id: str, input: CheckoutInput) -> cart.types.OrderReply fails { http.Answered }
 }

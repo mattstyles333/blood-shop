@@ -1,18 +1,31 @@
 namespace order
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, []) { mut at => answer(mut at) }
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout"]) { mut at => answer(mut at) }
 }
 
-priv fn answer(mut at: http.At<OrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<OrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
     provide { OrderApi.Live } { OrderApi.handle(mut at) }
 }
 
-pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
     fn orders_get(id: str) -> cart.types.Order fails { http.Answered } { read_order(id)? }
 
     fn me_orders(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> fails { http.Answered } {
         my_order_list(limit, cursor)?
+    }
+
+    fn carts_checkout(id: str, input: CheckoutInput) -> cart.types.OrderReply fails { http.Answered } {
+        if input.return_url is .Some(url) {
+            if !people.return_url_ok(url, kit.need_storefront()?.urls) {
+                fail kit.invalid([kit.field_error("return_url", "not_allowed", "Use a page of this storefront.")])
+            }
+        }
+        place(Checkout {
+            cart_id: id.clone(), version: .Some(input.version), payment_method: input.payment_method,
+            expected_total: input.expected_total, use_credit: input.use_credit, expected_due: input.expected_due,
+            return_url: input.return_url.clone(), test_outcome: input.test_outcome.clone(),
+        })?
     }
 }

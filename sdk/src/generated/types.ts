@@ -5494,6 +5494,32 @@ export interface OrderList {
   page: PageInfo;
 }
 
+/** What `carts.checkout` sends (contract sections 7 and 15). */
+export interface CheckoutInput {
+  /** The cart `version` the shopper saw. */
+  version: number;
+  /** Left out: the first online method offered. */
+  payment_method?: PaymentCode | null;
+  /** The total the button showed, in minor units. */
+  expected_total: number;
+  /** Pay with store credit first. */
+  use_credit?: boolean | null;
+  /** What the button showed as left to pay; needed with `use_credit`. */
+  expected_due?: number | null;
+  /** Where the provider sends the shopper back to; a page of this storefront. */
+  return_url?: string | null;
+  /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
+  test_outcome?: string | null;
+}
+
+/** The reply of `carts.checkout` and `quotes.accept` (contract section 7). */
+export interface OrderReply {
+  order: Order;
+  order_token: string;
+  /** Null when nothing is paid now. */
+  payment: Payment | null;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */
@@ -5625,6 +5651,10 @@ export type ProblemCode =
   | "version"
   /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
   | "cart_completed"
+  /** 409 Cart not ready. Correct what `fields` lists, then check out again. */
+  | "cart_not_ready"
+  /** 422 Payment method required. Send `payment_method`, one the cart offers. */
+  | "payment_method_required"
   /** 422 Too many codes. A cart takes at most 5 discount codes. */
   | "too_many_codes"
   /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */
