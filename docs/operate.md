@@ -198,6 +198,11 @@ count as one address; `compose.yaml`'s Caddyfile then sends the one address Cadd
 (`header_up X-Forwarded-For {client_ip}`). Keep that line in a Caddyfile of your own: the app reads
 the first `X-Forwarded-For` line, so a proxy that adds a second one lets the client choose.
 
+The limits on uploads, downloads and other bodies are counted by the proxy's address even for a
+secret key with `Shopper-Address`: they apply before the key is checked. A shop's server that passes
+files through for many shoppers sends or fetches two at a time and retries on 503, or better lets the
+browser upload with the publishable key and the cart's token.
+
 One 15 MB upload costs about 80 MB while it is handled. Measured with the image's
 `MALLOC_MMAP_THRESHOLD_=1048576` and 8 workers under a 512 MB limit: 40 uploads at once peaked at
 267 MB, and with every budget full at once and 960 small bodies held, at 409 MB.

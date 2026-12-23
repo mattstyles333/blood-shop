@@ -72,6 +72,12 @@ pub service Ctx {
     fn adopt_store(store_id: str, zone: str) -> bool
     /// For `kit.holds` and the idempotency key.
     fn held() -> Held
+    /// Whose request it is, for limits: the address our proxy names (IPv6 as its /64), or with a
+    /// secret key the `Shopper-Address` the shop's server sends. Empty when neither says. Never log
+    /// or store it.
+    fn client() -> str
+    /// For `kit.within`.
+    fn count(name: str, who: str, limit: u64, seconds: u64) -> bool
     /// `TOKEN_SECRET`, for `src/kit` only (a push hook refuses a call elsewhere). Never log it.
     fn token_secret() -> str
     /// For `kit.replay()`.
@@ -97,7 +103,9 @@ pub service Ctx {
     fn clear_busy()
 }
 
-pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
+pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: u64, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>): Ctx {
+    defer kit.close_counts(move counts)
+
     let resource: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     let busy: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
@@ -196,6 +204,10 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
     }
     fn held() -> Held { tokens.clone() }
     fn token_secret() -> str { secret.clone() }
+    fn client() -> str { address.clone() }
+    fn count(name: str, who: str, limit: u64, seconds: u64) -> bool {
+        std.sync.Shared.with_mutex(counts, |mut table: Vec<kit.Window>| -> bool { kit.count_in(mut table, name, who, limit, seconds, now_ms) })
+    }
     fn made(resource_id: str) {
         std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = resource_id.clone() })
     }

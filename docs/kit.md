@@ -182,6 +182,8 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
+| `kit.Ctx.client()` | `str`: whose request it is, for limits (below); may be empty | |
+| `kit.within(name, who, limit, seconds)` | `bool`: false once `who` did `name` `limit` times in the window; true for an empty `who` | |
 | `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
@@ -215,6 +217,22 @@ alone. A handler never reads it, or a token, from the request.
 Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
 a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
 ID, method, operation, status, time and store, never a path, header or body.
+
+### Limits per person or client
+
+`kit.Ctx.client()` is the address our own proxy names (an IPv6 one as its /64, only with
+`BEHIND_PROXY=1`). With a secret key it is instead the `Shopper-Address` the shop's server sends, and
+empty without one. With a publishable key that header is ignored. Never log or store it.
+
+```blood
+if !kit.within("auth.login", kit.Ctx.client(), 10u64, 600u64) {
+    fail kit.refuse("rate_limited", "Too many attempts. Try again later.")
+}
+```
+
+Every call counts. The window is fixed and opens with the first call. Counts are in one server's
+memory (two servers count apart); at most 8192 are kept, and the oldest is forgotten for a new one.
+`who` is a person or a client, never a store.
 
 ## Operations that own their transactions
 

@@ -77,7 +77,7 @@ priv fn json_response(status: u16, move text: str) -> http.Response {
 /// Collects the routes of every domain. Opens no database connection.
 pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
     let w = kit.Walk {}
-    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, "") } { domains(mut w) }
+    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts()) } { domains(mut w) }
     if w.faults.len() > 0u64 { fail Stop { code: 1u8, message: w.faults[0u64].clone() } }
     w.routes
 }
@@ -256,7 +256,7 @@ priv fn sent_header(req: http.Request, name: str) -> Option<str> {
 
 /// One request against its own database connections: who is calling, whether they may, whether
 /// the body fits, then the handler.
-priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     try {
         let session: str = sent_header(req, "customer-token") ?? ""
         let api_key: str = ""
@@ -291,6 +291,8 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
                 return Done { res: move refused, store }
             }
         }
+        let client = kit.client_of(who.kind == kit.Kind.Secret, req.header("shopper-address") ?? "", req.header("x-forwarded-for") ?? "", behind_proxy)
+        let now_ms: u64 = std.sys.Clock.now() / 1000000u64
         let held = kit.Held {
             cart: req.header("cart-token") ?? "",
             order: req.header("order-token") ?? "",
@@ -307,7 +309,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
             if plan.operation == "files.create" {
                 let query: str = std.bytes.to_str(req.query()) ?? ""
                 let seen = kit.Held { cart: held.cart.clone(), order: held.order.clone() }
-                let refused: Option<http.Response> = provide { kit.Request(who.clone(), seen, secret.clone()) } {
+                let refused: Option<http.Response> = provide { kit.Request(who.clone(), seen, secret.clone(), client.clone(), now_ms, std.sync.Shared.share(counts)) } {
                     try {
                         files.may_upload(query_value(query, "cart"), query_value(query, "order"))?
                         .None
@@ -341,7 +343,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let w = kit.Walk { req: .Some(move owned), service: plan.service, base: plan.base }
-        provide { kit.Request(who, held, secret.clone()) } {
+        provide { kit.Request(who, held, secret.clone(), client, now_ms, std.sync.Shared.share(counts)) } {
             if plan.wrapped {
                 in_transaction(mut w, plan.read_only)
             } else {
@@ -356,7 +358,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
         }
         Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store }
     } catch {
-        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "") } { kit.db_error(e).answer }, store: "" },
+        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts()) } { kit.db_error(e).answer }, store: "" },
     }
 }
 
@@ -385,8 +387,9 @@ priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<Sending>>>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<Sending>>>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     defer close_slots(move slots)
+    defer kit.close_counts(move counts)
     defer close_bodies(move bodies)
     defer close_sending(move sending)
 
@@ -411,7 +414,7 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, move bodi
             Done { res: unavailable(), store: "" }
         } else {
             provide { sql.pg.Pooled(slots.pools[slot]) } {
-                if at < plans.len() { dispatch(plans[at], mut req, secret, id) } else { Done { res: ready(), store: "" } }
+                if at < plans.len() { dispatch(plans[at], mut req, secret, id, behind_proxy, counts) } else { Done { res: ready(), store: "" } }
             }
         }
         let Done { res, store } = move done
@@ -456,7 +459,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         // First, for every request: its slot's last request is over, whole or not.
         std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| { forget_slot(mut held, meta.conn_id.slot) })
         let at = meta.route_id.to_u64()
-        let client: str = if behind_proxy { client_address(req.header("x-forwarded-for") ?? "") } else { "" }
+        let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
         if meta.match_status == 200u16 && at < routes.len() && is_download(routes[at].operation) {
             let now: u64 = std.sys.Clock.now() / 1000000u64
             let staff = routes[at].operation == "files.get"
@@ -625,7 +628,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     let front_bodies = std.sync.Shared.share(bodies)
     let sending: std.sync.Shared<std.sync.Mutex<Vec<Sending>>> = std.sync.Shared.new_mutex(Vec.new())
     let front_sending = std.sync.Shared.share(sending)
-    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret, move bodies, move sending) } {
+    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending) } {
         scope {
             let running = fork { workers.run() }
             let database = fork { run_lane(config, handle, events.Lane.Database) }

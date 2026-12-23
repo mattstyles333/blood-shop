@@ -68,74 +68,6 @@ pub fn admit(mut held: Vec<Hold>, new: Hold, now_ms: u64) -> bool {
     fits
 }
 
-/// Who the proxy says sent the request: the last address of `X-Forwarded-For` (an earlier one is
-/// the client's own claim), an IPv6 one as its /64, which is what one line is usually given.
-pub fn client_address(forwarded: str) -> str {
-    let bytes: [u8] = forwarded
-    let from: u64 = 0u64
-    for i in 0u64..bytes.len {
-        if bytes[i] == 44u8 || bytes[i] == 32u8 { from = i + 1u64 }
-    }
-    let tail: str = std.bytes.to_str(bytes[from..bytes.len]) ?? ""
-    network_of(tail)
-}
-
-/// The first four groups of an IPv6 address, written one way; anything else as it is.
-priv fn network_of(address: str) -> str {
-    let bytes: [u8] = address
-    let colon = false
-    let dot: u64 = 0u64
-    for i in 0u64..bytes.len {
-        if bytes[i] == 58u8 { colon = true }
-        if bytes[i] == 46u8 { dot = i + 1u64 }
-    }
-    if !colon { return address.clone() }
-    // An IPv4 address written as IPv6.
-    if dot > 0u64 {
-        let from: u64 = 0u64
-        for i in 0u64..bytes.len {
-            if bytes[i] == 58u8 { from = i + 1u64 }
-        }
-        let v4: str = std.bytes.to_str(bytes[from..bytes.len]) ?? ""
-        return v4
-    }
-    // Groups before and after `::`, each without leading zeros.
-    let before: Vec<str> = []
-    let after: Vec<str> = []
-    let gap = false
-    let group: Vec<u8> = []
-    let digits = false
-    for i in 0u64..(bytes.len + 1u64) {
-        let c: u8 = if i < bytes.len { bytes[i] } else { 58u8 }
-        if c == 58u8 {
-            if digits {
-                let text: str = std.bytes.to_str(group.view_of()) ?? ""
-                let written: str = if text.len() == 0u64 { "0" } else { move text }
-                if gap { after.push(move written) } else { before.push(move written) }
-            } else if i > 0u64 && i < bytes.len && bytes[i - 1u64] == 58u8 {
-                gap = true
-            }
-            group = Vec.new()
-            digits = false
-        } else {
-            digits = true
-            let low: u8 = if c >= 65u8 && c <= 70u8 { c + 32u8 } else { c }
-            if low != 48u8 || group.len() > 0u64 { group.push(low) }
-        }
-    }
-    let zeros: u64 = if before.len() + after.len() < 8u64 { 8u64 - before.len() - after.len() } else { 0u64 }
-    for _ in 0u64..zeros { before.push("0") }
-    for g in after { before.push(g.clone()) }
-    let out: str = ""
-    let taken: u64 = 0u64
-    for g in before {
-        if taken == 4u64 { break }
-        out.push("$g:")
-        taken += 1u64
-    }
-    out
-}
-
 /// The worker is done with the request, or the server turned it away.
 pub fn let_go(mut held: Vec<Hold>, request: u64) {
     let kept: Vec<Hold> = []
@@ -155,7 +87,6 @@ pub fn mark_queued(mut held: Vec<Hold>, request: u64) {
     }
     held = move kept
 }
-
 
 pub fn close_bodies(move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>) {
     std.sync.Shared.release_mutex(move bodies)
