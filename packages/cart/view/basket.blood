@@ -19,6 +19,8 @@ pub struct BasketView {
     /// A code that was typed and refused, and why.
     pub typed: str = "",
     pub code_error: Option<str> = .None,
+    /// Requests that wait for this admin.
+    pub waiting: Vec<Waiting> = [],
 }
 
 /// The sums of a cart.
@@ -188,10 +190,13 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     let c: cart.types.Cart = v.cart.clone()
     let title: str = cart.words.word(lang, .CartH)
     if c.lines.is_empty() {
-        return page(lang, site, PageView { title: title, body: [
+        let none: Vec<cart.html.Html> = []
+        if !v.waiting.is_empty() { none.push(waiting_list(lang, site, v.waiting.clone())) }
+        for part in [
             para(cart.words.word(lang, .EmptyMsg)),
             cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.shop_url)], [cart.html.text(cart.words.word(lang, .EmptyGo))])]),
-        ] })
+        ] { none.push(part.clone()) }
+        return page(lang, site, PageView { title: title, body: none })
     }
     if c.open_order is .Some(open) {
         let body: Vec<cart.html.Html> = unpaid(lang, site, open.clone(), c)
@@ -201,6 +206,7 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
     if c.prices_hidden { body.push(gate(lang, site)) }
     body.push(sync_note(lang, v.sync.clone()))
+    if !v.waiting.is_empty() { body.push(waiting_list(lang, site, v.waiting.clone())) }
     body.push(blocked(lang, c))
     if !v.closed { body.push(express(lang, site.post(site.checkout_url, "carts.checkout"), express_slot(c))) }
     body.push(lines(lang, site, c, !v.closed))

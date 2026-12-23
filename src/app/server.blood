@@ -413,7 +413,12 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
             return Done { res: move refused, store }
         }
         if plan.check is .Some(check) {
-            if kit.check_body(req.body_bytes(), check) is .Some(refused) {
+            let shopper: Option<str> = if who.kind == kit.Kind.Secret {
+                .None
+            } else {
+                .Some(kit.choose_locale(who.asked_locale.clone(), who.accept_language, ["en", "fr", "de"], who.store_locale))
+            }
+            if kit.check_body(req.body_bytes(), check, shopper) is .Some(refused) {
                 return Done { res: move refused, store }
             }
         }
@@ -529,7 +534,13 @@ priv fn teach(plan: Plan, mut w: kit.Walk) {
         http.Body.Text(text) => try { std.json.decode<RouterProblem>(text)?.detail } catch { _ => "" },
         _ => "",
     }
-    w.response = .Some(kit.taught(res.status, req.body_bytes(), query, plan.check, plan.query, plan.see, said))
+    // A public key is a shopper's page: it reads what to do, in its language.
+    let shopper: Option<str> = if (req.header("authorization") ?? "").contains("pk_") {
+        .Some(kit.choose_locale(.None, req.header("accept-language") ?? "", ["en", "fr", "de"], "en"))
+    } else {
+        .None
+    }
+    w.response = .Some(kit.taught(res.status, req.body_bytes(), query, plan.check, plan.query, plan.see, said, shopper))
     w.req = .Some(move req)
 }
 
@@ -621,7 +632,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             _ => false,
         }
         if big_body || read || heavy { recycle_slot(slots, slot) }
-        let res = if operation == "orders.private_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
+        let res = if operation == "orders.private_answers" || operation == "orders.line_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || at == plans.len() + MCP_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         // A page's refusal is a page: it is not made a problem document.
         if page { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }
