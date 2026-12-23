@@ -195,15 +195,11 @@ export interface Shop {
   };
   discounts: {
     /**
-     * A discount code, for a banner. Only answers `not_found` are counted, 600 a minute per
-     * store; past that every lookup is refused until the minute ends. A code that exists never
-     * counts. A page that gets 429 shows no banner and still sends the code to the cart, which
-     * takes it.
+     * A discount code, for a banner.
      * left out when it cannot be converted.
      *
      * `GET /v1/discounts/{code}`. Any key of the store. Also reads the customer token.
      * @param code the code.
-     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
      */
     get(code: string, query?: {
       /** the market the amounts are shown in; the storefront's default when left out. */
