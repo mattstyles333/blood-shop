@@ -1,0 +1,67 @@
+/// `sdk/src/generated/types.ts`: one type per component, and the refusal codes.
+namespace tools.sdk
+
+/// The first line of each generated file.
+pub const HEADER: str = "// Written by tools/generate.sh from the server's OpenAPI document. Do not edit.\n"
+
+priv fn described(schema: tools.json.Json) -> Vec<str> {
+    let about: str = tools.json.text(tools.json.get(schema, "description"))
+    if about.is_empty() { return [] }
+    about.split("\n")
+}
+
+priv fn at(value: tools.json.Json, key: str) -> tools.json.Json { tools.json.get(value, key) ?? tools.json.Json.Null }
+
+/// A refusal code's row: its status, title and what to do.
+pub fn refusal_row(doc: tools.json.Json, code: str) -> str {
+    let row = at(at(doc, "x-problem-codes"), code)
+    let status: str = if at(row, "status") is tools.json.Json.Num(n) { n.clone() } else { "" }
+    let title = tools.json.text(tools.json.get(row, "title"))
+    "$status $title"
+}
+
+priv fn fix_of(doc: tools.json.Json, code: str) -> str {
+    tools.json.text(tools.json.get(at(at(doc, "x-problem-codes"), code), "fix"))
+}
+
+/// The whole file.
+pub fn types_file(doc: tools.json.Json) -> str fails { tools.Fault } {
+    // Names the generated files or the runtime already use.
+    let taken: Vec<str> = ["JsonValue", "DateTime", "IsoDate", "ProblemCode", "Shop", "ShopOptions", "ShopProblem", "Operation", "CallOptions", "TokenKind", "TokenStorage", "Response", "Blob", "Uint8Array", "ArrayBuffer", "Promise", "Record"]
+    let out: Vec<str> = [
+        HEADER.clone(),
+        "/** Any JSON value: a free-form field. */",
+        "export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };",
+        "/** A moment in RFC 3339, UTC, for example `2026-01-31T12:00:00Z`. */",
+        "export type DateTime = string;",
+        "/** A calendar day, `2026-01-31`. */",
+        "export type IsoDate = string;",
+        "",
+    ]
+    for s in tools.json.members(at(at(doc, "components"), "schemas")) {
+        let name: str = s.key.clone()
+        if taken.contains(name) { fail tools.Fault { message: "the type name $name is taken" } }
+        let about = comment(described(s.value), "")
+        let used: Vec<str> = []
+        if tools.json.text(tools.json.get(s.value, "type")) == "object" && tools.json.get(s.value, "properties").is_some() {
+            let body = object_type(s.value, mut used, "  ")
+            out.push("${about}export interface $name $body\n")
+        } else {
+            let kind = type_of(s.value, mut used)
+            out.push("${about}export type $name = $kind;\n")
+        }
+    }
+    out.push("/** Every `code` a refusal of this server can carry. */")
+    out.push("export type ProblemCode =")
+    let rows: Vec<str> = []
+    for c in tools.json.members(at(doc, "x-problem-codes")) {
+        let row = refusal_row(doc, c.key)
+        let fix = fix_of(doc, c.key)
+        let code = tools.json.quoted(c.key)
+        rows.push("  /** $row. $fix */\n  | $code")
+    }
+    let codes = std.text.join(rows, "\n")
+    out.push("$codes;")
+    let all = std.text.join(out, "\n")
+    "$all\n"
+}
