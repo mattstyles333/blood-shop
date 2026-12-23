@@ -114,3 +114,14 @@ export function split(body: any): { cart: any; drawer: string | undefined; rest:
   }
   return { cart: typeof cart.version === "number" ? cart : null, drawer: inner, rest: cart };
 }
+
+/** `<shop-cart base>` as a `page_base`: `/eu/fr`, "" for none, `undefined` without the attribute or
+ *  when it cannot be one. A bad attribute must neither stop the cart nor lead a link elsewhere. */
+export function pageBase(): string | undefined {
+  const given = document.querySelector("shop-cart")?.getAttribute("base");
+  if (given == null) return undefined;
+  const base = given.replace(/\/+$/, "");
+  if (base.length <= 100 && /^(\/[a-z0-9-]+){0,3}$/.test(base)) return base;
+  console.warn(`cart.js: base="${given}" is ignored: use up to three parts of a-z, 0-9 and -, like /eu/fr`);
+  return undefined;
+}

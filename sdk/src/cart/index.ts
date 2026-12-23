@@ -11,7 +11,7 @@
  */
 import { type Effect, type Frame, type Said, type Step, load } from "./engine.ts";
 import { express } from "./express.ts";
-import { asker, random, saved, split } from "./net.ts";
+import { asker, pageBase, random, saved, split } from "./net.ts";
 import { type Job, simple } from "./simple.ts";
 import { type Drawer, type Named, drawerIn } from "./view.ts";
 
@@ -75,7 +75,6 @@ function make_(options: CartOptions) {
   if (new TextEncoder().encode(JSON.stringify(came.attribution ?? {})).length > 3500) delete came.attribution;
   if (discount || tagged) kept.set("campaign", JSON.stringify((came = { ...came, at: Date.now() })));
   const { at: _, ...campaign } = came;
-  const pageBase = () => document.querySelector("shop-cart")?.getAttribute("base") ?? undefined;
   const create = (lines: unknown[]) => ({ market: options.market, locale: locale || undefined, page_base: pageBase(), ...campaign, lines });
 
   const listeners = new Map<Event, Set<(detail: any) => void>>();
@@ -203,6 +202,7 @@ function make_(options: CartOptions) {
     const made = (body.cart ?? body).id;
     kept.set("id", made);
     kept.set("token", body.token);
+    kept.set("base", pageBase() ?? "");
   };
 
   const plain = simple({
@@ -451,7 +451,11 @@ function make_(options: CartOptions) {
     const asked = id;
     // The language or market may have changed since the cart was made.
     const base = pageBase();
-    if (base !== undefined) await ask("PATCH", `/v1/carts/${asked}`, JSON.stringify({ page_base: base }), random());
+    // Only a change is sent: it moves the cart's version on, which an approval asked for would see.
+    if (base !== undefined && base !== (kept.get("base") ?? "")) {
+      const said = await ask("PATCH", `/v1/carts/${asked}`, JSON.stringify({ page_base: base }), random());
+      if (said.status < 300) kept.set("base", base);
+    }
     const reply = await ask("POST", `/v1/carts/${asked}/checkout_link`, JSON.stringify({ return_url: location.href.split("#")[0] }), random());
     // Refused meanwhile: the press is over. Changed meanwhile: asked for again once that is saved.
     if (!pressed || (!broken && (id !== asked || !settled()))) {

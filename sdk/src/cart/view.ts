@@ -3,6 +3,7 @@
  * disturbing what has focus, and paints over it what the machine says is shown.
  */
 import type { Amount, Said, Screen } from "./engine.ts";
+import { pageBase } from "./net.ts";
 
 export interface Drawer {
   /** From `store.cart_drawer`. */
@@ -405,7 +406,7 @@ export function drawerIn(host: Element): Drawer {
     ordered(placed) {
       const id = placed?.order_id;
       // The token rides after the `#`, which no server or log is sent.
-      order = id ? `${document.querySelector("shop-cart")?.getAttribute("base") ?? ""}/orders/${encodeURIComponent(id)}${placed.order_token ? `#token=${encodeURIComponent(placed.order_token)}` : ""}` : "";
+      order = id ? `${pageBase() ?? ""}/orders/${encodeURIComponent(id)}${placed.order_token ? `#token=${encodeURIComponent(placed.order_token)}` : ""}` : "";
     },
     say,
     vat(show) {
