@@ -1,5 +1,5 @@
 /**
- * Client of a bloodshop server.
+ * Client of a Blood Shop server.
  *
  * ```ts
  * const shop = createShop({ url: "https://shop.example.com", key: "pk_…" });

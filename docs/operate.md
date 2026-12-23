@@ -1,6 +1,6 @@
-# Running bloodshop
+# Running Blood Shop
 
-**Read this first.** bloodshop is written in Blood 0.0.19, a pre-alpha language. The compiler,
+**Read this first.** Blood Shop is written in Blood 0.0.19, a pre-alpha language. The compiler,
 its standard library and its TLS and Postgres packages are young and unaudited, and they change
 without backward compatibility. For you that means:
 
@@ -588,4 +588,4 @@ like other texts: `resource` `storefront`, the storefront's code as `key`, field
 - Watch that the services are healthy and the disk is not full.
 - Update the base images (their digests are pinned in `deploy/`) and the machine.
 
-`configure::cheapest`, release build on the dev host (2026-12-22): 0.6 ms on the largest frame shop seed document (23.7 KB) and 0.1 ms on the largest example (`prescription-eyewear.json`). The largest seed document of all, FSD surfaced single vision (41 KB), takes 35-39 ms.
+`configure::cheapest` in a release build (measured once, 2026-12): under 1 ms on a 24 KB configurator document and 35-39 ms on a 41 KB one.

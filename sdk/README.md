@@ -1,6 +1,6 @@
 # @bloodshop/sdk
 
-Typed client of a bloodshop server. No runtime dependencies; browsers, Workers and Node 20+.
+Typed client of a Blood Shop server. No runtime dependencies; browsers, Workers and Node 20+.
 `npm install` in this folder builds `dist/`; a bundler can also take `src/` as it is.
 
 ## From a key to a price
