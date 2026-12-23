@@ -1,0 +1,186 @@
+/// Rules of the rules: values in, values out.
+namespace rules
+
+priv fn upper_letters(text: str, count: u64) -> bool {
+    let bytes: [u8] = text
+    if bytes.len != count { return false }
+    for i in 0u64..bytes.len {
+        if bytes[i] < 'A' || bytes[i] > 'Z' { return false }
+    }
+    true
+}
+
+/// A discount code: 1 to 64 of A-Z, a-z, 0-9, - and _.
+pub fn discount_code_ok(code: str) -> bool {
+    let bytes: [u8] = code
+    if bytes.len == 0u64 || bytes.len > 64u64 { return false }
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+/// The most an amount of money may be, in minor units.
+pub const RULE_MONEY_MAX: i64 = 1000000000000
+
+priv const RULE_COUNT_MAX: i64 = 1000000000
+
+priv fn outside(value: Option<i64>, low: i64, high: i64) -> bool {
+    match value {
+        .Some(n) => n < low || n > high,
+        .None => false,
+    }
+}
+
+/// Every refused field of a zone.
+pub fn zone_faults(name: str, input: RuleZoneInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if name.len() == 0u64 || name.len() > 100u64 { faults.push(kit.field_error("name", "invalid", "Use 1 to 100 bytes.")) }
+    if input.countries.len() == 0u64 { faults.push(kit.field_error("countries", "required", "List at least one country.")) }
+    for country in input.countries {
+        if !upper_letters(country, 2u64) { faults.push(kit.field_error("countries", "invalid", "Use ISO-3166 alpha-2 codes.")) }
+    }
+    for p in input.postcode_include {
+        if p.replace(" ", "").len() == 0u64 { faults.push(kit.field_error("postcode_include", "invalid", "A prefix cannot be empty.")) }
+    }
+    for p in input.postcode_exclude {
+        if p.replace(" ", "").len() == 0u64 { faults.push(kit.field_error("postcode_exclude", "invalid", "A prefix cannot be empty.")) }
+    }
+    if input.position < -RULE_COUNT_MAX || input.position > RULE_COUNT_MAX { faults.push(kit.field_error("position", "invalid", "Too large.")) }
+    let seen: Vec<str> = []
+    let i: u64 = 0u64
+    for r in input.rates {
+        let at = "rates[$i]"
+        if r.code.len() == 0u64 || r.code.len() > 64u64 || r.code.contains("/") {
+            faults.push(kit.field_error("$at.code", "invalid", "Use 1 to 64 bytes without /."))
+        }
+        if r.name.len() == 0u64 { faults.push(kit.field_error("$at.name", "required", "Give the rate a name.")) }
+        if !upper_letters(r.currency, 3u64) { faults.push(kit.field_error("$at.currency", "invalid", "Use a three letter ISO 4217 code.")) }
+        let pair = "${r.code} ${r.currency}"
+        if seen.contains(pair) { faults.push(kit.field_error("$at.code", "duplicate", "This code already has a row in this currency.")) }
+        seen.push(pair)
+        if r.on_request != r.amount.is_none() || outside(r.amount, 0, RULE_MONEY_MAX) {
+            faults.push(kit.field_error("$at.amount", "invalid", "Give 0 or more, or on_request with no amount."))
+        }
+        if r.on_request && r.free_from.is_some() { faults.push(kit.field_error("$at.free_from", "invalid", "A rate on request is never free.")) }
+        if outside(r.free_from, 0, RULE_MONEY_MAX) { faults.push(kit.field_error("$at.free_from", "invalid", "Use 0 or more.")) }
+        if outside(r.min_weight_g, 0, RULE_COUNT_MAX) { faults.push(kit.field_error("$at.min_weight_g", "invalid", "Use 0 or more.")) }
+        if outside(r.max_weight_g, r.min_weight_g ?? 0, RULE_COUNT_MAX) { faults.push(kit.field_error("$at.max_weight_g", "invalid", "Not below min_weight_g.")) }
+        if outside(r.min_days, 0, 1000) { faults.push(kit.field_error("$at.min_days", "invalid", "Use 0 to 1000.")) }
+        if outside(r.max_days, r.min_days ?? 0, 1000) { faults.push(kit.field_error("$at.max_days", "invalid", "Not below min_days, at most 1000.")) }
+        if r.position < -RULE_COUNT_MAX || r.position > RULE_COUNT_MAX { faults.push(kit.field_error("$at.position", "invalid", "Too large.")) }
+        i += 1u64
+    }
+    faults
+}
+
+/// Every refused field of a tax rate.
+pub fn tax_faults(input: RuleTaxRate) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if !upper_letters(input.country, 2u64) { faults.push(kit.field_error("country", "invalid", "Use an ISO-3166 alpha-2 code.")) }
+    if input.tax_class.len() == 0u64 || input.tax_class.contains("/") { faults.push(kit.field_error("tax_class", "invalid", "Name the class, without /.")) }
+    if input.r#region is .Some(area) && area.len() == 0u64 { faults.push(kit.field_error("region", "invalid", "Leave it out for the whole country.")) }
+    if input.rate_ppm < 0 || input.rate_ppm > 1000000 { faults.push(kit.field_error("rate_ppm", "invalid", "Use 0 to 1000000.")) }
+    if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the tax a name.")) }
+    faults
+}
+
+/// Every refused field of a discount. Times and the storefront are checked by the database.
+pub fn discount_faults(key: str, input: RuleDiscountInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if key.len() == 0u64 || key.len() > 64u64 { faults.push(kit.field_error("key", "invalid", "Use 1 to 64 bytes.")) }
+    if input.title.len() == 0u64 { faults.push(kit.field_error("title", "required", "Give the discount a name.")) }
+    if input.status != "active" && input.status != "disabled" { faults.push(kit.field_error("status", "invalid", "Use active or disabled.")) }
+    match input.kind {
+        "percent" => { if input.value < 1 || input.value > 10000 { faults.push(kit.field_error("value", "invalid", "Use 1 to 10000 basis points.")) } },
+        "amount" => {
+            if input.value < 1 || input.value > RULE_MONEY_MAX { faults.push(kit.field_error("value", "invalid", "Use 1 or more minor units.")) }
+        },
+        "quantity_free" => {
+            if input.value < 1 || input.value > RULE_COUNT_MAX { faults.push(kit.field_error("value", "invalid", "Use 1 or more free units.")) }
+            if (input.min_quantity ?? 0) <= input.value { faults.push(kit.field_error("min_quantity", "invalid", "The group is larger than its free units.")) }
+        },
+        "free_shipping" => { if input.value != 0 { faults.push(kit.field_error("value", "invalid", "Free delivery has no value.")) } },
+        _ => faults.push(kit.field_error("kind", "invalid", "Use percent, amount, free_shipping or quantity_free.")),
+    }
+    let money: bool = input.kind == "amount" || input.min_subtotal.is_some()
+    match input.currency {
+        .Some(c) => { if !upper_letters(c, 3u64) { faults.push(kit.field_error("currency", "invalid", "Use a three letter ISO 4217 code.")) } },
+        .None => { if money { faults.push(kit.field_error("currency", "required", "An amount needs its currency.")) } },
+    }
+    if outside(input.min_subtotal, 0, RULE_MONEY_MAX) { faults.push(kit.field_error("min_subtotal", "invalid", "Use 0 or more.")) }
+    if outside(input.min_quantity, 1, RULE_COUNT_MAX) { faults.push(kit.field_error("min_quantity", "invalid", "Use 1 or more.")) }
+    if outside(input.usage_limit, 0, RULE_COUNT_MAX) { faults.push(kit.field_error("usage_limit", "invalid", "Use 0 or more.")) }
+    if outside(input.per_customer_limit, 0, RULE_COUNT_MAX) { faults.push(kit.field_error("per_customer_limit", "invalid", "Use 0 or more.")) }
+    for code in input.codes {
+        if !discount_code_ok(code) { faults.push(kit.field_error("codes", "invalid", "Use up to 64 of A-Z, a-z, 0-9, - and _.")) }
+    }
+    faults
+}
+
+/// Every refused field of a batch of codes.
+pub fn batch_faults(input: RuleCodeBatch) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.count < 1 || input.count > 10000 { faults.push(kit.field_error("count", "invalid", "Use 1 to 10000.")) }
+    if input.prefix.len() > 0u64 && (input.prefix.len() > 32u64 || !discount_code_ok(input.prefix)) {
+        faults.push(kit.field_error("prefix", "invalid", "Use up to 32 of A-Z, a-z, 0-9, - and _."))
+    }
+    if input.usage_limit < 1 || input.usage_limit > RULE_COUNT_MAX { faults.push(kit.field_error("usage_limit", "invalid", "Use 1 or more.")) }
+    faults
+}
+
+priv fn squashed(postcode: str) -> str {
+    std.text.ascii_upper_str(postcode.replace(" ", ""))
+}
+
+/// Whether a part of a postcode is too short to say which zone serves it (contract section 19): a
+/// longer include or exclude entry of a zone for the country begins with the part. A wallet sheet
+/// shows no price then.
+pub fn zone_undecided(zones: [engine.DeliveryZone], country: str, part: str) -> bool {
+    let given = squashed(part)
+    for i in 0u64..zones.len {
+        if !zones[i].countries.contains(country) { continue }
+        for entry in zones[i].postcode_include {
+            let e = squashed(entry)
+            if e.len() > given.len() && e.starts_with(given) { return true }
+        }
+        for entry in zones[i].postcode_exclude {
+            let e = squashed(entry)
+            if e.len() > given.len() && e.starts_with(given) { return true }
+        }
+    }
+    false
+}
+
+/// The name of the zone that serves a destination, chosen by the engine's own rule: each zone is
+/// given one rate that carries its name.
+pub fn serving_zone(zones: [engine.DeliveryZone], to: engine.Destination) -> Option<str> fails { engine.BadMoneyInput } {
+    let marked: Vec<engine.DeliveryZone> = []
+    for i in 0u64..zones.len {
+        marked.push(engine.DeliveryZone {
+            name: zones[i].name.clone(),
+            countries: zones[i].countries.clone(),
+            postcode_include: zones[i].postcode_include.clone(),
+            postcode_exclude: zones[i].postcode_exclude.clone(),
+            position: zones[i].position,
+            rates: [engine.DeliveryRate { code: zones[i].name.clone(), currency: "XXX", amount: .Some(0), free_from: .None, min_weight_g: .None, max_weight_g: .None }],
+        })
+    }
+    let found = engine.shipping(marked.view_of(), to, "XXX", 0)?
+    if found.len() == 0u64 { return .None }
+    .Some(found[0u64].code.clone())
+}
+
+/// The class delivery is taxed as at a place: `delivery` when the country or the region has a rate
+/// of that class, else `standard`.
+pub fn delivery_class(rates: [engine.TaxRule], country: str, r#region: Option<str>) -> str {
+    for i in 0u64..rates.len {
+        if rates[i].country != country || rates[i].tax_class != "delivery" { continue }
+        match rates[i].r#region {
+            .None => { return "delivery" },
+            .Some(own) => { if r#region is .Some(wanted) && own == wanted { return "delivery" } },
+        }
+    }
+    "standard"
+}

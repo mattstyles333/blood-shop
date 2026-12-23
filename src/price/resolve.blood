@@ -2,32 +2,38 @@
 /// other domain reads `price` or `config_price`.
 namespace price
 
-/// The context of this request. Call `kit.need_market` and `kit.need_currency` first.
+/// The context of this request. Call `kit.need_market`, `kit.need_locale` and then
+/// `kit.need_currency` first.
+/// `need_market` already sets the market's own currency, so leaving `need_currency` out is not
+/// noticed: the caller's choice of currency is then ignored.
 pub fn context() -> Context needs { kit.Ctx } fails { http.Answered } {
     let store = kit.need_store()?
     let .Some(market) = kit.Ctx.market() else { fail kit.refuse("internal", "No market was chosen.") }
+    let .Some(currency) = kit.Ctx.currency() else { fail kit.refuse("internal", "No currency was chosen.") }
     let caller = kit.Ctx.caller()
     let company: Option<str> = match caller.company {
         .Some(member) => .Some(member.company_id.clone()),
         .None => .None,
     }
     Context {
-        locale: kit.Ctx.locale(),
         store_id: store,
         market_id: market.id.clone(),
-        currency: kit.Ctx.currency() ?? market.currency.clone(),
+        currency: currency.clone(),
         base_currency: market.currency.clone(),
         tax_inclusive: market.tax_inclusive,
         sees: may_see(market.price_access, caller.customer_id.is_some(), company.is_some()),
         company,
+        locale: kit.Ctx.locale(),
         now: caller.now.clone(),
     }
 }
 
-/// The context of a cart: its own company's prices, or the public ones when it has none. Whether
-/// they may be seen stays with the session.
-pub fn cart_context(move ctx: Context, move cart_company: Option<str>) -> Context {
+/// The context of a cart: its own company's prices, or the public ones when it has none, in the
+/// cart's currency: pass `kit.need_cart_currency(asked, cart.currency)`. Whether amounts may be
+/// seen stays with the session.
+pub fn cart_context(move ctx: Context, move cart_company: Option<str>, move cart_currency: str) -> Context {
     ctx.company = cart_company
+    ctx.currency = cart_currency
     ctx
 }
 
@@ -52,7 +58,7 @@ pub fn rows(ctx: Context, wanted: Vec<Wanted>) -> Vec<kit.Price> needs { sql.Db 
     try {
         let lists = price_lists(source, money)?
         for found in engine.price_lines(lists.view_of(), engine.PriceAccess.Public, shopper(), items.view_of())? {
-            out.push(wire_price(found, ctx.currency, ctx.tax_inclusive, ctx.locale))
+            out.push(wire_price(found, ctx.currency, ctx.locale, ctx.tax_inclusive))
         }
     } catch {
         _ => fail sql.Error.Decode,

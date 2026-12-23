@@ -1,0 +1,166 @@
+/// The stored `from` against what the resolver and `configure` give at a moment, over random
+/// lists, markets, dates, rates and companies.
+namespace price.tests
+
+const RANDOM_DOC: str = r#"{"steps":[{"id":"coat","label":"Coating","kind":"choice","required":true,"options":[{"id":"a","label":"A","price":{"GBP":500}},{"id":"b","label":"B","price":{"GBP":2000},"price_when":[{"id":"sport","when":{"product":["shape","sport"]},"price":{"GBP":900}}]}]}]}"#
+
+/// One market's way of turning GBP into what it shows, made again for each use.
+fn market_money(of: u64, rates: Vec<str>, steps: Vec<i64>) -> price.Exchange {
+    let wanted: str = if of == 0u64 { "GBP" } else { "EUR" }
+    price.Exchange {
+        wanted, base: "GBP", rate: if of == 0u64 { .None } else { rate(rates[of]) },
+        rounding: engine.Rounding { round_to: steps[of], ending: 0 },
+    }
+}
+
+fn pick_window(mut t: std.Tape) -> price.Window {
+    let starts: Option<i64> = if t.pick(2) == 0 { .None } else { .Some(t.int_span(-5, 20)) }
+    let ends: Option<i64> = if t.pick(2) == 0 { .None } else { .Some((starts ?? 0) + t.int_span(1, 20)) }
+    price.Window { starts, ends }
+}
+
+struct Listed {
+    code: str,
+    priority: i64,
+    companies: bool,
+    window: price.Window,
+}
+
+fn copies(all: Vec<price.ListedSource>, book: str, at: i64) -> Vec<price.SourceRow> {
+    let out: Vec<price.SourceRow> = []
+    for s in all {
+        if s.row.for_companies && !price.in_book(book, s.list_id) { continue }
+        if price.open_at(price.Window { starts: s.window.starts, ends: s.window.ends }, at) { out.push(s.row.clone()) }
+    }
+    out
+}
+
+fn copy_sources(all: Vec<price.ListedSource>) -> Vec<price.ListedSource> {
+    let out: Vec<price.ListedSource> = []
+    for s in all {
+        out.push(price.ListedSource {
+            product_id: s.product_id.clone(), list_id: s.list_id.clone(),
+            window: price.Window { starts: s.window.starts, ends: s.window.ends }, row: s.row.clone(),
+        })
+    }
+    out
+}
+
+/// What the product page can confirm: the cheapest of both answers over every variant.
+fn confirmed(found: Vec<engine.ListPrice>, keys: Vec<price.SourceRow>, shapes: Vec<str>, exchange: price.Exchange) -> Option<i64>
+    fails { std.Overflow, engine.BadMoneyInput } {
+    let best: Option<i64> = .None
+    for i in 0u64..found.len() {
+        let .Some(base) = found[i].unit else { continue }
+        for answer in ["a", "b"] {
+            try {
+                let doc = engine.configure.parse(RANDOM_DOC)?
+                let wanted = price.document_keys(doc)
+                price.convert_document(mut doc, price.Exchange {
+                    wanted: exchange.wanted.clone(), base: exchange.base.clone(), rate: exchange.rate, rounding: exchange.rounding,
+                })?
+                let listed = price.key_prices(wanted, keys.clone(), price.Exchange {
+                    wanted: exchange.wanted.clone(), base: exchange.base.clone(), rate: exchange.rate, rounding: exchange.rounding,
+                })?
+                let map = engine.PriceMap.new()
+                for k in wanted {
+                    if listed.lookup(k) is .Some(p) { map.keys.insert(k.clone(), p) }
+                }
+                let facts = engine.ProductFacts.new(exchange.wanted.clone(), .Some(engine.KeyPrice.Amount(base)))
+                if shapes[i] != "" { facts.attributes.insert("shape", [shapes[i].clone()]) }
+                let raw: Vec<u8> = std.bytes.of_str("{\"coat\":\"$answer\"}")
+                let answers = std.json.decode_value_bytes(raw.view_of(), 16)?
+                let done = engine.configure.configure(doc, engine.ConfiguratorLimits.new(), facts, map, answers)
+                if done.complete && done.valid && done.line_total is .Some(total) {
+                    let wins: bool = match best {
+                        .Some(b) => total.amount < b,
+                        .None => true,
+                    }
+                    if wins { best = .Some(total.amount) }
+                }
+            } catch {
+                _ => {},
+            }
+        }
+    }
+    best
+}
+
+/// Whether every stored row agrees with a direct working out at several moments.
+fn stored_equals_live(mut t: std.Tape) -> bool fails { std.Overflow, engine.BadMoneyInput } {
+    let rates: Vec<str> = ["1", "1.17", "1.17", "0.9"]
+    let steps: Vec<i64> = [1, 100, 1, 50]
+    let configurable: bool = t.pick(2) == 0
+    let lists: Vec<Listed> = [Listed { code: "base", priority: 0, companies: false, window: price.Window { starts: .None, ends: .None } }]
+    let count: u64 = 1u64 + t.pick(4)
+    for n in 0u64..count {
+        lists.push(Listed { code: "l$n", priority: t.int_span(0, 3), companies: t.pick(2) == 0, window: pick_window(mut t) })
+    }
+    let sources: Vec<price.ListedSource> = []
+    let keys: Vec<price.ListedSource> = []
+    for l in lists {
+        for item in ["v", "w"] {
+            if t.pick(3) == 0 { continue }
+            let currency: str = if t.pick(3) == 0 { "EUR" } else { "GBP" }
+            sources.push(source(l.code.clone(), item.clone(), l.priority, l.companies, currency, t.int_span(0, 5000),
+                l.window.starts, l.window.ends, if t.pick(4) == 0 { 10 } else { 1 }))
+        }
+        if !configurable { continue }
+        for key in ["coat.a", "coat.b", "coat.b.sport"] {
+            if t.pick(3) != 0 { continue }
+            let currency: str = if t.pick(3) == 0 { "EUR" } else { "GBP" }
+            keys.push(source(l.code.clone(), key.clone(), l.priority, l.companies, currency, t.int_span(0, 3000),
+                l.window.starts, l.window.ends, 1))
+        }
+    }
+    let books: Vec<str> = []
+    for l in lists {
+        if l.companies { books.push(l.code.clone()) }
+    }
+    if books.len() > 1u64 { books.push("${books[0u64]},${books[1u64]}") }
+    let shapes: Vec<str> = ["", "sport"]
+
+    // Four markets, two of them with the same currency and rate but other rounding. Each keeps one
+    // memo over two products, as the server does.
+    for market in 0u64..4u64 {
+        let worked = price.Worked.new(market_money(market, rates, steps))
+        for again in 0u64..2u64 {
+            let configured: Option<price.Configured> = if configurable {
+                .Some(price.Configured {
+                    setup: price.Setup {
+                        configurator_id: "c", doc: RANDOM_DOC, limits: .None,
+                        attributes: ["{}", r#"{"shape":["sport"]}"#],
+                    },
+                    rows: copy_sources(keys),
+                })
+            } else {
+                .None
+            }
+            let stored = price.product_from(product(configurable, ["v", "w"]), copy_sources(sources), configured,
+                books.clone(), "m", 0, mut worked)?
+            for row in stored {
+                for at in [0i64, 1, 4, 9, 15, 25, 60] {
+                    if row.starts_us is .Some(s) && at < s { continue }
+                    if row.ends_us is .Some(e) && at >= e { continue }
+                    let rows = copies(sources, row.book, at)
+                    let found_lists = price.price_lists(rows, market_money(market, rates, steps))?
+                    let wanted: Vec<engine.PriceWanted> = [
+                        engine.PriceWanted { item: "v", quantity: 1 }, engine.PriceWanted { item: "w", quantity: 1 },
+                    ]
+                    let found = engine.price_lines(found_lists.view_of(), engine.PriceAccess.Public, price.shopper(), wanted.view_of())?
+                    let live: Option<i64> = if configurable {
+                        confirmed(found, copies(keys, row.book, at), shapes, market_money(market, rates, steps))?
+                    } else {
+                        price.lowest(found).amount
+                    }
+                    if row.amount != live { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+test "the stored from is what the resolver and configure give at every moment" {
+    verify.property(seed: 1, trials: 300) { mut t => try { stored_equals_live(mut t)? } catch { _ => false } }
+}

@@ -1,0 +1,141 @@
+/// Discount use: counted on the discount and on the code under their row locks, and given back.
+/// Call inside the order's transaction, after the order and the credit account and before stock
+/// (contract section 7).
+namespace rules
+
+/// A discount an order uses.
+pub struct RuleUse {
+    pub discount_id: str,
+    /// The code entered; none for one that applies by itself.
+    pub code: Option<str> = .None,
+    /// What it saved the order.
+    pub amount: i64,
+}
+
+@derive(sql.Row)
+priv struct Limits {
+    used: i64,
+    usage_limit: Option<i64>,
+    per_customer_limit: Option<i64>,
+    status: str,
+    /// Sold in the order's storefront.
+    here: bool,
+}
+
+@derive(sql.Row)
+priv struct UseRow {
+    discount_id: str,
+    discount_code_id: Option<str>,
+}
+
+priv fn sorted_ids(ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids {
+        if !out.contains(id) { out.push(id.clone()) }
+    }
+    out.sort_by { a, b => a.cmp(b) }
+    out
+}
+
+priv fn full(used: i64, limit: Option<i64>) -> bool {
+    match limit {
+        .Some(n) => used >= n,
+        .None => false,
+    }
+}
+
+/// Counts the uses of an order, which must already have its row. All or nothing: a non-empty
+/// answer holds the IDs of the discounts that can no longer be used and nothing was written. A
+/// discount already counted for this order is left alone.
+pub fn count_uses(store: str, order_id: str, email: str, uses: Vec<RuleUse>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let discount_ids: Vec<str> = []
+    for u in uses { discount_ids.push(u.discount_id.clone()) }
+    let ordered = sorted_ids(discount_ids)
+    let refused: Vec<str> = []
+    let skipped: Vec<str> = []
+    for id in ordered {
+        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, per_customer_limit::bigint as per_customer_limit, status,
+                (d.storefront_id is null or d.storefront_id is not distinct from
+                    (select o.storefront_id from orders o where o.store_id = d.store_id and o.id = $order_id)) as here
+            from discount d where d.store_id = $store and d.id = $id for no key update of d".query_opt<Limits>()?
+        let counted = sql"select exists (select 1 from discount_use where store_id = $store and discount_id = $id and order_id = $order_id)".scalar<bool>()?
+        if counted {
+            skipped.push(id.clone())
+            continue
+        }
+        let .Some(limits) = row else {
+            refused.push(id.clone())
+            continue
+        }
+        let theirs = sql"select count(*) from discount_use where store_id = $store and discount_id = $id and customer_email = ${email}::citext".scalar<i64>()?
+        if limits.status != "active" || !limits.here || full(limits.used, limits.usage_limit) || full(theirs, limits.per_customer_limit) {
+            refused.push(id.clone())
+        }
+    }
+
+    // Codes after all discounts, by ID.
+    let code_ids: Vec<str> = []
+    let code_of: Vec<Option<str>> = []
+    for u in uses {
+        let found: Option<str> = match u.code {
+            .Some(code) => sql"select id from discount_code where store_id = $store and discount_id = ${u.discount_id} and code = ${code}::citext".scalar_opt<str>()?,
+            .None => .None,
+        }
+        if u.code.is_some() && found.is_none() && !skipped.contains(u.discount_id) { refused.push(u.discount_id.clone()) }
+        if found is .Some(id) && !skipped.contains(u.discount_id) { code_ids.push(id.clone()) }
+        code_of.push(found)
+    }
+    for id in sorted_ids(code_ids) {
+        let row = sql"select used::bigint as used, usage_limit::bigint as usage_limit, null::bigint as per_customer_limit, status, true as here
+            from discount_code where store_id = $store and id = $id for no key update".query_opt<Limits>()?
+        let ok = match row {
+            .Some(limits) => limits.status == "active" && !full(limits.used, limits.usage_limit),
+            .None => false,
+        }
+        if !ok {
+            let owner = sql"select discount_id from discount_code where store_id = $store and id = $id".scalar_opt<str>()?
+            refused.push(owner ?? "")
+        }
+    }
+    if refused.len() > 0u64 { return sorted_ids(refused) }
+
+    for i in 0u64..uses.len() {
+        if skipped.contains(uses[i].discount_id) { continue }
+        let code_id = code_of[i].clone()
+        let added = sql"insert into discount_use (store_id, discount_id, discount_code_id, order_id, customer_email, amount)
+            values ($store, ${uses[i].discount_id}, $code_id, $order_id, $email, ${uses[i].amount})
+            on conflict (store_id, discount_id, order_id) do nothing".exec()?
+        // Two codes of one discount count once.
+        if added == 0 { continue }
+        let _ = sql"update discount set used = used + 1 where store_id = $store and id = ${uses[i].discount_id}".exec()?
+        if code_id is .Some(id) {
+            let _ = sql"update discount_code set used = used + 1 where store_id = $store and id = $id".exec()?
+        }
+    }
+    refused
+}
+
+/// Gives back what an order used: at cancel and expiry. Safe to repeat.
+pub fn give_back_uses(store: str, order_id: str) needs { sql.Db } fails { sql.Error } {
+    let held = sql"select discount_id, discount_code_id from discount_use where store_id = $store and order_id = $order_id".query_as<UseRow>()?
+    let discount_ids: Vec<str> = []
+    let code_ids: Vec<str> = []
+    for u in held {
+        discount_ids.push(u.discount_id.clone())
+        if u.discount_code_id is .Some(id) { code_ids.push(id.clone()) }
+    }
+    for id in sorted_ids(discount_ids) {
+        let _ = sql"select id from discount where store_id = $store and id = $id for no key update".scalar_opt<str>()?
+    }
+    for id in sorted_ids(code_ids) {
+        let _ = sql"select id from discount_code where store_id = $store and id = $id for no key update".scalar_opt<str>()?
+    }
+    // Only what this call deletes is given back: a second caller finds no row.
+    let gone = sql"delete from discount_use where store_id = $store and order_id = $order_id returning discount_id, discount_code_id".query_as<UseRow>()?
+    for u in gone {
+        let _ = sql"update discount set used = used - 1 where store_id = $store and id = ${u.discount_id}".exec()?
+        if u.discount_code_id is .Some(id) {
+            let _ = sql"update discount_code set used = used - 1 where store_id = $store and id = $id".exec()?
+        }
+    }
+}
