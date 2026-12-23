@@ -79,32 +79,48 @@ priv fn storefront_query(row: Row) -> Vec<kit.Arg> {
     out
 }
 
-/// What the resource reads as now, every page of a list; nothing when it cannot be read.
-priv fn seen(put: Put, row: Row, tx: u64) -> Option<str> needs { kit.Operations } {
+/// What the resource reads as now.
+priv struct Seen {
+    /// Every page, without the stamps.
+    form: str,
+    /// The first reply as it came.
+    raw: str,
+}
+
+/// Reads every page of the resource the line writes; nothing when it cannot be read.
+priv fn seen(put: Put, row: Row, tx: u64) -> Option<Seen> needs { kit.Operations } {
     if put.get.len() == 0u64 { return .None }
     let all: str = ""
+    let raw: str = ""
     let cursor: str = ""
     loop {
         let query: Vec<kit.Arg> = []
         if put.get_query.contains("storefront") { query = storefront_query(row) }
+        // A list narrows to the line's own rows by the body's natural key (`from_path`).
+        for name in put.get_query {
+            if name == "storefront" || name == "limit" || name == "cursor" { continue }
+            let value: str = without_slash(text_of(row.body, name))
+            if value.len() > 0u64 { query.push(kit.Arg { name: name.clone(), value }) }
+        }
         if cursor.len() > 0u64 { query.push(kit.Arg { name: "cursor", value: cursor.clone() }) }
         if put.get_query.contains("limit") { query.push(kit.Arg { name: "limit", value: "100" }) }
         let reply = kit.Operations.run(call(put.get, row, put.params, query, []), kit.Txn.Inside { tx })
-        if reply.status == 404u16 { return .Some("") }
+        if reply.status == 404u16 { return .Some(Seen { form: "", raw: "" }) }
         if reply.status != 200u16 { return .None }
         let (part, next) = page_of(reply.body)
-        all.push(part)
-        if next.len() == 0u64 { return .Some(all) }
+        all.push(comparable(part))
+        if raw.len() == 0u64 { raw = reply.body.clone() }
+        if next.len() == 0u64 { return .Some(Seen { form: all, raw }) }
         cursor = next
     }
 }
 
 /// Runs one line under `tx`; a line that changes nothing is taken back.
-priv fn run_line(table: Table, store: str, row: Row, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
-    if row.resource == "stock" { return stock_row(table, store, row, tx)? }
+priv fn run_line(table: Table, store: str, row: Row, dry: bool, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if row.resource == "stock" { return stock_row(table, store, row, dry, tx)? }
     let .Some(put) = put_of(table, row.resource) else { return not_a_put(table, row.resource) }
     provide { sql.InTx(tx) } { mark_line()? }
-    let before: Option<str> = seen(put, row, tx)
+    let before: Option<Seen> = seen(put, row, tx)
     let bytes: [u8] = row.body
     let reply = kit.Operations.run(call(put.id, row, put.params, storefront_query(row), bytes.to_vec()), kit.Txn.Inside { tx })
     if reply.status >= 400u16 {
@@ -113,7 +129,7 @@ priv fn run_line(table: Table, store: str, row: Row, tx: u64) -> Outcome needs {
     }
     let same: bool = match before {
         .Some(was) => match seen(put, row, tx) {
-            .Some(now) => was.len() > 0u64 && comparable(was) == comparable(now),
+            .Some(now) => was.form.len() > 0u64 && was.form == now.form && !tells_more(reply.body, was.raw),
             .None => false,
         },
         .None => false,
@@ -146,7 +162,7 @@ priv fn not_a_put(table: Table, resource: str) -> Outcome {
 
 /// A `stock` line is its own `POST /stock`, under the lock that call takes, taken first: nothing
 /// ships between seeing what is on the shelf and setting it.
-priv fn stock_row(table: Table, store: str, row: Row, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
+priv fn stock_row(table: Table, store: str, row: Row, dry: bool, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
     let post: str = ""
     for op in table.operations {
         if op.method == "POST" && op.path == "/v1/admin/stock" { post = op.id.clone() }
@@ -179,7 +195,9 @@ priv fn stock_row(table: Table, store: str, row: Row, tx: u64) -> Outcome needs 
         .None => false,
     }
     provide { sql.InTx(tx) } {
-        if same { undo_line()? } else { keep_line()? }
+        // A dry run takes every count back at once, and with it the level's lock: nothing later
+        // depends on it, and a checkout must not wait for the whole file.
+        if same || dry { undo_line()? } else { keep_line()? }
     }
     outcome(if same { "unchanged" } else { "written" }, "")
 }
@@ -194,10 +212,11 @@ priv fn step(table: Table, job: Job, tx: u64) -> (bool, Outcome) needs { sql.Db,
     let out: Outcome = if row.starts > MAX_STARTS && !job.dry_run {
         refused("The server stopped each time it ran this line.")
     } else {
-        run_line(table, job.store_id, row, tx)?
+        run_line(table, job.store_id, row, job.dry_run, tx)?
     }
     // What the database still cannot do the third time is the line's result.
-    if out.later && !job.dry_run && row.starts >= MAX_STARTS { out.later = false }
+    // A dry run records it at once: its one transaction cannot be left open to try later.
+    if out.later && (job.dry_run || row.starts >= MAX_STARTS) { out.later = false }
     if !out.busy && !out.later && out.stop.len() == 0u64 {
         provide { sql.InTx(tx) } { settle_row(job.id, row.line, out.status, out.problem, out.warnings, out.again)? }
     }
@@ -249,6 +268,24 @@ priv fn announce(job: Job) needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sq
     }
 }
 
+/// Counts a start of the line, unless another runner is at work on the import.
+priv fn begin_line(id: str, line: i64) -> bool needs { sql.Db, sql.pg.Pg } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    let mine: bool = provide { sql.InTx(tx) } {
+        let free = lock_import(id)?
+        if free { count_start(id, line, 1)? }
+        free
+    }
+    if !mine { return false }
+    sql.Db.commit(tx)?
+    done = true
+    true
+}
+
 /// The lines of one turn, each committed by itself.
 priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from { stopping }) -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio, kit.Operations } fails { sql.Error } {
     let did: u64 = 0u64
@@ -267,8 +304,9 @@ priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from
             }
             continue
         }
-        // Counted first and by itself, so that a line that takes the server down is known.
-        count_start(job.id, row.line, 1)?
+        // Counted first and by itself, so that a line that takes the server down is known; only
+        // by who can run it.
+        if !begin_line(job.id, row.line)? { return did }
         let tx = sql.Db.begin(sql.TxMode.Immediate)?
         let done = false
         defer {
@@ -306,7 +344,7 @@ priv fn dry_run(table: Table, job: Job, stopping: || -> bool from { stopping }) 
         return 1u64
     }
     if job.starts >= MAX_STARTS {
-        finish(job, "The server stopped each time it ran this dry run.")?
+        finish(job, "The dry run could not be finished in three attempts.")?
         return 1u64
     }
     // Counted by itself, and only by who can run it: another server's dry run holds the lock.

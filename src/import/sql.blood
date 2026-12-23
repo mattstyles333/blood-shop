@@ -40,20 +40,20 @@ pub fn insert_import(store: str, key_id: str, dry_run: bool) -> str needs { sql.
 
 /// `rows` is a JSON array of `{line,resource,key,storefront,locale,body,rank,problem}`.
 pub fn insert_rows(store: str, id: str, rows: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into import_row (import_id, store_id, line, resource, key, storefront, locale, body, rank, status, problem)
-        select $id, $store, x.line, x.resource, x.key, x.storefront, x.locale, case when x.problem = '' then x.body end, x.rank,
+    let _ = sql"insert into import_row (import_id, store_id, line, resource, key, ident, storefront, locale, body, rank, status, problem)
+        select $id, $store, x.line, x.resource, x.key, x.ident, x.storefront, x.locale, case when x.problem = '' then x.body end, x.rank,
             case when x.problem = '' then 'pending' else 'failed' end, nullif(x.problem, '')
-        from jsonb_to_recordset(${rows}::jsonb) as x(line bigint, resource text, key text, storefront text, locale text, body text, rank int, problem text)".exec()?
+        from jsonb_to_recordset(${rows}::jsonb) as x(line bigint, resource text, key text, ident text, storefront text, locale text, body text, rank int, problem text)".exec()?
 }
 
 /// Of the lines for one resource, key, storefront and locale the last one runs; the others say so.
 pub fn supersede(id: str) needs { sql.Db } fails { sql.Error } {
     // One pass over the file, then by primary key: a new table has no statistics, and a join on
     // the four columns was run as every line against every line.
-    let _ = sql"with d as materialized (select line, max(line) over (partition by resource, key, storefront, locale) as last
+    let _ = sql"with d as materialized (select line, max(line) over (partition by resource, ident, storefront, locale) as last
             from import_row where import_id = $id and status = 'pending')
         update import_row a set status = 'unchanged', body = null,
-            problem = jsonb_build_object('code', 'superseded', 'detail', 'Line ' || d.last || ' has the same resource and key: it wins.')::text
+            problem = jsonb_build_object('code', 'superseded', 'detail', 'Line ' || d.last || ' writes the same thing: it wins.')::text
         from d where d.line < d.last and a.import_id = $id and a.line = d.line".exec()?
 }
 
@@ -103,6 +103,8 @@ pub fn claim(runner: str) -> Option<Job> needs { sql.Db } fails { sql.Error } {
     sql"update import set claimed_by = $runner, claimed_until = now() + interval '30 seconds', served_at = clock_timestamp(),
             status = case when status = 'waiting' then 'running' else status end
         where id = (select i.id from import i where i.finished_at is null and (i.claimed_until < now() or i.claimed_by = $runner)
+                and (i.status = 'cancelled' or not exists (select 1 from import b where b.store_id = i.store_id and b.id <> i.id
+                    and b.finished_at is null and b.claimed_until > now()))
                 and (i.status = 'cancelled' or not exists (select 1 from import o where o.store_id = i.store_id and o.finished_at is null
                     and (o.created_at, o.id) < (i.created_at, i.id)))
             order by i.served_at limit 1 for no key update skip locked)
@@ -113,6 +115,12 @@ pub fn claim(runner: str) -> Option<Job> needs { sql.Db } fails { sql.Error } {
 pub fn renew(id: str, runner: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"update import set claimed_until = now() + interval '30 seconds' where id = $id and claimed_by = $runner and finished_at is null
         returning status".scalar_opt<str>()?
+}
+
+/// One of the two places for a request that holds its answer, kept until the transaction ends.
+pub fn take_wait_place() -> bool needs { sql.Db } fails { sql.Error } {
+    if sql"select pg_try_advisory_xact_lock(hashtextextended('import-wait:1', 0))".scalar<bool>()? { return true }
+    sql"select pg_try_advisory_xact_lock(hashtextextended('import-wait:2', 0))".scalar<bool>()?
 }
 
 /// Whether this transaction is the only one running lines of the import.

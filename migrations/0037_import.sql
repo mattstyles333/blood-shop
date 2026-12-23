@@ -32,6 +32,8 @@ CREATE TABLE import_row (
     line bigint NOT NULL,
     resource text NOT NULL,
     key text NOT NULL,
+    -- What a later line for the same thing shares with it: the key, or the body's natural key.
+    ident text NOT NULL,
     storefront text NOT NULL,
     locale text NOT NULL,
     -- The `body` member as JSON text; gone when the import ends.

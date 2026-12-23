@@ -238,6 +238,61 @@ pub fn number_of(json: str, name: str) -> str {
     }
 }
 
+/// A path without its final `/`, as the server keeps a redirect's.
+pub fn without_slash(path: str) -> str {
+    let bytes: [u8] = path
+    if bytes.len > 1u64 && bytes[bytes.len - 1u64] == '/' {
+        return (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone()
+    }
+    path.clone()
+}
+
+/// What the line writes: lines that share it (and resource, storefront, locale) write the same
+/// thing. `redirects` and `tax_rates` name it in the body, not in a path.
+pub fn identity(resource: str, key: str, body: str) -> str {
+    if resource == "redirects" {
+        return without_slash(text_of(body, "from_path"))
+    }
+    if resource == "tax_rates" {
+        return "${text_of(body, "country")}|${text_of(body, "region")}|${text_of(body, "tax_class")}"
+    }
+    if key.len() == 0u64 { return body.clone() }
+    key.clone()
+}
+
+/// A text member of a JSON object, empty when there is none.
+pub fn text_of(json: str, name: str) -> str {
+    match field(json, name) {
+        .Some(found) => match found {
+            std.json.Value.Str { value: text } => text.clone(),
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+/// Whether a write's reply hands back something the read of the same resource does not show (a new
+/// webhook secret): then it changed something, however the reads compare.
+pub fn tells_more(reply: str, read: str) -> bool {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(reply, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else { return false }
+    let std.json.Value.Object { keys, values } = value else { return false }
+    for i in 0u64..keys.len() {
+        let name: str = keys[i].clone()
+        if name == "warnings" || name == "version" || name == "updated_at" { continue }
+        let given = match values[i] {
+            std.json.Value.Null => false,
+            _ => true,
+        }
+        if given && field(read, name).is_none() { return true }
+    }
+    false
+}
+
 /// Every text inside a value.
 priv fn texts(value: std.json.Value, mut out: Vec<str>) {
     match value {
@@ -383,28 +438,31 @@ pub fn comparable(json: str) -> str {
         _ => .None,
     }
     let .Some(value) = parsed else { return json.clone() }
-    without_stamps(value)
+    without_stamps(value, 0u64)
 }
 
-/// The value as text, object members named `version` or `updated_at` left out.
-priv fn without_stamps(value: std.json.Value) -> str {
+/// The value as text, `version` and `updated_at` left out of the resource itself and of a list's
+/// rows; deeper down they are the store's own data (an option may be coded `version`).
+priv fn without_stamps(value: std.json.Value, depth: u64) -> str {
     match value {
         std.json.Value.List { items } => {
             let out: str = "["
             for i in 0u64..items.len() {
-                out.push(without_stamps(items[i]))
+                out.push(without_stamps(items[i], if depth == 0u64 { 1u64 } else { 2u64 }))
                 out.push(",")
             }
             out.push("]")
             out
         },
         std.json.Value.Object { keys, values } => {
+            if depth > 1u64 { return std.json.encode(value) }
             let out: str = "{"
             for i in 0u64..keys.len() {
                 if keys[i] == "version" || keys[i] == "updated_at" { continue }
                 out.push(std.json.encode(keys[i]))
                 out.push(":")
-                out.push(without_stamps(values[i]))
+                // A page's rows are under `data`.
+                out.push(without_stamps(values[i], if depth == 0u64 && keys[i] == "data" { 0u64 } else { 2u64 }))
                 out.push(",")
             }
             out.push("}")

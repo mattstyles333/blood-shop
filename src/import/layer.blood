@@ -27,7 +27,7 @@ priv fn row_json(line: Line) -> str {
     } else {
         "{\"code\":\"invalid_input\",\"detail\":${std.json.encode(line.fault)}}"
     }
-    "{\"line\":${line.number},\"resource\":${std.json.encode(line.resource)},\"key\":${std.json.encode(line.key)},\"storefront\":${std.json.encode(line.storefront)},\"locale\":${std.json.encode(line.locale)},\"body\":${std.json.encode(line.body)},\"rank\":${rank(line.resource)},\"problem\":${std.json.encode(problem)}}"
+    "{\"line\":${line.number},\"resource\":${std.json.encode(line.resource)},\"key\":${std.json.encode(line.key)},\"ident\":${std.json.encode(identity(line.resource, line.key, line.body))},\"storefront\":${std.json.encode(line.storefront)},\"locale\":${std.json.encode(line.locale)},\"body\":${std.json.encode(line.body)},\"rank\":${rank(line.resource)},\"problem\":${std.json.encode(problem)}}"
 }
 
 /// The file into rows, a batch at a time.
@@ -62,6 +62,27 @@ priv fn keep(upload: Upload, body: [u8]) -> str needs { sql.Db } fails { sql.Err
     supersede(id)?
     count_lines(id, kept)?
     id
+}
+
+/// Waits for the import to end, when one of the two places for that is free: a waiting request
+/// holds a worker. Without one the answer goes at once, to be polled.
+priv fn hold(store: str, id: str, seconds: u64) needs { sql.Db, std.sys.Clock } {
+    let _ = try {
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        defer { let _ = (try sql.Db.rollback(tx)).ok() }
+        provide { sql.InTx(tx) } {
+            if take_wait_place()? {
+                let until: u64 = std.sys.Clock.now() + seconds * 1000000000u64
+                while std.sys.Clock.now() < until {
+                    let found = find(store, id)?
+                    let .Some(import) = found else { break }
+                    if import.finished_at is .Some(_) { break }
+                    std.sys.Clock.sleep(std.time.nanos(200000000u64))
+                }
+            }
+        }
+        true
+    }
 }
 
 priv fn warning_list(held: Option<str>) -> Vec<kit.Json> {
@@ -101,12 +122,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, std.s
             }?
         }
         let seconds: u64 = std.num.min(wait ?? 0u64, 20u64)
-        let until: u64 = std.sys.Clock.now() + seconds * 1000000000u64
-        loop {
-            let import = need_import(store, made)?
-            if import.finished_at is .Some(_) || std.sys.Clock.now() >= until { return import }
-            std.sys.Clock.sleep(std.time.nanos(200000000u64))
-        }
+        if seconds > 0u64 { hold(store, made, seconds) }
+        need_import(store, made)?
     }
 
     fn imports_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Import> fails { http.Answered } {
