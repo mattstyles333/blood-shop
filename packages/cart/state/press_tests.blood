@@ -1,0 +1,246 @@
+/// Presses by an old row id, "pay" around refusals and switches, and sums that may not be shown.
+namespace cart.state
+
+/// Two of `a` in the basket and one more added and answered: the old id of its row.
+fn press_merged() -> (Walk, str) {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Add(NewLine { sku: .Some("a"), quantity: 1 }))
+    let row: str = shown(w.state).adding[0].id.clone()
+    rule_answer(mut w)
+    (w, row.clone())
+}
+
+fn press_units(mut w: Walk, sku: str) -> i64 {
+    for _ in 0..8 {
+        if w.requests.len() > 0 { rule_answer(mut w) }
+    }
+    let n: i64 = 0
+    for line in w.server.carts[0].lines {
+        if line.sku == sku { n += line.quantity }
+    }
+    n
+}
+
+test "remove through the add's id takes only what was added" {
+    let merged = press_merged()
+    let w = merged.0
+    walk_event(mut w, .Remove(merged.1.clone()))
+    assert press_units(mut w, "a") == 2
+}
+
+test "numbers through the add's id replace only what was added" {
+    let merged = press_merged()
+    let w = merged.0
+    walk_event(mut w, .SetQuantity { line: merged.1.clone(), quantity: 2 })
+    walk_event(mut w, .TypedQuantity { line: merged.1.clone(), text: " 3 " })
+    assert press_units(mut w, "a") == 5
+}
+
+test "after the line itself was set lower the add's id cannot take more than is there" {
+    let merged = press_merged()
+    let w = merged.0
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 1 })
+    walk_event(mut w, .SetQuantity { line: merged.1.clone(), quantity: 4 })
+    assert press_units(mut w, "a") == 4
+}
+
+test "a sign-in refusal and a refused read end a press of pay" {
+    for status in [401u16, 500u16] {
+        let w = rule_shopper(0)
+        if status == 401u16 {
+            walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+        } else {
+            walk_event(mut w, .Refresh)
+        }
+        rule_pay(mut w, if status == 401u16 { 3800 } else { 2800 })
+        let code: str = if status == 401u16 { "sign_in_required" } else { "forbidden" }
+        let _ = flow_refuse(mut w, if status == 401u16 { 401u16 } else { 403u16 }, code)
+        assert w.state.paying is .Idle && rule_said(w, "ask_again")
+    }
+}
+
+test "switching cart while an order is being paid shows it first" {
+    for other in [Option.Some("c77"), Option.None] {
+        let w = flow_paid_at_widget()
+        let order: str = flow_order(w).clone()
+        assert flow_shows(flow(mut w, .SwitchCart(other.clone())), order.clone())
+    }
+}
+
+test "no sum is current after a switch to the same cart or a sign-in refusal until a read" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SwitchCart(w.state.cart_id.clone()))
+    assert shown(w.state).total == .Checking
+    rule_answer(mut w)
+    assert shown(w.state).total == .Is(2800)
+    walk_event(mut w, .Change(.Note("n")))
+    let _ = flow_refuse(mut w, 401u16, "sign_in_required")
+    assert shown(w.state).total == .Checking
+}
+
+test "pay while the amount is being checked waits and then goes on" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SwitchCart(w.state.cart_id.clone()))
+    rule_pay(mut w, 2800)
+    assert w.state.paying is .Sent(_) && !rule_said(w, "total_changed")
+    rule_answer(mut w)
+    assert w.requests[0].op is .Checkout { .. }
+}
+
+test "back from the provider on a new page the order is confirmed" {
+    let w = flow_paid_at_widget()
+    w.state = State.new("nonce-9876543210", w.state.cart_id.clone(), .No)
+    w.requests = []
+    let _ = flow(mut w, .PaymentEnded)
+    let _ = flow_answer(mut w)
+    assert w.state.paying is .Confirming { .. }
+}
+
+test "back from the provider on a new page a paid order is shown" {
+    let w = flow_paid_at_widget()
+    w.server.carts[0].paid = true
+    w.state = State.new("nonce-9876543210", w.state.cart_id.clone(), .No)
+    w.requests = []
+    let _ = flow(mut w, .PaymentEnded)
+    assert flow_token(flow_answer(mut w))
+}
+
+test "an add to a cart that is gone goes into a new one" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Add(NewLine { sku: .Some("c"), quantity: 1 }))
+    let _ = flow_refuse(mut w, 404u16, "not_found")
+    let _ = flow_refuse(mut w, 404u16, "not_found")
+    assert w.requests[0].op is .Create { .. }
+}
+
+test "an add of an item that is gone is said when the cart still answers" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Add(NewLine { sku: .Some("c"), quantity: 1 }))
+    let _ = flow_refuse(mut w, 404u16, "not_found")
+    rule_answer(mut w)
+    assert rule_said(w, "not_found") && w.state.queue.is_empty() && w.requests.len() == 0
+}
+
+test "a session that ends on a repeat is tried once more without it" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    let _ = flow_refuse(mut w, 503u16, "unavailable")
+    walk_tick(mut w, 2000)
+    let _ = flow_refuse(mut w, 401u16, "session_ended")
+    assert !w.state.held
+    walk_tick(mut w, 5000)
+    let _ = flow_refuse(mut w, 401u16, "session_ended")
+    assert w.state.held
+}
+
+test "a number after removing a line that cannot be added again is not kept" {
+    let w = rule_shopper(0)
+    if w.state.server is .Some(cart) {
+        let bare = cart.clone()
+        let line = bare.lines[0].clone()
+        line.sku = .None
+        bare.lines[0] = line
+        w.state.server = .Some(bare)
+    }
+    walk_event(mut w, .Remove(rule_line(w, 0)))
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    assert w.state.revive.is_empty()
+}
+
+test "an unreadable reopen does not reload twice" {
+    let w = branch_reopening()
+    let first = flow(mut w, .Reply { ticket: w.requests[0].ticket, reply: .Unreadable })
+    assert first.any({ e => e is .Reload(.CheckoutUnsaved) })
+    w.state = State.new("nonce-9876543210", w.state.cart_id.clone(), .CheckoutUnsaved)
+    w.requests = []
+    walk_tick(mut w, 1)
+    let _ = flow_answer(mut w)
+    walk_event(mut w, .Reopen("o9"))
+    let second = flow(mut w, .Reply { ticket: w.requests[0].ticket, reply: .Unreadable })
+    assert second.any({ e => e is .ShowHosted })
+}
+
+test "what an add stands for shrinks with its line and does not grow back" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Add(NewLine { sku: .Some("a"), quantity: 3 }))
+    let row: str = shown(w.state).adding[0].id.clone()
+    rule_answer(mut w)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 1 })
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 6 })
+    walk_event(mut w, .Remove(row.clone()))
+    assert press_units(mut w, "a") == 5
+}
+
+test "a late answer while held does not take away why" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    walk_serve(mut w, 0)
+    walk_tick(mut w, 31000)
+    let _ = flow_refuse(mut w, 401u16, "sign_in_required")
+    walk_deliver(mut w, 0)
+    assert w.state.held && rule_said(w, "sign_in")
+}
+
+test "a reopen that reads after an unreadable one clears the mark" {
+    let w = branch_reopening()
+    w.state = State.new("nonce-9876543210", w.state.cart_id.clone(), .CheckoutUnsaved)
+    w.requests = []
+    walk_tick(mut w, 1)
+    let _ = flow_answer(mut w)
+    walk_event(mut w, .Reopen("o9"))
+    assert flow_answer(mut w).any({ e => e is .Readable })
+}
+
+test "a cart gone while an order is confirming shows the order" {
+    let w = flow_paid_at_widget()
+    assert w.state.paying is .Confirming { .. }
+    let order: str = flow_order(w).clone()
+    walk_event(mut w, .Refresh)
+    assert w.requests[0].op is .Read { .. }
+    assert flow_shows(flow_refuse(mut w, 404u16, "not_found"), order.clone())
+}
+
+test "a completed cart without its order keeps the basket, also with an order waited on" {
+    let w = branch_reopening()
+    w.state.paying = .Idle
+    w.state.reopen_wanted = .None
+    w.requests = []
+    w.state.flight = .None
+    walk_event(mut w, .Refresh)
+    if w.state.server is .Some(cart) {
+        let done = cart.clone()
+        done.status = .Completed
+        done.placed = .None
+        done.open_order = .None
+        if done.version < 1000 { done.version = 1000 }
+        assert cart.open_order.is_some()
+        let effects = flow(mut w, .Reply { ticket: w.requests[0].ticket, reply: .Cart(done) })
+        assert !flow_forgets(effects) && !flow_shows(effects, "o9") && rule_said(w, "order_lookup")
+    }
+}
+
+test "an unreadable reply after the reload still says what was lost" {
+    let w = rule_shopper(0)
+    w.state = State.new("nonce-9876543210", w.state.cart_id.clone(), .Cart)
+    w.requests = []
+    walk_tick(mut w, 1)
+    walk_event(mut w, .Change(.Note("n")))
+    let effects = flow(mut w, .Reply { ticket: w.requests[0].ticket, reply: .Unreadable })
+    assert effects.any({ e => e is .ShowHosted }) && rule_said(w, "not_saved")
+}
+
+test "checkout asks for credit when the cart uses it" {
+    let w = rule_shopper(0)
+    w.server.carts[0].credit = true
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800, shown_due: .Some(2700) }))
+    assert w.requests[0].op is .Checkout { use_credit: true, .. }
+}
+
+test "a write whose key was used for another body is not sent again" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    let _ = flow_refuse(mut w, 409u16, "idempotency_mismatch")
+    assert w.state.queue.is_empty() && !w.requests.any({ r => r.op is .SetLine { .. } })
+}
