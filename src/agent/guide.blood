@@ -120,8 +120,20 @@ pub fn plain_sku(facts: Facts) -> str {
     "<sku>"
 }
 
-priv fn intro(mut out: str) {
-    line(mut out, "A headless shop server: you build the pages, it keeps the catalogue, prices, baskets and orders, and it gives you the basket, the lens form and the checkout ready made. `SHOP` below is the address you fetched this from.")
+priv fn intro(mut out: str, parts: Parts, served: Vec<Served>) {
+    let made: Vec<str> = []
+    for part in ready_parts(parts, served) {
+        if part.name == "<shop-cart>" { made.push("the basket") }
+        if part.name == "<shop-configurator>" { made.push("the lens form") }
+        if part.name == "hosted order page" { made.push("the checkout") }
+    }
+    let gives: str = ""
+    for i in 0u64..made.len() {
+        gives.push(if i == 0u64 { ", and it gives you " } else if i + 1u64 == made.len() { " and " } else { ", " })
+        gives.push(made[i].clone())
+    }
+    if !gives.is_empty() { gives.push(" ready made") }
+    line(mut out, "A headless shop server: you build the pages, it keeps the catalogue, prices, baskets and orders$gives. `SHOP` below is the address you fetched this from.")
 }
 
 priv fn basics(mut out: str, served: Vec<Served>) {
@@ -265,7 +277,7 @@ priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
 
 priv fn browse(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "\n## Your pages\n\n### List and product\n")
-    line(mut out, "1. `GET /v1/products?limit=24&facets=true`, plus `collection=<handle>`, `q=<words>` (typos, joined words and model numbers forgiven; when the reply has `searched_for`, say \"Showing results for …\"; words the shop calls the same go in `settings.search.same_words`), `sort=price_asc|price_desc|newest|title`, `price_min`/`price_max`, `in_stock=true`, `filter[<code>]=a,b` with codes and values from `facets`. Next page: same parameters with `cursor=<page.next_cursor>`.")
+    line(mut out, "1. `GET /v1/products?limit=24&facets=true`, plus `collection=<handle>`, `q=<words>` (typos, joined words and model numbers forgiven; when the reply has `searched_for`, say \"Showing results for …\"; words the shop calls the same go in `settings.search.same_words`), `sort=price_asc|price_desc|newest|title`, `price_min`/`price_max`, `in_stock=true`, `filter[<code>]=a,b` with codes and values from `facets`. Next page: same parameters with `cursor=<page.next_cursor>`. `updated_since` sees changes of text and structure, not of price, stock or translation: cache no prices by it.")
     let handle: str = if facts.products.len() > 0u64 { facts.products[0u64].handle.clone() } else { "<handle>" }
     line(mut out, "2. `GET /v1/products/$handle`: `variants[]` (each `id`, `sku`, `options`, `price`, `availability`), `media` (put `srcset` straight on the `<img>` with `sizes`; `null` for outside pictures), `configurable`, `requires_configuration`, `intake_required` (the shopper posts in their own item after ordering).")
     line(mut out, "3. `price.status`: `priced` show `unit.display`; `from` show \"from …\"; `sign_in` show \"sign in for prices\"; `on_request` or `unpriced` no price, not buyable online. `availability.status` `out_of_stock` or `unavailable`: not buyable. The law asks for two more things, show them unasked: `price.per_unit.display` beside the price wherever it is there (card, product), and `price.price_label` beside a struck-through `compare_at` where the market's `show_lowest_price` is true.")
@@ -275,6 +287,7 @@ priv fn product_page(mut out: str, parts: Parts, served: Vec<Served>) {
     if parts.configure && has(served, "products.configure") { line(mut out, "- When `configurable`, put `<shop-configurator>` on the page: draw no steps of your own.") }
     line(mut out, "- A product that needs choices: show `price.status` `from` as \"from …\", never the bare item's price. Where `availability.lead_days` is set, say the making time in working days.")
     if has(served, "products.configure") { line(mut out, "- When a choice does not fit what the shopper entered (`problems[]`, or `shop:refused`), link to products it does fit, not only the refusal.") }
+    line(mut out, "- Related products: a product\'s `links[]`; for a basket page of your own, `GET /v1/carts/<id>?include=goes_with` (up to 6).")
 }
 
 priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
@@ -284,7 +297,7 @@ priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "1. When `configurable`: `GET /v1/products/<handle>/configurator` gives `steps[]` (`id`, `kind` choice|multi_choice|text|form|file, `required`, `when`, `options[]`, `fields[]`). Draw one control per step. **Never work out `when`, `rules` or conditions yourself:** what is out comes from the configure reply below and from `available`.")
     let code: str = market_of(facts).code.clone()
     let market: str = if code.len() > 0u64 { "\"market\":\"$code\"," } else { "" }
-    line(mut out, "2. After every change: `POST /v1/products/<handle>/configure` `{$market\"variant\":\"<sku>\",\"quantity\":1,\"answers\":{\"<step id>\":value}}` (nothing is saved). Values: choice `\"option_id\"`, multi_choice `[\"id\"]`, form `{\"field_id\":value}`, later `{\"defer\":true}` where `may_defer`, text `\"words\"`, file `\"<file id>\"`.")
+    line(mut out, "2. After every change: `POST /v1/products/<handle>/configure` `{$market\"variant\":\"<sku>\",\"quantity\":1,\"answers\":{\"<step id>\":value}}` (nothing is saved). Values: choice `\"option_id\"`, multi_choice `[\"id\"]`, form `{\"field_id\":value}`, later `{\"defer\":true}` where `may_defer` (`\"prescription\":{\"defer\":true}`, not an option that says later), text `\"words\"`, file `\"<file id>\"`.")
     if has(served, "files.create") { line(mut out, "   A file is uploaded first: `POST /v1/files?cart=<id>&purpose=…&filename=…` with `Cart-Token`, the raw bytes as body (make the basket before asking for it). **From the moment a file is among the answers, send that `Cart-Token` on `products.configure` too.**")  }
     line(mut out, "   Send every answer, the preselected ones too: `default: true` only says what to tick at the start, the server does not fill it in. An option's `price.display` may be shown beside it; the total is the reply's, never a sum of yours.")
     line(mut out, "3. The reply: show `problems[]` (`message`, `field`) by their step, `line_total.display` and `price_lines`. Allow \"add to basket\" when `complete` and `valid` and `status` is `priced`. A complete, valid job whose `status` is `on_request` or `needs_confirmation` may be added too: the basket then takes no money (its only payment method is `none`) and the order waits for the shop to confirm it, so say that on the button. Send the reply's `answers` to the cart (what you sent, less what belongs to hidden steps and fields).")
@@ -375,7 +388,7 @@ priv fn order_page(mut out: str, parts: Parts, served: Vec<Served>) {
     }
     line(mut out, "A guest's link ends in `#token=<order token>`: read it from the address and send it as `Order-Token`.")
     line(mut out, "1. `GET /v1/orders/<id>`: `status`, `lines[]`, `totals` with `tax_words`, `payment`, `needs[]`, `shipments[]` (tracking), `refunded` and `refunds[]` (show the amounts; a return has none of its own), `documents[]` (invoices and credit notes: get each `url` with `Order-Token` for a PDF, or with `Accept: text/html` to print), `notes[]`, `expected_dispatch`.")
-    line(mut out, "2. **What to do** is `payment.next` (`pay_again`…) and the `needs[]` with `status: \"open\"`: show each `message` with the control that fills it (a file: `POST /v1/files?order=<id>` with `Order-Token`; other answers as under lens form of your own). `with_us` and `answered` ask nothing: show them as done. Where `lines[].lead_days` is set, say the making time in working days (weeks only by fives).")
+    line(mut out, "2. **What to do** is `payment.next` (`pay_again`…) and the `needs[]` with `status: \"open\"`: show each `message` with the control that fills it (`payment_needed` is the pay button; a file: `POST /v1/files?order=<id>` with `Order-Token`; other answers as under lens form of your own). `with_us` and `answered` ask nothing: show them as done. Where `lines[].lead_days` is set, say the making time in working days (weeks only by fives).")
     if has(served, "orders.line_answers") { line(mut out, "3. **Show what you entered**, before and after paying: `GET /v1/orders/<id>/lines/<line id>/answers` gives `rows[]`: each `label` with its `value`, or `right` and `left`; format nothing yourself. Never store or log them.") }
     if has(served, "orders.pay") { line(mut out, "4. Unpaid: `POST /v1/orders/<id>/pay` `{\"payment_method\":\"<payment_methods[].code>\"}`; follow `payment.action`.") }
     if has(served, "orders.answer") { line(mut out, "5. An item the shopper posts in: `POST /v1/orders/<id>/answers` `{\"line\":\"<line id>\",\"tracking\":{\"tracking_number\":\"…\"}}`; it reads `on_its_way` until received.") }
@@ -441,7 +454,8 @@ priv fn addresses(mut out: str, served: Vec<Served>) {
     if has(served, "quotes.get") { pages.push(", `/quotes/{id}`") }
     if has(served, "auth.sign_in") { pages.push(", `/account`, `/sign-in`") }
     line(mut out, "$pages. Before your 404, ask `GET /v1/redirects?path=`; `to_path: null` means none. `/admin` is the shop's own console: build no staff pages.")
-    line(mut out, "A second market or language goes in front (`/eu/fr/…`), and `/` keeps the visitor's choice; add `hreflang` links and a `sitemap.xml`.${if has(served, "carts.create") { " Set `<shop-cart base=\"/fr\">` to that path (followed when it changes) and send `page_base` on carts you make, so mails and the way back keep it." } else { "" }}")
+    line(mut out, "A second market or language goes in front (`/eu/fr/…`), and `/` keeps the visitor's choice; add `hreflang` links.${if has(served, "carts.create") { " Set `<shop-cart base=\"/fr\">` to that path (followed when it changes) and send `page_base` on carts you make, so mails and the way back keep it." } else { "" }}")
+    if has(served, "products.list") { line(mut out, "Public, cached one hour: product feed `/feeds/<store>/<storefront>/<market>.xml`, sitemap `/feeds/<store>/<storefront>/sitemap.xml` (link it in `robots.txt`); `<store>` is its handle, the others codes. Under market or language paths add `?page_base=/eu/fr&locale=fr`.") }
     for must in every_page(served) { line(mut out, "- $must.") }
     line(mut out, "\n## Errors\n")
     line(mut out, "`application/problem+json`: `{status, code, title, detail, fix, fields[{path,code,message}], request_id}`. Branch on `code`, read `fix` and `fields`: they say what to change. 422 is your request, 409 is a state (read again), 429 and 503 wait and retry.")
@@ -464,7 +478,7 @@ priv fn write_guide(mut out: str, keyed: bool, known: Facts, served: Vec<Served>
     let title: str = if keyed { known.store.name.clone() } else { "Blood Shop" }
     if !keyed { line(mut out, "**This is the general guide, without your shop.** The one fetched with a key names this shop's own products, fields and the journeys of its people: `curl SHOP/llms.txt -H 'Authorization: Bearer pk_…'`\n") }
     line(mut out, "# $title: how to build the shop front\n")
-    intro(mut out)
+    intro(mut out, parts, served)
     basics(mut out, served)
     ready(mut out, parts, served)
     if keyed { shop(mut out, known, served) }

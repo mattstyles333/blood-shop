@@ -150,6 +150,22 @@ pub fn body_check(route: Route) -> Option<BodyCheck> {
     .None
 }
 
+/// Whether a request may come without a body: every field of its own may be left out.
+pub fn bare_ok(check: BodyCheck) -> bool {
+    for def in check.defs {
+        if def.name != check.target { continue }
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(def.json)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(std.json.Value.Object { keys, values }) = parsed else { return false }
+        let kind = false
+        for i in 0u64..keys.len() {
+            if keys[i] == "required" { return false }
+            if keys[i] == "type" { kind = values[i] is std.json.Value.Str { value } && value == "object" }
+        }
+        return kind
+    }
+    false
+}
+
 /// The refusal of a body that is not JSON (400), holds a NUL or a number too large, or has a field the type lacks (422).
 /// `shopper` is the language of a caller with a public key, who reads of an address or contact field
 /// what to do; staff and agents (`None`) read the type the schema wants.
@@ -208,7 +224,10 @@ priv fn walk_value(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>,
                             walk_value(values[i], prop.target, defs, at, mut found)
                         }
                     }
-                    if !known { found.push(kit.field_error(at, "unknown_field", "Not a field of $target.")) }
+                    if !known {
+                        let why: str = if path.len() == 0u64 && keys[i] == "locale" { "Send `?locale=` in the address, not in the body." } else { "Not a field of $target." }
+                        found.push(kit.field_error(at, "unknown_field", why))
+                    }
                 }
                 return
             }

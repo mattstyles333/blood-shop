@@ -12,7 +12,7 @@ priv fn need_fresh_session(store: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.s
     if !fresh { fail kit.refuse("sign_in_again", "Sign in again to change the address.") }
 }
 
-priv fn make_change(tx: u64, store: str, customer: str, front: str, email: str, request_id: str) -> Option<mail.Letter> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn make_change(tx: u64, store: str, customer: str, front: str, email: str, request_id: str, most: i64) -> Option<mail.Letter> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
         try {
             lock_email(store, email)?
@@ -22,8 +22,8 @@ priv fn make_change(tx: u64, store: str, customer: str, front: str, email: str, 
             // It is counted under the lock on the person.
             kit.hold_person(store, customer)?
             let by_person = sql"select count(*) from sign_in_code where store_id = $store and customer_id = $customer and created_at > now() - interval '1 hour'".scalar<i64>()?
-            if !may_send(sent_in_the_hour(store, email)?) { fail too_many_codes(send_wait(store, email)?) }
-            if !may_send(by_person) { fail too_many_codes(3600i64) }
+            if !may_send(sent_in_the_hour(store, email)?, most) { fail too_many_codes(send_wait(store, email, most)?) }
+            if !may_send(by_person, most) { fail too_many_codes(3600i64) }
             let code = new_code()?
             let hashed = code_hash(store, front, email, code)?
             let _ = sql"insert into sign_in_code (store_id, email, code_hash, expires_at, purpose, customer_id, request_id)
@@ -66,8 +66,9 @@ pub fn change_email(input: EmailChange) -> CodeSent needs { payment.Desk, sql.Db
     let email: str = input.email.clone()
     reserve_send()?
     defer mail.Mailer.release()
-    limit_code_mail()?
-    let letter: Option<mail.Letter> = kit.tx { tx => try make_change(tx, store, customer, front, email, request_id) }?
+    let most: i64 = mail.Mailer.codes_an_hour()
+    limit_code_mail(most)?
+    let letter: Option<mail.Letter> = kit.tx { tx => try make_change(tx, store, customer, front, email, request_id, most) }?
     sent_reply(request_id, letter)
 }
 

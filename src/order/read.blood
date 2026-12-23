@@ -252,6 +252,21 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     }
     out.needs = move needs
     out.notes = notes_shown(store, head.id, out)?
+    // After the notes: an unpaid order is not a question about what was bought.
+    if !staff && sees && out.status is cart.types.OrderStatus.PendingPayment {
+        let unpaid: Option<str> = match out.payment {
+            .Some(p) => if p.next == .Some(cart.types.PaymentNext.PayAgain) { .Some((p.message ?? "").clone()) } else { .None },
+            .None => .None,
+        }
+        if unpaid is .Some(said) {
+            out.needs.push(cart.types.Need {
+                code: "payment_needed",
+                message: said.clone(),
+                operation: "orders.pay",
+                status: cart.types.NeedStatus.Open,
+            })
+        }
+    }
     out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
     if head.company_id is .Some(_) {
         if cart.approval_people(store, out.id)? is .Some((asked, placed)) {
