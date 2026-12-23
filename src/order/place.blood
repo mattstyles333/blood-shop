@@ -1,0 +1,70 @@
+/// Whether a cart may be placed and what placing it starts (contract sections 7 and 19).
+namespace order
+
+/// The sums of the cart as evaluated now, and the two the caller was shown.
+pub struct Sums {
+    /// The known total when partial.
+    pub total: i64,
+    /// What is left to pay after store credit; the total without credit.
+    pub due: i64,
+    pub expected_total: i64,
+    pub expected_due: Option<i64>,
+    pub use_credit: bool,
+}
+
+pub enum SumsSaid {
+    Agreed,
+    /// `use_credit` without `expected_due`: 422.
+    DueNeeded,
+    /// 409 `price_changed`.
+    PriceChanged,
+}
+
+pub fn check_sums(s: Sums) -> SumsSaid {
+    if s.use_credit && s.expected_due is .None { return SumsSaid.DueNeeded }
+    if s.total != s.expected_total { return SumsSaid.PriceChanged }
+    if s.expected_due is .Some(due) {
+        if due != s.due { return SumsSaid.PriceChanged }
+    }
+    SumsSaid.Agreed
+}
+
+/// What the order starts as.
+pub enum Way {
+    /// `awaiting_confirmation`: no charge and no payment, whatever method was sent.
+    Confirm,
+    /// Nothing is left to pay: confirmed and paid at once.
+    Free,
+    /// On the company's account.
+    OnAccount,
+    /// `pending_payment`, paid with a method of this list.
+    Pay(cart.types.PaymentCode),
+    /// 422 `payment_method_required`: leaving the method out never places an order.
+    Required,
+    /// 422 on `payment_method`.
+    NotOffered,
+}
+
+priv fn online(code: cart.types.PaymentCode) -> bool {
+    !(code is cart.types.PaymentCode.Invoice) && !(code is cart.types.PaymentCode.NoPayment)
+}
+
+/// `offered` is the cart's `payment_methods`, in their order.
+pub fn way(method: Option<cart.types.PaymentCode>, offered: Vec<cart.types.PaymentCode>, due: i64, needs_confirmation: bool, express: bool) -> Way {
+    let .Some(asked) = method else {
+        if express || needs_confirmation || due == 0 { return Way.Required }
+        for code in offered {
+            if online(code) { return Way.Pay(code) }
+        }
+        return Way.Required
+    }
+    if needs_confirmation { return Way.Confirm }
+    if due == 0 { return Way.Free }
+    for code in offered {
+        if code == asked {
+            if asked is cart.types.PaymentCode.Invoice { return Way.OnAccount }
+            if online(asked) { return Way.Pay(asked) }
+        }
+    }
+    Way.NotOffered
+}

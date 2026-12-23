@@ -1,0 +1,167 @@
+/// The reads behind `orders.get` and `me.orders`. Every query filters by store.
+namespace order
+
+pub fn head_of(store: str, id: str, zone: str) -> Option<HeadRow> needs { sql.Db } fails { sql.Error } {
+    sql"select o.id, o.number::text as number, o.status, o.cancel_reason, o.payment_status, o.fulfilment_status,
+            o.hold is not null as held, shop_time(o.created_at, ${zone}) as created_at,
+            shop_time(case when o.number is not null then o.placed_at end, ${zone}) as placed_at,
+            shop_time(case when o.status = 'pending_payment' then o.payment_due_at end, ${zone}) as payment_due_at,
+            shop_time(o.terms_due_at, ${zone}) as terms_due_at, shop_time(o.completed_at, ${zone}) as completed_at,
+            shop_time(o.cancelled_at, ${zone}) as cancelled_at, o.market_code, o.currency, o.locale, o.email::text as email, o.phone,
+            o.customer_id, o.company_id, (select c.name from company c where c.store_id = o.store_id and c.id = o.company_id) as company_name,
+            o.po_number, o.note, o.shipping_address::text as shipping_address, o.billing_address::text as billing_address,
+            o.shipping_rate::text as shipping_rate, o.discounts::text as discounts, o.taxes::text as taxes,
+            o.tax_inclusive, o.tax_exempt, false as tax_estimated, o.duties_unpaid, o.total_is_partial, o.subtotal,
+            o.discount_total, o.shipping_total, o.tax_total, o.total, o.refunded_total
+        from orders o where o.store_id = $store and o.id = $id".query_opt<HeadRow>()?
+}
+
+@derive(sql.Row)
+pub struct LineRow {
+    pub id: str,
+    pub sku: Option<str>,
+    pub variant: Option<str>,
+    pub handle: Option<str>,
+    pub shown: str,
+    pub quantity: i64,
+    pub unit: Option<i64>,
+    pub line_charge: i64,
+    pub discount: i64,
+    pub total: i64,
+    pub configuration: Option<str>,
+    pub reference: Option<str>,
+    pub shipped: i64,
+    pub returned: i64,
+}
+
+pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, sku, variant_id as variant, handle,
+            coalesce(shown, jsonb_build_object('title', title, 'variant_title', variant_title))::text as shown,
+            quantity::bigint as quantity, unit_amount as unit, line_charge_amount as line_charge, discount_amount as discount,
+            total, configuration::text as configuration, reference, shipped_quantity::bigint as shipped,
+            returned_quantity::bigint as returned
+        from order_line where store_id = $store and order_id = $order order by position, id".query_as<LineRow>()?
+}
+
+@derive(sql.Row)
+pub struct SumRow {
+    pub owed: i64,
+    pub credit_applied: i64,
+}
+
+pub fn sums_of(store: str, order: str, currency: str) -> SumRow needs { sql.Db } fails { sql.Error } {
+    let owed = credit.owed(store, order, currency)?
+    let applied: i64 = sql"select coalesce(sum(amount), 0)::bigint from payment
+        where store_id = $store and order_id = $order and provider = 'store_credit'".scalar<i64>()?
+    SumRow { owed, credit_applied: applied }
+}
+
+/// Who the order's market shows amounts to; a market that is gone, to the signed-in.
+pub fn price_access_of(store: str, market_code: str) -> kit.Access needs { sql.Db } fails { sql.Error } {
+    let found: Option<str> = sql"select price_access from market where store_id = $store and code = $market_code".scalar_opt<str>()?
+    match found ?? "signed_in" {
+        "public" => kit.Access.Public,
+        "approved_company" => kit.Access.ApprovedCompany,
+        _ => kit.Access.SignedIn,
+    }
+}
+
+@derive(sql.Row)
+pub struct RefundRow {
+    pub amount: i64,
+    pub currency: str,
+    pub to_credit: bool,
+    pub done: bool,
+    pub created_at: str,
+}
+
+/// Failed refunds are for staff.
+pub fn refund_rows(store: str, order: str, zone: str) -> Vec<RefundRow> needs { sql.Db } fails { sql.Error } {
+    sql"select r.amount, coalesce(p.captured_currency, p.currency) as currency,
+            p.provider = 'store_credit' or exists (select 1 from credit_entry e
+                where e.store_id = r.store_id and e.refund_id = r.id) as to_credit,
+            r.status = 'done' as done, shop_time(r.created_at, ${zone}) as created_at
+        from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
+        where r.store_id = $store and r.order_id = $order and r.status <> 'failed'
+        order by r.created_at, r.id".query_as<RefundRow>()?
+}
+
+/// Shipments, returns, intakes and the newest payment with a provider, each as the reply writes it.
+@derive(sql.Row)
+pub struct HangingRow {
+    pub shipments: str,
+    pub returns: str,
+    pub intakes: str,
+    pub payment: Option<str>,
+}
+
+pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.Db } fails { sql.Error } {
+    sql"select
+            (select coalesce(jsonb_agg(jsonb_build_object('carrier', s.carrier, 'tracking_number', s.tracking_number,
+                    'tracking_url', s.tracking_url, 'shipped_at', shop_time(s.shipped_at, ${zone}),
+                    'lines', (select coalesce(jsonb_agg(jsonb_build_object('line_id', l.order_line_id, 'quantity', l.quantity)
+                            order by l.order_line_id), '[]') from shipment_line l
+                        where l.store_id = s.store_id and l.shipment_id = s.id)) order by s.shipped_at, s.id), '[]')
+                from shipment s where s.store_id = $store and s.order_id = $order)::text as shipments,
+            (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'status', r.status,
+                    'lines', (select coalesce(jsonb_agg(jsonb_build_object('line_id', l.order_line_id, 'quantity', l.quantity)
+                            order by l.order_line_id), '[]') from return_line l
+                        where l.store_id = r.store_id and l.return_id = r.id)) order by r.id), '[]')
+                from return_request r where r.store_id = $store and r.order_id = $order)::text as returns,
+            (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', i.status,
+                    'instructions', coalesce(i.instructions, ''), 'carrier', i.carrier, 'tracking_number', i.tracking_number,
+                    'tracking_url', i.tracking_url, 'label_url', i.label_url, 'received_at', shop_time(i.received_at, ${zone}))
+                    order by i.created_at, i.id), '[]')
+                from intake i where i.store_id = $store and i.order_id = $order)::text as intakes,
+            (select jsonb_build_object('id', p.id, 'status', p.status,
+                    'method', case when p.method in ('apple_pay', 'google_pay', 'revolut_pay', 'link', 'card', 'page') then p.method end,
+                    'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
+                        'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end)::text
+                from payment p where p.store_id = $store and p.order_id = $order and p.provider in ('test', 'stripe', 'revolut')
+                order by p.attempt desc, p.created_at desc, p.id desc limit 1) as payment".query_one<HangingRow>()?
+}
+
+pub fn need_rows(store: str, order: str) -> Vec<NeedRow> needs { sql.Db } fails { sql.Error } {
+    sql"select line_id, field, label, status from order_need where store_id = $store and order_id = $order
+        order by created_at, id".query_as<NeedRow>()?
+}
+
+/// What a line kept of its configurator, for the lines with an open need.
+@derive(sql.Row)
+pub struct SetupRow {
+    pub line_id: str,
+    pub product_id: str,
+    pub version_id: Option<str>,
+    pub limits: Option<str>,
+    pub facts: Option<str>,
+    /// Steps of the line that have an answer, as a JSON array.
+    pub answered: str,
+}
+
+pub fn setup_rows(store: str, order: str) -> Vec<SetupRow> needs { sql.Db } fails { sql.Error } {
+    sql"select l.id as line_id, v.product_id, l.configurator_version_id as version_id, l.configurator_limits::text as limits,
+            l.product_facts::text as facts,
+            (select coalesce(jsonb_agg(a.field), '[]') from private_answer a
+                where a.store_id = l.store_id and a.order_line_id = l.id and a.value is not null)::text as answered
+        from order_line l join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        where l.store_id = $store and l.order_id = $order and exists (select 1 from order_need n
+            where n.store_id = l.store_id and n.line_id = l.id and n.status = 'open')
+        order by l.position, l.id".query_as<SetupRow>()?
+}
+
+@derive(sql.Row)
+pub struct ListRow {
+    pub id: str,
+    pub key: str,
+}
+
+/// A customer's own orders, newest first, after the cursor's `(created_at, id)`. Orders without a
+/// number never became one.
+pub fn own_orders(store: str, customer: str, after: str, count: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
+    let take = count.to_i64()
+    sql"select id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') || ' ' || id as key
+        from orders where store_id = $store and customer_id = $customer and company_id is null
+            and (number is not null or status = 'pending_payment')
+            and (${after} = '' or (created_at, id) < (nullif(split_part(${after}, ' ', 1), '')::timestamptz, split_part(${after}, ' ', 2)))
+        order by created_at desc, id desc limit $take".query_as<ListRow>()?
+}
