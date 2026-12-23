@@ -28,6 +28,8 @@ While the condition does not hold, `Configuration.hidden_fields` names the field
 checked or priced, and counts again when the condition holds. While the condition waits for an
 answer to be sent later, nothing is hidden, and a field the product requires leaves the price
 waiting for staff.
+What reads such a field waits with it: a later step whose `when` reads it is not shown yet (an answer
+to it is refused as `not_applicable`), and a line with no `line_total` has no final price lines.
 
 ## Two prisms for one eye
 
