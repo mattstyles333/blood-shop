@@ -5815,10 +5815,10 @@ export interface QuoteSummaryList {
 export interface OfferLine {
   /** A `lines[].id` of the quote. */
   id: string;
-  /** One unit, minor units, as the market states prices (with tax or without). */
-  unit_amount: number;
-  /** A charge once per line, minor units. */
-  line_charge_amount?: number;
+  /** One unit, minor units, as the market states prices (with tax or without). Left out, the price stays. */
+  unit_amount?: number | null;
+  /** A charge once per line, minor units. Left out, the charge stays; 0 removes it. */
+  line_charge_amount?: number | null;
   note?: string | null;
 }
 

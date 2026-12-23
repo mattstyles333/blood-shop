@@ -672,6 +672,11 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         if built.carried(built.script_file()) {
             b.add_with_plan(http.Method.Get, "/cart.js", i + 6u32, http.BodyPlan.Discard)?
         }
+        if !built.admin_page().br.is_empty() {
+            b.add_with_plan(http.Method.Get, "/admin", i + 7u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, "/admin/app.js", i + 8u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, "/admin/app.css", i + 9u32, http.BodyPlan.Discard)?
+        }
     }
 
     /// Everything that can be refused is refused here, before a byte of the body is kept.
@@ -812,11 +817,19 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             engine_response(built.configure_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 5u32 {
             script_response(built.script_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 6u32 {
+            admin_response(built.admin_page(), req.header("accept-encoding") ?? "", "text/html; charset=utf-8")
+        } else if meta.route_id == health + 7u32 {
+            admin_response(built.admin_script(), req.header("accept-encoding") ?? "", "text/javascript; charset=utf-8")
+        } else if meta.route_id == health + 8u32 {
+            admin_response(built.admin_style(), req.header("accept-encoding") ?? "", "text/css; charset=utf-8")
         } else {
             // A route that needs a worker reached the reactor: the worker lane is missing.
             kit.problem_response(kit.problem("internal", "The request was not dispatched."))
         }
-        answer(move res, id, cors)
+        // The console is for this origin alone.
+        let console: bool = meta.match_status == 200u16 && meta.route_id >= health + 6u32 && meta.route_id <= health + 8u32
+        answer(move res, id, cors && !console)
     }
 }
 
