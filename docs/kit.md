@@ -718,7 +718,8 @@ currencies or rates: `price.settle(store_id)`.
 
 **What a write does at once.** `changed`, `settle` and a price list `PUT` work out what they marked
 for about 0.8 s inside the writing transaction, so a small write (one price set to "on request", a
-price taken out of a list) never lists its old amount again. What is left, and every write that
+price taken out of a list) never lists its old amount again: a product a small price write cannot
+finish in that time (many different configurations) is unpriced in lists until the job reaches it. What is left, and every write that
 touches more than 2,000 products (it marks the list or the store instead of each product), is done
 by the `settle_prices` job afterwards. `price.waiting`, `GET /v1/admin/price_status` and the
 `waiting` field of a `PUT` reply say how many products are still to do, at most.

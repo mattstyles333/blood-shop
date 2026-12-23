@@ -56,10 +56,17 @@ pub fn claim(store: str, limit: i64) -> Vec<Claim> needs { sql.Db } fails { sql.
 /// writer is marking right now is left out.
 pub fn lock_claimed(store: str, claims: Vec<Claim>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let held = std.json.encode(claims)
-    let text = sql"with mine as (select s.product_id from price_stale s
+    // The products first, as deleting one does: its rows are about to refer to them. One being
+    // deleted is left out; one already gone only has its mark to lose.
+    let text = sql"with there as materialized (select id from product where store_id = $store
+            and id = any(array(select c.product_id from jsonb_to_recordset(${held}::jsonb) as c(product_id text)))
+            order by id for key share skip locked),
+        mine as (select s.product_id from price_stale s
             join jsonb_to_recordset(${held}::jsonb) as c(product_id text, until timestamptz)
                 on c.product_id = s.product_id and c.until = s.retry_at
-            where s.store_id = $store for update of s skip locked)
+            where s.store_id = $store and (s.product_id in (select id from there)
+                or not exists (select 1 from product p where p.store_id = $store and p.id = s.product_id))
+            for update of s skip locked)
         select coalesce(json_agg(product_id), '[]')::text from mine".scalar<str>()?
     decoded<Vec<str>>(text)?
 }
@@ -93,11 +100,15 @@ priv const LOOK_AT: i64 = 2000
 /// products it looked at, plus the marks it finished; 0 when there is nothing to do. The caller
 /// holds the lock.
 pub fn mark_chunk(store: str) -> u64 needs { sql.Db } fails { sql.Error } {
-    let found = sql"with first as (select min(after) as after from price_stale_list where store_id = $store)
+    // Locked before `after` is read. One a write holds is left for the next round.
+    let held = sql"select coalesce(json_agg(what), '[]')::text from (select what from price_stale_list
+        where store_id = $store order by what for update skip locked) x".scalar<str>()?
+    let found = sql"with mine as (select what, after from price_stale_list where store_id = $store
+            and what = any(array(select jsonb_array_elements_text(${held}::jsonb)))),
+        first as (select min(after) as after from mine)
         select json_build_object('whats', json_agg(l.what), 'after', l.after, 'next', coalesce((select min(after)
-                from price_stale_list where store_id = $store and after > l.after), ''))::text
-            from price_stale_list l join first on first.after = l.after
-            where l.store_id = $store group by l.after".scalar_opt<str>()?
+                from mine where after > l.after), ''))::text
+            from mine l join first on first.after = l.after group by l.after".scalar_opt<str>()?
     let .Some(text) = found else { return 0u64 }
     let later = decoded<LaterRead>(text)?
     let whats = std.json.encode(later.whats)
@@ -110,7 +121,9 @@ pub fn mark_chunk(store: str) -> u64 needs { sql.Db } fails { sql.Error } {
                 order by id limit $look) x".scalar<str>()?)?
     if chunk.len() == 0u64 {
         if next.len() == 0u64 {
-            let _ = sql"delete from price_stale_list where store_id = $store
+            let _ = sql"delete from price_stale_list where store_id = $store and not again
+                and what = any(array(select jsonb_array_elements_text(${whats}::jsonb)))".exec()?
+            let _ = sql"update price_stale_list set after = '', again = false where store_id = $store and again
                 and what = any(array(select jsonb_array_elements_text(${whats}::jsonb)))".exec()?
         } else {
             let _ = sql"update price_stale_list set after = $next where store_id = $store

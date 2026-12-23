@@ -14,20 +14,23 @@ ALTER TABLE price_from ADD COLUMN lists text[] NOT NULL DEFAULT '{}';
 -- The product's key already names the store, and checking both for every row is slow.
 ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;
 
--- `what` is a price list's ID, or '' for every product. `after` is the last product ID done.
+-- `what` is a price list's ID, or '' for every product. `after` is the last product ID done;
+-- `again` says it was marked once more on the way, so one more pass follows this one.
 CREATE TABLE price_stale_list (
     store_id text NOT NULL CONSTRAINT price_stale_list_store_fkey REFERENCES store (id),
     what text NOT NULL,
     after text NOT NULL DEFAULT '',
+    again boolean NOT NULL DEFAULT false,
     CONSTRAINT price_stale_list_pkey PRIMARY KEY (store_id, what)
 );
 INSERT INTO price_stale_list (store_id, what) SELECT id, '' FROM store;
 
--- Marking again starts over; the row lock makes the server wait for the writer.
+-- Marking again does not start over, or writes in a row would keep the last products from ever
+-- being reached. The server locks the row before it reads `after`, so one of the two waits.
 CREATE FUNCTION price_mark_later(p_store text, p_what text[]) RETURNS void LANGUAGE sql AS $$
     INSERT INTO price_stale_list (store_id, what)
     SELECT DISTINCT p_store, w FROM unnest(p_what) w ORDER BY 1, 2
-    ON CONFLICT (store_id, what) DO UPDATE SET after = ''
+    ON CONFLICT (store_id, what) DO UPDATE SET again = price_stale_list.again OR price_stale_list.after <> ''
 $$;
 
 -- More products than this and a write marks the list or the store instead of each product.
@@ -136,7 +139,7 @@ $$;
 CREATE FUNCTION price_waiting(p_store text) RETURNS bigint LANGUAGE sql STABLE AS $$
     SELECT least(
         (SELECT count(*) FROM price_stale WHERE store_id = p_store AND cause IS NULL)
-            + coalesce((SELECT max((SELECT count(*) FROM product p WHERE p.store_id = l.store_id AND p.id > l.after))
+            + coalesce((SELECT max((SELECT count(*) FROM product p WHERE p.store_id = l.store_id AND (l.again OR p.id > l.after)))
                 FROM price_stale_list l WHERE l.store_id = p_store), 0),
         (SELECT count(*) FROM product WHERE store_id = p_store))
 $$;

@@ -27,7 +27,7 @@ pub fn changed(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Stdio 
     if product_ids.len() == 0u64 { return }
     lock_prices(store)?
     mark(store, product_ids)?
-    settle_own(store)?
+    settle_own(store, false)?
 }
 
 /// Call after any other write that moves a price (a published configurator version, a market's
@@ -35,17 +35,22 @@ pub fn changed(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Stdio 
 /// in full; of a big one the job does the rest, and lists show the price before until then.
 pub fn settle(store: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     lock_prices(store)?
-    settle_own(store)?
+    settle_own(store, true)?
 }
 
 /// Works out what this transaction marked, until done or out of time. What another write left
 /// marked is the job's: it must not stand in front of this write's own prices.
-priv fn settle_own(store: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+///
+/// After a price write of a few products (`prices`), one that could not be finished keeps no row:
+/// it is unpriced until the job reaches it, never listed at an amount that may have been taken away.
+priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let until = clock_us()? + WRITE_US
     let later: Vec<str> = []
+    let taken: u64 = 0u64
     loop {
         let ids = take_own_marks(store, WRITE_BATCH)?
         if ids.len() == 0u64 { break }
+        taken += ids.len()
         let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false })?
         replace_rows(store, outcome.done, outcome.rows)?
         if outcome.failed.len() > 0u64 { set_aside(store, outcome.failed)? }
@@ -53,7 +58,14 @@ priv fn settle_own(store: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error
         if clock_us()? >= until { break }
     }
     // Marked again at the end, or the loop would take them again.
-    if later.len() > 0u64 { mark(store, later)? }
+    if later.len() > 0u64 {
+        // Fewer than one batch in all: a small write.
+        if prices && taken < WRITE_BATCH.to_u64() {
+            let none: Vec<FromRow> = []
+            replace_rows(store, later.clone(), none)?
+        }
+        mark(store, later)?
+    }
 }
 
 /// The background job: one round for one store. Works out a batch of its marked products, or marks
@@ -67,7 +79,7 @@ pub fn settle_pending() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error
     for c in claims { ids.push(c.product_id.clone()) }
     // Read and worked out with no transaction open. A price written meanwhile marks its product
     // again, which ends the claim, so what was worked out from the old one is thrown away.
-    let outcome = work_out(store, ids, Allowed { calculations: JOB_CALCULATIONS, until: clock_us()? + JOB_US, over_is_failure: true })?
+    let outcome = work_claimed(store, ids)?
     // Written a few products at a time: a write marking one of them waits for its row.
     let from: u64 = 0u64
     while from < claims.len() {
@@ -88,6 +100,43 @@ pub fn settle_pending() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error
         done = true
     }
     claims.len()
+}
+
+/// A batch that fails as a whole is done one product at a time, so the one at fault is reported
+/// and does not hold the others back for ever.
+priv fn work_claimed(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let until = clock_us()? + JOB_US
+    let all: Vec<str> = []
+    for id in ids { all.push(id.clone()) }
+    try {
+        work_out(store, all, Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true })?
+    } catch {
+        _ => one_by_one(store, ids)?,
+    }
+}
+
+priv fn one_by_one(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let out = Outcome { rows: [], done: [], failed: [], unfinished: [] }
+    let until = clock_us()? + JOB_US
+    for id in ids {
+        if clock_us()? >= until {
+            out.unfinished.push(id.clone())
+            continue
+        }
+        try {
+            let one = work_out(store, [id.clone()], Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true })?
+            for r in one.rows { out.rows.push(r.clone()) }
+            for d in one.done { out.done.push(d.clone()) }
+            for f in one.failed { out.failed.push(Failed { product_id: f.product_id.clone(), cause: f.cause.clone() }) }
+            for u in one.unfinished { out.unfinished.push(u.clone()) }
+        } catch {
+            e => {
+                out.done.push(id.clone())
+                out.failed.push(Failed { product_id: id.clone(), cause: "It could not be worked out: $e" })
+            },
+        }
+    }
+    out
 }
 
 /// Writes what is still ours to write, and its marks go in the same transaction.
