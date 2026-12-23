@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Cart, CartAdd, CartCreate, CartCreated, CartLinePatch, CartPatch, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Cart, CartAdd, CartCreate, CartCreated, CartLinePatch, CartPatch, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -366,9 +366,15 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<PriceListSummaryList>;
     /**
+     * How many products are still to be worked out after a big write.
+     *
+     * `GET /v1/admin/price_status`. Needs the secret key.
+     */
+    status_get(options?: CallOptions): Promise<PriceStatusNow>;
+    /**
      * Products whose `from` price could not be worked out, by product ID. None of theirs is listed
      * until it works; each is tried again ten minutes after it failed, and at once when a price of
-     * its changes.
+     * its changes. One whose working out never finished three times is left until it changes.
      *
      * `GET /v1/admin/price_problems`. Needs the secret key.
      */
@@ -378,6 +384,13 @@ export interface Shop {
       /** `page.next_cursor` of the page before. */
       cursor?: string;
     }, options?: CallOptions): Promise<PriceProblemList>;
+    /**
+     * Takes up every product in `price_problems` again, now: for when what stood in the way was
+     * put right without changing the product or its prices. Answers how many are waiting.
+     *
+     * `POST /v1/admin/price_problems/retry`. Needs the secret key.
+     */
+    problems_retry(options?: CallOptions): Promise<PriceStatusNow>;
     /**
      * One price list with its companies and every row.
      *
@@ -1851,7 +1864,9 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   price: {
     lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
+    status_get: {"method":"GET","path":"/v1/admin/price_status"},
     problems_list: {"method":"GET","path":"/v1/admin/price_problems","query":true},
+    problems_retry: {"method":"POST","path":"/v1/admin/price_problems/retry","idempotent":true},
     lists_get: {"method":"GET","path":"/v1/admin/price_lists/{code}"},
     lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
     lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},
