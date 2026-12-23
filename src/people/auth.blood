@@ -12,6 +12,12 @@ priv fn slow_down(name: str, detail: str) -> http.Answered needs { kit.Ctx } {
     http.Answered { answer: refused.answer.with_header("Retry-After", "$seconds") }
 }
 
+/// An address that has had its codes for the hour. It says nothing about an account.
+pub fn too_many_codes(wait: i64) -> http.Answered {
+    let refused = kit.refuse("rate_limited", "This address has had its codes for now: use the newest one, or ask again later.")
+    http.Answered { answer: refused.answer.with_header("Retry-After", "$wait") }
+}
+
 pub fn limit_code_mail() needs { kit.Ctx } fails { http.Answered } {
     if !kit.within("code_mail", kit.Ctx.client(), CODE_MAILS_A_CLIENT, 3600u64) { fail slow_down("code_mail", "Too many codes asked for: try again later.") }
 }
@@ -53,13 +59,13 @@ priv fn request_faults(input: CodeRequest) -> Vec<engine.ProblemField> needs { p
     faults
 }
 
-/// Makes the code row and says what to mail; nothing when the address has had its mails.
+/// Makes the code row and says what to mail; 429 when the address has had its mails.
 priv fn make_code(tx: u64, store: str, front: str, input: CodeRequest, email: str, request_id: str) -> Option<mail.Letter> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
         try {
             lock_email(store, email)?
             drop_old_codes(store, email)?
-            if !may_send(sent_in_the_hour(store, email)?) { return .None }
+            if !may_send(sent_in_the_hour(store, email)?) { fail too_many_codes(send_wait(store, email)?) }
             let closed = sql"select sign_up = 'invite_only' from storefront where store_id = $store and id = $front".scalar<bool>()?
             let known = customer_by_email(store, email)? is .Some(_)
             let invited = company.invites_for(store, email)?.len() > 0u64

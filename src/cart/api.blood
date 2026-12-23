@@ -66,6 +66,12 @@ pub service CartApi {
     @http.query_params(include)
     fn carts_update_line(id: str, line_id: str, input: CartLinePatch, include: Option<str>) -> cart.types.Cart fails { http.Answered }
 
+    /// Everything entered for a line, private values included, for the holder of the cart and members
+    /// of its company who may order. Not for a secret key: staff read an order's with `orders.private_answers`, which is recorded.
+    /// Refuses: not_found.
+    @http.get(path: "/carts/{id}/lines/{line_id}/answers")
+    fn carts_line_answers(id: str, line_id: str) -> files.LineAnswers fails { http.Answered }
+
     /// Removes a line.
     /// - `id`: the cart.
     /// - `line_id`: the line.
@@ -75,6 +81,34 @@ pub service CartApi {
     /// Refuses: not_found, sign_in_required, forbidden, version, conflict, cart_completed.
     @http.delete(path: "/carts/{id}/lines/{line_id}")
     fn carts_remove_line(id: str, line_id: str, version: Option<i64>, include: Option<str>) -> cart.types.Cart fails { http.Answered }
+
+    /// Sends a company's cart to the admins who may order it at its total; each gets a mail. Send
+    /// it again after a change. An admin orders it with `carts.checkout`.
+    /// - `id`: the cart.
+    /// Refuses: conflict, forbidden, sign_in_required.
+    @http.post(path: "/carts/{id}/approval")
+    @http.query_params(include)
+    fn carts_request_approval(id: str, input: ApprovalRequest, include: Option<str>) -> cart.types.Cart fails { http.Answered }
+
+    /// Takes the request back.
+    /// - `id`: the cart.
+    /// Refuses: conflict, forbidden, sign_in_required.
+    @http.delete(path: "/carts/{id}/approval")
+    fn carts_withdraw_approval(id: str, include: Option<str>) -> cart.types.Cart fails { http.Answered }
+
+    /// An admin says no; the person who asked gets a mail and keeps the cart.
+    /// - `id`: the cart.
+    /// Refuses: conflict, forbidden, sign_in_required.
+    @http.post(path: "/carts/{id}/approval/decline")
+    @http.query_params(include)
+    fn carts_decline_approval(id: str, input: ApprovalDecline, include: Option<str>) -> cart.types.Cart fails { http.Answered }
+
+    /// Requests for approval, newest first: an admin's company's, anyone else's own.
+    /// - `status`: `requested`, `placed`, `declined` or `withdrawn`.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/me/approvals")
+    fn me_approvals(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ApprovalSummary> fails { http.Answered }
 }
 
 /// One line to add.
