@@ -267,7 +267,7 @@ export function start(config) {
       queue.push([type, more, done]);
       return load();
     }
-    const message = { ...more, type, now: Date.now(), online: navigator.onLine, seed: hex(crypto.getRandomValues(new Uint8Array(16))), kept: stashed.into(kept.into({})) };
+    const message = { ...more, type, url: location.href, now: Date.now(), online: navigator.onLine, seed: hex(crypto.getRandomValues(new Uint8Array(16))), kept: stashed.into(kept.into({})) };
     const answer = run(state + "\n" + JSON.stringify(message));
     done?.();
     if (answer == null) return;
@@ -537,7 +537,7 @@ export function start(config) {
       }
       const waiting = queue.splice(0);
       const said = config.el ? { ...config.start, attrs: attributes() } : config.start;
-      send("start", { start: said, drawn: box.dataset.state ?? "", url: location.href, lang: D.documentElement.lang, reloaded });
+      send("start", { start: said, drawn: box.dataset.state ?? "", lang: D.documentElement.lang, reloaded });
       for (const [type, more, done] of waiting) send(type, more, done);
     })();
     return loading;
@@ -553,7 +553,7 @@ export function start(config) {
   addEventListener("online", () => send("online"));
   addEventListener("offline", () => run && send("offline"));
   addEventListener("pageshow", (event) => event.persisted && run && send("back"));
-  addEventListener("hashchange", () => run && send("url", { url: location.href }));
+  addEventListener("hashchange", () => run && send("url"));
   addEventListener("keydown", () => (keyed = true), true);
   addEventListener("pointerdown", () => (keyed = false), true);
 
@@ -576,14 +576,16 @@ export function start(config) {
     );
   }
 
-  if (config.outside) {
+  /** The page's own buttons that are the app's. */
+  const outside = (selector) =>
     D.addEventListener("click", (event) => {
-      const el = event.target.closest?.(config.outside);
-      if (!el || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      const el = event.target.closest?.(selector);
+      // Where wasm cannot run, the page's link or form does its own work.
+      if (!el || dead || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
       event.preventDefault();
       send("press", { ...about(el), outside: true }, busy(el));
     });
-  }
+  if (config.outside) outside(config.outside);
 
   if (config.el) void load();
   else if ("requestIdleCallback" in window) requestIdleCallback(() => void load(), { timeout: 2000 });
@@ -593,6 +595,7 @@ export function start(config) {
   let changing;
 
   const api = {
+    outside,
     ready: load,
     /** The element's attributes changed: told once however many did. */
     attrs() {

@@ -43,18 +43,18 @@ The host keeps one line of text between calls and never reads it. Encode what yo
 ## Messages
 
 `web.read` gives `kind`, `now`, `online`, `seed` (random) and `body`. `m.kept(key)` reads storage
-as it is now.
+as it is now. Every message has the page's address as `url` in its body.
 
 | kind | when | in the body |
 |---|---|---|
-| `start` | first | `start` (the config's), `url`, `lang`, `reloaded` (what `Reload` was given, else 0) |
+| `start` | first | `start` (the config's), `lang`, `reloaded` (what `Reload` was given, else 0) |
 | `press` | a button, `[data-on]` or `#` link; with `outside`, a press on the page | `data`, `fields`, `name`, `value`, `href`, `key` (by keyboard) |
 | `submit` | a form in the root | the same, of the button that sent it |
 | `input` | each change to a field marked `data-live` (a search box); no `leave` follows | the same |
 | `change` | a select, checkbox or radio; no `leave` follows | the same and `checked` |
 | `leave` | a field that was typed in is left | the same |
 | `toggle` | a popover opened or closed; a dialog closed (Escape, a `method="dialog"` form or `Show`) | the same and `open` |
-| `url` | the address's `#` changed (Back, a typed address, `Go("#…")`) | `url` |
+| `url` | the address's `#` changed (Back, a typed address, `Go("#…")`) | |
 | `reply` | the answer to a `Fetch` | `id`, `status` (0: none), `body` |
 | `timer` | a `Wait` is over | `name` |
 | `online`, `offline`, `back` | the network; back from the back/forward cache | |
