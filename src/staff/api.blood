@@ -1,0 +1,75 @@
+/// The people who run a shop sign in as themselves; keys are for programs.
+namespace staff
+
+/// Staff, their sign-in and the store's API keys.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Staff")
+pub service Api {
+    /// Mails a 6-digit code to sign in to the admin. No link is mailed yet. The reply does not say
+    /// whether the address is known. Takes no key.
+    ///
+    /// Refuses: invalid_input, rate_limited, unavailable.
+    @http.post(path: "/admin/sign_in/code")
+    fn staff_request_code(input: StaffCodeInput) -> people.CodeSent fails { http.Answered }
+
+    /// Signs in with the code or the link. Takes no key.
+    ///
+    /// Refuses: invalid_input, code_refused, link_other_device, rate_limited.
+    @http.post(path: "/admin/sign_in")
+    fn staff_sign_in(input: StaffSignInInput) -> StaffSession fails { http.Answered }
+
+    /// Who is signed in, and what they may do. Only for a session: a key has none.
+    ///
+    /// Refuses: forbidden.
+    @http.get(path: "/admin/session")
+    fn staff_me() -> StaffSessionInfo fails { http.Answered }
+
+    /// Ends this session.
+    ///
+    /// Refuses: forbidden.
+    @http.delete(path: "/admin/session")
+    fn staff_sign_out() fails { http.Answered }
+
+    /// The staff, by address.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/staff")
+    fn staff_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<StaffMember> fails { http.Answered }
+
+    /// Invites a member of staff, or changes their name or role; a disabled person is active
+    /// again. They sign in with their own address, so no mail is sent. Only an owner, or a secret
+    /// key, makes or changes an owner, nobody gives a role with scopes they lack, and the last active owner keeps the role. Idempotent.
+    ///
+    /// Refuses: invalid_input, forbidden, last_admin.
+    /// - `email`: the address they sign in with.
+    @http.put(path: "/admin/staff/{email}")
+    fn staff_put(email: str, input: StaffMemberInput) -> StaffMember fails { http.Answered }
+
+    /// Stops a member of staff and ends their sessions at once. Not the last active owner.
+    /// Idempotent.
+    ///
+    /// Refuses: not_found, forbidden, last_admin.
+    /// - `email`: the address they sign in with.
+    @http.post(path: "/admin/staff/{email}/disable")
+    fn staff_disable(email: str) -> StaffMember fails { http.Answered }
+
+    /// The store's API keys, oldest first, the revoked ones too. Never the key itself.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/keys")
+    fn keys_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<ApiKey> fails { http.Answered }
+
+    /// Makes an API key and shows it, once. Among staff only an owner makes one that holds
+    /// `manage`.
+    ///
+    /// Refuses: invalid_input, forbidden.
+    @http.post(path: "/admin/keys")
+    fn keys_create(input: ApiKeyInput) -> NewApiKey fails { http.Answered }
+
+    /// Revokes a key: every request with it is refused from now on. Idempotent.
+    ///
+    /// Refuses: not_found.
+    /// - `id`: the key's ID.
+    @http.delete(path: "/admin/keys/{id}")
+    fn keys_revoke(id: str) fails { http.Answered }
+}

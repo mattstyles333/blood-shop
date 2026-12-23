@@ -1,0 +1,230 @@
+/// Writing the documents an order lacks, in the transaction of what causes them.
+namespace document
+
+@derive(sql.Row)
+priv struct About {
+    status: str,
+    currency: str,
+    delivery: i64,
+    delivery_tax: i64,
+    inclusive: bool,
+    settings: str,
+    skipped: bool,
+    ledger: i64,
+}
+
+@derive(sql.Row)
+priv struct KeptDoc {
+    id: str,
+    kind: str,
+    shipment_id: Option<str>,
+    lines: str,
+    seller: str,
+}
+
+@derive(sql.Row)
+priv struct LineRow {
+    id: str,
+    title: str,
+    sku: Option<str>,
+    quantity: i64,
+    cancelled: i64,
+    total: i64,
+    tax: i64,
+    rate_ppm: i64,
+    discount: i64,
+}
+
+@derive(sql.Row)
+priv struct SentRow {
+    shipment_id: str,
+    line_id: str,
+    quantity: i64,
+}
+
+@derive(sql.Row)
+priv struct RateName {
+    name: str,
+    rate_ppm: i64,
+}
+
+priv fn lines_of(text: str) -> Vec<Line> fails { sql.Error } {
+    try { std.json.decode<Vec<Line>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// The rate delivery was taxed at: the order keeps its tax, not its rate.
+priv fn delivery_rate(gross: i64, tax: i64, names: Vec<(i64, str)>) -> i64 {
+    if tax == 0 { return 0 }
+    let best: i64 = 0
+    let off: i64 = gross
+    for (rate, _) in names {
+        let held = gross * rate / (1000000 + rate)
+        let by: i64 = if held > tax { held - tax } else { tax - held }
+        if by < off {
+            best = rate
+            off = by
+        }
+    }
+    best
+}
+
+priv fn facts_of(store: str, order: str, about: About, by_shipment: bool) -> Facts needs { sql.Db } fails { sql.Error } {
+    let lines: Vec<Sold> = []
+    for l in sql"select id, case when coalesce(variant_title, '') = '' then title else title || ', ' || variant_title end as title,
+            nullif(sku, '') as sku, quantity::bigint as quantity, cancelled_quantity::bigint as cancelled, total,
+            tax_amount as tax, tax_rate_ppm::bigint as rate_ppm, discount_amount as discount
+        from order_line where store_id = $store and order_id = $order order by position, id".query_as<LineRow>()? {
+        lines.push(Sold {
+            id: l.id.clone(), title: l.title.clone(), sku: l.sku.clone(), quantity: l.quantity, cancelled: l.cancelled,
+            total: l.total, tax: l.tax, rate_ppm: l.rate_ppm, discount: l.discount,
+        })
+    }
+    let names: Vec<(i64, str)> = []
+    for r in sql"select t.name, t.rate_ppm from orders o, jsonb_to_recordset(o.taxes) as t(name text, rate_ppm bigint)
+        where o.store_id = $store and o.id = $order".query_as<RateName>()? {
+        names.push((r.rate_ppm, r.name.clone()))
+    }
+    let shipments: Vec<Sent> = []
+    if by_shipment {
+        for r in sql"select s.id as shipment_id, l.order_line_id as line_id, l.quantity::bigint as quantity
+            from shipment s join shipment_line l on l.store_id = s.store_id and l.shipment_id = s.id
+            where s.store_id = $store and s.order_id = $order order by s.shipped_at, s.id".query_as<SentRow>()? {
+            let n = shipments.len()
+            if n == 0u64 || shipments[n - 1u64].id != r.shipment_id { shipments.push(Sent { id: r.shipment_id.clone(), lines: [] }) }
+            shipments[shipments.len() - 1u64].lines.push((r.line_id.clone(), r.quantity))
+        }
+    }
+    // The order holds delivery without tax where tax is added on top.
+    let delivery: i64 = if about.inclusive { about.delivery } else { about.delivery + about.delivery_tax }
+    let rate = delivery_rate(delivery, about.delivery_tax, names.clone())
+    Facts {
+        lines, delivery, delivery_tax: about.delivery_tax, delivery_rate: rate, tax_names: names,
+        ledger: about.ledger, by_shipment, shipments,
+    }
+}
+
+/// The next number of a kind. The counter is locked last of all, so that a transaction that waits
+/// for it holds nothing another one needs, and a refused one leaves no gap.
+priv fn next_number(store: str, kind: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into counter as c (store_id, name, value) values ($store, $kind, 1)
+        on conflict (store_id, name) do update set value = c.value + 1 returning value".scalar<i64>()?
+}
+
+priv fn write_doc(store: str, order: str, doc: Doc, names: Vec<(i64, str)>, corrects: str, series: str, seller: str) -> str needs { sql.Db } fails { sql.Error } {
+    let sum = sums(doc.lines)
+    let taxes = std.json.encode(by_rate(doc.lines, names))
+    let lines = std.json.encode(doc.lines)
+    let kind: str = doc.kind.clone()
+    let shipment: str = doc.shipment.clone() ?? ""
+    let number = next_number(store, kind)?
+    sql"insert into invoice (store_id, storefront_id, order_id, kind, series, number, corrects_id, refund_id, shipment_id,
+            supplied_at, due_at, currency, net, tax, gross, taxes, lines, seller, buyer, tax_note, locale)
+        select o.store_id, o.storefront_id, o.id, $kind, $series, $number, nullif($corrects, ''),
+            case when $kind = 'credit_note' then (select r.id from refund r where r.store_id = o.store_id and r.order_id = o.id
+                and r.note > 0 and r.created_at = now() and not exists (select 1 from invoice i where i.store_id = r.store_id
+                    and i.refund_id = r.id) order by r.id limit 1) end,
+            nullif($shipment, ''),
+            coalesce((select s.shipped_at from shipment s where s.store_id = o.store_id and s.id = $shipment),
+                case when $kind = 'invoice' then o.placed_at end, now()),
+            case when $kind = 'invoice' then o.terms_due_at end, o.currency, ${sum.net}, ${sum.tax}, ${sum.gross},
+            ${taxes}::jsonb, ${lines}::jsonb, ${seller}::jsonb,
+            jsonb_strip_nulls(jsonb_build_object(
+                'name', coalesce(nullif(trim(concat_ws(' ', o.first_name, o.last_name)), ''),
+                    nullif(trim(concat_ws(' ', coalesce(o.billing_address, o.shipping_address)->>'first_name',
+                        coalesce(o.billing_address, o.shipping_address)->>'last_name')), '')),
+                'email', nullif(o.email::text, ''),
+                'address', coalesce(o.billing_address, o.shipping_address),
+                'company', c.name, 'vat_number', c.vat_number, 'registration_number', c.registration_number,
+                'po_number', o.po_number, 'order_number', o.number)),
+            case when o.tax_exempt then 'tax_exempt' end, o.locale
+        from orders o left join company c on c.store_id = o.store_id and c.id = o.company_id
+        where o.store_id = $store and o.id = $order
+        returning id".scalar<str>()?
+}
+
+/// Writes what the order lacks, and nothing when it lacks nothing, so it may be called after
+/// every change. The caller holds the order's lock, and takes no other lock afterwards.
+pub fn issue_due(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.status, o.currency, o.shipping_total as delivery, o.shipping_tax as delivery_tax,
+            o.tax_inclusive as inclusive, coalesce(s.settings->'invoices', '{}')::text as settings,
+            exists (select 1 from invoice_skip k where k.store_id = o.store_id and k.order_id = o.id) as skipped,
+            coalesce((select sum(case m.kind when 'charge' then m.amount when 'credit_note' then -m.amount else 0 end)
+                from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency), 0)::bigint as ledger
+        from orders o join store s on s.id = o.store_id where o.store_id = $store and o.id = $order".query_opt<About>()?
+    let .Some(about) = found else { return }
+    let settings = settings_of(about.settings)
+    let kept = sql"select id, kind, shipment_id, lines::text as lines, seller::text as seller from invoice
+        where store_id = $store and order_id = $order order by issued_at, number".query_as<KeptDoc>()?
+    let wanted: bool = settings.enabled && !about.skipped
+    if kept.len() == 0u64 && !wanted { return }
+    let have: Vec<Doc> = []
+    let latest: str = ""
+    let seller_before: str = ""
+    let by_shipment: bool = settings.issue == "shipped"
+    for d in kept {
+        if d.kind == "invoice" {
+            latest = d.id.clone()
+            seller_before = d.seller.clone()
+            by_shipment = d.shipment_id is .Some(_)
+        }
+        have.push(Doc { kind: d.kind.clone(), shipment: d.shipment_id.clone(), lines: lines_of(d.lines)? })
+    }
+    let confirmed: bool = about.status == "confirmed" || about.status == "completed"
+    let invoice: bool = wanted && (by_shipment || confirmed)
+    if kept.len() == 0u64 && !invoice { return }
+    let facts = facts_of(store, order, about, by_shipment)?
+    let drafts = missing(facts, have, invoice)
+    if drafts.len() == 0u64 { return }
+    let seller: str = if settings.seller.name.len() > 0u64 || seller_before == "" {
+        std.json.encode(PrintedSeller {
+            name: settings.seller.name.clone(), address: settings.seller.address.clone(),
+            vat_number: settings.seller.vat_number.clone(), registration_number: settings.seller.registration_number.clone(),
+            note: settings.note.clone(), terms: settings.terms.clone(),
+        })
+    } else {
+        seller_before.clone()
+    }
+    for draft in drafts {
+        let credit: bool = draft.kind == "credit_note"
+        let series: str = if credit { settings.credit_prefix.clone() } else { settings.prefix.clone() }
+        let corrects: str = if credit { latest.clone() } else { "" }
+        let id = write_doc(store, order, draft, facts.tax_names.clone(), corrects, series, seller.clone())?
+        if !credit { latest = id }
+    }
+}
+
+/// The seller as one document keeps it.
+@derive(std.Json)
+pub struct PrintedSeller {
+    pub name: str,
+    pub address: str,
+    pub vat_number: str,
+    pub registration_number: str,
+    pub note: str,
+    pub terms: str,
+}
+
+@derive(sql.Row)
+priv struct RefRow {
+    id: str,
+    kind: str,
+    number: str,
+    issued_at: str,
+    gross: i64,
+    currency: str,
+}
+
+/// An order's documents, oldest first, as its view lists them.
+pub fn documents_of(store: str, order: str, zone: str, locale: str, sees: bool) -> Vec<cart.types.OrderDocument> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<cart.types.OrderDocument> = []
+    for r in sql"select id, kind, series || lpad(number::text, greatest(5, length(number::text)), '0') as number,
+            shop_time(issued_at, ${zone}) as issued_at, gross, currency
+        from invoice where store_id = $store and order_id = $order order by issued_at, kind desc, number".query_as<RefRow>()? {
+        out.push(cart.types.OrderDocument {
+            id: r.id.clone(), kind: r.kind.clone(), number: r.number.clone(), issued_at: r.issued_at.clone(),
+            gross: if sees { .Some(kit.money(r.gross, r.currency.clone(), locale)) } else { .None },
+            url: "/v1/orders/$order/documents/${r.id}",
+        })
+    }
+    out
+}
