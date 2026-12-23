@@ -1,0 +1,71 @@
+/// The place for wallet buttons. Its height is held before they arrive; without JavaScript it is
+/// not shown.
+namespace cart.view
+
+/// Where the slot is.
+pub enum Slot {
+    /// Space held while the provider's script loads.
+    Reserved
+    Ready(Vec<cart.types.PaymentCode>)
+    /// The wallet's own window is open.
+    Open(Vec<cart.types.PaymentCode>)
+    /// Something on the cart must be sorted first.
+    Blocked
+    /// No wallet here: nothing is drawn.
+    Absent
+}
+
+/// The name of a way of paying and its value on the wire; `.None` when it is not a button.
+pub fn wallet_of(lang: cart.words.Lang, code: cart.types.PaymentCode) -> Option<(str, str)> {
+    match code {
+        .ApplePay => .Some(("apple_pay", cart.words.word(lang, .WApple))),
+        .GooglePay => .Some(("google_pay", cart.words.word(lang, .WGoogle))),
+        .RevolutPay => .Some(("revolut_pay", cart.words.word(lang, .WRevolut))),
+        .Link => .Some(("link", cart.words.word(lang, .WLink))),
+        .Card => .None,
+        .Page => .None,
+        .Invoice => .None,
+        .NoPayment => .None,
+    }
+}
+
+/// Draws the slot.
+pub fn express(lang: cart.words.Lang, post: Post, slot: Slot) -> cart.html.Html {
+    let inside: cart.html.Html = match slot {
+        .Absent => return cart.html.none(),
+        .Blocked => return cart.html.el("p", [cart.html.attr("class", "nowallet express")], [cart.html.text(cart.words.word(lang, .XBlocked))]),
+        .Reserved => cart.html.el("div", [cart.html.attr("class", "wallets")], []),
+        .Ready(codes) => wallets(lang, post, codes, false),
+        .Open(codes) => wallets(lang, post, codes, true),
+    }
+    cart.html.el("div", [cart.html.attr("class", "express"), cart.html.attr("role", "group"), cart.html.attr("aria-label", cart.words.word(lang, .XH))], [
+        inside,
+        cart.html.el("p", [cart.html.attr("class", "or")], [cart.html.text(cart.words.word(lang, .XOr))]),
+    ])
+}
+
+priv fn wallets(lang: cart.words.Lang, post: Post, codes: Vec<cart.types.PaymentCode>, open: bool) -> cart.html.Html {
+    let buttons: Vec<cart.html.Html> = []
+    for code in codes {
+        if wallet_of(lang, code) is .Some(w) {
+            let (value, name) = w.clone()
+            let attrs: Vec<cart.html.Attr> = [cart.html.attr("class", "wallet"), cart.html.attr("name", "payment_method"), cart.html.attr("value", value), cart.html.attr("data-wallet", value)]
+            if open { attrs.push(cart.html.attr("aria-disabled", "true")) }
+            buttons.push(cart.html.el("button", attrs, [cart.html.text(name)]))
+        }
+    }
+    form(post, "wallets", buttons)
+}
+
+/// Every state of the slot, named.
+pub fn express_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    let post = Post { action: "#", operation: "carts.checkout" }
+    let two: Vec<cart.types.PaymentCode> = [.ApplePay, .GooglePay]
+    [
+        ("reserved", express(lang, post.clone(), .Reserved)),
+        ("ready", express(lang, post.clone(), .Ready(two.clone()))),
+        ("open", express(lang, post.clone(), .Open(two))),
+        ("blocked", express(lang, post.clone(), .Blocked)),
+        ("absent", express(lang, post, .Absent)),
+    ]
+}

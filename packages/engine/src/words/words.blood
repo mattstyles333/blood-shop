@@ -211,7 +211,7 @@ priv fn table() -> Vec<Words> {
 
 /// The language of a BCP 47 locale among the three written here; any other reads English.
 priv fn language(locale: str) -> str {
-    let tag: str = std.text.lower(locale)
+    let tag: str = std.text.ascii_lower_str(locale)
     let primary = if tag.len() > 2u64 && (tag.byte(2) == 45u8 || tag.byte(2) == 95u8) { tag[0u64..2u64] } else { tag[0u64..tag.len()] }
     match primary {
         "fr" => "fr",
@@ -241,6 +241,34 @@ priv fn value_in(pattern: str, message: str) -> Option<str> {
     .Some(std.bytes.to_str(m[at..(m.len - tail)]) ?? "")
 }
 
+/// `text` with `{n}` replaced by `value`, its decimal point written as `mark`. By hand: the
+/// general `replace` weighs several kilobytes of the browser's download.
+priv fn filled(text: str, value: str, mark: str) -> str {
+    let number: Vec<u8> = []
+    let digits: [u8] = value
+    for c in digits {
+        if c == 46u8 {
+            let m: [u8] = mark
+            for b in m { number.push(b) }
+        } else {
+            number.push(c)
+        }
+    }
+    let out: Vec<u8> = []
+    let t: [u8] = text
+    let i: u64 = 0u64
+    while i < t.len {
+        if i + 3u64 <= t.len && t[i] == 123u8 && t[i + 1u64] == 110u8 && t[i + 2u64] == 125u8 {
+            for b in number { out.push(b) }
+            i += 3u64
+        } else {
+            out.push(t[i])
+            i += 1u64
+        }
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
 /// `message`, a `problems[].message` or `summary[].value` of a `Configuration`, for `locale`. A
 /// number in it takes the language's decimal mark. Any other text, and every message for an empty
 /// locale, comes back as it is.
@@ -256,7 +284,7 @@ pub fn say(locale: str, message: str) -> str {
                 _ => w.en.clone(),
             }
             let mark = engine.decimal_mark(if lang == "en" { "en" } else { locale })
-            return text.replace("{n}", value.replace(".", mark))
+            return filled(text, value, mark)
         }
     }
     message.clone()

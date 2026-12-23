@@ -1,0 +1,22 @@
+#!/bin/sh
+# Builds the browser's two engine files and writes them into src/built/engine_file.blood.
+#   BLOOD=blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh [keep-dir]
+# Needs what tools/engine-build.sh needs, and base64.
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+out=${1:-$work}
+tools/engine-build.sh "$out"
+hash_of() { sha256sum "$1" | cut -d' ' -f1; }
+{
+    sed -n '1,/^namespace built$/p' src/built/engine_file.blood
+    for name in cart configure; do
+        upper=$(echo "$name" | tr a-z A-Z)
+        printf '\npub const %s_HASH: str = "%s"\n' "$upper" "$(hash_of "$out/$name.wasm")"
+        printf 'pub const %s_BR: str = "%s"\n' "$upper" "$(base64 -w0 "$out/$name.wasm.br")"
+        printf 'pub const %s_GZ: str = "%s"\n' "$upper" "$(base64 -w0 "$out/$name.wasm.gz")"
+        printf 'pub const %s_BR_HASH: str = "%s"\n' "$upper" "$(hash_of "$out/$name.wasm.br")"
+    done
+} >"$work/file"
+cp "$work/file" src/built/engine_file.blood
