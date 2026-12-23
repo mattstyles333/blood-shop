@@ -148,7 +148,9 @@ pub fn body_check(route: Route) -> Option<BodyCheck> {
 }
 
 /// The refusal of a body that is not JSON (400), holds a NUL or a number too large, or has a field the type lacks (422).
-pub fn check_body(body: [u8], check: BodyCheck) -> Option<http.Response> {
+/// `shopper` is the language of a caller with a public key, who reads of an address or contact field
+/// what to do; staff and agents (`None`) read the type the schema wants.
+pub fn check_body(body: [u8], check: BodyCheck, shopper: Option<str>) -> Option<http.Response> {
     let parsed: Option<std.json.Value> = try {
         .Some(std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?)
     } catch {
@@ -162,7 +164,25 @@ pub fn check_body(body: [u8], check: BodyCheck) -> Option<http.Response> {
     let found: Vec<engine.ProblemField> = []
     walk_value(value, check.target, check.defs, "", mut found)
     if found.len() == 0u64 { return .None }
-    .Some(lesson_response(body_lesson(value, check, check.see), "The body has a field this operation does not take."))
+    let lesson = body_lesson(value, check, check.see)
+    if shopper is .Some(locale) {
+        tell_shopper(locale, mut lesson)
+    }
+    .Some(lesson_response(move lesson, "The body has a field this operation does not take."))
+}
+
+fn tell_shopper(locale: str, mut lesson: Lesson) {
+    for f in mut lesson.faults { tell_field(locale, mut f) }
+}
+
+priv fn tell_field(locale: str, mut fault: engine.ProblemField) {
+    if fault.code != "required" && fault.code != "invalid" { return }
+    for name in ["first_name", "last_name", "line1", "city", "postcode", "country", "email"] {
+        if fault.path == name || fault.path.ends_with(".$name") {
+            if text.say(locale, "field.$name") is .Some(words) { fault.message = words }
+            return
+        }
+    }
 }
 
 priv fn walk_value(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>, path: str, mut found: Vec<engine.ProblemField>) {

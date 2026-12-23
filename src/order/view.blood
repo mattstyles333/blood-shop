@@ -55,6 +55,7 @@ pub struct Shown {
     pub options: Vec<cart.types.LineOption> = [],
     pub image: Option<cart.types.Media> = .None,
     pub url: Option<str> = .None,
+    pub lead_days: Option<engine.LeadRange> = .None,
 }
 
 /// A line as sold.
@@ -73,6 +74,8 @@ pub struct SoldLine {
     pub reference: Option<str>,
     pub shipped: i64,
     pub returned: i64,
+    /// The public answers by step, as an object.
+    pub answers: Option<str> = .None,
 }
 
 /// Who reads.
@@ -206,6 +209,8 @@ priv fn line_view(ink: Ink, l: SoldLine) -> cart.types.Line {
         configuration,
         reference: l.reference.clone(),
         url: l.shown.url.clone(),
+        answers: match l.answers { .Some(text) => .Some(cart.types.JsonObject { text: text.clone() }), .None => .None },
+        lead_days: l.shown.lead_days,
         shipped: .Some(l.shipped),
         returned: .Some(l.returned),
     }
@@ -238,7 +243,12 @@ pub fn order_view(h: HeadRow, parts: Parts, sums: Ledger, who: Reader) -> cart.t
                 due_with_credit: ink.of(due - more),
             })
         },
-        .None => .None,
+        // What was spent of it shows with the other amounts, to whoever reads them.
+        .None => if sums.credit_applied > 0 && who.sees {
+            .Some(cart.types.OrderCredit { applied: ink.of(sums.credit_applied) })
+        } else {
+            .None
+        },
     }
     let company: Option<cart.types.CompanyRef> = match h.company_id {
         .Some(id) => .Some(cart.types.CompanyRef { id: id.clone(), name: (h.company_name ?? "").clone() }),
