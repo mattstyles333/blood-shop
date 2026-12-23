@@ -27,6 +27,8 @@ pub struct PaymentClaim {
     pub method: str,
     pub return_url: str,
     pub test_outcome: str,
+    /// The orders money was heard in and not written, joined by commas.
+    pub heard_refs: str,
 }
 
 @derive(sql.Row)
@@ -58,7 +60,8 @@ fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } f
             floor(extract(epoch from now() - created_at))::bigint as age_s,
             (select o.status <> 'pending_payment' or o.hold is not null from orders o
                 where o.store_id = payment.store_id and o.id = payment.order_id) as over,
-            coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome".query_opt<PaymentClaim>()?
+            coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome,
+            coalesce((select string_agg(x->>'ref', ',') from jsonb_array_elements(heard) x), '') as heard_refs".query_opt<PaymentClaim>()?
 }
 
 /// A payment as a reader finds it, with no claim (`until` is empty). Stamps `read_at`; `false`
@@ -72,7 +75,8 @@ fn look_payment(store: str, id: str, force: bool) -> Option<(PaymentClaim, bool)
             floor(extract(epoch from now() - created_at))::bigint as age_s,
             (select o.status <> 'pending_payment' or o.hold is not null from orders o
                 where o.store_id = payment.store_id and o.id = payment.order_id) as over,
-            coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome
+            coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome,
+            coalesce((select string_agg(x->>'ref', ',') from jsonb_array_elements(heard) x), '') as heard_refs
         from payment where store_id = $store and id = $id".query_opt<PaymentClaim>()?
     let .Some(claim) = row else { return .None }
     .Some((claim, due))
@@ -92,7 +96,7 @@ fn claim_refund(store: str, id: str) -> Option<RefundClaim> needs { sql.Db } fai
 /// row has ended: then nothing may be sent.
 fn mark_payment_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"update payment set sent_at = now(), sends = sends + 1 where store_id = $store and id = $id and leased_until = ${until}::timestamptz
-        and leased_until > now() and status in ('created', 'requires_action')
+        and leased_until > now() and status in ('created', 'requires_action') and unrecorded_at is null
         and not exists (select 1 from payment q where q.store_id = payment.store_id and q.order_id = payment.order_id
             and q.id <> payment.id and q.unrecorded_at is not null)".exec()? == 1
 }
@@ -110,7 +114,8 @@ fn marked_elsewhere(store: str, order_id: str, id: str) -> bool needs { sql.Db }
 
 /// Whether no payment of the order is live or holds money that is not written yet. Ask under the
 /// order's lock before it is cancelled, reopened, expired or given another payment: `false` means
-/// wait, and the shopper reads "checking".
+/// wait, and the shopper reads "checking". It can be `true` while an order at the provider that the
+/// shopper was never given may still be paid; money from it counts as late.
 pub fn settled(store: str, order_id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select not exists (select 1 from payment where store_id = $store and order_id = $order_id
         and (status in ('created', 'requires_action', 'authorised') or unrecorded_at is not null))".scalar<bool>()?
@@ -166,7 +171,7 @@ fn stored_order(store: str, id: str, until: str) -> StoredOrder needs { sql.Db }
 
 /// Stores which order is ours before another one is closed. False when the claim is gone.
 fn keep_ref_claimed(store: str, id: str, ref: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"update payment set provider_ref = coalesce(provider_ref, $ref) where store_id = $store and id = $id
+    sql"update payment set provider_ref = coalesce(provider_ref, $ref), extra_open = extra_open or status in ('failed', 'cancelled') where store_id = $store and id = $id
         and leased_until = ${until}::timestamptz and leased_until > now()".exec()? == 1
 }
 
@@ -193,11 +198,19 @@ fn mark_heard(store: str, id: str) needs { sql.Db } fails { sql.Error } {
         where store_id = $store and id = $id".exec()?
 }
 
+/// Where the money marked on a payment is, unless another row already stands for that order.
+fn keep_heard_ref(store: str, id: str, ref: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set provider_ref = $ref where store_id = $store and id = $id and $ref <> '' and status <> 'paid'
+        and not exists (select 1 from payment q where q.store_id = payment.store_id and q.provider = payment.provider and q.provider_ref = $ref and q.id <> payment.id)".exec()?
+}
+
 /// The money is on the books: the mark goes, and so does the error of an earlier refused attempt.
 fn clear_recorded(store: str, id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update payment set unrecorded_at = null, error_code = case when status = 'paid' then null else error_code end,
+    let _ = sql"update payment set unrecorded_at = null, heard = '[]', gone_at = null, gone_reads = 0, error_code = case when status = 'paid' then null else error_code end,
         action = case when status = 'paid' then null else action end
-        where store_id = $store and id = $id and (unrecorded_at is not null or (status = 'paid' and error_code is not null))".exec()?
+        where store_id = $store and id = $id and (unrecorded_at is not null or (status = 'paid' and error_code is not null))
+            and not exists (select 1 from jsonb_array_elements(heard) x where not exists (select 1 from payment q
+                where q.store_id = payment.store_id and q.provider = payment.provider and q.provider_ref = x->>'ref' and q.status = 'paid'))".exec()?
 }
 
 fn mark_contradicts(store: str, id: str, contradicts: bool) needs { sql.Db } fails { sql.Error } {
@@ -211,11 +224,13 @@ fn mark_refund_contradicts(store: str, id: str, contradicts: bool) needs { sql.D
 }
 
 /// A refund done at the provider that could not be booked: the mark and when to try again.
-fn mark_refund_unrecorded(store: str, id: str, until: str, ref: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update refund set unrecorded_at = coalesce(unrecorded_at, now()), next_at = now() + make_interval(secs => $seconds),
+/// False when the row is no longer pending: the commit did happen and only its reply was lost.
+/// The database checks that again after waiting for a commit still in flight.
+fn mark_refund_unrecorded(store: str, id: str, until: str, ref: str, seconds: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update refund set unrecorded_at = coalesce(unrecorded_at, now()), next_at = now() + make_interval(secs => $seconds),
         provider_ref = case when status = 'pending' then coalesce(nullif($ref, ''), provider_ref) else provider_ref end,
         leased_until = case when leased_until = nullif($until, '')::timestamptz then null else leased_until end
-        where store_id = $store and id = $id".exec()?
+        where store_id = $store and id = $id and status = 'pending'".exec()? == 1
 }
 
 fn clear_refund_recorded(store: str, id: str) needs { sql.Db } fails { sql.Error } {
@@ -290,7 +305,7 @@ fn keep_refund(store: str, id: str, ref: str, seconds: i64) needs { sql.Db } fai
     let _ = sql"update refund set leased_until = null, next_at = now() + make_interval(secs => $seconds),
         provider_ref = coalesce(nullif($ref, ''), provider_ref)
         where store_id = $store and id = $id and status = 'pending'".exec()?
-    let _ = sql"update refund set leased_until = null where store_id = $store and id = $id and status <> 'pending'".exec()?
+    let _ = sql"update refund set leased_until = null, next_at = now() + make_interval(secs => $seconds) where store_id = $store and id = $id and status <> 'pending'".exec()?
 }
 
 /// For a caller whose claim is gone and who heard that money moved: keeps where it is, and leaves

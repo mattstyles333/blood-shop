@@ -40,14 +40,36 @@ test "half the workers may wait, and one of one" {
     assert waiting_limit(8u64) == 4u64 && waiting_limit(9u64) == 4u64
 }
 
-test "the runner closes what is over, creates what has no reference and only looks at the rest" {
+test "the runner only creates for a waiting order, never closes by itself and only looks at the rest" {
     for has_ref in [true, false] {
-        assert payment_call(true, true, has_ref) == .Close
+        assert payment_call(true, true, has_ref) == .Look
         for over in [true, false] { assert payment_call(false, over, has_ref) == .Look }
     }
     assert payment_call(true, false, false) == .Create && payment_call(true, false, true) == .Look
     assert refund_call(true, false) == .Send && refund_call(true, true) == .Look
     assert refund_call(false, false) == .Look && refund_call(false, true) == .Look
+}
+
+test "a reading says the money is gone only when every order it was heard in is read and ended" {
+    let closed: Vec<Found> = [Found { ref: "a", said: .Closed }]
+    assert reading(["a"], closed, true) == .Gone
+    assert reading(["a"], closed, false) == .Nothing
+    assert reading(["a", "b"], closed, true) == .Nothing
+    assert reading([], closed, true) == .Nothing
+    assert reading(["a"], [Found { ref: "a", said: .Unknown }], true) == .Nothing
+    assert reading(["a"], [Found { ref: "a", said: .Captured { amount: 1i64, currency: "GBP" } }], false) == .Otherwise
+    assert reading(["a"], [Found { ref: "a", said: .Closed }, Found { ref: "b", said: .NeedsAction }], true) == .Otherwise
+}
+
+test "money is given up after an hour and three readings, not before" {
+    assert given_up(3600i64, 3i64)
+    assert !given_up(3599i64, 30i64)
+    assert !given_up(90000i64, 2i64)
+}
+
+test "a reference is ID characters only" {
+    assert is_ref("pi_3Q-abc09XYZ")
+    for bad in ["", "a b", "a,b", "a\"b", "a/b", "é"] { assert !is_ref(bad) }
 }
 
 test "refunds that all failed say nothing about a send without an answer" {

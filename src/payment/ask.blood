@@ -82,10 +82,14 @@ fn close_one(provider: str, store: str, ref: str) -> Found needs { Provider } {
 priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, started_ns: u64) -> Asked needs { sql.Db, Provider, std.sys.Clock } fails { sql.Error } {
     let provider = claim.provider.clone()
     let lag = Provider.capabilities(provider).lookup_lag_s
+    // Money was heard on this payment: nothing new may take more.
+    if claim.heard_refs.len() > 0u64 { return Asked {} }
     // Not offered any more: not marked as sent either.
     if !offered(provider, settings.mode, real_keys(settings)) { return Asked {} }
     if !send_create(claim.sent_age, lag) || !may_send(elapsed_ms(started_ns)) { return Asked {} }
-    if !mark_payment_sent(store, go.id, claim.until)? { return Asked {} }
+    // A mark that fails leaves nothing sent, so nothing is loose.
+    let marked: bool = try { mark_payment_sent(store, go.id, claim.until)? } catch { _ => return Asked { by_id: .Some(true) } }
+    if !marked { return Asked {} }
     // The mark may have waited for a lock or a connection.
     if !may_send(elapsed_ms(started_ns)) { return Asked {} }
     let method: Option<cart.types.PaymentCode> = match go.method {
@@ -143,6 +147,13 @@ priv fn look(store: str, payment_id: str, claim: PaymentClaim, force: bool) -> A
     if claim.ref.len() > 0u64 {
         if Provider.read(provider, store, claim.ref)? is .Some(f) { seen = saw(seen, f) }
     }
+    // Money marked on the row is followed into the order it was heard in.
+    for ref in claim.heard_refs.split(",") {
+        let one: str = "$ref"
+        if one.len() > 0u64 && one != claim.ref {
+            if Provider.read(provider, store, one)? is .Some(f) { seen = saw(seen, f) }
+        }
+    }
     let by_id: Option<bool> = .None
     if claim.ref.len() == 0u64 || claim.sends > 1i64 || claim.marked || force {
         try {
@@ -168,7 +179,12 @@ priv fn settle(store: str, payment_id: str, want: Want, claim: PaymentClaim, ask
     let ref: str = claim.ref.clone()
     let paid: bool = claim.status == "paid"
     let live: bool = is_live(status_of(claim.status))
-    let closing: bool = want == .Close
+    // Heard money that no order shows any more: nothing of this payment may stay payable.
+    let taken_back: bool = !paid && claim.heard_refs.len() > 0u64
+    for f in seen {
+        if f.said is Said.Captured { .. } { taken_back = false }
+    }
+    let closing: bool = want == .Close || taken_back
     let todo: Vec<str> = targets(closing, live, ref, paid, seen)
     let took: str = ""
     let until: str = claim.until.clone()

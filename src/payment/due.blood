@@ -28,7 +28,7 @@ priv struct DueRefund {
 /// Up to `limit` payments and up to `limit` refunds that need a call now, each at most once until
 /// its `next_at`. A payment: live ones; money not yet written; another order not ended; for a day
 /// after the last send, one sent more than once or never answered; for a day, one the provider
-/// contradicts. A refund: pending ones, and for a day a contradicted one. Waits for no lock and
+/// contradicts. A refund: pending ones, and for a day one sent twice or contradicted. Waits for no lock and
 /// takes no claim: a claimed row is left out.
 pub fn due(limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
     let payments = sql"update payment p set next_at = now() + make_interval(secs => $DUE_GAP_S)
@@ -45,7 +45,8 @@ pub fn due(limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
     let refunds = sql"update refund r set next_at = now() + make_interval(secs => $DUE_GAP_S)
         from (select c.id, c.store_id from refund c join payment p on p.store_id = c.store_id and p.id = c.payment_id
             where c.next_at <= now() and p.provider in ('test', 'stripe', 'revolut') and (c.leased_until is null or c.leased_until < now())
-                and (c.status = 'pending' or c.contradicts_at > now() - interval '24 hours')
+                and (c.status = 'pending' or c.contradicts_at > now() - interval '24 hours'
+                    or (c.first_sent_at < c.sent_at and c.sent_at > now() - interval '24 hours'))
             order by c.next_at limit $limit for no key update of c skip locked) d
         where r.store_id = d.store_id and r.id = d.id
         returning r.store_id, r.id, r.order_id, r.status = 'pending' as pending, r.provider_ref is not null as has_ref".query_as<DueRefund>()?

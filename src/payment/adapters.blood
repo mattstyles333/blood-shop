@@ -33,6 +33,17 @@ priv fn unpaid_there(settings: Settings, one: Found) -> Found {
     Found { ref: one.ref.clone(), said: .Unknown }
 }
 
+/// An adapter's answer is taken only with references of ID characters.
+priv fn id_only(one: Found) -> Found fails { ProviderError } {
+    if !is_ref(one.ref) { fail absent() }
+    one.clone()
+}
+
+priv fn id_only_refund(one: RefundFound) -> RefundFound fails { ProviderError } {
+    if !is_ref(one.ref) { fail absent() }
+    one.clone()
+}
+
 /// Add a provider by adding its arm to each method.
 layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.Clock, std.sys.Stdio } {
     fn capabilities(provider: str) -> Capabilities {
@@ -45,7 +56,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.
         try {
             if !offered(provider, settings.mode, real_keys(settings)) { fail absent() }
             match provider {
-                "test" => test_create(settings, ask)?,
+                "test" => id_only(test_create(settings, ask)?)?,
                 _ => fail absent(),
             }
         } catch {
@@ -56,7 +67,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.
         try {
             match provider {
                 "test" => match test_read(settings, store_id, ref)? {
-                    .Some(one) => .Some(unpaid_there(settings, one)),
+                    .Some(one) => .Some(id_only(unpaid_there(settings, one))?),
                     .None => .None,
                 },
                 _ => fail absent(),
@@ -70,7 +81,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.
             match provider {
                 "test" => {
                     let out: Vec<Found> = Vec.new()
-                    for one in test_find(settings, store_id, payment_id)? { out.push(unpaid_there(settings, one)) }
+                    for one in test_find(settings, store_id, payment_id)? { out.push(id_only(unpaid_there(settings, one))?) }
                     out
                 },
                 _ => fail absent(),
@@ -82,7 +93,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.
     fn close(provider: str, store_id: str, ref: str) -> Found fails { ProviderError } {
         try {
             match provider {
-                "test" => unpaid_there(settings, test_close(settings, store_id, ref)?),
+                "test" => id_only(unpaid_there(settings, test_close(settings, store_id, ref)?))?,
                 _ => fail absent(),
             }
         } catch {
@@ -92,7 +103,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.
     fn refund(provider: str, ask: RefundAsk) -> RefundFound fails { ProviderError } {
         try {
             match provider {
-                "test" => test_refund(settings, ask)?,
+                "test" => id_only_refund(test_refund(settings, ask)?)?,
                 _ => fail absent(),
             }
         } catch {
@@ -102,7 +113,11 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.
     fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> fails { ProviderError } {
         try {
             match provider {
-                "test" => test_read_refund(settings, store_id, payment_ref, refund_id, ref)?,
+                "test" => {
+                    let out: Vec<RefundFound> = Vec.new()
+                    for one in test_read_refund(settings, store_id, payment_ref, refund_id, ref)? { out.push(id_only_refund(one)?) }
+                    out
+                },
                 _ => fail absent(),
             }
         } catch {

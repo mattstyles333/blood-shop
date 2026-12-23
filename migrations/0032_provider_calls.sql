@@ -63,6 +63,11 @@ UPDATE payment SET sends = 1 WHERE sent_at IS NOT NULL;
 ALTER TABLE payment ADD COLUMN read_at timestamptz;
 -- Money the provider took that could not be written yet; the runner tries until it is.
 ALTER TABLE payment ADD COLUMN unrecorded_at timestamptz;
+-- What was heard of that money, `[{ref, amount, currency}]`, for the event should the provider take
+-- it back; since when readings say it has, and how many.
+ALTER TABLE payment ADD COLUMN heard jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE payment ADD COLUMN gone_at timestamptz;
+ALTER TABLE payment ADD COLUMN gone_reads integer NOT NULL DEFAULT 0;
 -- Another order at the provider for this payment has not ended.
 ALTER TABLE payment ADD COLUMN extra_open boolean NOT NULL DEFAULT false;
 -- What a create was asked with, so that a resume from elsewhere asks the same (`method` too).
@@ -84,7 +89,8 @@ UPDATE refund SET first_sent_at = sent_at WHERE sent_at IS NOT NULL;
 -- Done at the provider and not yet booked; and the same as on a payment.
 ALTER TABLE refund ADD COLUMN unrecorded_at timestamptz;
 ALTER TABLE refund ADD COLUMN contradicts_at timestamptz;
-CREATE INDEX refund_contradicts_idx ON refund (next_at) WHERE contradicts_at IS NOT NULL;
+-- Query: what `payment.due` finds beyond the pending ones: contradicted, or sent twice.
+CREATE INDEX refund_search_idx ON refund (next_at) WHERE contradicts_at IS NOT NULL OR first_sent_at < sent_at;
 
 -- One payment row for each order at a provider (`manual` references are what staff typed). No code before this migration could reach a
 -- provider, so a filled database holds no reference twice. Should one do, building the index

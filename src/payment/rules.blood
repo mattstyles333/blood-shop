@@ -79,11 +79,11 @@ pub fn waiting_limit(workers: u64) -> u64 {
     workers / 2u64
 }
 
-/// What the runner does with a payment it was handed: close a live one whose order is over, make
-/// the order of a live one that has no reference (`Look` never creates), else look.
+/// What the runner does with a payment it was handed: make the order of a live one that has no
+/// reference (`Look` never creates) while its order waits, else look. Never `Close`: what `due`
+/// read may be old (a hold released meanwhile), and a look closes by itself what is still over.
 pub fn payment_call(live: bool, over: bool, has_ref: bool) -> Want {
-    if live && over { return .Close }
-    if live && !has_ref { return .Create }
+    if live && !has_ref && !over { return .Create }
     .Look
 }
 
@@ -98,6 +98,56 @@ pub fn refund_call(pending: bool, has_ref: bool) -> RefundWant {
 pub fn too_soon_to_fail(has_ref: bool, since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
     let .Some(age) = since_sent_s else { return false }
     !has_ref && (age < REFUND_RESEND_S || age < seen_after(lookup_lag_s))
+}
+
+/// What one reading says about money that was heard and never written.
+@derive(Copy, Eq)
+pub enum Reading {
+    /// The provider has taken it back.
+    Gone,
+    /// The provider holds it, or can still take it: the count starts again.
+    Otherwise,
+    /// The provider could not be read whole: counts as nothing.
+    Nothing,
+}
+
+/// `heard`: the orders the money was heard in. `seen`: every order read now, without those a
+/// `paid` row stands for. `listed`: the list by our ID answered.
+pub fn reading(heard: Vec<str>, seen: Vec<Found>, listed: bool) -> Reading {
+    for f in seen {
+        if f.said is Said.Captured { .. } || is_open(f.said) { return .Otherwise }
+    }
+    if !listed || heard.len() == 0u64 { return .Nothing }
+    for f in seen {
+        if f.said is Said.Unknown { return .Nothing }
+    }
+    for ref in heard {
+        let found = false
+        for f in seen {
+            if f.ref == ref { found = true }
+        }
+        if !found { return .Nothing }
+    }
+    .Gone
+}
+
+/// Whether the money is given up: `since_s` after the first reading that said it was gone, with
+/// `reads` of them and none in between that said otherwise.
+pub fn given_up(since_s: i64, reads: i64) -> bool {
+    since_s >= GONE_AFTER_S && reads >= GONE_READS
+}
+
+/// Whether a provider's reference is made of ID characters only. No other is taken from an adapter:
+/// references go into logs, events and lists.
+pub fn is_ref(text: str) -> bool {
+    let len = text.len()
+    if len == 0u64 || len > 255u64 { return false }
+    for i in 0u64..len {
+        let b = text.byte(i)
+        let id: bool = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8
+        if !id { return false }
+    }
+    true
 }
 
 /// The `error_code` column's word for a failure.
