@@ -897,6 +897,16 @@ export interface Shop {
      */
     ship(id: string, body: ShipInput, options?: CallOptions): Promise<Order>;
     /**
+     * Says a parcel has arrived, and tells the buyer. Saying it again changes nothing.
+     *
+     * `POST /v1/admin/orders/{id}/shipments/{shipment}/deliver`. Needs the secret key.
+     * @param id the order.
+     * @param shipment the parcel, `shipments[].id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    deliver(id: string, shipment: string, options?: CallOptions): Promise<Order>;
+    /**
      * Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
      *
      * `POST /v1/admin/orders/{id}/intake`. Needs the secret key.
@@ -2544,6 +2554,17 @@ export interface Shop {
   };
   documents: {
     /**
+     * The document as a PDF, or with `Accept: text/html` as a page to print. The holder of the
+     * order's `Order-Token`, its customer and members of its company may read it, as `orders.get`.
+     *
+     * `GET /v1/orders/{id}/documents/{document}`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * @param document the document's ID, from the order's `documents`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    get(id: string, document: string, options?: CallOptions): Promise<Response>;
+    /**
      * Invoices and credit notes, newest first. Days are of the store's time zone.
      *
      * `GET /v1/admin/documents`. Needs the secret key.
@@ -2811,6 +2832,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
+    deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment}/deliver","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
     answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
     waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},
@@ -3010,6 +3032,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     size: {"method":"GET","path":"/media/{store}/{key}/{name}/{width}","response":"raw"},
   },
   documents: {
+    get: {"method":"GET","path":"/v1/orders/{id}/documents/{document}","tokens":["order","customer"],"needs":[["order"],["customer"]],"response":"raw"},
     list: {"method":"GET","path":"/v1/admin/documents","query":true},
     list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
     issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},

@@ -121,6 +121,17 @@ pub fn keep_session(v: Visit, token: str) needs { sql.Db } fails { sql.Error } {
         where store_id = ${v.store_id} and id = ${v.id}".exec()?
 }
 
+/// The order's page on the storefront itself, when the storefront says it has one
+/// (`settings.order_page`). A guest's link holds the order token, as the mail's does.
+pub fn own_order_page(secret: str, v: Visit) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql"select rtrim(urls[1], '/') from storefront where store_id = ${v.store_id} and id = ${v.storefront_id}
+            and settings->>'order_page' = 'own' and coalesce(urls[1], '') <> ''".scalar_opt<str>()?
+    let .Some(url) = held else { return .None }
+    let guest = sql"select count(*) from orders where store_id = ${v.store_id} and id = ${v.order_id} and customer_id is null".scalar<i64>()?
+    let token: str = if guest > 0i64 { "#token=${order_token(secret, v.order_id)?}" } else { "" }
+    .Some("$url/orders/${v.order_id}$token")
+}
+
 /// An `Idempotency-Key` that is the same for the same press, so pressing twice places one order.
 /// A reopen or an expiry leaves the cart's version alone, so the key also counts the cart's
 /// cancelled orders: a press after either must not get the cancelled one back.

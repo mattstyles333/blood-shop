@@ -74,6 +74,27 @@ pub fn page_field(methods: Vec<cart.types.PaymentMethod>) -> Option<str> {
     page_way(methods).map({ move c => code_of(c) })
 }
 
+/// With the `test` provider the shopper chooses how the payment ends. Nothing is drawn for a real
+/// one. `chosen`: what was sent before, `paid` at first.
+pub fn test_choice(lang: cart.words.Lang, methods: Vec<cart.types.PaymentMethod>) -> Option<cart.html.Html> {
+    let asked: bool = false
+    for m in methods {
+        if m.provider == .Some("test") { asked = true }
+    }
+    if !asked { return .None }
+    let out: Vec<cart.html.Html> = [
+        cart.html.el("legend", [], [cart.html.text(cart.words.word(lang, .TestH))]),
+        cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .TestNote))]),
+    ]
+    let ends: Vec<(str, cart.words.Key)> = [("paid", .TestPaid), ("declined", .TestDeclined), ("redirect", .TestBank), ("timeout", .TestSilent)]
+    for (value, key) in ends {
+        let attrs: Vec<cart.html.Attr> = [cart.html.attr("type", "radio"), cart.html.attr("name", "test_outcome"), cart.html.attr("value", value.clone())]
+        if value == "paid" { attrs.push(cart.html.flag("checked")) }
+        out.push(cart.html.el("label", [], [cart.html.el("input", attrs, []), cart.html.text(cart.words.word(lang, key))]))
+    }
+    .Some(cart.html.el("fieldset", [cart.html.attr("class", "testpay")], out))
+}
+
 /// Whether the total is more than this buyer may order on account.
 priv fn over_limit(c: cart.types.Cart) -> bool {
     let .Some(company) = c.company else { return false }
@@ -136,6 +157,7 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
     } else if offers(c.payment_methods, .Invoice) {
         out.push(recap(lang, cart_sums(c)))
         out.push(place(lang, cart.words.word(lang, .PlaceAccount), .Invoice, .Go))
+        if test_choice(lang, c.payment_methods) is .Some(choice) { out.push(choice) }
         if offers(c.payment_methods, .Card) || offers(c.payment_methods, .Page) {
             let now: str = cart.words.word(lang, .PayNow)
             if page_way(c.payment_methods) is .Some(page) {
@@ -151,6 +173,7 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
         }
     } else {
         let widget: bool = has_fields(c.payment_methods)
+        if test_choice(lang, c.payment_methods) is .Some(choice) { out.push(choice) }
         if widget {
             out.push(cart.html.el("noscript", [], [
                 recap(lang, cart_sums(c)),
