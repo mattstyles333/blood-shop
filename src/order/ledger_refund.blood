@@ -58,8 +58,9 @@ priv fn unmarked_left(store: str, order: str, currency: str) -> i64 needs { sql.
 }
 
 /// Why goods never come from a late payment, and what to do instead.
-priv fn not_for_goods(late: str) -> str {
-    "Late payment $late is not for goods: keep it or send it back first, or `to: account` without `payment_id`."
+priv fn not_for_goods(late: str, to: str = "") -> str {
+    let instead: str = if to == "store_credit" || to == "account" { "leave `payment_id` out" } else { "`to: account` without `payment_id`" }
+    "Late payment $late is not for goods: keep it or send it back first, or $instead."
 }
 
 /// The late payments that still hold money, as a refusal names them, in one currency or with "" in
@@ -181,7 +182,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         let named = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
             and id = ${ask.payment_id} and late)".scalar<bool>()?
         if named {
-            let text = not_for_goods(ask.payment_id)
+            let text = not_for_goods(ask.payment_id, ask.to)
             fail kit.refuse("invalid_state", text)
         }
     }
