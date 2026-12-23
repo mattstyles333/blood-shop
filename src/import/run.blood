@@ -42,6 +42,7 @@ priv fn put_of(table: Table, resource: str) -> Option<Put> {
 priv struct Outcome {
     status: str,
     problem: str,
+    warnings: str,
     again: bool,
     /// Why the whole import must stop.
     stop: str,
@@ -52,7 +53,7 @@ priv struct Outcome {
 }
 
 priv fn outcome(status: str, problem: str) -> Outcome {
-    Outcome { status: status.clone(), problem: problem.clone(), again: false, stop: "", later: false, busy: false }
+    Outcome { status: status.clone(), problem: problem.clone(), warnings: "", again: false, stop: "", later: false, busy: false }
 }
 
 priv fn refused(why: str) -> Outcome {
@@ -99,10 +100,9 @@ priv fn seen(put: Put, row: Row, tx: u64) -> Option<str> needs { kit.Operations 
 }
 
 /// Runs one line under `tx`; a line that changes nothing is taken back.
-priv fn run_line(table: Table, row: Row, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
-    let .Some(put) = put_of(table, row.resource) else {
-        return refused("No admin PUT is named `${row.resource}`.")
-    }
+priv fn run_line(table: Table, store: str, row: Row, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
+    if row.resource == "stock" { return stock_row(table, store, row, tx)? }
+    let .Some(put) = put_of(table, row.resource) else { return not_a_put(table, row.resource) }
     provide { sql.InTx(tx) } { mark_line()? }
     let before: Option<str> = seen(put, row, tx)
     let bytes: [u8] = row.body
@@ -121,6 +121,66 @@ priv fn run_line(table: Table, row: Row, tx: u64) -> Outcome needs { sql.Db, kit
     provide { sql.InTx(tx) } {
         if same { undo_line()? } else { keep_line()? }
     }
+    if same { return outcome("unchanged", "") }
+    let o = outcome("written", "")
+    o.warnings = warnings_of(reply.body)
+    o
+}
+
+priv fn not_a_put(table: Table, resource: str) -> Outcome {
+    let ops: Vec<(str, str)> = []
+    for op in table.operations { ops.push((op.method.clone(), op.path.clone())) }
+    let calls = instead(ops, resource)
+    let (detail, fix) = if calls.len() == 0u64 {
+        ("`$resource` is not something a file can set.", "A line's `put` names an admin PUT of /openapi.json, or `stock`.")
+    } else {
+        let listed: str = ""
+        for i in 0u64..calls.len() {
+            if i > 0u64 { listed.push(", ") }
+            listed.push(calls[i])
+        }
+        ("`$resource` is not set with a PUT, so a file cannot do it.", "Call it yourself: $listed.")
+    }
+    outcome("failed", "{\"code\":\"invalid_input\",\"detail\":${std.json.encode(detail)},\"fix\":${std.json.encode(fix)}}")
+}
+
+/// A `stock` line is its own `POST /stock`, under the lock that call takes, taken first: nothing
+/// ships between seeing what is on the shelf and setting it.
+priv fn stock_row(table: Table, store: str, row: Row, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let post: str = ""
+    for op in table.operations {
+        if op.method == "POST" && op.path == "/v1/admin/stock" { post = op.id.clone() }
+    }
+    let line = match stock_line(row.key, row.body) {
+        .Ok(line) => line,
+        .Err(why) => return refused(why),
+    }
+    provide { sql.InTx(tx) } { mark_line()? }
+    // The shelf's count before, when this level is already kept.
+    let held: Option<str> = provide { sql.InTx(tx) } {
+        match (stock.find_variant(store, line.sku)?, stock.find_location_id(store, line.location)?) {
+            (.Some(variant_id), .Some(location_id)) => {
+                let at = stock.StockTarget { variant_id: variant_id.clone(), location_id: location_id.clone() }
+                let kept = stock.level_of(store, at)?.is_some()
+                let now = stock.lock_level(store, at)?
+                if kept { .Some("$now") } else { .None }
+            },
+            _ => .None,
+        }
+    }
+    let bytes: [u8] = line.body
+    let reply = kit.Operations.run(kit.Call { operation: post, params: [], query: [], body: bytes.to_vec() }, kit.Txn.Inside { tx })
+    if reply.status >= 400u16 {
+        if !reply.retry { provide { sql.InTx(tx) } { undo_line()? } }
+        return of_reply(reply)
+    }
+    let same: bool = match held {
+        .Some(was) => number_of(reply.body, "on_hand") == was,
+        .None => false,
+    }
+    provide { sql.InTx(tx) } {
+        if same { undo_line()? } else { keep_line()? }
+    }
     outcome(if same { "unchanged" } else { "written" }, "")
 }
 
@@ -134,12 +194,12 @@ priv fn step(table: Table, job: Job, tx: u64) -> (bool, Outcome) needs { sql.Db,
     let out: Outcome = if row.starts > MAX_STARTS && !job.dry_run {
         refused("The server stopped each time it ran this line.")
     } else {
-        run_line(table, row, tx)?
+        run_line(table, job.store_id, row, tx)?
     }
     // What the database still cannot do the third time is the line's result.
     if out.later && !job.dry_run && row.starts >= MAX_STARTS { out.later = false }
     if !out.busy && !out.later && out.stop.len() == 0u64 {
-        provide { sql.InTx(tx) } { settle_row(job.id, row.line, out.status, out.problem, out.again)? }
+        provide { sql.InTx(tx) } { settle_row(job.id, row.line, out.status, out.problem, out.warnings, out.again)? }
     }
     (true, move out)
 }
@@ -161,7 +221,7 @@ priv fn finish(job: Job, reason: str) needs { sql.Db, sql.pg.Pg, std.sys.Stdio }
 
 priv fn announce(job: Job) needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
     let .Some(import) = find(job.store_id, job.id)? else { return }
-    let data = "{\"status\":${std.json.encode(import.status)},\"dry_run\":${import.dry_run},\"rows\":${import.rows},\"written\":${import.written},\"unchanged\":${import.unchanged},\"failed\":${import.failed}}"
+    let data = "{\"status\":${std.json.encode(import.status)},\"dry_run\":${import.dry_run},\"rows\":${import.rows},\"written\":${import.written},\"unchanged\":${import.unchanged},\"failed\":${import.failed},\"warned\":${import.warned}}"
     if import.dry_run { return }
     let who = kit.Caller { store_id: .Some(job.store_id.clone()) }
     provide { kit.Request(who, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } {

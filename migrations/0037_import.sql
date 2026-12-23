@@ -12,6 +12,7 @@ CREATE TABLE import (
     lines bigint NOT NULL DEFAULT 0,
     written bigint NOT NULL DEFAULT 0,
     unchanged bigint NOT NULL DEFAULT 0,
+    warned bigint NOT NULL DEFAULT 0,
     failed bigint NOT NULL DEFAULT 0,
     -- A dry run is one transaction: how often it was begun.
     starts integer NOT NULL DEFAULT 0,
@@ -45,6 +46,8 @@ CREATE TABLE import_row (
     again boolean NOT NULL DEFAULT false,
     -- The problem body, as its own PUT answered it.
     problem text,
+    -- The `warnings` of the line's reply, a JSON array.
+    warnings text,
     needs_line bigint,
     CONSTRAINT import_row_pkey PRIMARY KEY (import_id, line)
 );

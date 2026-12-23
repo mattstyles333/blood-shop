@@ -1273,3 +1273,8 @@ imported at once. The key fills the path's parameters (cut at `/`), `locale` the
 A line whose resource reads the same before and after is rolled back and counts as `unchanged`.
 A dry run is one transaction, rolled back at the end: while it runs, writes of that store that
 need the same locks wait.
+
+Lines are worked in file order (after the order of `ORDER`); where nothing else orders a list,
+that is the order shown. A `stock` line is `POST /stock` under the level's lock, `unchanged` when
+`on_hand` already is that. Other resources without a `PUT` fail with the call to use. The
+`warnings` of a written line's reply are kept on its result; an `unchanged` line has none.

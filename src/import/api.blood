@@ -7,7 +7,10 @@ namespace imports
 @http.api(prefix: "/v1/admin", summary: "Imports")
 pub service Api {
     /// Takes a file of up to 50 MB, one `{"put":"products","key":"..","body":{..}}` a line, and
-    /// runs each line as that resource's own `PUT`, in any order. Poll the answer's import.
+    /// runs each line as that resource's own `PUT`, in any order. A `stock` line, keyed
+    /// `sku@location` with the body of `POST /stock`, sets `on_hand` when it differs. Lines are
+    /// worked in file order; where nothing else orders a list, that is the order shown. Poll the
+    /// answer's import.
     /// Refuses: conflict, invalid_input, payload_too_large, unavailable.
     /// - `dry_run`: run every line and take it back: nothing is written.
     /// - `wait`: hold the answer until the import ends or these seconds (1 to 20) are over.
@@ -28,9 +31,11 @@ pub service Api {
     @http.get(path: "/imports/{id}")
     fn imports_get(id: str) -> Import fails { http.Answered }
 
-    /// What each line that has run came to, by line. Kept for 30 days.
+    /// What each line that has run came to, by line. Kept for 30 days. A line that changes nothing
+    /// is `unchanged` and records no warnings: sending a file again does not settle the earlier
+    /// ones.
     /// - `id`: the import's ID.
-    /// - `status`: only `written`, `unchanged` or `failed`.
+    /// - `status`: only `written`, `unchanged`, `failed`, or `warned`: written with warnings.
     /// - `limit`: page size, 1 to 100, default 20.
     /// - `cursor`: `page.next_cursor` of the page before.
     @http.get(path: "/imports/{id}/results")
@@ -57,6 +62,8 @@ pub struct Import {
     /// Lines the store already held, and lines a later one replaces.
     pub unchanged: i64,
     pub failed: i64,
+    /// Written lines whose reply carried warnings.
+    pub warned: i64,
     /// Why it stopped by itself.
     pub reason: Option<str>,
     @kit.Shape(example: "2026-12-23T10:00:00Z", format: "date-time")
@@ -74,6 +81,9 @@ pub struct ImportResult {
     pub key: str,
     /// `written`, `unchanged` or `failed`.
     pub status: str,
+    /// What the line's reply warned of, as the reply gives it: saved, though perhaps not as a
+    /// shopper will see it. None on an `unchanged` line.
+    pub warnings: Vec<kit.Json>,
     /// The problem body the line's own `PUT` answered.
     pub problem: Option<kit.Json>,
     /// The failed line this one needs, when that is why it failed.
