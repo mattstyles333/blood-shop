@@ -252,7 +252,17 @@ fn request_return(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.O
             if n > 0i64 { lines.push(object([("line_id", text(name.replace("return.", ""))), ("quantity", "$n")])) }
         }
     }
-    let body: str = object([("lines", listed(lines)), ("reason", text(value(form, "reason").trim().clone()))])
+    let swaps: Vec<str> = []
+    for (name, v) in form {
+        if !name.starts_with("swap.") || v.is_empty() { continue }
+        let line: str = name.replace("swap.", "return.")
+        if number(value(form, line)) is .Some(n) {
+            if n > 0i64 { swaps.push(object([("variant", text(v.clone())), ("quantity", "$n")])) }
+        }
+    }
+    let fields: Vec<(str, str)> = [("lines", listed(lines)), ("reason", text(value(form, "reason").trim().clone()))]
+    if !swaps.is_empty() { fields.push(("replace_with", listed(swaps))) }
+    let body: str = object(fields)
     let reply = call(d, "orders.request_return", [("id", d.v.order_id.clone())], body, .None)
     if ok(reply) { return to_order(d) }
     order(d, refused_with(reply, form), reply.status)?

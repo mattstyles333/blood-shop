@@ -236,6 +236,25 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             }
         }
     }
+    if sees && out.returns.len() > 0u64 {
+        let swapped = exchange_sums(store, out.id)?
+        for r in mut out.returns {
+            for x in swapped {
+                if x.id != r.id { continue }
+                let more: i64 = x.value - x.back
+                r.exchange = .Some(cart.types.Exchange {
+                    back: kit.money(x.back, head.currency, locale), value: kit.money(x.value, head.currency, locale),
+                    to_pay: if more > 0 { .Some(kit.money(more, head.currency, locale)) } else { .None },
+                    to_refund: if more < 0 { .Some(kit.money(0 - more, head.currency, locale)) } else { .None },
+                })
+            }
+        }
+    }
+    if out.status == .Confirmed || out.status == .Completed {
+        for line in mut out.lines {
+            if (line.shipped ?? 0i64) > (line.returned ?? 0i64) { line.swaps = swaps_of(store, line.id)? }
+        }
+    }
     out.documents = document.documents_of(store, out.id, zone, locale, sees)?
     out.intakes = decoded<Vec<cart.types.Intake>>(hanging.intakes)?
     if hanging.payment is .Some(text) {
@@ -345,4 +364,15 @@ pub fn my_order_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) ->
     } catch {
         e => fail kit.db_error(e),
     }
+}
+
+/// The other variants of a line's product, to ask for in exchange.
+priv fn swaps_of(store: str, line: str) -> Vec<cart.types.Swap> needs { sql.Db } fails { sql.Error } {
+    let text = sql"select coalesce(jsonb_agg(jsonb_build_object('variant', v.id, 'title', coalesce(nullif(v.title, ''), p.title))
+                order by v.position, v.id), '[]')::text
+        from order_line l join variant had on had.store_id = l.store_id and had.id = l.variant_id
+            join variant v on v.store_id = had.store_id and v.product_id = had.product_id and v.id <> had.id and v.status = 'active'
+            join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
+        where l.store_id = $store and l.id = $line and l.configuration is null".scalar<str>()?
+    try { std.json.decode<Vec<cart.types.Swap>>(text)? } catch { _ => fail sql.Error.Decode }
 }

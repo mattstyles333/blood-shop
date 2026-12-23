@@ -464,6 +464,10 @@ pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) 
         Loaded.Ready(Facts.Order { told }, to) => {
             let held = told.clone()
             held.message = said
+            for x in exchanged(store, id)? {
+                held.instead = x.items.split("\n")
+                if !back && x.to_pay > 0 { held.to_pay = .Some((x.to_pay, x.currency.clone())) }
+            }
             Loaded.Ready(Facts.Order { told: held }, to)
         },
         other => other,
@@ -496,4 +500,19 @@ pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> 
             join orders o on o.store_id = l.store_id and o.id = l.order_id
         where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
     news(store, r.clone(), .Delivered, rows, address, secret)?
+}
+
+@derive(sql.Row)
+priv struct Exchanged {
+    items: str,
+    to_pay: i64,
+    currency: str,
+}
+
+/// What an approved exchange sends out, a line each, and what is left to pay for it.
+priv fn exchanged(store: str, id: str) -> Vec<Exchanged> needs { sql.Db } fails { sql.Error } {
+    sql"select (select string_agg((i ->> 'quantity') || ' × ' || (i ->> 'title'), chr(10)) from jsonb_array_elements(r.replace_with) i) as items,
+            greatest((r.exchange ->> 'value')::bigint - (r.exchange ->> 'back')::bigint, 0)::bigint as to_pay, o.currency
+        from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
+        where r.store_id = $store and r.id = $id and r.exchange is not null".query_as<Exchanged>()?
 }
