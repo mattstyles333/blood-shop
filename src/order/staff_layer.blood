@@ -20,6 +20,34 @@ priv enum Act {
     Waive,
 }
 
+/// `orders.change`: the change is made under a savepoint, which a dry run takes back.
+priv fn changed(store: str, order: str, input: ChangeInput) -> OrderChange needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let made = kit.replay()
+    try {
+        if made is .Some(id) && id != "dry_run" {
+            let change = change_made(store, id)?
+            return OrderChange { dry_run: false, change, order: staff_order(store, order)? }
+        }
+        let _ = sql"savepoint change_try".exec()?
+        let (id, change) = change_order(store, order, input)?
+        let after = staff_order(store, order)?
+        if input.dry_run {
+            let _ = sql"rollback to savepoint change_try".exec()?
+            // Nothing was made: a repeat of the key works the answer out again.
+            kit.Ctx.made("dry_run")
+        } else {
+            kit.Ctx.made(id)
+        }
+        OrderChange { dry_run: input.dry_run, change, order: move after }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        engine.BadMoneyInput {} => fail kit.refuse("invalid_input", "The sums of this order cannot be worked out."),
+        std.Overflow {} => fail kit.refuse("invalid_input", "Those amounts are too large."),
+        files.MoveRefused { reason } => fail files.move_answer(files.MoveRefused { reason }),
+        e => fail kit.db_error(e),
+    }
+}
+
 priv fn run(store: str, order: str, act: Act) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge, engine.TaxRateMissing, std.Overflow } {
     match act {
         .Confirm(input) => confirm_order(store, order, input)?,
@@ -57,6 +85,11 @@ pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, 
     fn orders_admin_get(id: str) -> StaffOrder fails { http.Answered } {
         let store = kit.need_scope("read")?
         staff_order(store, id)?
+    }
+
+    fn orders_change(id: str, input: ChangeInput) -> OrderChange fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        changed(store, id, input)?
     }
 
     fn orders_confirm(id: str, input: ConfirmInput) -> StaffOrder fails { http.Answered } {

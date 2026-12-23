@@ -11,6 +11,7 @@ priv struct About {
     settings: str,
     skipped: bool,
     ledger: i64,
+    delivery_more: i64,
 }
 
 @derive(sql.Row)
@@ -99,7 +100,7 @@ priv fn facts_of(store: str, order: str, about: About, by_shipment: bool) -> Fac
     let rate = delivery_rate(delivery, about.delivery_tax, names.clone())
     Facts {
         lines, delivery, delivery_tax: about.delivery_tax, delivery_rate: rate, tax_names: names,
-        ledger: about.ledger, by_shipment, shipments,
+        ledger: about.ledger, delivery_more: about.delivery_more, by_shipment, shipments,
     }
 }
 
@@ -118,7 +119,7 @@ priv fn write_doc(store: str, order: str, doc: Doc, names: Vec<(i64, str)>, corr
     let shipment: str = doc.shipment.clone() ?? ""
     let number = next_number(store, kind)?
     sql"insert into invoice (store_id, storefront_id, order_id, kind, series, number, corrects_id, refund_id, shipment_id,
-            supplied_at, due_at, currency, net, tax, gross, taxes, lines, seller, buyer, tax_note, locale)
+            supplied_at, due_at, currency, net, tax, gross, taxes, lines, seller, buyer, tax_note, locale, supplement)
         select o.store_id, o.storefront_id, o.id, $kind, $series, $number, nullif($corrects, ''),
             case when $kind = 'credit_note' then (select r.id from refund r where r.store_id = o.store_id and r.order_id = o.id
                 and r.note > 0 and r.created_at = now() and not exists (select 1 from invoice i where i.store_id = r.store_id
@@ -136,7 +137,9 @@ priv fn write_doc(store: str, order: str, doc: Doc, names: Vec<(i64, str)>, corr
                 'address', coalesce(o.billing_address, o.shipping_address),
                 'company', c.name, 'vat_number', c.vat_number, 'registration_number', c.registration_number,
                 'po_number', o.po_number, 'order_number', o.number)),
-            case when o.tax_exempt then 'tax_exempt' end, o.locale
+            case when o.tax_exempt then 'tax_exempt' end, o.locale,
+            $kind = 'invoice' and $shipment = '' and exists (select 1 from invoice x where x.store_id = o.store_id
+                and x.order_id = o.id and x.kind = 'invoice' and x.shipment_id is null)
         from orders o left join company c on c.store_id = o.store_id and c.id = o.company_id
         where o.store_id = $store and o.id = $order
         returning id".scalar<str>()?
@@ -149,7 +152,10 @@ pub fn issue_due(store: str, order: str) needs { sql.Db } fails { sql.Error } {
             o.tax_inclusive as inclusive, coalesce(s.settings->'invoices', '{}')::text as settings,
             exists (select 1 from invoice_skip k where k.store_id = o.store_id and k.order_id = o.id) as skipped,
             coalesce((select sum(case m.kind when 'charge' then m.amount when 'credit_note' then -m.amount else 0 end)
-                from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency), 0)::bigint as ledger
+                from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency), 0)::bigint as ledger,
+            coalesce((select sum(greatest((c.summary->>'delivery_after')::bigint - (c.summary->>'delivery_before')::bigint, 0))
+                from order_change c where c.store_id = o.store_id and c.order_id = o.id and c.created_at > (select min(i.issued_at)
+                    from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice')), 0)::bigint as delivery_more
         from orders o join store s on s.id = o.store_id where o.store_id = $store and o.id = $order".query_opt<About>()?
     let .Some(about) = found else { return }
     let settings = settings_of(about.settings)

@@ -58,7 +58,7 @@ fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } f
             (select to_char(o.payment_due_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from orders o
                 where o.store_id = payment.store_id and o.id = payment.order_id) as due_at,
             floor(extract(epoch from now() - created_at))::bigint as age_s,
-            (select o.status <> 'pending_payment' or o.hold is not null from orders o
+            (select (o.status <> 'pending_payment' and not (o.status = 'confirmed' and o.terms_due_at is null and exists (select 1 from order_change x where x.store_id = o.store_id and x.order_id = o.id))) or o.hold is not null from orders o
                 where o.store_id = payment.store_id and o.id = payment.order_id) as over,
             coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome,
             coalesce((select string_agg(x->>'ref', ',') from jsonb_array_elements(heard) x), '') as heard_refs".query_opt<PaymentClaim>()?
@@ -73,7 +73,7 @@ fn look_payment(store: str, id: str, force: bool) -> Option<(PaymentClaim, bool)
             floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
             (unrecorded_at is not null or extra_open) as marked, null::text as due_at,
             floor(extract(epoch from now() - created_at))::bigint as age_s,
-            (select o.status <> 'pending_payment' or o.hold is not null from orders o
+            (select (o.status <> 'pending_payment' and not (o.status = 'confirmed' and o.terms_due_at is null and exists (select 1 from order_change x where x.store_id = o.store_id and x.order_id = o.id))) or o.hold is not null from orders o
                 where o.store_id = payment.store_id and o.id = payment.order_id) as over,
             coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome,
             coalesce((select string_agg(x->>'ref', ',') from jsonb_array_elements(heard) x), '') as heard_refs

@@ -92,11 +92,12 @@ priv fn paid_first(tx: u64, store: str, order: str, amount: i64) -> Result<payme
             kit.Ctx.made(order)
             let o = lock_rows(store, order)?
             let live = live_of(store, order)?
+            let awaits: bool = awaits_money(store, order, o)?
             // Refused before anything is closed.
             if amount <= 0 { fail kit.refuse("invalid_input", "Say an amount above 0.") }
             // Nothing is marked until the live payment is closed: no record before that.
-            kit.Ctx.hold_audit(o.status == "pending_payment" && live != "")
-            if o.status == "pending_payment" && live != "" {
+            kit.Ctx.hold_audit(awaits && live != "")
+            if awaits && live != "" {
                 .Ok(.Call(payment.Go { id: live }))
             } else {
                 let _ = flow_mark_paid(store, order, amount)?
@@ -115,7 +116,7 @@ priv fn paid_after(tx: u64, store: str, order: str, amount: i64, verdict: paymen
             heard(store, order, verdict)?
             let o = lock_rows(store, order)?
             // The close found money: keep it and record nothing beside it.
-            if o.status != "pending_payment" { return .Ok("moved") }
+            if !awaits_money(store, order, o)? { return .Ok("moved") }
             if !payment.settled(store, order)? { return .Ok("unsettled") }
             let _ = flow_mark_paid(store, order, amount)?
             kit.Ctx.hold_audit(false)
