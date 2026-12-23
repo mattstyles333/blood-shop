@@ -193,6 +193,11 @@ A revoked key is refused by every server from its next request on; a request alr
 finishes. Revoking the last secret key is allowed: the reply says so and how to make another. A
 revoked key stays in the list. `used` is noted to the minute.
 
+**After loading a shop** (a seed, a migration from another system, a big import), run
+`psql "$DATABASE_URL" -c ANALYZE`. Until PostgreSQL has statistics for the new rows, which
+autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
+answer 503.
+
 ## Upgrade
 
 ```sh
