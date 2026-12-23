@@ -1511,6 +1511,7 @@ export interface ProductInput {
    */
   storefronts?: string[] | null;
   options?: OptionInput[];
+  /** At most 2000. */
   variants?: VariantInput[];
   media?: MediaInput[];
 }
