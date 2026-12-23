@@ -29,8 +29,91 @@ priv fn items(rows: Vec<ItemRow>) -> Vec<Item> {
     out
 }
 
+/// The order's page on its storefront. A guest has no account to sign in to, so their link holds
+/// the order token, after `#` so that no server or log sees it (as `/cart.js` links it). `secret`
+/// is the server's token secret; empty for a preview, which gets no token.
+fn page_of(store: str, order: str, secret: str) -> str needs { sql.Db } fails { sql.Error } {
+    let token: str = sql"select case when customer_id is null and $secret <> ''
+            then '#token=ot_' || encode(hmac(id, $secret, 'sha256'), 'hex') else '' end
+        from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
+    "/orders/$order$token"
+}
+
+@derive(sql.Row)
+priv struct Placed {
+    number: str,
+    currency: str,
+    tax_included: bool,
+    subtotal: i64,
+    discount: i64,
+    delivery: i64,
+    tax: i64,
+    total: i64,
+    credit_used: i64,
+    paid: i64,
+    due: i64,
+}
+
+@derive(sql.Row)
+priv struct SoldRow {
+    title: str,
+    variant_title: Option<str>,
+    picture: Option<str>,
+    quantity: i64,
+    total: i64,
+}
+
+@derive(sql.Row)
+priv struct TextRow {
+    text: str,
+}
+
+/// An order as it was placed. Stale once it is cancelled.
+pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select coalesce(o.number::text, '') as number, o.currency, o.tax_inclusive as tax_included, o.subtotal,
+            o.discount_total as discount, o.shipping_total as delivery, o.tax_total as tax, o.total,
+            (select coalesce(sum(p.amount), 0)::bigint from payment p where p.store_id = o.store_id and p.order_id = o.id
+                and p.provider = 'store_credit') as credit_used,
+            (select coalesce(sum(m.amount), 0)::bigint from money_entry m left join payment p on p.store_id = m.store_id and p.id = m.payment_id
+                where m.store_id = o.store_id and m.order_id = o.id and m.kind = 'payment' and m.currency = o.currency
+                    and p.provider is distinct from 'store_credit') as paid,
+            (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint
+                from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency) as due
+        from orders o where o.store_id = $store and o.id = $order and o.status <> 'cancelled'".query_opt<Placed>()?
+    let .Some(o) = found else { return Loaded.Stale }
+    let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity, total
+        from order_line where store_id = $store and order_id = $order order by position, id".query_as<SoldRow>()?
+    let lines: Vec<Item> = []
+    for r in sold {
+        let details: Vec<str> = []
+        if r.variant_title is .Some(v) { details.push(v.clone()) }
+        lines.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone() })
+    }
+    let to = sql"select v.part as text from orders o cross join lateral (values
+            (1, concat_ws(' ', o.shipping_address ->> 'first_name', o.shipping_address ->> 'last_name')),
+            (2, o.shipping_address ->> 'company'), (3, o.shipping_address ->> 'line1'), (4, o.shipping_address ->> 'line2'),
+            (5, concat_ws(' ', o.shipping_address ->> 'city', o.shipping_address ->> 'postcode')),
+            (6, o.shipping_address ->> 'country')) v(at, part)
+        where o.store_id = $store and o.id = $order and o.shipping_address is not null and coalesce(v.part, '') <> ''
+        order by v.at".query_as<TextRow>()?
+    let ship_to: Vec<str> = []
+    for r in to { ship_to.push(r.text.clone()) }
+    let sums = Sums {
+        subtotal: .Some(o.subtotal),
+        discount: if o.discount > 0 { .Some(o.discount) } else { .None },
+        delivery: if ship_to.len() > 0u64 { .Some(o.delivery) } else { .None },
+        tax: if o.tax > 0 { .Some(o.tax) } else { .None },
+        tax_included: o.tax_included,
+        total: o.total,
+    }
+    Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
+        number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
+        credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to,
+    } }, address.clone())
+}
+
 /// What a parcel holds and what is still to come.
-pub fn shipped_facts(store: str, shipment: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+pub fn shipped_facts(store: str, shipment: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let found = sql"select s.order_id, coalesce(o.number::text, '') as number, s.carrier, s.tracking_number, s.tracking_url
         from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
         where s.store_id = $store and s.id = $shipment".query_opt<OrderRef>()?
@@ -43,13 +126,13 @@ pub fn shipped_facts(store: str, shipment: str, address: str) -> Loaded needs { 
         from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
         order by position, id".query_as<ItemRow>()?
     Loaded.Ready(Facts.Shipped {
-        number: r.number.clone(), page: "/orders/$order", items: items(sent), to_come: items(left), carrier: r.carrier.clone(),
+        number: r.number.clone(), page: page_of(store, order, secret)?, items: items(sent), to_come: items(left), carrier: r.carrier.clone(),
         tracking_number: r.tracking_number.clone(), tracking_url: r.tracking_url.clone(),
     }, address.clone())
 }
 
 /// The labels of what an order still asks, never an answer. Stale once nothing is asked.
-pub fn answer_needed_facts(store: str, order: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+pub fn answer_needed_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let number = sql"select coalesce(number::text, '') from orders where store_id = $store and id = $order and status <> 'cancelled'".scalar_opt<str>()?
     let .Some(number) = number else { return Loaded.Stale }
     let rows = sql"select label as title, null::text as variant_title, null::text as picture, 1::bigint as quantity
@@ -57,5 +140,5 @@ pub fn answer_needed_facts(store: str, order: str, address: str) -> Loaded needs
     let asked: Vec<str> = []
     for r in rows { asked.push(r.title.clone()) }
     if asked.len() == 0u64 { return Loaded.Stale }
-    Loaded.Ready(Facts.AnswerNeeded { number, page: "/orders/$order", asked }, address.clone())
+    Loaded.Ready(Facts.AnswerNeeded { number, page: page_of(store, order, secret)?, asked }, address.clone())
 }
