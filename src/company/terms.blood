@@ -74,7 +74,8 @@ priv struct MemberTerms {
 /// `check_terms_to_pay` instead.
 ///
 /// Call it BEFORE writing the order's charge entry or its `terms_due_at`, or the order counts
-/// twice; then write both in the same transaction, with `payment_status` `on_account`.
+/// twice; then write both in the same transaction, with `status` `confirmed` and `payment_status`
+/// `on_account`.
 ///
 /// Refuses: forbidden (not approved, or not a buyer of it), not_offered (no terms, or another
 /// currency), order_limit, credit_limit. Nothing is written by it.
@@ -124,14 +125,23 @@ priv struct Charged {
 }
 
 /// The check for `orders.pay` with `invoice`: an order of this company that was charged at
-/// checkout or `confirm` and still waits for payment. It reads what the order owes itself.
+/// checkout or `confirm` and still waits for payment. It reads what the order owes itself. The
+/// buyer is the signed-in customer, never the order's: a viewer, or somebody who only holds the
+/// order link, cannot put an order on account in the buyer's name.
 ///
-/// On success set `payment_status` to `on_account` and `terms_due_at`, in the same transaction,
-/// and NOTHING else: no charge entry (the order has its one) and no stock. Lock the order first.
+/// In this order (contract section 12):
+/// 1. Close a live payment first (section 7, second attempt); in the next transaction lock the
+///    order and check it again.
+/// 2. This check.
+/// 3. Set `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, then run
+///    `place_order()`. NO charge entry (the order has its one), no stock, no new payment row.
 ///
-/// Refuses: not_found (no such order of this company), conflict (not waiting for payment, held,
+/// An order left `pending_payment` would be cancelled by expiry.
+///
+/// Refuses: sign_in_required, not_found (no such order of this company), conflict (not waiting for payment, held,
 /// already on account, or not charged yet), and what `check_terms` refuses.
-pub fn check_terms_to_pay(locked: LockedCompany, order_id: str, buyer_id: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn check_terms_to_pay(locked: LockedCompany, order_id: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let buyer = kit.need_customer()?
     still_held(locked)?
     let found = try {
         sql"select o.status, o.payment_status, o.hold is not null as held, o.terms_due_at is not null as on_terms, o.currency,
@@ -149,5 +159,5 @@ pub fn check_terms_to_pay(locked: LockedCompany, order_id: str, buyer_id: str) -
         fail kit.refuse("conflict", "This order cannot be put on account.")
     }
     let owed = if order.owed < 0 { 0 } else { order.owed }
-    check_terms(locked, Orderer.Buyer(buyer_id.clone()), owed, order.currency)?
+    check_terms(locked, Orderer.Buyer(buyer.clone()), owed, order.currency)?
 }

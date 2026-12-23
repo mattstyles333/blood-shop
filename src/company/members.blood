@@ -136,6 +136,10 @@ priv fn drop_member(store: str, company: str, customer: str) needs { sql.Db, sql
         if role_in(store, company, customer)? == .None { fail kit.not_found() }
         if must_hand_over(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
         revoke_sent(store, company, customer)?
+        // An invite to the leaver's own address would let them straight back in.
+        let _ = sql"update company_invite set revoked_at = now()
+            where store_id = $store and company_id = $company and accepted_at is null and revoked_at is null
+                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
         // The session's company is cleared by the foreign key.
         let _ = sql"delete from company_member where store_id = $store and company_id = $company and customer_id = $customer".exec()?
         blank_if_empty(store, company)?
