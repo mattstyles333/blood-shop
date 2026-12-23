@@ -585,6 +585,27 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
 
+## Names that changed with the `engine` and `cart` packages
+
+For a branch written before them. After merging `main`, run
+
+```sh
+git grep -lE 'kit\.(FieldError|Problem)\b' -- '*.blood' | xargs -r sed -i -E 's/\bkit\.FieldError\b/engine.ProblemField/g; s/\bkit\.Problem\b/cart.types.Problem/g'
+```
+
+then `blood check`, which finds the rest.
+
+| Old | New |
+|---|---|
+| `kit.FieldError` | `engine.ProblemField` (`kit.field_error` is unchanged) |
+| `kit.Problem` | `cart.types.Problem` |
+| `kit.money(amount, currency)` | `kit.money(amount, currency, locale)`; `kit.money_of(m, locale)` |
+| the `locale` to pass | the shopper's: `kit.need_market(asked, cart_market_id)?.locale` (a `kit.Market` field), or the locale the cart or order holds |
+| a time in a storefront reply | `shop_time(col, ${zone})`, `let zone = kit.Ctx.zone()`; admin replies and events stay UTC |
+| `kit.adopt_store(id)` | the same call; it now `needs { sql.Db }` and may fail `sql.Error` |
+| `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
+| `src/engine/…` | `packages/engine/src/…` |
+
 ## Traps
 
 - **A panic or failed overflow check in a handler stops the whole process.** Postgres rolls the
