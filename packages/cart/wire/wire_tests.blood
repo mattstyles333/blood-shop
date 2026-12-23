@@ -14,16 +14,19 @@ fn a_cart_text(mut d: cart.read.Dice, version: i64) -> str {
     c.currency = "GBP"
     c.locale = "en-GB"
     if cart.read.roll(mut d, 8u64) != 0u64 { c.status = .Open }
-    for i in 0..c.lines.len() { c.lines[i].id = "l$i" }
+    for i in 0..c.lines.len() {
+        c.lines[i].id = "l$i"
+        if cart.read.yes(mut d) { c.lines[i].configuration = .None }
+    }
     std.json.encode(c)
 }
 
-fn an_event(mut d: cart.read.Dice, mut version: i64, mut tickets: i64, mut now: i64) -> str {
+fn an_event(mut d: cart.read.Dice, mut version: i64, live: i64, mut now: i64) -> str {
     let line: str = q(a_line_id(mut d))
     let n: i64 = cart.read.roll(mut d, 4u64).to_i64()
     let address: str = "{\"first_name\":\"A\",\"last_name\":\"B\",\"company\":null,\"line1\":\"1 \\\"x\\\"\",\"line2\":\"f\",\"city\":\"C\",\"region\":\"R\",\"postcode\":\"P\",\"country\":\"GB\",\"phone\":\"0\"}"
     let press: str = "{\"shown_total\":$n,\"shown_due\":2,\"method\":\"card\",\"express\":{\"email\":\"a@b.c\",\"phone\":\"1\",\"shipping_address\":$address,\"billing_address\":$address,\"shipping_option\":\"std\"},\"return_url\":\"u\",\"test_outcome\":\"paid\"}"
-    match cart.read.roll(mut d, 22u64) {
+    match cart.read.roll(mut d, 30u64) {
         0u64 => {
             now += 1000 + n * 20000
             "[\"tick\",$now]"
@@ -46,18 +49,17 @@ fn an_event(mut d: cart.read.Dice, mut version: i64, mut tickets: i64, mut now: 
         16u64 => "[\"ended\"]",
         17u64 => "[\"reopen\",\"o1\"]",
         _ => {
-            tickets += 1
-            let ticket: i64 = tickets - cart.read.roll(mut d, 3u64).to_i64()
+            let ticket: i64 = if cart.read.roll(mut d, 5u64) == 0u64 { live - 1 } else { live }
             version += 1
-            let kind: u64 = cart.read.roll(mut d, 8u64)
-            if kind < 4u64 {
+            let kind: u64 = cart.read.roll(mut d, 40u64)
+            if kind < 20u64 {
                 "[\"reply\",$ticket,\"cart\",${a_cart_text(mut d, version)}]"
-            } else if kind == 4u64 {
+            } else if kind < 26u64 {
                 "[\"reply\",$ticket,\"created\",{\"cart\":${a_cart_text(mut d, version)},\"token\":\"t\"}]"
-            } else if kind == 5u64 {
+            } else if kind < 30u64 {
                 "[\"reply\",$ticket,\"unreached\",null]"
-            } else if kind == 6u64 {
-                "[\"reply\",$ticket,\"refused\",{\"status\":409,\"code\":\"${["version", "price_changed", "cart_not_ready", "out_of_stock"][cart.read.roll(mut d, 4u64)]}\",\"title\":\"T\",\"detail\":\"D\",\"fields\":[{\"path\":\"p\",\"code\":\"c\",\"message\":\"m\"}],\"price\":{\"expected_total\":null,\"totals\":{},\"currency\":\"GBP\",\"lines\":[{\"line_id\":\"l0\"}]},\"request_id\":\"r\"}]"
+            } else if kind < 39u64 {
+                "[\"reply\",$ticket,\"refused\",{\"status\":409,\"code\":\"${["version", "price_changed", "cart_not_ready", "out_of_stock", "sign_in_required", "session_ended", "cart_completed", "not_found"][cart.read.roll(mut d, 8u64)]}\",\"title\":\"T\",\"detail\":\"D\",\"fix\":\"F\",\"fields\":[{\"path\":\"p\",\"code\":\"c\",\"message\":\"m\"}],\"price\":{\"expected_total\":null,\"totals\":{},\"currency\":\"GBP\",\"lines\":[{\"line_id\":\"l0\"}]},\"request_id\":\"r\"}]"
             } else {
                 "[\"reply\",$ticket,\"nonsense\",null]"
             }
@@ -73,15 +75,19 @@ fn work(effects: Vec<cart.state.Effect>) -> str {
 
 test "a machine sent out and back on every step is the machine that was kept" {
     let d = cart.read.Dice { state: 7u64 }
-    for _ in 0..60 {
+    let reached: Vec<str> = []
+    for _ in 0..200 {
         let kept: cart.state.State = cart.state.State.new("n", .Some("c1"), .No)
         let sent: str = state(kept)
         let server: str = ""
         let version: i64 = 0
-        let tickets: i64 = 1
         let now: i64 = 1000
         for _ in 0..80 {
-            let event: str = an_event(mut d, mut version, mut tickets, mut now)
+            let live: i64 = match kept.flight {
+                .Some(fl) => fl.tickets[fl.tickets.len() - 1],
+                .None => 0,
+            }
+            let event: str = an_event(mut d, mut version, live, mut now)
             let parsed = std.json.Value.parse(event)?
             let (next, effects) = cart.state.step(move kept, in_event(parsed)?)
             kept = move next
@@ -97,6 +103,20 @@ test "a machine sent out and back on every step is the machine that was kept" {
                 if body is .Some(x) { server = x.encode() }
             }
             assert f.state.server == kept.server
+            if kept.held { cart.read.keep(mut reached, "held") }
+            if kept.old_facts { cart.read.keep(mut reached, "old_facts") }
+            if kept.doubt_at.is_some() { cart.read.keep(mut reached, "doubt_at") }
+            if !kept.revive.is_empty() { cart.read.keep(mut reached, "revive") }
+            if kept.reopen_wanted.is_some() { cart.read.keep(mut reached, "reopen") }
+            if kept.server.is_some() { cart.read.keep(mut reached, "server") }
+            if kept.broken { cart.read.keep(mut reached, "broken") }
         }
     }
+    assert reached.contains("server")
+    assert reached.contains("held")
+    assert reached.contains("old_facts")
+    assert reached.contains("doubt_at")
+    assert reached.contains("revive")
+    assert reached.contains("reopen")
+    assert reached.contains("broken")
 }
