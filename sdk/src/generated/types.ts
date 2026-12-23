@@ -5238,6 +5238,8 @@ export interface OpenOrder {
   payment_due_at: string | null;
   /** True when only "Change" may be offered. */
   express: boolean;
+  /** For the holder of the cart, who can pay it with this and nothing else (`orders.pay`). */
+  order_token: string | null;
 }
 
 /** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
