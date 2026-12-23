@@ -6748,6 +6748,59 @@ export interface SalesReport {
   totals: SalesRow[];
 }
 
+/** One smaller width of a picture. */
+export interface AssetSize {
+  /**
+   * Pixels.
+   * @example 320
+   */
+  width: number;
+  /** @example "https://shop.example.com/media/st_1/0123456789abcdef/frame.jpg/320" */
+  url: string;
+}
+
+/** An uploaded picture. */
+export interface Asset {
+  /** @example "ast_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  id: string;
+  /**
+   * Its address: it needs no key and its content never changes.
+   * @example "https://shop.example.com/media/st_1/0123456789abcdef/frame.jpg"
+   */
+  url: string;
+  /**
+   * The safe name, with the extension of the content.
+   * @example "frame.jpg"
+   */
+  name: string;
+  /**
+   * Of the picture as it is kept.
+   * @example "image/jpeg"
+   */
+  content_type: string;
+  /** Pixels, upright. */
+  width: number;
+  /** Pixels, upright. */
+  height: number;
+  /** Bytes. */
+  size: number;
+  /** The smaller widths and their addresses. */
+  sizes: AssetSize[];
+  /** Ready for the `srcset` attribute of an image. */
+  srcset: string | null;
+  /**
+   * When it was uploaded.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface AssetList {
+  data: Asset[];
+  page: PageInfo;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
@@ -6825,4 +6878,6 @@ export type ProblemCode =
   /** 409 Email in use. Use another address. */
   | "email_in_use"
   /** 409 Credit left. Spend the credit, or send forfeit_credit. */
-  | "credit_left";
+  | "credit_left"
+  /** 409 In use. Take it off everything that names it, then delete it. */
+  | "in_use";
