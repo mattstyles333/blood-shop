@@ -22,7 +22,7 @@ priv fn order_sums(o: cart.types.Order) -> Sums {
         }
     }
     let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
-    Sums { totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why }
+    Sums { totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, ended: o.status == .Cancelled }
 }
 
 priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
@@ -176,30 +176,65 @@ priv fn cancelled(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.h
     [notice(.Warn, .Some(cart.words.word(lang, .CancelH)), [para(cart.words.filled(lang, .CancelMsg, [("d", day)]))]), reorder(lang, site, v)]
 }
 
+/// Pending: a payment nobody can act on yet, so no way of paying is shown (contract section 18).
+/// One the shopper still has to finish, in the widget or on the provider's page, is not pending.
+priv fn pending(p: cart.types.Payment) -> bool {
+    if p.error_code is .Some(_) { return false }
+    match p.status {
+        .Created => true,
+        .Authorised => true,
+        .RequiresAction => match p.action {
+            .Some(a) => a.kind == .Poll || a.kind == .NoAction,
+            .None => true,
+        },
+        .Paid => false,
+        .Failed => false,
+        .Cancelled => false,
+    }
+}
+
+/// The provider's page of a payment the shopper left there.
+priv fn left_at(p: Option<cart.types.Payment>) -> Option<str> {
+    let .Some(x) = p else { return .None }
+    if x.status != .RequiresAction { return .None }
+    let .Some(a) = x.action else { return .None }
+    if a.kind != .Redirect { return .None }
+    a.url.clone()
+}
+
 priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.html.Html> {
     let o: cart.types.Order = v.order.clone()
     let out: Vec<cart.html.Html> = []
     let failed: Option<cart.types.PaymentError> = .None
-    let in_flight: bool = false
     if o.payment is .Some(p) {
+        if pending(p) {
+            out.push(notice(.Warn, .Some(cart.words.word(lang, .PendH)), [para(cart.words.word(lang, .PendMsg)), para(cart.words.word(lang, .PendDont))]))
+            out.push(form(site.post(v.order_url, "orders.get"), "", [button(Button { label: cart.words.word(lang, .PendCheck), look: .Quiet })]))
+            return out
+        }
         failed = p.error_code
-        in_flight = p.status == .RequiresAction || p.status == .Authorised
     }
-    if in_flight && failed is .None {
-        out.push(notice(.Warn, .Some(cart.words.word(lang, .PendH)), [para(cart.words.word(lang, .PendMsg)), para(cart.words.word(lang, .PendDont))]))
-        let post = site.post(v.order_url, "orders.get")
-        out.push(form(post, "", [button(Button { label: cart.words.word(lang, .PendCheck), look: .Quiet })]))
-        return out
-    }
+    // Nobody pays a sum the page does not show.
+    if o.prices_hidden { return out }
     if failed is .Some(e) { out.push(notice(.Bad, .Some(cart.words.word(lang, .FailH)), [para(pay_error(lang, e))])) }
     if o.payment_due_at is .Some(at) {
         out.push(para(cart.words.filled(lang, .SavedUntil, [("time", cart.words.date_time(lang, at, v.today.clone()))])))
     }
+    if left_at(o.payment.clone()) is .Some(url) {
+        out.push(link_button(url, cart.words.word(lang, .ContinuePay)))
+        return out
+    }
     let due: str = written(lang, o.totals.due.clone(), .OnRequest)
-    out.push(form(site.post(v.order_url, "orders.pay"), "", [
+    let post = site.post(v.order_url, "orders.pay")
+    post.hidden.push(("return_url", v.order_url.clone()))
+    if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
+    // Without JavaScript only the provider's own page can take the money.
+    let by_page: bool = offers(o.payment_methods.clone(), .Page)
+    let sends: Option<(str, str)> = if by_page { Option<(str, str)>.Some(("payment_method", "page")) } else { .None }
+    out.push(form(post, "", [
         cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [cart.html.el("div", [cart.html.flag("data-widget")], [])]),
         recap(lang, order_sums(o)),
-        button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: .Some(("payment_method", "page")) }),
+        button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }),
     ]))
     out
 }
@@ -224,7 +259,7 @@ fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
         .InProgress => (make, make),
         .PartShipped => (make + 1u64, make + 1u64),
         .Shipped => (make + 2u64, 99u64),
-        .Delivered => (make + 2u64, make + 2u64),
+        .Delivered => (make + 3u64, 99u64),
         .Returned => (make + 3u64, 99u64),
     }
     let items: Vec<cart.html.Html> = []
@@ -239,13 +274,59 @@ fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     cart.html.el("ol", [cart.html.attr("class", "track")], items)
 }
 
+/// The id of the input on the order page that a refused path names.
+priv fn input_of(o: cart.types.Order, name: str) -> str {
+    let at: u64 = 0u64
+    let parcels: Vec<cart.types.Intake> = o.intakes.clone()
+    for k in parcels {
+        at += 1u64
+        if k.status != .AwaitingItem || k.label_url is .Some(_) { continue }
+        if name == "carrier" { return "carrier-$at" }
+        if name == "tracking_number" { return "tracking-$at" }
+    }
+    let index: u64 = 0u64
+    let wanted: Vec<cart.types.Need> = o.needs.clone()
+    for n in wanted {
+        index += 1u64
+        if n.status != .Open { continue }
+        match n.input {
+            .None => { if name == "phone" { return "need-$index-phone" } },
+            .Some(step) => {
+                for f in step.fields {
+                    if f.id == name { return "need-$index-$name" }
+                }
+                if step.id == name {
+                    return match step.kind {
+                        .Choice => "need-$index-o",
+                        .MultiChoice => "need-$index-o",
+                        .Text => "need-$index-t",
+                        .File => "need-$index-f",
+                        .Form => "need-$index",
+                    }
+                }
+            },
+        }
+    }
+    ""
+}
+
+priv fn order_errors(lang: cart.words.Lang, o: cart.types.Order, r: Refusal) -> cart.html.Html {
+    let list: Vec<(str, str)> = []
+    for f in r.fields {
+        let parts = std.text.split(f.path.clone(), ".")
+        list.push((input_of(o.clone(), parts[parts.len() - 1u64].clone()), f.message.clone()))
+    }
+    if !r.detail.is_empty() { list.push(("", r.detail.clone())) }
+    errors(lang, list)
+}
+
 /// The order page, whatever state the order is in.
 pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     let o: cart.types.Order = v.order.clone()
     let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
     let title: str = cart.words.filled(lang, .OrderH, [("n", o.number.clone() ?? "")])
-    let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
-    if o.prices_hidden { body.push(notice(.Neutral, .Some(cart.words.word(lang, .GateH)), [para(cart.words.word(lang, .GateMsg))])) }
+    let body: Vec<cart.html.Html> = [order_errors(lang, o.clone(), v.refusal.clone())]
+    if o.prices_hidden { body.push(gate(lang, site)) }
     if o.being_checked {
         body.push(notice(.Warn, .Some(cart.words.word(lang, .CheckPayH)), [para(cart.words.word(lang, .CheckMsg)), para(cart.words.word(lang, .CheckDont))]))
         body.push(delivery_to(lang, v))
@@ -316,6 +397,24 @@ pub struct QuoteView {
     pub refusal: Refusal = Refusal {},
 }
 
+/// Accepting sends a way of paying that the quote offers; with none named the server takes its
+/// first online one, and never places an order by that.
+priv fn accept_form(lang: cart.words.Lang, site: Site, v: QuoteView, s: Sums) -> cart.html.Html {
+    let q: cart.types.Quote = v.quote.clone()
+    let accept = site.post(v.quote_url, "quotes.accept")
+    accept.hidden.push(("return_url", v.quote_url.clone()))
+    if q.totals.total is .Some(t) { accept.hidden.push(("expected_total", "${t.amount}")) }
+    let methods: Vec<cart.types.PaymentMethod> = q.payment_methods.clone()
+    let account: bool = offers(methods.clone(), .Invoice)
+    let free: bool = offers(methods.clone(), .NoPayment)
+    let by_page: bool = offers(methods, .Page)
+    let code: str = if account { "invoice" } else if free { "none" } else if by_page { "page" } else { "" }
+    let sends: Option<(str, str)> = if code.is_empty() { .None } else { Option<(str, str)>.Some(("payment_method", code)) }
+    let inside: Vec<cart.html.Html> = [recap(lang, s), button(Button { label: cart.words.word(lang, .QuoteAccept), sends: sends })]
+    if account && by_page { inside.push(button(Button { label: cart.words.word(lang, .PayNow), look: .Text, sends: .Some(("payment_method", "page")) })) }
+    form(accept, "", inside)
+}
+
 /// The quote page: accept and order, or decline.
 pub fn quote_page(lang: cart.words.Lang, site: Site, v: QuoteView) -> str {
     let q: cart.types.Quote = v.quote.clone()
@@ -323,13 +422,25 @@ pub fn quote_page(lang: cart.words.Lang, site: Site, v: QuoteView) -> str {
     let s: Sums = Sums { totals: q.totals.clone(), tax_included: q.tax_included, tax_estimated: q.tax_estimated, duties_unpaid: q.duties_unpaid, partial: q.total_is_partial, why: why }
     let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
     if q.message is .Some(m) { body.push(para(m)) }
+    if q.prices_hidden { body.push(gate(lang, site)) }
     if q.status == .Declined {
         body.push(notice(.Neutral, .Some(cart.words.word(lang, .QuoteDeclined)), [para(cart.words.word(lang, .QuoteDeclinedMsg))]))
-    } else if q.status == .Offered {
+    } else if q.status == .Requested {
+        body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .QuoteRequested))]))
+    } else if q.status == .Accepted {
+        body.push(notice(.Good, .None, [para(cart.words.word(lang, .QuoteAccepted))]))
+    } else if q.status == .Expired {
+        body.push(notice(.Warn, .None, [para(cart.words.word(lang, .QuoteExpired))]))
+    } else if !q.prices_hidden {
         if q.expires_at is .Some(at) { body.push(para(cart.words.filled(lang, .QuoteUntil, [("d", cart.words.date(lang, at, v.today.clone()))]))) }
-        let accept = site.post(v.quote_url, "quotes.accept")
-        if q.totals.total is .Some(t) { accept.hidden.push(("expected_total", "${t.amount}")) }
-        body.push(form(accept, "", [recap(lang, s), button(Button { label: cart.words.word(lang, .QuoteAccept), sends: .Some(("payment_method", "invoice")) })]))
+        if q.ready {
+            body.push(accept_form(lang, site, v, s))
+        } else {
+            let why_not: Vec<cart.html.Html> = []
+            let blockers: Vec<engine.Next> = q.blockers.clone()
+            for b in blockers { why_not.push(para(b.message.clone())) }
+            if !why_not.is_empty() { body.push(notice(.Warn, .None, why_not)) }
+        }
         body.push(form(site.post(v.quote_url, "quotes.decline"), "", [button(Button { label: cart.words.word(lang, .QuoteDecline), look: .Text })]))
     }
     let title: str = cart.words.filled(lang, .QuoteH, [("n", q.number.clone())])

@@ -46,12 +46,13 @@ in its states, in three languages.
 Every action is a `<form method="post">` that works without JavaScript. `data-op` names the
 operation it stands for and input names are the API's fields; a server builds the request body from
 them. Nested fields are dotted (`answers.rx.pd`, `tracking.tracking_number`). Extra names the API
-does not have:
+does not have (`discount_codes` from the add-code form is one code to add to those on the cart):
 
 | Name | Means |
 |---|---|
 | `do` | `country` (draw that country's form), `code` (email a sign-in code), `resend` |
 | `step` | the step a "Change" button goes back to |
+| `remove_code` | the typed code to drop from `discount_codes` |
 | `address_id` | a saved address; empty for a new one |
 
 A file answer is posted as `multipart/form-data`: create the file, then call `orders.answer`.

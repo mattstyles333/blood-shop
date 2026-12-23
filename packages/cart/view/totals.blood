@@ -14,13 +14,15 @@ pub struct Sums {
     /// Store credit used, if any.
     pub credit: Option<cart.types.Money> = .None,
     pub why: Unpriced = Unpriced.OnRequest,
+    /// Nothing is left to pay or ever will be: the sum is what the order came to.
+    pub ended: bool = false,
 }
 
 /// The sum that matters now: its label and its words.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     let credit_used: bool = s.credit is .Some(_)
-    let key: cart.words.Key = if credit_used { .Due } else if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
-    let amount: Option<cart.types.Money> = if credit_used { s.totals.due.clone() } else { s.totals.total.clone() }
+    let key: cart.words.Key = if s.ended { .OrderTotal } else if credit_used { .Due } else if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
+    let amount: Option<cart.types.Money> = if credit_used && !s.ended { s.totals.due.clone() } else { s.totals.total.clone() }
     (cart.words.word(lang, key), written(lang, amount, s.why))
 }
 
@@ -76,7 +78,7 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     if !s.tax_included {
         rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, s.totals.tax, s.why)))
     }
-    if s.credit is .Some(used) {
+    if s.credit is .Some(used) && !s.ended {
         rows.push(row("", cart.words.word(lang, .OrderTotal), "total", written(lang, s.totals.total, s.why)))
         rows.push(row("off", cart.words.word(lang, .Credit), "credit", "−${used.display}"))
     }
