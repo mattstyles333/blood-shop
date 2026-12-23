@@ -391,7 +391,11 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
         const gone = (i === 1 && !!same?.checked) || mine.every(([, wrap]) => wrap.hidden);
         for (const group of eye.groups) group.hidden = gone;
       });
-      const inside = [...extra.querySelectorAll<HTMLInputElement>("input,select")].filter((i) => !i.closest("[hidden]"));
+      const inside = [...extra.querySelectorAll<HTMLInputElement>("input,select")].filter((i) => {
+        // Hidden inside the section: the section's own state must not decide it.
+        const gone = i.closest("[hidden]");
+        return !gone || gone === extra || !extra.contains(gone);
+      });
       extra.hidden = !inside.length;
       if (inside.some((i) => i.value || i.getAttribute("aria-invalid"))) extra.open = true;
     };
@@ -440,7 +444,8 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
 
     /** A step that already asks a thing is not asked again here: the server says which. */
     const asks = (by: any) => by.options.includes(readers.get(by.step)?.());
-    const askedLater = step.later_asked_by;
+    // Answering after ordering draws the form alone: what no drawn step asks, the form does.
+    const askedLater = step.later_asked_by && byId.has(step.later_asked_by.step) ? step.later_asked_by : undefined;
     const asked = step.fields.filter((f: any) => f.asked_by);
 
     // How the form is given: typed, as a photo, or after ordering.
@@ -493,10 +498,12 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
       if (askedLater && asks(askedLater) !== (how === "later")) setHow(how === "later" ? "type" : "later");
       let opened = false;
       for (const f of asked) {
-        if (asks(f.asked_by)) {
-          off.delete(f.id);
-          opened = true;
-        } else off.add(f.id);
+        const answer = readers.get(f.asked_by.step)?.();
+        const yes = asks(f.asked_by);
+        // Unanswered, a value that is there already is never dropped.
+        if (yes || !byId.has(f.asked_by.step) || (answer === undefined && inputs.get(f.id)!.value)) off.delete(f.id);
+        else off.add(f.id);
+        opened ||= yes;
       }
       layout();
       if (opened) extra.open = true;

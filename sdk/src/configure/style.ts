@@ -45,8 +45,8 @@ textarea{min-height:88px}
 .rx{display:grid;grid-template-columns:auto repeat(var(--n,4),minmax(0,1fr));gap:4px 6px;align-items:start;margin-top:8px}
 .rx .head{font-size:.875em;font-weight:600;align-self:end}
 .eyeline{display:contents}
-.eyename{font-size:.875em;font-weight:600;line-height:48px}
-.rx .cell[hidden]{display:block!important;visibility:hidden}
+.eyename{grid-column:1;font-size:.875em;font-weight:600;line-height:48px}
+.rx .cell[hidden]:not(.gone){display:block!important;visibility:hidden}
 .rx .gone{display:none!important}
 .rx .num{display:block}
 .rx .sign{width:100%;min-height:32px;margin-top:4px}

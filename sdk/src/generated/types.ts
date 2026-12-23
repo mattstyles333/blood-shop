@@ -3647,7 +3647,7 @@ export interface ResolvedField {
   /** True when conditions read a blank as 0; else a blank is unknown to them. */
   blank_zero: boolean;
   /** Few answers have it: keep it out of the way until it holds a value or an error. */
-  folded: boolean;
+  folded: boolean | null;
   /** Set when a choice step asks this already: ask it only while that step says so. */
   asked_by: AskedBy | null;
 }

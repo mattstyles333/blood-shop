@@ -64,6 +64,8 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     private variants: any[] | undefined;
     private variantsOf = "";
     private productTitle = "";
+    /** Which step says how many sides the job has, from the configurator. */
+    private sides: any = null;
     /** What the drawn form is about: its entries are carried only to a redraw of the same. */
     private about = "";
     private loads = 0;
@@ -137,6 +139,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
         return this.root.replaceChildren(el("p", { class: "status bad", role: "alert" }, say("failed")), again);
       }
       this.steps = found.steps;
+      this.sides = found.sides;
       this.about = about;
       this.reply = null;
       this.visible = null;
@@ -148,7 +151,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     }
 
     /** The steps to draw and the answers to start from. */
-    private async find(): Promise<{ steps: any[]; answers: Answers } | "gone" | null> {
+    private async find(): Promise<{ steps: any[]; sides?: any; answers: Answers } | "gone" | null> {
       const order = this.order;
       if (order) {
         const token = this.getAttribute("token") ?? undefined;
@@ -189,7 +192,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
         this.variants = info.variants;
         this.variantsOf = product;
       }
-      return doc ? { steps: doc.steps, answers } : null;
+      return doc ? { steps: doc.steps, sides: doc.sides, answers } : null;
     }
 
     private build() {
@@ -325,7 +328,8 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     /** What the total is made of. The product itself is what the choices do not account for. */
     private rows(reply: any): [string, string][] {
       const quantity = this.quantity();
-      const sides = Object.values(this.answers()).some((a) => a === "right" || a === "left") ? 1 : 2;
+      const chosen = this.sides && (this.answers()[this.sides.step] as string);
+      const sides = chosen && this.sides.left.includes(chosen) !== this.sides.right.includes(chosen) ? 1 : 2;
       const times = (l: any) => (l.charge === "line" ? 1 : quantity * (l.charge === "side" ? sides : 1));
       const lines = reply.price_lines.filter((l: any) => l.included || l.amount);
       const rows: [string, string][] = lines.map((l: any) => [l.label, l.included ? say("included") : money({ ...l.amount, amount: l.amount.amount * times(l), display: undefined }, locale)]);

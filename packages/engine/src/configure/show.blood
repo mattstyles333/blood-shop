@@ -34,14 +34,14 @@ priv fn says_no(id: str) -> bool {
 
 /// True for an option id that says the answer follows the order, such as `send-later`.
 priv fn says_later(id: str) -> bool {
-    id == "later" || id.ends_with("-later") || id.ends_with("_later") || id.starts_with("send-after") || id.starts_with("after-order")
+    id == "later" || (id.starts_with("send") && (id.contains("later") || id.contains("after"))) || id.starts_with("after-order")
 }
 
 /// For a prism field of a document with a step about prism: that step.
 pub fn prism_asked_by(steps: Vec<Step>, field: Field) -> Option<AskedBy> {
     if !is_prism(field.id) { return .None }
     for step in steps {
-        if step.kind != .Choice || !step.id.contains("prism") { continue }
+        if step.kind != .Choice || step.id != "prism" { continue }
         let options: Vec<str> = []
         for o in step.options {
             if !says_no(o.id) { options.push(o.id.clone()) }
@@ -51,10 +51,10 @@ pub fn prism_asked_by(steps: Vec<Step>, field: Field) -> Option<AskedBy> {
     .None
 }
 
-/// Adds the choice steps `cond` reads.
+/// Adds the choices `cond` reads, as `step.option`.
 priv fn read_by(cond: Expr, mut out: Vec<str>) {
     match cond {
-        .Chosen { step, options: _ } => out.push(step.clone()),
+        .Chosen { step, options } => options.for_each { option, _ => out.push("$step.$option") },
         .All(parts) => for part in parts { read_by(part, mut out) },
         .Any(parts) => for part in parts { read_by(part, mut out) },
         .Not(parts) => for part in parts { read_by(part, mut out) },
@@ -68,15 +68,14 @@ pub fn later_asked_by(steps: Vec<Step>, form: Step) -> Option<AskedBy> {
     let .Some(cond) = form.when else { return .None }
     let read: Vec<str> = []
     read_by(cond.expr, mut read)
-    for id in read {
-        for step in steps {
-            if step.id != id || step.kind != .Choice { continue }
-            let options: Vec<str> = []
-            for o in step.options {
-                if says_later(o.id) { options.push(o.id.clone()) }
-            }
-            if !options.is_empty() { return .Some(AskedBy { step: id.clone(), options: options }) }
+    for step in steps {
+        if step.kind != .Choice { continue }
+        let options: Vec<str> = []
+        for o in step.options {
+            // The form must still show with it chosen, or there is nothing to send later.
+            if says_later(o.id) && read.contains("${step.id}.${o.id}") { options.push(o.id.clone()) }
         }
+        if !options.is_empty() { return .Some(AskedBy { step: step.id.clone(), options: options }) }
     }
     .None
 }
