@@ -358,7 +358,8 @@ Revolut payment is made, and open ones are still read, cancelled and refunded at
 
 **Wallets and card fields.** Also set `REVOLUT_PUBLIC_KEY`. The cart and the order then list
 `apple_pay`, `google_pay`, `revolut_pay`, `card` (fields) and `page`, `payment_setup` says what the
-browser loads, and the server serves the browser part at `/pay-revolut.js`. A page of your own
+browser loads, and the browser part is `sdk/src/pay/revolut.ts`. **This server does not serve it at
+`/pay-revolut.js` yet:** until it does, leave the public key unset. A page of your own
 that has a content policy must allow these origins (read from Revolut's script, which documents no
 list: try them with a report-only policy first; in sandbox the first is
 `sandbox-merchant.revolut.com`):
