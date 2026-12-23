@@ -76,6 +76,13 @@ pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.s
     let w = kit.Walk {}
     provide { sql.pg.Pooled(pool), payment.Counter(payment.Settings {}, payment.new_waiting(), 1u64), kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()), mail.LogMailer(false) } { domains(mut w) }
     if w.faults.len() > 0u64 { fail Stop { code: 1u8, message: w.faults[0u64].clone() } }
+    let served: Vec<str> = []
+    let bodies: Vec<kit.BodyCheck> = []
+    for route in w.routes {
+        served.push("${kit.method_word("${route.ep.method}")} ${route.ep.path}")
+        if kit.body_check(route) is .Some(check) { bodies.push(move check) }
+    }
+    if kit.stale_elsewhere(served, bodies) is .Some(why) { fail Stop { code: 1u8, message: "the table of fields that live elsewhere is out of date: $why" } }
     w.routes
 }
 
@@ -390,6 +397,11 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
     }
 }
 
+@derive(std.Json)
+priv struct RouterProblem {
+    detail: str = "",
+}
+
 /// Says what was wrong where the router's decoder only said that something was.
 priv fn teach(plan: Plan, mut w: kit.Walk) {
     let .Some(res) = w.response.take() else { return }
@@ -406,7 +418,11 @@ priv fn teach(plan: Plan, mut w: kit.Walk) {
         return
     }
     let query: str = std.bytes.to_str(req.query()) ?? ""
-    w.response = .Some(kit.taught(res.status, req.body_bytes(), query, plan.check, plan.query, plan.see))
+    let said: str = match res.body {
+        http.Body.Text(text) => try { std.json.decode<RouterProblem>(text)?.detail } catch { _ => "" },
+        _ => "",
+    }
+    w.response = .Some(kit.taught(res.status, req.body_bytes(), query, plan.check, plan.query, plan.see, said))
     w.req = .Some(move req)
 }
 
@@ -507,7 +523,9 @@ priv fn unmatched(routes: Vec<kit.Route>, req: http.Request, status: u16) -> htt
     }
     let path: str = std.bytes.to_str(req.path()) ?? ""
     let detail: str = kit.wrong_path(method_name(req.head.method), path, served)
-    let res = kit.problem_response(kit.problem(if status == 405u16 { "method_not_allowed" } else { "not_found" }, detail))
+    let problem = kit.problem(if status == 405u16 { "method_not_allowed" } else { "not_found" }, detail)
+    if detail.contains("`") { problem.fix = "Use the method and path `detail` names." }
+    let res = kit.problem_response(problem)
     if status == 405u16 { res.with_header("Allow", req.allow) } else { res }
 }
 

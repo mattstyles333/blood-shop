@@ -95,6 +95,8 @@ pub struct Lesson {
     pub hint: str = "",
     /// Whether some name is not taken.
     pub unknown: bool = false,
+    /// The operation, `METHOD /path`.
+    pub at: str = "",
 }
 
 priv fn full(lesson: Lesson) -> bool { lesson.faults.len() >= MOST_FAULTS }
@@ -210,6 +212,49 @@ priv fn expected(schema: std.json.Value, named: Vec<Named>, key: str) -> str {
     if nullable { "$what, or null" } else { what }
 }
 
+/// A whole value of an object or a list of objects, from the schema: the required fields, the
+/// money and the lists inside. Empty for anything else.
+priv fn whole_example(schema: std.json.Value, named: Vec<Named>, depth: u64) -> str {
+    let (inner, _) = without_null(schema)
+    let at = referred(inner, named)
+    if text_member(at, "type") == "array" {
+        let each = whole_example(member(at, "items") ?? std.json.Value.Null, named, depth)
+        return if each.len() == 0u64 { "" } else { "[$each]" }
+    }
+    let .Some(std.json.Value.Object { keys, values }) = member(at, "properties") else { return "" }
+    let required: Vec<str> = []
+    if member(at, "required") is .Some(std.json.Value.List { items }) {
+        for i in 0u64..items.len() {
+            if items[i] is std.json.Value.Str { value } { required.push(value.clone()) }
+        }
+    }
+    let out: str = ""
+    for i in 0u64..keys.len() {
+        let list = depth < 2u64 && text_member(referred(values[i], named), "type") == "array"
+        let inside: str = if list { whole_example(values[i], named, depth + 1u64) } else { "" }
+        if !required.contains(keys[i]) && !is_money(keys[i]) && inside.len() == 0u64 { continue }
+        let value: str = if inside.len() > 0u64 {
+            inside
+        } else if member(values[i], "example") is .Some(example) {
+            std.json.encode(example)
+        } else {
+            "…"
+        }
+        if out.len() > 0u64 { out.push(",") }
+        out.push("\"${keys[i]}\":$value")
+    }
+    if out.len() == 0u64 { "" } else { "{$out}" }
+}
+
+/// ` As in `…`.` for a value with fields, when it is short enough to read.
+priv fn as_in(schema: std.json.Value, named: Vec<Named>) -> str {
+    let whole = whole_example(schema, named, 0u64)
+    let len: u64 = whole.len()
+    if len == 0u64 || len > 300u64 { return "" }
+    let minor: str = if whole.contains("amount\":") { " (money in minor units)" } else { "" }
+    " As in `$whole`$minor."
+}
+
 priv fn bound(schema: std.json.Value, key: str) -> Option<i64> {
     let .Some(std.json.Value.Number { value }) = member(schema, key) else { return .None }
     try { .Some(std.text.parse_i64(value.text)?) } catch { _ => .None }
@@ -226,7 +271,11 @@ priv fn wrong(mut lesson: Lesson, path: str, key: str, code: str, schema: std.js
     let range: str = ""
     if bound(schema, "minimum") is .Some(low) { range.push(" from $low") }
     if bound(schema, "maximum") is .Some(high) { range.push(" to $high") }
-    add(mut lesson, path, code, "Expected ${expected(schema, named, key)}$range.")
+    let listed = words(referred(schema, named))
+    let published: str = if key == "status" && listed.contains("active") && listed.contains("draft") { " `active` is published." } else { "" }
+    // The whole body is not shown back: it is too much to read.
+    let shape: str = if path.len() == 0u64 { "" } else { as_in(schema, named) }
+    add(mut lesson, path, code, "Expected ${expected(schema, named, key)}$range.$published$shape")
 }
 
 priv fn check_value(value: std.json.Value, schema: std.json.Value, named: Vec<Named>, path: str, key: str, see: str, mut lesson: Lesson) {
@@ -279,16 +328,31 @@ priv fn check_object(keys: buf<str>, values: buf<std.json.Value>, at: std.json.V
     if props is std.json.Value.Object { keys: names, values: _ } {
         for i in 0u64..names.len() { taken.push(names[i].clone()) }
     }
+    let seen: Map<str, bool> = Map.new()
     for i in 0u64..keys.len() {
         if full(lesson) { return }
         let next = joined(path, keys[i])
+        if seen.contains_str(keys[i]) {
+            add(mut lesson, next, "duplicate", "Given twice.")
+            continue
+        }
+        seen.insert(keys[i].clone(), true)
         if member(props, keys[i]) is .Some(prop) {
             check_value(values[i], prop, named, next, keys[i], see, mut lesson)
         } else if extra is std.json.Value.Object { .. } {
             // A map: its keys are the caller's own.
             check_value(values[i], extra, named, next, keys[i], see, mut lesson)
         } else if extra is std.json.Value.Bool { value: false } {
+            if lives_elsewhere(lesson.at, next) is .Some(said) {
+                lesson.unknown = true
+                if lesson.hint.len() == 0u64 { lesson.hint = said.clone() }
+                add(mut lesson, next, "unknown_field", "Not a field here. $said")
+                continue
+            }
             unknown_name(mut lesson, next, keys[i], "field", taken, see)
+            if taken.contains("amount") && lesson.faults.len() > 0u64 {
+                lesson.faults[lesson.faults.len() - 1u64].message.push(" `amount` is in minor units.")
+            }
         }
     }
     let .Some(std.json.Value.List { items: required }) = member(at, "required") else { return }
@@ -301,8 +365,13 @@ priv fn check_object(keys: buf<str>, values: buf<std.json.Value>, at: std.json.V
         if given { continue }
         let prop = member(props, name) ?? std.json.Value.Null
         let message: str = "Required: ${expected(prop, named, name)}"
-        if member(prop, "example") is .Some(example) { message.push(", for example ${std.json.encode(example)}") }
-        message.push(".")
+        let whole = as_in(prop, named)
+        if whole.len() > 0u64 {
+            message.push(".$whole")
+        } else {
+            if member(prop, "example") is .Some(example) { message.push(", for example ${std.json.encode(example)}") }
+            message.push(".")
+        }
         add(mut lesson, joined(path, name), "required", message)
     }
 }
@@ -311,8 +380,10 @@ priv fn check_object(keys: buf<str>, values: buf<std.json.Value>, at: std.json.V
 pub fn body_lesson(value: std.json.Value, check: BodyCheck, see: str) -> Lesson {
     let named: Vec<Named> = []
     for def in check.defs { named.push(Named { name: def.name.clone(), schema: parsed(def.json) }) }
-    let lesson = Lesson {}
+    let lesson = Lesson { at: check.at.clone() }
     check_value(value, parsed(check.root), named, "", "", see, mut lesson)
+    if lesson.faults.len() < MOST_FAULTS { early_faults(check.at, value, mut lesson.faults) }
+    if check.at == "PUT /v1/admin/collections/{handle}" { show_rule(mut lesson.faults) }
     lesson
 }
 

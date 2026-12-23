@@ -77,6 +77,8 @@ pub enum Trouble {
     OrderLimit
     SignInRequired
     CartCompleted
+    CartQuoted
+    CartExpired
     ExpressOrder
     TooLarge
     Unavailable
@@ -90,7 +92,7 @@ pub enum Trouble {
 pub fn every_trouble() -> Vec<Trouble> {
     [Trouble.CartEmpty, Trouble.CheckoutClosed, Trouble.MarketClosed, Trouble.CurrencyClosed, Trouble.EmailMissing, Trouble.AddressMissing,
         Trouble.AddressInvalid, Trouble.NotDeliverable, Trouble.ShippingOptionMissing, Trouble.TaxRateMissing,
-        Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.CartCompleted, Trouble.ExpressOrder, Trouble.TooLarge,
+        Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.CartCompleted, Trouble.CartQuoted, Trouble.CartExpired, Trouble.ExpressOrder, Trouble.TooLarge,
         Trouble.Unavailable, Trouble.LineLapsed, Trouble.OutOfStock,
         Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged]
 }
@@ -121,6 +123,8 @@ pub fn trouble_row(t: Trouble) -> TroubleRow {
         .OrderLimit => row("order_limit", "carts.update", "currency"),
         .SignInRequired => row("sign_in_required", "auth.sign_in", ""),
         .CartCompleted => row("cart_completed", "carts.create", ""),
+        .CartQuoted => row("cart_quoted", "carts.create", ""),
+        .CartExpired => row("cart_expired", "carts.create", ""),
         .ExpressOrder => row("express_order", "carts.reopen", ""),
         .TooLarge => row("total_too_large", "carts.update_line", "quantity"),
         .Unavailable => row("unavailable", "carts.remove_line", ""),
@@ -312,6 +316,24 @@ priv fn most(limit: Option<i64>, free: Option<i64>) -> Option<i64> {
     }
 }
 
+/// Stock is the variant's: the units its lines draw together.
+priv fn by_variant(lines: Vec<(str, i64)>) -> Map<str, i64> {
+    let held: Map<str, i64> = Map.new()
+    for (variant, quantity) in lines { held.insert(variant.clone(), (held.lookup_str(variant) ?? 0).saturating_add(quantity)) }
+    held
+}
+
+priv fn short_of_stock(free: Option<i64>, of_variant: i64) -> bool {
+    let .Some(units) = free else { return false }
+    of_variant > units
+}
+
+/// The units left for one line once the variant's other lines have theirs.
+priv fn room_for(free: Option<i64>, of_variant: i64, own: i64) -> Option<i64> {
+    let .Some(units) = free else { return .None }
+    .Some(units.saturating_sub(of_variant.saturating_sub(own)))
+}
+
 /// An amount without the tax inside it at `rate_ppm`, as the engine takes it out.
 priv fn net(amount: i64, rate_ppm: i64) -> i64 {
     try { engine.net_of(amount, rate_ppm)? } catch { _ => amount }
@@ -401,14 +423,14 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     if !f.market_open { blockers.push(next_of(.MarketClosed, locale, .None)) }
     if !f.currency_open || f.rules.currency_withdrawn { blockers.push(next_of(.CurrencyClosed, locale, .None)) }
 
-    // Stock is the variant's: lines of one variant draw on the same.
-    let held: Map<str, i64> = Map.new()
+    let drawn: Vec<(str, i64)> = []
     for line in f.lines {
         if line.variant_id is .Some(variant) && f.goods.by_line.get_view_str(line.id) is .Some(found) {
             let good: Good = found.to_owned()
-            if good.sellable { held.insert(variant.clone(), (held.lookup_str(variant) ?? 0).saturating_add(line.quantity)) }
+            if good.sellable { drawn.push((variant.clone(), line.quantity)) }
         }
     }
+    let held = by_variant(drawn)
     let lines: Vec<cart.types.Line> = []
     let ships = false
     let exempt: bool = match f.company { .Some(c) => c.tax_exempt, .None => false }
@@ -432,7 +454,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             .Some(variant) => held.lookup_str(variant) ?? line.quantity,
             .None => line.quantity,
         }
-        if good.free is .Some(free) && of_variant > free { problems.push(next_of(.OutOfStock, locale, id.clone())) }
+        if short_of_stock(good.free, of_variant) { problems.push(next_of(.OutOfStock, locale, id.clone())) }
         if good.configuration is .Some(c) {
             if !c.valid || !c.complete {
                 for p in c.problems {
@@ -526,10 +548,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             configuration,
             availability: good.availability.clone(),
             reference: line.reference.clone(),
-            max_quantity: most(line.max_quantity, match good.free {
-                .Some(free) => .Some(free.saturating_sub(of_variant.saturating_sub(line.quantity))),
-                .None => .None,
-            }),
+            max_quantity: most(line.max_quantity, room_for(good.free, of_variant, line.quantity)),
             url: good.url.clone(),
             problems,
         })

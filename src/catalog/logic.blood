@@ -180,7 +180,7 @@ priv fn variant_faults(mut faults: Vec<engine.ProblemField>, input: ProductInput
         let values = input.variants[i].options.values_view()
         for j in 0u64..codes.len {
             if !has_value(input.options, codes[j], values[j]) {
-                fault(mut faults, "$path.options.${codes[j]}", "unknown_value", "Name a value of one of this product's `options`.")
+                fault(mut faults, "$path.options.${codes[j]}", "unknown_value", "Name a value of one of this product's `options`, as in `${kit.OPTIONS_EXAMPLE}`.")
             }
         }
         for o in input.options {
@@ -203,6 +203,16 @@ priv fn has_intake_instructions(content: kit.Json) -> bool {
         },
         _ => false,
     }
+}
+
+/// A product's most variants.
+pub const MAX_VARIANTS: u64 = 2000u64
+
+/// The refusal of a product with more variants than it may have. It comes alone, before anything
+/// is read from the database.
+pub fn variant_limit(count: u64) -> Option<engine.ProblemField> {
+    if count <= MAX_VARIANTS { return .None }
+    .Some(kit.field_error("variants", "too_many", "A product has at most $MAX_VARIANTS variants. Choices that only change the price or need no stock of their own belong in the product's configurator; else split the product."))
 }
 
 /// Every fault of a product body that can be seen without the database.
@@ -279,6 +289,9 @@ pub fn collection_faults(handle: str, input: CollectionInput) -> Vec<engine.Prob
     need_object(mut faults, "seo", input.seo)
     if input.position < -INT_MAX || input.position > INT_MAX { fault(mut faults, "position", "out_of_range", "The number is too large.") }
     if input.rule is .Some(rule) {
+        if rule.all.len() == 0u64 && rule.any.len() == 0u64 {
+            fault(mut faults, "rule", "invalid", "A rule needs a term in `all` or `any`; send `null` for a collection filled by hand.")
+        }
         for i in 0u64..rule.all.len() { term_faults(mut faults, "rule.all[$i]", rule.all[i]) }
         for i in 0u64..rule.any.len() { term_faults(mut faults, "rule.any[$i]", rule.any[i]) }
     }
@@ -287,5 +300,6 @@ pub fn collection_faults(handle: str, input: CollectionInput) -> Vec<engine.Prob
         if seen.contains_str(input.products[i]) { fault(mut faults, "products[$i]", "duplicate", "The same product is listed twice.") }
         seen.insert(input.products[i].clone(), true)
     }
+    kit.show_rule(mut faults)
     faults
 }
