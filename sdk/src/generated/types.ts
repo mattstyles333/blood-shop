@@ -1372,13 +1372,21 @@ export interface Erased {
 
 /** A file of a person's export. */
 export interface ExportedFile {
+  /** @example "file_01j9z3k4m5n6p7q8r9s0t1v2w3" */
   id: string;
+  /** @example "prescription" */
   purpose: string;
+  /** @example "prescription.pdf" */
   filename: string;
+  /** @example "application/pdf" */
   content_type: string;
   size: number;
   purged: boolean;
-  created_at: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
   /** Where to download it: `me.file`, or `files.get` in a staff export; `null` once purged. */
   url: string | null;
 }
@@ -1519,6 +1527,8 @@ export type ProblemCode =
   | "order_limit"
   /** 409 Not offered. This shop or account does not offer it. */
   | "not_offered"
+  /** 409 Price changed. Show the new amount, then send again with it. */
+  | "price_changed"
   /** 409 Last admin of a company. Make another member an admin first. */
   | "last_admin"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
