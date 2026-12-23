@@ -241,7 +241,11 @@ if !kit.within("auth.login", kit.Ctx.client(), 10u64, 600u64) {
 
 Every call counts. The window is fixed and opens with the first call. Counts are in one server's
 memory (two servers count apart); at most 8192 are kept, and the oldest is forgotten for a new one.
-`who` is a person or a client, never a store.
+`who` is a person or a client, never a store. A handler run again after a deadlock counts once.
+
+A limit counts per server: a restart empties it, and someone with many addresses (a /48 is 65536
+of them) can push counts out. So a limit that guards the guessing of codes is also kept in the
+database.
 
 ## Storefront, language, currency
 
@@ -788,7 +792,7 @@ files.clear_answers(line: files.Line)                             // before a ne
 files.read_answers(line: files.Line) -> Vec<files.Answer>         // to evaluate, never to return
 files.attached(parent: files.Parent) -> Vec<files.FileInfo>       // for engine `facts.files`
 files.copy_to_quote(from_cart: str, to_cart_id: str, lines: Vec<(str, str)>) -> Vec<(str, str)>
-files.erase_customer(customer: str) -> Vec<files.KeptOrder>      // `me.delete`: {order, until}
+files.erase_customer(customer: str) -> Vec<files.KeptOrder>      // `me.delete`: {order, until, unread}
 files.export_customer(customer: str, staff_key: str) -> files.CustomerData   // `me.export`
 ```
 
@@ -838,7 +842,9 @@ files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
   answer. On finished orders it follows the store setting `private_on_delete`: `keep` (default)
   leaves the answers and the files given, and returns each such order with `until`. What stays is
   anonymous: a file is renamed `file.<ext>` with purpose `file`, and text steps and text fields of
-  forms are emptied (`orders.note` and other order text are the caller's to blank); `erase` empties
+  forms are emptied (`orders.note`, `cart_line.answers`, `order_line.configuration` and other order text are
+  the caller's to blank; `unread` marks an order whose answer stayed whole because its configurator
+  could not be read); `erase` empties
   them and returns nothing. Call it before anything else in `me.delete` that a refusal should stop.
 - `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
   `bloodshop purge` calls it.

@@ -115,10 +115,11 @@ priv fn live_files_of(store: str, parent: str, zone: str) -> Vec<FileInfo> needs
 priv struct Download {
     filename: str,
     content_type: str,
+    size: i64,
 }
 
 priv fn find_download(store: str, id: str) -> Option<Download> needs { sql.Db } fails { sql.Error } {
-    sql"select filename, content_type from file where store_id = $store and id = $id and content is not null for share".query_opt<Download>()?
+    sql"select filename, content_type, size from file where store_id = $store and id = $id and content is not null for share".query_opt<Download>()?
 }
 
 priv fn content_of(store: str, id: str) -> Option<Vec<u8>> needs { sql.Db } fails { sql.Error } {
@@ -264,10 +265,11 @@ priv struct OnOrder {
     id: str,
     field: str,
     doc: Option<str>,
+    order: str,
 }
 
 priv fn held_answers(store: str, customer: str) -> Vec<OnOrder> needs { sql.Db } fails { sql.Error } {
-    sql"select a.id, a.field, v.doc::text as doc from private_answer a
+    sql"select a.id, a.field, v.doc::text as doc, o.id as \"order\" from private_answer a
         join order_line l on l.store_id = a.store_id and l.id = a.order_line_id
         join orders o on o.store_id = l.store_id and o.id = l.order_id
         left join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
@@ -309,7 +311,7 @@ priv fn order_of_file(store: str, id: str) -> Option<str> needs { sql.Db } fails
 
 priv fn kept_orders(store: str, customer: str, days: i64) -> Vec<KeptOrder> needs { sql.Db } fails { sql.Error } {
     sql"select o.id as \"order\", to_char((coalesce(o.cancelled_at, o.completed_at) + make_interval(days => ${days}::int))
-            at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as until
+            at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as until, false as unread
         from orders o where o.store_id = $store and o.customer_id = $customer and (
             exists (select 1 from file f where f.store_id = $store and f.order_id = o.id and f.content is not null)
             or exists (select 1 from order_line l join private_answer a on a.store_id = l.store_id and a.order_line_id = l.id
@@ -319,7 +321,7 @@ priv fn kept_orders(store: str, customer: str, days: i64) -> Vec<KeptOrder> need
 
 /// A live file on a cart, order or quote of this customer.
 priv fn own_download(store: str, customer: str, id: str) -> Option<Download> needs { sql.Db } fails { sql.Error } {
-    sql"select f.filename, f.content_type from file f where f.store_id = $store and f.id = $id and f.content is not null and (
+    sql"select f.filename, f.content_type, f.size from file f where f.store_id = $store and f.id = $id and f.content is not null and (
             f.cart_id in (select id from cart where store_id = $store and customer_id = $customer
                 union select cart_id from quote where store_id = $store and customer_id = $customer)
             or f.order_id in (select id from orders where store_id = $store and customer_id = $customer))".query_opt<Download>()?

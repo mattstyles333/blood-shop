@@ -183,20 +183,23 @@ must arrive within 3 minutes and pause no longer than 30 seconds; the slowest li
 through in that time is about 0.7 Mbit/s; Caddy refuses a body over 16 MiB.
 
 Downloads of files are sent in pieces, under 32 MB for shoppers and 32 MB for staff, two for one
-client. One not taken whole within 5 minutes is cut off.
+client and 16 MB of them together. A file is counted, at its size, once the key or session and the
+file are checked. One not taken whole within 5 minutes is cut off. A download takes no body.
 
-No key is checked before a body or a download is counted, so someone who holds several addresses
+No key is checked before a body is counted, so someone who holds several addresses
 can fill a budget: other uploads, other bodies over 16 KB (staff writes and large webhooks among
-them) or downloads then get 503 until theirs end, a few minutes at most. Requests with small bodies
-or none, other than file downloads, are not affected. The server is also not told when a connection
+them) then get 503 until theirs end, a few minutes at most. Requests with small bodies
+or none are not affected, and a download needs a good key or session to count. The server is also not told when a connection
 drops in the middle of a body: its share is freed when the next request takes its place, or after
 3 minutes.
 
 A client is the last address in `X-Forwarded-For`, an IPv6 one as its /64, believed only with
 `BEHIND_PROXY=1`. Set it only when nothing but the proxy can reach the app's port, as in
 `compose.yaml`. Another proxy in front of Caddy needs Caddy's `trusted_proxies`, or all shoppers
-count as one address; `compose.yaml`'s Caddyfile then sends the one address Caddy believes
-(`header_up X-Forwarded-For {client_ip}`). Keep that line in a Caddyfile of your own: the app reads
+count as one address. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
+from the right and takes the first address that is not a trusted proxy. Without it Caddy reads from
+the left, where a client can write anything. In both cases `compose.yaml`'s Caddyfile
+then sends the one address Caddy believes (`header_up X-Forwarded-For {client_ip}`). Keep that line in a Caddyfile of your own: the app reads
 the first `X-Forwarded-For` line, so a proxy that adds a second one lets the client choose.
 
 The limits on uploads, downloads and other bodies are counted by the proxy's address even for a

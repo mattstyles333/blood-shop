@@ -79,11 +79,19 @@ priv fn download(move file: Fetched) -> http.Response {
         .with_header("Cache-Control", "no-store")
 }
 
+/// Refuses a download there is no memory for. After the reader is checked, before the content.
+priv fn need_room_to_send(size: i64) needs { kit.Ctx } fails { http.Answered } {
+    if kit.Ctx.room(size.to_u64()) { return }
+    let http.Answered { answer } = kit.refuse("unavailable", "Too many downloads at once: two at a time, then try again.")
+    fail http.Answered { answer: answer.with_header("Retry-After", "2") }
+}
+
 priv fn read_file(tx: u64, store: str, key: str, id: str) -> Result<Fetched, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             let found = try { find_download(store, id)? } catch { e => fail kit.db_error(e) }
             let .Some(meta) = found else { fail kit.not_found() }
+            need_room_to_send(meta.size)?
             record(store, key, id, "files.get")?
             let found_content = try { content_of(store, id)? } catch { e => fail kit.db_error(e) }
             let .Some(content) = found_content else { fail kit.not_found() }
@@ -180,6 +188,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let file: Fetched = try {
             let found = own_download(store, customer, id)?
             let .Some(meta) = found else { fail kit.not_found() }
+            need_room_to_send(meta.size)?
             // A purge can come between the two reads.
             let .Some(content) = content_of(store, id)? else { fail kit.not_found() }
             Fetched { filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: move content }
