@@ -96,11 +96,13 @@ priv fn market_of(facts: Facts) -> FactMarket {
 }
 
 /// The SKU the examples use for a product bought without choices.
-priv fn plain_sku(facts: Facts) -> str {
-    match facts.plain {
-        .Some(product) if product.variants.len() > 0u64 => product.variants[0u64].sku.clone(),
-        _ => "<sku>",
+pub fn plain_sku(facts: Facts) -> str {
+    if facts.plain is .Some(product) {
+        for variant in product.variants {
+            if variant.price.status == "priced" { return variant.sku.clone() }
+        }
     }
+    "<sku>"
 }
 
 priv fn intro(mut out: str, keyed: bool) {
@@ -184,7 +186,9 @@ priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
     if facts.configured is .None && facts.store.name.len() > 0u64 { return }
     line(mut out, "\n## 2. Products with choices\n")
     line(mut out, "1. When `configurable`: `GET /v1/products/<handle>/configurator` gives `steps[]` (`id`, `kind` choice|multi_choice|text|form|file, `required`, `when`, `options[]`, `fields[]`). Draw one control per step; hide what is not in `visible_steps`; grey out `available: false`.")
-    line(mut out, "2. After every change: `POST /v1/products/<handle>/configure` `{\"variant\":\"<sku>\",\"quantity\":1,\"answers\":{\"<step id>\":value}}` (nothing is saved). Values: choice `\"option_id\"`, multi_choice `[\"id\"]`, form `{\"field_id\":value}`, later `{\"defer\":true}` where `may_defer`.")
+    line(mut out, "2. After every change: `POST /v1/products/<handle>/configure` `{\"variant\":\"<sku>\",\"quantity\":1,\"answers\":{\"<step id>\":value}}` (nothing is saved). Values: choice `\"option_id\"`, multi_choice `[\"id\"]`, form `{\"field_id\":value}`, later `{\"defer\":true}` where `may_defer`, text `\"words\"`, file `\"<file id>\"`.")
+    if has(served, "files.create") { line(mut out, "   A file is uploaded first: `POST /v1/files?cart=<id>&purpose=…&filename=…` with `Cart-Token`, the raw bytes as body (make the basket before asking for it).") }
+    line(mut out, "   Send every answer, the preselected ones too: `default: true` only says what to tick at the start, the server does not fill it in. An option's `amount` has no `display`: show the total from configure, not a sum or a price per option.")
     line(mut out, "3. The reply: show `problems[]` (`message`, `field`) by their step, `line_total.display` and `price_lines`. Allow \"add to basket\" only when `complete`, `valid` and `status` is `priced`.")
     match facts.configured {
         .Some(done) => {
@@ -214,6 +218,7 @@ priv fn basket(mut out: str, facts: Facts, served: Vec<Served>) {
     }
     line(mut out, "2. `POST /v1/carts/<id>/lines` `{\"lines\":[…],\"version\":n}`; `PATCH /v1/carts/<id>/lines/<line_id>` `{\"quantity\":2,\"version\":n}`; `DELETE /v1/carts/<id>/lines/<line_id>?version=n`; `GET /v1/carts/<id>`.")
     line(mut out, "3. Every write answers with the whole cart: draw from that reply. `version` guards against another tab: on 409 `version`, read the cart and repeat the change.")
+    line(mut out, "   Until there is an address, delivery and tax are estimates (`tax_estimated`): do not promise them.")
     line(mut out, "4. Show `lines[].total.display`, `totals`, each line's `problems[]`, and `blockers[]` (`message`; `operation` is the call that clears it). `ready: true` means it can be checked out.")
     if has(served, "discounts.get") {
         line(mut out, "5. Codes: `PATCH /v1/carts/<id>` `{\"discount_codes\":[\"CODE\"]}` (replaces them, at most 5); `discounts[]` says `applied` or `reason`. A link with `?discount=CODE`: send `{\"link_code\":\"CODE\"}`, never an error.")
