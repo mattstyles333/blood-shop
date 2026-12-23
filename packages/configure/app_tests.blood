@@ -44,3 +44,38 @@ test "a form refused as a whole marks its first field" {
     assert html.contains("name=\"rx.a\" data-step=\"rx\" data-path=\"rx.a\" aria-label=\"A\" aria-describedby=\"e-rx\" aria-invalid=\"true\"")
     assert !html.contains("aria-label=\"B\" aria-describedby=\"e-rx\"")
 }
+
+priv fn told(move s: State, message: str) -> Step {
+    try {
+        let (_, m) = web.read("\n$message")?
+        update(move s, m)
+    } catch {
+        web.Unreadable => Step { state: State.new() },
+    }
+}
+
+priv fn ready_state() -> State {
+    let s = State.new()
+    s.ui.phase = "ready"
+    s.ui.attrs.insert("product", "p")
+    s.doc = ONE.clone()
+    s
+}
+
+test "a change while a basket is written does not start a new round" {
+    let s = ready_state()
+    s.ui.doing = "write"
+    s.ui.round = 4i64
+    let after = told(s, "{\"type\":\"change\",\"data\":{\"step\":\"tint\"},\"value\":\"g\"}")
+    assert after.state.ui.round == 4i64
+    assert after.state.ui.doing == "write"
+}
+
+test "another variant of the same product keeps what was entered" {
+    let s = ready_state()
+    s.ui.values.insert("rx.a", "-1.25")
+    let after = told(s, "{\"type\":\"attrs\",\"attrs\":{\"product\":\"p\",\"variant\":\"v2\"}}")
+    assert after.state.value("rx.a") == "-1.25"
+    let other = told(after.state, "{\"type\":\"attrs\",\"attrs\":{\"product\":\"q\"}}")
+    assert other.state.value("rx.a") == ""
+}

@@ -24,8 +24,11 @@ pub fn update(move state: State, m: web.Message) -> Step {
     match m.kind {
         "start" => start(mut out, m),
         "attrs" => {
+            let before = about(out.state)
             attrs(mut out.state, get(m.body, "attrs"))
-            load(mut out, m)
+            // Another look at the same thing keeps what was entered.
+            let same = about(out.state) == before
+            load(mut out, m, same)
         },
         "change" => changed(mut out, m),
         "leave" | "input" => {
@@ -49,6 +52,9 @@ priv fn attrs(mut s: State, given: std.json.Value) {
     s.ui.attrs = held
 }
 
+/// What the entries are about.
+priv fn about(s: State) -> str { "${s.attr("product")}\n${s.attr("line")}\n${s.attr("order")}\n${s.attr("need")}" }
+
 priv fn start(mut out: Step, m: web.Message) {
     let config = get(m.body, "start")
     out.state = State.new()
@@ -60,8 +66,9 @@ priv fn start(mut out: Step, m: web.Message) {
     attrs(mut out.state, get(config, "attrs"))
     out.work.push(web.Effect.Style(css()))
     let drawn = web.part(m.body, "drawn")
-    if drawn.is_empty() {
-        load(mut out, m)
+    // A line or an order is not what a server's first view shows.
+    if drawn.is_empty() || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
+        load(mut out, m, false)
     } else {
         resume(mut out, m, drawn)
     }
@@ -72,7 +79,7 @@ priv fn start(mut out: Step, m: web.Message) {
 priv fn resume(mut out: Step, m: web.Message, drawn: str) {
     let held = State.read(drawn)
     if held.doc.is_empty() {
-        load(mut out, m)
+        load(mut out, m, false)
         return
     }
     held.ui.url = out.state.ui.url.clone()
@@ -136,7 +143,7 @@ priv fn query(pairs: Vec<(str, str)>) -> str {
 }
 
 /// Starts over for what the attributes now say.
-priv fn load(mut out: Step, m: web.Message) {
+priv fn load(mut out: Step, m: web.Message, same: bool) {
     let held = State.new()
     held.ui.url = out.state.ui.url.clone()
     held.ui.key = out.state.ui.key.clone()
@@ -146,6 +153,7 @@ priv fn load(mut out: Step, m: web.Message) {
     // A reply to what was asked before is no longer wanted.
     held.ui.round = out.state.ui.round + 1i64
     held.ui.quantity = held.ui.attrs.lookup("quantity") ?? "1"
+    if same { carry(mut held, out.state) }
     out.state = held
     if !out.state.attr("order").is_empty() {
         let path = "/v1/orders/${encoded(out.state.attr("order"))}"
@@ -158,6 +166,27 @@ priv fn load(mut out: Step, m: web.Message) {
     } else {
         product(mut out, m)
     }
+}
+
+/// What the shopper entered, taken into a fresh state.
+priv fn carry(mut to: State, from: State) {
+    let u = from.ui
+    u.values.for_each { k, v => to.ui.values.insert(k.clone(), v.clone()) }
+    u.picks.for_each { k, v => to.ui.picks.insert(k.clone(), v.clone()) }
+    u.how.for_each { k, v => to.ui.how.insert(k.clone(), v.clone()) }
+    u.files.for_each { k, v => to.ui.files.insert(k.clone(), v.clone()) }
+    u.file_names.for_each { k, v => to.ui.file_names.insert(k.clone(), v.clone()) }
+    to.ui.two_pd = u.two_pd.clone()
+    to.ui.same = u.same.clone()
+    to.ui.later = u.later.clone()
+    to.ui.used = u.used.clone()
+    to.ui.answered = u.answered.clone()
+    to.ui.open = u.open.clone()
+    to.ui.fixed = u.fixed.clone()
+    to.ui.basketing = u.basketing
+    to.ui.emptied = u.emptied
+    to.ui.reference = u.reference.clone()
+    if to.ui.attrs.lookup("quantity") is .None { to.ui.quantity = u.quantity.clone() }
 }
 
 /// Asks for the document and the product.
@@ -218,6 +247,11 @@ priv fn fill(mut s: State, step: std.json.Value, value: std.json.Value) {
     }
 }
 
+priv fn used(s: State, id: str) -> bool {
+    for path in s.ui.used { if path == id || path.starts_with("$id.") { return true } }
+    false
+}
+
 /// The document is here: the defaults, then the answers already given.
 priv fn ready(mut s: State, doc: str) {
     s.doc = doc.clone()
@@ -230,10 +264,11 @@ priv fn ready(mut s: State, doc: str) {
             for option in items(step, "options") {
                 if web.yes(option, "default") && web.yes(option, "available") { chosen.push(web.part(option, "id")) }
             }
-            s.ui.picks.insert(id.clone(), chosen)
+            if !s.ui.picks.contains(id) { s.ui.picks.insert(id.clone(), chosen) }
         }
         let value = get(answers, id)
-        if !value.is_null() { fill(mut s, step, value) }
+        // What the shopper has changed stands over what was kept.
+        if !value.is_null() && !used(s, id) { fill(mut s, step, value) }
     }
     // A kept upload is shown as the way the form was given.
     for step in steps(s) {
@@ -246,7 +281,8 @@ priv fn ready(mut s: State, doc: str) {
     s.ui.phase = "ready"
 }
 
-/// A required choice with one possible answer is not a question: it is chosen. When more become
+/// A required choice with one possible answer is not a question: it is chosen. A tick box is a
+/// consent, and one that may be answered later is still asked. When more become
 /// possible again the step is asked, with nothing chosen.
 priv fn settle(mut s: State) {
     // An order asks for one thing, which is shown even when only one answer can be given.
@@ -254,7 +290,7 @@ priv fn settle(mut s: State) {
     for step in steps(s) {
         let id = web.part(step, "id")
         let kind = web.part(step, "kind")
-        if (kind != "choice" && kind != "multi_choice") || !web.yes(step, "required") { continue }
+        if kind != "choice" || !web.yes(step, "required") || web.yes(step, "may_defer") { continue }
         let possible: Vec<str> = []
         for option in items(step, "options") {
             if !ruled(s, id, option) { possible.push(web.part(option, "id")) }
@@ -334,29 +370,51 @@ priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
         price(mut out, m)
         return
     }
+    let most = web.whole(step_of(out.state, step), "max_bytes")
+    if most > 0i64 && web.whole(m.body, "size") > most {
+        no_file(mut out.state, step, say(out.state, .Big, [("mb", "${most / 1048576i64}")]))
+        price(mut out, m)
+        return
+    }
     out.state.ui.file_names.insert(step.clone(), name)
     if !out.state.attr("order").is_empty() {
         upload(mut out, m, step, "order=${encoded(out.state.attr("order"))}", "")
     } else {
         match m.kept("id") {
             .Some(id) => upload(mut out, m, step, "cart=${encoded(id)}", ""),
-            .None => {
+            // One basket for however many files are picked before it is there.
+            .None => if !out.state.ui.basketing {
+                out.state.ui.basketing = true
                 let body = "{${member("market", out.state.ui.market)}${member("locale", out.state.ui.locale)}\"lines\":[]}"
-                post(mut out, m, "basket-$step", "POST", "/v1/carts", body, m.seed)
+                post(mut out, m, "basket", "POST", "/v1/carts", body, m.seed)
             },
         }
     }
+}
+
+/// The file of `step` is not attached: its input is emptied and `why` said under it.
+priv fn no_file(mut s: State, step: str, why: str) {
+    let _ = s.ui.file_names.remove(step)
+    s.ui.emptied += 1i64
+    s.ui.faults.insert(step.clone(), why.clone())
+}
+
+/// The files picked that no basket has yet.
+priv fn waiting(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    s.ui.file_names.for_each { step, _ => if !s.ui.files.contains(step) { out.push(step.clone()) } }
+    out
 }
 
 /// `token` is a basket's that was just made; else the kept one goes with the headers.
 priv fn upload(mut out: Step, m: web.Message, step: str, owner: str, token: str) {
     let all = headers(out.state, m)
     all.push(("Content-Type", "application/octet-stream"))
-    all.push(("Idempotency-Key", m.seed.clone()))
+    all.push(("Idempotency-Key", "${m.seed}-$step"))
     if !token.is_empty() { all.push(("Cart-Token", token.clone())) }
     let name = out.state.ui.file_names.lookup(step) ?? ""
     let url = "${out.state.ui.url}/v1/files?$owner&purpose=${encoded(step)}&filename=${encoded(name)}"
-    out.work.push(.Upload { id: "upload-$step", url: url, headers: all, field: step.clone() })
+    out.work.push(.Upload { id: "upload-$step|$name", url: url, headers: all, field: step.clone() })
 }
 
 priv fn keep_cart(mut out: Step, m: web.Message, body: std.json.Value) {
@@ -373,26 +431,31 @@ priv fn keep_cart(mut out: Step, m: web.Message, body: std.json.Value) {
 /// The replies of an upload: no later question replaces it.
 priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: std.json.Value) {
     let ok = status >= 200i64 && status < 300i64
-    if kind.starts_with("basket-") {
-        let step: str = kind[7u64..kind.len()].clone()
+    let why: str = "${say(out.state, .NoUpload, [])} ${web.part(body, "detail")}".trim()
+    if kind == "basket" {
+        out.state.ui.basketing = false
         if !ok {
-            refused(mut out, status, body)
+            for step in waiting(out.state) { no_file(mut out.state, step, why.clone()) }
             return
         }
         keep_cart(mut out, m, body)
         let cart = get(body, "cart")
         let id = web.part(if cart.is_null() { body.clone() } else { cart }, "id")
-        upload(mut out, m, step, "cart=${encoded(id)}", web.part(body, "token"))
+        for step in waiting(out.state) { upload(mut out, m, step, "cart=${encoded(id)}", web.part(body, "token")) }
         return
     }
-    let step: str = kind[7u64..kind.len()].clone()
+    let rest: str = kind[7u64..kind.len()].clone()
+    let parts = std.text.split(rest, "|")
+    let step = parts[0u64].clone()
+    // Of a file picked since, only the newest counts.
+    let name: str = if rest.len() > step.len() { rest[step.len() + 1u64..rest.len()].clone() } else { "" }
+    if (out.state.ui.file_names.lookup(step) ?? "") != name { return }
     if ok {
         out.state.ui.files.insert(step, web.part(body, "id"))
         out.state.ui.stale = true
         price(mut out, m)
     } else {
-        let _ = out.state.ui.file_names.remove(step)
-        refused(mut out, status, body)
+        no_file(mut out.state, step, why)
     }
 }
 
@@ -452,7 +515,7 @@ priv fn pressed(mut out: Step, m: web.Message) {
             touched(mut out.state, parts[0u64], path)
             price(mut out, m)
         },
-        "again" => load(mut out, m),
+        "again" => load(mut out, m, true),
         _ => {},
     }
 }
@@ -483,6 +546,11 @@ priv fn asked_for(s: State) -> str {
 /// Asks what applies and what it costs, unless the last reply is for this.
 priv fn price(mut out: Step, m: web.Message) {
     if out.state.ui.phase != "ready" || !out.state.attr("order").is_empty() { return }
+    // A new round would drop the reply of the write under way: the price is asked after it.
+    if out.state.ui.doing == "read" || out.state.ui.doing == "write" {
+        out.state.ui.stale = true
+        return
+    }
     let body = asked_for(out.state)
     if body == out.state.ui.asked && !out.state.reply.is_empty() {
         out.state.ui.stale = false
@@ -564,6 +632,7 @@ priv fn read_cart(mut out: Step, m: web.Message) {
     // The line names a variant of the product.
     if out.state.info.is_empty() && out.state.attr("line").is_empty() {
         out.state.ui.doing = "info"
+        info_of(mut out, m)
         return
     }
     out.state.ui.doing = "read"
@@ -605,7 +674,7 @@ priv fn write_cart(mut out: Step, m: web.Message, cart: Option<std.json.Value>) 
     post(mut out, m, "write", method, path, body, key)
 }
 
-priv fn refused(mut out: Step, status: i64, body: std.json.Value) {
+priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value) {
     out.state.ui.doing = ""
     let detail = web.part(body, "detail")
     let words = if status == 0i64 {
@@ -624,6 +693,7 @@ priv fn refused(mut out: Step, status: i64, body: std.json.Value) {
         }
     }
     to_fault(mut out)
+    price(mut out, m)
     emit(mut out, "shop:refused", "{\"code\":${std.json.encode(web.part(body, "code"))},\"message\":${std.json.encode(detail)}}")
 }
 
@@ -631,13 +701,15 @@ priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
     keep_cart(mut out, m, body)
     let line = out.state.attr("line")
     let (name, value) = variant(out.state)
-    emit(mut out, "shop:added", "{${member(name, value)}\"quantity\":${quantity(out.state)},\"line\":${if line.is_empty() { "null" } else { std.json.encode(line) }}}")
+    let reference: str = out.state.ui.reference.trim()
+    emit(mut out, "shop:added", "{${member(name, value)}${member("reference", reference)}\"quantity\":${quantity(out.state)},\"line\":${if line.is_empty() { "null" } else { std.json.encode(line) }}}")
     out.state.ui.doing = ""
     out.state.ui.sent = ""
     tell(mut out.state, say(out.state, if line.is_empty() { .Added } else { .Saved }, []), false)
-    if !line.is_empty() { return }
-    if out.state.attr("layout") != "form" {
-        emit(mut out, "shop:open-cart", "{}")
+    if !line.is_empty() || out.state.attr("layout") != "form" {
+        if line.is_empty() { emit(mut out, "shop:open-cart", "{}") }
+        // What was changed while it was written is priced now.
+        price(mut out, m)
         return
     }
     // The daily user goes on with the next job: what usually stays the same stays.
@@ -656,6 +728,7 @@ priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
     out.state.ui.reference = ""
     out.state.ui.quantity = "1"
     out.state.ui.tried = false
+    out.state.ui.emptied += 1i64
     out.state.ui.used = []
     out.state.ui.asked = ""
     out.state.reply = ""
@@ -738,21 +811,32 @@ priv fn replied(mut out: Step, m: web.Message) {
         return
     }
     if parts.len() != 2u64 { return }
-    if parts[0u64].starts_with("basket-") {
+    if parts[0u64] == "basket" {
         uploaded(mut out, m, parts[0u64], status, body)
         return
     }
     let kind = parts[0u64].clone()
     // Of a product, not of a round: a price asked meanwhile does not replace it.
     if kind.starts_with("info-") {
-        if status != 200i64 || kind != "info-${product_of(out.state)}" { return }
+        if kind != "info-${product_of(out.state)}" { return }
+        if status != 200i64 {
+            // A press that waited for it is answered; the next one asks again.
+            if out.state.ui.doing == "info" {
+                out.state.ui.doing = ""
+                tell(mut out.state, say(out.state, if status == 0i64 { .Offline } else { .NotAdded }, []), true)
+            }
+            return
+        }
         out.state.info = raw
         // A press that waited for it goes on.
         if out.state.ui.doing == "info" { read_cart(mut out, m) }
         return
     }
-    // What a later question replaced is not read.
-    if parts[1u64] != "${out.state.ui.round}" { return }
+    // What a later question replaced is not read. A basket written to is the shopper's all the same.
+    if parts[1u64] != "${out.state.ui.round}" {
+        if kind == "write" && status >= 200i64 && status < 300i64 { keep_cart(mut out, m, body) }
+        return
+    }
     let ok = status >= 200i64 && status < 300i64
     match kind {
         "doc" => {
@@ -800,7 +884,7 @@ priv fn replied(mut out: Step, m: web.Message) {
             } else if status == 404i64 {
                 write_cart(mut out, m, .None)
             } else {
-                refused(mut out, status, body)
+                refused(mut out, m, status, body)
             }
         },
         "write" => {
@@ -810,16 +894,16 @@ priv fn replied(mut out: Step, m: web.Message) {
                 out.state.ui.tries += 1i64
                 read_cart(mut out, m)
             } else {
-                refused(mut out, status, body)
+                refused(mut out, m, status, body)
             }
         },
         "answer" => {
             if !ok {
-                refused(mut out, status, body)
+                refused(mut out, m, status, body)
                 return
             }
             out.state.ui.doing = ""
-            out.state.ui.phase = "ready"
+            out.state.ui.phase = "sent"
             tell(mut out.state, say(out.state, .Sent, []), false)
             let order = std.json.encode(out.state.attr("order"))
             let need = std.json.encode(out.state.attr("need"))

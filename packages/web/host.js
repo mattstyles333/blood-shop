@@ -406,7 +406,7 @@ export function start(config) {
     const form = el.closest("form");
     const fields = {};
     if (form) for (const [name, value] of new FormData(form)) fields[name] = value;
-    return { data, fields, name: el.name ?? "", value: el.value ?? "", href: el.getAttribute("href") ?? "", form: !!form, key: keyed };
+    return { data, fields, name: el.name ?? "", value: el.value ?? "", href: el.getAttribute("href") ?? "", form: !!form, key: keyed, size: el.files?.[0]?.size };
   }
 
   const busy = (el) => {
@@ -520,6 +520,8 @@ export function start(config) {
         // Not to be had now: asked again at the next press. Cannot run here: never again.
         loading = undefined;
         dead = error instanceof WebAssembly.CompileError || error instanceof ReferenceError;
+        // Nothing drawn yet: say so, with a button that tries again.
+        if (!box.firstChild && config.blank) box.innerHTML = config.blank;
         // Offline, the presses wait; else each leads where it works without script.
         if (dead || navigator.onLine)
           for (const [, more, done] of queue.splice(0)) {
@@ -537,7 +539,7 @@ export function start(config) {
       }
       const waiting = queue.splice(0);
       const said = config.el ? { ...config.start, attrs: attributes() } : config.start;
-      send("start", { start: said, drawn: box.dataset.state ?? "", lang: D.documentElement.lang, reloaded });
+      send("start", { start: said, drawn: changed ? "" : (box.dataset.state ?? ""), lang: D.documentElement.lang, reloaded });
       for (const [type, more, done] of waiting) send(type, more, done);
     })();
     return loading;
@@ -592,15 +594,16 @@ export function start(config) {
   else setTimeout(() => void load(), 200);
 
   const attributes = () => Object.fromEntries(Array.from(host.attributes, (a) => [a.name, a.value]));
-  let changing;
+  let changing, changed;
 
   const api = {
     outside,
     ready: load,
     /** The element's attributes changed: told once however many did. */
     attrs() {
-      // Before the app is there, `start` says them.
-      if (changing || !run) return;
+      // Before the app is there, `start` says them, and a first view of the old ones is not used.
+      if (!run) return void (changed = true);
+      if (changing) return;
       changing = true;
       queueMicrotask(() => {
         changing = false;

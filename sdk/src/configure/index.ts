@@ -9,6 +9,13 @@
  */
 import { each } from "../cart/host.js";
 
+/** Said when the app itself could not be had; all else is in its own word table. */
+const WORDS: Record<string, [string, string]> = {
+  en: ["The options could not be loaded.", "Try again"],
+  fr: ["Les options n'ont pas pu être chargées.", "Réessayer"],
+  de: ["Die Optionen konnten nicht geladen werden.", "Erneut versuchen"],
+};
+
 export interface ConfiguratorOptions {
   url: string;
   key: string;
@@ -32,8 +39,11 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
   // The basket is shown after an add, except to someone entering job after job.
   document.addEventListener("shop:open-cart", () => void (window as any).shop?.cart?.open());
 
+  const [failed, again] = WORDS[locale.slice(0, 2)] ?? WORDS["en"]!;
+
   each({
     tag,
+    blank: `<p role="alert">${failed}</p><button type="button" data-do="again">${again}</button>`,
     prefix: `bs.${options.key.slice(-12)}.`,
     start: { url: api, key: options.key, market: options.market, locale: options.locale },
     observed: ["product", "variant", "line", "order", "need", "layout"],
