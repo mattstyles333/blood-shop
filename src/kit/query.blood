@@ -82,9 +82,22 @@ pub fn query_lesson(query: str, names: Vec<QueryName>) -> Lesson {
     lesson
 }
 
+/// The router's words without the names of types: `invalid header 'X': expected u64`.
+pub fn in_api_words(said: str) -> str {
+    let out: str = said.clone()
+    for (ours, theirs) in [("u64", "a whole number"), ("i64", "a whole number"), ("u32", "a whole number"), ("i32", "a whole number"), ("u16", "a whole number"), ("f64", "a number"), ("bool", "true or false"), ("str", "text")] {
+        out = out.replace("expected $ours", "expected $theirs").replace("overflows $ours", "is too large")
+    }
+    // Any other type keeps only what names the field.
+    for part in ["expected ", "overflows "] {
+        if said.contains(part) && out == said { return out.split(":")[0u64].clone() }
+    }
+    out
+}
+
 /// The answer in place of a decoder's refusal. Its own text can name types of our code, so it is
 /// never passed on.
-pub fn taught(status: u16, body: [u8], query: str, check: Option<BodyCheck>, names: Vec<QueryName>, see: str) -> http.Response {
+pub fn taught(status: u16, body: [u8], query: str, check: Option<BodyCheck>, names: Vec<QueryName>, see: str, said: str) -> http.Response {
     let lesson = query_lesson(query, names)
     if lesson.faults.len() > 0u64 { return lesson_response(move lesson, "The query does not fit what this operation takes.") }
     if check is .Some(held) {
@@ -92,7 +105,10 @@ pub fn taught(status: u16, body: [u8], query: str, check: Option<BodyCheck>, nam
         let found = body_lesson(value, held, see)
         if found.faults.len() > 0u64 { return lesson_response(move found, "Some fields were refused.") }
     }
-    let p = problem(if status == 422u16 { "invalid_input" } else { "bad_request" }, "The request does not fit what this operation takes: see $see.")
+    // A 400 is about a path, header or form field, and names it. A 422's words can name our types.
+    let plain: str = if status == 400u16 { in_api_words(said) } else { "" }
+    let detail: str = if plain.len() > 0u64 { "$plain." } else { "The request does not fit what this operation takes: see $see." }
+    let p = problem(if status == 422u16 { "invalid_input" } else { "bad_request" }, detail)
     p.fix = "Compare the request with that description."
     problem_response(p)
 }
