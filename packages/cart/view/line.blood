@@ -37,7 +37,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
             price.push(cart.html.text(" "))
         }
     }
-    price.push(cart.html.text(written(lang, l.total, v.why)))
+    price.push(cart.html.text(written(lang, priced(l), v.why)))
     head.push(cart.html.el("p", [cart.html.attr("class", "price"), cart.html.attr("data-amount", "line")], price))
 
     let more: Vec<cart.html.Html> = []
@@ -57,7 +57,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
         .None => more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")]))])),
     }
     // Two option rows or fewer sit beside the picture; a longer configuration goes under it.
-    let beside: str = if rows(l).len() <= 2u64 { "line simple" } else { "line" }
+    let beside: str = if chosen(lang, l).len() <= 2u64 { "line simple" } else { "line" }
     cart.html.el("li", [cart.html.attr("class", beside), cart.html.attr("id", "line-${l.id}"), cart.html.attr("data-line", l.id)], [
         picture(l.image),
         cart.html.el("div", [], head),
@@ -79,19 +79,20 @@ priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced) -> cart.h
     if l.availability is .Some(a) {
         if ready_in(lang, a) is .Some(t) { said.push(small_line("", t)) }
     }
-    for o in l.options { said.push(small_line("", "${o.label}: ${o.value}")) }
-    if l.configuration is .Some(c) {
-        for r in c.summary {
-            if r.value is .Some(value) { said.push(small_line("", "${r.label}: $value")) }
-        }
-    }
+    for (label, value) in chosen(lang, l) { said.push(small_line("", "$label: $value")) }
     if l.reference is .Some(r) { said.push(small_line("", r)) }
     said.push(small_line("", cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")])))
     cart.html.el("li", [cart.html.attr("data-line", l.id)], [
         picture(l.image),
         cart.html.el("span", [], said),
-        cart.html.el("b", [cart.html.attr("data-amount", "line")], [cart.html.text(written(lang, l.total, why))]),
+        cart.html.el("b", [cart.html.attr("data-amount", "line")], [cart.html.text(written(lang, priced(l), why))]),
     ])
+}
+
+priv fn priced(l: cart.types.Line) -> Option<cart.types.Money> {
+    let .Some(total) = l.total else { return .None }
+    if l.unit is .None && total.amount == 0i64 { return .None }
+    .Some(total.clone())
 }
 
 priv fn small_line(class: str, s: str) -> cart.html.Html {
@@ -131,21 +132,53 @@ priv fn ready_in(lang: cart.words.Lang, a: cart.types.Availability) -> Option<st
 }
 
 /// What was chosen, as label and value. A private answer has no value here and is not named.
-priv fn rows(l: cart.types.Line) -> Vec<(str, str)> {
+/// What was chosen for a line, as `(label, value)` rows: the one list for the basket, checkout,
+/// order and mails. A label starts with a capital and asks no question, a "no …" choice is left
+/// out, and what is answered after ordering says so. A private answer is not named.
+pub fn chosen(lang: cart.words.Lang, l: cart.types.Line) -> Vec<(str, str)> {
     let rows: Vec<(str, str)> = []
-    for o in l.options { rows.push((o.label.clone(), o.value.clone())) }
-    if l.configuration is .Some(c) {
-        for r in c.summary {
-            if r.value is .Some(value) { rows.push((r.label.clone(), value.clone())) }
+    for o in l.options { rows.push((labelled(o.label), o.value.clone())) }
+    let .Some(c) = l.configuration else { return rows }
+    let later: str = cart.words.word(lang, .ChoiceLater)
+    // The labels of choices that said "later", so that the deferred step is not said twice.
+    let said: Vec<str> = []
+    for r in c.summary {
+        if r.value is .Some(value) {
+            let low: str = std.text.ascii_lower_str(value.clone())
+            if low.starts_with("no ") { continue }
+            if low.ends_with(" later") {
+                rows.push((labelled(r.label), later.clone()))
+                said.push(std.text.ascii_lower_str(r.label.clone()))
+            } else {
+                rows.push((labelled(r.label), value.clone()))
+            }
         }
     }
+    for r in c.summary {
+        if !r.deferred { continue }
+        let low: str = std.text.ascii_lower_str(r.label.clone())
+        let done: bool = false
+        for each in said {
+            if low.contains(each) { done = true }
+        }
+        if !done { rows.push((labelled(r.label), later.clone())) }
+    }
     rows
+}
+
+priv fn labelled(label: str) -> str {
+    let s: str = if label.ends_with("?") { label.replace("?", "") } else { label.clone() }
+    if s.is_empty() { return s }
+    for c in "abcdefghijklmnopqrstuvwxyz".split("") {
+        if !c.is_empty() && s.starts_with(c) { return "${std.text.ascii_upper_str(c.clone())}${s[1u64..s.len()]}" }
+    }
+    s
 }
 
 /// The variant's options and the configurator's answers: two shown, the rest behind a summary.
 /// A private answer has no value here and is not named.
 priv fn details(lang: cart.words.Lang, l: cart.types.Line) -> Vec<cart.html.Html> {
-    let rows: Vec<(str, str)> = rows(l)
+    let rows: Vec<(str, str)> = chosen(lang, l)
     let out: Vec<cart.html.Html> = []
     if rows.is_empty() { return out }
     let first: Vec<cart.html.Html> = []

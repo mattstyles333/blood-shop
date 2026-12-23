@@ -36,16 +36,21 @@ priv fn side_is(f: engine.configure.ResolvedField, side: Option<engine.configure
     }
 }
 
-/// A form step's fields: the right eye's, then the left's, then the rest.
-priv fn form_fields(lang: cart.words.Lang, step: engine.configure.ResolvedStep, prefix: str, refusal: Refusal) -> Vec<cart.html.Html> {
+/// A pupil distance: `pd`, or one eye's.
+priv fn is_pd(id: str) -> bool { id == "pd" || id.ends_with("_pd") }
+
+/// What most prescriptions leave empty: prism, its base and the intermediate ADD.
+priv fn is_rare(id: str) -> bool { id.contains("prism") || id.contains("_base") || id.contains("inter") }
+
+/// The right eye's fields of one kind, then the left's, then those of neither.
+priv fn eye_fields(lang: cart.words.Lang, step: engine.configure.ResolvedStep, prefix: str, refusal: Refusal, rare: bool) -> Vec<cart.html.Html> {
     let out: Vec<cart.html.Html> = []
     let sides: Vec<Option<engine.configure.Side>> = [.Some(.Right), .Some(.Left), .None]
     for side in sides {
         let grid: Vec<cart.html.Html> = []
         for f in step.fields {
-            if !side_is(f, side) { continue }
-            let path: str = "answers.${step.id}.${f.id}"
-            grid.push(input_field(lang, f, "$prefix-${f.id}", path, refusal.said(path), refusal.of("${step.id}.${f.id}")))
+            if !side_is(f, side) || is_pd(f.id) || is_rare(f.id) != rare { continue }
+            grid.push(step_field(lang, step, f.clone(), prefix, refusal))
         }
         if grid.is_empty() { continue }
         let inside = cart.html.el("div", [cart.html.attr("class", "grid")], grid)
@@ -56,6 +61,33 @@ priv fn form_fields(lang: cart.words.Lang, step: engine.configure.ResolvedStep, 
             },
             .None => out.push(inside),
         }
+    }
+    out
+}
+
+priv fn step_field(lang: cart.words.Lang, step: engine.configure.ResolvedStep, f: engine.configure.ResolvedField, prefix: str, refusal: Refusal) -> cart.html.Html {
+    let path: str = "answers.${step.id}.${f.id}"
+    input_field(lang, f.clone(), "$prefix-${f.id}", path, refusal.said(path), refusal.of("${step.id}.${f.id}"))
+}
+
+/// A form step's fields: both eyes, then the pupil distance, then the rare ones folded away.
+priv fn form_fields(lang: cart.words.Lang, step: engine.configure.ResolvedStep, prefix: str, refusal: Refusal) -> Vec<cart.html.Html> {
+    let out: Vec<cart.html.Html> = eye_fields(lang, step, prefix, refusal, false)
+    let pds: Vec<cart.html.Html> = []
+    let open: bool = false
+    for f in step.fields {
+        if is_pd(f.id) { pds.push(step_field(lang, step, f.clone(), prefix, refusal)) }
+        // Never folded over something typed or refused.
+        if is_rare(f.id) && (!refusal.said("answers.${step.id}.${f.id}").is_empty() || refusal.of("${step.id}.${f.id}").is_some()) { open = true }
+    }
+    if !pds.is_empty() { out.push(cart.html.el("div", [cart.html.attr("class", "grid")], pds)) }
+    let rare: Vec<cart.html.Html> = eye_fields(lang, step, prefix, refusal, true)
+    if !rare.is_empty() {
+        let inside: Vec<cart.html.Html> = [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .RxMore))])]
+        for part in rare { inside.push(part.clone()) }
+        let attrs: Vec<cart.html.Attr> = []
+        if open { attrs.push(cart.html.flag("open")) }
+        out.push(cart.html.el("details", attrs, inside))
     }
     out
 }

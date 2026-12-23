@@ -51,7 +51,7 @@ pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
 pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
     let parts: Vec<str> = []
     if s.tax_included {
-        if s.totals.tax is .Some(t) {
+        if s.totals.tax is .Some(t) && t.amount != 0i64 {
             let key: cart.words.Key = if s.tax_estimated { .TaxEst } else { .TaxIncl }
             parts.push(cart.words.filled(lang, key, [("x", t.display.clone())]))
         }
@@ -60,6 +60,11 @@ pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
     if s.partial { parts.push(cart.words.word(lang, .TotalPartial)) }
     if s.duties_unpaid { parts.push(cart.words.word(lang, .Duties)) }
     std.text.join(parts, " ")
+}
+
+/// No tax at all, on a sum that is whole.
+priv fn untaxed(s: Sums) -> bool {
+    match s.totals.tax { .Some(t) => !s.partial && t.amount == 0i64, .None => false }
 }
 
 priv fn row(class: str, term: str, hook: str, value: str) -> cart.html.Html {
@@ -113,7 +118,9 @@ priv fn discount_rows(lang: cart.words.Lang, s: Sums) -> Vec<cart.html.Html> {
 pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     let rows: Vec<cart.html.Html> = []
     let subtotal: cart.words.Key = if s.tax_included { .Subtotal } else { .SubtotalEx }
-    rows.push(row("", cart.words.word(lang, subtotal), "subtotal", written(lang, s.totals.subtotal, s.why)))
+    // A sum that leaves lines out and comes to nothing has no price in it at all.
+    let goods: Option<cart.types.Money> = match s.totals.subtotal { .Some(m) => if s.partial && m.amount == 0i64 { .None } else { .Some(m.clone()) }, .None => .None }
+    rows.push(row("", cart.words.word(lang, subtotal), "subtotal", written(lang, goods, s.why)))
     for part in discount_rows(lang, s) { rows.push(part.clone()) }
     let delivery: cart.words.Key = if s.tax_included { .Delivery } else { .DeliveryEx }
     let carriage: str = match s.totals.shipping {
@@ -127,7 +134,7 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
         },
     }
     rows.push(row("", cart.words.word(lang, delivery), "shipping", carriage))
-    if !s.tax_included {
+    if !s.tax_included && !untaxed(s) {
         rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, s.totals.tax, s.why)))
     }
     if s.credit is .Some(used) && s.settle != .Stated {
