@@ -1,0 +1,77 @@
+/// A shopper asks to be told when a variant can be bought again (`products.stock_alert`).
+namespace mail
+
+priv const ASKS_A_CLIENT: u64 = 30u64
+
+/// Asks for stock mail.
+@derive(std.Json, kit.Shape)
+pub struct StockAlertInput {
+    /// The variant's ID or SKU.
+    @kit.Shape(example: "var_01")
+    pub variant: str,
+    @kit.Shape(example: "sam@example.com")
+    pub email: str,
+}
+
+/// The same whether the address had asked before or not.
+@derive(std.Json, kit.Shape)
+pub struct StockAlert {
+    @kit.Shape(example: "waiting")
+    pub status: str,
+}
+
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Mail")
+pub service StockAlertApi {
+    /// Mails the address once when the variant can be bought again. The answer is the same whether
+    /// the address had asked before or not.
+    /// - `handle`: the product's handle or ID.
+    /// Refuses: not_found, invalid_input, conflict, rate_limited.
+    @http.post(path: "/products/{handle}/stock_alerts")
+    fn products_stock_alert(handle: str, input: StockAlertInput) -> StockAlert fails { http.Answered }
+}
+
+pub layer StockAlertApi.Live: StockAlertApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn products_stock_alert(handle: str, input: StockAlertInput) -> StockAlert fails { http.Answered } {
+        let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        let locale = kit.Ctx.locale()
+        let email: str = input.email.trim().clone()
+        if !usable_address(email) { fail kit.invalid([kit.field_error("email", "invalid", "Give an email address.")]) }
+        if !kit.within("stock_alert", kit.Ctx.client(), ASKS_A_CLIENT, 3600u64) {
+            let seconds: u64 = kit.wait("stock_alert", kit.Ctx.client())
+            let refused = kit.refuse("rate_limited", "Too many asked for: try again later.")
+            fail http.Answered { answer: refused.answer.with_header("Retry-After", "$seconds") }
+        }
+        // A repeat writes nothing more, so it is simply answered again.
+        let _ = kit.replay()
+        try {
+            let on = sql"select coalesce(settings->'mail'->'back_in_stock'->>'enabled', '') = 'true' from store where id = $store".scalar<bool>()?
+            if !on { fail kit.refuse("conflict", "This shop does not send back-in-stock mail.") }
+            let .Some(product) = catalog.shown_product_id(store, front.id, handle)? else { fail kit.not_found() }
+            let wanted: str = input.variant.clone()
+            let variant = sql"select id from variant where store_id = $store and product_id = $product and status = 'active'
+                and (id = $wanted or sku = $wanted) limit 1".scalar_opt<str>()?
+            let .Some(v) = variant else { fail kit.invalid([kit.field_error("variant", "unknown", "This product has no such variant.")]) }
+            // Signed in as the address itself, asking again undoes an earlier stop. A stranger
+            // cannot, and the answer says nothing either way.
+            if kit.signed_in() is .Some(who) {
+                let _ = sql"delete from mail_stop x using customer c where x.store_id = $store and x.kind = 'back_in_stock'
+                    and c.store_id = x.store_id and c.id = ${who.id()} and c.email = ${email}::citext
+                    and x.email_hash = digest(lower(c.email::text), 'sha256')".exec()?
+            }
+            // Only for what cannot be bought now: else anyone could have the shop mail any address.
+            let _ = sql"insert into stock_alert (store_id, storefront_id, variant_id, email, locale)
+                select $store, ${front.id}, v.id, ${email}::citext, $locale from variant v
+                where v.store_id = $store and v.id = $v and v.stock_policy = 'tracked'
+                    and coalesce((select sum(k.on_hand - k.reserved) from stock k join location l on l.store_id = k.store_id and l.id = k.location_id
+                        where k.store_id = v.store_id and k.variant_id = v.id and l.status = 'active'), 0) <= 0
+                on conflict (store_id, variant_id, email) where status = 'waiting' do nothing".exec()?
+            kit.Ctx.made(v.clone())
+            StockAlert { status: "waiting" }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

@@ -112,6 +112,15 @@ priv fn say(locale: str, key: str, values: Vec<(str, str)>) -> str {
 
 /// The address of `path` on the storefront, or `.None` when it has none or the path is not one.
 priv fn address(shop: Shop, path: str) -> Option<str> {
+    if shop.hosted.len() > 0u64 && store.link_ok(path) {
+        // `<market>/orders/<id>#token=…`: the hosted page takes the ID and the fragment.
+        let parts: Vec<str> = path.split("/orders/")
+        if parts.len() == 2u64 {
+            let out: str = shop.hosted.clone()
+            out.push(parts[1u64].clone())
+            return .Some(out)
+        }
+    }
     if shop.origin.len() == 0u64 || !store.link_ok(path) || !path.starts_with("/") { return .None }
     let out: str = shop.origin.clone()
     out.push(path)
@@ -122,8 +131,15 @@ priv fn button(mut parts: Vec<Part>, label: str, url: Option<str>) {
     if url is .Some(u) { parts.push(Part.Action(label.clone(), u.clone())) }
 }
 
-/// Where a picture is fetched from: an `https` address, or a path of the storefront.
+/// An uploaded file, on the server's own address.
+priv fn uploaded(shop: Shop, given: str) -> Option<str> {
+    if shop.files.is_empty() || store.own_path(given, shop.files) == .None { return .None }
+    .Some(store.own_address(given, shop.files))
+}
+
+/// Where a picture is fetched from: an uploaded file, an `https` address, or a path of the storefront.
 priv fn picture_address(shop: Shop, given: str) -> Option<str> {
+    if uploaded(shop, given) is .Some(u) { return .Some(u.clone()) }
     if given.starts_with("/") { return address(shop, given) }
     if !store.link_ok(given) || !given.starts_with("https://") { return .None }
     .Some(given.clone())
@@ -143,8 +159,9 @@ priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, item
             if j > 0u64 { chosen.push(", ") }
             chosen.push(clean(item.details[j], 120u64))
         }
-        let label: str = say(locale, "quantity", [("n", "${item.quantity}")])
-        if chosen.len() > 0u64 { label.push(" · ") }
+        // A stock alert has no quantity.
+        let label: str = if item.quantity > 0 { say(locale, "quantity", [("n", "${item.quantity}")]) } else { "" }
+        if label.len() > 0u64 && chosen.len() > 0u64 { label.push(" · ") }
         label.push(chosen)
         let picture: Picture = if !pictured { Picture.None } else {
             match item.picture {
@@ -467,6 +484,7 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             (say(locale, "approval_placed.subject", values), parts, say(locale, "approval.why", values))
         },
         Facts.Order { told } => news_content(shop, locale, told, most),
+        Facts.WinBack { told } => winback_content(shop, locale, told, most),
     }
 }
 
@@ -492,6 +510,10 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     let parts: Vec<Part> = []
     parts.push(Part.Title(say(locale, "$key.title", [])))
     parts.push(Part.Para(say(locale, "$key.intro", values)))
+    // Before the goods, so that a long list does not push it out of sight.
+    if told.message is .Some(m) { parts.push(Part.Para(clean(m, 600u64))) }
+    // No shop has an address for returns here: without its words, say whom to ask.
+    if told.news == .ReturnApproved && told.message is .None { parts.push(Part.Para(say(locale, "return_approved.where", values))) }
     goods(mut parts, shop, locale, "", told.items, false, "", most, "more_lines")
     parts.push(Part.Gap)
     if told.news == .ReturnReceived { parts.push(Part.Para(say(locale, "return_received.money", []))) }
@@ -513,6 +535,33 @@ priv fn unbroken(html: str, keep: str) -> str {
     out
 }
 
+/// An address made by this server, or a page of the storefront.
+priv fn either(shop: Shop, path: str) -> Option<str> {
+    if path.starts_with("http://") || path.starts_with("https://") { return .Some(path.clone()) }
+    address(shop, path)
+}
+
+priv fn winback_content(shop: Shop, locale: str, told: WinBack, most: u64) -> (str, Vec<Part>, str) {
+    let key: str = match told.what {
+        Offer.Cart => "cart_reminder",
+        Offer.Review => "review_request",
+        Offer.BackInStock => "back_in_stock",
+    }
+    let values: Vec<(str, str)> = [("shop", clean(shop.name, 100u64)), ("number", clean(told.number, 40u64))]
+    let parts: Vec<Part> = []
+    parts.push(Part.Title(say(locale, "$key.title", [])))
+    parts.push(Part.Para(say(locale, "$key.intro", values)))
+    goods(mut parts, shop, locale, "", told.items, false, "", most, "more_lines")
+    for i in 0u64..std.num.min(told.links.len(), 20u64) {
+        let (title, path) = told.links[i].clone()
+        if address(shop, path) is .Some(u) { parts.push(Part.Link(clean(title, 200u64), u.clone())) }
+    }
+    parts.push(Part.Gap)
+    if told.what != .Review { button(mut parts, say(locale, "$key.button", []), either(shop, told.action)) }
+    if told.stop.len() > 0u64 { parts.push(Part.Link(say(locale, "unsubscribe", []), told.stop.clone())) }
+    (say(locale, "$key.subject", values), parts, say(locale, "$key.why", values))
+}
+
 /// The order or quote number of the facts, empty when they have none.
 priv fn number_of(facts: Facts) -> str {
     match facts {
@@ -524,6 +573,7 @@ priv fn number_of(facts: Facts) -> str {
         Facts.QuoteOffered { number, .. } => number.clone(),
         Facts.ApprovalPlaced { number, .. } => number.clone(),
         Facts.Order { told } => told.number.clone(),
+        Facts.WinBack { told } => told.number.clone(),
         _ => "",
     }
 }
@@ -632,7 +682,9 @@ priv const FONT: str = "font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Ar
 /// Where the logo is fetched from: an `https` address, or a path of the storefront.
 priv fn logo_address(shop: Shop) -> Option<(str, str, i64)> {
     let .Some(logo) = shop.logo else { return .None }
-    let url: str = if logo.url.starts_with("/") {
+    let url: str = if uploaded(shop, logo.url) is .Some(u) {
+        u.clone()
+    } else if logo.url.starts_with("/") {
         let .Some(u) = address(shop, logo.url) else { return .None }
         u
     } else {

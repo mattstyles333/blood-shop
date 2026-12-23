@@ -75,9 +75,11 @@ priv fn items(rows: Vec<ItemRow>) -> Vec<Item> {
 /// the order token, after `#` so that no server or log sees it (as `/cart.js` links it). `secret`
 /// is the server's token secret; empty for a preview, which gets no token.
 fn page_of(store: str, order: str, secret: str) -> str needs { sql.Db } fails { sql.Error } {
-    let token: str = sql"select case when customer_id is null and $secret <> ''
-            then '#token=ot_' || encode(hmac(id, $secret, 'sha256'), 'hex') else '' end
-        from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
+    // The hosted page opens with the token alone, so there a signed-in shopper's link holds it too.
+    let token: str = sql"select case when $secret <> '' and (o.customer_id is null or not exists (select 1 from storefront f
+                where f.store_id = o.store_id and f.id = o.storefront_id and f.settings->>'order_page' = 'own'))
+            then '#token=ot_' || encode(hmac(o.id, $secret, 'sha256'), 'hex') else '' end
+        from orders o where o.store_id = $store and o.id = $order".scalar_opt<str>()? ?? ""
     let base: str = sql"select page_base from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
     "$base/orders/$order$token"
 }
@@ -424,7 +426,17 @@ pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) 
         from return_line q join order_line l on l.store_id = q.store_id and l.id = q.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
         where q.store_id = $store and q.return_id = $id order by l.position, l.id".query_as<ItemRow>()?
-    news(store, r.clone(), what, rows, address, secret)?
+    let said: Option<str> = if back { .None } else {
+        sql"select message from return_request where store_id = $store and id = $id and message is not null".scalar_opt<str>()?
+    }
+    match news(store, r.clone(), what, rows, address, secret)? {
+        Loaded.Ready(Facts.Order { told }, to) => {
+            let held = told.clone()
+            held.message = said
+            Loaded.Ready(Facts.Order { told: held }, to)
+        },
+        other => other,
+    }
 }
 
 pub fn cancelled_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {

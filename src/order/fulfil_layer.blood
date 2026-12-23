@@ -66,6 +66,7 @@ priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sq
 
 pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn orders_reorder(id: str) -> Reordered fails { http.Answered } {
+        if id.starts_with("past_") { return reorder_past(id)? }
         let order = own_order(id)?
         let repeat = kit.replay()
         if repeat is .None && order.status == "pending_payment" {
@@ -248,7 +249,16 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
 }
 
 /// Locks the order of a return and runs one step on it.
-priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option<str>) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+/// The words for the buyer, none when blank.
+priv fn buyer_message(given: Option<str>) -> Option<str> fails { http.Answered } {
+    let .Some(m) = given else { return .None }
+    let words: str = m.trim().clone()
+    if words.len() == 0u64 { return .None }
+    if words.char_count() > 600u64 { fail kit.invalid([kit.field_error("message", "too_long", "At most 600 characters.")]) }
+    .Some(words)
+}
+
+priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option<str>, message: Option<str>) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     kit.need_scope("write")?
     try {
@@ -256,7 +266,7 @@ priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option
         let changed = kit.replay() is .None
         if changed {
             let _ = lock_order_row(store, order)?
-            if to == "received" { receive_return(store, order, id, restock, note)? } else { move_return(store, order, id, from, to, note)? }
+            if to == "received" { receive_return(store, order, id, restock, note)? } else { move_return(store, order, id, from, to, note, message.clone())? }
         }
         staff_done(store, order, changed)?
     } catch {
@@ -279,20 +289,22 @@ pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, k
         }
     }
 
-    fn returns_approve(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
-        return_step(id, "requested", "approved", [], input.note.clone())?
+    fn returns_approve(id: str, input: ReturnAnswerInput) -> cart.types.Order fails { http.Answered } {
+        let message = buyer_message(input.message.clone())?
+        return_step(id, "requested", "approved", [], input.note.clone(), message)?
     }
 
-    fn returns_reject(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
-        return_step(id, "requested", "rejected", [], input.note.clone())?
+    fn returns_reject(id: str, input: ReturnAnswerInput) -> cart.types.Order fails { http.Answered } {
+        let message = buyer_message(input.message.clone())?
+        return_step(id, "requested", "rejected", [], input.note.clone(), message)?
     }
 
     fn returns_receive(id: str, input: ReturnReceiveInput) -> cart.types.Order fails { http.Answered } {
-        return_step(id, "approved", "received", input.restock.clone(), input.note.clone())?
+        return_step(id, "approved", "received", input.restock.clone(), input.note.clone(), .None)?
     }
 
     fn returns_close(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
-        return_step(id, "approved,received", "closed", [], input.note.clone())?
+        return_step(id, "approved,received", "closed", [], input.note.clone(), .None)?
     }
 }
 

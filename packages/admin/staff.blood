@@ -1,32 +1,366 @@
-/// What staff read beyond what a shopper does (`cart.types` has the rest). The server's own
-/// structs derive `kit.Shape`, which only the server can build, so what is read is named here.
+/// What the pages show of the API's answers, read by name from the parsed JSON. Only what is shown
+/// or sent back is named: a typed codec for a whole order costs a hundred kilobytes of `.wasm`.
 namespace admin
 
-@derive(std.Json)
+fn opt(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) { .Some(x) => x.as_str(), .None => .None }
+}
+
+fn whole_opt(v: std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) { .Some(x) => x.as_i64(), .None => .None }
+}
+
+fn money_opt(v: std.json.Value, key: str) -> Option<Money> {
+    let m = member_of(v, key)
+    if m.is_null() { return .None }
+    .Some(Money { amount: web.whole(m, "amount"), currency: web.part(m, "currency"), display: web.part(m, "display") })
+}
+
+fn strings(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list_of(member_of(v, key)) { out.push(x.as_str() ?? "") }
+    out
+}
+
+pub struct Money {
+    pub amount: i64,
+    pub currency: str,
+    pub display: str,
+}
+
+pub struct Address {
+    pub first_name: str,
+    pub last_name: str,
+    pub company: Option<str> = .None,
+    pub line1: str,
+    pub line2: Option<str> = .None,
+    pub city: str,
+    pub r#region: Option<str> = .None,
+    pub postcode: Option<str> = .None,
+    pub country: str,
+}
+
+pub fn read_address(v: std.json.Value) -> Address {
+    Address { first_name: web.part(v, "first_name"), last_name: web.part(v, "last_name"), company: opt(v, "company"), line1: web.part(v, "line1"), line2: opt(v, "line2"), city: web.part(v, "city"), r#region: opt(v, "region"), postcode: opt(v, "postcode"), country: web.part(v, "country") }
+}
+
+pub struct Ref {
+    pub id: str,
+    pub name: str,
+}
+
+pub fn read_ref(v: std.json.Value) -> Ref {
+    Ref { id: web.part(v, "id"), name: web.part(v, "name") }
+}
+
+pub struct Option_ {
+    pub label: str,
+    pub value: str,
+}
+
+pub fn read_option(v: std.json.Value) -> Option_ {
+    Option_ { label: web.part(v, "label"), value: web.part(v, "value") }
+}
+
+pub struct Summary {
+    pub label: str,
+    pub value: Option<str> = .None,
+    pub private: bool,
+    pub deferred: bool,
+}
+
+pub fn read_summary(v: std.json.Value) -> Summary {
+    Summary { label: web.part(v, "label"), value: opt(v, "value"), private: web.yes(v, "private"), deferred: web.yes(v, "deferred") }
+}
+
+pub struct PriceRow {
+    pub label: str,
+    pub included: bool,
+    pub amount: Option<Money> = .None,
+}
+
+pub fn read_price_row(v: std.json.Value) -> PriceRow {
+    PriceRow { label: web.part(v, "label"), included: web.yes(v, "included"), amount: money_opt(v, "amount") }
+}
+
+pub struct Config {
+    pub summary: Vec<Summary>,
+    pub price_lines: Vec<PriceRow>,
+    pub confirm_pd: Vec<str>,
+}
+
+pub fn read_config(v: std.json.Value) -> Config {
+    let summary_: Vec<Summary> = []
+    for x in list_of(member_of(v, "summary")) { summary_.push(read_summary(x)) }
+    let price_lines_: Vec<PriceRow> = []
+    for x in list_of(member_of(v, "price_lines")) { price_lines_.push(read_price_row(x)) }
+    Config { summary: summary_, price_lines: price_lines_, confirm_pd: strings(v, "confirm_pd") }
+}
+
+pub struct Line {
+    pub id: str,
+    pub sku: Option<str> = .None,
+    pub title: str,
+    pub variant_title: Option<str> = .None,
+    pub options: Vec<Option_>,
+    pub quantity: i64,
+    pub unit: Option<Money> = .None,
+    pub total: Option<Money> = .None,
+    pub subtotal: Option<Money> = .None,
+    pub discount: Option<Money> = .None,
+    pub configuration: Option<Config>,
+    pub reference: Option<str> = .None,
+    pub shipped: Option<i64> = .None,
+    pub returned: Option<i64> = .None,
+}
+
+pub fn read_line(v: std.json.Value) -> Line {
+    let options_: Vec<Option_> = []
+    for x in list_of(member_of(v, "options")) { options_.push(read_option(x)) }
+    let configuration_: Option<Config> = if member_of(v, "configuration").is_null() { .None } else { .Some(read_config(member_of(v, "configuration"))) }
+    Line { id: web.part(v, "id"), sku: opt(v, "sku"), title: web.part(v, "title"), variant_title: opt(v, "variant_title"), options: options_, quantity: web.whole(v, "quantity"), unit: money_opt(v, "unit"), total: money_opt(v, "total"), subtotal: money_opt(v, "subtotal"), discount: money_opt(v, "discount"), configuration: configuration_, reference: opt(v, "reference"), shipped: whole_opt(v, "shipped"), returned: whole_opt(v, "returned") }
+}
+
+pub struct Totals {
+    pub subtotal: Option<Money> = .None,
+    pub discount: Option<Money> = .None,
+    pub shipping: Option<Money> = .None,
+    pub tax: Option<Money> = .None,
+    pub total: Option<Money> = .None,
+}
+
+pub fn read_totals(v: std.json.Value) -> Totals {
+    Totals { subtotal: money_opt(v, "subtotal"), discount: money_opt(v, "discount"), shipping: money_opt(v, "shipping"), tax: money_opt(v, "tax"), total: money_opt(v, "total") }
+}
+
+pub struct Units {
+    pub line_id: str,
+    pub quantity: i64,
+}
+
+pub fn read_units(v: std.json.Value) -> Units {
+    Units { line_id: web.part(v, "line_id"), quantity: web.whole(v, "quantity") }
+}
+
+pub struct Shipment {
+    pub carrier: Option<str> = .None,
+    pub tracking_number: Option<str> = .None,
+    pub tracking_url: Option<str> = .None,
+    pub shipped_at: str,
+    pub lines: Vec<Units>,
+}
+
+pub fn read_shipment(v: std.json.Value) -> Shipment {
+    let lines_: Vec<Units> = []
+    for x in list_of(member_of(v, "lines")) { lines_.push(read_units(x)) }
+    Shipment { carrier: opt(v, "carrier"), tracking_number: opt(v, "tracking_number"), tracking_url: opt(v, "tracking_url"), shipped_at: web.part(v, "shipped_at"), lines: lines_ }
+}
+
+pub struct Choice {
+    pub id: str,
+    pub label: str,
+}
+
+pub fn read_choice(v: std.json.Value) -> Choice {
+    Choice { id: web.part(v, "id"), label: web.part(v, "label") }
+}
+
+pub struct AskField {
+    pub id: str,
+    pub label: str,
+    pub help: str,
+    pub kind: str,
+    pub required: bool,
+    pub options: Vec<Choice>,
+}
+
+pub fn read_ask_field(v: std.json.Value) -> AskField {
+    let options_: Vec<Choice> = []
+    for x in list_of(member_of(v, "options")) { options_.push(read_choice(x)) }
+    AskField { id: web.part(v, "id"), label: web.part(v, "label"), help: web.part(v, "help"), kind: web.part(v, "kind"), required: web.yes(v, "required"), options: options_ }
+}
+
+pub struct Ask {
+    pub label: str,
+    pub help: str,
+    pub kind: str,
+    pub options: Vec<Choice>,
+    pub fields: Vec<AskField>,
+}
+
+pub fn read_ask(v: std.json.Value) -> Ask {
+    let options_: Vec<Choice> = []
+    for x in list_of(member_of(v, "options")) { options_.push(read_choice(x)) }
+    let fields_: Vec<AskField> = []
+    for x in list_of(member_of(v, "fields")) { fields_.push(read_ask_field(x)) }
+    Ask { label: web.part(v, "label"), help: web.part(v, "help"), kind: web.part(v, "kind"), options: options_, fields: fields_ }
+}
+
+pub struct Need {
+    pub code: str,
+    pub message: str,
+    pub field: Option<str> = .None,
+    pub line_id: Option<str> = .None,
+    pub status: str,
+    pub input: Option<Ask>,
+}
+
+pub fn read_need(v: std.json.Value) -> Need {
+    let input_: Option<Ask> = if member_of(v, "input").is_null() { .None } else { .Some(read_ask(member_of(v, "input"))) }
+    Need { code: web.part(v, "code"), message: web.part(v, "message"), field: opt(v, "field"), line_id: opt(v, "line_id"), status: web.part(v, "status"), input: input_ }
+}
+
+pub struct Intake {
+    pub line_id: str,
+    pub status: str,
+    pub carrier: Option<str> = .None,
+    pub tracking_number: Option<str> = .None,
+    pub received_at: Option<str> = .None,
+}
+
+pub fn read_intake(v: std.json.Value) -> Intake {
+    Intake { line_id: web.part(v, "line_id"), status: web.part(v, "status"), carrier: opt(v, "carrier"), tracking_number: opt(v, "tracking_number"), received_at: opt(v, "received_at") }
+}
+
+pub struct ReturnCase {
+    pub id: str,
+    pub status: str,
+    pub lines: Vec<Units>,
+}
+
+pub fn read_return_case(v: std.json.Value) -> ReturnCase {
+    let lines_: Vec<Units> = []
+    for x in list_of(member_of(v, "lines")) { lines_.push(read_units(x)) }
+    ReturnCase { id: web.part(v, "id"), status: web.part(v, "status"), lines: lines_ }
+}
+
+pub struct Order {
+    pub id: str,
+    pub number: Option<str> = .None,
+    pub status: str,
+    pub cancel_reason: Option<str> = .None,
+    pub payment_status: str,
+    pub fulfilment_status: str,
+    pub being_checked: bool,
+    pub created_at: str,
+    pub placed_at: Option<str> = .None,
+    pub payment_due_at: Option<str> = .None,
+    pub terms_due_at: Option<str> = .None,
+    pub completed_at: Option<str> = .None,
+    pub cancelled_at: Option<str> = .None,
+    pub market: str,
+    pub currency: str,
+    pub email: str,
+    pub phone: Option<str> = .None,
+    pub company: Option<Ref>,
+    pub po_number: Option<str> = .None,
+    pub note: Option<str> = .None,
+    pub shipping_address: Option<Address>,
+    pub billing_address: Option<Address>,
+    pub shipping_option: Option<Ref>,
+    pub lines: Vec<Line>,
+    pub totals: Totals,
+    pub tax_included: bool,
+    pub shipments: Vec<Shipment>,
+    pub needs: Vec<Need>,
+    pub intakes: Vec<Intake>,
+    pub returns: Vec<ReturnCase>,
+}
+
+pub fn read_order(v: std.json.Value) -> Order {
+    let company_: Option<Ref> = if member_of(v, "company").is_null() { .None } else { .Some(read_ref(member_of(v, "company"))) }
+    let shipping_address_: Option<Address> = if member_of(v, "shipping_address").is_null() { .None } else { .Some(read_address(member_of(v, "shipping_address"))) }
+    let billing_address_: Option<Address> = if member_of(v, "billing_address").is_null() { .None } else { .Some(read_address(member_of(v, "billing_address"))) }
+    let shipping_option_: Option<Ref> = if member_of(v, "shipping_option").is_null() { .None } else { .Some(read_ref(member_of(v, "shipping_option"))) }
+    let lines_: Vec<Line> = []
+    for x in list_of(member_of(v, "lines")) { lines_.push(read_line(x)) }
+    let shipments_: Vec<Shipment> = []
+    for x in list_of(member_of(v, "shipments")) { shipments_.push(read_shipment(x)) }
+    let needs_: Vec<Need> = []
+    for x in list_of(member_of(v, "needs")) { needs_.push(read_need(x)) }
+    let intakes_: Vec<Intake> = []
+    for x in list_of(member_of(v, "intakes")) { intakes_.push(read_intake(x)) }
+    let returns_: Vec<ReturnCase> = []
+    for x in list_of(member_of(v, "returns")) { returns_.push(read_return_case(x)) }
+    Order { id: web.part(v, "id"), number: opt(v, "number"), status: web.part(v, "status"), cancel_reason: opt(v, "cancel_reason"), payment_status: web.part(v, "payment_status"), fulfilment_status: web.part(v, "fulfilment_status"), being_checked: web.yes(v, "being_checked"), created_at: web.part(v, "created_at"), placed_at: opt(v, "placed_at"), payment_due_at: opt(v, "payment_due_at"), terms_due_at: opt(v, "terms_due_at"), completed_at: opt(v, "completed_at"), cancelled_at: opt(v, "cancelled_at"), market: web.part(v, "market"), currency: web.part(v, "currency"), email: web.part(v, "email"), phone: opt(v, "phone"), company: company_, po_number: opt(v, "po_number"), note: opt(v, "note"), shipping_address: shipping_address_, billing_address: billing_address_, shipping_option: shipping_option_, lines: lines_, totals: read_totals(member_of(v, "totals")), tax_included: web.yes(v, "tax_included"), shipments: shipments_, needs: needs_, intakes: intakes_, returns: returns_ }
+}
+
+pub struct Quote {
+    pub id: str,
+    pub number: str,
+    pub status: str,
+    pub created_at: str,
+    pub expires_at: Option<str> = .None,
+    pub ended_at: Option<str> = .None,
+    pub email: str,
+    pub company: Option<Ref>,
+    pub po_number: Option<str> = .None,
+    pub market: str,
+    pub currency: str,
+    pub lines: Vec<Line>,
+    pub totals: Totals,
+    pub tax_included: bool,
+    pub total_is_partial: bool,
+    pub shipping_address: Option<Address>,
+    pub shipping_options: Vec<ShipChoice>,
+    pub shipping_option: Option<str> = .None,
+    pub note: Option<str> = .None,
+    pub message: Option<str> = .None,
+    pub order_id: Option<str> = .None,
+}
+
+pub fn read_quote(v: std.json.Value) -> Quote {
+    let company_: Option<Ref> = if member_of(v, "company").is_null() { .None } else { .Some(read_ref(member_of(v, "company"))) }
+    let lines_: Vec<Line> = []
+    for x in list_of(member_of(v, "lines")) { lines_.push(read_line(x)) }
+    let shipping_address_: Option<Address> = if member_of(v, "shipping_address").is_null() { .None } else { .Some(read_address(member_of(v, "shipping_address"))) }
+    let shipping_options_: Vec<ShipChoice> = []
+    for x in list_of(member_of(v, "shipping_options")) { shipping_options_.push(read_ship_choice(x)) }
+    Quote { id: web.part(v, "id"), number: web.part(v, "number"), status: web.part(v, "status"), created_at: web.part(v, "created_at"), expires_at: opt(v, "expires_at"), ended_at: opt(v, "ended_at"), email: web.part(v, "email"), company: company_, po_number: opt(v, "po_number"), market: web.part(v, "market"), currency: web.part(v, "currency"), lines: lines_, totals: read_totals(member_of(v, "totals")), tax_included: web.yes(v, "tax_included"), total_is_partial: web.yes(v, "total_is_partial"), shipping_address: shipping_address_, shipping_options: shipping_options_, shipping_option: opt(v, "shipping_option"), note: opt(v, "note"), message: opt(v, "message"), order_id: opt(v, "order_id") }
+}
+
+pub struct ShipChoice {
+    pub code: str,
+    pub name: str,
+}
+
+pub fn read_ship_choice(v: std.json.Value) -> ShipChoice {
+    ShipChoice { code: web.part(v, "code"), name: web.part(v, "name") }
+}
+
 pub struct Payment {
     pub provider: str,
     pub status: str,
     pub amount: i64,
     pub captured: Option<i64> = .None,
     pub currency: str,
-    pub late: bool = false,
+    pub late: bool,
     pub dispute: Option<str> = .None,
 }
 
-@derive(std.Json)
+pub fn read_payment(v: std.json.Value) -> Payment {
+    Payment { provider: web.part(v, "provider"), status: web.part(v, "status"), amount: web.whole(v, "amount"), captured: whole_opt(v, "captured"), currency: web.part(v, "currency"), late: web.yes(v, "late"), dispute: opt(v, "dispute") }
+}
+
 pub struct Refunded {
     pub amount: i64,
     pub status: str,
-    pub by_hand: bool = false,
+    pub by_hand: bool,
 }
 
-@derive(std.Json)
+pub fn read_refunded(v: std.json.Value) -> Refunded {
+    Refunded { amount: web.whole(v, "amount"), status: web.part(v, "status"), by_hand: web.yes(v, "by_hand") }
+}
+
 pub struct Note {
     pub note: str,
     pub created_at: str,
 }
 
-@derive(std.Json)
+pub fn read_note(v: std.json.Value) -> Note {
+    Note { note: web.part(v, "note"), created_at: web.part(v, "created_at") }
+}
+
 pub struct LineUnits {
     pub line_id: str,
     pub quantity: i64,
@@ -34,21 +368,35 @@ pub struct LineUnits {
     pub cancelled: i64,
 }
 
-@derive(std.Json)
+pub fn read_line_units(v: std.json.Value) -> LineUnits {
+    LineUnits { line_id: web.part(v, "line_id"), quantity: web.whole(v, "quantity"), shipped: web.whole(v, "shipped"), cancelled: web.whole(v, "cancelled") }
+}
+
 pub struct StaffOrder {
-    pub order: cart.types.Order,
+    pub order: Order,
     pub hold: Option<str> = .None,
     pub captured: i64,
     pub owed: i64,
     pub refund_due: i64,
-    pub given_off: i64 = 0,
-    pub lines: Vec<LineUnits> = [],
-    pub payments: Vec<Payment> = [],
-    pub refunds: Vec<Refunded> = [],
-    pub notes: Vec<Note> = [],
+    pub given_off: i64,
+    pub lines: Vec<LineUnits>,
+    pub payments: Vec<Payment>,
+    pub refunds: Vec<Refunded>,
+    pub notes: Vec<Note>,
 }
 
-@derive(std.Json)
+pub fn read_staff_order(v: std.json.Value) -> StaffOrder {
+    let lines_: Vec<LineUnits> = []
+    for x in list_of(member_of(v, "lines")) { lines_.push(read_line_units(x)) }
+    let payments_: Vec<Payment> = []
+    for x in list_of(member_of(v, "payments")) { payments_.push(read_payment(x)) }
+    let refunds_: Vec<Refunded> = []
+    for x in list_of(member_of(v, "refunds")) { refunds_.push(read_refunded(x)) }
+    let notes_: Vec<Note> = []
+    for x in list_of(member_of(v, "notes")) { notes_.push(read_note(x)) }
+    StaffOrder { order: read_order(member_of(v, "order")), hold: opt(v, "hold"), captured: web.whole(v, "captured"), owed: web.whole(v, "owed"), refund_due: web.whole(v, "refund_due"), given_off: web.whole(v, "given_off"), lines: lines_, payments: payments_, refunds: refunds_, notes: notes_ }
+}
+
 pub struct OrderRow {
     pub id: str,
     pub number: Option<str> = .None,
@@ -62,30 +410,40 @@ pub struct OrderRow {
     pub created_at: str,
 }
 
-@derive(std.Json)
-pub struct PageInfo {
-    pub next_cursor: Option<str> = .None,
-    pub has_more: bool = false,
+pub fn read_order_row(v: std.json.Value) -> OrderRow {
+    OrderRow { id: web.part(v, "id"), number: opt(v, "number"), email: web.part(v, "email"), status: web.part(v, "status"), payment_status: web.part(v, "payment_status"), fulfilment_status: web.part(v, "fulfilment_status"), hold: opt(v, "hold"), currency: web.part(v, "currency"), total: web.whole(v, "total"), created_at: web.part(v, "created_at") }
 }
 
-@derive(std.Json)
 pub struct Orders {
-    pub data: Vec<OrderRow> = [],
-    pub page: PageInfo,
+    pub data: Vec<OrderRow>,
+    pub next: Option<str>,
 }
 
-@derive(std.Json)
+pub fn read_orders(v: std.json.Value) -> Orders {
+    let data_: Vec<OrderRow> = []
+    for x in list_of(member_of(v, "data")) { data_.push(read_order_row(x)) }
+    Orders { data: data_, next: opt(member_of(v, "page"), "next_cursor") }
+}
+
 pub struct Named {
     pub code: str,
     pub name: str,
 }
 
-@derive(std.Json)
-pub struct NamedList {
-    pub data: Vec<Named> = [],
+pub fn read_named(v: std.json.Value) -> Named {
+    Named { code: web.part(v, "code"), name: web.part(v, "name") }
 }
 
-@derive(std.Json)
+pub struct NamedList {
+    pub data: Vec<Named>,
+}
+
+pub fn read_named_list(v: std.json.Value) -> NamedList {
+    let data_: Vec<Named> = []
+    for x in list_of(member_of(v, "data")) { data_.push(read_named(x)) }
+    NamedList { data: data_ }
+}
+
 pub struct Finding {
     pub code: str,
     pub blocks_sale: bool,
@@ -93,14 +451,22 @@ pub struct Finding {
     pub fix: str,
 }
 
-@derive(std.Json)
+pub fn read_finding(v: std.json.Value) -> Finding {
+    Finding { code: web.part(v, "code"), blocks_sale: web.yes(v, "blocks_sale"), shopper_sees: web.part(v, "shopper_sees"), fix: web.part(v, "fix") }
+}
+
 pub struct Checkup {
     pub storefront: str,
     pub ready: bool,
-    pub findings: Vec<Finding> = [],
+    pub findings: Vec<Finding>,
 }
 
-@derive(std.Json)
+pub fn read_checkup(v: std.json.Value) -> Checkup {
+    let findings_: Vec<Finding> = []
+    for x in list_of(member_of(v, "findings")) { findings_.push(read_finding(x)) }
+    Checkup { storefront: web.part(v, "storefront"), ready: web.yes(v, "ready"), findings: findings_ }
+}
+
 pub struct QuoteRow {
     pub id: str,
     pub number: i64,
@@ -113,52 +479,75 @@ pub struct QuoteRow {
     pub created_at: str,
 }
 
-@derive(std.Json)
-pub struct Quotes {
-    pub data: Vec<QuoteRow> = [],
-    pub page: PageInfo,
+pub fn read_quote_row(v: std.json.Value) -> QuoteRow {
+    QuoteRow { id: web.part(v, "id"), number: web.whole(v, "number"), status: web.part(v, "status"), email: web.part(v, "email"), company_id: opt(v, "company_id"), company_name: opt(v, "company_name"), currency: web.part(v, "currency"), offered_total: whole_opt(v, "offered_total"), created_at: web.part(v, "created_at") }
 }
 
-@derive(std.Json)
+pub struct Quotes {
+    pub data: Vec<QuoteRow>,
+    pub next: Option<str>,
+}
+
+pub fn read_quotes(v: std.json.Value) -> Quotes {
+    let data_: Vec<QuoteRow> = []
+    for x in list_of(member_of(v, "data")) { data_.push(read_quote_row(x)) }
+    Quotes { data: data_, next: opt(member_of(v, "page"), "next_cursor") }
+}
+
 pub struct Member {
     pub customer_id: str,
     pub email: str,
     pub first_name: Option<str> = .None,
     pub last_name: Option<str> = .None,
     pub role: str,
-    pub order_limit: Option<cart.types.Money> = .None,
+    pub order_limit: Option<Money> = .None,
 }
 
-@derive(std.Json)
+pub fn read_member(v: std.json.Value) -> Member {
+    Member { customer_id: web.part(v, "customer_id"), email: web.part(v, "email"), first_name: opt(v, "first_name"), last_name: opt(v, "last_name"), role: web.part(v, "role"), order_limit: money_opt(v, "order_limit") }
+}
+
 pub struct Invite {
     pub id: str,
     pub email: str,
     pub role: str,
-    pub order_limit: Option<cart.types.Money> = .None,
+    pub order_limit: Option<Money> = .None,
     pub expires_at: str,
 }
 
-@derive(std.Json)
+pub fn read_invite(v: std.json.Value) -> Invite {
+    Invite { id: web.part(v, "id"), email: web.part(v, "email"), role: web.part(v, "role"), order_limit: money_opt(v, "order_limit"), expires_at: web.part(v, "expires_at") }
+}
+
 pub struct SameTaxId {
     pub id: str,
     pub name: str,
     pub status: str,
 }
 
-@derive(std.Json)
-pub struct SavedAddress {
-    pub label: Option<str> = .None,
-    pub address: cart.types.Address,
-    pub is_default_shipping: bool = false,
-    pub is_default_billing: bool = false,
+pub fn read_same_tax_id(v: std.json.Value) -> SameTaxId {
+    SameTaxId { id: web.part(v, "id"), name: web.part(v, "name"), status: web.part(v, "status") }
 }
 
-@derive(std.Json)
+pub struct SavedAddress {
+    pub label: Option<str> = .None,
+    pub address: Address,
+    pub is_default_shipping: bool,
+    pub is_default_billing: bool,
+}
+
+pub fn read_saved_address(v: std.json.Value) -> SavedAddress {
+    SavedAddress { label: opt(v, "label"), address: read_address(member_of(v, "address")), is_default_shipping: web.yes(v, "is_default_shipping"), is_default_billing: web.yes(v, "is_default_billing") }
+}
+
 pub struct CompanyNeed {
     pub message: str,
 }
 
-@derive(std.Json)
+pub fn read_company_need(v: std.json.Value) -> CompanyNeed {
+    CompanyNeed { message: web.part(v, "message") }
+}
+
 pub struct Company {
     pub id: str,
     pub name: str,
@@ -168,20 +557,71 @@ pub struct Company {
     pub website: Option<str> = .None,
     pub currency: Option<str> = .None,
     pub terms_days: Option<i64> = .None,
-    pub credit_limit: Option<cart.types.Money> = .None,
-    pub tax_exempt: bool = false,
+    pub credit_limit: Option<Money> = .None,
+    pub tax_exempt: bool,
     pub note: Option<str> = .None,
-    pub owed: Option<cart.types.Money> = .None,
-    pub members: Vec<Member> = [],
-    pub invites: Vec<Invite> = [],
-    pub same_tax_id: Vec<SameTaxId> = [],
-    pub addresses: Vec<SavedAddress> = [],
-    pub needs: Vec<CompanyNeed> = [],
+    pub owed: Option<Money> = .None,
+    pub members: Vec<Member>,
+    pub invites: Vec<Invite>,
+    pub same_tax_id: Vec<SameTaxId>,
+    pub addresses: Vec<SavedAddress>,
+    pub needs: Vec<CompanyNeed>,
     pub created_at: str,
 }
 
-@derive(std.Json)
+pub fn read_company(v: std.json.Value) -> Company {
+    let members_: Vec<Member> = []
+    for x in list_of(member_of(v, "members")) { members_.push(read_member(x)) }
+    let invites_: Vec<Invite> = []
+    for x in list_of(member_of(v, "invites")) { invites_.push(read_invite(x)) }
+    let same_tax_id_: Vec<SameTaxId> = []
+    for x in list_of(member_of(v, "same_tax_id")) { same_tax_id_.push(read_same_tax_id(x)) }
+    let addresses_: Vec<SavedAddress> = []
+    for x in list_of(member_of(v, "addresses")) { addresses_.push(read_saved_address(x)) }
+    let needs_: Vec<CompanyNeed> = []
+    for x in list_of(member_of(v, "needs")) { needs_.push(read_company_need(x)) }
+    Company { id: web.part(v, "id"), name: web.part(v, "name"), status: web.part(v, "status"), vat_number: opt(v, "vat_number"), registration_number: opt(v, "registration_number"), website: opt(v, "website"), currency: opt(v, "currency"), terms_days: whole_opt(v, "terms_days"), credit_limit: money_opt(v, "credit_limit"), tax_exempt: web.yes(v, "tax_exempt"), note: opt(v, "note"), owed: money_opt(v, "owed"), members: members_, invites: invites_, same_tax_id: same_tax_id_, addresses: addresses_, needs: needs_, created_at: web.part(v, "created_at") }
+}
+
 pub struct Companies {
-    pub data: Vec<Company> = [],
-    pub page: PageInfo,
+    pub data: Vec<Company>,
+    pub next: Option<str>,
+}
+
+pub fn read_companies(v: std.json.Value) -> Companies {
+    let data_: Vec<Company> = []
+    for x in list_of(member_of(v, "data")) { data_.push(read_company(x)) }
+    Companies { data: data_, next: opt(member_of(v, "page"), "next_cursor") }
+}
+
+pub struct Currency {
+    pub currency: str,
+}
+
+pub fn read_currency(v: std.json.Value) -> Currency {
+    Currency { currency: web.part(v, "currency") }
+}
+
+pub struct Market {
+    pub code: str,
+    pub name: str,
+    pub currency: str,
+    pub is_default: bool,
+    pub currencies: Vec<Currency>,
+}
+
+pub fn read_market(v: std.json.Value) -> Market {
+    let currencies_: Vec<Currency> = []
+    for x in list_of(member_of(v, "currencies")) { currencies_.push(read_currency(x)) }
+    Market { code: web.part(v, "code"), name: web.part(v, "name"), currency: web.part(v, "currency"), is_default: web.yes(v, "is_default"), currencies: currencies_ }
+}
+
+pub struct Storefront {
+    pub code: str,
+    pub name: str,
+    pub locales: Vec<str>,
+}
+
+pub fn read_storefront(v: std.json.Value) -> Storefront {
+    Storefront { code: web.part(v, "code"), name: web.part(v, "name"), locales: strings(v, "locales") }
 }

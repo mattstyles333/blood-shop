@@ -20,6 +20,8 @@ pub struct Reply {
     pub html: str = "",
     pub location: str = "",
     pub set_cookie: str = "",
+    /// A PDF to send instead of a page, and its name without `.pdf`.
+    pub pdf: Option<(str, Vec<u8>)> = .None,
 }
 
 @derive(sql.Row)
@@ -70,6 +72,20 @@ pub fn link(store: str, storefront: str, cart_id: str, session: str, return_url:
 pub fn exchange(secret: str, storefront: str, code: str, secure: bool) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let found = sql"update handoff set used_at = now(), ends_at = now() + interval '1 day'
         where code_hash = digest(${code}, 'sha256') and storefront_id = $storefront and used_at is null and expires_at > now()
+        returning id".scalar_opt<str>()?
+    let .Some(id) = found else { return .None }
+    let mac = sign(secret, id)?
+    let only: str = if secure { "; Secure" } else { "" }
+    .Some("$COOKIE=$id.$mac; Path=${base_path(storefront)}; Max-Age=86400; HttpOnly; SameSite=Lax$only")
+}
+
+/// A visit for an order of this storefront, for whoever holds its order token: the cookie, or
+/// `.None` when the token is not the order's.
+pub fn open_order(secret: str, storefront: str, order: str, token: str, secure: bool) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if token != order_token(secret, order)? { return .None }
+    let found = sql"insert into handoff (store_id, storefront_id, cart_id, order_id, code_hash, expires_at, used_at, ends_at)
+        select o.store_id, o.storefront_id, o.cart_id, o.id, digest(gen_random_bytes(24), 'sha256'), now(), now(), now() + interval '1 day'
+        from orders o where o.id = $order and o.storefront_id = $storefront
         returning id".scalar_opt<str>()?
     let .Some(id) = found else { return .None }
     let mac = sign(secret, id)?

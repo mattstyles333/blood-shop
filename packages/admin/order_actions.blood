@@ -22,14 +22,14 @@ pub fn offers(s: StaffOrder) -> Vec<str> {
     let out: Vec<str> = []
     let held: bool = s.hold.is_some()
     let has_unsent: bool = !unsent(s).is_empty()
-    if s.order.status == .AwaitingConfirmation { out.push("confirm") }
-    if s.order.status == .Confirmed && !held && has_unsent { out.push("ship") }
+    if s.order.status == "awaiting_confirmation" { out.push("confirm") }
+    if s.order.status == "confirmed" && !held && has_unsent { out.push("ship") }
     if s.captured > 0i64 || s.refund_due > 0i64 || has_unsent { out.push("refund") }
     if s.refund_due > 0i64 && s.order.company.is_some() { out.push("credit") }
-    if s.owed > 0i64 && s.order.status != .Cancelled { out.push("markpaid") }
-    if s.order.status == .Confirmed && !held && has_unsent { out.push("hold") }
+    if s.owed > 0i64 && s.order.status != "cancelled" { out.push("markpaid") }
+    if s.order.status == "confirmed" && !held && has_unsent { out.push("hold") }
     if held { out.push("release") }
-    if s.order.status != .Cancelled && s.order.status != .Completed && !shipped_any(s) { out.push("cancel") }
+    if s.order.status != "cancelled" && s.order.status != "completed" && !shipped_any(s) { out.push("cancel") }
     out
 }
 
@@ -110,7 +110,7 @@ fn need_of(s: StaffOrder, code_: str, line: str) -> Option<u64> {
     .None
 }
 
-fn options_of(list: Vec<engine.configure.ResolvedOption>, lead: str) -> Vec<(str, str)> {
+fn options_of(list: Vec<Choice>, lead: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     if !lead.is_empty() { out.push(("", lead.clone())) }
     for i in 0u64..list.len() { out.push((list[i].id.clone(), list[i].label.clone())) }
@@ -118,41 +118,41 @@ fn options_of(list: Vec<engine.configure.ResolvedOption>, lead: str) -> Vec<(str
 }
 
 /// The same answer `products.configure` takes for this step.
-fn answer_fields(step: engine.configure.ResolvedStep) -> Vec<Field> {
+fn answer_fields(step: Ask) -> Vec<Field> {
     let out: Vec<Field> = []
-    match step.kind {
-        .Choice => out.push(Field { name: "answer", label: step.label.clone(), kind: "select", options: options_of(step.options, "") }),
-        .MultiChoice => for i in 0u64..step.options.len() { out.push(Field { name: step.options[i].id.clone(), label: step.options[i].label.clone(), kind: "checkbox" }) },
-        .Form => for i in 0u64..step.fields.len() {
-            if step.fields[i].kind == .Choice {
+    match step.kind.clone() {
+        "choice" => out.push(Field { name: "answer", label: step.label.clone(), kind: "select", options: options_of(step.options, "") }),
+        "multi_choice" => for i in 0u64..step.options.len() { out.push(Field { name: step.options[i].id.clone(), label: step.options[i].label.clone(), kind: "checkbox" }) },
+        "form" => for i in 0u64..step.fields.len() {
+            if step.fields[i].kind == "choice" {
                 let options: Vec<(str, str)> = [("", "Not given")]
                 for j in 0u64..step.fields[i].options.len() { options.push((step.fields[i].options[j].id.clone(), step.fields[i].options[j].label.clone())) }
                 out.push(Field { name: step.fields[i].id.clone(), label: step.fields[i].label.clone(), kind: "select", options: options, hint: step.fields[i].help.clone() })
             } else {
-                out.push(Field { name: step.fields[i].id.clone(), label: step.fields[i].label.clone(), kind: if step.fields[i].kind == .Number { "number" } else { "text" }, required: step.fields[i].required, hint: step.fields[i].help.clone() })
+                out.push(Field { name: step.fields[i].id.clone(), label: step.fields[i].label.clone(), kind: if step.fields[i].kind == "number" { "number" } else { "text" }, required: step.fields[i].required, hint: step.fields[i].help.clone() })
             }
         },
-        .Text => out.push(Field { name: "answer", label: step.label.clone(), kind: "textarea" }),
-        .File => {},
+        "text" => out.push(Field { name: "answer", label: step.label.clone(), kind: "textarea" }),
+        _ => {},
     }
     out
 }
 
-fn answer_value(step: engine.configure.ResolvedStep, m: web.Message) -> str {
-    match step.kind {
-        .MultiChoice => {
+fn answer_value(step: Ask, m: web.Message) -> str {
+    match step.kind.clone() {
+        "multi_choice" => {
             let chosen: Vec<str> = []
             for i in 0u64..step.options.len() {
                 if !field(m, step.options[i].id).is_empty() { chosen.push(std.json.encode(step.options[i].id)) }
             }
             "[${std.text.join(chosen, ",")}]"
         },
-        .Form => {
+        "form" => {
             let members: Vec<str> = []
             for i in 0u64..step.fields.len() {
                 let v = field(m, step.fields[i].id)
                 if v.is_empty() { continue }
-                let number: bool = step.fields[i].kind == .Number && is_number(v)
+                let number: bool = step.fields[i].kind == "number" && is_number(v)
                 members.push("${std.json.encode(step.fields[i].id)}:${if number { v.clone() } else { std.json.encode(v) }}")
             }
             object(members)
@@ -204,7 +204,7 @@ pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
             }
             if s.order.needs[i].input is .Some(step) {
                 let help: Vec<cart.html.Html> = if step.help.is_empty() { [] } else { [el("p", [cls("hint")], [t(step.help)])] }
-                let body: cart.html.Html = if step.kind == .File { tag("p", "This question asks for a file. Staff cannot upload one here: ask the shopper to send it, or waive the question.") } else { form(a, a.dialog, answer_fields(step), "Save answer", false, help) }
+                let body: cart.html.Html = if step.kind == "file" { tag("p", "This question asks for a file. Staff cannot upload one here: ask the shopper to send it, or waive the question.") } else { form(a, a.dialog, answer_fields(step), "Save answer", false, help) }
                 return dialog("Answer: ${step.label}", [body])
             }
             none()
@@ -212,7 +212,7 @@ pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
         "intake" => {
             for i in 0u64..s.order.intakes.len() {
                 if s.order.intakes[i].line_id != parts[1u64] { continue }
-                let next = next_intake(code(s.order.intakes[i].status))
+                let next = next_intake(s.order.intakes[i].status.clone())
                 let states: Vec<(str, str)> = []
                 for v in ["received", "in_work", "ready", "returned"] { states.push((v.clone(), words(v))) }
                 return dialog("Goods sent in", [form(a, a.dialog, [
@@ -229,7 +229,7 @@ pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
         "return" => {
             let verb: str = parts[1u64].clone()
             for i in 0u64..s.order.returns.len() {
-                if s.order.returns[i].id != parts[2u64] || !return_verbs(code(s.order.returns[i].status)).contains(verb.clone()) { continue }
+                if s.order.returns[i].id != parts[2u64] || !return_verbs(s.order.returns[i].status.clone()).contains(verb.clone()) { continue }
                 let fields: Vec<Field> = []
                 if verb == "receive" {
                     for j in 0u64..s.order.returns[i].lines.len() {
