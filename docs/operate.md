@@ -204,6 +204,9 @@ sign-out, or at once when the person is disabled. `staff add` also lets a locked
 key, with the names of the fields sent and never their values. Filter by `actor`, `subject`, `since`
 and `until`.
 
+A return answers `worth` (its units' share of what was charged) and `refunded`. Once it is
+received, `orders.refund {return_id}` pays the difference; `amount` beside it says less.
+
 ## Stores and keys
 
 A secret key made with `--scopes` holds only those: add `manage` for one that changes settings,
