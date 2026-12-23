@@ -132,7 +132,7 @@ priv fn intake(lang: cart.words.Lang, site: Site, v: OrderView, k: cart.types.In
         let number: Vec<str> = []
         if k.carrier is .Some(c) { number.push(c.clone()) }
         if k.tracking_number is .Some(n) { number.push(n.clone()) }
-        let how: Vec<cart.html.Html> = [cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, .InWhere))]), para(k.instructions)]
+        let how: Vec<cart.html.Html> = [cart.html.el("h3", [], [cart.html.text(cart.words.word(lang, .InWhere))]), lines_with_links(k.instructions)]
         if k.label_url is .Some(label) {
             how.push(link_button(label, cart.words.word(lang, .InLabel)))
             if !number.is_empty() { how.push(para(std.text.join(number, " · "))) }
@@ -551,8 +551,6 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
     let title: str = cart.words.filled(lang, .OrderH, [("n", o.number.clone() ?? "")])
     let body: Vec<cart.html.Html> = [order_errors(lang, o.clone(), v.refusal.clone())]
-    body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Pay))
-    body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Order))
     if o.prices_hidden { body.push(gate(lang, site)) }
     if o.being_checked {
         body.push(notice(.Warn, .Some(cart.words.word(lang, .CheckPayH)), [para(cart.words.word(lang, .CheckMsg)), para(cart.words.word(lang, .CheckDont))]))
@@ -560,12 +558,13 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     } else if o.status == .Cancelled {
         for part in cancelled(lang, site, v) { body.push(part.clone()) }
     } else if o.status == .PendingPayment {
+        // Read again where the money is taken.
+        body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Pay))
         for part in waiting_body(lang, site, v) { body.push(part.clone()) }
     } else if o.status == .AwaitingConfirmation {
         body.push(notice(.Neutral, .Some(cart.words.word(lang, .AwaitH)), [para(cart.words.word(lang, .AwaitMsg))]))
         body.push(delivery_to(lang, v))
     } else {
-        body.push(progress(lang, o.clone()))
         if o.status == .Completed {
         } else if o.payment_status == .Unpaid {
             let said: str = match o.payment_due_at {
@@ -583,6 +582,7 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         } else if o.payment_status == .Paid && site.mail {
             body.push(cart.html.el("p", [cart.html.attr("class", "lead")], [cart.html.text(cart.words.filled(lang, .PaidLead, [("email", o.email.clone())]))]))
         }
+        body.push(progress(lang, o.clone()))
         body.push(refunds(lang, o))
         let at: u64 = 0u64
         for k in o.intakes {
@@ -605,6 +605,7 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
             let lens: Option<(str, str)> = match v.parts { .Some((_, token)) => .Some((o.id.clone(), token.clone())), .None => .None }
             body.push(need(lang, site.post(v.order_url, "orders.answer"), n.clone(), index, v.refusal.clone(), lens))
         }
+        body.push(order_notes(o.clone()))
         if o.intakes.is_empty() && o.payment_status != .Refunded { body.push(track(lang, o)) }
         body.push(parcels(lang, o.shipments.clone()))
         body.push(returned(lang, o))
@@ -615,7 +616,12 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         body.push(ways_on(lang, site, v))
         if o.status == .Completed || o.payment_status == .Refunded { body.push(reorder(lang, site, v)) }
     }
+    // Where nothing was paid yet or nothing is left to do, the notes follow what is said.
+    if o.being_checked || o.status == .Cancelled || o.status == .PendingPayment || o.status == .AwaitingConfirmation {
+        body.push(order_notes(o.clone()))
+    }
     body.push(read_back(lang, v.read_back.clone()))
+    if o.status != .PendingPayment { body.push(closed_notes(lang, o.notes.clone(), cart.types.NotePlace.Pay)) }
     let s: Sums = order_sums(o)
     let n: i64 = 0i64
     for l in o.lines { n += l.quantity }
@@ -628,6 +634,9 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     }
     page(lang, framed, PageView { title: title, body: body, aside: .Some(order_aside(lang, o.lines.clone(), order_sums(o), why)), top: .Some(peek(lang, s, n, "summary")), err: !v.refusal.fields.is_empty() })
 }
+
+/// The shop's notes for the order page, after what the buyer has to do.
+priv fn order_notes(o: cart.types.Order) -> cart.html.Html { shop_notes(o.notes.clone(), cart.types.NotePlace.Order) }
 
 /// A quote as it stands.
 pub struct QuoteView {

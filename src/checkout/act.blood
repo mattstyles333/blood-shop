@@ -77,9 +77,31 @@ fn address(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operatio
             if each.id == picked { body.push(("shipping_address", std.json.encode(each.address.clone()))) }
         }
     }
+    let before: Option<cart.types.Cart> = cart_now(d)
     let reply = patch(d, body)
-    if ok(reply) { return here(d, "delivery") }
-    checkout(d, "address", form, refusal(reply), reply.status)?
+    if !ok(reply) { return checkout(d, "address", form, refusal(reply), reply.status)? }
+    let .Some(after) = read<cart.types.Cart>(reply) else { return here(d, "delivery") }
+    let .Some(ask) = moving(d, after) else { return here(d, "delivery") }
+    // Nothing is lost: move now, and say what the basket costs there.
+    if ask.losses.is_empty() {
+        return moved(d, ask.market, before ?? after.clone())?
+    }
+    let typed: Vec<(str, str)> = form.clone()
+    typed.push(("ask", "1"))
+    checkout(d, "address", typed, cart.view.Refusal {}, 200u16)?
+}
+
+/// Moves the cart to `market` and goes on to delivery, carrying the old goods total.
+fn moved(d: Desk, market: str, before: cart.types.Cart) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let members: Vec<(str, str)> = [("market", text(market))]
+    let reply = patch(d, members)
+    if !ok(reply) { return checkout(d, "address", [], refusal(reply), reply.status)? }
+    // A line that cannot be bought there is seen to on the basket, which can remove it.
+    if read<cart.types.Cart>(reply) is .Some(now) && now.lines.any({ l => l.problems.any({ p => p.code != "price_changed" }) }) {
+        return redirect("${base_path(d.v.storefront_id)}/cart")
+    }
+    let was: str = match before.totals.subtotal { .Some(m) => "${m.amount}.${m.currency}", .None => "" }
+    redirect("${base_path(d.v.storefront_id)}?step=delivery&was=$was")
 }
 
 fn update(d: Desk, page: str, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
@@ -92,6 +114,10 @@ fn update(d: Desk, page: str, form: Vec<(str, str)>) -> Reply needs { sql.Db, ki
         let reply = patch(d, [("email", text(email)), ("marketing_consent", consent)])
         if ok(reply) { return here(d, "address") }
         return checkout(d, "contact", form, refusal(reply), reply.status)?
+    }
+    if value(form, "do") == "move" {
+        let .Some(c) = cart_now(d) else { return gone() }
+        return moved(d, value(form, "market"), c)?
     }
     if sent(form, "shipping_address.country") || sent(form, "address_id") {
         if value(form, "do") == "country" {
