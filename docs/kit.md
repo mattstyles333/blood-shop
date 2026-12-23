@@ -822,4 +822,3 @@ after the commit; only `src/people` does that. `mail.LogMailer` is the implement
 `MAIL_MODE=log`.
 =======
 Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
->>>>>>> origin/main
