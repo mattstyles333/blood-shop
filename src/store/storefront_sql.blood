@@ -43,6 +43,7 @@ pub fn find_front(store: str, front: str) -> Option<Front> needs { sql.Db } fail
 
 @derive(sql.Row)
 priv struct FrontMarketRow {
+    id: str,
     delivery_from: Option<i64>,
     free_from: Option<i64>,
     min_days: Option<i64>,
@@ -69,8 +70,8 @@ priv fn seen_from(access: str, from: Option<i64>) -> Option<i64> {
 }
 
 /// The open markets of a storefront, in its order.
-pub fn front_markets(store: str, front: str) -> Vec<StoreMarket> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"select m.code, m.name, m.currency, m.locale, to_json(m.countries)::text as countries, m.tax_inclusive, m.price_access, price_shows_lowest(m.countries, m.show_lowest_price) as show_lowest_price,
+pub fn front_markets(store: str, front: str, locale: str) -> Vec<StoreMarket> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select m.id, m.code, m.name, m.currency, m.locale, to_json(m.countries)::text as countries, m.tax_inclusive, m.price_access, price_shows_lowest(m.countries, m.show_lowest_price) as show_lowest_price,
             (f.default_market_id = m.id) is true as is_default,
             (select coalesce(json_agg(c.currency order by c.currency), '[]') from market_currency c
                 where c.store_id = m.store_id and c.market_id = m.id and c.status = 'active')::text as currencies,
@@ -88,12 +89,15 @@ pub fn front_markets(store: str, front: str) -> Vec<StoreMarket> needs { sql.Db 
         where f.store_id = $store and f.id = $front and m.status = 'active'
         order by sm.position, m.code".query_as<FrontMarketRow>()?
     let out: Vec<StoreMarket> = []
+    let ids: Vec<str> = []
+    for r in rows { ids.push(r.id.clone()) }
+    let names = text.overlay(store, text.Kind.Market, ids, locale)?
     for r in rows {
         let currencies: Vec<str> = [r.currency.clone()]
         for further in strings(r.currencies)? { currencies.push(further.clone()) }
         out.push(StoreMarket {
             code: r.code.clone(),
-            name: r.name.clone(),
+            name: names.pick(r.id, "name", r.name),
             currency: r.currency.clone(),
             currencies,
             locale: r.locale.clone(),
