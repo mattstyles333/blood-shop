@@ -120,6 +120,7 @@ fn configuration(v: std.json.Value) -> Option<cart.types.Configuration> fails { 
         summary: summary, price_lines: price_lines, unit: opt_money(c, "unit")?,
         line_charge: opt_money(c, "line_charge")?, line_total: opt_money(c, "line_total")?,
         lead_days: lead_days(c)?,
+        tax_words: match opt(c, "tax_words") { .Some(_) => .Some(tax_words(c)?), .None => .None },
     })
 }
 
@@ -141,7 +142,7 @@ fn line(v: std.json.Value) -> cart.types.Line fails { Bad } {
         id: text(v, "id")?, sku: opt_text(v, "sku")?, variant: opt_text(v, "variant")?,
         product: move product, title: text(v, "title")?, variant_title: opt_text(v, "variant_title")?,
         options: options, image: media(v)?, quantity: whole(v, "quantity")?,
-        unit: opt_money(v, "unit")?, total: opt_money(v, "total")?, subtotal: opt_money(v, "subtotal")?,
+        unit: opt_money(v, "unit")?, total: opt_money(v, "total")?, tax: opt_money(v, "tax")?, subtotal: opt_money(v, "subtotal")?,
         discount: opt_money(v, "discount")?, compare_at: opt_money(v, "compare_at")?, was: move was,
         configuration: configuration(v)?, availability: availability(v)?,
         reference: opt_text(v, "reference")?, lead_days: lead_days(v)?, max_quantity: opt_whole(v, "max_quantity")?,
@@ -248,7 +249,7 @@ pub fn cart(v: std.json.Value) -> cart.types.Cart fails { Bad } {
     for i in 0u64..count(v, "shipping_options")? { shipping_options.push(shipping_option(item(v, "shipping_options", i)?)?) }
     let delivery_from: Option<cart.types.DeliveryFrom> = .None
     if opt(v, "delivery_from") is .Some(d) {
-        delivery_from = .Some(cart.types.DeliveryFrom { amount: opt_money(d, "amount")?, country: text(d, "country")? })
+        delivery_from = .Some(cart.types.DeliveryFrom { amount: opt_money(d, "amount")?, country: text(d, "country")?, min_days: opt_whole(d, "min_days")?, max_days: opt_whole(d, "max_days")? })
     }
     let open_order: Option<cart.types.OpenOrder> = .None
     if opt(v, "open_order") is .Some(o) {
@@ -258,7 +259,10 @@ pub fn cart(v: std.json.Value) -> cart.types.Cart fails { Bad } {
     if opt(v, "placed") is .Some(p) { placed = .Some(placed_of(p)?) }
     let priced: Option<cart.types.Pricing> = .None
     if opt(v, "pricing") is .Some(p) { priced = .Some(pricing(p)?) }
+    let words: cart.types.TaxWords = tax_words(v)?
+    let withheld: Vec<cart.types.WithheldMethod> = withheld_methods(v)?
     cart.types.Cart {
+        tax_words: move words, withheld_methods: move withheld,
         id: text(v, "id")?, status: status(v)?, version: whole(v, "version")?, market: text(v, "market")?,
         currency: text(v, "currency")?, locale: text(v, "locale")?, storefront: text(v, "storefront")?,
         customer: move customer, email: opt_text(v, "email")?,

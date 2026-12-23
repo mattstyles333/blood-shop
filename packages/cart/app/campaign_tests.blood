@@ -1,0 +1,33 @@
+namespace cart.app
+
+test "a discount link and tags are kept and sent with a new cart" {
+    let (came, keep) = arrived("https://shop.example/p?utm_source=a+b&discount=SAVE%2010#x?utm_no=1", "", 1000i64)
+    assert came.link_code == .Some("SAVE 10")
+    assert keep is .Some(_)
+    assert create_body(came, "gb", "en-GB", "{\"lines\":[]}") == "{\"market\":\"gb\",\"locale\":\"en-GB\",\"link_code\":\"SAVE 10\",\"attribution\":{\"utm_source\":\"a b\"},\"lines\":[]}"
+}
+
+test "what was kept comes back for 30 days" {
+    let (_, keep) = arrived("/?discount=ONE", "", 1000i64)
+    let text: str = keep ?? ""
+    let (soon, again) = arrived("/", text, 2000i64)
+    assert soon.link_code == .Some("ONE")
+    assert again == .None
+    let (late, _) = arrived("/", text, 1000i64 + 2592000001i64)
+    assert late.link_code == .None
+}
+
+test "text that is not ours is forgotten, and too much attribution is left out" {
+    let (came, _) = arrived("/", "{nonsense", 1i64)
+    assert came.link_code == .None
+    let long: str = "x"
+    for _ in 0u64..12u64 { long.push(long.clone()) }
+    let url: str = "/?"
+    for i in 0u64..30u64 { url.push("utm_$i=${long[0u64..200u64]}&") }
+    let (many, _) = arrived(url, "", 1i64)
+    assert many.attribution.is_empty()
+}
+
+test "nothing to say adds nothing to the body" {
+    assert create_body(Campaign {}, "", "", "{\"lines\":[1]}") == "{\"lines\":[1]}"
+}

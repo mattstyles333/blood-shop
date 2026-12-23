@@ -1,0 +1,94 @@
+/// What a screen gives back, and how it reads the API.
+namespace admin
+
+pub struct Screen {
+    pub title: str,
+    pub body: Vec<cart.html.Html>,
+}
+
+/// What became of a read.
+pub enum Got {
+    Wait
+    Ok(str)
+    Refused(cart.html.Html)
+}
+
+/// Asks for `path` when needed and says what came of it.
+pub fn read(mut a: App, mut turn: Turn, path: str) -> Got {
+    let .Some(r) = a.reply(path) else {
+        need(mut a, mut turn, path)
+        return .Wait
+    }
+    if r.status >= 200i64 && r.status < 300i64 { .Ok(r.body.clone()) } else { .Refused(refusal(problem_of(r.status, r.body), [])) }
+}
+
+pub fn loading(title: str) -> Screen { Screen { title: title.clone(), body: [el("p", [cls("hint"), a_("aria-busy", "true")], [t("Loading…")])] } }
+
+pub fn heading(title: str) -> cart.html.Html { el("h1", [a_("tabindex", "-1"), a_("data-home", "")], [t(title)]) }
+
+pub fn failed(problem: cart.html.Html) -> Screen { Screen { title: "That did not work", body: [heading("That did not work"), problem.clone()] } }
+
+/// A body that does not read as what was expected.
+pub fn unreadable() -> Screen { failed(el("div", [cls("problem"), a_("role", "alert")], [tag("strong", "The server sent something this console does not read.")])) }
+
+/// The percent-encoded value of a segment of an address.
+pub fn seg(s: str) -> str {
+    let out: str = ""
+    let hex: str = "0123456789ABCDEF"
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let keep: bool = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+        if keep { out.push(s[i..i + 1u64]) } else {
+            let n: u64 = b.to_u64()
+            out.push("%${hex[n / 16u64..n / 16u64 + 1u64]}${hex[n % 16u64..n % 16u64 + 1u64]}")
+        }
+    }
+    out
+}
+
+/// The values after the `?` of a route.
+pub fn query_of(route: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let parts = route.split("?")
+    if parts.len() < 2u64 { return out }
+    for pair in parts[1u64].split("&") {
+        let halves = pair.split("=")
+        if halves.len() < 2u64 { continue }
+        let value: str = ""
+        std.enc.push_percent_decode_form_lossy(mut value, halves[1u64])
+        out.push((halves[0u64].clone(), value))
+    }
+    out
+}
+
+pub fn param(q: Vec<(str, str)>, name: str) -> str {
+    for i in 0u64..q.len() {
+        let (n, v) = q[i].clone()
+        if n == name { return v.clone() }
+    }
+    ""
+}
+
+/// A route with these values; empty ones are left out.
+pub fn with_query(path: str, q: Vec<(str, str)>) -> str {
+    let pairs: Vec<str> = []
+    for i in 0u64..q.len() {
+        let (n, v) = q[i].clone()
+        if !v.is_empty() { pairs.push("$n=${seg(v)}") }
+    }
+    if pairs.is_empty() { return path.clone() }
+    "$path?${std.text.join(pairs, "&")}"
+}
+
+/// The path of a route without its query, as parts.
+pub fn parts_of(route: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let path: str = route.split("?")[0u64].clone()
+    for p in path.split("/") {
+        if p.is_empty() { continue }
+        let text: str = ""
+        std.enc.push_percent_decode_form_lossy(mut text, p)
+        out.push(text)
+    }
+    out
+}

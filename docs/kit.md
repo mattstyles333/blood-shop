@@ -237,6 +237,10 @@ alone. A handler never reads it, or a token, from the request.
   anywhere else.
 - **Holder calls take the row's ID only** (`cart_..`, `ord_..`, `quo_..`). A handler that accepts
   a number or a handle reads the row first. Anything else is answered `internal` and logged.
+- Every admin write leaves one row of `audit_entry` in its own transaction, without the handler
+  doing anything. A call inside a caller's transaction (`Txn.Inside`) leaves none of its own. A
+  handler that commits before it has done what was asked calls `kit.Ctx.hold_audit(true)` there, and
+  `false` where it does it. A handler whose path does not name the thing changed says which with `kit.Ctx.made(id)`.
 - On `/v1/admin` the server checks one rule before the handler (`kit.admin_scope`, for secret keys
   and staff sessions alike): `read` to GET or HEAD, `write` for every other method, `manage` to
   change a resource in `kit.MANAGED`. **A new admin resource is added to `MANAGED` or `WRITTEN` in
@@ -841,7 +845,8 @@ The overlay compares the asked locale with `store.locale` as written, so whoever
 | `Menu` | menu ID | what `text.menu_label_paths(urls)` gives for the url of every item in reading order: `items.<url>.label`, the second of one url `items.<url>~2.label`. Never build it by hand |
 | `Discount` | discount ID | `title` |
 | `ShippingRate` | `<zone ID>/<rate code>`, the same for each currency's row | `name`, `description` |
-| `Storefront` | storefront ID | `name` |
+| `Storefront` | storefront ID | `name`, `contact.hours`, `policies.<code>.title` (the storefront's links, else the store's) |
+| `Market` | market ID | `name` |
 
 What the shop itself says to a shopper is not a translation: it comes from the catalogues
 `src/text/en.blood`, `fr.blood` and `de.blood`. `text.say(locale, key) -> Option<str>` gives the

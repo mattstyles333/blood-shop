@@ -168,3 +168,37 @@ pub fn end_key(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error }
     let _ = sql"update api_key set revoked_at = now(), updated_at = now() where store_id = $store and id = $id and revoked_at is null".exec()?
     sql"select exists (select 1 from api_key where store_id = $store and id = $id)".scalar<bool>()?
 }
+
+@derive(sql.Row)
+pub struct AuditRow {
+    pub id: str,
+    pub actor_kind: str,
+    pub actor_id: str,
+    pub actor_name: str,
+    pub operation: str,
+    pub subject_type: str,
+    pub subject_id: str,
+    pub changed: str,
+    pub request_id: str,
+    pub at: str,
+    pub sort: str,
+}
+
+pub fn is_time(value: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select pg_input_is_valid($value, 'timestamptz')".scalar<bool>()?
+}
+
+/// Newest first, before the sort key `after` (`<time> <id>`). An empty filter takes everything.
+pub fn audit_before(store: str, actor: str, subject: str, since: str, until: str, after: str, limit: u64) -> Vec<AuditRow> needs { sql.Db } fails { sql.Error } {
+    let most: i64 = limit.to_i64()
+    sql"select id, actor_kind, actor_id, actor_name, operation, subject_type, subject_id, array_to_json(changed)::text as changed,
+            request_id, to_jsonb(at) #>> '{}' as at, (to_jsonb(at) #>> '{}') || ' ' || id as sort
+        from audit_entry
+        where store_id = $store
+            and ($actor = '' or actor_id = $actor)
+            and ($subject = '' or subject_id = $subject)
+            and at >= coalesce(nullif($since, '')::timestamptz, '-infinity')
+            and at < coalesce(nullif($until, '')::timestamptz, 'infinity')
+            and ($after = '' or (at, id) < (nullif(split_part($after, ' ', 1), '')::timestamptz, split_part($after, ' ', 2)))
+        order by audit_entry.at desc, id desc limit $most".query_as<AuditRow>()?
+}

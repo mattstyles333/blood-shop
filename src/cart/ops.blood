@@ -175,7 +175,7 @@ pub fn answers_of_line(id: str, line_id: str) -> files.LineAnswers needs { sql.D
             if files.read_cart_answers(store, id)?.get_view_str(line_id) is .Some(list) {
                 for a in list.to_owned() { private.push(files.Answer { field: a.field.clone(), value: kit.json(a.value.text.clone()) }) }
             }
-            return files.cart_line_data(store, line_id, line.answers, private)?
+            return entered_rows(store, line_id, move files.cart_line_data(store, line_id, line.answers, private)?)?
         }
     } catch {
         e => fail kit.db_error(e),
@@ -444,6 +444,7 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
     length_faults(mut faults, "po_number", input.po_number, 100u64)
     length_faults(mut faults, "note", input.note, 2000u64)
     length_faults(mut faults, "shipping_option", input.shipping_option, 100u64)
+    base_faults(mut faults, input.page_base)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let link = link_of(input.link_code)?
 
@@ -494,6 +495,7 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
             market_id: if moved is .Some(_) { .Some(market.id.clone()) } else { .None },
             currency,
             locale: if input.locale is .Some(_) { .Some(locale.clone()) } else { .None },
+            page_base: input.page_base.clone(),
         })?
         change_codes(store, head.storefront_id.clone(), id, input.discount_codes.clone(), link)?
     } catch {
@@ -501,6 +503,12 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
         e => fail kit.db_error(e),
     }
     dropped
+}
+
+priv fn base_faults(mut faults: Vec<engine.ProblemField>, base: Option<str>) {
+    if base is .Some(b) && !page_base_ok(b) {
+        faults.push(kit.field_error("page_base", "invalid", "Use up to three parts of a-z, 0-9 and -, like /eu/fr, or \"\"."))
+    }
 }
 
 /// A new cart and everything sent with it. Answers its ID.
@@ -513,6 +521,7 @@ pub fn create(input: CartCreate) -> str needs { payment.Desk, sql.Db, sql.pg.Pg,
         .None => .None,
     }
     if (attribution ?? "").len() > 4000u64 { faults.push(kit.field_error("attribution", "too_long", "Use at most 4000 characters.")) }
+    base_faults(mut faults, input.page_base)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     let front: str = match kit.Ctx.storefront() {
         .Some(f) => f.id.clone(),
@@ -544,6 +553,7 @@ pub fn create(input: CartCreate) -> str needs { payment.Desk, sql.Db, sql.pg.Pg,
         company_id: company,
         attribution,
         express: input.express,
+        page_base: match input.page_base { .Some(b) => b.clone(), .None => "" },
     }
     let id: str = try {
         let id = insert_cart(store, new, now)?

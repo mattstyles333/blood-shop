@@ -308,6 +308,10 @@ pub struct Store {
     /// What this store can do.
     @kit.Shape(example: "[\"configurators\"]")
     pub capabilities: Vec<str>,
+    /// The storefront's notes as written, in this language. Carts and orders say which apply.
+    @std.Json(omit_empty: true)
+    @kit.Shape(example: "[{\"key\":\"post_in\",\"place\":\"basket\",\"when\":\"posts_in\",\"text\":\"Pack it well.\",\"tone\":\"plain\"}]")
+    pub notes: Vec<NoteSetting> = [],
     /// Whether the server sends mail. When false no receipt, sign-in code or other mail reaches
     /// anybody, so a page should not say one was sent or offer to send one.
     pub sends_mail: bool,
@@ -322,11 +326,16 @@ pub struct StorefrontRef {
     pub kind: StorefrontKind,
 }
 
-/// What delivery costs in a market's own currency, before there is an address.
+/// What delivery costs in a market's own currency, before there is an address. Null in a market
+/// whose prices a visitor may not see.
 @derive(std.Json, kit.Shape)
 pub struct MarketDelivery {
     /// The cheapest rate to any of the market's countries.
     pub from: cart.types.Money,
+    /// Days in transit of that cheapest rate, after dispatch; null when the shop gave none. Say no
+    /// time for a product made to order or one sent in first.
+    pub min_days: Option<i64> = .None,
+    pub max_days: Option<i64> = .None,
     /// The lowest basket at which a rate becomes free. Null: none does.
     pub free_from: Option<cart.types.Money> = .None,
 }
@@ -400,6 +409,8 @@ pub struct Engines {
     pub cart: EngineRef,
     /// Product options and their prices.
     pub configure: EngineRef,
+    /// The drop-in cart itself, which `cart.js` loads.
+    pub drawer: EngineRef,
 }
 
 @derive(std.Json, kit.Shape)
@@ -434,6 +445,15 @@ pub enum SignUp {
     InviteOnly,
 }
 
+/// Whose order page a shopper is sent to after paying.
+@derive(Copy, std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum OrderPage {
+    Hosted,
+    /// `<storefront url>/orders/{id}`, with the order token after `#` for a guest.
+    Own,
+}
+
 /// What a storefront says differently from the store's settings, field by field.
 @derive(std.Json, kit.Shape)
 pub struct StorefrontSettings {
@@ -446,6 +466,12 @@ pub struct StorefrontSettings {
     /// Free-form checkout switches.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: Option<kit.Json> = .None,
+    /// Your own words at fixed places: how to send an item in, a warning at the pay button. At
+    /// most 20.
+    pub notes: Vec<NoteSetting> = [],
+    /// `hosted` when not said: the hosted checkout shows its own order page.
+    @kit.Shape(example: "own")
+    pub order_page: Option<OrderPage> = .None,
 }
 
 /// One site or channel of the store.

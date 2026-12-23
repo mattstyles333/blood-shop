@@ -61,6 +61,8 @@ pub struct Facts {
     pub order: Option<Became>,
     pub approval: Option<cart.types.CartApproval> = .None,
     pub quote: Option<cart.types.CartQuote> = .None,
+    /// The storefront's notes, already translated.
+    pub notes: Vec<store.NoteSetting> = [],
 }
 
 /// Every blocker and warning a cart can show: code, the operation that clears it, the field, and
@@ -291,17 +293,35 @@ pub fn unpriced_form(move c: cart.types.Configuration) -> cart.types.Configurati
 }
 
 /// The whole cart as a reply carries it.
-priv fn cheapest_delivery(move facts: engine.CartFacts, country: str, currency: str, locale: str) -> Option<cart.types.DeliveryFrom> {
+priv fn cheapest_delivery(move facts: engine.CartFacts, rules_of: view rules.RuleFacts, country: str, at_once: bool, currency: str, locale: str) -> Option<cart.types.DeliveryFrom> {
     facts.destination = .Some(engine.Destination { country: country.clone(), r#region: .None, postcode: .None })
     facts.selected_rate = .None
     let (totals, _) = totalled(mut facts)
     let .Some(t) = totals else { return .None }
     let least: Option<i64> = .None
+    let code: str = ""
     for o in t.delivery_options {
-        if o.amount is .Some(a) && a < (least ?? 9223372036854775807) { least = .Some(a) }
+        if o.amount is .Some(a) && a < (least ?? 9223372036854775807) {
+            least = .Some(a)
+            code = o.code.clone()
+        }
     }
     let .Some(amount) = least else { return .None }
-    .Some(cart.types.DeliveryFrom { amount: .Some(kit.money(amount, currency, locale)), country: country.clone() })
+    let min_days: Option<i64> = .None
+    let max_days: Option<i64> = .None
+    if at_once {
+        let zone: Option<str> = match facts.destination {
+            .Some(to) => try { rules.serving_zone(rules_of.zones.view_of(), to.clone())? } catch { _ => .None },
+            .None => .None,
+        }
+        for rate in rules_of.rates {
+            if rate.code == code && zone == .Some(rate.zone.clone()) {
+                min_days = rate.min_days
+                max_days = rate.max_days
+            }
+        }
+    }
+    .Some(cart.types.DeliveryFrom { amount: .Some(kit.money(amount, currency, locale)), country: country.clone(), min_days, max_days })
 }
 
 /// The store credit a cart would spend: all of it, up to the total.
@@ -442,6 +462,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let held = by_variant(drawn)
     let lines: Vec<cart.types.Line> = []
     let ships = false
+    let sent_in = false
     let exempt: bool = match f.company { .Some(c) => c.tax_exempt, .None => false }
     let taxed_country: str = match facts.destination { .Some(to) => to.country.clone(), .None => facts.country.clone() }
     let taxed_region: Option<str> = match facts.destination { .Some(to) => to.r#region.clone(), .None => .None }
@@ -450,11 +471,18 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let needs_confirmation = false
     let partial = false
     let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
+    let noted: store.NoteFacts = store.NoteFacts {}
     for line in f.lines {
         let .Some(found) = f.goods.by_line.get_view_str(line.id) else { continue }
         let good: Good = found.to_owned()
         let problems: Vec<engine.Next> = []
         let id: Option<str> = .Some(line.id.clone())
+        if good.sent_in { noted.posts_in = true }
+        if good.configuration is .Some(chosen) {
+            noted.configured = true
+            if !chosen.confirm_pd.is_empty() { noted.needs_open = true }
+            for row in chosen.summary { if row.deferred { noted.needs_open = true } }
+        }
         if !good.sellable {
             problems.push(next_of(if line.source == "custom" { Trouble.LineLapsed } else { Trouble.Unavailable }, locale, id.clone()))
         } else if good.unpriced {
@@ -480,6 +508,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         if good.on_request { on_request = true }
         for p in problems { blockers.push(p.clone()) }
         if good.ships { ships = true }
+        if good.sent_in { sent_in = true }
         match (longest, good.lead_days) {
             (.Some(so_far), .Some(lead)) => longest = .Some(engine.LeadRange.new(
                 if lead.min > so_far.min { lead.min } else { so_far.min },
@@ -547,7 +576,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             image: good.image.clone(),
             quantity: line.quantity,
             unit: ink.of(unit),
-            total: ink.of(match total { .Some(t) => t.total, .None => .None }),
+            total: ink.of(subtotal),
+            tax: ink.of(match total { .Some(t) => t.tax, .None => .None }),
             subtotal: ink.of(subtotal),
             discount: match total {
                 .Some(t) => ink.of(if (t.discount ?? 0) > 0 { t.discount } else { .None }),
@@ -760,13 +790,24 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let ready = blockers.len() == 0u64
     // Shown as "from" while there is no address, and never part of a total.
     let delivery_from: Option<cart.types.DeliveryFrom> = if ships && f.head.shipping_address is .None && !f.hidden && f.country.len() > 0u64 {
-        cheapest_delivery(facts.clone(), f.country.clone(), ink.currency.clone(), ink.locale.clone())
+        // Days only for what leaves the shop at once.
+        let at_once: bool = !sent_in && longest is .Some(lead) && lead.max == 0u32
+        cheapest_delivery(facts.clone(), f.rules, f.country.clone(), at_once, ink.currency.clone(), ink.locale.clone())
     } else {
         .None
     }
+    let withheld: Vec<cart.types.WithheldMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
+        let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
+        payment.cart_withheld(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
+    }
+    let tax_words = cart.tax_words(f.country, locale, f.tax_inclusive, match f.company { .Some(c) => c.tax_exempt, .None => false })
     let notices: Vec<cart.types.CartNotice> = []
     if methods.len() > 0u64 && credit_notice(f.company.clone(), total_minor, currency, locale) is .Some(n) { notices.push(n) }
     let setup: Vec<cart.types.PaymentSetup> = payment.setups(f.money, methods)
+    for m in methods { if m.code is cart.types.PaymentCode.Invoice { noted.on_terms = true } }
+    let notes: Vec<cart.types.ShopNote> = if f.lines.len() == 0u64 { [] } else {
+        store.notes_for(f.notes, [cart.types.NotePlace.Basket, cart.types.NotePlace.Checkout, cart.types.NotePlace.Pay], noted)
+    }
     let pricing: Option<cart.types.Pricing> = if f.with_pricing {
         let ladders: Map<str, Vec<cart.types.PricingTier>> = Map.new()
         for line in f.lines {
@@ -806,6 +847,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         lines,
         totals: sums,
         tax_included: f.tax_inclusive,
+        tax_words,
+        withheld_methods: withheld,
         prices_hidden: f.hidden,
         taxes,
         tax_estimated,
@@ -819,6 +862,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         shipping_options: options,
         payment_methods: methods,
         notices: move notices,
+        notes,
         payment_setup: setup,
         blockers,
         ready,
