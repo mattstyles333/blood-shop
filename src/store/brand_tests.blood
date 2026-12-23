@@ -1,0 +1,72 @@
+/// The checks of section 19.
+namespace store
+
+priv fn refused(faults: Vec<engine.ProblemField>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in faults { out.push(f.path.clone()) }
+    out
+}
+
+test "the pages' own colours pass" {
+    assert brand_faults("brand", BrandSettings {}, []).len() == 0u64
+    assert brand_faults("brand", BrandSettings { accent: .Some("#c23a00"), head_bg: .Some("#111"), head_ink: .Some("#fff") }, []).len() == 0u64
+}
+
+test "contrast is that of WCAG" {
+    assert (contrast("#000", "#ffffff") ?? 0.0) > 20.99
+    assert (contrast("#777777", "#fff") ?? 0.0) < 4.5
+    assert (contrast("#767676", "#fff") ?? 0.0) >= 4.5
+    assert contrast("red", "#fff") == .None
+}
+
+test "weak text and weak field edges are refused, lines are not" {
+    assert refused(brand_faults("brand", BrandSettings { accent: .Some("#ffee00") }, [])) == ["brand.accent"]
+    assert refused(brand_faults("brand", BrandSettings { edge: .Some("#d5d1c9") }, [])) == ["brand.edge"]
+    assert brand_faults("brand", BrandSettings { line: .Some("#fefefe") }, []).len() == 0u64
+    assert refused(brand_faults("brand", BrandSettings { ink: .Some("black;}") }, [])) == ["brand.ink"]
+}
+
+test "a web font comes from the storefront's own origin, as WOFF2" {
+    let origins: Vec<str> = ["https://shop.example.com"]
+    let good = BrandSettings { font: .Some(cart.types.Font { family: "Inter", url: .Some("https://SHOP.example.com/f/inter.woff2") }) }
+    assert brand_faults("brand", good, origins).len() == 0u64
+    for url in ["https://fonts.example.net/inter.woff2", "https://shop.example.com/inter.ttf", "https://shop.example.com.evil.net/a.woff2", "https://shop.example.com@evil.net/a.woff2"] {
+        let bad = BrandSettings { font: .Some(cart.types.Font { family: "Inter", url: .Some(url.clone()) }) }
+        assert refused(brand_faults("brand", bad, origins)) == ["brand.font.url"]
+    }
+    let device = BrandSettings { font: .Some(cart.types.Font { family: "Georgia, serif" }) }
+    assert brand_faults("brand", device, []).len() == 0u64
+}
+
+test "links are https or a path, and origins are https except on this machine" {
+    assert link_ok("/pages/returns") && link_ok("https://a.example/r")
+    assert !link_ok("javascript:alert(1)") && !link_ok("//evil.example") && !link_ok("http://a.example/r")
+    assert origin_of("http://localhost:8080/x") == .Some("http://localhost:8080")
+    assert origin_of("http://a.example") == .None
+}
+
+test "the colour named passes, darker or lighter of the same hue" {
+    let darker = nearest_passing("#ffee00", ["#ffffff"], 4.5) ?? ""
+    assert (contrast(darker, "#ffffff") ?? 0.0) >= 4.5
+    assert (contrast(darker, "#ffffff") ?? 9.0) < 4.7
+    let lighter = nearest_passing("#333366", ["#000000"], 4.5) ?? ""
+    assert (contrast(lighter, "#000000") ?? 0.0) >= 4.5
+    assert nearest_passing("#000", ["#fff"], 4.5) == .Some("#000")
+}
+
+test "all the colours named pass together" {
+    let bad = BrandSettings { accent: .Some("#ffee00"), on_accent: .Some("#333333"), ink: .Some("#cccccc") }
+    assert refused(brand_faults("brand", bad, [])) == ["brand.ink", "brand.accent", "brand.on_accent"]
+    let accent = nearest_passing("#ffee00", ["#ffffff"], 4.5) ?? ""
+    let good = BrandSettings {
+        accent: .Some(accent.clone()),
+        on_accent: nearest_passing("#333333", [accent.clone()], 4.5),
+        ink: nearest_passing("#cccccc", ["#ffffff", "#f4f2ee"], 4.5),
+    }
+    assert brand_faults("brand", good, []).len() == 0u64
+}
+
+test "a dark page's wash gives way when no text passes on both" {
+    let dark = BrandSettings { paper: .Some("#000000") }
+    assert refused(brand_faults("brand", dark, [])).contains("brand.wash")
+}

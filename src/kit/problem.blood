@@ -1,39 +1,6 @@
 /// The one error object (contract section 2) and the one table of codes.
 namespace kit
 
-/// One field that was refused.
-@derive(std.Json, kit.Shape)
-pub struct FieldError {
-    /// Where, for example `lines[0].answers.sphere`.
-    @kit.Shape(example: "currency")
-    pub path: str,
-    /// A stable machine-readable value, for example `required`.
-    @kit.Shape(example: "invalid_input")
-    pub code: str,
-    /// Why, in words for a person.
-    @kit.Shape(example: "Use an ISO 4217 code.")
-    pub message: str,
-}
-
-/// `application/problem+json`.
-@derive(std.Json, kit.Shape)
-pub struct Problem {
-    /// The HTTP status.
-    pub status: u16,
-    /// A stable machine-readable value from the kit's code table: switch on this.
-    pub code: str,
-    /// A short name of the refusal.
-    pub title: str,
-    /// What happened this time.
-    pub detail: str,
-    /// What the caller can do about it.
-    pub fix: str,
-    /// The refused fields; empty when the refusal is not about a field.
-    pub fields: Vec<FieldError> = [],
-    /// Quote it when asking for help; also the `X-Request-Id` header.
-    pub request_id: str = "",
-}
-
 /// One row of the code table.
 pub struct CodeRow {
     pub status: u16,
@@ -46,7 +13,7 @@ priv fn row(status: u16, title: str, fix: str) -> CodeRow { CodeRow { status, ti
 /// The codes of the table below, for `/openapi.json` and the SDK. A new code goes in both; the
 /// SDK check refuses a table row that is missing here.
 pub fn code_names() -> Vec<str> {
-    ["bad_request", "sign_in_required", "session_ended", "invalid_key", "forbidden", "storefront_disabled", "not_found", "method_not_allowed", "conflict", "credit_limit", "order_limit", "not_offered", "last_admin", "idempotency_mismatch", "idempotency_in_flight", "payload_too_large", "unknown_field", "invalid_input", "rate_limited", "unavailable", "internal"]
+    ["bad_request", "sign_in_required", "session_ended", "invalid_key", "forbidden", "storefront_disabled", "not_found", "method_not_allowed", "conflict", "credit_limit", "order_limit", "not_offered", "last_admin", "price_changed", "idempotency_mismatch", "idempotency_in_flight", "payload_too_large", "unknown_field", "invalid_input", "rate_limited", "unavailable", "internal"]
 }
 
 /// THE code table. A domain that needs a new code adds one line here.
@@ -63,8 +30,9 @@ pub fn codes(code: str) -> CodeRow {
         "conflict" => row(409u16, "Conflict", "Read the resource again, then retry."),
         "credit_limit" => row(409u16, "Over the credit limit", "Pay now instead, or pay what the company owes first."),
         "order_limit" => row(409u16, "Over your order limit", "Pay now instead, or ask a company admin."),
-        "not_offered" => row(409u16, "Not offered", "This shop or account does not offer it."),
+        "not_offered" => row(409u16, "Not offered", "This is not available here; choose another way."),
         "last_admin" => row(409u16, "Last admin of a company", "Make another member an admin first."),
+        "price_changed" => row(409u16, "Price changed", "Show the new amount, then send again with it."),
         "idempotency_mismatch" => row(409u16, "Idempotency key reused", "Use a new Idempotency-Key for a different request."),
         "idempotency_in_flight" => row(409u16, "Request in progress", "Wait, then repeat the call with the same key."),
         "payload_too_large" => row(413u16, "Payload too large", "Send a smaller body."),
@@ -95,13 +63,13 @@ pub fn code_for_status(status: u16) -> str {
     }
 }
 
-pub fn problem(code: str, detail: str) -> Problem {
+pub fn problem(code: str, detail: str) -> cart.types.Problem {
     let r = codes(code)
-    Problem { status: r.status, code: code.clone(), title: r.title.clone(), detail: detail.clone(), fix: r.fix.clone() }
+    cart.types.Problem { status: r.status, code: code.clone(), title: r.title.clone(), detail: detail.clone(), fix: r.fix.clone() }
 }
 
 /// The response that carries `p`. The kit fills in `request_id` on the way out.
-pub fn problem_response(p: Problem) -> http.Response {
+pub fn problem_response(p: cart.types.Problem) -> http.Response {
     http.Response {
         status: p.status,
         content_type: "application/problem+json",
@@ -116,14 +84,14 @@ pub fn refuse(code: str, detail: str) -> http.Answered {
 }
 
 /// Stop the request with 422 and a list of refused fields.
-pub fn invalid(fields: Vec<FieldError>) -> http.Answered {
+pub fn invalid(fields: Vec<engine.ProblemField>) -> http.Answered {
     let p = problem("invalid_input", "Some fields were refused.")
     for f in fields { p.fields.push(f.clone()) }
     http.Answered { answer: problem_response(p) }
 }
 
-pub fn field_error(path: str, code: str, message: str) -> FieldError {
-    FieldError { path: path.clone(), code: code.clone(), message: message.clone() }
+pub fn field_error(path: str, code: str, message: str) -> engine.ProblemField {
+    engine.ProblemField { path: path.clone(), code: code.clone(), message: message.clone() }
 }
 
 /// THE map from a database constraint to a code. A constraint that is not listed maps by its
@@ -151,6 +119,15 @@ priv fn last_refusal() -> (str, str) needs { sql.pg.Pg } {
 priv fn deadlocked() -> bool needs { sql.pg.Pg } {
     let (state, _) = last_refusal()
     state == "40P01" || state == "40001"
+}
+
+/// Whether `e` is Postgres refusing for a constraint. From a `COMMIT` that is a deferred one, and
+/// the transaction certainly rolled back. The driver keeps the last refusal until another replaces
+/// it, so `e` must say so too: a lost reply is not one.
+pub fn broke_constraint(e: sql.Error) -> bool needs { sql.pg.Pg } {
+    let own: bool = e is sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint
+    let (state, _) = last_refusal()
+    own && state.starts_with("23")
 }
 
 /// THE place a `sql.Error` becomes a response: `catch { e => fail kit.db_error(e) }`.
@@ -185,8 +162,8 @@ pub fn finish_problem(move res: http.Response, request_id: str) -> http.Response
         _ => "",
     }
     let fallback: str = code_for_status(res.status)
-    let p: Problem = if res.content_type.starts_with("application/problem+json") {
-        try { std.json.decode<Problem>(text)? } catch { _ => foreign_problem(res.status, fallback, text) }
+    let p: cart.types.Problem = if res.content_type.starts_with("application/problem+json") {
+        try { std.json.decode<cart.types.Problem>(text)? } catch { _ => foreign_problem(res.status, fallback, text) }
     } else {
         foreign_problem(res.status, fallback, "")
     }
@@ -202,7 +179,7 @@ priv struct ForeignProblem {
     detail: str = "",
 }
 
-priv fn foreign_problem(status: u16, code: str, text: str) -> Problem {
+priv fn foreign_problem(status: u16, code: str, text: str) -> cart.types.Problem {
     let detail: str = try { std.json.decode<ForeignProblem>(text)?.detail } catch { _ => "" }
     let p = problem(code, detail)
     p.status = status

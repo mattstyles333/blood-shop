@@ -76,8 +76,9 @@ deploy/upgrade.sh
 ```
 
 It takes a backup, builds, runs `migrate` while the old server keeps serving, and only then
-replaces the server (a few seconds without answers). If the build or a migration fails, nothing
-that runs is changed; a failed migration leaves the database as it was.
+replaces the server (a few seconds without answers). If the build or a migration fails, the server
+that runs is not replaced. Each migration file is its own transaction, so a failed one leaves the
+files before it applied, and the message names it.
 
 When the new server does not become healthy, `upgrade.sh` puts the image it replaced back by
 itself, says so and exits with status 1. Migrations already applied stay applied. When the server

@@ -5,7 +5,7 @@ one binary and one Postgres 17 database.
 
 So far it has the kit every domain is written on, API keys and callers, and the store domain
 (store, markets, settings), and idempotency keys ([docs/kit.md](docs/kit.md)).
-The shared types of the pricing engines are in `src/engine/types.blood`.
+The shared types of the pricing engines are in `packages/engine/src/types.blood`.
 
 No licence has been chosen, so the repository is private.
 
@@ -37,9 +37,9 @@ blood build        # writes ./shop
 export DATABASE_URL=postgres://user:password@127.0.0.1:5432/bloodshop
 export TOKEN_SECRET=$(openssl rand -hex 32)   # keep it: it signs cart and order tokens
 ./shop migrate                                # reads ./migrations (or MIGRATIONS_DIR)
-./shop store create demo
+./shop store create demo                        # --timezone Europe/London --locale en-GB
 ./shop keys create demo --kind secret         # printed once; only its hash is kept
-./shop keys create demo --kind publishable
+./shop keys create demo --kind publishable      # --storefront <code>, default main
 ./shop keys create demo --kind secret --scopes read   # default: read,write,private
 PORT=8080 ./shop serve
 curl -H "Authorization: Bearer pk_..." http://127.0.0.1:8080/v1/store

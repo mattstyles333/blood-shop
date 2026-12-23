@@ -13,15 +13,15 @@ priv struct MemberRow {
     currency: Option<str>,
 }
 
-priv fn money_in(amount: Option<i64>, currency: Option<str>) -> Option<kit.Money> {
+priv fn money_in(amount: Option<i64>, currency: Option<str>) -> Option<cart.types.Money> needs { kit.Ctx } {
     match (amount, currency) {
-        (.Some(a), .Some(c)) => .Some(kit.money(a, c)),
+        (.Some(a), .Some(c)) => .Some(kit.money(a, c, kit.Ctx.locale())),
         _ => .None,
     }
 }
 
 /// The members of a company, or the one of `only`.
-priv fn members_of(store: str, company: str, only: str) -> Vec<CompanyMember> needs { sql.Db } fails { sql.Error } {
+priv fn members_of(store: str, company: str, only: str) -> Vec<CompanyMember> needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let rows = sql"select cm.customer_id, coalesce(c.email::text, '') as email, c.first_name, c.last_name, cm.role, cm.order_limit, co.currency
         from company_member cm
         join customer c on c.store_id = cm.store_id and c.id = cm.customer_id
@@ -53,7 +53,7 @@ priv struct InviteRow {
 }
 
 /// The open, unexpired invites of a company, or the one of `only` in any state.
-priv fn invites_of(store: str, company: str, only: str) -> Vec<CompanyInvite> needs { sql.Db } fails { sql.Error } {
+priv fn invites_of(store: str, company: str, only: str) -> Vec<CompanyInvite> needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let rows = sql"select i.id, coalesce(i.email::text, '') as email, i.role, i.order_limit, co.currency, to_jsonb(i.expires_at) #>> '{}' as expires_at
         from company_invite i join company co on co.store_id = i.store_id and co.id = i.company_id
         where i.store_id = $store and i.company_id = $company
@@ -248,7 +248,7 @@ priv struct SameJson {
     status: str,
 }
 
-priv fn record_of(row: RecordRow) -> CompanyRecord fails { sql.Error } {
+priv fn record_of(row: RecordRow) -> CompanyRecord needs { kit.Ctx } fails { sql.Error } {
     let (members_json, invites_json, same_json) = try {
         (std.json.decode<Vec<MemberJson>>(row.members)?, std.json.decode<Vec<InviteJson>>(row.invites)?, std.json.decode<Vec<SameJson>>(row.same_tax_id)?)
     } catch {
@@ -277,8 +277,8 @@ priv fn record_of(row: RecordRow) -> CompanyRecord fails { sql.Error } {
     }
     let same_tax_id: Vec<SameTaxId> = []
     for c in same_json { same_tax_id.push(SameTaxId { id: c.id.clone(), name: c.name.clone(), status: status_named(c.status) }) }
-    let owed: Option<kit.Money> = match row.currency.clone() {
-        .Some(c) => .Some(kit.money(row.owed, c)),
+    let owed: Option<cart.types.Money> = match row.currency.clone() {
+        .Some(c) => .Some(kit.money(row.owed, c, kit.Ctx.locale())),
         .None => .None,
     }
     CompanyRecord {
@@ -303,7 +303,7 @@ priv fn record_of(row: RecordRow) -> CompanyRecord fails { sql.Error } {
 
 /// Companies newest first: after `after` (an ID), in `status`, or the one of `only`. One query for
 /// the whole page. `owed` is the sum `exposure_of` makes.
-priv fn records(store: str, only: str, status: str, after: str, limit: u64) -> Vec<CompanyRecord> needs { sql.Db } fails { sql.Error } {
+priv fn records(store: str, only: str, status: str, after: str, limit: u64) -> Vec<CompanyRecord> needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let rows = sql"select co.id, co.name, co.status, co.vat_number, co.registration_number, co.website, co.currency,
             co.terms_days::bigint as terms_days, co.credit_limit, co.tax_exempt, co.note, to_jsonb(co.created_at) #>> '{}' as created_at,
