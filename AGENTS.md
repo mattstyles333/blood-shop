@@ -1,13 +1,15 @@
-# bloodshop
+# Blood Shop
 
-Headless ecommerce server in Blood 0.0.19. One binary, one Postgres 17. Setup: `docs/setup.md`.
+Headless ecommerce server written in Blood 0.0.19. One binary (`bloodshop`), one Postgres 17.
+Setup: `docs/setup.md`. "Contract section N" and labels such as d8 in comments and docs point at
+the design notes and build slices this was made from, which are not published.
 
 ## Map
 
 A workspace (`workspace.blood`) of the server (the root package) and two packages with no
 capabilities, which also build for a browser: `packages/engine` and `packages/cart` (depends on
 `engine` only). `src/main.blood` is the entry (`shop.main`). One folder per domain under `src/`.
-`kit/`, `app/` and `store/` exist; the others are the planned places. Read `docs/kit.md` before writing
+Read `docs/kit.md` before writing
 or changing a domain; `store/` is the example to copy.
 
 | Folder | Holds |
