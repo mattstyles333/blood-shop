@@ -1,0 +1,333 @@
+/// The queries that keep `price_from`.
+namespace price
+
+/// Marks products to be worked out again, forgetting an earlier failure.
+pub fn mark(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let _ = sql"select price_mark(array_agg($store::text), array_agg(x))::text
+        from jsonb_array_elements_text(${ids}::jsonb) x".scalar_opt<str>()?
+}
+
+/// Held to the end of the transaction. Take it before writing anything that marks a price.
+pub fn lock_prices(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select pg_advisory_xact_lock(hashtextextended('price:' || $store, 0))::text".scalar_opt<str>()?
+}
+
+/// Up to `limit` marked products that are due, their marks removed. Prices are read after this, so
+/// what a writer committed before its mark could be taken is seen; a mark another writer holds is
+/// left for later.
+pub fn take_marks(store: str, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let text = sql"with taken as (delete from price_stale where store_id = $store and product_id = any(array(
+            select product_id from price_stale where store_id = $store and retry_at <= now()
+                order by product_id limit $limit for update skip locked))
+            returning product_id)
+        select coalesce(json_agg(product_id), '[]')::text from taken".scalar<str>()?
+    decoded<Vec<str>>(text)?
+}
+
+/// The same, of these products only.
+pub fn take_these(store: str, product_ids: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let text = sql"with taken as (delete from price_stale where store_id = $store
+            and product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb))) returning product_id)
+        select coalesce(json_agg(product_id), '[]')::text from taken".scalar<str>()?
+    decoded<Vec<str>>(text)?
+}
+
+/// A product that could not be worked out.
+@derive(std.Json)
+pub struct Failed {
+    pub product_id: str,
+    pub cause: str,
+}
+
+/// Sets products aside: still marked, so no price of theirs is listed, and tried again in a while.
+pub fn set_aside(store: str, failed: Vec<Failed>) needs { sql.Db } fails { sql.Error } {
+    let rows = std.json.encode(failed)
+    let _ = sql"insert into price_stale (store_id, product_id, cause, failed_at, retry_at)
+        select $store, x.product_id, x.cause, now(), now() + interval '10 minutes'
+        from jsonb_to_recordset(${rows}::jsonb) as x(product_id text, cause text)
+        on conflict (store_id, product_id) do update
+            set cause = excluded.cause, failed_at = excluded.failed_at, retry_at = excluded.retry_at".exec()?
+}
+
+fn decoded<T: std.Json>(text: str) -> T fails { sql.Error } {
+    try { std.json.decode<T>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+@derive(std.Json)
+priv struct MoneyRead {
+    market_id: str,
+    base: str,
+    currency: str,
+    rate: str,
+    round_to: i64,
+    ending: i64,
+}
+
+@derive(std.Json)
+priv struct SourceRead {
+    market_id: str,
+    product_id: str,
+    list_id: str,
+    starts: Option<i64>,
+    ends: Option<i64>,
+    item: str,
+    list: str,
+    priority: i64,
+    for_companies: bool,
+    currency: str,
+    min_quantity: i64,
+    amount: Option<i64>,
+    compare_at: Option<i64>,
+    on_request: bool,
+}
+
+@derive(std.Json)
+priv struct ProductRead {
+    id: str,
+    requires_configuration: bool,
+    variant_ids: Vec<str>,
+    configurator_id: Option<str>,
+    limits: Option<str>,
+    attributes: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct DocumentRead {
+    id: str,
+    doc: str,
+}
+
+@derive(std.Json)
+priv struct ConfigRead {
+    market_id: str,
+    configurator_id: str,
+    list_id: str,
+    starts: Option<i64>,
+    ends: Option<i64>,
+    item: str,
+    list: str,
+    priority: i64,
+    for_companies: bool,
+    currency: str,
+    amount: Option<i64>,
+    on_request: bool,
+}
+
+@derive(std.Json)
+priv struct BookRead {
+    market_id: str,
+    book: str,
+}
+
+/// The setup of a product that must be configured, when its configurator is published.
+priv fn configured_of(p: ProductRead, market_id: str, documents: Vec<DocumentRead>, settings: Vec<ConfigRead>) -> Option<Configured> {
+    if !p.requires_configuration { return .None }
+    let .Some(id) = p.configurator_id else { return .None }
+    for d in documents {
+        if d.id != id { continue }
+        let rows: Vec<ListedSource> = []
+        for r in settings {
+            if r.configurator_id != id || r.market_id != market_id { continue }
+            rows.push(ListedSource {
+                product_id: p.id.clone(),
+                list_id: r.list_id.clone(),
+                window: Window { starts: r.starts, ends: r.ends },
+                row: SourceRow {
+                    item: r.item.clone(), list: r.list.clone(), priority: r.priority, for_companies: r.for_companies,
+                    currency: r.currency.clone(), min_quantity: 1, amount: r.amount, compare_at: .None,
+                    on_request: r.on_request,
+                },
+            })
+        }
+        let setup = Setup { configurator_id: id.clone(), doc: d.doc.clone(), limits: p.limits.clone(), attributes: p.attributes.clone() }
+        return .Some(Configured { setup, rows })
+    }
+    .None
+}
+
+/// Reads what decides the price of these products, works their rows out and replaces them. One that
+/// cannot be worked out is set aside with its cause; the rest go on.
+pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let now = sql"select (extract(epoch from now()) * 1000000)::bigint".scalar<i64>()?
+    let money: Vec<MoneyRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select m.id as market_id, m.currency as base, m.currency, '' as rate, 1 as round_to, 0 as ending
+                from market m where m.store_id = $store
+            union all
+            select m.id, m.currency, c.currency, c.rate::text, c.round_to, c.ending
+                from market m join market_currency c on c.store_id = m.store_id and c.market_id = m.id and c.status = 'active'
+                where m.store_id = $store and c.currency <> m.currency
+        ) x".scalar<str>()?)?
+    let products: Vec<ProductRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select p.id, p.requires_configuration, coalesce((select json_agg(v.id order by v.position, v.id) from variant v
+                where v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'), '[]') as variant_ids,
+                p.configurator_id, p.configurator_limits::text as limits,
+                coalesce((select json_agg(price_attributes(p.attributes, v.attributes)::text order by v.position, v.id) from variant v
+                    where p.requires_configuration and v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'),
+                    '[]') as attributes
+            from product p where p.store_id = $store and p.id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))
+        ) x".scalar<str>()?)?
+    let sources: Vec<SourceRead> = decoded(sql"select coalesce(json_agg(x order by x.list, x.item, x.min_quantity), '[]')::text from (
+            select l.market_id, v.product_id, l.id as list_id,
+                (extract(epoch from l.starts_at) * 1000000)::bigint as starts, (extract(epoch from l.ends_at) * 1000000)::bigint as ends,
+                p.variant_id as item, l.code as list, l.priority, l.audience = 'companies' as for_companies, p.currency,
+                p.min_quantity, p.amount, p.compare_at, p.on_request
+            from variant v
+            join price p on p.store_id = v.store_id and p.variant_id = v.id
+            join price_list l on l.store_id = p.store_id and l.id = p.price_list_id and l.status = 'active'
+            where v.store_id = $store and v.status = 'active' and v.product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))
+                and (l.ends_at is null or l.ends_at > now())
+        ) x".scalar<str>()?)?
+    let configurators: Vec<str> = []
+    for p in products {
+        if p.requires_configuration && p.configurator_id is .Some(id) { configurators.push(id.clone()) }
+    }
+    let wanted = std.json.encode(configurators)
+    let documents: Vec<DocumentRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select g.id, d.doc::text as doc from configurator g
+            join configurator_version d on d.store_id = g.store_id and d.configurator_id = g.id and d.version = g.live_version
+            where g.store_id = $store and g.id = any(array(select jsonb_array_elements_text(${wanted}::jsonb)))
+        ) x".scalar<str>()?)?
+    let settings: Vec<ConfigRead> = decoded(sql"select coalesce(json_agg(x order by x.list, x.item, x.currency), '[]')::text from (
+            select l.market_id, p.configurator_id, l.id as list_id,
+                (extract(epoch from l.starts_at) * 1000000)::bigint as starts, (extract(epoch from l.ends_at) * 1000000)::bigint as ends,
+                p.price_key as item, l.code as list, l.priority, l.audience = 'companies' as for_companies, p.currency,
+                p.amount, p.on_request
+            from config_price p
+            join price_list l on l.store_id = p.store_id and l.id = p.price_list_id and l.status = 'active'
+            where p.store_id = $store and p.configurator_id = any(array(select jsonb_array_elements_text(${wanted}::jsonb)))
+                and (l.ends_at is null or l.ends_at > now())
+        ) x".scalar<str>()?)?
+    let books: Vec<BookRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select distinct market_id, book from (
+                select l.market_id, string_agg(l.id, ',' order by l.id) as book
+                from price_list_company c
+                join price_list l on l.store_id = c.store_id and l.id = c.price_list_id
+                where c.store_id = $store and l.status = 'active' and l.audience = 'companies'
+                group by l.market_id, c.company_id) sets
+        ) x".scalar<str>()?)?
+
+    let by_product: Map<str, Vec<u64>> = Map.new()
+    for i in 0u64..sources.len() {
+        let key = "${sources[i].product_id} ${sources[i].market_id}"
+        let held: Vec<u64> = by_product.lookup(key) ?? []
+        held.push(i)
+        by_product.insert(key, held)
+    }
+
+    let _ = sql"delete from price_from where store_id = $store and product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))".exec()?
+    let memos: Vec<Worked> = []
+    let kept: Vec<u64> = []
+    let unreadable: Map<str, bool> = Map.new()
+    for i in 0u64..money.len() {
+        try {
+            let m = money[i].clone()
+            memos.push(Worked.new(exchange(m.currency, m.base, m.rate, m.round_to, m.ending)?))
+            kept.push(i)
+        } catch {
+            _ => unreadable.insert(money[i].market_id.clone(), true),
+        }
+    }
+
+    let out: Vec<FromRow> = []
+    let failed: Vec<Failed> = []
+    for p in products {
+        let rows: Vec<FromRow> = []
+        let cause: str = ""
+        for at_money in 0u64..kept.len() {
+            let m = money[kept[at_money]].clone()
+            let at: Vec<u64> = by_product.lookup("${p.id} ${m.market_id}") ?? []
+            // No list prices it here: no row, which reads as unpriced.
+            if at.len() == 0u64 { continue }
+            if unreadable.contains(m.market_id) { cause = "A currency rate of the market cannot be read." }
+            let mine: Vec<str> = []
+            for b in books {
+                if b.market_id == m.market_id { mine.push(b.book.clone()) }
+            }
+            let listed: Vec<ListedSource> = []
+            for i in at {
+                listed.push(ListedSource {
+                    product_id: p.id.clone(),
+                    list_id: sources[i].list_id.clone(),
+                    window: Window { starts: sources[i].starts, ends: sources[i].ends },
+                    row: SourceRow {
+                        item: sources[i].item.clone(),
+                        list: sources[i].list.clone(),
+                        priority: sources[i].priority,
+                        for_companies: sources[i].for_companies,
+                        currency: sources[i].currency.clone(),
+                        min_quantity: sources[i].min_quantity,
+                        amount: sources[i].amount,
+                        compare_at: sources[i].compare_at,
+                        on_request: sources[i].on_request,
+                    },
+                })
+            }
+            let priceable = Priceable { id: p.id.clone(), requires_configuration: p.requires_configuration, variant_ids: p.variant_ids.clone() }
+            let configured: Option<Configured> = configured_of(p, m.market_id, documents, settings)
+            try {
+                for row in product_from(priceable, listed, configured, mine.clone(), m.market_id, now, mut memos[at_money])? {
+                    rows.push(row.clone())
+                }
+            } catch {
+                _ => cause = "A price in ${m.currency} cannot be worked out: check its amounts and the rate.",
+            }
+            // A configurable product costs tens of milliseconds a configuration. Postgres ends a
+            // transaction that sends nothing for IDLE_TX_TIMEOUT_MS, so say something in between.
+            if p.requires_configuration {
+                let _ = sql"select 1::bigint".scalar<i64>()?
+            }
+        }
+        if cause.len() == 0u64 {
+            for row in rows { out.push(row.clone()) }
+        } else {
+            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"price\",\"store\":\"$store\",\"product\":\"${p.id}\",\"error\":\"$cause\"}")
+            failed.push(Failed { product_id: p.id.clone(), cause })
+        }
+        if out.len() >= CHUNK {
+            insert_from(store, out)?
+            out = []
+        }
+    }
+    insert_from(store, out)?
+    if failed.len() > 0u64 { set_aside(store, failed)? }
+}
+
+/// How many rows one insert carries at most.
+priv const CHUNK: u64 = 5000u64
+
+priv fn insert_from(store: str, all: Vec<FromRow>) needs { sql.Db } fails { sql.Error } {
+    let from: u64 = 0u64
+    while from < all.len() {
+        let chunk: Vec<FromRow> = []
+        for i in from..(if from + CHUNK < all.len() { from + CHUNK } else { all.len() }) { chunk.push(all[i].clone()) }
+        from += CHUNK
+        let rows = std.json.encode(chunk)
+        let _ = sql"insert into price_from (store_id, market_id, currency, book, product_id, starts_at, ends_at, status, amount, compare_at, min_quantity)
+        select $store, x.market_id, x.currency, x.book, x.product_id,
+            coalesce('epoch'::timestamptz + x.starts_us * interval '1 microsecond', '-infinity'),
+            coalesce('epoch'::timestamptz + x.ends_us * interval '1 microsecond', 'infinity'),
+            x.status, x.amount, x.compare_at, x.min_quantity
+        from jsonb_to_recordset(${rows}::jsonb) as x(market_id text, currency text, book text, product_id text,
+            starts_us bigint, ends_us bigint, status text, amount bigint, compare_at bigint, min_quantity integer)".exec()?
+    }
+}
+
+@derive(std.Json)
+pub struct LiveDocument {
+    pub code: str,
+    pub doc: str,
+}
+
+/// The live documents of the configurators with these codes; an unpublished one has none.
+pub fn live_documents(store: str, codes: Vec<str>) -> Vec<LiveDocument> needs { sql.Db } fails { sql.Error } {
+    let wanted = std.json.encode(codes)
+    let text = sql"select coalesce(json_agg(x order by x.code), '[]')::text from (
+            select g.code, d.doc::text as doc from configurator g
+            join configurator_version d on d.store_id = g.store_id and d.configurator_id = g.id and d.version = g.live_version
+            where g.store_id = $store and g.code in (select jsonb_array_elements_text(${wanted}::jsonb))
+        ) x".scalar<str>()?
+    decoded<Vec<LiveDocument>>(text)?
+}

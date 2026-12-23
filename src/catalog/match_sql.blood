@@ -1,0 +1,143 @@
+/// Which products a filter or a collection rule keeps. Each condition is on `p`, a row of
+/// `product`, and reads the GIN indexes through `@> any(..)`.
+namespace catalog
+
+/// The values of one `filter[code]=` or `in` term, as the JSON documents that mean a match.
+pub struct Wanted {
+    /// JSON list of documents that `attributes` may contain.
+    pub attributes: str,
+    /// JSON list of documents that a variant's `options` may contain.
+    pub options: str,
+}
+
+priv fn json_string(text: str) -> str { std.json.encode(text) }
+
+/// A scalar Postgres can hold: no exponent, which can overflow its numbers, and not endless.
+priv fn is_plain_scalar(value: str) -> bool {
+    if value == "true" || value == "false" { return true }
+    value.len() <= 30u64 && !value.contains("e") && !value.contains("E") && is_json_scalar(value)
+}
+
+/// A value matches a text, one item of a list, a number or a boolean.
+pub fn wanted(code: str, values: Vec<str>) -> Wanted {
+    let key = json_string(code)
+    let attributes: Vec<kit.Json> = []
+    let options: Vec<kit.Json> = []
+    for value in values {
+        let text = json_string(value)
+        attributes.push(kit.json("{$key:$text}"))
+        attributes.push(kit.json("{$key:[$text]}"))
+        options.push(kit.json("{$key:$text}"))
+        if is_plain_scalar(value) { attributes.push(kit.json("{$key:$value}")) }
+    }
+    Wanted { attributes: std.json.encode(attributes), options: std.json.encode(options) }
+}
+
+/// Some active variant or the product itself carries a wanted value.
+pub fn value_condition(store: str, w: Wanted) -> sql.Query {
+    let attributes = w.attributes.clone()
+    let options = w.options.clone()
+    sql"p.id in (select id from product where store_id = $store
+            and attributes @> any (array(select jsonb_array_elements(${attributes}::jsonb)))
+        union all
+        select product_id from variant where store_id = $store and status = 'active'
+            and attributes @> any (array(select jsonb_array_elements(${attributes}::jsonb)))
+        union all
+        select product_id from variant where store_id = $store and status = 'active'
+            and options @> any (array(select jsonb_array_elements(${options}::jsonb))))"
+}
+
+/// An attribute that is a number, on the product or a variant, within the bounds.
+priv fn range_condition(store: str, code: str, low: Option<f64>, high: Option<f64>) -> sql.Query {
+    sql"p.id in (select id from product where store_id = $store and jsonb_typeof(attributes->${code}) = 'number'
+            and (${low}::float8 is null or (attributes->>${code})::float8 >= ${low}::float8)
+            and (${high}::float8 is null or (attributes->>${code})::float8 <= ${high}::float8)
+        union all
+        select product_id from variant where store_id = $store and status = 'active' and jsonb_typeof(attributes->${code}) = 'number'
+            and (${low}::float8 is null or (attributes->>${code})::float8 >= ${low}::float8)
+            and (${high}::float8 is null or (attributes->>${code})::float8 <= ${high}::float8))"
+}
+
+priv fn term_condition(store: str, term: RuleTerm) -> sql.Query {
+    if term.brand is .Some(brands) {
+        let list = std.json.encode(brands)
+        return sql"p.brand in (select jsonb_array_elements_text(${list}::jsonb))"
+    }
+    if term.kind is .Some(kinds) {
+        let list = std.json.encode(kinds)
+        return sql"p.kind in (select jsonb_array_elements_text(${list}::jsonb))"
+    }
+    if term.option is .Some(code) {
+        let values: Vec<str> = []
+        if term.r#in is .Some(listed) { values = listed.clone() }
+        let options = wanted(code, values).options.clone()
+        return sql"p.id in (select product_id from variant where store_id = $store and status = 'active'
+            and options @> any (array(select jsonb_array_elements(${options}::jsonb))))"
+    }
+    if term.attribute is .Some(code) {
+        if term.r#in is .Some(listed) { return value_condition(store, wanted(code, listed.clone())) }
+        return range_condition(store, code, term.gte, term.lte)
+    }
+    sql"false"
+}
+
+/// The rule of a collection; a rule without terms keeps nothing.
+pub fn rule_condition(store: str, rule: Rule) -> sql.Query {
+    if rule.all.len() == 0u64 && rule.any.len() == 0u64 { return sql"false" }
+    let all: Vec<sql.Query> = []
+    for term in rule.all { all.push(term_condition(store, term)) }
+    if rule.any.len() > 0u64 {
+        let any: Vec<sql.Query> = []
+        for term in rule.any { any.push(term_condition(store, term)) }
+        all.push(sql.or_all(any.view_of()))
+    }
+    let joined = sql.and_all(all.view_of())
+    sql"($joined)"
+}
+
+/// Picked by hand, or kept by the rule.
+pub fn member_condition(store: str, c: AdminCollection) -> sql.Query {
+    let id = c.id.clone()
+    let by_rule: sql.Query = match c.rule {
+        .Some(rule) => rule_condition(store, rule),
+        .None => sql"false",
+    }
+    sql"(p.id in (select product_id from collection_product where store_id = $store and collection_id = $id) or $by_rule)"
+}
+
+pub fn visible_condition(store: str, storefront: str) -> sql.Query {
+    sql"p.store_id = $store and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
+        where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))"
+}
+
+@derive(sql.Row)
+pub struct CountRow {
+    pub id: str,
+    pub products: i64,
+}
+
+/// How many products of the storefront each collection holds, in one statement.
+pub fn collection_counts(store: str, storefront: str, collections: Vec<AdminCollection>) -> Vec<CountRow> needs { sql.Db } fails { sql.Error } {
+    if collections.len() == 0u64 { return [] }
+    let parts: Vec<sql.Query> = []
+    for c in collections {
+        let id = c.id.clone()
+        let visible = visible_condition(store, storefront)
+        let member = member_condition(store, c)
+        parts.push(sql"select ${id}::text as id, count(*) as products from product p where $visible and $member")
+    }
+    sql.join_queries(parts.view_of(), " union all ").query_as<CountRow>()?
+}
+
+/// The IDs among `collections` that hold the product.
+pub fn collections_holding(store: str, product_id: str, collections: Vec<AdminCollection>) -> Vec<CountRow> needs { sql.Db } fails { sql.Error } {
+    if collections.len() == 0u64 { return [] }
+    let parts: Vec<sql.Query> = []
+    for c in collections {
+        let id = c.id.clone()
+        let member = member_condition(store, c)
+        parts.push(sql"select ${id}::text as id, count(*) as products from product p
+            where p.store_id = $store and p.id = $product_id and $member")
+    }
+    sql.join_queries(parts.view_of(), " union all ").query_as<CountRow>()?
+}
