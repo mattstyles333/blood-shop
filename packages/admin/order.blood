@@ -1,0 +1,382 @@
+/// One order with everything on it.
+namespace admin
+
+pub struct Shop {
+    pub markets: Vec<Named>,
+}
+
+fn line_title(o: cart.types.Order, id: str) -> str {
+    for i in 0u64..o.lines.len() {
+        if o.lines[i].id == id { return title_of(o.lines[i]) }
+    }
+    ""
+}
+
+/// Units of a line still to send.
+pub fn left(s: StaffOrder, id: str) -> i64 {
+    for i in 0u64..s.lines.len() {
+        if s.lines[i].line_id == id { return s.lines[i].quantity - s.lines[i].shipped - s.lines[i].cancelled }
+    }
+    0i64
+}
+
+fn order_of(b: str) -> Option<StaffOrder> {
+    try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn order_path(id: str) -> str { "/v1/admin/orders/${seg(id)}" }
+
+/// The order that is open, when it has been read.
+pub fn open_order(a: App) -> Option<StaffOrder> {
+    let parts = parts_of(a.route)
+    if parts.len() < 2u64 || parts[0u64] != "orders" { return .None }
+    let .Some(r) = a.reply(order_path(parts[1u64])) else { return .None }
+    order_of(r.body)
+}
+
+pub fn order_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
+    let got = read(mut a, mut turn, order_path(id))
+    let markets = read(mut a, mut turn, "/v1/admin/markets?limit=100")
+    let (b, mk): (str, str) = match (got, markets) {
+        (.Refused(p), _) => return failed(p),
+        (.Ok(b), .Ok(mk)) => (b.clone(), mk.clone()),
+        (.Ok(b), .Refused(_)) => (b.clone(), ""),
+        _ => return loading("Order"),
+    }
+    let .Some(s) = order_of(b) else { return unreadable() }
+    let market_names: NamedList = try { std.json.decode(mk)? } catch { std.json.Bad { .. } => NamedList {} }
+    let title: str = match s.order.number { .Some(n) => "Order #$n", .None => "Order" }
+    let body: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/orders", [], [t("Orders")])])]
+    let head: Vec<cart.html.Html> = [heading(title), status_facts(s)]
+    if s.order.being_checked { head.push(el("p", [cls("hint")], [t("A payment is being checked with the provider.")])) }
+    body.push(el("header", [cls("head")], head))
+    body.push(actions(s))
+    body.push(needs_view(s))
+    let items: Vec<cart.html.Html> = []
+    for i in 0u64..s.order.lines.len() { items.push(line_view(s.order.lines[i], left(s, s.order.lines[i].id), s.order.tax_included)) }
+    body.push(section("items", "Items", items))
+    body.push(private_view(mut a, mut turn, id, s.order))
+    body.push(el("div", [cls("two")], [
+        section("money", "Money", money_view(s)),
+        section("who", "Customer and delivery", [customer_view(s.order, market_names)]),
+    ]))
+    if !s.order.shipments.is_empty() { body.push(parcels(s.order)) }
+    if !s.order.intakes.is_empty() { body.push(intakes_view(s)) }
+    if !s.order.returns.is_empty() { body.push(returns_view(s)) }
+    body.push(el("div", [cls("two")], [notes_view(a, s), section("time", "Timeline", [timeline(s)])]))
+    body.push(order_dialog(a, s))
+    Screen { title: title, body: body }
+}
+
+fn pair(name: str, value: cart.html.Html) -> cart.html.Html { el("div", [], [tag("dt", name), el("dd", [], [value.clone()])]) }
+
+fn status_facts(s: StaffOrder) -> cart.html.Html {
+    let rows: Vec<cart.html.Html> = [
+        pair("Order", state(code(s.order.status))),
+        pair("Payment", state(code(s.order.payment_status))),
+        pair("Goods", state(code(s.order.fulfilment_status))),
+    ]
+    if s.hold is .Some(h) { rows.push(pair("Held", state(h))) }
+    el("dl", [], rows)
+}
+
+fn line_view(line: cart.types.Line, unsent: i64, tax_included: bool) -> cart.html.Html {
+    let amount: Vec<cart.html.Html> = [line_amount(line, tax_included)]
+    if !tax_included { amount.push(el("small", [], [t("without tax")])) }
+    let bits: Vec<str> = []
+    if line.sku is .Some(x) { bits.push(x.clone()) }
+    if line.reference is .Some(x) { bits.push("Ref $x") }
+    let each = shown(line.unit)
+    bits.push(if each.is_empty() { "No price yet" } else { "$each each" })
+    if (line.shipped ?? 0i64) > 0i64 { bits.push("${line.shipped ?? 0i64} sent") }
+    if unsent > 0i64 { bits.push("$unsent to send") }
+    if (line.returned ?? 0i64) > 0i64 { bits.push("${line.returned ?? 0i64} returned") }
+    let kids: Vec<cart.html.Html> = [
+        el("div", [cls("line-head")], [tag("h3", "${line.quantity} × ${title_of(line)}"), el("span", [cls("num")], amount)]),
+        el("p", [cls("hint")], [t(std.text.join(bits, " · "))]),
+    ]
+    if !line.options.is_empty() {
+        let opts: Vec<str> = []
+        for i in 0u64..line.options.len() { opts.push("${line.options[i].label}: ${line.options[i].value}") }
+        kids.push(tag("p", std.text.join(opts, ", ")))
+    }
+    if line.configuration is .Some(c) {
+        let rows: Vec<cart.html.Html> = []
+        for i in 0u64..c.summary.len() {
+            let value: cart.html.Html = if c.summary[i].private { tag("em", "Private") } else if c.summary[i].deferred { tag("em", "To be sent later") } else { t(c.summary[i].value ?? "") }
+            rows.push(pair(c.summary[i].label, value))
+        }
+        kids.push(el("dl", [cls("config")], rows))
+        if !c.price_lines.is_empty() {
+            let prices: Vec<cart.html.Html> = []
+            for i in 0u64..c.price_lines.len() { prices.push(pair(c.price_lines[i].label, t(if c.price_lines[i].included { "Included" } else { shown(c.price_lines[i].amount) }))) }
+            kids.push(el("details", [a_("data-key", line.id)], [tag("summary", "How the price is made"), el("dl", [cls("config")], prices)]))
+        }
+        if !c.confirm_pd.is_empty() { kids.push(el("p", [cls("hint")], [t("Check the pupil distance: ${std.text.join(c.confirm_pd.clone(), ", ")}")])) }
+    }
+    el("article", [cls("line")], kids)
+}
+
+@derive(std.Json)
+struct Secret {
+    line_id: str,
+    field: str,
+    value: std.json.Value,
+    purged: bool,
+}
+
+@derive(std.Json)
+struct SecretFile {
+    id: str,
+    filename: str,
+    purged: bool,
+}
+
+@derive(std.Json)
+struct Secrets {
+    answers: Vec<Secret> = [],
+    files: Vec<SecretFile> = [],
+}
+
+fn answer_text(v: std.json.Value) -> cart.html.Html {
+    if v.as_str() is .Some(s) { return t(s) }
+    if v.as_i64() is .Some(n) { return t("$n") }
+    if v.as_bool() is .Some(b) { return t("$b") }
+    let keys = keys_of(v)
+    if keys.is_empty() {
+        let out: Vec<str> = []
+        for i in 0u64..v.len() {
+            if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? std.json.encode(x)) }
+        }
+        if out.is_empty() { return t(std.json.encode(v)) }
+        return t(std.text.join(out, ", "))
+    }
+    let rows: Vec<cart.html.Html> = []
+    for k in keys {
+        if v.get_view(k) is .Some(x) { rows.push(pair(words(k), answer_text(x))) }
+    }
+    el("dl", [cls("config")], rows)
+}
+
+/// Private answers are read only on a press: the server records the read.
+fn private_view(mut a: App, mut turn: Turn, id: str, o: cart.types.Order) -> cart.html.Html {
+    let kids: Vec<cart.html.Html> = [el("button", [a_("type", "button"), a_("data-do", "private")], [t("Show private answers and files (the read is logged)")])]
+    if a.private_of == id {
+        let shown_: cart.html.Html = match read(mut a, mut turn, "${order_path(id)}/private_answers") {
+            .Wait => el("p", [cls("hint")], [t("Loading…")]),
+            .Refused(p) => p.clone(),
+            .Ok(b) => secrets_view(a, b, o),
+        }
+        kids.push(el("div", [a_("aria-live", "polite")], [shown_]))
+    }
+    el("div", [cls("private")], kids)
+}
+
+fn secrets_view(a: App, body: str, o: cart.types.Order) -> cart.html.Html {
+    let data: Secrets = try { std.json.decode(body)? } catch { std.json.Bad { .. } => Secrets {} }
+    let out: Vec<cart.html.Html> = []
+    if data.answers.is_empty() && data.files.is_empty() { out.push(tag("p", "This order holds no private answers or files.")) }
+    if !data.answers.is_empty() {
+        let rows: Vec<cart.html.Html> = []
+        for i in 0u64..data.answers.len() {
+            let value = if data.answers[i].purged { t("Deleted after its keeping time") } else { answer_text(data.answers[i].value) }
+            rows.push(pair("${line_title(o, data.answers[i].line_id)}: ${words(data.answers[i].field)}", value))
+        }
+        out.push(el("dl", [], rows))
+    }
+    for i in 0u64..data.files.len() {
+        if data.files[i].purged { out.push(tag("p", "${data.files[i].filename} (deleted)")) } else {
+            out.push(el("p", [], [el("button", [a_("type", "button"), a_("data-do", "download"), a_("data-file", data.files[i].id), a_("data-name", data.files[i].filename)], [t("Download ${data.files[i].filename}")])]))
+        }
+    }
+    if a.refused_at == "download" { out.push(refusal(problem_of(a.refused_status, a.refused), [])) }
+    cart.html.join(out)
+}
+
+fn money_view(s: StaffOrder) -> Vec<cart.html.Html> {
+    let o_currency: str = s.order.currency.clone()
+    let tot = s.order.totals
+    let total = shown(tot.total)
+    let rows: Vec<cart.html.Html> = []
+    for (name, value) in [("Goods", shown(tot.subtotal)), ("Discount", shown(tot.discount)), ("Delivery", shown(tot.shipping)), (if s.order.tax_included { "Tax included" } else { "Tax" }, shown(tot.tax))] {
+        if !value.is_empty() { rows.push(pair(name, t(value))) }
+    }
+    rows.push(pair("Total", tag("strong", if total.is_empty() { "Not priced yet" } else { total })))
+    rows.push(pair("Money received", t(money(s.captured, o_currency))))
+    rows.push(pair("Still owed", t(money(s.owed, o_currency))))
+    rows.push(pair("Refund due", if s.refund_due != 0i64 { tag("strong", money(s.refund_due, o_currency)) } else { t(money(0i64, o_currency)) }))
+    if s.given_off != 0i64 { rows.push(pair("Given off", t(money(s.given_off, o_currency)))) }
+    if s.order.payment_due_at is .Some(x) { rows.push(pair("Payment due", t(when(x)))) }
+    if s.order.terms_due_at is .Some(x) { rows.push(pair("Terms due", t(when(x)))) }
+    let ledger: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..s.payments.len() {
+        let notes: Vec<str> = []
+        if s.payments[i].late { notes.push("arrived late") }
+        if s.payments[i].dispute is .Some(d) { notes.push("disputed: ${std.text.lower(words(d))}") }
+        let note = std.text.join(notes, ", ")
+        ledger.push([
+            t("Payment (${std.text.lower(words(s.payments[i].provider))})"),
+            cart.html.join([state(s.payments[i].status), t(if note.is_empty() { "" } else { " $note" })]),
+            t(money(s.payments[i].captured ?? s.payments[i].amount, s.payments[i].currency)),
+        ])
+    }
+    for i in 0u64..s.refunds.len() {
+        ledger.push([t(if s.refunds[i].by_hand { "Refund sent by hand" } else { "Refund" }), state(s.refunds[i].status), t(money(0i64 - s.refunds[i].amount, o_currency))])
+    }
+    [
+        el("dl", [], rows),
+        tag("h3", "Ledger"),
+        table("Payments and refunds", [Column { head: "Kind" }, Column { head: "State" }, Column { head: "Amount", num: true }], ledger, "No money has moved."),
+    ]
+}
+
+fn address_view(x: cart.types.Address) -> cart.html.Html {
+    let lines: Vec<str> = ["${x.first_name} ${x.last_name}", (x.company ?? "").clone(), x.line1.clone(), (x.line2 ?? "").clone()]
+    let town: Vec<str> = [x.city.clone()]
+    if x.r#region is .Some(r) { town.push(r.clone()) }
+    if x.postcode is .Some(p) { town.push(p.clone()) }
+    lines.push(std.text.join(town, " "))
+    lines.push(country(x.country))
+    let out: Vec<cart.html.Html> = []
+    for i in 0u64..lines.len() {
+        if !lines[i].is_empty() {
+            out.push(t(lines[i]))
+            out.push(el("br", [], []))
+        }
+    }
+    el("address", [], out)
+}
+
+fn customer_view(o: cart.types.Order, markets: NamedList) -> cart.html.Html {
+    let rows: Vec<cart.html.Html> = [pair("Email", t(o.email))]
+    if o.phone is .Some(x) { rows.push(pair("Phone", t(x))) }
+    if o.company is .Some(c) { rows.push(pair("Company", link("/companies/${seg(c.id)}", [], [t(c.name)]))) }
+    if o.po_number is .Some(x) { rows.push(pair("PO number", t(x))) }
+    if o.note is .Some(x) { rows.push(pair("Their note", t(x))) }
+    if o.shipping_option is .Some(x) { rows.push(pair("Delivery", t(x.name))) }
+    if o.shipping_address is .Some(x) { rows.push(pair("Deliver to", address_view(x))) }
+    if o.billing_address is .Some(x) { rows.push(pair("Bill to", address_view(x))) }
+    let market: str = o.market.clone()
+    for i in 0u64..markets.data.len() {
+        if markets.data[i].code == o.market { market = markets.data[i].name.clone() }
+    }
+    rows.push(pair("Market", t(market)))
+    el("dl", [], rows)
+}
+
+fn parcels(o: cart.types.Order) -> cart.html.Html {
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..o.shipments.len() {
+        let number: str = o.shipments[i].tracking_number ?? ""
+        let track: cart.html.Html = match o.shipments[i].tracking_url {
+            .Some(url) => if url.starts_with("http:") || url.starts_with("https:") {
+                el("a", [a_("href", url), a_("rel", "noreferrer"), a_("target", "_blank")], [t(if number.is_empty() { "Track" } else { number })])
+            } else { t(number) },
+            .None => t(number),
+        }
+        let units: Vec<str> = []
+        for j in 0u64..o.shipments[i].lines.len() { units.push("${o.shipments[i].lines[j].quantity} × ${line_title(o, o.shipments[i].lines[j].line_id)}") }
+        rows.push([t(when(o.shipments[i].shipped_at)), t(o.shipments[i].carrier ?? ""), track, t(std.text.join(units, "; "))])
+    }
+    section("parcels", "Parcels", [table("Parcels", [Column { head: "Sent" }, Column { head: "Carrier" }, Column { head: "Tracking" }, Column { head: "Units" }], rows, "Nothing here yet.")])
+}
+
+fn needs_view(s: StaffOrder) -> cart.html.Html {
+    if s.order.needs.is_empty() { return none() }
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..s.order.needs.len() {
+        let code_ = s.order.needs[i].code.clone()
+        let line: str = s.order.needs[i].line_id ?? ""
+        let acts: Vec<cart.html.Html> = []
+        if s.order.needs[i].status == .Open && !line.is_empty() && code_ != "refund_due" && s.order.status != .Cancelled {
+            if s.order.needs[i].input.is_some() { acts.push(action("Answer", "answer:$code_:$line", "")) }
+            acts.push(action("Waive", "waive:$code_:$line", ""))
+        }
+        rows.push([t(s.order.needs[i].message), t(line_title(s.order, line)), state(code(s.order.needs[i].status)), el("span", [cls("row")], acts)])
+    }
+    section("needs", "Needs", [table("Needs", [Column { head: "Asks for" }, Column { head: "Item" }, Column { head: "State" }, Column { head: "Action" }], rows, "Nothing here yet.")])
+}
+
+pub fn next_intake(status: str) -> str {
+    match status {
+        "awaiting_item" => "received",
+        "received" => "in_work",
+        "in_work" => "ready",
+        "ready" => "returned",
+        _ => "",
+    }
+}
+
+fn intakes_view(s: StaffOrder) -> cart.html.Html {
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..s.order.intakes.len() {
+        let now: str = code(s.order.intakes[i].status)
+        let parcel: Vec<str> = []
+        if s.order.intakes[i].carrier is .Some(x) { parcel.push(x.clone()) }
+        if s.order.intakes[i].tracking_number is .Some(x) { parcel.push(x.clone()) }
+        let act: cart.html.Html = if !next_intake(now).is_empty() && s.order.status != .Cancelled { action("Move on", "intake:${s.order.intakes[i].line_id}", "") } else { none() }
+        rows.push([t(line_title(s.order, s.order.intakes[i].line_id)), state(now), t(maybe_when(s.order.intakes[i].received_at.clone())), t(std.text.join(parcel, " ")), act])
+    }
+    section("intakes", "Goods sent in", [table("Goods sent in", [Column { head: "Item" }, Column { head: "State" }, Column { head: "Received" }, Column { head: "Parcel" }, Column { head: "Action" }], rows, "Nothing here yet.")])
+}
+
+/// What staff may do with a return in this state.
+pub fn return_verbs(status: str) -> Vec<str> {
+    match status {
+        "requested" => ["approve", "reject"],
+        "approved" => ["receive", "close"],
+        "received" => ["close"],
+        _ => [],
+    }
+}
+
+fn returns_view(s: StaffOrder) -> cart.html.Html {
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..s.order.returns.len() {
+        let units: Vec<str> = []
+        for j in 0u64..s.order.returns[i].lines.len() { units.push("${s.order.returns[i].lines[j].quantity} × ${line_title(s.order, s.order.returns[i].lines[j].line_id)}") }
+        let now: str = code(s.order.returns[i].status)
+        let acts: Vec<cart.html.Html> = []
+        for verb in return_verbs(now) { acts.push(action(words(verb), "return:$verb:${s.order.returns[i].id}", "")) }
+        rows.push([t(std.text.join(units, "; ")), state(now), el("span", [cls("row")], acts)])
+    }
+    section("returns", "Returns", [table("Returns", [Column { head: "Items" }, Column { head: "State" }, Column { head: "Action" }], rows, "Nothing here yet.")])
+}
+
+fn notes_view(a: App, s: StaffOrder) -> cart.html.Html {
+    let kids: Vec<cart.html.Html> = []
+    for i in 0u64..s.notes.len() { kids.push(el("p", [cls("note")], [el("small", [], [t(when(s.notes[i].created_at))]), el("br", [], []), t(s.notes[i].note)])) }
+    // A written note is drawn empty once it is saved: its form is keyed by how many there are.
+    kids.push(el("div", [a_("data-key", "note-${s.notes.len()}")], [form(a, "note", [Field { name: "note", label: "Add a note for staff", kind: "textarea" }], "Add note", false, [])]))
+    section("notes", "Notes", kids)
+}
+
+struct Entry {
+    at: str,
+    what: str,
+    cause: i64,
+}
+
+/// The API has no history of one order, so this is what its own dates say.
+fn timeline(s: StaffOrder) -> cart.html.Html {
+    let entries: Vec<Entry> = [Entry { at: s.order.created_at.clone(), what: "Order started", cause: 0i64 }]
+    if s.order.placed_at is .Some(x) { entries.push(Entry { at: x.clone(), what: "Placed", cause: 1i64 }) }
+    if s.order.completed_at is .Some(x) { entries.push(Entry { at: x.clone(), what: "Completed", cause: 4i64 }) }
+    if s.order.cancelled_at is .Some(x) {
+        let why: str = match s.order.cancel_reason { .Some(r) => ": ${std.text.lower(words(code(r)))}", .None => "" }
+        entries.push(Entry { at: x.clone(), what: "Cancelled$why", cause: 4i64 })
+    }
+    for i in 0u64..s.order.shipments.len() {
+        let by: str = match s.order.shipments[i].carrier { .Some(c) => " by $c", .None => "" }
+        entries.push(Entry { at: s.order.shipments[i].shipped_at.clone(), what: "Parcel sent$by", cause: 3i64 })
+    }
+    for i in 0u64..s.order.intakes.len() {
+        if s.order.intakes[i].received_at is .Some(x) { entries.push(Entry { at: x.clone(), what: "Goods received from the customer", cause: 2i64 }) }
+    }
+    for i in 0u64..s.notes.len() { entries.push(Entry { at: s.notes[i].created_at.clone(), what: "Staff note", cause: 5i64 }) }
+    // The times are all in the shop's own zone, so their text sorts as they happened.
+    entries.sort_by(|x, y| if x.at != y.at { x.at.cmp(y.at) } else { x.cause.cmp(y.cause) })
+    let items: Vec<cart.html.Html> = []
+    for i in 0u64..entries.len() { items.push(el("li", [], [el("time", [a_("datetime", entries[i].at)], [t(when(entries[i].at))]), t(" ${entries[i].what}")])) }
+    el("ol", [cls("timeline")], items)
+}

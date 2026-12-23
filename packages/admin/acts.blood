@@ -1,0 +1,90 @@
+/// What a press and a form do, shared by every page: what was typed, dialogs and refusals of the
+/// console's own.
+namespace admin
+
+@derive(std.Json)
+pub struct Typed {
+    pub name: str,
+    pub value: str,
+}
+
+/// What a form sent, to draw it again as it was typed.
+pub fn fields_of(m: web.Message) -> Vec<Typed> {
+    let out: Vec<Typed> = []
+    let .Some(all) = m.body.get_view("fields") else { return out }
+    for name in keys_of(all) {
+        out.push(Typed { name: name.clone(), value: web.part(all, name) })
+    }
+    out
+}
+
+/// What was typed into a field, without the blanks around it.
+pub fn field(m: web.Message, name: str) -> str { web.of(m.body, "fields", name).trim().clone() }
+
+/// A refusal of the console itself: a value it cannot send, shown at its field.
+pub fn complain(mut a: App, form: str, path: str, message: str) {
+    a.refused_at = form.clone()
+    a.refused_status = 422i64
+    a.refused = "{\"detail\":${std.json.encode(message)},\"fields\":[{\"path\":${std.json.encode(path)},\"code\":\"invalid\",\"message\":${std.json.encode(message)}}]}"
+}
+
+/// An amount typed in `name`, or `None` after saying what is wrong with it.
+pub fn amount(mut a: App, m: web.Message, form: str, name: str, currency: str) -> Option<i64> {
+    let got = minor(field(m, name), currency)
+    if got.is_none() { complain(mut a, form, name, "Write an amount in $currency, like ${major(1250i64, currency)}.") }
+    got
+}
+
+/// `"key":"value"` for a JSON object; nothing for an empty value.
+pub fn member(mut out: Vec<str>, key: str, value: str) {
+    if !value.is_empty() { out.push("${std.json.encode(key)}:${std.json.encode(value)}") }
+}
+
+pub fn object(members: Vec<str>) -> str { "{${std.text.join(members, ",")}}" }
+
+/// A dialog with its title and a way out.
+pub fn dialog(title: str, body: Vec<cart.html.Html>) -> cart.html.Html {
+    let kids: Vec<cart.html.Html> = [el("header", [], [el("h2", [a_("id", "dialog-title")], [t(title)]), el("button", [a_("type", "button"), cls("quiet"), a_("data-do", "close")], [t("Close")])])]
+    for i in 0u64..body.len() { kids.push(body[i].clone()) }
+    el("dialog", [a_("aria-labelledby", "dialog-title"), a_("data-key", "dialog")], kids)
+}
+
+/// A button that opens a dialog.
+pub fn action(label: str, id: str, style: str) -> cart.html.Html {
+    el("button", [a_("type", "button"), cls(style), a_("data-do", "open"), a_("data-dialog", id)], [t(label)])
+}
+
+/// The word an enum is sent as.
+pub fn code<T: std.Json>(v: T) -> str {
+    let quoted: str = std.json.encode(v)
+    std.text.replace(quoted, "\"", "")
+}
+
+pub fn country(code: str) -> str {
+    if cart.address.exists(code) { cart.address.name(.En, code) } else { code.clone() }
+}
+
+/// The product and its variant; a variant called like its product is said once.
+pub fn title_of(line: cart.types.Line) -> str {
+    let variant: str = line.variant_title ?? ""
+    if variant.is_empty() || variant == line.title { line.title.clone() } else { "${line.title}, $variant" }
+}
+
+/// What a line comes to, as the server states it: before tax where prices are without tax.
+pub fn line_amount(line: cart.types.Line, tax_included: bool) -> cart.html.Html {
+    if tax_included { return t(shown(line.total)) }
+    let kids: Vec<cart.html.Html> = [t(shown(line.subtotal))]
+    if line.discount is .Some(d) {
+        if d.amount != 0i64 { kids.push(el("small", [], [t("Discount ${d.display}")])) }
+    }
+    cart.html.join(kids)
+}
+
+/// The names of an object's members; none for anything else.
+pub fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is std.json.Value.Object { keys, values: _ } {
+        for i in 0u64..keys.len() { out.push(keys[i].clone()) }
+    }
+    out
+}

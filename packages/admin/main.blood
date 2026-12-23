@@ -54,6 +54,9 @@ fn move_to(mut a: App, route: str) {
     a.refused = ""
     a.dialog = ""
     a.notice = ""
+    a.private_of = ""
+    a.typed_form = ""
+    a.typed = []
     a.stale()
 }
 
@@ -78,7 +81,14 @@ fn press(mut a: App, mut turn: Turn, m: web.Message) {
     match web.of(m.body, "data", "do") {
         "signout" => sign_out(mut a, mut turn),
         "skip" => turn.work.push(.Focus("#main")),
+        "private" => a.private_of = order_id(a),
+        "download" => {
+            a.refused_at = ""
+            let file = web.of(m.body, "data", "file")
+            turn.download("dl", "/v1/admin/files/${seg(file)}", a.key, web.of(m.body, "data", "name"))
+        },
         "open" => {
+            a.typed_form = ""
             a.dialog = web.of(m.body, "data", "dialog")
             a.refused_at = ""
             turn.work.push(.Show { at: "dialog", open: true })
@@ -111,6 +121,8 @@ fn submit(mut a: App, mut turn: Turn, m: web.Message) {
         need(mut a, mut turn, "/v1/admin/orders?limit=1")
         return
     }
+    a.typed_form = name.clone()
+    a.typed = fields_of(m)
     if name == "filters" {
         let q: Vec<(str, str)> = [("view", "all")]
         for field in ["email", "status", "payment_status", "fulfilment_status", "hold"] { q.push((field.clone(), web.of(m.body, "fields", field).trim().clone())) }
@@ -150,6 +162,14 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
         }
         return
     }
+    if id == "dl" {
+        if status < 200i64 || status >= 300i64 {
+            a.refused_at = "download"
+            a.refused_status = status
+            a.refused = body.clone()
+        }
+        return
+    }
     if id.starts_with("write ") {
         let rest: str = id[6u64..id.len()].clone()
         let halves = rest.split("\t")
@@ -164,6 +184,8 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
         }
         if ok {
             a.dialog = ""
+            a.typed_form = ""
+            a.typed = []
             a.stale()
             a.notice = said.clone()
             if !said.is_empty() { turn.work.push(.Say(said)) }
@@ -236,4 +258,9 @@ fn draw(mut a: App, mut turn: Turn) -> str {
         el("a", [cls("skip"), a_("href", "#main"), a_("data-do", "skip")], [t("Skip to content")]),
         el("div", [cls("shell")], [nav(name), el("main", [a_("id", "main"), a_("tabindex", "-1")], body)]),
     ]).render()
+}
+
+fn order_id(a: App) -> str {
+    let parts = parts_of(a.route)
+    if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
 }
