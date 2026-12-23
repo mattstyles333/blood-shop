@@ -5,7 +5,7 @@ namespace order
 /// `carts.checkout` passes the request's `use_credit` (none: the cart's, set by `carts.update`);
 /// `quotes.accept` passes `.Some(request's use_credit, else false)`. `expected_due` is the
 /// request's.
-pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_due: Option<i64>, uses: Vec<rules.RuleUse>) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_due: Option<i64>, uses: Vec<rules.RuleUse>, provider: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
     let o = lock_rows(store, order)?
     ledger(store, order, "charge", o.total, o.currency)?
     let applied: i64 = 0
@@ -32,7 +32,7 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
     // cart out of `open`: `files.to_order` (d5), at checkout and at quote acceptance alike.
     move_to_order(store, o.cart_id, order)?
     complete_cart(store, order)?
-    if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency)? }
+    if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency, provider)? }
     after_ledger(store, order)?
     "applied $applied due $due"
 }
@@ -60,7 +60,7 @@ pub fn before_close_pay(store: str, order: str, use_credit: bool, expected_due: 
 /// d8, `orders.pay`. The order was charged at checkout (or `confirm`): no `charge` here.
 /// The live payment `closed` has been closed at the provider and read back before this.
 /// `use_credit` and `expected_due` are the request's.
-pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_due: Option<i64>) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_due: Option<i64>, provider: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
     let o = lock_rows(store, order)?
     if o.hold != .None || !still_as_closed(store, order, o, closed, "")? { return "unchanged" }
     let applied: i64 = 0
@@ -79,14 +79,14 @@ pub fn flow_pay(store: str, order: str, closed: str, use_credit: bool, expected_
     if expected_due is .Some(expected) {
         if expected != due { fail kit.refuse("price_changed", "What is left to pay has changed.") }
     }
-    if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency)? }
+    if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency, provider)? }
     after_ledger(store, order)?
     "applied $applied due $due"
 }
 
-priv fn provider_payment(store: str, order: str, amount: i64, currency: str) needs { sql.Db } fails { sql.Error } {
+priv fn provider_payment(store: str, order: str, amount: i64, currency: str, provider: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert into payment (store_id, order_id, provider, status, amount, currency, attempt)
-        select $store, $order, 'test', 'created', $amount, $currency, coalesce(max(attempt), 0) + 1
+        select $store, $order, $provider, 'created', $amount, $currency, coalesce(max(attempt), 0) + 1
             from payment where store_id = $store and order_id = $order".exec()?
 }
 
