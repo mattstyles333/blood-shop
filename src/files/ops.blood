@@ -219,6 +219,17 @@ pub fn copy_to_quote(from_cart: str, to_cart_id: str, lines: Vec<(str, str)>) ->
     pairs
 }
 
+/// Everything entered for a line of an order, for a caller who has let its reader in. The read is
+/// recorded in the same transaction, before anything is read.
+pub fn order_line_data(store: str, order: str, line_id: str, public: str, actor: str) -> LineAnswers needs { sql.Db } fails { sql.Error } {
+    record_access(store, actor, order, "orders.line_answers")?
+    let members: Vec<str> = []
+    let held: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(public)? } catch { _ => fail sql.Error.Decode }
+    held.for_each { key, value => members.push("${std.json.encode(key)}:${value.text}") }
+    for k in line_answers(store, "order_line", line_id)? { members.push("${std.json.encode(k.field)}:${k.value}") }
+    LineAnswers { line_id: line_id.clone(), answers: kit.json("{${std.text.join(members, ",")}}"), purged: purged_order_fields(store, line_id)? }
+}
+
 /// The shopper takes a wrong upload back: its content, name and hash are emptied now. On a cart
 /// while it is open (an answer that named it is open again), on an order only while no answer
 /// names it.
