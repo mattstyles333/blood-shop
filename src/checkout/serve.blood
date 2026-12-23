@@ -28,6 +28,18 @@ pub fn enter(s: Settings, ask: Ask) -> Entry needs { sql.Db } fails { sql.Error 
         }
         return .Answer(Reply { status: 303u16, location: base, set_cookie })
     }
+    // A mail's link: `order?open=<id>#token=…`. It opens whatever visit the browser held before.
+    let asked: str = if ask.page == "order" { value(fields(ask.query), "open") } else { "" }
+    if !asked.is_empty() {
+        if !ask.post { return .Answer(opener(ask.storefront, asked)?) }
+        if !ask.origin.is_empty() && !s.public_url.is_empty() && ask.origin != s.public_url {
+            return .Answer(Reply { status: 403u16, html: "This form was sent from another site." })
+        }
+        let secure: bool = s.public_url.starts_with("https:")
+        let token: str = value(ask.form.fields, "token")
+        let .Some(set_cookie) = open_order(s.secret, ask.storefront, asked, token, secure)? else { return .Answer(gone()) }
+        return .Answer(Reply { status: 303u16, location: "$base/order", set_cookie })
+    }
     let .Some(v) = visit(s.secret, ask.storefront, ask.cookie)? else { return .Answer(gone()) }
     if v.key_id.len() == 0u64 { return .Answer(gone()) }
     if ask.post {

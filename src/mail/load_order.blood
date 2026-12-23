@@ -68,9 +68,11 @@ priv fn items(rows: Vec<ItemRow>) -> Vec<Item> {
 /// the order token, after `#` so that no server or log sees it (as `/cart.js` links it). `secret`
 /// is the server's token secret; empty for a preview, which gets no token.
 fn page_of(store: str, order: str, secret: str) -> str needs { sql.Db } fails { sql.Error } {
-    let token: str = sql"select case when customer_id is null and $secret <> ''
-            then '#token=ot_' || encode(hmac(id, $secret, 'sha256'), 'hex') else '' end
-        from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
+    // The hosted page opens with the token alone, so there a signed-in shopper's link holds it too.
+    let token: str = sql"select case when $secret <> '' and (o.customer_id is null or not exists (select 1 from storefront f
+                where f.store_id = o.store_id and f.id = o.storefront_id and f.settings->>'order_page' = 'own'))
+            then '#token=ot_' || encode(hmac(o.id, $secret, 'sha256'), 'hex') else '' end
+        from orders o where o.store_id = $store and o.id = $order".scalar_opt<str>()? ?? ""
     "/orders/$order$token"
 }
 

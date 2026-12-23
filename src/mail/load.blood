@@ -216,3 +216,16 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>, secret: 
         Kind.ApprovalPlaced => approved_facts(store, subject, address, secret)?,
     }
 }
+
+/// The hosted order page of the storefront a mail speaks for, unless it says it has its own
+/// (`settings.order_page`). The storefront is picked as [[shop_of]] picks it.
+pub fn hosted_orders(tenant: str, storefront: Option<str>, public_url: str) -> str needs { sql.Db } fails { sql.Error } {
+    if public_url.is_empty() { return "" }
+    let wanted: str = storefront ?? ""
+    let found = sql"select id from (select id, settings from storefront where store_id = $tenant
+            order by (id = $wanted) desc, (code = 'main') desc, created_at, id limit 1) f
+        where coalesce(settings->>'order_page', '') <> 'own'".scalar_opt<str>()?
+    let .Some(id) = found else { return "" }
+    let base: str = if public_url.ends_with("/") { "${public_url}checkout" } else { "$public_url/checkout" }
+    "$base/$id/order?open="
+}
