@@ -73,32 +73,51 @@ pub fn claim(store: str, limit: i64) -> Vec<Claim> needs { sql.Db } fails { sql.
 }
 
 // A write that ends the server is rolled back whole, so what it was working out is kept in a
-// sequence: `setval` is never rolled back. The next write of the store finds it and leaves that
-// product to the job, which takes it alone and counts.
+// sequence: `setval` is never rolled back. The next write of the store finds it and works nothing
+// out itself, so it commits; the job then takes that product alone and counts.
 
 /// The write is about to work this product out.
-pub fn note_in_hand(product: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"select setval('price_in_write', hashtextextended($product, 0))".scalar<i64>()?
+pub fn note_in_hand(store: str, product: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select setval(price_in_write($store), hashtextextended($product, 0))".scalar<i64>()?
 }
 
-pub fn clear_in_hand() needs { sql.Db } fails { sql.Error } {
-    let _ = sql"select setval('price_in_write', 0)".scalar<i64>()?
+pub fn clear_in_hand(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select setval(price_in_write($store), 0)".scalar<i64>()?
 }
 
 /// Call under the store's price lock: a product of this store still noted then is one a write never
-/// came back from.
-pub fn keep_suspect(store: str) needs { sql.Db } fails { sql.Error } {
-    let left = sql"select last_value from price_in_write".scalar<i64>()?
-    if left == 0i64 { return }
-    let _ = sql"insert into price_try (store_id, product_id)
-        select store_id, id from product where store_id = $store and hashtextextended(id, 0) = $left
-        on conflict do nothing".exec()?
+/// came back from. True the first time it is seen; the caller then leaves all its work to the job,
+/// and the note stays for the next write should this one be rolled back too.
+pub fn keep_suspect(store: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let left = sql"select coalesce(pg_sequence_last_value(price_in_write($store)), 0)".scalar<i64>()?
+    if left == 0i64 { return false }
+    let fresh = sql"with noted as (insert into price_try (store_id, product_id)
+            select store_id, id from product where store_id = $store and hashtextextended(id, 0) = $left
+            on conflict do nothing returning 1)
+        select count(*) from noted".scalar<i64>()? > 0i64
+    if !fresh { clear_in_hand(store)? }
+    fresh
 }
 
 pub fn forget_tried(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
     let ids = std.json.encode(product_ids)
     let _ = sql"delete from price_try where store_id = $store
         and product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))".exec()?
+}
+
+/// Whether the product waits to be worked out, and no server is thought to have ended on it.
+pub fn waits(store: str, product_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select (exists (select 1 from price_stale where store_id = $store and product_id = $product_id and cause is null)
+            or exists (select 1 from price_stale_list where store_id = $store))
+        and not exists (select 1 from price_try where store_id = $store and product_id = $product_id)".scalar<bool>()?
+}
+
+pub fn micros(at: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select (extract(epoch from ${at}::timestamptz) * 1000000)::bigint".scalar<i64>()?
+}
+
+pub fn book_of(store: str, market: str, company: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(price_book($store, $market, ${company}), '')".scalar<str>()?
 }
 
 /// Those of the marks this transaction made that are left to the job.
@@ -371,7 +390,7 @@ pub fn clock_us() -> i64 needs { sql.Db } fails { sql.Error } {
 
 /// Reads what decides the price of these products and works their rows out. Writes nothing. One
 /// that cannot be worked out fails with its cause; the rest go on. At least one is got to.
-pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome needs { sql.Db } fails { sql.Error } {
     let ids = std.json.encode(product_ids)
     let now = sql"select (extract(epoch from now()) * 1000000)::bigint".scalar<i64>()?
     let money: Vec<MoneyRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
@@ -471,7 +490,7 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
             continue
         }
         begun += 1u64
-        if allowed.noted { note_in_hand(p.id)? }
+        if allowed.noted { note_in_hand(store, p.id)? }
         let short = false
         let broken = false
         let calculations = allowed.calculations
@@ -508,6 +527,8 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
             }
             let priceable = Priceable { id: p.id.clone(), requires_configuration: p.requires_configuration, variant_ids: p.variant_ids.clone() }
             let configured: Option<Configured> = configured_of(p, m.market_id, documents, settings)
+            // The job has the budget once per currency; a write shares one over them all.
+            if allowed.over_is_failure { calculations = allowed.calculations }
             memos[at_money].left = calculations
             memos[at_money].short = false
             memos[at_money].broken = false
@@ -535,11 +556,16 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
         if cause.len() == 0u64 {
             for row in rows { out.push(row.clone()) }
         } else {
-            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"price\",\"store\":\"$store\",\"product\":\"${p.id}\",\"error\":\"$cause\"}")
             failed.push(Failed { product_id: p.id.clone(), cause })
         }
     }
     Outcome { rows: out, done, failed, unfinished }
+}
+
+pub fn report(store: str, failed: Vec<Failed>) needs { std.sys.Stdio } {
+    for f in failed {
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"price\",\"store\":\"$store\",\"product\":\"${f.product_id}\",\"error\":\"${f.cause}\"}")
+    }
 }
 
 /// Puts `rows` in place of the stored rows of `product_ids`; rows of other products are left out.

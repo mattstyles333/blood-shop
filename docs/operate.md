@@ -85,6 +85,11 @@ itself, says so and exits with status 1. Migrations already applied stay applied
 was already unhealthy before the upgrade, the only earlier image may be older than that one: then
 it changes nothing more and prints the command for you to decide.
 
+**Migration 0029** empties the stored "from" prices and works them out again; until then products
+read as unpriced in lists. If the server is put back to the release before it, that release fills
+them in too, but a price write of more than 2,000 products made while it runs is not worked out:
+send it again after upgrading.
+
 **Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
 migrates. `start.sh` refuses to run while the server is up for this reason.
 

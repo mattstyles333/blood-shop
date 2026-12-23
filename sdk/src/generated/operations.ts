@@ -363,7 +363,7 @@ export interface Shop {
     /**
      * Products whose `from` price could not be worked out, by product ID. None of theirs is listed
      * until it works; each is tried again ten minutes after it failed, and at once when a price of
-     * its changes.
+     * its changes. One whose working out never finished three times is left until it changes.
      *
      * `GET /v1/admin/price_problems`. Needs the secret key.
      */

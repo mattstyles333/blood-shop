@@ -18,17 +18,24 @@ ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;
 -- that brought no result since the product last changed; at 3 it is left alone and reported.
 ALTER TABLE price_stale ADD COLUMN tries integer NOT NULL DEFAULT 0;
 
--- Products a server was working out and may not have come back from: written outside the
--- transaction doing the work, so it stays when the process ends. A write leaves these to the job,
--- and the job takes them one at a time. No foreign keys: the product may not be committed yet.
+-- Products a server was working out and may not have come back from. A write leaves these to the
+-- job, and the job takes them one at a time. No foreign keys: the product may not be committed yet.
 CREATE TABLE price_try (
     store_id text NOT NULL,
     product_id text NOT NULL,
     CONSTRAINT price_try_pkey PRIMARY KEY (store_id, product_id)
 );
 
--- The product a write is working out, by hash; 0 when none.
-CREATE SEQUENCE price_in_write MINVALUE -9223372036854775808 START 0;
+-- The product a write is working out, by hash; 0 when none. A sequence, because `setval` stays when
+-- the write is rolled back. One per store bucket, so stores rarely overwrite each other's note.
+DO $$ BEGIN
+    FOR i IN 0..63 LOOP
+        EXECUTE format('CREATE SEQUENCE price_in_write_%s MINVALUE -9223372036854775808 START 0', i);
+    END LOOP;
+END $$;
+CREATE FUNCTION price_in_write(p_store text) RETURNS regclass LANGUAGE sql STABLE AS $$
+    SELECT ('price_in_write_' || (hashtext(p_store) & 63))::regclass
+$$;
 
 CREATE OR REPLACE FUNCTION price_mark(p_stores text[], p_products text[]) RETURNS void LANGUAGE sql AS $$
     INSERT INTO price_stale (store_id, product_id)
@@ -45,7 +52,9 @@ CREATE TABLE price_stale_list (
     again boolean NOT NULL DEFAULT false,
     CONSTRAINT price_stale_list_pkey PRIMARY KEY (store_id, what)
 );
-INSERT INTO price_stale_list (store_id, what) SELECT id, '' FROM store;
+-- Every product, in the table the release before reads too: a rollback fills the prices again.
+INSERT INTO price_stale (store_id, product_id) SELECT store_id, id FROM product
+    ON CONFLICT (store_id, product_id) DO UPDATE SET cause = NULL, failed_at = NULL, retry_at = '-infinity';
 
 -- Marking again does not start over, or writes in a row would keep the last products from ever
 -- being reached. The server locks the row before it reads `after`, so one of the two waits.

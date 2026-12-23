@@ -47,15 +47,23 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
     let until = clock_us()? + WRITE_US
     let later: Vec<str> = []
     let taken: u64 = 0u64
-    keep_suspect(store)?
+    let crashed = keep_suspect(store)?
     loop {
         let ids = take_own_marks(store, WRITE_BATCH)?
         if ids.len() == 0u64 { break }
         taken += ids.len()
+        // A write of this store ended the server: this one works nothing out, so it commits.
+        if crashed {
+            for id in ids { later.push(id.clone()) }
+            continue
+        }
         let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false, noted: true })?
-        clear_in_hand()?
+        clear_in_hand(store)?
         replace_rows(store, outcome.done, outcome.rows)?
-        if outcome.failed.len() > 0u64 { set_aside(store, outcome.failed)? }
+        if outcome.failed.len() > 0u64 {
+            report(store, outcome.failed)
+            set_aside(store, outcome.failed)?
+        }
         for id in outcome.unfinished { later.push(id.clone()) }
         if clock_us()? >= until { break }
     }
@@ -73,6 +81,28 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
         }
         mark(store, later)?
     }
+}
+
+/// The product page's price for a product still waiting to be worked out: worked out now and not
+/// stored. None when it is settled, and for one a server may have ended on.
+pub fn waiting_price(ctx: Context, product_id: str) -> Option<kit.Price> needs { sql.Db } fails { sql.Error } {
+    if !ctx.sees { return .None }
+    let store = ctx.store_id.clone()
+    if !waits(store, product_id)? { return .None }
+    let outcome = work_out(store, [product_id.clone()], Allowed { calculations: JOB_CALCULATIONS, until: clock_us()? + JOB_US, over_is_failure: true, noted: false })?
+    let now = micros(ctx.now.clone())?
+    let book = book_of(store, ctx.market_id, ctx.company.clone())?
+    let found: Option<ListedRow> = .None
+    let own = false
+    for r in outcome.rows {
+        if r.market_id != ctx.market_id || r.currency != ctx.currency { continue }
+        if (r.starts_us ?? now) > now || (r.ends_us is .Some(_) && (r.ends_us ?? now) <= now) { continue }
+        let mine = book != "" && r.book == book
+        if !mine && (r.book != "" || own) { continue }
+        if mine { own = true }
+        found = .Some(ListedRow { product_id: product_id.clone(), status: r.status.clone(), amount: r.amount, compare_at: r.compare_at, min_quantity: r.min_quantity })
+    }
+    .Some(listed_price(ctx, found))
 }
 
 /// The background job: one round for one store. Works out a batch of its marked products, or marks
@@ -147,7 +177,7 @@ priv fn one_by_one(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys
 }
 
 /// Writes what is still ours to write, and its marks go in the same transaction.
-priv fn keep(store: str, claims: Vec<Claim>, outcome: Outcome) needs { sql.Db } fails { sql.Error } {
+priv fn keep(store: str, claims: Vec<Claim>, outcome: Outcome) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     let held: Map<str, bool> = Map.new()
     for id in lock_claimed(store, claims)? { held.insert(id.clone(), true) }
     let failed: Map<str, bool> = Map.new()
@@ -174,7 +204,10 @@ priv fn keep(store: str, claims: Vec<Claim>, outcome: Outcome) needs { sql.Db } 
     forget_tried(store, looked)?
     replace_rows(store, written, outcome.rows)?
     unmark(store, finished)?
-    if faults.len() > 0u64 { set_aside(store, faults)? }
+    if faults.len() > 0u64 {
+        report(store, faults)
+        set_aside(store, faults)?
+    }
     if back.len() > 0u64 { release(store, back)? }
 }
 

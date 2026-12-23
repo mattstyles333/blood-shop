@@ -750,7 +750,8 @@ commits the attempt before the work (`price_stale.tries`, pauses of 2 then 10 mi
 an attempt without a result are taken one at a time, and after three the product has no listed
 price, is in `GET /v1/admin/price_problems`, and is left alone until it is marked again. A write
 notes the product in hand in a sequence, which a rollback does not undo; the next write of the store
-finds it and leaves that product to the job (`price_try`). A product page, `configure` or a cart that reaches such
+finds it, works nothing out itself and leaves that product to the job (`price_try`). The product page
+works a waiting product's price out live, except for one in `price_try`. A product page, `configure` or a cart that reaches such
 a product still ends the process for that request.
 
 `price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
