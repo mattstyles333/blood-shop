@@ -3610,6 +3610,14 @@ export interface FieldOption {
 /** The side of the job a field belongs to. */
 export type Side = "left" | "right";
 
+/** Another step already asks this: ask it only when `step` has one of `options` chosen. */
+export interface AskedBy {
+  /** The choice step that asks. */
+  step: string;
+  /** Its options that call for it. */
+  options: string[];
+}
+
 /** One input of a form. Numbers are exact decimals. */
 export interface ResolvedField {
   /** Key to answer with. */
@@ -3638,6 +3646,10 @@ export interface ResolvedField {
   side: Side | null;
   /** True when conditions read a blank as 0; else a blank is unknown to them. */
   blank_zero: boolean;
+  /** Few answers have it: keep it out of the way until it holds a value or an error. */
+  folded: boolean | null;
+  /** Set when a choice step asks this already: ask it only while that step says so. */
+  asked_by: AskedBy | null;
 }
 
 /** A check across answers, for the browser to run as the server will. */
@@ -3709,6 +3721,11 @@ export interface ResolvedStep {
   lead_days: LeadRange | null;
   /** Combined range of an `optical_rx` form, a blank CYL counting as 0; `null` when unchecked. */
   sph_cyl: ResolvedRange | null;
+  /**
+   * A form whose "send it after ordering" a choice step offers: that step, which the form
+   * follows instead of offering it again.
+   */
+  later_asked_by: AskedBy | null;
 }
 
 /** One combination of a price table. */
@@ -5166,6 +5183,8 @@ export interface Line {
   answers: JsonValue;
   /** Steps of a repeated line to ask about again: "still the same?". Set on a cart only. */
   check: string[];
+  /** The lead time the line was sold with. Set on an order only. */
+  lead_days: LeadRange | null;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
   max_quantity: number | null;
   /** A custom line's page. */
@@ -5680,7 +5699,7 @@ export interface Return {
 }
 
 /** Where the customer's own item is (contract section 4). */
-export type IntakeStatus = "awaiting_item" | "received" | "in_work" | "ready" | "returned";
+export type IntakeStatus = "awaiting_item" | "on_its_way" | "received" | "in_work" | "ready" | "returned";
 
 /** The customer's own item sent in for work (contract section 19). */
 export interface Intake {
@@ -5824,6 +5843,8 @@ export interface Order {
   payment: Payment | null;
   payment_methods: PaymentMethod[];
   payment_setup: PaymentSetup[];
+  /** The date it should leave the shop; absent while something is awaited. */
+  expected_dispatch: string | null;
 }
 
 export interface OrderList {

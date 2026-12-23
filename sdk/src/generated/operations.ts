@@ -853,6 +853,18 @@ export interface Shop {
      */
     request_return(id: string, body: ReturnInput, options?: CallOptions): Promise<Order>;
     /**
+     * Everything entered for a line, private values included: for the holder of the order token,
+     * the signed-in owner and members of its company who may order. The read is recorded.
+     *
+     * `GET /v1/orders/{id}/lines/{line_id}/answers`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * @param line_id the line.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    line_answers(id: string, line_id: string, options?: CallOptions): Promise<LineAnswers>;
+    /**
      * Puts what can still be bought of an earlier order into a new cart; not while it awaits payment.
      *
      * `POST /v1/orders/{id}/reorder`. Any key of the store. Also reads the order or customer token.
@@ -1916,7 +1928,7 @@ export interface Shop {
      * believed: the provider is asked. 204 when done; on anything else the provider sends again.
      *
      * `POST /v1/webhooks/{provider}`. No key needed.
-     * @param provider `revolut`.
+     * @param provider `revolut` or `stripe`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
@@ -2546,6 +2558,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     cancel: {"method":"POST","path":"/v1/orders/{id}/cancel","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     answer: {"method":"POST","path":"/v1/orders/{id}/answers","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     request_return: {"method":"POST","path":"/v1/orders/{id}/returns","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
+    line_answers: {"method":"GET","path":"/v1/orders/{id}/lines/{line_id}/answers","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
