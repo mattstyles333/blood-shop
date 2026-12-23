@@ -130,6 +130,9 @@ pub struct Configuration {
     pub unit: Option<Money> = .None,
     pub line_charge: Option<Money> = .None,
     pub line_total: Option<Money> = .None,
+    /// In the reply of `products.configure`: whether these amounts hold tax.
+    @std.Json(omit_empty: true)
+    pub tax_words: Option<TaxWords> = .None,
     /// Days.
     pub lead_days: Option<engine.LeadRange> = .None,
     /// With `products.configure`: the sent answers without those of steps and fields that are not
@@ -139,6 +142,40 @@ pub struct Configuration {
     /// Only while `status` is `on_request`: why there is no price.
     @std.Json(omit_empty: true)
     pub price: Option<PriceReason> = .None,
+}
+
+/// Where a shop's note is drawn.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum NotePlace {
+    Product,
+    Basket,
+    Checkout,
+    /// Directly at the pay button.
+    Pay,
+    Order,
+    OrderMail,
+    ShippedMail,
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum NoteTone {
+    Plain,
+    /// Above the button it concerns, never folded.
+    Important,
+}
+
+/// The shop's own words for the present cart or order.
+@derive(Eq, std.Json)
+pub struct ShopNote {
+    pub key: str,
+    pub place: NotePlace,
+    pub title: Option<str> = .None,
+    pub text: str,
+    /// `text` as markup, escaped; draw it under `title`.
+    pub html: str,
+    pub tone: NoteTone,
 }
 
 /// Why something has no price yet.
@@ -173,8 +210,11 @@ pub struct Line {
     pub quantity: i64,
     /// One unit.
     pub unit: Option<Money> = .None,
-    /// After discount; holds tax only where the market is exclusive.
+    /// Unit times quantity plus the line charge, before discount, in the basis of `unit`:
+    /// the lines add up to `totals.subtotal`.
     pub total: Option<Money> = .None,
+    /// The tax on this line, after discount.
+    pub tax: Option<Money> = .None,
     /// Goods before discount, and before tax in an exclusive market.
     pub subtotal: Option<Money> = .None,
     pub discount: Option<Money> = .None,
@@ -211,6 +251,39 @@ pub struct Line {
 pub struct JsonObject {
     @std.Json(raw: true)
     pub text: str,
+}
+
+/// What says whether an amount holds tax, in the reply's language: beside `lines[].unit` and
+/// `total` and `totals.subtotal`, and beside `totals.total` (contract section 25).
+@derive(Eq, std.Json)
+pub struct TaxWords {
+    pub lines: str = "",
+    pub total: str = "",
+}
+
+/// Why a way of paying is not offered (contract section 25).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum WithheldReason {
+    CreditLimit
+    OrderLimit
+    NoTerms
+    NotApproved
+    OtherCurrency
+    OnRequest
+    BelowSmallest
+}
+
+/// A way of paying the shop has and this shopper could expect, and why it is not offered.
+@derive(Eq, std.Json)
+pub struct WithheldMethod {
+    pub code: PaymentCode,
+    pub reason: WithheldReason,
+    /// A sentence for the shopper, in the reply's language.
+    pub message: str,
+    /// What to call about it, when there is something.
+    @std.Json(omit_empty: true)
+    pub operation: Option<str> = .None,
 }
 
 /// The sums of a cart, order or quote (contract sections 7 and 15).

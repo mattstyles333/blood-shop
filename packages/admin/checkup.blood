@@ -1,0 +1,56 @@
+/// What stands between this shop and a sale, in the server's words.
+namespace admin
+
+/// Where in the console a finding is mended.
+fn mended_at(code: str) -> str {
+    match code {
+        "storefront_disabled" | "no_urls" | "no_checkout" => "storefronts",
+        "no_products" => "products",
+        "no_market" => "markets",
+        "no_delivery" => "shipping_zones",
+        "no_tax_rate" => "tax_rates",
+        "price_problems" => "price_lists",
+        "no_contact" | "no_policies" => "settings",
+        "untranslated" => "translations",
+        _ => "",
+    }
+}
+
+fn findings(title: str, all: Vec<Finding>, blocks: bool) -> cart.html.Html {
+    let items: Vec<cart.html.Html> = []
+    for i in 0u64..all.len() {
+        if all[i].blocks_sale != blocks { continue }
+        let kids: Vec<cart.html.Html> = [tag("strong", words(all[i].code)), tag("p", "Shoppers see: ${all[i].shopper_sees}"), tag("p", all[i].fix.clone())]
+        let where_: str = mended_at(all[i].code)
+        if !where_.is_empty() { kids.push(link("/$where_", [], [t("Open ${std.text.lower(words(where_))}")])) }
+        items.push(el("li", [], kids))
+    }
+    if items.is_empty() { return none() }
+    cart.html.join([tag("h2", title), el("ul", [cls("findings")], items)])
+}
+
+pub fn checkup_screen(mut a: App, mut turn: Turn, q: Vec<(str, str)>) -> Screen {
+    let code = param(q, "storefront")
+    let path = with_query("/v1/admin/checkup", [("storefront", code.clone())])
+    let report = read(mut a, mut turn, path)
+    let shops = read(mut a, mut turn, "/v1/admin/storefronts?limit=100")
+    let (r, s): (str, str) = match (report, shops) {
+        (.Refused(p), _) => return failed(p),
+        (_, .Refused(p)) => return failed(p),
+        (.Ok(r), .Ok(s)) => (r.clone(), s.clone()),
+        _ => return loading("Checkup"),
+    }
+    let done: Checkup = try { std.json.decode(r)? } catch { std.json.Bad { .. } => return unreadable() }
+    let list: NamedList = try { std.json.decode(s)? } catch { std.json.Bad { .. } => return unreadable() }
+    let body: Vec<cart.html.Html> = [heading("Checkup")]
+    if list.data.len() > 1u64 {
+        let options: Vec<(str, str)> = []
+        for i in 0u64..list.data.len() { options.push((list.data[i].code.clone(), list.data[i].name.clone())) }
+        body.push(el("div", [a_("data-watch", "storefront")], [control("storefront", Field { name: "storefront", label: "Storefront", kind: "select", value: done.storefront.clone(), options: options }, "")]))
+    }
+    body.push(el("p", [], [el("span", [cls(if done.ready { "state good" } else { "state bad" })], [t(if done.ready { "This shop can sell." } else { "This shop cannot sell yet." })])]))
+    body.push(findings("Stops a sale", done.findings, true))
+    body.push(findings("Worth mending", done.findings, false))
+    if done.findings.is_empty() { body.push(tag("p", "Nothing to mend.")) }
+    Screen { title: "Checkup", body: body }
+}

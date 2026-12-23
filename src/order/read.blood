@@ -31,7 +31,7 @@ priv fn lines_of(store: str, order: str) -> Vec<SoldLine> needs { sql.Db } fails
         out.push(SoldLine {
             id: r.id.clone(), sku: r.sku.clone(), variant: r.variant.clone(), handle: r.handle.clone(),
             shown: decoded<Shown>(r.shown)?, quantity: r.quantity, unit: r.unit, line_charge: r.line_charge,
-            discount: r.discount, total: r.total, configuration, reference: r.reference.clone(),
+            discount: r.discount, total: r.total, tax: r.tax, configuration, reference: r.reference.clone(),
             shipped: r.shipped, returned: r.returned,
             answers: if r.answers == "{}" { .None } else { .Some(r.answers.clone()) },
         })
@@ -101,6 +101,73 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
     out
 }
 
+/// Without its file a form that may be read from one asks for either: the file is offered as a
+/// need of its own, which is not stored (contract section 6).
+priv fn offered_file(need: cart.types.Need, steps: Vec<SoldStep>, rows: Vec<NeedRow>) -> Option<cart.types.Need> {
+    if need.status != cart.types.NeedStatus.Open { return .None }
+    let .Some(form) = need.input else { return .None }
+    let .Some(name) = form.read_from else { return .None }
+    let line: str = need.line_id ?? ""
+    // A form that lacks only its PD takes no file; a file step left for later has a need already.
+    if rows.any({ row => row.line_id == line && (row.field == name || row.field == form.id && row.kind == "confirm_pd") }) { return .None }
+    for sold in steps {
+        if sold.line_id != line || sold.step.id != name { continue }
+        return .Some(cart.types.Need {
+            code: "file_needed",
+            message: sold.step.label.clone(),
+            field: .Some(name.clone()),
+            line_id: need.line_id.clone(),
+            operation: "orders.answer",
+            status: cart.types.NeedStatus.Open,
+            input: .Some(sold.step.clone()),
+        })
+    }
+    .None
+}
+
+/// The form of a need, cut by what its line has answered already (`cut_to`).
+priv fn still_asked(need: cart.types.Need, steps: Vec<SoldStep>, lines: Vec<cart.types.Line>) -> Option<engine.configure.ResolvedStep> {
+    let .Some(step) = need.input else { return .None }
+    let id: str = need.line_id ?? ""
+    let private: Vec<str> = []
+    for sold in steps {
+        if sold.line_id == id && sold.step.private { private.push(sold.step.id.clone()) }
+    }
+    for line in lines {
+        if line.id != id { continue }
+        let .Some(held) = line.configuration else { break }
+        let answers: std.json.Value = match line.answers {
+            .Some(o) => try { std.json.Value.parse(o.text)? } catch { std.json.Bad { .. } => std.json.Value.Null },
+            .None => std.json.Value.Null,
+        }
+        return .Some(cut_to(step, held.hidden_fields, held.hidden_options, answers, private))
+    }
+    .Some(step.clone())
+}
+
+/// The notes kept from the pay button, then the shop's for the order as it is now.
+priv fn notes_shown(shop: str, order: str, out: cart.types.Order) -> Vec<cart.types.ShopNote> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select coalesce(storefront_id, '') as storefront, notes::text as notes from orders where store_id = $shop and id = $order".query_opt<KeptNotes>()?
+    let .Some(r) = row else { return [] }
+    let shown: Vec<cart.types.ShopNote> = decoded<Vec<cart.types.ShopNote>>(r.notes)?
+    let facts: store.NoteFacts = store.NoteFacts {
+        posts_in: !out.intakes.is_empty(),
+        on_terms: out.payment_status is cart.types.OrderPaymentStatus.OnAccount,
+    }
+    for line in out.lines { if line.configuration is .Some(_) { facts.configured = true } }
+    for n in out.needs { if n.status is cart.types.NeedStatus.Open { facts.needs_open = true } }
+    for n in store.notes_for(store.notes_of(shop, r.storefront, out.locale)?, [cart.types.NotePlace.Order], facts) {
+        shown.push(n.clone())
+    }
+    shown
+}
+
+@derive(sql.Row)
+priv struct KeptNotes {
+    storefront: str,
+    notes: str,
+}
+
 /// When what is left should leave: the longest lead of the lines, in the shop's working days.
 priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let .Some(row) = dispatch_start(store, order, zone)? else { return .None }
@@ -157,14 +224,34 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     let hanging = hanging_of(store, out.id, zone)?
     out.shipments = decoded<Vec<cart.types.Shipment>>(hanging.shipments)?
     out.returns = decoded<Vec<cart.types.Return>>(hanging.returns)?
+    if sees && out.returns.len() > 0u64 {
+        let left = charge_left(store, out.id, head.currency)?
+        let figures = return_sums(store, out.id)?
+        for r in mut out.returns {
+            for sum in figures {
+                if sum.id != r.id { continue }
+                r.refunded = .Some(kit.money(sum.refunded, head.currency, locale))
+                // Staff only: what a return is worth is theirs to decide on.
+                if who.kind == kit.Kind.Secret { r.worth = .Some(kit.money(return_worth(sum, left), head.currency, locale)) }
+            }
+        }
+    }
     out.documents = document.documents_of(store, out.id, zone, locale, sees)?
     out.intakes = decoded<Vec<cart.types.Intake>>(hanging.intakes)?
     if hanging.payment is .Some(text) {
         out.payment = .Some(told(decoded<cart.types.Payment>(text)?, locale))
     }
     let needs: Vec<cart.types.Need> = []
-    for row in need_rows(store, out.id)? { needs.push(need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)) }
+    let rows = need_rows(store, out.id)?
+    for row in rows {
+        let need = need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)
+        need.input = still_asked(need, steps, out.lines)
+        let file = offered_file(need, steps, rows)
+        needs.push(move need)
+        if file is .Some(other) { needs.push(move other) }
+    }
     out.needs = move needs
+    out.notes = notes_shown(store, head.id, out)?
     out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
     if head.company_id is .Some(_) {
         if cart.approval_people(store, out.id)? is .Some((asked, placed)) {
@@ -175,8 +262,26 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     // An order that waits for money says how it may be paid (`orders.pay`).
     if out.status is cart.types.OrderStatus.PendingPayment && sees {
         let methods: Vec<cart.types.PaymentMethod> = []
-        if pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
-        for m in payment.online_methods(payment.Desk.settings(), out.locale) { methods.push(m.clone()) }
+        let settings = payment.Desk.settings()
+        let currency: str = out.currency.clone()
+        let owed: i64 = match out.totals.due { .Some(m) => m.amount, .None => 0 }
+        let withheld: Vec<cart.types.WithheldMethod> = []
+        // What `orders.pay` would refuse is said with its reason, never offered.
+        if who.company is .Some(member) && kit.signed_in() is .Some(person) {
+            let company = cart.member_company(store, member.company_id, person.id(), currency, out.locale)?
+            if company is .Some(c) && out.company is .Some(theirs) && c.id == theirs.id {
+                if payment.invoice_withheld(company, owed, currency, false, out.locale) is .Some(w) {
+                    let said: cart.types.WithheldMethod = w.clone()
+                    // An order already placed cannot be sent for approval.
+                    said.operation = .None
+                    withheld.push(move said)
+                }
+            }
+        }
+        if withheld.len() == 0u64 && pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
+        for m in payment.online_for(settings, owed, currency, out.locale) { methods.push(m.clone()) }
+        if payment.card_withheld(settings, owed, currency, out.locale) is .Some(w) { withheld.push(w.clone()) }
+        out.withheld_methods = move withheld
         out.payment_setup = payment.setups(payment.Desk.settings(), methods)
         out.payment_methods = move methods
     }
