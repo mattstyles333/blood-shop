@@ -186,6 +186,14 @@ export interface Policy {
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
 
+/** What delivery costs in a market's own currency, before there is an address. */
+export interface MarketDelivery {
+  /** The cheapest rate to any of the market's countries. */
+  from: Money;
+  /** The lowest basket at which a rate becomes free. Null: none does. */
+  free_from: Money | null;
+}
+
 /** A market as a shopper sees it. */
 export interface StoreMarket {
   /**
@@ -230,6 +238,8 @@ export interface StoreMarket {
    * @example true
    */
   is_default: boolean;
+  /** Null: no priced delivery rate. */
+  delivery: MarketDelivery | null;
 }
 
 export interface StoreLocale {
@@ -3862,6 +3872,11 @@ export interface Configuration {
   line_total: Money | null;
   /** Days. */
   lead_days: LeadRange | null;
+  /**
+   * With `products.configure`: the sent answers without those of steps and fields that are not
+   * shown. Send these to the cart.
+   */
+  answers: JsonValue;
 }
 
 /** A configurator in a list. */
@@ -5613,6 +5628,9 @@ export interface PaymentAction {
   token: string | null;
 }
 
+/** What the shopper's page should do about a payment. */
+export type PaymentNext = "pay_again" | "wait" | "done";
+
 /** A payment as a shopper sees it (contract section 19). */
 export interface Payment {
   id: string;
@@ -5620,9 +5638,19 @@ export interface Payment {
   /** As the provider reports it. */
   method: PaymentCode | null;
   error_code: PaymentError | null;
-  /** `error_code` as a sentence for the shopper; show it as it is. */
+  /**
+   * A sentence to show the shopper as it is, in the order's language: why it failed, or what
+   * happens now.
+   */
   message: string | null;
   action: PaymentAction | null;
+  /** What the page should do now. */
+  next: PaymentNext | null;
+  /**
+   * While the payment is not settled: read it, or its order, again after this many
+   * milliseconds. Null: nothing to wait for.
+   */
+  poll_after_ms: number | null;
 }
 
 /** The order view (contract section 19). */
@@ -5759,10 +5787,10 @@ export interface CancelInput {
 /** What `carts.reopen` sends. */
 export interface ReopenInput {
   /**
-   * The cart's current order.
+   * The cart's current order. Leave it, or the whole body, out to end whatever order is open.
    * @example "ord_06c3w8kqjz0000000000000000"
    */
-  order: string;
+  order?: string | null;
 }
 
 /** What `carts.reopen` found (contract section 18). */
