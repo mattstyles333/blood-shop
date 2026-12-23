@@ -27,3 +27,16 @@ if [ -z "$relay_host" ] && [ "$(env_of MAIL_MODE)" = smtp ]; then
         '' | relay) mail_fail "MAIL_MODE=smtp but no relay: set RELAY_HOST, your own SMTP_HOST, or another MAIL_MODE" ;;
     esac
 fi
+case ",$(env_of COMPOSE_PROFILES)," in
+    *,dev,*) ;;
+    *) [ "$(env_of SMTP_HOST)" != mailpit ] || mail_fail "SMTP_HOST=mailpit needs COMPOSE_PROFILES=dev" ;;
+esac
+
+# Says which services are unhealthy and what their last check said.
+report_unhealthy() {
+    for id in $(docker compose ps -aq); do
+        [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" = unhealthy ] || continue
+        why=$(docker inspect -f '{{range .State.Health.Log}}{{println .Output}}{{end}}' "$id" | grep . | tail -n 1)
+        echo "  $(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id"): $why" >&2
+    done
+}

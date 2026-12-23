@@ -48,7 +48,8 @@ if docker compose config --services | grep -qx relay; then
     relay=relay
     docker compose build relay
 fi
-# Without the switch a plain `up` would leave an earlier relay running.
+# Without the switch a plain `up` would leave an earlier relay or mailbox running.
+docker compose config --services | grep -qx mailpit || docker compose --profile dev rm -sf mailpit >/dev/null 2>&1 || true
 [ -n "$relay" ] || docker compose --profile mail rm -sf relay >/dev/null 2>&1 || true
 new_id=$(docker image inspect -f '{{.Id}}' "$image")
 # `previous` is the last healthy version that differs from the one just built, so running this
@@ -99,13 +100,11 @@ if [ "$state" != healthy ]; then
     exit 1
 fi
 # Compose does not notice that a mounted file changed; these read theirs when they start.
+# How they come up decides what is said below, not what an earlier `up` saw.
+stack=ok
 docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup $relay || stack=failed
 if [ "$stack" = failed ]; then
     echo "upgraded: the new server is serving, but another service is not healthy (docker compose ps)" >&2
-    for id in $(docker compose ps -aq); do
-        [ "$(health_of "$id")" = unhealthy ] || continue
-        why=$(docker inspect -f '{{range .State.Health.Log}}{{println .Output}}{{end}}' "$id" | grep . | tail -n 1)
-        echo "  $(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id"): $why" >&2
-    done
-    exit 1
+    report_unhealthy
+    exit 3
 fi

@@ -23,6 +23,7 @@ without backward compatibility. For you that means:
 | `caddy` | TLS in front of the server, the only published ports |
 | `egress` | adds TLS to outgoing calls; refuses every host that is not listed |
 | `relay` | only when a mail provider is set: Postfix, hands mail to it over TLS with your login |
+| `mailpit` | only with `COMPOSE_PROFILES=dev`: a developer's mailbox that sends nothing |
 | `backup` | one `pg_dump` a day, the newest 14 daily and 14 manual dumps kept |
 
 `app` is on internal networks only: it cannot reach the internet except through `egress` and, for
@@ -70,6 +71,128 @@ HTTPS_PORT=443
 
 Caddy then gets a public certificate by itself. This has only been tried on `localhost`.
 
+## On your own machine, up to a signed-in customer
+
+No step needs a person or a mail provider: mail goes to Mailpit, a mailbox on your machine that
+sends nothing and has an HTTP API. You need what "Start" names, `git`, `curl` and `sed`, and the
+ports 8181, 8443 and 8025 free. Run all blocks from the folder of step 1.
+
+1. Get the code (use the address you got it from).
+
+   ```sh
+   git clone https://github.com/mattstyles333/Bloodshop.git bloodshop
+   cd bloodshop
+   ```
+
+2. Turn the developer's mailbox on.
+
+   ```sh
+   cat > deploy/.env <<'EOF'
+   COMPOSE_PROFILES=dev
+   MAIL_MODE=smtp
+   MAIL_FROM=shop@example.test
+   SMTP_HOST=mailpit
+   SMTP_PORT=1025
+   EOF
+   ```
+
+   It answers nothing. When port 8025 is taken, add `MAILPIT_PORT=8026` (any free one) and use
+   that number in step 6.
+
+3. Start. The first time builds the server and takes many minutes.
+
+   ```sh
+   deploy/start.sh demo
+   ```
+
+   It ends with the lines `created demo store_...`, `Publishable key for demo (shown once):`, the
+   key, and a table in which every service is `healthy`. It exits 0.
+
+4. Make one key of each kind and keep them in a file only you can read.
+
+   ```sh
+   (umask 077
+   for kind in publishable secret; do
+       key=$(docker compose -f deploy/compose.yaml run --rm --no-deps -T app keys create demo --kind $kind)
+       case $kind in publishable) echo "PK=$key" ;; *) echo "SK=$key" ;; esac
+   done > keys.env)
+   docker compose -f deploy/compose.yaml run --rm --no-deps -T app keys list demo
+   ```
+
+   `keys list` answers a header and one line per key: ID, kind, name, last four characters, scopes,
+   created, used (`never`), revoked (`-`). `keys.env` holds `PK=pk_...` and `SK=sk_...`.
+
+5. Trust the certificate Caddy made for `localhost`, then call the shop with both keys.
+
+   ```sh
+   . ./keys.env
+   docker compose -f deploy/compose.yaml cp caddy:/data/caddy/pki/authorities/local/root.crt .
+   curl -sS --cacert root.crt -H "Authorization: Bearer $PK" https://localhost:8443/v1/store
+   curl -sS --cacert root.crt -H "Authorization: Bearer $SK" https://localhost:8443/v1/admin/settings
+   ```
+
+   Each `curl` answers a JSON object: the store as a shopper sees it, then its settings.
+
+6. Ask for a sign-in code and read it from the mailbox.
+
+   ```sh
+   . ./keys.env
+   curl -sS --cacert root.crt https://localhost:8443/v1/auth/codes \
+     -H "Authorization: Bearer $PK" -H 'Content-Type: application/json' \
+     -d '{"email":"sam@example.test"}'
+   echo
+   curl -sS 'http://127.0.0.1:8025/view/latest.txt?query=to:sam@example.test'
+   ```
+
+   The first answers `{"request_id":"sir_...",...}`; the code is not in it. The second answers the
+   mail as text, with the 6-digit code on a line of its own.
+
+7. Sign in with the code. The account is made on the first time.
+
+   ```sh
+   . ./keys.env
+   CODE=$(curl -sS 'http://127.0.0.1:8025/view/latest.txt?query=to:sam@example.test' |
+       tr -d '\r' | sed -n 's/^ *\([0-9]\{6\}\) *$/\1/p' | head -n 1)
+   TOKEN=$(curl -sS --cacert root.crt https://localhost:8443/v1/auth/sessions \
+     -H "Authorization: Bearer $PK" -H 'Content-Type: application/json' \
+     -d "{\"email\":\"sam@example.test\",\"code\":\"$CODE\"}" |
+       sed -n 's/.*"token":"\(cust_[^"]*\)".*/\1/p')
+   echo "CUSTOMER_TOKEN=$TOKEN" >> keys.env
+   curl -sS --cacert root.crt https://localhost:8443/v1/me \
+     -H "Authorization: Bearer $PK" -H "Customer-Token: $TOKEN"
+   ```
+
+   It answers the signed-in person, with `"email":"sam@example.test"`.
+
+The mailbox is also a page: <http://127.0.0.1:8025>. Its API is described at
+<https://mailpit.axllent.org/docs/api-v1/>. It is published on `127.0.0.1` only, whatever `BIND`
+says, because whoever reads it can sign in as anyone; do not use it where others have an account
+on the machine. The server logs a `warn` line `dev_mail` when it starts so, and does not start with
+`PAYMENTS_MODE=live` or `PAYMENTS_LIVE=true`. To leave it, take the five lines out of `deploy/.env`
+and run `deploy/upgrade.sh`.
+
+To throw the whole trial away, database included:
+
+```sh
+docker compose -f deploy/compose.yaml down -v
+rm keys.env root.crt
+```
+
+## Stores and keys
+
+In `deploy/`; `app` below stands for `docker compose run --rm --no-deps app`.
+
+```sh
+app store list                                  # handle, ID, created
+app keys list demo                              # never a key, only its last four characters
+app keys create demo --kind secret
+app keys revoke demo key_...                    # the ID from keys list
+```
+
+A revoked key is refused by every server from its next request on; a request already under way
+finishes. Revoking the last secret key is allowed: the reply says so and how to make another. A
+revoked key stays in the list. `used` is noted to the minute.
+
 ## Upgrade
 
 ```sh
@@ -81,6 +204,10 @@ It takes a backup, builds, runs `migrate` while the old server keeps serving, an
 replaces the server (a few seconds without answers). If the build or a migration fails, the server
 that runs is not replaced. Each migration file is its own transaction, so a failed one leaves the
 files before it applied, and the message names it.
+
+Both `start.sh` and `upgrade.sh` exit 0 when everything is healthy, and 3 when the server is
+serving the wanted version but another service is unhealthy: they name it and what its check said.
+1 means the server is not as wanted: not started, a failed migration, or rolled back.
 
 When the new server does not become healthy, `upgrade.sh` puts the image it replaced back by
 itself, says so and exits with status 1. Migrations already applied stay applied. When the server
@@ -239,7 +366,8 @@ The stack:
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
-| `COMPOSE_PROFILES` | | `mail` runs the relay (see "Mail") |
+| `COMPOSE_PROFILES` | | `mail` runs the relay (see "Mail"); `dev` runs the developer's mailbox |
+| `MAILPIT_PORT` | `8025` | where the developer's mailbox is published, on `127.0.0.1` only |
 | `RELAY_HOST`, `RELAY_PORT` | , `587` | your mail provider; `465` for TLS from the first byte |
 | `RELAY_USER`, `RELAY_PASSWORD` | | your login there; only `relay` gets the password |
 | `RELAY_IMAGE` | `bloodshop-relay:local` | name of the relay image built and run |
@@ -341,9 +469,9 @@ for `RELAY_HOST`. There is no plain-text fallback. To use a relay of your own in
   password, an unverified `MAIL_FROM`), the mail waits in the relay's queue (the `mailqueue`
   volume) for three days. A sign-in mail is deleted after 10 minutes, as its code is dead by then.
 - **Watch it.** `docker compose ps` shows the relay `unhealthy` while a mail has waited more than
-  5 minutes (a recipient the provider says does not exist does not count; `upgrade.sh` ends with
-  a warning while the relay is unhealthy). A sign-in mail is dropped after 10 minutes, so when only
-  those fail the relay shows it from about 5 to 10 minutes after each one: look again. Read the queue and the reason, repair, and send again:
+  5 minutes, and for an hour after a sign-in mail was dropped unsent (a recipient the provider says
+  does not exist does not count for either; `upgrade.sh` exits 3 while the relay is unhealthy). The
+  hour is forgotten when the relay is restarted, which `upgrade.sh` does. Read the queue and the reason, repair, and send again:
 
   ```
   docker compose exec relay postqueue -p    # what waits, and why
