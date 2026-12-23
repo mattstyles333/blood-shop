@@ -12,20 +12,10 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 
 priv fn missing(what: str) -> http.Answered { kit.refuse("not_found", "No $what has this handle or code here.") }
 
-priv fn clean(text: str) -> str {
-    let out: str = ""
-    let count: u64 = 0u64
-    for part in text.split("\0") {
-        out.push(part)
-        count += 1u64
-    }
-    out
-}
-
 /// At most 200 bytes, cut between words or letters.
 priv fn shortened(text: str) -> str {
     let out: str = ""
-    for word in clean(text).split(" ") {
+    for word in text.split(" ") {
         if out.len() + word.len() > 200u64 {
             break
         }
@@ -182,13 +172,13 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             if filters.len() == 12u64 || values.len() > 50u64 { fail kit.invalid([kit.field_error("filter", "too_many", "At most 12 codes with 50 values each.")]) }
             if !is_key(code) { fail kit.invalid([kit.field_error("filter[$code]", "invalid", "This is no attribute or option code.")]) }
             let kept: Vec<str> = []
-            for v in values { kept.push(clean(v)) }
+            for v in values { kept.push(v.clone()) }
             filters.push((code.clone(), kept))
         }
         let after = cursor_parts(cursor, order)?
         let size = kit.page_limit(limit)
         let brand_asked: Option<str> = .None
-        if brand is .Some(b) { brand_asked = .Some(clean(b)) }
+        if brand is .Some(b) { brand_asked = .Some(b.clone()) }
         try {
             let held: Option<AdminCollection> = .None
             if collection is .Some(handle) {
@@ -226,7 +216,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
         try {
-            let .Some(id) = shown_product_id(store, front.id, clean(handle))? else { fail missing("product") }
+            let .Some(id) = shown_product_id(store, front.id, handle)? else { fail missing("product") }
             let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
             p
         } catch {
@@ -276,7 +266,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
 
     fn attributes_get(code: str) -> Attribute fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let found = try { attribute_of(store, clean(code))? } catch { e => fail kit.db_error(e) }
+        let found = try { attribute_of(store, code)? } catch { e => fail kit.db_error(e) }
         let .Some(a) = found else { fail missing("attribute") }
         a
     }
@@ -299,7 +289,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
     fn attributes_delete(code: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         try {
-            let .Some(id) = delete_attribute_row(store, clean(code))? else { fail missing("attribute") }
+            let .Some(id) = delete_attribute_row(store, code)? else { fail missing("attribute") }
             kit.emit("attribute.deleted", "attribute", id, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -330,7 +320,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
     fn products_admin_get(handle: str) -> AdminProduct fails { http.Answered } {
         let store = kit.need_scope("read")?
         try {
-            let .Some(id) = lookup_product(store, clean(handle))? else { fail missing("product") }
+            let .Some(id) = lookup_product(store, handle)? else { fail missing("product") }
             let ids: Vec<str> = [id]
             let found = product_docs(store, std.json.encode(ids))?
             if found.len() != 1u64 { fail missing("product") }
@@ -355,7 +345,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let store = kit.need_scope("write")?
         try {
             lock_before_products(store)?
-            let .Some(id) = lock_product(store, clean(handle))? else { fail missing("product") }
+            let .Some(id) = lock_product(store, handle)? else { fail missing("product") }
             remove_product(store, id)?
             price.changed(store, [id.clone()])?
             kit.emit("product.deleted", "product", id, kit.empty_object())?
@@ -379,7 +369,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
 
     fn collections_admin_get(handle: str) -> AdminCollection fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let found = try { collection_doc(store, clean(handle))? } catch { e => fail kit.db_error(e) }
+        let found = try { collection_doc(store, handle)? } catch { e => fail kit.db_error(e) }
         let .Some(c) = found else { fail missing("collection") }
         c
     }
@@ -420,7 +410,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
     fn collections_delete(handle: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         try {
-            let .Some(id) = delete_collection_row(store, clean(handle))? else { fail missing("collection") }
+            let .Some(id) = delete_collection_row(store, handle)? else { fail missing("collection") }
             kit.emit("collection.deleted", "collection", id, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
