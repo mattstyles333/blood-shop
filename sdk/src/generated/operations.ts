@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -773,6 +773,8 @@ export interface Shop {
       from?: string;
       /** on or before this day. */
       to?: string;
+      /** true for the orders from the shop's earlier system instead; `status` is not used. */
+      past?: boolean;
       /** 1 to 100, 20 by default. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
@@ -1494,13 +1496,24 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<CustomerList>;
     /**
-     * One customer.
+     * One customer, with their addresses, companies and past orders.
      *
      * `GET /v1/admin/customers/{id}`. Needs the secret key.
-     * @param id the customer's ID.
+     * @param id the customer's ID or email address.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    get(id: string, options?: CallOptions): Promise<Customer>;
+    get(id: string, options?: CallOptions): Promise<CustomerRecord>;
+    /**
+     * Makes the customer with this address, or adds to the one there is: for moving in from
+     * another system. No mail is sent, and nothing the customer has is removed.
+     *
+     * `PUT /v1/admin/customers/{id}`. Needs the secret key.
+     * @param id the customer's email address.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put(id: string, body: CustomerPut, options?: CallOptions): Promise<CustomerRecord>;
     /**
      * Switches a customer off or on. Off ends every session.
      *
@@ -1973,6 +1986,28 @@ export interface Shop {
      * `DELETE /v1/auth/sessions`. Any key of the store. Needs the customer token.
      */
     sign_out(options?: CallOptions): Promise<void>;
+  };
+  past: {
+    /**
+     * One order from the shop's earlier system.
+     *
+     * `GET /v1/admin/past_orders/{source}/{number}`. Needs the secret key.
+     * @param source the system it came from.
+     * @param number its number there.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    orders_get(source: string, number: string, options?: CallOptions): Promise<PastOrder>;
+    /**
+     * Keeps an order from the shop's earlier system, to read and to order again. It is never in
+     * the ledger, the stock or the reports.
+     *
+     * `PUT /v1/admin/past_orders/{source}/{number}`. Needs the secret key.
+     * @param source the system it came from.
+     * @param number its number there.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    orders_put(source: string, number: string, body: PastOrderPut, options?: CallOptions): Promise<PastOrder>;
   };
   countries: {
     /**
@@ -2860,6 +2895,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
     list: {"method":"GET","path":"/v1/admin/customers","query":true},
     get: {"method":"GET","path":"/v1/admin/customers/{id}"},
+    put: {"method":"PUT","path":"/v1/admin/customers/{id}","body":"json"},
     update: {"method":"PATCH","path":"/v1/admin/customers/{id}","body":"json"},
     export: {"method":"GET","path":"/v1/admin/customers/{id}/export"},
     erase: {"method":"POST","path":"/v1/admin/customers/{id}/erase","body":"json","idempotent":true},
@@ -2921,6 +2957,10 @@ export const operations: Record<string, Record<string, Operation>> = {
     request_code: {"method":"POST","path":"/v1/auth/codes","body":"json"},
     sign_in: {"method":"POST","path":"/v1/auth/sessions","body":"json","tokens":["cart"]},
     sign_out: {"method":"DELETE","path":"/v1/auth/sessions","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+  },
+  past: {
+    orders_get: {"method":"GET","path":"/v1/admin/past_orders/{source}/{number}"},
+    orders_put: {"method":"PUT","path":"/v1/admin/past_orders/{source}/{number}","body":"json"},
   },
   countries: {
     list: {"method":"GET","path":"/v1/countries","query":true,"tokens":["customer"]},

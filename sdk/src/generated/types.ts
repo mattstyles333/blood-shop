@@ -5150,6 +5150,172 @@ export interface CustomerList {
   page: PageInfo;
 }
 
+/** A company and what the customer may do for it. */
+export interface CompanyPlace {
+  /** @example "Reed Opticians" */
+  name: string;
+  /**
+   * `admin`, `buyer` or `viewer`.
+   * @example "buyer"
+   */
+  role: string;
+}
+
+/** One line of a past order. */
+export interface PastLine {
+  /**
+   * With it the line can be ordered again.
+   * @example "TEE-M"
+   */
+  sku: string | null;
+  /** @example "Cotton tee, medium" */
+  title: string;
+  /** @example 1 */
+  quantity: number;
+  /**
+   * What the line cost, in minor units.
+   * @example 1500
+   */
+  total: number | null;
+}
+
+/** One line of a past order. */
+export interface PastLineInput {
+  /**
+   * With it the line can be ordered again.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  /** @example "Cotton tee, medium" */
+  title: string;
+  /** @example 1 */
+  quantity?: number;
+  /**
+   * What the line cost, in minor units.
+   * @example 1500
+   */
+  total?: number | null;
+}
+
+/** An order from the shop's earlier system. */
+export interface PastOrder {
+  /** @example "past_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "magento" */
+  source: string;
+  /** @example "100004512" */
+  number: string;
+  /** @example "sam@example.com" */
+  email: string;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00+00:00"
+   */
+  placed_at: DateTime;
+  /** @example "GBP" */
+  currency: string;
+  total: number;
+  /** @example "completed" */
+  status: string;
+  lines: PastLine[];
+}
+
+/** A customer with what hangs on them. */
+export interface CustomerRecord {
+  /** @example "cus_06c3w8kqjz0000000000000000" */
+  id: string;
+  /**
+   * Null once the person has been erased.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string | null;
+  /** @example "Sam" */
+  first_name: string | null;
+  /** @example "Reed" */
+  last_name: string | null;
+  /** @example "+44 20 7946 0000" */
+  phone: string | null;
+  marketing_consent: boolean;
+  /**
+   * When that was last chosen.
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00+00:00"
+   */
+  consented_at: string | null;
+  /**
+   * Answers to `profile_fields`, by field name.
+   * @example {}
+   */
+  profile: JsonValue;
+  /**
+   * `active`, `disabled` or `deleted`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+  addresses: SavedAddress[];
+  companies: CompanyPlace[];
+  /** Orders from the shop's earlier system, newest first, the last 100. */
+  past_orders: PastOrder[];
+}
+
+/** What the shopper chose about marketing, and when. */
+export interface ConsentGiven {
+  given: boolean;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  at: DateTime;
+}
+
+export interface CustomerPut {
+  first_name?: string | null;
+  last_name?: string | null;
+  phone?: string | null;
+  /** Added when the customer does not have them; none is removed. */
+  addresses?: AddressBookEntry[];
+  /** Left alone when the shopper has chosen since `at`. */
+  marketing_consent?: ConsentGiven | null;
+  /**
+   * The company of this name, made and approved when there is none. A membership already
+   * there is left as it is.
+   */
+  company?: CompanyPlace | null;
+}
+
+export interface PastOrderPut {
+  /**
+   * Whose it is.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  placed_at: DateTime;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * In minor units.
+   * @example 1500
+   */
+  total: number;
+  /**
+   * The earlier system's word; `cancelled` and `refunded` are shown as cancelled.
+   * @example "completed"
+   */
+  status?: string;
+  lines: PastLineInput[];
+}
+
 /** The body of `PATCH /v1/admin/customers/{id}`. */
 export interface CustomerChange {
   /**

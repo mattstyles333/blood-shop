@@ -1,0 +1,320 @@
+/// Moving in from another system (contract section 23g): customers and their past orders, each a
+/// `PUT` that an import file can run. No mail is sent.
+namespace people
+
+/// What the shopper chose about marketing, and when.
+@derive(std.Json, kit.Shape)
+pub struct ConsentGiven {
+    pub given: bool,
+    @kit.Shape(example: "2025-03-01T10:00:00Z", format: "date-time")
+    pub at: str,
+}
+
+/// A company and what the customer may do for it.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct CompanyPlace {
+    @kit.Shape(example: "Reed Opticians")
+    pub name: str,
+    /// `admin`, `buyer` or `viewer`.
+    @kit.Shape(example: "buyer")
+    pub role: str,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CustomerPut {
+    pub first_name: Option<str> = .None,
+    pub last_name: Option<str> = .None,
+    pub phone: Option<str> = .None,
+    /// Added when the customer does not have them; none is removed.
+    pub addresses: Vec<AddressBookEntry> = [],
+    /// Left alone when the shopper has chosen since `at`.
+    pub marketing_consent: Option<ConsentGiven> = .None,
+    /// The company of this name, made and approved when there is none. A membership already
+    /// there is left as it is.
+    pub company: Option<CompanyPlace> = .None,
+}
+
+/// A customer with what hangs on them.
+@derive(std.Json, kit.Shape)
+pub struct CustomerRecord {
+    @kit.Shape(example: "cus_06c3w8kqjz0000000000000000")
+    pub id: str,
+    /// Null once the person has been erased.
+    @kit.Shape(example: "sam@example.com", format: "email")
+    pub email: Option<str>,
+    @kit.Shape(example: "Sam")
+    pub first_name: Option<str>,
+    @kit.Shape(example: "Reed")
+    pub last_name: Option<str>,
+    @kit.Shape(example: "+44 20 7946 0000")
+    pub phone: Option<str>,
+    pub marketing_consent: bool,
+    /// When that was last chosen.
+    @kit.Shape(example: "2025-03-01T10:00:00+00:00", format: "date-time")
+    pub consented_at: Option<str>,
+    /// Answers to `profile_fields`, by field name.
+    @kit.Shape(example: "{}")
+    pub profile: kit.Json,
+    /// `active`, `disabled` or `deleted`.
+    @kit.Shape(example: "active")
+    pub status: str,
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub created_at: str,
+    pub addresses: Vec<SavedAddress>,
+    pub companies: Vec<CompanyPlace>,
+    /// Orders from the shop's earlier system, newest first, the last 100.
+    pub past_orders: Vec<PastOrder>,
+}
+
+/// One line of a past order.
+@derive(std.Json, kit.Shape)
+pub struct PastLine {
+    /// With it the line can be ordered again.
+    @kit.Shape(example: "TEE-M")
+    pub sku: Option<str> = .None,
+    @kit.Shape(example: "Cotton tee, medium")
+    pub title: str,
+    @kit.Shape(example: "1")
+    pub quantity: i64 = 1,
+    /// What the line cost, in minor units.
+    @kit.Shape(example: "1500")
+    pub total: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct PastOrderPut {
+    /// Whose it is.
+    @kit.Shape(example: "sam@example.com", format: "email")
+    pub email: str,
+    @kit.Shape(example: "2025-03-01T10:00:00Z", format: "date-time")
+    pub placed_at: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// In minor units.
+    @kit.Shape(example: "1500")
+    pub total: i64,
+    /// The earlier system's word; `cancelled` and `refunded` are shown as cancelled.
+    @kit.Shape(example: "completed")
+    pub status: str = "completed",
+    pub lines: Vec<PastLine>,
+}
+
+/// An order from the shop's earlier system.
+@derive(std.Json, kit.Shape)
+pub struct PastOrder {
+    @kit.Shape(example: "past_06c3w8kqjz0000000000000000")
+    pub id: str,
+    @kit.Shape(example: "magento")
+    pub source: str,
+    @kit.Shape(example: "100004512")
+    pub number: str,
+    @kit.Shape(example: "sam@example.com")
+    pub email: str,
+    @kit.Shape(example: "2025-03-01T10:00:00+00:00", format: "date-time")
+    pub placed_at: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub total: i64,
+    @kit.Shape(example: "completed")
+    pub status: str,
+    pub lines: Vec<PastLine>,
+}
+
+@derive(sql.Row)
+priv struct PastRow {
+    id: str,
+    source: str,
+    number: str,
+    email: str,
+    placed_at: str,
+    currency: str,
+    total: i64,
+    status: str,
+    lines: str,
+}
+
+priv fn past_of(r: PastRow) -> PastOrder fails { sql.Error } {
+    let lines: Vec<PastLine> = try { std.json.decode<Vec<PastLine>>(r.lines)? } catch { _ => fail sql.Error.Decode }
+    PastOrder {
+        id: r.id.clone(), source: r.source.clone(), number: r.number.clone(), email: r.email.clone(),
+        placed_at: r.placed_at.clone(), currency: r.currency.clone(), total: r.total, status: r.status.clone(), lines,
+    }
+}
+
+/// One by its ID, when it is this address's.
+pub fn past_order_of(store: str, id: str, email: str) -> Option<PastOrder> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select id, source, number, email::text as email, to_jsonb(placed_at) #>> '{}' as placed_at, currency, total, status, lines::text as lines
+        from past_order where store_id = $store and id = $id and email = ${email}::citext".query_opt<PastRow>()?
+    match row {
+        .Some(r) => .Some(past_of(r)?),
+        .None => .None,
+    }
+}
+
+/// An address's past orders, newest first, after the cursor `placed_at id`. `q` is a number or
+/// part of a title; `from` and `to` are days in `zone`.
+pub fn past_orders_of(store: str, email: str, q: str, from: str, to: str, zone: str, after: str, count: u64) -> Vec<PastOrder> needs { sql.Db } fails { sql.Error } {
+    let take = count.to_i64()
+    let rows = sql"select id, source, number, email::text as email, to_jsonb(placed_at) #>> '{}' as placed_at, currency, total, status, lines::text as lines
+        from past_order where store_id = $store and email = ${email}::citext
+            and (${from} = '' or placed_at >= (nullif($from, '')::date::timestamp at time zone $zone))
+            and (${to} = '' or placed_at < ((nullif($to, '')::date + 1)::timestamp at time zone $zone))
+            and (${q} = '' or number = ltrim($q, '#') or exists (select 1 from jsonb_array_elements(lines) l
+                where strpos(lower(l->>'title'), lower($q)) > 0))
+            and (${after} = '' or (placed_at, id) < (nullif(split_part(${after}, ' ', 1), '')::timestamptz, split_part(${after}, ' ', 2)))
+        order by placed_at desc, id desc limit $take".query_as<PastRow>()?
+    let out: Vec<PastOrder> = []
+    for r in rows { out.push(past_of(r)?) }
+    out
+}
+
+priv fn one_past(store: str, source: str, number: str) -> PastOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found: Option<PastOrder> = try {
+        let row = sql"select id, source, number, email::text as email, to_jsonb(placed_at) #>> '{}' as placed_at, currency, total, status, lines::text as lines
+            from past_order where store_id = $store and source = $source and number = $number".query_opt<PastRow>()?
+        match row {
+            .Some(r) => .Some(past_of(r)?),
+            .None => .None,
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(order) = found else { fail kit.not_found() }
+    order
+}
+
+priv fn put_past(store: str, source: str, number: str, input: PastOrderPut) -> PastOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let email: str = input.email.trim().clone()
+    let faults: Vec<engine.ProblemField> = []
+    if !company.email_like(email) { faults.push(kit.field_error("email", "invalid", "Use an email address.")) }
+    if source.len() > 64u64 { faults.push(kit.field_error("source", "invalid", "At most 64 characters.")) }
+    if number.len() > 64u64 { faults.push(kit.field_error("number", "invalid", "At most 64 characters.")) }
+    if input.status.len() > 40u64 || input.status.len() == 0u64 { faults.push(kit.field_error("status", "invalid", "1 to 40 characters.")) }
+    if input.lines.len() > 500u64 { faults.push(kit.field_error("lines", "invalid", "At most 500 lines.")) }
+    for line in input.lines {
+        if line.title.len() == 0u64 || line.title.len() > 300u64 || line.quantity < 1i64 {
+            faults.push(kit.field_error("lines", "invalid", "Each line needs a title and a quantity of 1 or more."))
+            break
+        }
+    }
+    try {
+        if !moment(input.placed_at)? { faults.push(kit.field_error("placed_at", "invalid", "A time as 2025-03-01T10:00:00Z.")) }
+        if !sql"select ${input.currency} ~ '^[A-Z]{3}$'".scalar<bool>()? { faults.push(kit.field_error("currency", "invalid", "A code as GBP.")) }
+        if faults.len() == 0u64 {
+            let lines: str = std.json.encode(input.lines)
+            let _ = sql"insert into past_order (store_id, source, number, email, placed_at, currency, total, status, lines)
+                values ($store, $source, $number, $email, ${input.placed_at}::timestamptz, ${input.currency}, ${input.total}, ${input.status}, ${lines}::jsonb)
+                on conflict on constraint past_order_number_key do update set email = excluded.email, placed_at = excluded.placed_at,
+                    currency = excluded.currency, total = excluded.total, status = excluded.status, lines = excluded.lines".exec()?
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    one_past(store, source, number)?
+}
+
+/// Whether the text is a time that has come.
+priv fn moment(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !sql"select pg_input_is_valid($text, 'timestamptz')".scalar<bool>()? { return false }
+    sql"select ${text}::timestamptz <= now() + interval '1 day'".scalar<bool>()?
+}
+
+/// The customer with this ID or address.
+priv fn record(store: str, id: str) -> CustomerRecord needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let (found, companies, past, consented) = try {
+        let real: str = sql"select id from customer where store_id = $store and (id = $id or email = ${id}::citext)".scalar_opt<str>()? ?? ""
+        let found = find_customer(store, real)?
+        let email: str = match found {
+            .Some(c) => (c.email ?? "").clone(),
+            .None => "",
+        }
+        let companies = sql"select co.name, m.role from company_member m join company co on co.store_id = m.store_id and co.id = m.company_id
+            where m.store_id = $store and m.customer_id = $real order by co.name, co.id".query_as<CompanyPlace>()?
+        let past = past_orders_of(store, email, "", "", "", "UTC", "", 100u64)?
+        let consented = sql"select to_jsonb(consented_at) #>> '{}' from customer where store_id = $store and id = $real and consented_at is not null".scalar_opt<str>()?
+        (found, move companies, move past, consented)
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(c) = found else { fail kit.not_found() }
+    let addresses = owned_addresses_of(store, c.id)?
+    CustomerRecord {
+        id: c.id.clone(), email: c.email.clone(), first_name: c.first_name.clone(), last_name: c.last_name.clone(), phone: c.phone.clone(),
+        marketing_consent: c.marketing_consent, consented_at: consented, profile: c.profile.clone(), status: c.status.clone(),
+        created_at: c.created_at.clone(), addresses, companies, past_orders: past,
+    }
+}
+
+priv fn owned_addresses_of(store: str, customer: str) -> Vec<SavedAddress> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try { owned_addresses(store, AddressOwner.Customer(customer.clone()), "")? } catch { e => fail kit.db_error(e) }
+}
+
+priv fn put_faults(email: str, input: CustomerPut) -> Vec<engine.ProblemField> needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let faults: Vec<engine.ProblemField> = []
+    if !company.email_like(email) { faults.push(kit.field_error("email", "invalid", "Use an email address.")) }
+    for (path, value, most) in [("first_name", input.first_name.clone(), 100u64), ("last_name", input.last_name.clone(), 100u64), ("phone", input.phone.clone(), 40u64)] {
+        if value is .Some(text) && text.len() > most { faults.push(kit.field_error(path, "invalid", "Too long.")) }
+    }
+    if input.addresses.len() > 20u64 { faults.push(kit.field_error("addresses", "invalid", "At most 20.")) }
+    for entry in input.addresses {
+        for fault in address_faults(cart.words.Lang.of(kit.Ctx.locale()), entry) { faults.push(fault.clone()) }
+    }
+    if input.marketing_consent is .Some(consent) && !moment(consent.at)? {
+        faults.push(kit.field_error("marketing_consent.at", "invalid", "A time as 2025-03-01T10:00:00Z, not ahead."))
+    }
+    if input.company is .Some(place) {
+        if place.name.trim().len() == 0u64 || place.name.len() > 200u64 { faults.push(kit.field_error("company.name", "invalid", "1 to 200 characters.")) }
+        if !(place.role == "admin" || place.role == "buyer" || place.role == "viewer") {
+            faults.push(kit.field_error("company.role", "invalid", "Use admin, buyer or viewer."))
+        }
+    }
+    faults
+}
+
+/// Makes the customer with this address, or adds to the one there is.
+priv fn put_customer(store: str, address: str, input: CustomerPut) -> CustomerRecord needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let email: str = address.trim().clone()
+    let faults: Vec<engine.ProblemField> = []
+    try { faults = put_faults(email, input)? } catch { e => fail kit.db_error(e) }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let id: str = try {
+        lock_email(store, email)?
+        sql"insert into customer (store_id, email, first_name, last_name, phone)
+            values ($store, $email, ${input.first_name}, ${input.last_name}, ${input.phone})
+            on conflict on constraint customer_email_key do update set first_name = coalesce(excluded.first_name, customer.first_name),
+                last_name = coalesce(excluded.last_name, customer.last_name), phone = coalesce(excluded.phone, customer.phone), updated_at = now()
+            returning id".scalar<str>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    for entry in input.addresses {
+        let a = kept(entry.address)
+        let held = owned_addresses_of(store, id)?
+        let wanted: str = std.json.encode(a)
+        let there = false
+        for one in held { there = there || std.json.encode(one.address) == wanted }
+        if !there {
+            let _ = save_owned_address(store, AddressOwner.Customer(id.clone()), "", entry)?
+        }
+    }
+    try {
+        if input.marketing_consent is .Some(consent) {
+            let _ = sql"update customer set marketing_consent = ${consent.given}, consented_at = ${consent.at}::timestamptz
+                where store_id = $store and id = $id and (consented_at is null or consented_at < ${consent.at}::timestamptz)".exec()?
+        }
+        if input.company is .Some(place) {
+            let name: str = place.name.trim().clone()
+            let found = sql"select id from company where store_id = $store and lower(name) = lower($name) order by created_at, id limit 1".scalar_opt<str>()?
+            let firm: str = match found {
+                .Some(firm) => firm.clone(),
+                .None => sql"insert into company (store_id, name, status) values ($store, $name, 'approved') returning id".scalar<str>()?,
+            }
+            let _ = sql"insert into company_member (store_id, company_id, customer_id, role) values ($store, $firm, $id, ${place.role})
+                on conflict on constraint company_member_pkey do nothing".exec()?
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    record(store, id)?
+}
