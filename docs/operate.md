@@ -199,7 +199,7 @@ drops in the middle of a body: its share is freed when the next request takes it
 A client is the last address in `X-Forwarded-For`, an IPv6 one as its /64, believed only with
 `BEHIND_PROXY=1`. Set it only when nothing but the proxy can reach the app's port, as in
 `compose.yaml`. Another proxy in front of Caddy needs Caddy's `trusted_proxies`, or all shoppers
-count as one address. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
+count as one address: with Cloudflare in front, for one, they share 20 sign-in code mails an hour. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
 from the right and takes the first address that is not a trusted proxy. Without it Caddy reads from
 the left, where a client can write anything. In both cases `compose.yaml`'s Caddyfile
 then sends the one address Caddy believes (`header_up X-Forwarded-For {client_ip}`). Keep that line in a Caddyfile of your own: the app reads

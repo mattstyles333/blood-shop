@@ -30,3 +30,60 @@ test "a long who is kept by its hash and still counted apart" {
     assert count_in(mut t, "code", other, 1u64, 60u64, 1u64)
     assert t[0u64].who.len() == 64u64
 }
+
+// `place` and `back_to` are what `kit.tx` calls: at its start, and before each run of its step.
+test "the same limit before and inside a transaction counts twice" {
+    provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, new_counts(), 0u64, kit.new_sending()) } {
+        assert within("x", "a", 1u64, 60u64)
+        let place = kit.Ctx.place()
+        kit.Ctx.back_to(place)
+        assert !within("x", "a", 1u64, 60u64)
+        assert spent("x", "a", 1u64)
+        assert !spent("x", "", 0u64)
+    }
+}
+
+test "the same limit in two transactions counts twice" {
+    provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, new_counts(), 0u64, kit.new_sending()) } {
+        let first = kit.Ctx.place()
+        kit.Ctx.back_to(first)
+        assert within("x", "a", 1u64, 60u64)
+        let second = kit.Ctx.place()
+        kit.Ctx.back_to(second)
+        assert !within("x", "a", 1u64, 60u64)
+    }
+}
+
+test "another limit inside counts once when the transaction runs again" {
+    provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, new_counts(), 0u64, kit.new_sending()) } {
+        assert within("x", "a", 1u64, 60u64)
+        let place = kit.Ctx.place()
+        for _ in 0u64..3u64 {
+            kit.Ctx.back_to(place)
+            assert within("y", "a", 1u64, 60u64)
+        }
+    }
+}
+
+test "a rerun that takes another branch writes at its place" {
+    provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, new_counts(), 0u64, kit.new_sending()) } {
+        let place = kit.Ctx.place()
+        assert within("x", "a", 1u64, 60u64)
+        kit.Ctx.back_to(place)
+        assert within("y", "a", 1u64, 60u64)
+        kit.Ctx.back_to(place)
+        assert within("y", "a", 1u64, 60u64)
+    }
+}
+
+test "a run that stopped early leaves no old answer behind it" {
+    provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, new_counts(), 0u64, kit.new_sending()) } {
+        let place = kit.Ctx.place()
+        assert within("x", "a", 2u64, 60u64)
+        assert within("x", "a", 2u64, 60u64)
+        kit.Ctx.back_to(place)
+        assert within("x", "a", 2u64, 60u64)
+        kit.Ctx.cut()
+        assert !within("x", "a", 2u64, 60u64)
+    }
+}
