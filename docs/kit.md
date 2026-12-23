@@ -172,14 +172,23 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_store()` | the store every query filters by | 401 |
 | `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
 | `kit.need_customer()` | customer ID | 401 `sign_in_required` |
+| `kit.signed_in()` | `Option<kit.SignedIn>`: proof of a signed-in customer (`who.id()`), for what a cart or order token must not do, such as spending credit | |
 | `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
-| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
+| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404, 401, 403 |
 | `kit.open_to(..)`, the same arguments | the same as a `bool` | |
-| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404 |
+| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404, 401, 403 |
 | `kit.holds(kit.Holder.Order, id)` | `bool` | |
 | `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
-| `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
-| `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
+| `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` of this storefront | 422, 409 |
+| `kit.need_currency(currency_parameter, cart_currency)` | the currency, `str`, never another than the one named; not for a cart | 422, 409 |
+| `kit.need_cart_currency(currency_parameter, cart.currency)` | `kit.CartCurrency { code, open }` | 422 |
+| `kit.adopt_storefront(body_storefront, row_storefront_id)` | nothing: a secret key takes that storefront | 422 |
+| `kit.need_locale(body_locale, cart_locale)` | the language of a resource that keeps its own | |
+| `kit.need_storefront()` | `kit.Storefront` | 401 |
+| `kit.Ctx.storefront()` | `Option<kit.Storefront>`; none without a key | |
+| `kit.Ctx.locale()` | the request's language, always one | |
+| `kit.Ctx.currency()` | `Option<str>`: none until `need_market` or `need_currency` | |
+| `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, storefront, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
 | `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
@@ -203,9 +212,10 @@ alone. A handler never reads it, or a token, from the request.
 - A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
   server checks it before the handler. `private` is yours: `kit.need_scope("private")`.
 - `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
-- `company` is the one company the request acts for: only an approved one, for now the oldest
-  such membership. A person may belong to several. `need_open` passes members of that one. A
-  secret key does not stand in for a customer or a holder token.
+- `company` is the company the session acts for (`customer_session.company_id`), with the member's
+  `role`: none when acting for oneself, and as soon as the membership or the approval ends. A cart
+  keeps its own company; its prices, tax and terms follow that, not the session. A secret key does
+  not stand in for a customer or a holder token.
 - A `Customer-Token` that is not live (unknown, expired, signed out, customer disabled) is 401
   `session_ended` on every operation, never a guest; only paths under `/v1/auth/` ignore it.
 - Whoever creates sessions makes the token with `kit.new_token("cust")` and stores
@@ -214,6 +224,118 @@ alone. A handler never reads it, or a token, from the request.
 Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
 a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
 ID, method, operation, status, time and store, never a path, header or body.
+
+## Storefront, language, currency
+
+- **Storefront:** the publishable key's own, `main` for a secret key. A disabled one refuses its
+  keys with 403 `storefront_disabled`; a secret key still reads.
+  `kit.Storefront { id, code, name, kind: Retail|Trade|Both, active, urls, locales, default_market_id }`.
+- **Language:** `?locale=`, else `Accept-Language`, matched against the storefront's `locales`, else
+  its first, else `store.locale`. Storefront replies carry `Content-Language` and `Vary` by
+  themselves. A cart or order keeps its own: pass it to `need_locale`.
+- **Market:** `need_market` offers only the storefront's markets. A cart's own market comes back even
+  when it has been switched off or taken off, with `open` false: show the cart with the blocker
+  `market_closed` and refuse its checkout.
+- **Asking again:** `need_market` keeps the currency already chosen when asked again for the same
+  market. `adopt_storefront` forgets the market and currency chosen so far when it moves to another
+  storefront, so call it first.
+- **Currency:** the asked one if the market offers it, else the market's own. A cart keeps its own:
+  `need_cart_currency` gives it even when the market no longer offers it, with `open` false: show the
+  cart with the blocker `currency_closed` and refuse its checkout. It changes only when the shopper
+  chooses.
+- **Carts:** `need_open` and `need_holder` open no cart of another storefront to a publishable key
+  (404). A cart of a company opens only to a member acting for that company: with its token alone,
+  `holds` is false and `need_open` and `need_holder` answer 401 `sign_in_required`. So pass the
+  cart's `company_id`, always.
+- **Orders and quotes** open with any storefront's key, to read. A `POST` named in `OWN_STOREFRONT`
+  (pay, cancel, accept, decline) needs a key of the row's
+  own storefront: `need_open` and `need_holder` answer 403 `forbidden` naming it. `open_to` and
+  `holds` do not, so an operation that changes something uses `need_open`. Every `POST` under
+  those two paths is named in `src/kit/access.blood`, in `OWN_STOREFRONT` or `ANY_STOREFRONT`; the
+  server does not start, and `tools/generate.sh` fails, while one is in neither.
+- **A secret key** belongs to no storefront and starts on `main`. `need_open` moves it to the row's.
+  Where a body names one, or an admin operation reads a row without `need_open`, call
+  `adopt_storefront` before `need_market`.
+- **`need_open` decides who may see the resource, not who may see prices.** That is the market's
+  `price_access` and the caller's session.
+- **Caches:** a reply to a request with a session or a holder token, or in a market that gates
+  prices, carries `Cache-Control: private, no-store` by itself.
+
+A storefront read:
+
+```blood
+    let store = kit.need_store()?
+    let front = kit.need_storefront()?
+    let market = kit.need_market(market, .None)?      // the `market` parameter
+    let currency = kit.need_currency(currency, .None)? // the `currency` parameter
+    let locale = kit.Ctx.locale()
+    // Only what this storefront sells:
+    //   and (p.all_storefronts or exists (select 1 from product_storefront ps
+    //        where ps.store_id = p.store_id and ps.product_id = p.id and ps.storefront_id = ${front.id}))
+```
+
+A cart write (the row is read by store first, with the columns named here):
+
+```blood
+    let store = kit.need_store()?
+    let found = try { read_cart(store, id)? } catch { e => fail kit.db_error(e) }
+    let .Some(cart) = found else { fail kit.not_found() }
+    kit.need_open(kit.Holder.Cart, .Some(cart.id.clone()), cart.customer_id.clone(), cart.company_id.clone())?
+    // A repeat is answered from what the first call did, before anything can refuse it.
+    if kit.replay() == .None {
+        // A closed market or currency does not refuse a change: it is the way out of one.
+        let market = kit.need_market(input.market, .Some(cart.market_id.clone()))?
+        let money = kit.need_cart_currency(input.currency, cart.currency.clone())?
+        // The shopper moved to ANOTHER market, which does not have the cart's currency. A client that
+        // sends the current market again, with a note, has not moved.
+        let currency: str = if !money.open && market.id != cart.market_id { kit.need_currency(.Some(market.currency), .None)? } else { money.code.clone() }
+        let locale = kit.need_locale(input.locale, .Some(cart.locale.clone()))
+        save(store, cart.id, market.id, currency, locale)?
+    }
+    kit.Ctx.made(cart.id)
+```
+
+Only checkout refuses a closed one, again after `need_open` and `replay`:
+
+```blood
+    let market = kit.need_market(.None, .Some(cart.market_id.clone()))?
+    if !market.open { fail kit.refuse("conflict", "The cart's market has closed: choose another.") }
+    let money = kit.need_cart_currency(.None, cart.currency.clone())?
+    if !money.open { fail kit.refuse("conflict", "The cart's currency is no longer offered: choose another.") }
+```
+
+A secret key that names the storefront in the body:
+
+```blood
+    let store = kit.need_scope("write")?
+    kit.adopt_storefront(input.storefront, .None)?
+    let front = kit.need_storefront()?
+    let market = kit.need_market(input.market, .None)?
+```
+
+A company cart: `need_open` above already asks for a member acting for the cart's company. A change
+asks for the role as well, and a new cart takes the session's company:
+
+```blood
+    if cart.company_id is .Some(_) { let _ = kit.need_company(kit.Role.Buyer)? }
+    // carts.create:
+    let company: Option<str> = match kit.Ctx.caller().company {
+        .Some(member) => .Some(member.company_id.clone()),
+        .None => .None,
+    }
+```
+
+An admin write (the storefront is in the path or body, never taken from the request):
+
+```blood
+    let store = kit.need_scope("write")?
+    let changed = try {
+        sql"update storefront set name = ${input.name} where store_id = $store and code = $code".exec()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    if changed == 0i64 { fail kit.not_found() }
+```
 
 ## Operations that own their transactions
 
@@ -263,13 +385,14 @@ priv fn lease_refund(tx: u64, store: str, id: str) -> Result<i64, http.Answered>
     let key = kit.need_key()?
     let id: str = match kit.replay() {
         .Some(made) => made.clone(),
-        .None => kit.tx { tx => try start_refund(tx, store, payment, amount, key) }?,
+        .None => kit.tx { tx => start_refund(tx, store, payment, amount, key) }?,
     }
     // The kit's key guards our own rows, never the provider; the domain that calls a provider owns
     // the rule for sending again. Only the holder of the lease calls it.
-    let leased = kit.tx { tx => try lease_refund(tx, store, id) }?
+    let leased = kit.tx { tx => lease_refund(tx, store, id) }?
     if leased == 1i64 {
-        // Call the provider here (no transaction is open), then record the result in a `kit.tx`.
+        // Call the domain's one provider function here (no transaction is open): it looks up
+        // before it sends again, and records the result only while this lease is still its own.
     }
     read_refund(store, id)?
 ```
@@ -606,7 +729,7 @@ then `blood check`, which finds the rest.
 | `kit.FieldError` | `engine.ProblemField` (`kit.field_error` is unchanged) |
 | `kit.Problem` | `cart.types.Problem` |
 | `kit.money(amount, currency)` | `kit.money(amount, currency, locale)`; `kit.money_of(m, locale)` |
-| the `locale` to pass | the shopper's: `kit.need_market(asked, cart_market_id)?.locale` (a `kit.Market` field), or the locale the cart or order holds |
+| the `locale` to pass | the shopper's: what `kit.need_locale(asked, cart_locale)` settled (or `kit.Ctx.locale()`), never the market's own `locale` |
 | a time in a storefront reply | `shop_time(col, ${zone})`, `let zone = kit.Ctx.zone()`; admin replies and events stay UTC |
 | `kit.adopt_store(id)` | the same call; it now `needs { sql.Db }` and may fail `sql.Error` |
 | `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
@@ -652,7 +775,7 @@ kit.Ctx.made(id)                                       // in the transaction tha
 - In an `own_tx` operation, `kit.tx` refuses before its body when `replay()` was not asked. A success
   that recorded nothing is answered `internal` and **keeps the key** for 24 hours (repeats get
   `idempotency_in_flight`), because what it wrote cannot be taken back. So does a refusal after a
-  `kit.tx` committed a write and nothing was named.
+  `kit.tx` committed a write or a row lock and nothing was named.
 - **`own_tx`: call `made` in the first `kit.tx` that writes**, which with a provider is the one that
   creates the row, before any provider call. A replay then **resumes** what is unfinished for that
   row.
