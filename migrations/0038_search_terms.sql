@@ -36,7 +36,7 @@ CREATE FUNCTION search_learn(p_store text, p_locale text, p_text text) RETURNS v
     found (word, says) AS (
         SELECT w.w, w.w FROM w WHERE length(w.w) BETWEEN 3 AND 40 AND w.w !~ '[0-9]'
         UNION
-        -- Two words that are also written as one: `rayban`.
+        -- Two words that are also written as one: `sunhat`.
         SELECT a.w || b.w, a.w || ' ' || b.w FROM w a JOIN w b ON b.n = a.n + 1
         WHERE length(a.w || b.w) BETWEEN 5 AND 40 AND (a.w || b.w) !~ '[0-9]')
     INSERT INTO search_word (store_id, locale, word, says)

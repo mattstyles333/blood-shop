@@ -88,9 +88,43 @@ priv fn others(lists: Vec<Vec<Phrase>>, written: str, stems: str) -> Vec<str> {
     out
 }
 
+/// A model number written as one word, `ab1234`, as its letters and its number.
+priv fn model(word: str) -> Option<(str, str)> {
+    let bytes: [u8] = word
+    let letters: str = ""
+    let number: str = ""
+    for i in 0u64..bytes.len {
+        let digit = bytes[i] >= '0' && bytes[i] <= '9'
+        if digit { number.push_byte(bytes[i]) } else if number.len() == 0u64 { letters.push_byte(bytes[i]) } else { return .None }
+    }
+    if letters.len() == 0u64 || number.len() < 3u64 { return .None }
+    .Some((letters, number))
+}
+
+priv fn number(word: str) -> bool {
+    leading_digits(word) == word.len() && word.len() >= 3u64
+}
+
+priv fn leading_digits(word: str) -> u64 {
+    let bytes: [u8] = word
+    for i in 0u64..bytes.len {
+        if bytes[i] < '0' || bytes[i] > '9' { return i }
+    }
+    bytes.len
+}
+
+/// The ways `letters` and `digits` are found when they are one model number. The text index
+/// reads the number of `AB-1234` with its hyphen, as `-1234`.
+priv fn joined_model(letters: str, digits: str, prefix: bool) -> Vec<str> {
+    let tail: str = if prefix { ":*" } else { "" }
+    let out: Vec<str> = ["$letters & $digits$tail", "$letters$digits$tail"]
+    if number(digits) { out.push("$letters & -$digits$tail") }
+    out
+}
+
 /// One unit for each word, or for the words that together are one phrase of a list. The last word
-/// is also a prefix, since it may be half typed. Stop words ask for nothing, unless all are.
-pub fn plan(words: Vec<Word>, lists: Vec<Vec<Phrase>>) -> Plan {
+/// is also a prefix when `typing`, since it may be half typed. Stop words ask for nothing, unless all are.
+pub fn plan(words: Vec<Word>, lists: Vec<Vec<Phrase>>, typing: bool) -> Plan {
     let units: Vec<Unit> = []
     let wider = false
     let all_stop = true
@@ -115,6 +149,10 @@ pub fn plan(words: Vec<Word>, lists: Vec<Vec<Phrase>>) -> Plan {
             }
             width -= 1u64
         }
+        // A few letters and then a number, `ab 1234`, are one model number.
+        let split_model = same.len() == 0u64 && i + 1u64 < words.len() && words[i].w.len() <= 3u64
+            && !has_digit(words[i].w) && leading_digits(words[i + 1u64].w) >= 3u64
+        if split_model { end = i + 2u64 }
         let (written, _) = span(words, i, end)
         let single = end == i + 1u64
         if single && same.len() == 0u64 && words[i].stem.len() == 0u64 && !all_stop {
@@ -122,12 +160,26 @@ pub fn plan(words: Vec<Word>, lists: Vec<Vec<Phrase>>) -> Plan {
             i = end
             continue
         }
-        let last = end == words.len()
+        let last = typing && end == words.len()
         let plain: Vec<str> = [anded(written, last)]
         let stemmed: Vec<str> = [anded(written, false)]
         if single && words[i].stem.len() >= 3u64 && words[i].stem != words[i].w {
             wider = true
             plain.push(anded(words[i].stem, last))
+        }
+        if split_model {
+            wider = true
+            for way in joined_model(words[i].w, words[i + 1u64].w, last) {
+                plain.push(way.clone())
+                stemmed.push(way.clone())
+            }
+        } else if single && number(words[i].w) {
+            wider = true
+            let tail: str = if last { ":*" } else { "" }
+            plain.push("-${words[i].w}$tail")
+        } else if single && model(words[i].w) is .Some((letters, digits)) {
+            wider = true
+            for way in joined_model(letters, digits, last) { plain.push(way.clone()) }
         }
         for other in same {
             wider = true
@@ -185,7 +237,7 @@ priv fn has_digit(text: str) -> bool {
 
 /// The shop's words near enough to `typed` to be what was meant, nearest first. Short words and
 /// numbers are taken as written: a word of four letters may differ by one, but not at its start,
-/// and one of seven or more by two.
+/// and one of seven or more by two, if it starts with the same letter.
 pub fn meant(typed: str, known: Vec<Known>) -> Vec<str> {
     let out: Vec<str> = []
     let size = typed.len()
@@ -196,7 +248,9 @@ pub fn meant(typed: str, known: Vec<Known>) -> Vec<str> {
         for k in known {
             if distance(typed, k.word) != at { continue }
             let other: [u8] = k.word
-            if size == 4u64 && at > 0u64 && (other.len == 0u64 || other[0u64] != first[0u64]) { continue }
+            // A slip seldom takes the first letter with it: without this a shop's own word for
+            // something else is "meant".
+            if (size == 4u64 && at > 0u64 || at > 1u64) && (other.len == 0u64 || other[0u64] != first[0u64]) { continue }
             if k.says != typed && !out.contains(k.says) { out.push(k.says.clone()) }
         }
     }

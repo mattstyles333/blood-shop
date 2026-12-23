@@ -216,7 +216,7 @@ priv fn replaced(words: Vec<Word>, at: u64, taken: u64, by: str) -> Vec<Word> {
     out
 }
 
-/// The unit a word of the query belongs to, when it is a unit by itself.
+/// How many units find nothing.
 priv fn units_missing(found: Vec<Probe>, held: Vec<(i64, AdminCollection)>) -> u64 {
     let missing = 0u64
     for p in found {
@@ -235,7 +235,7 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
     if words.len() == 0u64 { return Search { q: q.clone(), wider: .None } }
     let shown = shown_collections(store, storefront)?
     let changed = false
-    let made = plan(words, read.lists)
+    let made = plan(words, read.lists, true)
     let (found, held) = probe(store, storefront, std.json.encode(made.units), chain, language, shown)?
     let missing = units_missing(found, held)
     // Each word that finds nothing is tried as two words run together, then as a word nearby:
@@ -244,7 +244,8 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
     let tries = 0u64
     while missing > 0u64 && at < words.len() && tries < 24u64 {
         let alone: Vec<Word> = [words[at].clone()]
-        let one = plan(alone, read.lists)
+        // Only the last word may be half typed.
+        let one = plan(alone, read.lists, at + 1u64 == words.len())
         let (alone_found, alone_held) = probe(store, storefront, std.json.encode(one.units), chain, language, shown)?
         if units_missing(alone_found, alone_held) == 0u64 {
             at += 1u64
@@ -262,7 +263,7 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
         for (taken, by) in choices {
             tries += 1u64
             let next = replaced(words, at, taken, by)
-            let tried = plan(next, read.lists)
+            let tried = plan(next, read.lists, true)
             let (next_found, next_held) = probe(store, storefront, std.json.encode(tried.units), chain, language, shown)?
             let now = units_missing(next_found, next_held)
             if now < missing {
@@ -274,7 +275,7 @@ pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Se
         }
         at += 1u64
     }
-    let last = plan(words, read.lists)
+    let last = plan(words, read.lists, true)
     let (end_found, end_held) = probe(store, storefront, std.json.encode(last.units), chain, language, shown)?
     let wider = last.wider || end_held.len() > 0u64
     for p in end_found {
