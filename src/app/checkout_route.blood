@@ -7,11 +7,19 @@ pub const CHECKOUT_BODY: u64 = 65536u64
 /// Nothing from elsewhere but the shop's pictures and fonts, and no frame around a page of ours.
 priv const POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 
-priv fn checkout_reply(move reply: checkout.Reply) -> http.Response {
+/// The policy of a checkout page: a provider whose script the page runs is let in, no other.
+priv fn policy(money: payment.Settings) -> str {
+    if payment.online_provider(money) != "revolut" || money.revolut_public_key.is_empty() { return POLICY.clone() }
+    payment.revolut_policy(POLICY, payment.revolut_mode(money.mode))
+}
+
+priv fn checkout_reply(move reply: checkout.Reply, content_policy: str) -> http.Response {
     let checkout.Reply { status, html, location, set_cookie } = move reply
-    let res = http.Response { status, content_type: "text/html; charset=utf-8", headers: "", body: http.Body.Text(move html) }
+    // `pay.js` gets JSON from the checkout's own form.
+    let kind: str = if html.starts_with("{") { "application/json" } else { "text/html; charset=utf-8" }
+    let res = http.Response { status, content_type: kind, headers: "", body: http.Body.Text(move html) }
     let res = res.with_header("Cache-Control", "no-store")
-        .with_header("Content-Security-Policy", POLICY)
+        .with_header("Content-Security-Policy", content_policy)
         .with_header("Referrer-Policy", "same-origin")
         .with_header("X-Content-Type-Options", "nosniff")
     let res = if location.len() > 0u64 { res.with_header("Location", location) } else { move res }
@@ -48,11 +56,12 @@ priv fn for_checkout(req: http.Request, routes: Vec<kit.Route>, plans: Vec<Plan>
         cookie: sent_header(req, "cookie") ?? "",
         origin: sent_header(req, "origin") ?? "",
     }
+    let content_policy: str = policy(payment.Desk.settings())
     let public_url: str = payment.Desk.settings().public_url.clone()
     let settings = checkout.Settings { secret: secret.clone(), public_url: without_slash(public_url) }
     let entry: checkout.Entry = try { checkout.enter(settings, ask)? } catch { e => return broken(e) }
     let v: checkout.Visit = match entry {
-        .Answer(reply) => return Done { res: checkout_reply(reply), store: "" },
+        .Answer(reply) => return Done { res: checkout_reply(reply, content_policy), store: "" },
         .Go(v) => v,
     }
     let store: str = v.store_id.clone()
@@ -66,7 +75,7 @@ priv fn for_checkout(req: http.Request, routes: Vec<kit.Route>, plans: Vec<Plan>
         try { .Ok(checkout.serve(settings, v, ask)?) } catch { e => .Err(e) }
     }
     match outcome {
-        .Ok(reply) => Done { res: checkout_reply(reply), store },
+        .Ok(reply) => Done { res: checkout_reply(reply, content_policy), store },
         .Err(e) => broken(e),
     }
 }
