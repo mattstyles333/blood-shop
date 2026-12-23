@@ -19,20 +19,38 @@ priv fn keep_uses(store: str, order: str, uses: Vec<rules.RuleUse>) needs { sql.
 
 /// `rules.count_uses`, then `stock.reserve`. False when a discount or a line cannot be had: the
 /// caller then rolls back, the uses counted here included.
-priv fn take_uses_and_stock(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+priv fn take_uses_and_stock(store: str, order: str) -> Vec<engine.ProblemField> needs { sql.Db } fails { sql.Error } {
     let kept = sql"select u.discount_id, u.code, u.amount from orders o,
             jsonb_to_recordset(o.rule_uses) as u(discount_id text, code text, amount bigint)
         where o.store_id = $store and o.id = $order".query_as<KeptUse>()?
     let uses: Vec<rules.RuleUse> = []
     for u in kept { uses.push(rules.RuleUse { discount_id: u.discount_id.clone(), code: u.code.clone(), amount: u.amount }) }
     let email = sql"select email::text from orders where store_id = $store and id = $order".scalar<str>()?
-    if rules.count_uses(store, order, email, uses)?.len() > 0u64 { return false }
+    let spent = rules.count_uses(store, order, email, uses)?
+    if spent.len() > 0u64 {
+        // A code is named as the shopper typed it; a discount that needs none has only its place.
+        let named: Vec<engine.ProblemField> = []
+        for u in kept {
+            if !spent.contains(u.discount_id) { continue }
+            let path: str = match u.code { .Some(code) => "discount_codes.$code", .None => "discounts" }
+            named.push(kit.field_error(path, "used_up", "This discount is used up."))
+        }
+        return named
+    }
     let lines: Vec<stock.StockLine> = []
     for l in sql"select id as order_line_id, variant_id, (quantity - cancelled_quantity)::bigint as quantity from order_line
             where store_id = $store and order_id = $order and quantity > cancelled_quantity order by id".query_as<WantedLine>()? {
         lines.push(stock.StockLine { order_line_id: l.order_line_id.clone(), variant_id: l.variant_id.clone(), quantity: l.quantity })
     }
-    stock.reserve(store, order, lines)?.len() == 0u64
+    let named: Vec<engine.ProblemField> = []
+    for short in stock.reserve(store, order, lines)? {
+        // The cart's line, which is the one the shopper can still change.
+        let line = sql"select coalesce(cart_line_id, id) from order_line where store_id = $store and id = ${short.order_line_id}".scalar<str>()?
+        let title = sql"select title from order_line where store_id = $store and id = ${short.order_line_id}".scalar<str>()?
+        let left: i64 = if short.available > 0 { short.available } else { 0 }
+        named.push(kit.field_error("lines.$line.quantity", "out_of_stock", "$title: $left left."))
+    }
+    named
 }
 
 @derive(sql.Row)
@@ -96,4 +114,11 @@ priv fn take_units_off(store: str, order: str, line: str, units: i64) -> i64 nee
         where store_id = $store and order_id = $order and id = $line".exec()?
     // The line's charge, discount and tax are shared over its units: all of them give back all.
     l.total * (l.gone + units) / l.quantity - l.total * l.gone / l.quantity
+}
+
+/// 409 `conflict`, naming each line that is short or each discount that is used up.
+priv fn short_refusal(named: Vec<engine.ProblemField>) -> http.Answered {
+    let p = kit.problem("conflict", "Not enough stock, or a discount is used up.")
+    for f in named { p.fields.push(f.clone()) }
+    http.Answered { answer: kit.problem_response(p) }
 }

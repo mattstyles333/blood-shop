@@ -241,8 +241,7 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     post.hidden.push(("return_url", v.order_url.clone()))
     if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
     // Without JavaScript only the provider's own page can take the money.
-    let by_page: bool = offers(o.payment_methods.clone(), .Page)
-    let sends: Option<(str, str)> = if by_page { Option<(str, str)>.Some(("payment_method", "page")) } else { .None }
+    let sends: Option<(str, str)> = page_field(o.payment_methods.clone()).map({ move code => ("payment_method", code.clone()) })
     out.push(form(post, "", [
         cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [cart.html.el("div", [cart.html.flag("data-widget")], [])]),
         recap(lang, order_sums(o)),
@@ -419,11 +418,11 @@ priv fn accept_form(lang: cart.words.Lang, site: Site, v: QuoteView, s: Sums) ->
     let methods: Vec<cart.types.PaymentMethod> = q.payment_methods.clone()
     let account: bool = offers(methods.clone(), .Invoice)
     let free: bool = offers(methods.clone(), .NoPayment)
-    let by_page: bool = offers(methods, .Page)
-    let code: str = if account { "invoice" } else if free { "none" } else if by_page { "page" } else { "" }
+    let page_code: Option<str> = page_field(methods)
+    let code: str = if account { "invoice" } else if free { "none" } else { page_code.clone() ?? "" }
     let sends: Option<(str, str)> = if code.is_empty() { .None } else { Option<(str, str)>.Some(("payment_method", code)) }
     let inside: Vec<cart.html.Html> = [recap(lang, s), button(Button { label: cart.words.word(lang, .QuoteAccept), sends: sends })]
-    if account && by_page { inside.push(button(Button { label: cart.words.word(lang, .PayNow), look: .Text, sends: .Some(("payment_method", "page")) })) }
+    if account && page_code is .Some(way) { inside.push(button(Button { label: cart.words.word(lang, .PayNow), look: .Text, sends: .Some(("payment_method", way.clone())) })) }
     form(accept, "", inside)
 }
 

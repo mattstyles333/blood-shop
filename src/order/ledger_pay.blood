@@ -22,7 +22,8 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
         }
     }
     keep_uses(store, order, uses)?
-    if !take_uses_and_stock(store, order)? { fail kit.refuse("conflict", "Not enough stock, or a discount is used up.") }
+    let short = take_uses_and_stock(store, order)?
+    if short.len() > 0u64 { fail short_refusal(short) }
     let due = credit.owed(store, order, o.currency)?
     if expected_due is .Some(expected) {
         if expected != due { fail kit.refuse("price_changed", "What is left to pay has changed.") }
@@ -171,7 +172,8 @@ pub fn arrived_late(store: str, order: str, o: OrderNow, payment: str, currency:
         // Credit account, then discounts, codes and stock, then the counter.
         let held: Option<credit.LockedAccount> = .None
         if spent_credit(store, order)? { held = .Some(credit.lock_order(store, order)?) }
-        if !take_uses_and_stock(store, order)? { fail kit.refuse("conflict", "Not enough stock, or a discount is used up.") }
+        let short = take_uses_and_stock(store, order)?
+        if short.len() > 0u64 { fail short_refusal(short) }
         move_to_order(store, o.cart_id, order)?
         give_number(store, order)?
         let _ = sql"update orders set status = 'confirmed', cancelled_at = null where store_id = $store and id = $order".exec()?

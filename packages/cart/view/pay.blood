@@ -48,6 +48,28 @@ priv fn code_of(code: cart.types.PaymentCode) -> str {
     }
 }
 
+/// The method paid on the provider's own page, which is what a button sends without a widget: a
+/// provider may offer its page as `card`.
+priv fn page_way(methods: Vec<cart.types.PaymentMethod>) -> Option<cart.types.PaymentCode> {
+    for m in methods {
+        if m.kind is cart.types.PaymentKind.Page { return .Some(m.code.clone()) }
+    }
+    .None
+}
+
+/// Whether the provider draws card fields into the page.
+priv fn has_fields(methods: Vec<cart.types.PaymentMethod>) -> bool {
+    for m in methods {
+        if m.code == cart.types.PaymentCode.Card && !(m.kind is cart.types.PaymentKind.Page) { return true }
+    }
+    false
+}
+
+/// What the button of an order or a quote sends, when the provider has a page of its own.
+pub fn page_field(methods: Vec<cart.types.PaymentMethod>) -> Option<str> {
+    page_way(methods).map({ move c => code_of(c) })
+}
+
 priv fn hidden(name: str, value: str) -> cart.html.Html {
     cart.html.el("input", [cart.html.attr("type", "hidden"), cart.html.attr("name", name), cart.html.attr("value", value)], [])
 }
@@ -87,16 +109,19 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
         out.push(place(lang, cart.words.word(lang, .PlaceAccount), .Invoice, .Go))
         if offers(c.payment_methods, .Card) || offers(c.payment_methods, .Page) {
             let now: str = cart.words.word(lang, .PayNow)
-            let by_page: bool = offers(c.payment_methods, .Page)
-            if by_page && offers(c.payment_methods, .Card) {
-                out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(lang, now.clone(), .Card, .Text)]))
-                out.push(cart.html.el("noscript", [], [place(lang, now, .Page, .Text)]))
+            if page_way(c.payment_methods) is .Some(page) {
+                if has_fields(c.payment_methods) {
+                    out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(lang, now.clone(), .Card, .Text)]))
+                    out.push(cart.html.el("noscript", [], [place(lang, now, page, .Text)]))
+                } else {
+                    out.push(place(lang, now, page, .Text))
+                }
             } else {
-                out.push(place(lang, now, if by_page { cart.types.PaymentCode.Page } else { cart.types.PaymentCode.Card }, .Text))
+                out.push(place(lang, now, .Card, .Text))
             }
         }
     } else {
-        let widget: bool = offers(c.payment_methods, .Card)
+        let widget: bool = has_fields(c.payment_methods)
         if widget {
             out.push(cart.html.el("noscript", [], [
                 recap(lang, cart_sums(c)),
@@ -111,7 +136,7 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
             ]))
         } else {
             out.push(recap(lang, cart_sums(c)))
-            out.push(place(lang, pay, .Page, .Go))
+            out.push(place(lang, pay, page_way(c.payment_methods) ?? .Page, .Go))
             out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .CardNext))]))
         }
     }

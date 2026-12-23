@@ -3,7 +3,7 @@ namespace order
 
 /// The order's view, for whoever `kit.need_open` lets in: the order token, its customer or a
 /// member of its company.
-pub fn read_order(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn read_order(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     try {
@@ -101,7 +101,7 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
 }
 
 /// An order as staff's writes answer with it. The route has checked the key.
-pub fn read_for_staff(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     try {
@@ -115,7 +115,7 @@ pub fn read_for_staff(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, ki
 }
 
 /// The view of an order the caller may see.
-pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
     let who = kit.Ctx.caller()
     let access = price_access_of(store, head.market_code)?
     let sees = staff || price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_))
@@ -147,12 +147,19 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     let needs: Vec<cart.types.Need> = []
     for row in need_rows(store, out.id)? { needs.push(need_of(row, steps, row.label)) }
     out.needs = move needs
+    // An order that waits for money says how it may be paid (`orders.pay`).
+    if out.status is cart.types.OrderStatus.PendingPayment && sees {
+        let methods: Vec<cart.types.PaymentMethod> = []
+        if pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
+        for m in payment.online_methods(payment.Desk.settings(), out.locale) { methods.push(m.clone()) }
+        out.payment_methods = move methods
+    }
     out
 }
 
 /// The answer of an operation that made or moved an order: the caller was let into it by the
 /// cart or order it acted on. It carries the order's token.
-pub fn order_reply(id: str) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let zone = kit.Ctx.zone()
     let order: cart.types.Order = try {
@@ -168,7 +175,7 @@ pub fn order_reply(id: str) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, 
 }
 
 /// A page of the signed-in shopper's own orders, newest first.
-pub fn my_order_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn my_order_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let customer = kit.need_customer()?
     let size = kit.page_limit(limit)
