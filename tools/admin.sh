@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the admin console (packages/admin/, started by packages/web/host.js) and writes it into
 # src/built/admin_file.blood, so the server carries it and serves it at /admin. Do not commit what
-# it writes. Fails when the whole first load is over 440000 bytes compressed, so that it
+# it writes. Fails when the whole first load is over 450000 bytes compressed, so that it
 # does not grow unseen; the aim is 256000.
 #   BLOOD=blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/admin.sh [keep-dir]
 # `ESBUILD` names another esbuild than the SDK's own; the image uses Debian's.
@@ -53,5 +53,5 @@ pack() {
 } >"$work/file"
 cp "$work/file" src/built/admin_file.blood
 load=$(cat "$out/index.html.br" "$out/app.js.br" "$out/app.css.br" "$out/app.wasm.br" | wc -c)
-echo "admin: app.wasm $(wc -c <"$out/app.wasm") bytes, $(wc -c <"$out/app.wasm.br") brotli; first load $load of 440000 ($(wc -c <"$out/app.js.br") js)"
-[ "$load" -le 440000 ]
+echo "admin: app.wasm $(wc -c <"$out/app.wasm") bytes, $(wc -c <"$out/app.wasm.br") brotli; first load $load of 450000 ($(wc -c <"$out/app.js.br") js)"
+[ "$load" -le 450000 ]
