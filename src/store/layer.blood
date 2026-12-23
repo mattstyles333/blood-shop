@@ -1,7 +1,7 @@
 /// Runs the store operations, and adds them to the server.
 namespace store
 
-priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
     provide { Api.Live } { Api.handle(mut at) }
 }
 
@@ -42,11 +42,11 @@ priv fn abilities(markets: Vec<StoreMarket>, locales: u64, trade: bool, methods:
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
     kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
 }
 
-pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
     fn store_get(country: Option<str>, locale: Option<str>) -> Store fails { http.Answered } {
         let store = kit.need_store()?
         let front = kit.need_storefront()?
@@ -85,6 +85,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sy
                 payment_methods: move methods,
                 capabilities: move capabilities,
                 notes: notes_of(store, front.id, chosen)?,
+                sends_mail: mail.Mailer.delivers(),
             }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -223,6 +224,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sy
                 if !known_timezone(zone)? { faults.push(kit.field_error("timezone", "unknown", "Use an IANA name such as Europe/London.")) }
             }
             if faults.len() > 0u64 { fail kit.invalid(faults) }
+            if input.invoices is .Some(i) { document.before_switching(store, i.enabled)? }
             save_settings(store, input)?
             kit.emit("settings.updated", "store", store, kit.empty_object())?
             let .Some(s) = find_settings(store)? else { fail kit.refuse("not_found", "This store does not exist.") }

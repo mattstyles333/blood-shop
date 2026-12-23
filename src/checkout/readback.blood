@@ -1,0 +1,79 @@
+/// The private answers of an order's lines, read back to its buyer. `orders.line_answers` decides
+/// who may see them and records the lookup; the page is never cached.
+namespace checkout
+
+@derive(std.Json)
+priv struct Answered {
+    answers: Map<str, kit.Json>,
+}
+
+/// What was answered in private, per line that has something: the line's title, then each step.
+pub fn read_back(d: Desk, o: cart.types.Order) -> Vec<(str, Vec<(str, str)>)> needs { kit.Operations } {
+    let out: Vec<(str, Vec<(str, str)>)> = []
+    let lang = cart.words.Lang.of(o.locale)
+    for l in o.lines {
+        let .Some(c) = l.configuration else { continue }
+        let any: bool = false
+        for r in c.summary {
+            if r.private && !r.deferred { any = true }
+        }
+        if !any { continue }
+        let asked: Vec<(str, str)> = [("id", o.id.clone()), ("line_id", l.id.clone())]
+        let .Some(found) = read<Answered>(call(d, "orders.line_answers", asked, "", .None)) else { continue }
+        let rows: Vec<(str, str)> = []
+        for r in c.summary {
+            if !r.private || r.deferred { continue }
+            let held: str = match found.answers.get_view(r.step) { .Some(v) => v.text.clone(), .None => continue }
+            for (name, value) in answer_rows(lang, r.label.clone(), held) { rows.push((name.clone(), value.clone())) }
+        }
+        if !rows.is_empty() { out.push((l.title.clone(), rows)) }
+    }
+    out
+}
+
+/// A power as opticians write it: signed, two decimals.
+priv fn dioptres(n: str) -> str {
+    let full: str = if !n.contains(".") {
+        "$n.00"
+    } else if n.len() >= 2u64 && n[n.len() - 2..n.len() - 1].clone() == "." {
+        "${n}0"
+    } else {
+        n.clone()
+    }
+    if full.starts_with("-") || full == "0.00" { full } else { "+$full" }
+}
+
+/// One step's answer as rows: a prescription an eye at a time, a file as received.
+priv fn answer_rows(lang: cart.words.Lang, label: str, held: str) -> Vec<(str, str)> {
+    let typed: Option<str> = try { .Some(std.json.decode<str>(held)?) } catch { _ => .None }
+    if typed is .Some(text) {
+        let shown: str = if text.starts_with("file_") { cart.words.word(lang, .AnswerFile) } else { text.clone() }
+        return [(label.clone(), shown)]
+    }
+    let form: Option<Map<str, kit.Json>> = try { .Some(std.json.decode<Map<str, kit.Json>>(held)?) } catch { _ => .None }
+    let .Some(values) = form else { return [(label.clone(), held.clone())] }
+    let rows: Vec<(str, str)> = []
+    let sides: [str; 2] = ["right", "left"]
+    for i in 0u64..2 {
+        let side: str = sides[i].clone()
+        let parts: Vec<str> = []
+        let keys: [str; 9] = ["sphere", "cylinder", "axis", "add", "prism", "base", "prism_2", "base_2", "pd"]
+        let names: [str; 9] = ["SPH", "CYL", "AXIS", "ADD", "Prism", "Base", "Prism 2", "Base 2", "PD"]
+        for k in 0u64..9 {
+            if values.get_view("${side}_${keys[k]}") is .Some(v) {
+                if v.text != "null" {
+                    let written: str = v.text.replace("\"", "")
+                    parts.push("${names[k]} ${if k < 2u64 || k == 3u64 { dioptres(written) } else { written }}")
+                }
+            }
+        }
+        if parts.is_empty() { continue }
+        let eye: str = cart.words.word(lang, if i == 0u64 { .EyeRight } else { .EyeLeft })
+        rows.push((eye, std.text.join(parts, ", ")))
+    }
+    if values.get_view("pd") is .Some(v) {
+        if v.text != "null" { rows.push(("PD", v.text.clone())) }
+    }
+    if rows.is_empty() { return [(label.clone(), held.clone())] }
+    rows
+}

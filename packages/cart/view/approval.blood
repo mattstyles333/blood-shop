@@ -23,16 +23,16 @@ pub fn waiting_list(lang: cart.words.Lang, site: Site, waiting: Vec<Waiting>) ->
     notice(.Neutral, .Some(cart.words.word(lang, .ApprovalWaiting)), inside)
 }
 
-/// Whether this shopper is the admin the cart was sent to.
-priv fn asked_of_admin(c: cart.types.Cart, over: bool) -> bool {
+/// Whether this shopper is an admin looking at someone else's waiting request.
+priv fn asked_of_admin(c: cart.types.Cart, mine: bool) -> bool {
     let .Some(company) = c.company else { return false }
     let .Some(a) = c.approval else { return false }
-    a.status == "requested" && company.role is cart.types.CompanyRole.Admin && !over
+    !mine && a.status == "requested" && company.role is cart.types.CompanyRole.Admin
 }
 
 /// Who asked and what they wrote, said above the order the admin is about to place.
-pub fn asked_by(lang: cart.words.Lang, c: cart.types.Cart, over: bool) -> Vec<cart.html.Html> {
-    if !asked_of_admin(c, over) { return [] }
+pub fn asked_by(lang: cart.words.Lang, c: cart.types.Cart, mine: bool) -> Vec<cart.html.Html> {
+    if !asked_of_admin(c, mine) { return [] }
     let .Some(a) = c.approval else { return [] }
     let said: Vec<cart.html.Html> = [para(cart.words.filled(lang, .ApprovalTheirs, [("person", a.requested_by.clone())]))]
     if a.note is .Some(note) { said.push(para(cart.words.filled(lang, .ApprovalSaid, [("note", note.clone())]))) }
@@ -40,18 +40,22 @@ pub fn asked_by(lang: cart.words.Lang, c: cart.types.Cart, over: bool) -> Vec<ca
 }
 
 /// What the pay step says about approval: the request and its answer for who asked, the way to
-/// decline for the admin who was asked. `over` is a total above this buyer's limit.
-pub fn approval_part(lang: cart.words.Lang, site: Site, c: cart.types.Cart, over: bool) -> Vec<cart.html.Html> {
+/// decline for an admin who was asked. `over` is a total above this shopper's limit, `mine` a
+/// request this shopper made.
+pub fn approval_part(lang: cart.words.Lang, site: Site, c: cart.types.Cart, over: bool, mine: bool) -> Vec<cart.html.Html> {
     let .Some(company) = c.company else { return [] }
     if company.role is cart.types.CompanyRole.Viewer { return [] }
     let state: str = match c.approval { .Some(a) => a.status.clone(), .None => "" }
     let changed: bool = match c.approval { .Some(a) => a.changed, .None => false }
     let out: Vec<cart.html.Html> = []
-    if asked_of_admin(c, over) {
-        out.push(form(site.post(site.checkout_url, "carts.decline_approval"), "", [
-            field(lang, Field { id: "message", name: "message", label: cart.words.word(lang, .ApprovalMessage), value: "", required: false }),
-            button(Button { label: cart.words.word(lang, .ApprovalDecline), look: .Quiet }),
-        ]))
+    if state == "requested" && !mine {
+        if asked_of_admin(c, mine) {
+            if over { out.push(para(cart.words.word(lang, .ApprovalOther))) }
+            out.push(form(site.post(site.checkout_url, "carts.decline_approval"), "", [
+                field(lang, Field { id: "message", name: "message", label: cart.words.word(lang, .ApprovalMessage), value: "", required: false }),
+                button(Button { label: cart.words.word(lang, .ApprovalDecline), look: .Quiet }),
+            ]))
+        }
         return out
     }
     if state == "requested" && !changed {

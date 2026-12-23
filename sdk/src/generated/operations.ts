@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -653,7 +653,7 @@ export interface Shop {
      */
     update(body: ProfileChange, options?: CallOptions): Promise<Me>;
     /**
-     * Erases the account. Orders keep what tax law needs.
+     * Erases the account. Orders keep what tax law needs; invoices and credit notes stay as issued.
      *
      * `DELETE /v1/me`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -2540,6 +2540,151 @@ export interface Shop {
      */
     size(store: string, key: string, name: string, width: number, options?: CallOptions): Promise<Response>;
   };
+  documents: {
+    /**
+     * Invoices and credit notes, newest first. Days are of the store's time zone.
+     *
+     * `GET /v1/admin/documents`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** the first day of issue, `YYYY-MM-DD`. */
+      from?: string;
+      /** the last day of issue. */
+      to?: string;
+      /** `invoice` or `credit_note`. */
+      kind?: string;
+      /** rows in a page. */
+      limit?: number;
+      /** from `page.next_cursor`. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<DocumentRowList>;
+    /**
+     * The same as a CSV file, oldest first, for a bookkeeper: amounts in major units, positive on
+     * credit notes too. Up to 50000 rows: narrow the days for more.
+     *
+     * `GET /v1/admin/documents.csv`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list_csv(query?: {
+      /** as above. */
+      from?: string;
+      /** as above. */
+      to?: string;
+      /** as above. */
+      kind?: string;
+    }, options?: CallOptions): Promise<Response>;
+    /**
+     * Issues what an order lacks: for one confirmed before invoices were switched on, which gets
+     * none by itself. Calling it again issues nothing more.
+     *
+     * `POST /v1/admin/orders/{id}/documents`. Needs the secret key.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    issue(id: string, options?: CallOptions): Promise<Issued>;
+  };
+  staff: {
+    /**
+     * Mails a 6-digit code to sign in to the admin. No link is mailed yet. The reply does not say
+     * whether the address is known. Takes no key.
+     *
+     * `POST /v1/admin/sign_in/code`. No key needed.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    request_code(body: StaffCodeInput, options?: CallOptions): Promise<CodeSent>;
+    /**
+     * Signs in with the code or the link. Takes no key.
+     *
+     * `POST /v1/admin/sign_in`. No key needed.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `code_refused` (422 Code refused). Ask for a new code.
+     * Refuses: `link_other_device` (409 Other device). Type the code, or open the link where it was asked for.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     */
+    sign_in(body: StaffSignInInput, options?: CallOptions): Promise<StaffSession>;
+    /**
+     * Who is signed in, and what they may do. Only for a session: a key has none.
+     *
+     * `GET /v1/admin/session`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    me(options?: CallOptions): Promise<StaffSessionInfo>;
+    /**
+     * Ends this session.
+     *
+     * `DELETE /v1/admin/session`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    sign_out(options?: CallOptions): Promise<void>;
+    /**
+     * The staff, by address.
+     *
+     * `GET /v1/admin/staff`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<StaffMemberList>;
+    /**
+     * Invites a member of staff, or changes their name or role; a disabled person is active
+     * again. They sign in with their own address, so no mail is sent. Only an owner, or a secret
+     * key, makes or changes an owner, nobody gives a role with scopes they lack, and the last active owner keeps the role. Idempotent.
+     *
+     * `PUT /v1/admin/staff/{email}`. Needs the secret key.
+     * @param email the address they sign in with.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     */
+    put(email: string, body: StaffMemberInput, options?: CallOptions): Promise<StaffMember>;
+    /**
+     * Stops a member of staff and ends their sessions at once. Not the last active owner.
+     * Idempotent.
+     *
+     * `POST /v1/admin/staff/{email}/disable`. Needs the secret key.
+     * @param email the address they sign in with.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     */
+    disable(email: string, options?: CallOptions): Promise<StaffMember>;
+  };
+  keys: {
+    /**
+     * The store's API keys, oldest first, the revoked ones too. Never the key itself.
+     *
+     * `GET /v1/admin/keys`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ApiKeyList>;
+    /**
+     * Makes an API key and shows it, once. Among staff only an owner makes one that holds
+     * `manage`.
+     *
+     * `POST /v1/admin/keys`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    create(body: ApiKeyInput, options?: CallOptions): Promise<NewApiKey>;
+    /**
+     * Revokes a key: every request with it is refused from now on. Idempotent.
+     *
+     * `DELETE /v1/admin/keys/{id}`. Needs the secret key.
+     * @param id the key's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    revoke(id: string, options?: CallOptions): Promise<void>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -2838,5 +2983,24 @@ export const operations: Record<string, Record<string, Operation>> = {
   media: {
     file: {"method":"GET","path":"/media/{store}/{key}/{name}","response":"raw"},
     size: {"method":"GET","path":"/media/{store}/{key}/{name}/{width}","response":"raw"},
+  },
+  documents: {
+    list: {"method":"GET","path":"/v1/admin/documents","query":true},
+    list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
+    issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},
+  },
+  staff: {
+    request_code: {"method":"POST","path":"/v1/admin/sign_in/code","body":"json"},
+    sign_in: {"method":"POST","path":"/v1/admin/sign_in","body":"json"},
+    me: {"method":"GET","path":"/v1/admin/session"},
+    sign_out: {"method":"DELETE","path":"/v1/admin/session","response":"none"},
+    list: {"method":"GET","path":"/v1/admin/staff","query":true},
+    put: {"method":"PUT","path":"/v1/admin/staff/{email}","body":"json"},
+    disable: {"method":"POST","path":"/v1/admin/staff/{email}/disable"},
+  },
+  keys: {
+    list: {"method":"GET","path":"/v1/admin/keys","query":true},
+    create: {"method":"POST","path":"/v1/admin/keys","body":"json"},
+    revoke: {"method":"DELETE","path":"/v1/admin/keys/{id}","response":"none"},
   },
 };
