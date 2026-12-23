@@ -281,6 +281,17 @@ export interface EngineRef {
   hash: string;
 }
 
+/**
+ * Both from one build of the server. A page loads `cart` when the cart is first needed, and
+ * `configure` only on a product with a configurator.
+ */
+export interface Engines {
+  /** Cart arithmetic and amounts. */
+  cart: EngineRef;
+  /** Product options and their prices. */
+  configure: EngineRef;
+}
+
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -316,8 +327,8 @@ export interface Store {
   locales: StoreLocale[];
   /** What to offer this visitor; only when `country` was sent. */
   suggested: Suggested | null;
-  /** The cart engine for the page; null while the server serves none. */
-  engine: EngineRef | null;
+  /** The engine files for the page; null while the server serves none. */
+  engine: Engines | null;
   /**
    * Payment methods the checkout offers.
    * @example ["test"]

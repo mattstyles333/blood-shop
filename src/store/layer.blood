@@ -5,6 +5,16 @@ priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql
     provide { Api.Live } { Api.handle(mut at) }
 }
 
+priv fn engine_ref(file: built.EngineFile) -> EngineRef {
+    EngineRef { url: built.engine_path(file.hash), hash: file.hash.clone() }
+}
+
+priv fn engines() -> Option<Engines> {
+    let cart: built.EngineFile = built.cart_file()
+    if !built.carried(cart) { return .None }
+    .Some(Engines { cart: engine_ref(cart), configure: engine_ref(built.configure_file()) })
+}
+
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
@@ -38,7 +48,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 markets,
                 locales,
                 suggested,
-                engine: .None,
+                engine: engines(),
                 payment_methods: [],
                 capabilities: [],
             }
