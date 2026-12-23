@@ -1,0 +1,84 @@
+/// The parts of a cart's view and writes that need no database.
+namespace cart
+
+priv fn sterling(amount: i64) -> cart.types.Money { kit.money(amount, "GBP", "en") }
+
+priv fn each(m: Option<cart.types.Money>) -> i64 {
+    match m {
+        .Some(x) => x.amount,
+        .None => -1,
+    }
+}
+
+priv fn priced_line(amount: i64) -> cart.types.PriceLine {
+    cart.types.PriceLine { id: "p", label: "x", amount: .Some(sterling(amount)), charge: .Unit, included: false }
+}
+
+test "an exempt configuration shows net amounts that still add up" {
+    let c = cart.types.Configuration {
+        complete: true, valid: true, status: .Priced,
+        unit: .Some(sterling(1000)), line_charge: .Some(sterling(120)), line_total: .Some(sterling(3120)),
+        price_lines: [priced_line(334), priced_line(333), priced_line(333)],
+    }
+    let out = net_form(move c, 200000, 3, "GBP", "en")
+    assert each(out.unit) == 833
+    assert each(out.line_charge) == 100
+    assert each(out.line_total) == 2599
+    let sum: i64 = 0
+    for p in out.price_lines { sum += each(p.amount) }
+    assert sum == 833
+}
+
+test "stock is counted per variant across lines" {
+    let held = by_variant([("a", 3), ("b", 1), ("a", 2)])
+    assert (held.lookup_str("a") ?? 0) == 5
+    assert short_of_stock(.Some(4), 5)
+    assert !short_of_stock(.Some(5), 5)
+    assert !short_of_stock(.None, 500)
+    assert room_for(.Some(5), 5, 2) == .Some(2)
+    assert room_for(.Some(4), 5, 2) == .Some(1)
+    assert room_for(.None, 5, 2) == .None
+}
+
+priv fn secret(field: str, value: str) -> files.Answer { files.Answer { field: field.clone(), value: kit.json(value.clone()) } }
+
+priv fn listed(answers: Vec<files.Answer>) -> str {
+    let parts: Vec<str> = []
+    for a in answers { parts.push("${a.field}=${a.value.text}") }
+    std.text.join(parts, ";")
+}
+
+priv fn asking() -> Option<engine.configure.Doc> {
+    try {
+        .Some(engine.configure.parse(
+            r#"{"steps":[{"id":"rx","label":"Rx","kind":"form","private":true,"may_defer":true,"fields":[{"id":"pd","label":"PD","kind":"number","min":40,"max":80}]},{"id":"note","label":"Note","kind":"text","private":true}]}"#)?)
+    } catch { _ => .None }
+}
+
+test "kept answers the product no longer asks for are dropped" {
+    assert asking() is .Some(_)
+    let kept: Vec<files.Answer> = [secret("rx", r#"{"pd":62,"gone":1}"#), secret("upload", "\"file_1\""), secret("note", "\"hello\"")]
+    assert listed(still_asked(asking(), kept)) == "rx={\"pd\":62};note=\"hello\""
+    assert listed(still_asked(asking(), [secret("rx", r#"{"gone":1}"#)])) == ""
+    assert listed(still_asked(asking(), [secret("rx", r#"{"defer":true}"#)])) == "rx={\"defer\":true}"
+    assert listed(still_asked(.None, [secret("note", "\"hello\"")])) == ""
+}
+
+priv fn completed_as(status: cart.types.CartStatus) -> str {
+    let view = cart.types.Cart {
+        id: "c", status: status, version: 1, market: "uk", currency: "GBP", locale: "en", storefront: "main",
+        marketing_consent: false, totals: cart.types.Totals {}, tax_included: true, prices_hidden: false,
+        tax_estimated: false, tax_exempt: false, total_is_partial: false, needs_confirmation: false,
+        duties_unpaid: false, use_credit: false, ready: true, expires_at: "",
+    }
+    let out = with_order(move view, .None)
+    let codes: Vec<str> = []
+    for b in out.blockers { codes.push(b.code.clone()) }
+    "${out.ready} ${std.text.join(codes, ",")}"
+}
+
+test "a cart that is not open says why" {
+    assert completed_as(.Completed) == "false cart_completed"
+    assert completed_as(.Quoted) == "false cart_quoted"
+    assert completed_as(.Expired) == "false cart_expired"
+}
