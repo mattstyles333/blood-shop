@@ -79,7 +79,7 @@ priv fn apply_company(store: str, customer: str, input: CompanyApplication) -> A
             .None => "",
         }
         // Two applications of one person at once must not make two companies.
-        let _ = sql"select id from customer where store_id = $store and id = $customer for no key update".scalar_opt<str>()?
+        kit.hold_person(store, customer)?
         if known_company(store, customer, name, vat, registration)? is .Some(found) {
             if found.status != "rejected" { return Applied.Already(found.id.clone()) }
             if found.id != held { fail kit.refuse("conflict", "The application changed meanwhile: send it again.") }
@@ -147,6 +147,15 @@ priv fn blank_if_empty(store: str, company: str) needs { sql.Db } fails { sql.Er
     let _ = sql"update address set first_name = '', last_name = '', phone = null, updated_at = now()
         where store_id = $store and company_id = $company
             and not exists (select 1 from company_member where store_id = $store and company_id = $company)".exec()?
+}
+
+/// Locks the companies of whoever has this address, in ID order. A sign-in calls it before it locks
+/// the customer row, because the cart it keeps may move to one of them.
+pub fn hold_memberships(store: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(*) from (select co.id from company co
+            join company_member cm on cm.store_id = co.store_id and cm.company_id = co.id
+            where co.store_id = $store and cm.customer_id = (select id from customer where store_id = $store and email = ${email}::citext)
+            order by co.id for no key update of co) held".scalar<i64>()?
 }
 
 /// Takes a person who is leaving out of every company, inside the caller's transaction
