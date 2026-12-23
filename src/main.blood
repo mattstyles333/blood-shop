@@ -1,7 +1,7 @@
 /// The `bloodshop` executable.
 namespace shop
 
-priv const USAGE: str = "usage: bloodshop serve | migrate | store create <handle> [--timezone <IANA name>] [--locale <tag>] | keys create <store> --kind publishable|secret [--scopes read,write,private] [--storefront <code>] | keys list <store> | keys revoke <store> <key id> | store list | purge | openapi | doctor <store> [--storefront <code>] | parts <folder> | mails <folder>"
+priv const USAGE: str = "usage: bloodshop serve | migrate | store create <handle> [--timezone <IANA name>] [--locale <tag>] | keys create <store> --kind publishable|secret [--scopes read,write,private] [--storefront <code>] | keys list <store> | keys revoke <store> <key id> | store list | purge | payments register-domain <host> | openapi | doctor <store> [--storefront <code>] | parts <folder> | mails <folder>"
 
 priv fn usable_handle(handle: str) -> bool {
     let bytes: [u8] = handle
@@ -174,8 +174,9 @@ priv fn purge(config: app.Config) needs { std.sys.Net, std.sys.Dns, std.sys.Poll
 }
 
 /// Prints what is still missing before a shop can sell.
-priv fn doctor(config: app.Config, handle: str, storefront: str) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
-    let found = app.doctor(config, handle, storefront)?
+priv fn doctor(config: app.Config, handle: str, storefront: str) needs { std.sys.Env, http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { app.Stop } {
+    let money = try { payment.load_settings()? } catch { payment.BadSettings { why } => fail app.Stop { code: 2u8, message: why } }
+    let found = app.doctor(config, money, handle, storefront)?
     let .Some(lines) = found else { fail app.Stop { code: 1u8, message: "no store has that handle, or it has no secret key with read" } }
     for line in lines {
         try { std.sys.Stdio.write_out("$line\n")? } catch {
@@ -234,8 +235,8 @@ priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, s
         write_mails(args[1u64].clone())?
         return
     }
-    // `openapi` needs no database, so it needs no settings either.
-    let config: app.Config = if command == "openapi" {
+    // `openapi` and `payments` need no database, so they need none of its settings.
+    let config: app.Config = if command == "openapi" || command == "payments" {
         app.Config { database_url: "postgres://none:none@127.0.0.1:1/none", port: 0u16, token_secret: "", migrations_dir: "", workers: 1u64, behind_proxy: false, statement_timeout_ms: 0u64, lock_timeout_ms: 0u64, idle_tx_timeout_ms: 0u64, echo_codes: false }
     } else {
         try { app.load_config()? } catch { app.BadConfig { why } => fail app.Stop { code: 2u8, message: why } }
@@ -267,6 +268,10 @@ priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, s
         "doctor" if args.len() >= 2u64 => {
             let flags = options(args, 2u64, ["--storefront"])?
             doctor(config, args[1u64], given(flags, 0u64, "main"))?
+        },
+        "payments" if args.len() == 3u64 && args[1u64] == "register-domain" => {
+            let money = try { payment.load_settings()? } catch { payment.BadSettings { why } => fail app.Stop { code: 2u8, message: why } }
+            app.register_domain(money, args[2u64])?
         },
         "openapi" if args.len() == 1u64 => {
             let pool = app.open_pool(config, 1u64)?
