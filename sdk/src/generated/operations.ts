@@ -816,7 +816,7 @@ export interface Shop {
      */
     request_return(id: string, body: ReturnInput, options?: CallOptions): Promise<Order>;
     /**
-     * Puts what can still be bought of a finished order into a new cart.
+     * Puts what can still be bought of an earlier order into a new cart; not while it awaits payment.
      *
      * `POST /v1/orders/{id}/reorder`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
