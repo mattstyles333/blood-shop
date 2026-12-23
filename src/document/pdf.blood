@@ -1,0 +1,313 @@
+/// The PDF of a sheet: A4, the two built-in Helvetica faces, nothing embedded. Those faces hold
+/// Western European letters only (WinAnsi). Other Latin letters lose their marks (`Łódź` is
+/// `Lódz`); letters of other scripts become `?`, and the document then says so. The print page
+/// shows every letter.
+namespace document
+
+/// Plain letters of U+0100 to U+017F, in order.
+pub const EXTENDED_A: str = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs"
+
+/// The WinAnsi byte of a character, or `?` when the faces do not have it.
+priv fn win(c: u32) -> u8 {
+    if c >= 32u32 && c < 127u32 { return c.to_u8() }
+    if c >= 160u32 && c < 256u32 { return c.to_u8() }
+    match c {
+        0x20ACu32 => 128u8, 0x201Au32 => 130u8, 0x201Eu32 => 132u8, 0x2026u32 => 133u8,
+        0x0160u32 => 138u8, 0x0152u32 => 140u8, 0x017Du32 => 142u8, 0x2018u32 => 145u8,
+        0x2019u32 => 146u8, 0x201Cu32 => 147u8, 0x201Du32 => 148u8, 0x2022u32 => 149u8,
+        0x2013u32 => 150u8, 0x2014u32 => 151u8, 0x0161u32 => 154u8, 0x0153u32 => 156u8,
+        0x017Eu32 => 158u8, 0x0178u32 => 159u8,
+        0x2009u32 | 0x202Fu32 | 0x2007u32 => 160u8,
+        0x2010u32 | 0x2011u32 | 0x2212u32 => 45u8,
+        0x0218u32 => 83u8, 0x0219u32 => 115u8, 0x021Au32 => 84u8, 0x021Bu32 => 116u8,
+        9u32 | 10u32 | 13u32 => 32u8,
+        _ => if c >= 256u32 && c < 384u32 { EXTENDED_A.byte((c - 256u32).to_u64()) } else { 63u8 },
+    }
+}
+
+/// A text in WinAnsi, and whether a letter was lost.
+pub fn encoded(t: str) -> (Vec<u8>, bool) {
+    let out: Vec<u8> = []
+    let lost: bool = false
+    let n: u64 = t.len()
+    let i: u64 = 0u64
+    while i < n {
+        let lead: u8 = t.byte(i)
+        let (first, more): (u32, u64) = if lead < 128u8 {
+            (lead.to_u32(), 0u64)
+        } else if lead >= 240u8 {
+            ((lead - 240u8).to_u32(), 3u64)
+        } else if lead >= 224u8 {
+            ((lead - 224u8).to_u32(), 2u64)
+        } else {
+            ((lead - 192u8).to_u32(), 1u64)
+        }
+        let c: u32 = first
+        for k in 1u64..more + 1u64 {
+            if i + k < n { c = c * 64u32 + (t.byte(i + k).to_u32() % 64u32) }
+        }
+        i += more + 1u64
+        // A combining mark has no width of its own here: its letter stays.
+        if c >= 0x300u32 && c < 0x370u32 { continue }
+        let b = win(c)
+        if b == 63u8 && c != 63u32 { lost = true }
+        out.push(b)
+    }
+    (out, lost)
+}
+
+/// Widths of the characters 32 to 126, in thousandths of the size.
+priv fn widths(bold: bool) -> Vec<i64> {
+    if bold {
+        [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+         975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+         333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584]
+    } else {
+        [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+         1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+         333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584]
+    }
+}
+
+/// The unaccented character of 192 to 255, for its width.
+priv const UNACCENTED: str = "AAAAAAWCEEEEIIIIDNOOOOOxOUUUUYPbaaaaaamceeeeiiiidnooooo+ouuuuypy"
+
+/// The width of WinAnsi text, in hundredths of a point.
+priv fn width(t: Vec<u8>, size: i64, bold: bool) -> i64 {
+    let table = widths(bold)
+    let sum: i64 = 0
+    for b in t {
+        let c: u8 = if b >= 192u8 { UNACCENTED.byte((b - 192u8).to_u64()) } else { b }
+        sum += if c >= 32u8 && c < 127u8 { table[(c - 32u8).to_u64()] } else { 556 }
+    }
+    sum * size / 10
+}
+
+/// Text in lines no wider than `most` points. A word longer than a line is cut.
+priv fn wrap(t: str, size: i64, bold: bool, most: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    let held: str = ""
+    for part in t.split(" ") {
+        let tried: str = if held == "" { part.clone() } else { "$held $part" }
+        let (bytes, _) = encoded(tried)
+        if width(bytes, size, bold) <= most * 100 {
+            held = tried
+            continue
+        }
+        if held != "" { out.push(held.clone()) }
+        held = ""
+        // Whole characters are moved, so no letter is cut in two.
+        let n: u64 = part.len()
+        let from: u64 = 0u64
+        let i: u64 = 0u64
+        while i < n {
+            let next: u64 = i + 1u64
+            while next < n && part.byte(next) >= 128u8 && part.byte(next) < 192u8 { next += 1u64 }
+            let (piece, _) = encoded(part[from..next].clone())
+            if width(piece, size, bold) > most * 100 && i > from {
+                out.push(part[from..i].clone())
+                from = i
+            }
+            i = next
+        }
+        held = part[from..n].clone()
+    }
+    if held != "" { out.push(held) }
+    out
+}
+
+/// The pages being written; `y` is the next baseline, counted from the bottom.
+priv struct Press {
+    done: Vec<std.bytes.Bytes>,
+    now: std.bytes.Bytes,
+    y: i64 = 794,
+    lost: bool = false,
+}
+
+priv const BOTTOM: i64 = 72
+priv const RIGHT: i64 = 547
+
+priv fn put(mut p: Press, x: i64, y: i64, t: str, size: i64, bold: bool) {
+    let (bytes, lost) = encoded(t)
+    if lost { p.lost = true }
+    let font: str = if bold { "F2" } else { "F1" }
+    p.now.push_str("BT /$font $size Tf $x $y Td (")
+    for b in bytes {
+        if b == 40u8 || b == 41u8 || b == 92u8 { p.now.push_bytes([92u8]) }
+        p.now.push_bytes([b])
+    }
+    p.now.push_str(") Tj ET\n")
+}
+
+/// Written so that it ends at `x`.
+priv fn put_right(mut p: Press, x: i64, y: i64, t: str, size: i64, bold: bool) {
+    let (bytes, _) = encoded(t)
+    put(mut p, x - (width(bytes, size, bold) + 50) / 100, y, t, size, bold)
+}
+
+priv fn rule(mut p: Press, y: i64) {
+    p.now.push_str("0.82 G 0.5 w 48 $y m $RIGHT $y l S 0 G\n")
+}
+
+priv fn turn(mut p: Press) {
+    let full = std.mem.replace(mut p.now, std.bytes.Bytes.new())
+    p.done.push(full)
+    p.y = 794
+}
+
+/// Room for `height` points, on a new page when this one has not got it. True when it turned.
+priv fn room(mut p: Press, height: i64) -> bool {
+    if p.y - height >= BOTTOM { return false }
+    turn(mut p)
+    true
+}
+
+/// Where each column of the lines ends; the item's starts at the margin.
+priv fn columns() -> Vec<i64> { [262, 327, 364, 428, 481, 547] }
+
+priv fn head(mut p: Press, s: Sheet) {
+    let ends = columns()
+    put(mut p, 48, p.y, s.heads[0u64], 8, true)
+    for i in 0u64..ends.len() { put_right(mut p, ends[i], p.y, s.heads[i + 1u64], 8, true) }
+    rule(mut p, p.y - 5)
+    p.y -= 18
+}
+
+/// Lines of text one under the other from the current place; the first may be bold.
+priv fn stack(mut p: Press, x: i64, lines: Vec<str>, most: i64, bold_first: bool) {
+    for i in 0u64..lines.len() {
+        let bold: bool = bold_first && i == 0u64
+        for l in wrap(lines[i], 9, bold, most) {
+            let _ = room(mut p, 12)
+            put(mut p, x, p.y, l, 9, bold)
+            p.y -= 12
+        }
+    }
+}
+
+priv fn pair(mut p: Press, label: str, value: str, bold: bool) {
+    let size: i64 = if bold { 11 } else { 9 }
+    let parts = wrap(label, size, bold, 180)
+    for i in 0u64..parts.len() {
+        put(mut p, 300, p.y, parts[i], size, bold)
+        if i == 0u64 { put_right(mut p, RIGHT, p.y, value, size, bold) }
+        p.y -= size + 4
+    }
+}
+
+priv fn body(mut p: Press, s: Sheet) {
+    put(mut p, 48, p.y, s.title, 20, true)
+    p.y -= 28
+    let top: i64 = p.y
+    stack(mut p, 48, s.seller, 240, true)
+    let left: i64 = p.y
+    p.y = top
+    let facts: Vec<str> = []
+    for (label, value) in s.facts { facts.push("$label: $value") }
+    stack(mut p, 320, facts, 227, false)
+    p.y = std.num.min(left, p.y) - 14
+    put(mut p, 48, p.y, s.buyer_label, 8, true)
+    p.y -= 13
+    stack(mut p, 48, s.buyer, 300, true)
+    p.y -= 16
+    let _ = room(mut p, 60)
+    head(mut p, s)
+    let ends = columns()
+    for r in s.rows {
+        let title = wrap(r.title, 9, false, 190)
+        let detail: Vec<str> = if r.detail == "" { [] } else { wrap(r.detail, 7, false, 190) }
+        let height: i64 = title.len().to_i64() * 12 + detail.len().to_i64() * 10 + 4
+        // A row taller than a page is let run over; any other stays in one piece.
+        if height < 600 && room(mut p, height) { head(mut p, s) }
+        for i in 0u64..r.cells.len() { put_right(mut p, ends[i], p.y, r.cells[i], 8, false) }
+        for l in title {
+            if room(mut p, 12) { head(mut p, s) }
+            put(mut p, 48, p.y, l, 9, false)
+            p.y -= 12
+        }
+        for l in detail {
+            if room(mut p, 10) { head(mut p, s) }
+            put(mut p, 48, p.y, l, 7, false)
+            p.y -= 10
+        }
+        rule(mut p, p.y + 5)
+        p.y -= 7
+    }
+    let after: i64 = (s.taxes.len() + s.totals.len() + s.payments.len()).to_i64() * 15 + 40
+    let _ = room(mut p, std.num.min(after, 600))
+    p.y -= 6
+    for i in 0u64..s.taxes.len() {
+        let _ = room(mut p, 14)
+        let row = s.taxes[i].clone()
+        put(mut p, 160, p.y, row[0u64], 8, i == 0u64)
+        put_right(mut p, 400, p.y, row[1u64], 8, i == 0u64)
+        put_right(mut p, 473, p.y, row[2u64], 8, i == 0u64)
+        put_right(mut p, RIGHT, p.y, row[3u64], 8, i == 0u64)
+        p.y -= 13
+    }
+    p.y -= 10
+    let _ = room(mut p, s.totals.len().to_i64() * 16)
+    for i in 0u64..s.totals.len() {
+        let (label, value) = s.totals[i]
+        pair(mut p, label, value, i + 1u64 == s.totals.len())
+    }
+    if s.payments.len() > 0u64 {
+        p.y -= 6
+        let _ = room(mut p, s.payments.len().to_i64() * 13 + 13)
+        put(mut p, 300, p.y, s.payments_label, 8, true)
+        p.y -= 13
+        for (label, value) in s.payments { pair(mut p, label, value, false) }
+    }
+    p.y -= 14
+    stack(mut p, 48, s.notes, 499, false)
+}
+
+/// The file. `lost_note` is written on it when a letter could not be.
+pub fn file(s: Sheet, lost_note: str) -> Vec<u8> {
+    let p = Press { done: [], now: std.bytes.Bytes.new() }
+    body(mut p, s)
+    if p.lost { stack(mut p, 48, [lost_note.clone()], 499, false) }
+    turn(mut p)
+    let total: u64 = p.done.len()
+    for i in 0u64..total {
+        let page = std.mem.replace(mut p.done[i], std.bytes.Bytes.new())
+        p.now = page
+        put(mut p, 48, 40, "${s.title} ${s.number}", 8, false)
+        put_right(mut p, RIGHT, 40, "${i + 1u64} / $total", 8, false)
+        p.done[i] = std.mem.replace(mut p.now, std.bytes.Bytes.new())
+    }
+
+    // Objects: 1 the catalog, 2 the page tree, 3 and 4 the faces, then a page and its content.
+    let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    out.push_str("%PDF-1.7\n")
+    out.push_bytes([37u8, 226u8, 227u8, 207u8, 211u8, 10u8])
+    starts.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    starts.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Count $total /Kids [")
+    for i in 0u64..total { out.push_str("${5u64 + i * 2u64} 0 R ") }
+    out.push_str("] >>\nendobj\n")
+    starts.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n")
+    starts.push(out.len())
+    out.push_str("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n")
+    for i in 0u64..total {
+        let id: u64 = 5u64 + i * 2u64
+        starts.push(out.len())
+        out.push_str("$id 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${id + 1u64} 0 R >>\nendobj\n")
+        starts.push(out.len())
+        out.push_str("${id + 1u64} 0 obj\n<< /Length ${p.done[i].len()} >>\nstream\n")
+        out.push_bytes(p.done[i].view_of())
+        out.push_str("\nendstream\nendobj\n")
+    }
+    let table: u64 = out.len()
+    let size: u64 = starts.len() + 1u64
+    out.push_str("xref\n0 $size\n0000000000 65535 f \n")
+    for at in starts {
+        let padded: str = "${10000000000u64 + at}"
+        out.push_str("${padded[1u64..11u64]} 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$table\n%%EOF\n")
+    out.into_vec()
+}

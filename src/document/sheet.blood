@@ -1,0 +1,180 @@
+/// One description of a printed document: the print page and the PDF both draw this.
+namespace document
+
+/// What a stored document says, with what was paid for it.
+pub struct Printed {
+    pub kind: str,
+    pub number: str,
+    pub issued: str,
+    pub supplied: str,
+    pub due: str,
+    pub corrects: str,
+    pub currency: str,
+    pub locale: str,
+    pub lines: Vec<Line>,
+    pub taxes: Vec<TaxSum>,
+    pub seller: PrintedSeller,
+    pub buyer: PrintedBuyer,
+    pub tax_exempt: bool = false,
+    /// How it was paid: the provider, and the amount.
+    pub paid: Vec<(str, i64)> = [],
+}
+
+/// The buyer as one document keeps it.
+@derive(std.Json)
+pub struct PrintedBuyer {
+    pub name: str = "",
+    pub email: str = "",
+    pub address: Option<cart.types.Address> = .None,
+    pub company: str = "",
+    pub vat_number: str = "",
+    pub registration_number: str = "",
+    pub po_number: str = "",
+    pub order_number: i64 = 0,
+}
+
+pub struct Row {
+    pub title: str,
+    pub detail: str = "",
+    /// Quantity, unit price, tax rate, net, tax, total.
+    pub cells: Vec<str>,
+}
+
+pub struct Sheet {
+    pub language: str,
+    pub title: str,
+    pub number: str,
+    /// The first line of each is the name.
+    pub seller: Vec<str>,
+    pub buyer_label: str,
+    pub buyer: Vec<str>,
+    pub facts: Vec<(str, str)>,
+    /// Item, then one for each cell of a row.
+    pub heads: Vec<str>,
+    pub rows: Vec<Row>,
+    /// Name and rate, net, tax, total; the first is the heading.
+    pub taxes: Vec<Vec<str>>,
+    /// The last is the one that counts.
+    pub totals: Vec<(str, str)>,
+    pub payments_label: str = "",
+    pub payments: Vec<(str, str)> = [],
+    pub notes: Vec<str> = [],
+}
+
+priv fn word(locale: str, key: str) -> str { text.say(locale, "document.$key") ?? "" }
+
+priv fn language_of(locale: str) -> str {
+    for l in text.locale_chain(locale) {
+        if l == "fr" || l == "de" || l == "en" { return l.clone() }
+    }
+    "en"
+}
+
+/// `200000` is `20%`; `55000` is `5.5%`, with a comma outside English.
+pub fn rate_text(ppm: i64, language: str) -> str {
+    let whole = ppm / 10000
+    let rest = ppm % 10000
+    if rest == 0 { return "$whole%" }
+    let digits: str = "${10000 + rest}"
+    let end: u64 = digits.len()
+    while end > 1u64 && digits.byte(end - 1u64) == 48u8 { end -= 1u64 }
+    let part: str = digits[1u64..end].clone()
+    let point: str = if language == "en" { "." } else { "," }
+    "$whole$point$part%"
+}
+
+priv fn address_lines(a: cart.types.Address) -> Vec<str> {
+    let town: str = if a.postcode is .Some(p) { "${a.city} $p" } else { a.city.clone() }
+    let out: Vec<str> = [a.line1.clone()]
+    if a.line2 is .Some(l) { if l != "" { out.push(l.clone()) } }
+    out.push(town)
+    if a.r#region is .Some(r) { if r != "" { out.push(r.clone()) } }
+    out.push(a.country.clone())
+    out
+}
+
+priv fn filled(mut out: Vec<(str, str)>, label: str, value: str) {
+    if value != "" { out.push((label.clone(), value.clone())) }
+}
+
+pub fn sheet(p: Printed) -> Sheet {
+    let locale: str = p.locale.clone()
+    let language = language_of(locale)
+    let lang = cart.words.Lang.of(locale)
+    let credit: bool = p.kind == "credit_note"
+    let currency: str = p.currency.clone()
+    let seller: Vec<str> = [p.seller.name.clone()]
+    for l in p.seller.address.split("\n") {
+        if l.len() > 0u64 { seller.push(l.clone()) }
+    }
+    if p.seller.vat_number != "" { seller.push("${word(locale, "vat_number")}: ${p.seller.vat_number}") }
+    if p.seller.registration_number != "" { seller.push("${word(locale, "registration_number")}: ${p.seller.registration_number}") }
+
+    let b = p.buyer
+    let buyer: Vec<str> = []
+    if b.company != "" { buyer.push(b.company.clone()) }
+    if b.name != "" { buyer.push(b.name.clone()) }
+    if b.address is .Some(a) {
+        for l in address_lines(a) { buyer.push(l.clone()) }
+    }
+    if b.email != "" { buyer.push(b.email.clone()) }
+    if b.vat_number != "" { buyer.push("${word(locale, "vat_number")}: ${b.vat_number}") }
+    if b.registration_number != "" { buyer.push("${word(locale, "registration_number")}: ${b.registration_number}") }
+
+    let facts: Vec<(str, str)> = []
+    filled(mut facts, word(locale, "number"), p.number)
+    filled(mut facts, word(locale, "issued"), cart.words.date(lang, p.issued, .None))
+    if cart.words.date(lang, p.supplied, .None) != cart.words.date(lang, p.issued, .None) { filled(mut facts, word(locale, "supplied"), cart.words.date(lang, p.supplied, .None)) }
+    if b.order_number > 0 { filled(mut facts, word(locale, "order"), "${b.order_number}") }
+    filled(mut facts, word(locale, "po_number"), b.po_number)
+    if p.due != "" { filled(mut facts, word(locale, "due"), cart.words.date(lang, p.due, .None)) }
+    filled(mut facts, word(locale, "corrects"), p.corrects)
+
+    let rows: Vec<Row> = []
+    for l in p.lines {
+        let title: str = if l.kind == "delivery" {
+            word(locale, "delivery")
+        } else if l.kind == "adjustment" {
+            word(locale, "adjustment")
+        } else {
+            l.title.clone()
+        }
+        let detail: str = if l.sku is .Some(s) { s.clone() } else { "" }
+        if l.discount > 0 {
+            let said: str = "${word(locale, "discount_included")} ${engine.money_display(l.discount, currency, locale)}"
+            detail = if detail == "" { said } else { "$detail · $said" }
+        }
+        let units: bool = l.quantity > 0
+        let unit: str = if units { engine.money_display((l.net * 2 + l.quantity) / (l.quantity * 2), currency, locale) } else { "" }
+        let count: str = if units { "${l.quantity}" } else { "" }
+        rows.push(Row { title, detail, cells: [count, unit, rate_text(l.rate_ppm, language), engine.money_display(l.net, currency, locale), engine.money_display(l.tax, currency, locale), engine.money_display(l.gross, currency, locale)] })
+    }
+
+    let taxes: Vec<Vec<str>> = [[word(locale, "tax_summary"), word(locale, "net"), word(locale, "tax"), word(locale, "total")]]
+    for t in p.taxes {
+        taxes.push(["${t.name} ${rate_text(t.rate_ppm, language)}", engine.money_display(t.net, currency, locale), engine.money_display(t.tax, currency, locale), engine.money_display(t.gross, currency, locale)])
+    }
+    let sum = sums(p.lines)
+    let totals: Vec<(str, str)> = [
+        (word(locale, "net"), engine.money_display(sum.net, currency, locale)),
+        (word(locale, "tax"), engine.money_display(sum.tax, currency, locale)),
+        (word(locale, if credit { "total_credited" } else { "total" }), engine.money_display(sum.gross, currency, locale)),
+    ]
+    let payments: Vec<(str, str)> = []
+    for (provider, amount) in p.paid {
+        let key: str = if provider == "store_credit" { "store_credit" } else if provider == "manual" { "paid_manual" } else { "paid_online" }
+        payments.push((word(locale, key), engine.money_display(amount, currency, locale)))
+    }
+    let notes: Vec<str> = []
+    if p.tax_exempt { notes.push(word(locale, "tax_exempt")) }
+    if !credit && p.seller.terms != "" { notes.push(p.seller.terms.clone()) }
+    if p.seller.note != "" { notes.push(p.seller.note.clone()) }
+
+    Sheet {
+        language, title: word(locale, if credit { "credit_note" } else { "invoice" }), number: p.number.clone(),
+        seller, buyer_label: word(locale, if credit { "credit_to" } else { "bill_to" }), buyer, facts,
+        heads: [word(locale, "item"), word(locale, "quantity"), word(locale, "unit_net"), word(locale, "rate"),
+            word(locale, "net"), word(locale, "tax"), word(locale, "total")],
+        rows, taxes, totals, payments_label: word(locale, "paid_by"), payments, notes,
+    }
+}
