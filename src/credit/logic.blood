@@ -34,9 +34,51 @@ pub fn fits(amount: i64, limit: i64) -> bool {
     amount > 0 && amount <= limit
 }
 
-/// The `credit_note` to write with one part of a refund: its amount less any overpayment, which is
-/// money held above what is charged. `owed` is read before that part's `refund` entry.
-pub fn note_due(owed: i64, amount: i64) -> i64 {
-    let over: i64 = if owed < 0 { 0 - owed } else { 0 }
-    if over >= amount { 0 } else { amount - over }
+/// What `payment_status` is worked out from: the ledger after a write.
+pub struct Standing {
+    /// Ordered on account and not cancelled.
+    pub on_terms: bool,
+    pub cancelled: bool,
+    /// A charge entry is written.
+    pub charged: bool,
+    /// `owed` in the order's currency.
+    pub owed: i64,
+    /// Late money is left.
+    pub late: bool,
+    /// In some currency, payments are more than `done` refunds.
+    pub kept: bool,
+    /// Some refund that is `done` or `failed` carries a note.
+    pub noted_refund: bool,
+    /// Some refund is `done`.
+    pub done_refund: bool,
+    /// Money had come in.
+    pub had_money: bool,
+    /// A credit note was written.
+    pub noted: bool,
+}
+
+/// The order's `payment_status`: the first line that holds.
+pub fn payment_status_of(s: Standing) -> str {
+    if s.on_terms && (s.owed > 0 || s.late) { return "on_account" }
+    if !s.cancelled && (!s.charged || s.owed > 0) { return "unpaid" }
+    if s.kept {
+        // The money of a noted refund that failed goes back by a second one, which has no note.
+        let part: bool = s.done_refund && (s.cancelled || s.noted_refund)
+        return if part { "part_refunded" } else { "paid" }
+    }
+    if s.had_money || (!s.cancelled && s.noted) { return "refunded" }
+    if s.cancelled { "unpaid" } else { "paid" }
+}
+
+/// What a refund of `amount` notes as less to pay, or none when it is refused. `purpose` is the
+/// request's `for`; `excess` what the shop owes and has not sent; `charge_left` the charges less
+/// the notes, 0 in a currency that is not the order's. `goods` is all note, `payment` none, and
+/// without either the excess goes first.
+pub fn refund_note(purpose: str, amount: i64, excess: i64, charge_left: i64, on_terms: bool) -> Option<i64> {
+    if amount <= 0 { return .None }
+    if purpose == "payment" {
+        return if on_terms || amount <= excess { .Some(0) } else { .None }
+    }
+    let note: i64 = if purpose == "goods" { amount } else { amount - std.num.min(amount, excess) }
+    if note > std.num.max(charge_left, 0) { .None } else { .Some(note) }
 }

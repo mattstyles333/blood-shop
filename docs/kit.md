@@ -900,8 +900,9 @@ webhook's retries would fail the same way for ever. What these functions do in i
   a deadlock or serialisation error. That way is `rollback to savepoint`, which undoes uses, stock
   and the number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
   cancelled order.
-- Then `hold = late_payment` where no hold is set (one that is set stays), event `payment.late`, the
-  order number (provider money is recorded) and commit.
+- Then the payment is marked `late` (`payment.late`), `hold = late_payment` where no hold is set
+  (one that is set stays), event `payment.late`, the order number (provider money is recorded) and
+  commit.
 - **The same for every payment that may not revive its order at all**: cancelled by staff or the
   shopper, cart changed since, quote gone, the cart has another order by now, or a second capture on
   a confirmed order (which keeps its status). It never returns silently.
