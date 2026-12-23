@@ -1386,7 +1386,10 @@ export interface Product {
   /** Cannot be bought without those choices. */
   requires_configuration: boolean;
   intake_required: boolean;
-  /** The shop's notes for `product` (`products.get` only). */
+  /**
+   * The shop's notes for `product` (`products.get` only).
+   * @example [{"key":"post_in","place":"product","title":null,"text":"Pack it well.","html":"<p>Pack it well.</p>","tone":"plain"}]
+   */
   notes: ShopNote[];
 }
 
