@@ -679,3 +679,48 @@ pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart
 pub fn entered_rows(store: str, line_id: str, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx } fails { sql.Error } {
     configurator.with_rows(store, line_id, false, move found)?
 }
+
+/// Where the cart shops and with what prices.
+pub struct Shelf {
+    storefront_id: str,
+    market_id: str,
+    currency: str,
+    base_currency: str,
+    tax_inclusive: bool,
+    company_id: Option<str>,
+}
+
+pub fn shelf_of(head: HeadRow) -> Shelf {
+    Shelf {
+        storefront_id: head.storefront_id.clone(), market_id: head.market_id.clone(), currency: head.currency.clone(),
+        base_currency: head.base_currency.clone(), tax_inclusive: head.tax_inclusive, company_id: head.company_id.clone(),
+    }
+}
+
+/// Fills `goes_with` when asked for.
+pub fn suggested(mut view: cart.types.Cart, shelf: Shelf, include: Option<str>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if !wants(include, "goes_with") { return }
+    let store = kit.need_store()?
+    let now = kit.Ctx.caller().now.clone()
+    try {
+        let ids: Vec<str> = []
+        for row in catalog.goes_with_ids(store, shelf.storefront_id, view.id)? { ids.push(row.id.clone()) }
+        let at = price.Context {
+            store_id: store.clone(), market_id: shelf.market_id.clone(), currency: shelf.currency.clone(),
+            base_currency: shelf.base_currency.clone(), tax_inclusive: shelf.tax_inclusive, company: shelf.company_id.clone(),
+            sees: !view.prices_hidden, locale: view.locale.clone(), now,
+        }
+        for card in catalog.cards_of(store, at, view.locale, ids)? {
+            let image: Option<str> = match card.image {
+                .Some(media) => .Some(media.url.clone()),
+                .None => .None,
+            }
+            view.goes_with.push(cart.types.Suggestion {
+                handle: card.handle.clone(), title: card.title.clone(), image, price: card.price.unit.clone(),
+                from: card.price.status == kit.PriceStatus.From,
+            })
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
