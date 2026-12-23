@@ -1,11 +1,20 @@
 /// Form rules, and which steps still need an answer.
 namespace engine.configure
 
+/// True when the product asks for the PD this form leaves optional.
+pub fn pd_required(step: Step, limits: engine.ConfiguratorLimits) -> bool {
+    if step.pd_needed.is_none() { return false }
+    match limits.fields.get_view("${step.id}.pd") {
+        .Some(limit) => limit.required,
+        .None => false,
+    }
+}
+
 /// True when the step must have an answer.
-pub fn needs_answer(step: Step) -> bool {
-    if step.required || (step.kind == .MultiChoice && step.min > 0) { return true }
+pub fn needs_answer(step: Step, limits: engine.ConfiguratorLimits) -> bool {
+    if step.required || (step.kind == .MultiChoice && step.min > 0) || pd_required(step, limits) { return true }
     for field in step.fields {
-        if field.required { return true }
+        if field_required(step, field, limits) { return true }
     }
     false
 }
@@ -21,41 +30,124 @@ pub fn mark_off_side(mut c: Checked, doc: Doc, step: Step) {
     }
 }
 
-/// True when a shown step with no answer leaves the configuration incomplete. A form does when it
+/// Whether a shown step with no answer leaves the configuration incomplete. A form does when it
 /// is required, has a required field for a side in the job, or has an error rule that an empty
-/// form would break, so leaving it out is never better than sending `{}`.
-pub fn still_needed(mut c: Checked, step: Step, facts: engine.ProductFacts) -> bool {
-    if step.kind != .Form { return needs_answer(step) }
-    if step.required { return true }
+/// form would break, so leaving it out is never better than sending `{}`. `Unknown` when a value
+/// still to come decides whether such a rule is broken.
+pub fn still_needed(
+    mut c: Checked, step: Step, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+) -> Truth {
+    if step.kind != .Form { return Truth.of(needs_answer(step, limits)) }
+    if step.required || pd_required(step, limits) { return .True }
     for field in step.fields {
-        if field.required && !holds(c.known.off_side, "${step.id}.${field.id}") { return true }
+        if field_required(step, field, limits) && !holds(c.known.off_side, "${step.id}.${field.id}") { return .True }
     }
     let nothing: Map<str, FieldValue> = Map.new()
     c.known.answers.insert(step.id.clone(), .Filled(nothing))
+    rules_hold(step, c.known, facts).negate()
+}
+
+/// Whether the error rules of a form hold for the answer `known` has for it: `False` when one is
+/// broken now, `Unknown` when a value still to come may break one.
+pub fn rules_hold(step: Step, known: Known, facts: engine.ProductFacts) -> Truth {
+    let held: Truth = .True
     for rule in step.rules {
-        if rule.warning || guard(rule.when, c.known, facts) != .True { continue }
-        if eval(rule.require.expr, c.known, facts, .Requirement) == .False { return true }
+        if rule.warning { continue }
+        let applies: Truth = match rule.when {
+            .Some(when) => eval(when.expr, known, facts, .Awaiting),
+            .None => .True,
+        }
+        // A blank in an empty form is unknown too, but breaks nothing: only a value to come does.
+        if applies == .Unknown && !waits_for(rule.when, known) { continue }
+        if applies != .True && applies != .Unknown { continue }
+        let met: Truth = eval(rule.require.expr, known, facts, .Requirement)
+        if applies == .True && met == .False { return .False }
+        if met == .False || (met == .Unknown && reads_to_come(rule.require.expr, known)) { held = .Unknown }
     }
+    held
+}
+
+/// True when the condition reads a step whose answer is still to come.
+priv fn waits_for(cond: Option<Cond>, known: Known) -> bool {
+    match cond {
+        .Some(c) => reads_to_come(c.expr, known),
+        .None => false,
+    }
+}
+
+priv fn to_come(known: Known, step: str) -> bool {
+    match known.answers.get_view(step) {
+        .Some(answer) => answer is .Deferred || answer is .Pending,
+        .None => false,
+    }
+}
+
+priv fn operand_to_come(x: Operand, known: Known) -> bool {
+    let paths: Vec<Path> = match x {
+        .Number(_) => return false,
+        .Sum(terms) => terms,
+        .AbsDiff(terms) => terms,
+    }
+    for p in paths { if to_come(known, p.step) { return true } }
     false
 }
 
-pub fn check_rules(mut c: Checked, step: Step, path: str, facts: engine.ProductFacts, reading: Reading) {
-    for rule in step.rules {
-        if rule.when is .Some(when) {
-            if eval(when.expr, c.known, facts, reading) != .True { continue }
-        }
-        // A rule about a field of a side that is not in the job does not apply.
-        if eval(rule.require.expr, c.known, facts, .Requirement) != .False { continue }
-        let field: str = match rule.require.expr {
-            .Present { step, field } => if field.is_empty() { "answers.$step" } else { "answers.$step.$field" },
-            _ => path.clone(),
-        }
-        if rule.warning {
-            note(mut c, "warning", rule.message, field)
-        } else {
-            refuse(mut c, "rule_failed", rule.message, field)
-        }
+priv fn reads_to_come(e: Expr, known: Known) -> bool {
+    match e {
+        .Chosen { step, .. } => to_come(known, step),
+        .Answered(step) => to_come(known, step),
+        .Product { .. } => false,
+        .Present { step, .. } => to_come(known, step),
+        .Gte { step, .. } => to_come(known, step),
+        .Lte { step, .. } => to_come(known, step),
+        .Compare { left, right, .. } => operand_to_come(left, known) || operand_to_come(right, known),
+        .All(parts) => {
+            for p in parts { if reads_to_come(p, known) { return true } }
+            false
+        },
+        .Any(parts) => {
+            for p in parts { if reads_to_come(p, known) { return true } }
+            false
+        },
+        .Not(parts) => reads_to_come(parts[0], known),
     }
+}
+
+pub fn check_rules(
+    mut c: Checked, step: Step, path: str, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+) {
+    for rule in step.rules { check_rule(mut c, rule, path, facts) }
+    if pd_required(step, limits) {
+        if step.pd_needed is .Some(rule) { check_rule(mut c, rule, path, facts) }
+    }
+}
+
+priv fn check_rule(mut c: Checked, rule: Rule, path: str, facts: engine.ProductFacts) {
+    if reads_refused(rule.require.expr, c.known.refused) { return }
+    if rule.when is .Some(when) {
+        if reads_refused(when.expr, c.known.refused) || eval(when.expr, c.known, facts, .Awaiting) != .True { return }
+    }
+    // A rule about a field of a side that is not in the job does not apply.
+    if eval(rule.require.expr, c.known, facts, .Requirement) != .False { return }
+    let field: str = match rule.require.expr {
+        .Present { step, field } => if field.is_empty() { "answers.$step" } else { "answers.$step.$field" },
+        _ => path.clone(),
+    }
+    if rule.warning {
+        note(mut c, "warning", rule.message, field)
+    } else {
+        refuse(mut c, "rule_failed", rule.message, field)
+    }
+}
+
+priv fn operand_within(x: Operand, step: str) -> bool {
+    let paths: Vec<Path> = match x {
+        .Number(_) => return true,
+        .Sum(terms) => terms,
+        .AbsDiff(terms) => terms,
+    }
+    for p in paths { if p.step != step { return false } }
+    true
 }
 
 /// True when the condition reads nothing but the fields of `step`.
@@ -64,6 +156,7 @@ priv fn reads_only(e: Expr, step: str) -> bool {
         .Present { step: at, .. } => at == step,
         .Gte { step: at, .. } => at == step,
         .Lte { step: at, .. } => at == step,
+        .Compare { left, right, .. } => operand_within(left, step) && operand_within(right, step),
         .All(parts) => {
             for p in parts { if !reads_only(p, step) { return false } }
             true
@@ -79,7 +172,11 @@ priv fn reads_only(e: Expr, step: str) -> bool {
 
 /// True when an empty form breaks the rule in a job without the `off` side, if one is named.
 priv fn empty_breaks(step: Step, rule: Rule, off: Option<Side>, facts: engine.ProductFacts) -> bool {
-    let known: Known = Known { answers: Map.new(), off_side: [] }
+    let known: Known = Known { answers: Map.new(), off_side: [], refused: [], blank_zero: [], left_out: [] }
+    // Reached only when no field is required.
+    for field in step.fields {
+        if field.blank_zero { known.blank_zero.push("${step.id}.${field.id}") }
+    }
     let nothing: Map<str, FieldValue> = Map.new()
     known.answers.insert(step.id.clone(), .Filled(nothing))
     for field in step.fields {
@@ -95,8 +192,10 @@ priv fn empty_breaks(step: Step, rule: Rule, off: Option<Side>, facts: engine.Pr
 /// True when whatever the other answers, leaving the step out is incomplete: it needs an answer,
 /// or an unconditional error rule about its own fields fails on an empty form. When the document
 /// has `sides`, a job for either side alone must each break some rule.
-pub fn always_needed(step: Step, sided: bool, facts: engine.ProductFacts) -> bool {
-    if needs_answer(step) { return true }
+pub fn always_needed(
+    step: Step, sided: bool, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
+) -> bool {
+    if needs_answer(step, limits) { return true }
     // Each side may be broken by a rule of its own.
     let left: bool = false
     let right: bool = false
