@@ -142,6 +142,14 @@ priv fn document_warnings(store: str, id: str, doc: engine.configure.Doc, mut wa
     for w in engine.configure.deferred_reads(doc) {
         warnings.push(ConfiguratorWarning { path: "doc.${w.path}", code: w.code.clone(), message: DEFERRED_ADVICE })
     }
+    for i in 0u64..doc.steps.len() {
+        if doc.steps[i].optical && !doc.steps[i].private {
+            warnings.push(ConfiguratorWarning {
+                path: "doc.steps[$i].private", code: "prescription_not_private",
+                message: "A prescription form without \"private\": true is repeated back and kept with the line.",
+            })
+        }
+    }
     for p in narrowing_products(store, id)? {
         if warnings.len() >= 200u64 { break }
         let faults: Vec<engine.ProblemField> = try {
@@ -261,6 +269,10 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         let doc = compact(input.doc)?
         if doc.len() > engine.configure.MAX_DOC_BYTES { fail too_large(doc.len().to_i64()) }
+        // Postgres keeps no NUL. Escaped backslashes go first, so that text about one passes.
+        if doc.replace("\\\\", "").contains("\\u0000") {
+            fail kit.invalid([kit.field_error("doc", "invalid", "Text may not hold the character U+0000.")])
+        }
         let parsed: engine.configure.Doc = try { engine.configure.parse(doc)? } catch {
             engine.configure.DocFault { faults } => fail kit.invalid(in_doc(faults)),
         }

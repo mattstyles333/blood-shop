@@ -1833,7 +1833,7 @@ export interface Configurator {
    * @example "2026-12-23T10:00:00Z"
    */
   updated_at: DateTime;
-  /** Filled by `PUT` and `GET`. */
+  /** Filled by `PUT`; empty elsewhere. */
   warnings: ConfiguratorWarning[];
 }
 
