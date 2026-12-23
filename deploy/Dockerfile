@@ -32,6 +32,10 @@ RUN ESBUILD=esbuild BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-
 RUN /opt/blood/blood build shop.main -o /out/bloodshop
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+LABEL org.opencontainers.image.title="Blood Shop" org.opencontainers.image.licenses="MIT" \
+    org.opencontainers.image.source="https://github.com/mattstyles333/Bloodshop"
+COPY LICENSE NOTICE /app/
+COPY licenses /app/licenses
 COPY --from=build /out/bloodshop /app/bloodshop
 COPY migrations /app/migrations
 COPY --chmod=755 deploy/shop.sh /app/shop

@@ -302,6 +302,38 @@ priv fn stale_answers(faults: Vec<engine.ProblemField>) -> http.Answered {
     http.Answered { answer: kit.problem_response(p) }
 }
 
+/// What a wallet hands over once the shopper authorised (contract section 18, path 1).
+@derive(std.Json, kit.Shape)
+pub struct ExpressAnswer {
+    @kit.Shape(example: "ada@example.com")
+    pub email: str,
+    /// Never required from a wallet.
+    pub phone: Option<str> = .None,
+    pub shipping_address: cart.types.Address,
+    /// Kept as it came.
+    pub billing_address: Option<cart.types.Address> = .None,
+    /// A `shipping_options[].code` of the quote the sheet showed.
+    pub shipping_option: str,
+}
+
+/// Writes what a wallet handed over into the cart, inside checkout's transaction, so that a
+/// refusal after it leaves nothing. Region names become codes.
+pub fn take_express(id: str, locale: str, sent: ExpressAnswer) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let store = kit.need_store()?
+    if !email_ok(sent.email) { fail kit.invalid([kit.field_error("express.email", "invalid", "Enter a complete email address.")]) }
+    if (sent.phone ?? "").len() > 50u64 { fail kit.invalid([kit.field_error("express.phone", "too_long", "Use at most 50 characters.")]) }
+    if sent.shipping_option.len() > 100u64 { fail kit.invalid([kit.field_error("express.shipping_option", "unknown", "No delivery option of this cart has this code.")]) }
+    let shipping: cart.types.Address = sent.shipping_address.clone()
+    if shipping.r#region is .Some(named) { shipping.r#region = Option<str>.Some(cart.address.region_code(shipping.country, named)) }
+    let address = address_text(.Some(shipping), "express.shipping_address", locale)?
+    let billing: Option<str> = match sent.billing_address {
+        .Some(a) => .Some(std.json.encode(a)),
+        .None => .None,
+    }
+    if (billing ?? "").len() > 4000u64 { fail kit.invalid([kit.field_error("express.billing_address", "too_long", "This address is too long.")]) }
+    write_express(store, id, sent.email, sent.phone, sent.shipping_address.first_name, sent.shipping_address.last_name, address, billing, sent.shipping_option)?
+}
+
 pub fn address_text(a: Option<cart.types.Address>, field: str, locale: str) -> Option<str> fails { http.Answered } {
     let .Some(sent) = a else { return .None }
     // Stored with the postcode's one written form, which zones and the order read.
