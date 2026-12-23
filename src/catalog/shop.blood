@@ -162,7 +162,7 @@ priv fn facet_views(store: str, counted: Vec<Counted>, locale: str) -> Vec<Facet
 
 /// The page of products that `ask` names.
 pub fn product_page(store: str, storefront: str, at: price.Context, locale: str, ask: Ask, limit: u64) -> ProductList needs { sql.Db } fails { sql.Error } {
-    let sort = ask.sort.clone()
+    let scope = cursor_scope(ask.sort, at.market_id, at.currency, locale)
     let wants_facets = ask.facets
     let found = list_products(store, storefront, at, ask)?
     let listed: Listed = try { std.json.decode<Listed>(found)? } catch { _ => fail sql.Error.Decode }
@@ -172,7 +172,7 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
     for i in 0u64..listed.rows.len() {
         if i >= limit { break }
         ids.push(listed.rows[i].id.clone())
-        last = "$sort\n${listed.rows[i].key}\n${listed.rows[i].id}"
+        last = "$scope\n${listed.rows[i].key}\n${listed.rows[i].id}"
     }
     let next: Option<str> = .None
     if more { next = .Some(cursor_of(last)) }
@@ -208,6 +208,7 @@ pub fn collection_views(store: str, storefront: str, locale: str) -> Vec<Collect
     let ids: Vec<str> = []
     for c in held { ids.push(c.id.clone()) }
     let words = text.overlay(store, text.Kind.Collection, ids, locale)?
+    let held_words = text.Texts { by_field: words.by_field.clone() }
     let shown: Map<str, bool> = Map.new()
     for c in held { shown.insert(c.handle.clone(), true) }
     let out: Vec<Collection> = []
@@ -226,8 +227,8 @@ pub fn collection_views(store: str, storefront: str, locale: str) -> Vec<Collect
             handle: c.handle.clone(),
             title: words.pick(c.id, "title", c.title),
             description: words.pick(c.id, "description", c.description),
-            content: c.content.clone(),
-            seo: c.seo.clone(),
+            content: translated_object(held_words, c.id, "content", c.content),
+            seo: translated_object(held_words, c.id, "seo", c.seo),
             media: c.media.clone(),
             parent,
             position: c.position,

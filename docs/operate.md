@@ -214,13 +214,36 @@ itself, says so and exits with status 1. Migrations already applied stay applied
 was already unhealthy before the upgrade, the only earlier image may be older than that one: then
 it changes nothing more and prints the command for you to decide.
 
-**Migration 0029** keeps the stored "from" prices and works them all out again, which on a large
-shop takes many minutes. The migration
-itself took 4 s for 20,000 products with 50 books. Until a product is done, lists show the price from before the upgrade.
-Archiving or deleting a list, or changing its dates, audience or market, in that time makes the
-products of that market not yet done read as unpriced in lists until they are. If the server is put
-back to the release before it, that release works the prices out too, but what a price write of
-more than 2,000 products made while it runs changes is worked out only after upgrading again.
+**One upgrade that brings `0022` and `0029` together** goes in this order, with the old server
+serving until step 3:
+
+1. `0022_catalog_speed.sql`: **catalogue writes answer 503**: products, variants, imports, and so do
+   new reviews, new members of a collection and changes to the store's settings, which refer to
+   these tables. Reads, carts, orders and stock go on. Allow about 15 to 50 seconds per 10,000
+   products, by how busy the host is. It gives up when a catalogue write that was under way does not
+   finish within 5 seconds.
+2. `0029_price_settle_later.sql`: product lists and price writes wait, for about 4 s on 20,000
+   products with 50 price books. It too gives up after 5 s of waiting.
+3. The new server replaces the old one and works every "from" price out again, which on a large shop
+   takes many minutes.
+
+When a migration gives up, nothing of that file is changed: run the upgrade again, at a quieter
+moment.
+
+**While `0029`'s prices are worked out**, lists show the price from before the upgrade. Archiving or
+deleting a list, or changing its dates, audience or market, makes the products of that market not
+yet done read as unpriced in lists until they are.
+
+**After a rollback** over `0029`, the release before works out the products still waiting, which for
+a large shop takes as long as the upgrade did or longer; meanwhile lists show the price from before.
+A list change there has the same effect as above. Two things that release cannot do, because only
+the newer one reads the mark they leave, both until you upgrade again: what a price write of more
+than 2,000 products changes is not worked out; and if the newer release had finished its prices,
+archiving or ending a list that prices more than 2,000 products leaves those products unpriced in
+lists.
+
+If you write the catalogue by SQL, lock the products first, in ID order (`select … for no key
+update`), then write their variants; a bulk update that does not can deadlock with a product `PUT`.
 
 **Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
 migrates. `start.sh` refuses to run while the server is up for this reason.
