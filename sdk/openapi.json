@@ -21025,6 +21025,102 @@
     }
    }
   },
+  "/v1/orders/{id}/lines/{line_id}/answers": {
+   "get": {
+    "x-problem-codes": [
+     "not_found",
+     "sign_in_required",
+     "forbidden"
+    ],
+    "security": [
+     {
+      "publishableKey": [],
+      "orderToken": []
+     },
+     {
+      "secretKey": [],
+      "orderToken": []
+     },
+     {
+      "publishableKey": [],
+      "customerToken": []
+     },
+     {
+      "secretKey": [],
+      "customerToken": []
+     }
+    ],
+    "operationId": "orders.line_answers",
+    "summary": "Everything entered for a line, private values included: for the holder of the order token,",
+    "description": "Everything entered for a line, private values included: for the holder of the order token,\nthe signed-in owner and members of its company who may order. The read is recorded.",
+    "tags": [
+     "orders"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the order."
+     },
+     {
+      "name": "line_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the line."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LineAnswers"
+        },
+        "example": {
+         "line_id": "line_01j9z3k4m5n6p7q8r9s0t1v2w3",
+         "answers": {
+          "rx": {
+           "right": {
+            "sphere": -125
+           }
+          }
+         },
+         "purged": "rx"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/orders/{id}/reorder": {
    "post": {
     "x-problem-codes": [
@@ -37094,6 +37190,28 @@
      "right"
     ]
    },
+   "AskedBy": {
+    "type": "object",
+    "description": "Another step already asks this: ask it only when `step` has one of `options` chosen.",
+    "additionalProperties": false,
+    "properties": {
+     "step": {
+      "type": "string",
+      "description": "The choice step that asks."
+     },
+     "options": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Its options that call for it."
+     }
+    },
+    "required": [
+     "step",
+     "options"
+    ]
+   },
    "ResolvedField": {
     "type": "object",
     "description": "One input of a form. Numbers are exact decimals.",
@@ -37161,6 +37279,28 @@
      "blank_zero": {
       "type": "boolean",
       "description": "True when conditions read a blank as 0; else a blank is unknown to them."
+     },
+     "folded": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Few answers have it: keep it out of the way until it holds a value or an error."
+     },
+     "asked_by": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AskedBy"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Set when a choice step asks this already: ask it only while that step says so."
      }
     },
     "required": [
@@ -37176,7 +37316,9 @@
      "options",
      "max_length",
      "side",
-     "blank_zero"
+     "blank_zero",
+     "folded",
+     "asked_by"
     ]
    },
    "ResolvedRule": {
@@ -37377,6 +37519,17 @@
        }
       ],
       "description": "Combined range of an `optical_rx` form, a blank CYL counting as 0; `null` when unchecked."
+     },
+     "later_asked_by": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AskedBy"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "A form whose \"send it after ordering\" a choice step offers: that step, which the form\nfollows instead of offering it again."
      }
     },
     "required": [
@@ -37401,7 +37554,8 @@
      "accept",
      "max_bytes",
      "lead_days",
-     "sph_cyl"
+     "sph_cyl",
+     "later_asked_by"
     ]
    },
    "ResolvedRow": {
@@ -41177,6 +41331,17 @@
       },
       "description": "Steps of a repeated line to ask about again: \"still the same?\". Set on a cart only."
      },
+     "lead_days": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/LeadRange"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The lead time the line was sold with. Set on an order only."
+     },
      "max_quantity": {
       "anyOf": [
        {
@@ -41253,6 +41418,7 @@
      "reference",
      "answers",
      "check",
+     "lead_days",
      "max_quantity",
      "url",
      "problems",
@@ -43339,6 +43505,7 @@
     "description": "Where the customer's own item is (contract section 4).",
     "enum": [
      "awaiting_item",
+     "on_its_way",
      "received",
      "in_work",
      "ready",
@@ -44023,6 +44190,17 @@
       "items": {
        "$ref": "#/components/schemas/PaymentSetup"
       }
+     },
+     "expected_dispatch": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The date it should leave the shop; absent while something is awaited."
      }
     },
     "required": [
@@ -44072,7 +44250,8 @@
      "needs",
      "payment",
      "payment_methods",
-     "payment_setup"
+     "payment_setup",
+     "expected_dispatch"
     ]
    },
    "OrderList": {
