@@ -130,19 +130,6 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     let given = object_members(sent)?
     if given.len() == 0u64 { fail refused("answers", "required", "Send at least one answer.") }
     let open = open_steps(store, order, line)?
-    let names: Vec<str> = []
-    let faults: Vec<engine.ProblemField> = []
-    given.for_each { key, value =>
-        names.push(key.clone())
-        let wanted = open.any({ f => f == key })
-        if !wanted {
-            faults.push(kit.field_error("answers.$key", "not_asked", "Nothing is asked here: it was answered already or never needed."))
-        } else if no_answer(value.text) {
-            faults.push(kit.field_error("answers.$key", "required", "Give the answer itself."))
-        }
-    }
-    if faults.len() > 0u64 { fail kit.invalid(faults) }
-
     let sold = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
     let .Some(setup) = sold else { fail kit.refuse("conflict", "What this line was sold with cannot be read. Ask the shop.") }
     let ctx = price.Context {
@@ -154,6 +141,22 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     let base = price.key_price(own[0u64])
     let files_there: Map<str, str> = Map.new()
     for f in files.attached(files.Parent.Order(order.clone()))? { files_there.insert(f.id.clone(), f.content_type.clone()) }
+
+    let pairs: Vec<(str, str)> = []
+    let ready = configurator.ready(ctx, setup, base, row.quantity.to_u32(), files_there)?
+    if ready is .Some(r) { pairs = photo_pairs(r.doc) }
+    let names: Vec<str> = []
+    let faults: Vec<engine.ProblemField> = []
+    given.for_each { key, value =>
+        names.push(key.clone())
+        let wanted = open.any({ f => f == key }) || read_for_open(key, pairs, open)
+        if !wanted {
+            faults.push(kit.field_error("answers.$key", "not_asked", "Nothing is asked here: it was answered already or never needed."))
+        } else if no_answer(value.text) {
+            faults.push(kit.field_error("answers.$key", "required", "Give the answer itself."))
+        }
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
 
     let before = object_members(row.public)?
     for held in files.read_answers(files.Line.Order(line.clone()))? { before.insert(held.field.clone(), held.value.clone()) }
@@ -235,9 +238,6 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     }
     save_line(store, line, object_text(keep), shown)?
 
-    let pairs: Vec<(str, str)> = []
-    let ready = configurator.ready(ctx, setup, base, quantity, files_there)?
-    if ready is .Some(r) { pairs = photo_pairs(r.doc) }
     let settled: Vec<str> = []
     for name in names {
         if pd_left.contains(name) { continue }

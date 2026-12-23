@@ -22,3 +22,30 @@ test "the phone is asked for only where required and missing" {
     assert phone_need(.None, false, false, "Phone") is .None
     assert phone_need(.None, true, true, "Phone") is .None
 }
+
+priv fn kept(hidden: Vec<str>, answers: str, private: Vec<str>) -> str {
+    let text: str = r#"{"steps":[{"id":"prism","label":"Prism","kind":"choice","options":[{"id":"no-prism","label":"N"},{"id":"add-prism","label":"Y"}]},{"id":"rx","label":"Rx","kind":"form","preset":"optical_rx","pd":"none","may_defer":true}]}"#
+    let out: str = ""
+    try {
+        let doc: engine.configure.Doc = engine.configure.parse(text)?
+        let facts = engine.ProductFacts.new("GBP", .Some(.Amount(100)))
+        let tree = engine.configure.resolve(doc, engine.ConfiguratorLimits.new(), facts, engine.PriceMap.new(), "")?
+        let given: std.json.Value = std.json.Value.parse(answers)?
+        for step in tree.steps {
+            if step.id != "rx" { continue }
+            for field in cut_to(step, hidden, [], given, private).fields { out = "$out ${field.id}" }
+        }
+    } catch {
+        _ => assert false,
+    }
+    out
+}
+
+test "the form asked after ordering leaves out what the line has answered" {
+    let all: str = kept([], r#"{"prism":"add-prism"}"#, [])
+    assert all.contains("right_prism") && all.contains("right_add")
+    let none: str = kept(["rx.right_add", "rx.left_add"], r#"{"prism":"no-prism"}"#, [])
+    assert !none.contains("prism") && !none.contains("_add") && none.contains("right_sphere")
+    assert !kept([], "{}", []).contains("prism")
+    assert kept([], "{}", ["prism"]).contains("right_prism")
+}

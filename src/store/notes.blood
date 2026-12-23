@@ -1,0 +1,68 @@
+/// The shop's own words where they are needed (contract section 24). Pure: what a storefront has
+/// written and what the basket or order is like in, the notes that apply out.
+namespace store
+
+/// When a note applies.
+@derive(Copy, Eq, std.Json, kit.Shape)
+@std.Json(rename_all: "snake_case")
+pub enum NoteWhen {
+    Always,
+    /// A line the shopper sends in (`intake_required`).
+    PostsIn,
+    Configured,
+    /// Paid later, on account.
+    OnTerms,
+    /// Something is still to be given.
+    NeedsOpen,
+}
+
+/// One note of a storefront: `settings.notes[]`.
+@derive(std.Json, kit.Shape)
+pub struct NoteSetting {
+    /// Yours, unique among the storefront's notes; translations are filed under it.
+    @kit.Shape(example: "post_in")
+    pub key: str,
+    pub place: cart.types.NotePlace,
+    pub when: NoteWhen = NoteWhen.Always,
+    @kit.Shape(example: "How to send your frame")
+    pub title: Option<str> = .None,
+    /// Up to 600 characters: paragraphs, lines starting `- `, and `[words](https://…)` links.
+    @kit.Shape(example: "Pack it in a hard box.\n- Keep the proof of postage.")
+    pub text: str,
+    pub tone: cart.types.NoteTone = cart.types.NoteTone.Plain,
+}
+
+/// What a note's `when` is asked of.
+pub struct NoteFacts {
+    pub posts_in: bool = false,
+    pub configured: bool = false,
+    pub on_terms: bool = false,
+    pub needs_open: bool = false,
+}
+
+priv fn due(when: NoteWhen, f: NoteFacts) -> bool {
+    match when {
+        .Always => true,
+        .PostsIn => f.posts_in,
+        .Configured => f.configured,
+        .OnTerms => f.on_terms,
+        .NeedsOpen => f.needs_open,
+    }
+}
+
+/// The notes of `places` that apply, in the order the storefront wrote them.
+pub fn notes_for(settings: Vec<NoteSetting>, places: Vec<cart.types.NotePlace>, facts: NoteFacts) -> Vec<cart.types.ShopNote> {
+    let out: Vec<cart.types.ShopNote> = []
+    for n in settings {
+        let here = false
+        for p in places {
+            if p == n.place { here = true }
+        }
+        if !here || !due(n.when, facts) { continue }
+        out.push(cart.types.ShopNote {
+            key: n.key.clone(), place: n.place, title: n.title.clone(), text: n.text.clone(),
+            html: cart.view.note_markup(n.text).render(), tone: n.tone,
+        })
+    }
+    out
+}

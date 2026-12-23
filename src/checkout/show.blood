@@ -6,8 +6,8 @@ pub fn redirect(to: str) -> Reply { Reply { status: 303u16, location: to.clone()
 fn page_of(status: u16, html: str) -> Reply { Reply { status, html: html.clone() } }
 
 /// The frame of every page of this shop, with the form token.
-pub fn site(d: Desk) -> Option<cart.view.Site> needs { sql.Db, kit.Operations } fails { sql.Error } {
-    let .Some(shop) = read<Shop>(call(d, "store.get", [], "", .None)) else { return .None }
+pub fn site(d: Desk, locale: str) -> Option<cart.view.Site> needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(shop) = read<Shop>(send(d, "store.get", [], [("locale", locale.clone())], Vec.new(), .None)) else { return .None }
     let base = base_path(d.v.storefront_id)
     .Some(cart.view.Site {
         name: shop.name.clone(),
@@ -159,7 +159,7 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
     }
     if c.placed is .Some(_) && d.v.order_id.len() > 0u64 { return redirect("$base/order") }
     if c.lines.is_empty() { return redirect("$base/cart") }
-    let .Some(at) = site(d)? else { return gone() }
+    let .Some(at) = site(d, c.locale)? else { return gone() }
     at.entered = entered(d, c)
     let lang = cart.words.Lang.of(c.locale)
     let first: u64 = needed(c)
@@ -183,7 +183,7 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
 
 pub fn basket(d: Desk, typed: str, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let .Some(c) = cart_now(d) else { return gone() }
-    let .Some(at) = site(d)? else { return gone() }
+    let .Some(at) = site(d, c.locale)? else { return gone() }
     at.entered = entered(d, c)
     let error: Option<str> = if refused.detail.is_empty() { .None } else { .Some(refused.detail.clone()) }
     let view = cart.view.BasketView { cart: c.clone(), typed: typed.clone(), code_error: error, waiting: waiting(d, c) }
@@ -195,7 +195,7 @@ pub fn order(d: Desk, refused: cart.view.Refusal, status: u16) -> Reply needs { 
     if refused.detail.is_empty() && cart.view.done_paying(o.status, o.payment.clone()) {
         if own_order_page(d.secret, d.v)? is .Some(url) { return redirect(url) }
     }
-    let .Some(at) = site(d)? else { return gone() }
+    let .Some(at) = site(d, o.locale)? else { return gone() }
     let has: bool = o.status == .PendingPayment && d.cart_token.len() > 0u64
     let view = cart.view.OrderView { order: o.clone(), has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order", read_back: read_back(d, o),
         parts: if d.v.public_key.is_empty() || d.order_token.is_empty() { .None } else { .Some((d.v.public_key.clone(), d.order_token.clone())) } }
@@ -215,7 +215,7 @@ pub fn download(d: Desk, wanted: str) -> Reply needs { sql.Db, kit.Operations } 
 pub fn quote(d: Desk, id: str, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let held: Desk = for_quote(d, id)?
     let .Some(q) = read<cart.types.Quote>(call(held, "quotes.get", [("id", id.clone())], "", .None)) else { return gone() }
-    let .Some(at) = site(d)? else { return gone() }
+    let .Some(at) = site(d, q.locale)? else { return gone() }
     let view = cart.view.QuoteView { quote: q.clone(), quote_url: "${base_path(d.v.storefront_id)}/order?quote=$id", refusal: refused.clone() }
     page_of(status, cart.view.quote_page(cart.words.Lang.of(q.locale), at, view))
 }

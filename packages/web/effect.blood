@@ -1,0 +1,109 @@
+/// Work an app asks the host to do, in the order given.
+namespace web
+
+/// A request. The reply comes back as a `reply` message with the same `id`, `status` (0 when
+/// nothing came) and `body` (the text).
+pub struct Request {
+    pub id: str,
+    pub method: str,
+    pub url: str,
+    pub headers: Vec<(str, str)> = [],
+    /// Empty for none.
+    pub body: str = "",
+    /// Given up after this long.
+    pub limit_ms: i64 = 20000,
+}
+
+pub enum Effect {
+    Fetch(Request)
+    /// Keep a value under the app's own prefix.
+    Keep { key: str, value: str }
+    /// As `Keep`, for this tab and until it closes; it wins over a kept value of the same key.
+    Stash { key: str, value: str }
+    /// Drops the key from both.
+    Forget(str)
+    /// A `timer` message named `name` after `ms`. The same name again replaces the wait.
+    Wait { name: str, ms: i64 }
+    /// An event to the page; `detail` is JSON.
+    Emit { name: str, detail: str }
+    /// A value the page can read back from the app's public object; JSON.
+    Expose { name: str, value: str }
+    /// Load the page again; the next `start` says `reloaded` is this.
+    Reload(i64)
+    Go(str)
+    /// Focus the first element matching a selector in the app's root.
+    Focus(str)
+    /// Open (or close) the popover or dialog matching a selector.
+    Show { at: str, open: bool }
+    /// Say a sentence aloud.
+    Say(str)
+    /// A `tabs` message to the app's other tabs.
+    Tell(str)
+    /// The app's stylesheet.
+    Style(str)
+    /// Call a payment adapter now, within the shopper's press; `data` is JSON.
+    Pay { adapter: str, data: str }
+    /// The page's title.
+    Title(str)
+    /// GET with `headers` and save the answer as `name`. A `reply` follows with this `id`: `body`
+    /// is empty when saved, the reply's text when the status was not 2xx; status 0 when nothing came.
+    Download { id: str, url: str, headers: Vec<(str, str)> = [], name: str }
+}
+
+fn q(s: str) -> str { std.json.encode(s) }
+
+fn Effect.write(e: Effect) -> str {
+    match e {
+        .Fetch(r) => "[\"fetch\",${q(r.id)},${q(r.method)},${q(r.url)},${object(r.headers.clone())},${q(r.body)},${r.limit_ms}]",
+        .Keep { key, value } => "[\"keep\",${q(key)},${q(value)}]",
+        .Stash { key, value } => "[\"stash\",${q(key)},${q(value)}]",
+        .Forget(key) => "[\"keep\",${q(key)},null]",
+        .Wait { name, ms } => "[\"wait\",${q(name)},$ms]",
+        .Emit { name, detail } => "[\"emit\",${q(name)},${json_or_null(detail)}]",
+        .Expose { name, value } => "[\"expose\",${q(name)},${json_or_null(value)}]",
+        .Reload(why) => "[\"reload\",$why]",
+        .Go(url) => "[\"go\",${q(url)}]",
+        .Focus(at) => "[\"focus\",${q(at)}]",
+        .Show { at, open } => "[\"show\",${q(at)},$open]",
+        .Say(text) => "[\"say\",${q(text)}]",
+        .Tell(text) => "[\"tell\",${q(text)}]",
+        .Style(css) => "[\"style\",${q(css)}]",
+        .Pay { adapter, data } => "[\"pay\",${q(adapter)},${json_or_null(data)}]",
+        .Title(text) => "[\"title\",${q(text)}]",
+        .Download { id, url, headers, name } => "[\"download\",${q(id)},${q(url)},${object(headers.clone())},${q(name)}]",
+    }
+}
+
+fn object(pairs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for i in 0u64..pairs.len() {
+        let (name, value) = pairs[i].clone()
+        if i > 0u64 { out.push(",") }
+        out.push("${q(name)}:${q(value)}")
+    }
+    "{$out}"
+}
+
+fn json_or_null(text: str) -> str { if text.is_empty() { "null" } else { text.clone() } }
+
+/// The answer to one message: the state to give back (one line), the work and, when it changed,
+/// the HTML.
+pub fn answer(state: str, work: Vec<Effect>, view: Option<str>) -> str {
+    let list: str = ""
+    for i in 0u64..work.len() {
+        if i > 0u64 { list.push(",") }
+        list.push(work[i].write())
+    }
+    match view {
+        .Some(html) => "$state\n[$list]\n$html",
+        .None => "$state\n[$list]",
+    }
+}
+
+/// Copies an answer into the host's memory: its length, or -1 when it does not fit.
+pub fn put(text: str, mut out: [u8]) -> i32 {
+    let bytes: [u8] = text
+    if bytes.len > out.len { return -1i32 }
+    for i in 0u64..bytes.len { out[i] = bytes[i] }
+    bytes.len.to_i32()
+}

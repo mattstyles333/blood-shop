@@ -1,0 +1,187 @@
+/// Quotes: what waits for an offer first, and the form that makes one.
+namespace admin
+
+const QUOTE_VIEWS: str = "requested:Waiting for an offer|offered:Offered|accepted:Accepted|declined:Declined|expired:Expired|all:All quotes"
+
+/// The tabs of a list kept in the address as `view`.
+pub fn view_tabs(path: str, views: str, view: str, label: str) -> cart.html.Html {
+    let items: Vec<cart.html.Html> = []
+    for v in views.split("|") {
+        let pair = v.split(":")
+        let at: Vec<cart.html.Attr> = []
+        if pair[0u64] == view { at.push(a_("aria-current", "page")) }
+        items.push(link("$path?view=${pair[0u64]}", at, [t(pair[1u64])]))
+    }
+    el("nav", [cls("tabs"), a_("aria-label", label)], items)
+}
+
+pub fn quote_path(id: str) -> str { "/v1/quotes/${seg(id)}" }
+
+pub fn quotes_screen(mut a: App, mut turn: Turn, rest: Vec<str>, q: Vec<(str, str)>) -> Screen {
+    if !rest.is_empty() { return quote_screen(mut a, mut turn, rest[0u64].clone()) }
+    let asked = param(q, "view")
+    let view: str = if asked.is_empty() { "requested" } else { asked }
+    let path = with_query("/v1/admin/quotes", [("status", if view == "all" { "" } else { view.clone() }), ("limit", "50"), ("cursor", param(q, "cursor"))])
+    let body: str = match read(mut a, mut turn, path) {
+        .Refused(p) => return failed(p),
+        .Ok(b) => b.clone(),
+        .Wait => return loading("Quotes"),
+    }
+    let page: Quotes = try { std.json.decode(body)? } catch { std.json.Bad { .. } => return unreadable() }
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..page.data.len() {
+        let company: cart.html.Html = match page.data[i].company_id {
+            .Some(id) => link("/companies/${seg(id)}", [], [t(page.data[i].company_name ?? "Company")]),
+            .None => none(),
+        }
+        rows.push([
+            link("/quotes/${seg(page.data[i].id)}", [], [t("#${page.data[i].number}")]),
+            t(when(page.data[i].created_at)), t(page.data[i].email), company, state(page.data[i].status),
+            t(maybe_money(page.data[i].offered_total, page.data[i].currency)),
+        ])
+    }
+    Screen { title: "Quotes", body: [
+        heading("Quotes"),
+        view_tabs("/quotes", QUOTE_VIEWS, view, "Quote views"),
+        table("Quotes", [Column { head: "Quote" }, Column { head: "Asked" }, Column { head: "Customer" }, Column { head: "Company" }, Column { head: "Status" }, Column { head: "Offered", num: true }], rows, if view == "requested" { "No quote waits for an offer." } else { "No quote here." }),
+        pager("/quotes", q, page.page.next_cursor.clone()),
+    ] }
+}
+
+fn quote_of(b: str) -> Option<cart.types.Quote> {
+    try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// Can staff still make or change the offer?
+pub fn may_offer(q: cart.types.Quote) -> bool { (q.status == .Requested || q.status == .Offered) && q.order_id.is_none() }
+
+fn offer_fields(q: cart.types.Quote) -> Vec<Field> {
+    let c: str = q.currency.clone()
+    let out: Vec<Field> = []
+    for i in 0u64..q.lines.len() {
+        let name = title_of(q.lines[i])
+        let value: str = match q.lines[i].unit { .Some(u) => major(u.amount, c), .None => "" }
+        out.push(Field { name: "lines[$i].unit_amount", label: "$name (${q.lines[i].quantity}): price of one", kind: "money", currency: c.clone(), value: value, hint: if q.tax_included { "With tax, as the market states prices." } else { "Without tax." } })
+        out.push(Field { name: "lines[$i].line_charge_amount", label: "$name: one-off charge", kind: "money", currency: c.clone(), hint: "Once for the line. Empty keeps the charge as it is; 0 removes it." })
+        out.push(Field { name: "lines[$i].note", label: "$name: note" })
+    }
+    out.push(Field { name: "message", label: "Message to the shopper", kind: "textarea", value: (q.message ?? "").clone() })
+    out.push(Field { name: "valid_days", label: "Days the offer stands", kind: "number", value: "30", hint: "1 to 365." })
+    out
+}
+
+/// What the offer form sends. Only what staff changed goes: the price shown may be net of an
+/// exemption.
+pub fn offer_body(mut a: App, q: cart.types.Quote, m: web.Message) -> Option<str> {
+    let c: str = q.currency.clone()
+    let lines: Vec<str> = []
+    for i in 0u64..q.lines.len() {
+        let members: Vec<str> = []
+        let price = field(m, "lines[$i].unit_amount")
+        let same: bool = match q.lines[i].unit { .Some(u) => price == major(u.amount, c), .None => false }
+        if !price.is_empty() && !same {
+            let .Some(v) = amount(mut a, m, "offer", "lines[$i].unit_amount", c) else { return .None }
+            members.push("\"unit_amount\":$v")
+        }
+        if !field(m, "lines[$i].line_charge_amount").is_empty() {
+            let .Some(v) = amount(mut a, m, "offer", "lines[$i].line_charge_amount", c) else { return .None }
+            members.push("\"line_charge_amount\":$v")
+        }
+        member(mut members, "note", field(m, "lines[$i].note"))
+        if !members.is_empty() { lines.push("{\"id\":${std.json.encode(q.lines[i].id)},${std.text.join(members, ",")}}") }
+    }
+    let body: Vec<str> = ["\"lines\":[${std.text.join(lines, ",")}]"]
+    member(mut body, "message", field(m, "message"))
+    let days = field(m, "valid_days")
+    let n: i64 = try { std.num.parse_i64(days)? } catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }
+    body.push("\"valid_days\":$n")
+    .Some(object(body))
+}
+
+fn quote_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
+    let got = read(mut a, mut turn, quote_path(id))
+    let markets = read(mut a, mut turn, "/v1/admin/markets?limit=100")
+    let (b, mk): (str, str) = match (got, markets) {
+        (.Refused(p), _) => return failed(p),
+        (.Ok(b), .Ok(mk)) => (b.clone(), mk.clone()),
+        (.Ok(b), .Refused(_)) => (b.clone(), ""),
+        _ => return loading("Quote"),
+    }
+    let .Some(q) = quote_of(b) else { return unreadable() }
+    let names: NamedList = try { std.json.decode(mk)? } catch { std.json.Bad { .. } => NamedList {} }
+    let title: str = "Quote #${q.number}"
+    let body: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/quotes", [], [t("Quotes")])]), heading(title), el("p", [], [state(code(q.status))])]
+    let label: str = if q.status == .Offered { "Change the offer" } else { "Make the offer" }
+    if may_offer(q) { body.push(el("div", [cls("actions")], [action(label, "offer", "primary")])) }
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..q.lines.len() {
+        let config: cart.html.Html = match q.lines[i].configuration {
+            .Some(c) => {
+                let parts: Vec<str> = []
+                for j in 0u64..c.summary.len() {
+                    let value: str = if c.summary[j].private { "private" } else if c.summary[j].deferred { "later" } else { c.summary[j].value ?? "" }
+                    parts.push("${c.summary[j].label}: $value")
+                }
+                tag("small", std.text.join(parts, "; "))
+            },
+            .None => none(),
+        }
+        let unit = shown(q.lines[i].unit)
+        rows.push([cart.html.join([t(title_of(q.lines[i])), config]), t("${q.lines[i].quantity}"), t(if unit.is_empty() { "On request" } else { unit }), line_amount(q.lines[i], q.tax_included)])
+    }
+    body.push(section("items", "Items", [table("Items", [Column { head: "Item" }, Column { head: "Units", num: true }, Column { head: "Price of one", num: true }, Column { head: if q.tax_included { "Line" } else { "Line, without tax" }, num: true }], rows, "Nothing here yet.")]))
+    let totals: Vec<cart.html.Html> = []
+    for (name, value) in [("Goods", shown(q.totals.subtotal)), ("Discount", shown(q.totals.discount)), ("Delivery", shown(q.totals.shipping)), (if q.tax_included { "Tax included" } else { "Tax" }, shown(q.totals.tax))] {
+        if !value.is_empty() { totals.push(el("div", [], [tag("dt", name), tag("dd", value)])) }
+    }
+    let total = shown(q.totals.total)
+    totals.push(el("div", [], [tag("dt", "Total"), el("dd", [], [tag("strong", if total.is_empty() { "Not priced yet" } else { total })])]))
+    let ask: Vec<cart.html.Html> = []
+    ask.push(fact("Email", q.email))
+    if q.company is .Some(c) { ask.push(el("div", [], [tag("dt", "Company"), el("dd", [], [link("/companies/${seg(c.id)}", [], [t(c.name)])])])) }
+    if q.note is .Some(x) { ask.push(fact("Their note", x)) }
+    if q.message is .Some(x) { ask.push(fact("Your message", x)) }
+    if q.po_number is .Some(x) { ask.push(fact("PO number", x)) }
+    if q.shipping_option is .Some(code_) {
+        let name: str = code_.clone()
+        for i in 0u64..q.shipping_options.len() {
+            if q.shipping_options[i].code == code_ { name = q.shipping_options[i].name.clone() }
+        }
+        ask.push(fact("Delivery", name))
+    }
+    let market: str = q.market.clone()
+    for i in 0u64..names.data.len() {
+        if names.data[i].code == q.market { market = names.data[i].name.clone() }
+    }
+    ask.push(fact("Market", market))
+    if q.shipping_address is .Some(x) {
+        let parts: Vec<str> = [x.line1.clone(), x.city.clone()]
+        if x.postcode is .Some(p) { parts.push(p.clone()) }
+        parts.push(country(x.country))
+        ask.push(fact("Deliver to", std.text.join(parts, ", ")))
+    }
+    ask.push(fact("Asked", when(q.created_at)))
+    if q.expires_at is .Some(x) { ask.push(fact("Offer ends", when(x))) }
+    if q.ended_at is .Some(x) { ask.push(fact("Ended", when(x))) }
+    if q.order_id is .Some(x) { ask.push(el("div", [], [tag("dt", "Order"), el("dd", [], [link("/orders/${seg(x)}", [], [t("Open the order")])])])) }
+    body.push(el("div", [cls("two")], [
+        section("totals", if q.total_is_partial { "Totals so far (not every line is priced)" } else { "Totals" }, [el("dl", [], totals)]),
+        section("request", "Request", [el("dl", [], ask)]),
+    ]))
+    if a.dialog == "offer" && may_offer(q) {
+        body.push(dialog("Offer prices", [form(a, "offer", offer_fields(q), "Send the offer", false, [el("p", [cls("hint")], [t("The shopper gets a mail. A price or charge you do not change stays as it is.")])])]))
+    }
+    Screen { title: title, body: body }
+}
+
+/// The offer form of the quote that is open.
+pub fn quote_submit(mut a: App, mut turn: Turn, m: web.Message) -> bool {
+    let parts = parts_of(a.route)
+    if parts.len() < 2u64 || parts[0u64] != "quotes" { return false }
+    let .Some(r) = a.reply(quote_path(parts[1u64])) else { return false }
+    let .Some(q) = quote_of(r.body) else { return false }
+    if offer_body(mut a, q, m) is .Some(body) {
+        write(mut a, mut turn, "offer", "POST", "/v1/admin/quotes/${seg(q.id)}/offer", body, "Offer sent to the shopper.")
+    }
+    true
+}

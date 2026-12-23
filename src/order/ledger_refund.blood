@@ -88,7 +88,7 @@ priv fn book_refund(store: str, order: str, payment: str, refund: str, amount: i
 /// owed back): one call never does both. `to` is `original`, `store_credit` or `manual`. With `settles` (a refund `for: payment`),
 /// what goes back from a payment not marked late lowers `refund_unsent`. A card part is inserted `pending`, free
 /// for the runner to claim; every other part is `done` here.
-priv fn send_back(store: str, order: str, order_currency: str, currency: str, amount: i64, noted: bool, to: str, key: str, only: str, reference: str, settles: bool = false) -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+priv fn send_back(store: str, order: str, order_currency: str, currency: str, amount: i64, noted: bool, to: str, key: str, only: str, reference: str, settles: bool = false, return_id: str = "") -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
     let paid: Vec<engine.CapturedPayment> = []
     let by_staff: str = ""
     for p in payments_of(store, order, currency, only)? {
@@ -133,7 +133,7 @@ priv fn send_back(store: str, order: str, order_currency: str, currency: str, am
                 row = credit.give_back(h, payment, part.amount, key, "refund", "staff")?
             },
         }
-        let _ = sql"update refund set note = $part_note where store_id = $store and id = $row".exec()?
+        let _ = sql"update refund set note = $part_note, return_id = nullif($return_id, '') where store_id = $store and id = $row".exec()?
         let done = sql"select exists (select 1 from refund where store_id = $store and id = $row and status = 'done')".scalar<bool>()?
         if done { count_refunded(store, order, part.amount, currency)? }
         if settles {
@@ -155,7 +155,9 @@ pub struct RefundAsk {
     /// One of `lines`: the order line and how many of its units.
     pub line: str = "",
     pub units: i64 = 0,
-    /// `amount` beside `lines`.
+    /// A received return to pay for, or "".
+    pub return_id: str = "",
+    /// `amount` beside `lines` or `return_id`.
     pub less: Option<i64> = .None,
     pub money: bool = true,
     /// `original`, `store_credit`, `manual`, `account` or "".
@@ -188,6 +190,27 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
             fail kit.refuse("invalid_state", text)
         }
     }
+    // A card refund of this return that failed left its credit note standing: it is sent again
+    // without another.
+    let resend: bool = false
+    if ask.return_id != "" {
+        if lines || purpose != "" || !ask.money || (ask.cur != "" && ask.cur != o.currency) {
+            fail kit.refuse("invalid_input", "`return_id` goes alone, or with `amount`, `to`, `payment_id` or `reference`.")
+        }
+        let found: Option<ReturnSum> = .None
+        for sum in return_sums(store, order)? {
+            if sum.id == ask.return_id { found = .Some(sum.clone()) }
+        }
+        let .Some(back) = found else { fail kit.not_found() }
+        if !back.received { fail kit.refuse("invalid_state", "Receive the return first.") }
+        let due = refund_due(store, order, o.currency)?
+        let (again, cap) = payable(back.share, back.noted, back.refunded, charge_left(store, order, o.currency)?, due)
+        resend = again
+        if cap <= 0 { fail kit.refuse("invalid_state", "This return has been paid back.") }
+        amount = ask.less ?? cap
+        if amount <= 0 || amount > cap { fail kit.refuse("invalid_input", "`amount` is above 0 and no more than the return is still worth.") }
+        purpose = if resend { "payment" } else { "goods" }
+    }
     if lines {
         if ask.amount != 0 || ask.purpose == "payment" { fail kit.refuse("invalid_input", "`lines` are goods.") }
         if o.status != "confirmed" { fail kit.refuse("invalid_state", "This order has no units to take off.") }
@@ -198,7 +221,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         amount = ask.less ?? cap
         if amount < 0 || amount > cap { fail kit.refuse("invalid_input", "`amount` is from 0 up to the price, and no more than is left of the charge.") }
         purpose = "goods"
-    } else {
+    } else if ask.return_id == "" {
         if !ask.money { fail kit.refuse("invalid_input", "`money: false` goes with `lines`.") }
         if amount <= 0 { fail kit.refuse("invalid_input", "Say an amount above 0.") }
         if purpose != "" && purpose != "goods" && purpose != "payment" { fail kit.refuse("invalid_input", "`for` is goods or payment.") }
@@ -221,6 +244,10 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         }
         if amount > charge_left(store, order, o.currency)? { fail kit.refuse("invalid_input", "Above what is left of the charge.") }
         ledger(store, order, "credit_note", amount, o.currency)?
+        if ask.return_id != "" {
+            let _ = sql"update return_request set noted_on_account = noted_on_account + $amount
+                where store_id = $store and id = ${ask.return_id}".exec()?
+        }
         // Units taken off have their own mail.
         if ask.money && to == "account" && !lines && amount > 0 {
             let entry = sql"select id from money_entry where store_id = $store and order_id = $order and kind = 'credit_note'
@@ -258,6 +285,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         }
     }
     if ask.cur != "" && ask.cur != currency { fail kit.refuse("invalid_input", "That is not the payment's currency.") }
+    if ask.return_id != "" && currency != o.currency { fail kit.refuse("invalid_input", "A return is paid in the order's currency.") }
     if terms && ask.payment_id == "" {
         // With no currency named either, late money in any currency counts.
         let late = late_held(store, order, ask.cur)?
@@ -284,7 +312,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
     let due = credit.refund_note(one, amount, excess_in(store, order, currency)?, left, terms)
     let .Some(note) = due else { fail kit.refuse("invalid_input", "Above what is left of the charge, or above what is owed back.") }
     ledger(store, order, "credit_note", note, currency)?
-    let said = send_back(store, order, o.currency, currency, amount, note > 0, to, ask.key, ask.payment_id, ask.reference, ask.purpose == "payment")?
+    let said = send_back(store, order, o.currency, currency, amount, note > 0, to, ask.key, ask.payment_id, ask.reference, ask.purpose == "payment" || resend, ask.return_id)?
     after_ledger(store, order, !ask.more)?
     said
 }

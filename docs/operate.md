@@ -181,8 +181,9 @@ rm keys.env root.crt
 ## Admin console
 
 The server serves a small console at `/admin`: orders, quotes, companies, a list and a form for every
-other admin resource, and the checkup. Sign in with a secret key (`sk_…`); it stays in that browser tab
-and every call is the public `/v1/admin` API. The image builds it from `admin/`. For a local build run
+other admin resource, and the checkup. Sign in with a code sent by mail (see Staff
+below), or with a secret key (`sk_…`); the session or key stays in that browser tab and every call is
+the public `/v1/admin` API. Owners and managers also get the Staff and Keys pages. The image builds it from `packages/admin/` (Blood, compiled to `.wasm`) and `admin/`. For a local build run
 `tools/admin.sh` before `blood build`, and do not commit what it writes into `src/built/admin_file.blood`.
 
 ## Staff
@@ -203,6 +204,9 @@ sign-out, or at once when the person is disabled. `staff add` also lets a locked
 `GET /v1/admin/audit` answers who changed what: every admin write that succeeded, by the person or
 key, with the names of the fields sent and never their values. Filter by `actor`, `subject`, `since`
 and `until`.
+
+A return answers `worth` (its units' share of what was charged) and `refunded`. Once it is
+received, `orders.refund {return_id}` pays the difference; `amount` beside it says less.
 
 ## Stores and keys
 
@@ -226,6 +230,17 @@ revoked key stays in the list. `used` is noted to the minute.
 `psql "$DATABASE_URL" -c ANALYZE`. Until PostgreSQL has statistics for the new rows, which
 autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
 answer 503.
+
+**Moving customers and their orders in.** An import file takes, beside the catalogue:
+
+```json
+{"put":"customers","key":"sam@example.com","body":{"first_name":"Sam","marketing_consent":{"given":true,"at":"2025-03-01T10:00:00Z"},"company":{"name":"Reed Opticians","role":"admin"}}}
+{"put":"past_orders","key":"magento/100004512","body":{"email":"sam@example.com","placed_at":"2025-02-01T09:30:00Z","currency":"GBP","total":3000,"lines":[{"sku":"TEE-M","title":"Cotton tee","quantity":2,"total":3000}]}}
+```
+
+No mail is sent. Consent is left alone when the shopper has chosen since `at`. A past order is
+read in `me.orders?past=true` and on the customer in admin, never in the ledger, stock or
+reports; `orders.reorder` fills a cart with the lines whose SKU can still be bought.
 
 ## Upgrade
 
