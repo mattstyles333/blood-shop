@@ -1,0 +1,154 @@
+/// Paying (contract sections 7 and 18) and the refusal of a moved total (section 19).
+namespace cart.types
+
+/// A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PaymentCode {
+    ApplePay
+    GooglePay
+    RevolutPay
+    Link
+    Card
+    Page
+    Invoice
+    @std.Json(rename: "none")
+    NoPayment
+}
+
+/// How a way of paying is drawn (contract section 18).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PaymentKind {
+    Wallet
+    Button
+    Fields
+    Page
+    @std.Json(rename: "none")
+    NoPayment
+}
+
+/// One entry of `payment_methods[]` (contract section 18). Its label comes from `cart.words`.
+@derive(Eq, std.Json)
+pub struct PaymentMethod {
+    pub code: PaymentCode,
+    /// Null where none takes part (`invoice`, `none`).
+    pub provider: Option<str> = .None,
+    pub kind: PaymentKind,
+    pub express: bool,
+    /// The provider's smallest charge.
+    pub smallest: Option<Money> = .None,
+}
+
+/// What a provider's script needs in the browser (contract section 18, `payment_setup[]`).
+@derive(Eq, std.Json)
+pub struct PaymentSetup {
+    pub provider: str,
+    /// `sandbox` or `live`; `test` for the test provider.
+    pub mode: str,
+    pub public_key: Option<str> = .None,
+    /// Address of the provider's script.
+    pub script: Option<str> = .None,
+}
+
+/// What the browser must do next (contract sections 7 and 18).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ActionKind {
+    @std.Json(rename: "none")
+    NoAction
+    Redirect
+    Poll
+    Widget
+}
+
+/// `payment.action`, one flat object (contract section 18).
+@derive(Eq, std.Json)
+pub struct PaymentAction {
+    pub kind: ActionKind,
+    /// With `redirect`.
+    pub url: Option<str> = .None,
+    /// With `widget`, as the three below.
+    pub provider: Option<str> = .None,
+    pub mode: Option<str> = .None,
+    pub public_key: Option<str> = .None,
+    /// Opens the widget for this one payment.
+    pub token: Option<str> = .None,
+}
+
+/// Where one payment is (contract section 4).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PaymentStatus {
+    Created
+    RequiresAction
+    Authorised
+    Paid
+    Failed
+    Cancelled
+}
+
+/// Why a payment failed, in our words (contract section 19).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PaymentError {
+    Declined
+    InsufficientFunds
+    AuthenticationFailed
+    CardExpired
+    CancelledByShopper
+    TimedOut
+    ProviderError
+}
+
+/// A payment as a shopper sees it (contract section 19).
+@derive(Eq, std.Json)
+pub struct Payment {
+    pub id: str,
+    pub status: PaymentStatus,
+    /// As the provider reports it.
+    pub method: Option<PaymentCode> = .None,
+    pub error_code: Option<PaymentError> = .None,
+    pub action: Option<PaymentAction> = .None,
+}
+
+/// One line of a `price_changed` refusal: unit amounts (contract section 19).
+@derive(Eq, std.Json)
+pub struct LinePriceChange {
+    pub line_id: str,
+    /// What the shopper last saw.
+    pub was: Option<Money> = .None,
+    pub now: Option<Money> = .None,
+}
+
+/// The `price` member of a `price_changed` problem (contract section 19).
+@derive(Eq, std.Json)
+pub struct PriceChange {
+    /// What the caller sent.
+    pub expected_total: Option<Money> = .None,
+    pub expected_due: Option<Money> = .None,
+    pub totals: Totals,
+    pub currency: str,
+    pub lines: Vec<LinePriceChange> = [],
+}
+
+/// The one refusal object, `application/problem+json` (contract sections 2 and 19).
+@derive(Eq, std.Json)
+pub struct Problem {
+    /// The HTTP status.
+    pub status: u16,
+    /// A stable machine-readable value from the kit's code table: switch on this.
+    pub code: str,
+    /// A short name of the refusal.
+    pub title: str,
+    /// What happened this time.
+    pub detail: str,
+    /// What the caller can do about it.
+    pub fix: str,
+    /// The refused fields; empty when the refusal is not about a field.
+    pub fields: Vec<engine.ProblemField> = [],
+    /// Quote it when asking for help; also the `X-Request-Id` header.
+    pub request_id: str = "",
+    /// With `price_changed` only.
+    pub price: Option<PriceChange> = .None,
+}

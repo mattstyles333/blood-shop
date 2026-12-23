@@ -144,8 +144,8 @@ server: a test that touches a database, network or clock is never cached.
 ```blood
 namespace note
 
-pub fn note_faults(input: NoteInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn note_faults(input: NoteInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if input.text.len() == 0u64 { faults.push(kit.field_error("text", "required", "Write something.")) }
     faults
 }
@@ -181,7 +181,7 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
-| `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
+| `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
   same.
@@ -380,7 +380,10 @@ It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they ca
 Each server has four senders, each on its own thread and connections, and one send in flight per
 endpoint, so a slow receiver holds up only its own queue (while at most three are slow at once on
 a server). After an unanswered send the whole endpoint is left alone for 1, 5, 30, 120, then 720
-minutes; a delivery counts an attempt only when it is sent, and is `failed` after six.
+minutes; a delivery counts an attempt when a sender takes it to send, also one given back unsent
+at shutdown, and is `failed` after six. A delivery still waiting after three days is `failed` too
+(within ten minutes if it was never sent; one being retried, at its next failure or within about
+four days), so a dead endpoint's queue does not grow without limit.
 
 What a receiver is told:
 
@@ -388,6 +391,7 @@ What a receiver is told:
   answer within 10 s delivers; anything else, a redirect included, is retried.
 - **At least once, in no order.** Drop an `id` you have already handled, and read the resource
   again rather than trust the order of arrival.
+- A body has no `seq`: an event may not have its number yet when it is sent.
 - **Check the signature** `Bloodshop-Signature: t=<unix seconds>,v1=<hex>`: the HMAC-SHA256 of
   `<t>.<raw body>`, the bytes as received and not re-encoded, keyed with the whole `whsec_…`
   string. Compare in constant time and refuse a `t` more than 5 minutes old.
@@ -395,14 +399,16 @@ What a receiver is told:
   with the new one. Every such call makes another.
 - A changed address applies to what is already queued.
 - **Nothing is queued for an endpoint while it is disabled**, so what happens then is never sent;
-  what was queued before waits and is sent when it is enabled. A changed address, status or secret
-  ends the backoff.
+  what was queued before waits, for three days at most, and is sent when it is enabled.
+- Every `PUT`, an unchanged one too, ends the backoff: send one when a receiver is repaired.
 - With `WEBHOOKS_ENABLED` turned off nothing is queued or sent; what was queued waits and is sent
-  when it is on again. What happened in between is never queued.
-- **To catch up**, page `GET /v1/admin/events?after=<last seq handled>`: it has every event,
-  whatever webhooks did.
-- `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait
-  and failed. Finished deliveries are dropped after 30 days.
+  when it is on again, unless it is three days old by then. What happened in between is never
+  queued.
+- **To catch up**, keep the highest `seq` you have read from `GET /v1/admin/events` (not from
+  webhooks) and page `?after=<that>`, dropping the `id`s already handled: the log has every
+  event, whatever webhooks did.
+- `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait,
+  failed and, of those, `expired` by age. Finished deliveries are dropped after 30 days.
 - `DELETE` removes the queue in batches. If it does not finish, send it again.
 
 **Through the proxy** a host that is not in `EGRESS_HOSTS` is answered 403, and counts as a failed
@@ -513,7 +519,11 @@ validate, so check the value in `logic`.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
-- Money: `kit.money(1999, "GBP")`, or `kit.money_of(engine_money)`.
+- Money: `kit.money(1999, "GBP", locale)`, or `kit.money_of(engine_money, locale)`, with the shopper's
+  language. The text is `engine.money_display`, from CLDR (`node tools/money.mjs` rewrites its data).
+- Times: an admin reply or event is UTC, `to_jsonb(col) #>> '{}'`. A storefront reply carries the
+  shop's own offset: `shop_time(col, ${zone})` in the query, with `let zone = kit.Ctx.zone()`. It
+  gives `2026-07-01T15:04:00+01:00` and null for null.
 - A `jsonb` column or free-form field: `kit.Json`; select `col::text`, bind `${value}::jsonb`.
 - Lists: `kit.List<T>` with `kit.page_limit`, `kit.cursor_key` and `kit.page`, as above. Query
   `size + 1` rows ordered by the cursor's key.
@@ -574,6 +584,27 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 `src/text/en.blood`, `fr.blood` and `de.blood`. `text.say(locale, key) -> Option<str>` gives the
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
+
+## Names that changed with the `engine` and `cart` packages
+
+For a branch written before them. After merging `main`, run
+
+```sh
+git grep -lE 'kit\.(FieldError|Problem)\b' -- '*.blood' | xargs -r sed -i -E 's/\bkit\.FieldError\b/engine.ProblemField/g; s/\bkit\.Problem\b/cart.types.Problem/g'
+```
+
+then `blood check`, which finds the rest.
+
+| Old | New |
+|---|---|
+| `kit.FieldError` | `engine.ProblemField` (`kit.field_error` is unchanged) |
+| `kit.Problem` | `cart.types.Problem` |
+| `kit.money(amount, currency)` | `kit.money(amount, currency, locale)`; `kit.money_of(m, locale)` |
+| the `locale` to pass | the shopper's: `kit.need_market(asked, cart_market_id)?.locale` (a `kit.Market` field), or the locale the cart or order holds |
+| a time in a storefront reply | `shop_time(col, ${zone})`, `let zone = kit.Ctx.zone()`; admin replies and events stay UTC |
+| `kit.adopt_store(id)` | the same call; it now `needs { sql.Db }` and may fail `sql.Error` |
+| `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
+| `src/engine/…` | `packages/engine/src/…` |
 
 ## Traps
 

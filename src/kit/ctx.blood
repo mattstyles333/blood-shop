@@ -40,6 +40,8 @@ pub struct Caller {
     pub session_id: Option<str> = .None,
     /// Only an approved company: an applied, suspended or rejected one is not here.
     pub company: Option<Membership> = .None,
+    /// The store's time zone (IANA). Read it with `kit.Ctx.zone()`.
+    pub zone: str = "UTC",
     /// The one "now" of this request, RFC 3339. Bind it as `${now}::timestamptz`.
     pub now: str = "",
 }
@@ -63,8 +65,11 @@ pub service Ctx {
     /// The market `kit.need_market` chose, once it has.
     fn market() -> Option<kit.Market>
     fn set_market(market: kit.Market)
-    /// For `kit.adopt_store`. False when the request already has another store.
-    fn adopt_store(store_id: str) -> bool
+    /// The store's time zone, for `shop_time` in a storefront reply. `UTC` without a key.
+    fn zone() -> str
+    /// For `kit.adopt_store`: the store and its time zone. False when the request already has
+    /// another store.
+    fn adopt_store(store_id: str, zone: str) -> bool
     /// For `kit.holds` and the idempotency key.
     fn held() -> Held
     /// `TOKEN_SECRET`, for `src/kit` only (a push hook refuses a call elsewhere). Never log it.
@@ -98,6 +103,8 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
     let busy: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
     let adopted: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    let adopted_zone: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     let chosen: std.sync.Mutex<Option<kit.Market>> = std.sync.Mutex.new(.None)
 
@@ -150,7 +157,14 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
         std.sync.Mutex.with<bool, ()>(stored, |mut held: bool| { held = false })
         std.sync.Mutex.with<bool, ()>(wrote, |mut held: bool| { held = false })
         std.sync.Mutex.with<str, ()>(adopted, |mut held: str| { held = "" })
+        std.sync.Mutex.with<str, ()>(adopted_zone, |mut held: str| { held = "" })
         std.sync.Mutex.with<Option<kit.Market>, ()>(chosen, |mut held: Option<kit.Market>| { held = .None })
+    }
+
+    fn zone() -> str {
+        let out: str = ""
+        std.sync.Mutex.with<str, ()>(adopted_zone, |mut held: str| { out = held.clone() })
+        if out.len() > 0u64 { out } else { who.zone.clone() }
     }
 
     fn caller() -> Caller {
@@ -170,13 +184,14 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
     fn set_market(market: kit.Market) {
         std.sync.Mutex.with<Option<kit.Market>, ()>(chosen, |mut held: Option<kit.Market>| { held = .Some(market.clone()) })
     }
-    fn adopt_store(store_id: str) -> bool {
+    fn adopt_store(store_id: str, zone: str) -> bool {
         if who.store_id is .Some(keyed) { return keyed == store_id }
         let ok = false
         std.sync.Mutex.with<str, ()>(adopted, |mut held: str| {
             if held.len() == 0u64 { held = store_id.clone() }
             ok = held == store_id
         })
+        if ok { std.sync.Mutex.with<str, ()>(adopted_zone, |mut held: str| { held = zone.clone() }) }
         ok
     }
     fn held() -> Held { tokens.clone() }
