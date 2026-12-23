@@ -1,0 +1,106 @@
+/// Sends the queued messages, one at a time. A row is taken by a lease, so any number of servers
+/// may run this; no transaction is open while the receiver answers.
+namespace mail
+
+/// A lease outlasts a send by far, so two servers never work on one row.
+priv const LEASE_SECONDS: i64 = 120i64
+priv const SEND_MS: u64 = 20000u64
+/// A row taken this often without an answer is given up whatever its age.
+priv const MOST_ATTEMPTS: i64 = 60i64
+
+/// Minutes to the next attempt after `attempt` of them failed.
+pub fn pause_minutes(attempt: i64) -> i64 {
+    match attempt {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 8,
+        5 => 15,
+        6 => 30,
+        7 => 60,
+        8 => 120,
+        9 => 240,
+        _ => 360,
+    }
+}
+
+@derive(sql.Row)
+priv struct Claimed {
+    id: str,
+    store_id: str,
+    storefront_id: Option<str>,
+    kind: str,
+    to_email: str,
+    locale: str,
+    subject_id: str,
+    attempt: i64,
+    old: bool,
+}
+
+priv fn claim() -> Option<Claimed> needs { sql.Db } fails { sql.Error } {
+    sql"update message set attempt = attempt + 1, leased_until = now() + make_interval(secs => $LEASE_SECONDS),
+            next_at = now() + make_interval(secs => $LEASE_SECONDS),
+            last_error = 'interrupted'
+        where id = (select id from message where status = 'queued' and next_at <= now()
+            order by next_at for update skip locked limit 1)
+        returning id, store_id, storefront_id, kind, to_email::text as to_email, locale, subject_id,
+            attempt::bigint as attempt, created_at < now() - interval '3 days' as old".query_opt<Claimed>()?
+}
+
+/// Records the end of an attempt, unless the row has moved on (taken again, or erased).
+/// `to` is the address the attempt was for, so that staff see where a mail went; `why` is the code
+/// of what went wrong, none once it is sent.
+priv fn finish(c: Claimed, status: str, pause: i64, to: str, why: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update message set status = $status, leased_until = null, to_email = $to, last_error = $why,
+            sent_at = case when $status = 'sent' then now() end,
+            next_at = now() + make_interval(mins => ${pause}::int)
+        where store_id = ${c.store_id} and id = ${c.id} and status = 'queued' and attempt = ${c.attempt}".exec()?
+}
+
+priv fn note(c: Claimed, what: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"mail\",\"kind\":\"${c.kind}\",\"store\":\"${c.store_id}\",\"id\":\"${c.id}\",\"result\":\"$what\"}")
+}
+
+/// Later again, for three days.
+priv fn retry(c: Claimed, to: str, why: str) needs { sql.Db } fails { sql.Error } {
+    if c.old { finish(c, "failed", 0i64, to, .Some(why.clone()))? } else { finish(c, "queued", pause_minutes(c.attempt), to, .Some(why.clone()))? }
+}
+
+/// Works on one message that is due and returns 1, or 0 when none is. In `log` mode a message
+/// that would have gone is marked `skipped`, so that switching sending on later mails no backlog.
+pub fn send_next(transport: Transport) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
+    let .Some(c) = claim()? else { return 0u64 }
+    if c.attempt > MOST_ATTEMPTS {
+        finish(c, "failed", 0i64, c.to_email, .Some("given_up"))?
+        note(c, "given up")
+        return 1u64
+    }
+    let (facts, to): (Facts, str) = match load_facts(c.store_id, c.kind, c.subject_id, .Some(c.to_email.clone()))? {
+        .Ready(f, address) => (f.clone(), address.clone()),
+        .Stale => {
+            finish(c, "skipped", 0i64, c.to_email, .Some("stale"))?
+            note(c, "skipped")
+            return 1u64
+        },
+        .Unknown => {
+            finish(c, "failed", 0i64, c.to_email, .Some("no_facts"))?
+            note(c, "no facts for this kind")
+            return 1u64
+        },
+    }
+    let .Some(shop) = shop_of(c.store_id, c.storefront_id.clone(), c.locale)? else {
+        // The shop's fault, not the recipient's: tried again like a receiver that is down.
+        retry(c, to, "no_storefront")?
+        note(c, "no storefront")
+        return 1u64
+    }
+    let out = outgoing(transport, shop, c.id, c.kind, c.store_id, c.locale, to, facts)
+    let delivery: Delivery = deliver(transport, out, SEND_MS)
+    match delivery {
+        Delivery.Sent => if transport.mode == Mode.Log { finish(c, "skipped", 0i64, to, .Some("mail_off"))? }
+            else { finish(c, "sent", 0i64, to, .None)? },
+        Delivery.Refused { why } => finish(c, "failed", 0i64, to, .Some(why.clone()))?,
+        Delivery.Failed { why } => retry(c, to, why)?,
+    }
+    1u64
+}

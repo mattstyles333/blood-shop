@@ -1182,14 +1182,54 @@ never a code, link or private answer; the words are made when it is sent.
         to: email.clone(),
         locale: kit.Ctx.locale(),
         storefront_id: .Some(front.id.clone()),
-        subject_type: "company_invite",
         subject_id: invite_id.clone(),
     })?
 ```
 
 `kit.Ctx.locale()` is right for a mail about the request; a mail about a cart or order takes that
-row's `locale`. A new kind of mail is one variant in `mail.Kind`.
+row's `locale`. `subject_id` is the row named on the variant of `mail.Kind`.
 
-The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
-after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
-`MAIL_MODE=log`.
+The runner (`mail.send_next`) reads what the mail tells when its turn comes, in
+`mail.load_facts` (`src/mail/load.blood`). The words and the look of every kind are built and
+tested already (`mail.Facts` in `facts.blood`, a filled example of each in `samples.blood`), but
+**a kind without an arm in `load_facts` is marked `failed`**. Whoever first queues a kind adds its
+arm, in the same change:
+
+| Kind | Queued by | `subject_id` | Facts to read |
+|---|---|---|---|
+| `OrderPlaced` | d8 | the order | `OrderFacts`, with what was paid by then |
+| `OrderPaid` | d9a | the order | `OrderFacts` |
+| `AnswerNeeded` | d8 | the order | labels of what is missing, never an answer |
+| `Shipped` | d9b | the shipment | its lines, carrier, tracking, what is still to come |
+| `Refunded` | d9a, d9b | the refund | `RefundFacts` |
+| `QuoteOffered` | d10 | the quote | lines, sums and expiry |
+| `CreditIssued` | d3b | the `credit_entry` of kind `issue` | written; nothing queues it yet |
+
+**One moment, one mail.** An order that is paid as it is placed (card, wallet, store credit) gets
+one mail: d8 queues `OrderPlaced`, and it shows the paid row. It does not also queue `OrderPaid`.
+`OrderPaid` is only for money that comes later, after that mail went without it: an invoice, a
+bank transfer, an order staff confirmed first (d9a). When a provider confirms a checkout's payment
+a moment after the order exists, queue `OrderPlaced` with the confirmation, not before it.
+
+`OrderFacts` keeps paid and owed apart: `credit_used` is store credit, `paid` is money received by
+card, wallet, bank or hand, `due` is the ledger's `owed` (shown only above 0). `RefundFacts` lists
+the units `taken_off` (not shipped) or `returned` with their amounts, `delivery`, what is still
+`to_come`, and in `parts` where the money went: `Card`, `ByHand`, `StoreCredit` or `Invoice`
+(`to: account`, which is never worded as a refund). Units taken off with `money: false` have no
+parts; if that leaves no `refund` row, d9a picks the row that names them (the `order_event`) as
+`subject_id`, and the loader tells the two apart by the ID's prefix.
+
+An `Item.picture` is the line's picture, a path of the storefront or an `https` address; the mail
+shows it 64 px square. `Sums.tax_name` is the order's name for its tax when it has one, and
+`tax_included` false puts the tax above the total.
+
+Return `Loaded.Stale` when what the mail tells is no longer true (a cancelled order sends no
+"order placed"), and filter every read by the store. `page` is the storefront path of the page the
+mail links to; for a guest it carries whatever opens it, and is then a secret: make it at send
+time and never store it. Amounts are minor units; dates are `YYYY-MM-DD` in the store's time
+zone. A new kind is a variant in `Kind` and `Facts`, its texts in `src/text/mail.blood` (all
+three languages) and a sample.
+
+The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(shop, mail.Letter { … })`
+sends it after the commit, between `Mailer.reserve()` and `release()`; only `src/people` does
+that. `mail.Sender` is the server's implementation, `mail.LogMailer` the one for tools.

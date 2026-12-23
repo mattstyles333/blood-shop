@@ -61,6 +61,10 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     command: [migrate]
+    environment:
+      # The server checks its mail settings at every start, this one too.
+      SMTP_HOST: ${SMTP_HOST:-relay}
+      RELAY_PASSWORD: ""
     networks: [data]
     depends_on:
       db: { condition: service_healthy }
@@ -76,11 +80,21 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-https://localhost:8443}
       WEBHOOKS_ENABLED: ${WEBHOOKS_ENABLED:-false}
       WEBHOOK_PROXY: http://egress:3128
+      # `log` sends nothing. See "Mail" in docs/operate.md.
+      MAIL_MODE: ${MAIL_MODE:-log}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-relay}
+      SMTP_PORT: ${SMTP_PORT:-25}
+      MAIL_WEBHOOK_URL: ${MAIL_WEBHOOK_URL:-}
+      MAIL_WEBHOOK_SECRET: ${MAIL_WEBHOOK_SECRET:-}
+      MAIL_WEBHOOK_PROXY: http://egress:3128
+      # The provider's password is the relay's alone, though .env is read whole.
+      RELAY_PASSWORD: ""
       PAYMENTS_LIVE: ${PAYMENTS_LIVE:-false}
       STRIPE_API_BASE: http://egress:3128/api.stripe.com
       REVOLUT_API_BASE: http://egress:3128/merchant.revolut.com
     # Internal networks only: the server has no route to the internet except through `egress`.
-    networks: [data, front, outbound]
+    networks: [data, front, outbound, mail]
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -136,6 +150,43 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  # Hands mail to your provider over TLS with your login. See "Mail" in docs/operate.md.
+  relay:
+    profiles: [mail]
+    build: { context: ./relay }
+    image: ${RELAY_IMAGE:-bloodshop-relay:local}
+    entrypoint: [sh, /relay.sh]
+    environment:
+      RELAY_HOST: ${RELAY_HOST:-}
+      RELAY_PORT: ${RELAY_PORT:-587}
+      RELAY_USER: ${RELAY_USER:-}
+      RELAY_PASSWORD: ${RELAY_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    volumes:
+      - mailqueue:/var/spool/postfix
+      - ./relay.sh:/relay.sh:ro
+    # 100 and 101 are Alpine's `postfix` user and group: its own data directory.
+    tmpfs: [/etc/postfix, "/var/lib/postfix:uid=100,gid=101,mode=0700", /tmp]
+    read_only: true
+    cap_drop: [ALL]
+    # Postfix's master starts as root and hands each part to its own user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    # `mail` is shared with the server and nobody else; `relay_out` is the way to the provider.
+    networks:
+      mail: { aliases: [relay-inside] }
+      relay_out: {}
+    healthcheck:
+      # Listening, and no mail stuck; connecting instead would put three lines in the log each time.
+      test: [CMD, sh, /relay.sh, check]
+      interval: 10s
+      start_period: 10s
+      start_interval: 1s
+    init: true
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+
   backup:
     image: *postgres
     entrypoint: [sh, /backup.sh]
@@ -163,9 +214,12 @@ networks:
   front: { internal: true }
   outbound: { internal: true }
   public: {}
+  mail: { internal: true }
+  relay_out: {}
 
 volumes:
   db: {}
   secrets: {}
   backups: {}
   caddy_data: {}
+  mailqueue: {}

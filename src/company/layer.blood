@@ -56,13 +56,17 @@ priv fn decide(id: str, to: CompanyStatus) -> CompanyRecord needs { sql.Db, sql.
 priv fn tell_approved(store: str, company: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
     let locale = kit.Ctx.caller().store_locale.clone()
     for m in members_of(store, company, "")? {
-        if m.role == CompanyRole.Admin && m.email.len() > 0u64 {
+        // One waiting mail per company and person: approved, suspended and approved again while
+        // the relay is down is told once.
+        let email: str = m.email.clone()
+        let waiting = sql"select exists (select 1 from message where store_id = $store and subject_type = 'company'
+            and subject_id = $company and kind = 'company_approved' and status = 'queued' and to_email = $email)".scalar<bool>()?
+        if m.role == CompanyRole.Admin && m.email.len() > 0u64 && !waiting {
             let _ = mail.queue(store, mail.Notice {
                 kind: mail.Kind.CompanyApproved,
                 to: m.email.clone(),
                 locale: locale.clone(),
                 storefront_id: mail_front(store, company)?,
-                subject_type: "company",
                 subject_id: company.clone(),
             })?
         }
