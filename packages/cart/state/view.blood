@@ -22,6 +22,8 @@ pub struct ShownLine {
     pub id: str,
     /// 0 while its removal is on the way.
     pub quantity: i64,
+    /// Ids this row had before: a focused row that carries one is this row.
+    pub aliases: Vec<str> = [],
     pub unit: Amount,
     pub total: Amount,
 }
@@ -31,6 +33,8 @@ pub struct ShownLine {
 pub struct ShownAdd {
     /// `pending_line(seq)` is its id for presses.
     pub id: str,
+    /// Ids this row had before.
+    pub aliases: Vec<str> = [],
     pub item: NewLine,
 }
 
@@ -61,6 +65,15 @@ pub fn shown_quantity(s: State, id: str) -> i64 {
         }
     }
     shown
+}
+
+/// Every id that now means `id`.
+priv fn ids_before(s: State, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for alias in s.aliases {
+        if current_id(s, alias.from) == id { out.push(alias.from.clone()) }
+    }
+    out
 }
 
 priv fn money(m: Option<cart.types.Money>) -> Amount {
@@ -96,12 +109,12 @@ pub fn shown(s: State) -> Shown {
             for later in s.queue {
                 if later.intent is .SetAdded { seq: of, quantity } && of == q.seq { now.quantity = quantity }
             }
-            if now.quantity > 0 { view.adding.push(ShownAdd { id: pending_line(q.seq), item: now }) }
+            if now.quantity > 0 { view.adding.push(ShownAdd { id: pending_line(q.seq), aliases: ids_before(s, pending_line(q.seq)), item: now }) }
         }
     }
     let .Some(server) = s.server else { return view }
     for line in server.lines {
-        view.lines.push(ShownLine { id: line.id.clone(), quantity: shown_quantity(s, line.id), unit: .Checking, total: .Checking })
+        view.lines.push(ShownLine { id: line.id.clone(), aliases: ids_before(s, line.id), quantity: shown_quantity(s, line.id), unit: .Checking, total: .Checking })
     }
     if server.prices_hidden {
         for i in 0..view.lines.len() {
@@ -167,7 +180,7 @@ priv fn preview(s: State, server: cart.types.Cart, mut view: Shown) {
                     if !pricing.delivery_rates.any({ r => r.code == code }) { return }
                     selected = .Some(code.clone())
                 },
-                .RemoveCode(code) => { codes.retain { c => c != code } },
+                .RemoveCode(code) => { codes.retain { c => !c.eq_ignore_ascii_case(code) } },
                 .UseCredit(on) => { use_credit = on },
                 _ => return,
             },

@@ -4,9 +4,7 @@ namespace cart.state
 
 priv fn receive(mut s: State, ticket: i64, reply: Reply, mut out: Vec<Effect>) {
     if reply is .Unreadable {
-        s.broken = true
-        s.flight = .None
-        if s.reloaded { out.push(.ShowHosted) } else { out.push(.Reload) }
+        unreadable(mut s, mut out)
         return
     }
     let current: bool = false
@@ -20,9 +18,11 @@ priv fn receive(mut s: State, ticket: i64, reply: Reply, mut out: Vec<Effect>) {
         return
     }
     // An earlier attempt that succeeded settles the request like the last one.
-    if earlier && s.flight is .Some(flight) && flight.key.is_some() {
+    // A read too: one that is always slower than our patience must still land.
+    if earlier {
         let succeeded: bool = match reply {
             .Cart(_) => true,
+            .Reopened { .. } => true,
             .Created { .. } => true,
             .Ordered(_) => true,
             _ => false,
@@ -38,16 +38,35 @@ priv fn receive(mut s: State, ticket: i64, reply: Reply, mut out: Vec<Effect>) {
     }
 }
 
+priv fn unreadable(mut s: State, mut out: Vec<Effect>) {
+    let checkout: bool = match s.flight {
+        .Some(flight) => flight.op is .Checkout { .. },
+        .None => false,
+    }
+    s.broken = true
+    s.flight = .None
+    if !s.queue.is_empty() { say(mut s, .Cart, "not_saved", .None, mut out) }
+    if !(s.reloaded is .No) {
+        out.push(.ShowHosted)
+    } else {
+        let why: Reloaded = if checkout { .Checkout } else { .Cart }
+        out.push(.Reload(why))
+    }
+}
+
+/// A reply of the kind that failed before the reload reads now.
+priv fn readable(mut s: State, mut out: Vec<Effect>) {
+    s.reloaded = .No
+    out.push(.Readable)
+}
+
 priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
     let .Some(flight) = s.flight.clone() else { return }
     s.flight = .None
     match reply {
         .Cart(cart) => {
             if s.cart_id is .Some(id) && cart.id != id { return }
-            if s.reloaded {
-                s.reloaded = false
-                out.push(.Readable)
-            }
+            if s.reloaded is .Cart { readable(mut s, mut out) }
             let before = s.server.clone()
             if flight.seq is .Some(seq) { acknowledge(mut s, seq, before, cart, mut out) }
             adopt(mut s, cart.clone(), mut out)
@@ -58,14 +77,34 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
             if flight.seq is .Some(seq) { acknowledge(mut s, seq, .None, cart, mut out) }
             adopt(mut s, cart.clone(), mut out)
         },
-        .Ordered(order) => {
-            s.paying = .Order(order.order.id.clone())
-            out.push(.Pay(order.clone()))
-        },
+        .Ordered(order) => { ordered(mut s, order.clone(), mut out) },
         .Reopened { status, cart } => { reopened(mut s, flight, status, cart.clone(), mut out) },
-        .Refused(problem) => { refused(mut s, flight, problem.status.to_i64(), problem.code.clone(), problem.detail.clone(), mut out) },
+        .Refused(problem) => { refused(mut s, flight, problem.clone(), mut out) },
         .Unreached => { retry(mut s, flight) },
         .Unreadable => {},
+    }
+}
+
+/// The order is made: what happens next is the payment's `action`.
+priv fn ordered(mut s: State, move order: cart.types.OrderReply, mut out: Vec<Effect>) {
+    if !(s.reloaded is .No) { readable(mut s, mut out) }
+    let id: str = order.order.id.clone()
+    let kind: cart.types.ActionKind = match order.payment {
+        .Some(payment) => match payment.action {
+            .Some(action) => action.kind,
+            .None => .NoAction,
+        },
+        .None => .NoAction,
+    }
+    out.push(.Pay(order))
+    match kind {
+        // Nothing to pay here (on account, credit): the order is shown at once.
+        .NoAction => {
+            s.paying = .Order(id)
+            new_cart(mut s, mut out)
+        },
+        .Poll => { s.paying = .Confirming { order: id, since: s.now, reads: 0 } },
+        _ => { s.paying = .Order(id) },
     }
 }
 
@@ -100,12 +139,14 @@ priv fn acknowledge(mut s: State, seq: i64, move before: Option<cart.types.Cart>
         return
     }
     let found = added_line(before, after, item)
+    if found is .Some(line) { s.aliases.push(Alias { from: pending_line(seq), to: line.id.clone() }) }
     // What was pressed while the add was on its way did not count it: `base` is the line
     // without it, `more` what the add's own row asks for.
     let base: i64 = 0
     let line_id: str = ""
     if found is .Some(line) {
-        base = line.quantity - item.quantity
+        // Another tab may have lowered the line by more than was added.
+        base = std.num.max(line.quantity - item.quantity, 0)
         line_id = line.id.clone()
     }
     let more: i64 = item.quantity
@@ -182,12 +223,22 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
     if s.server is .Some(held) && held.id == cart.id && cart.version < held.version { return }
     s.seen_at = s.now
     s.old_facts = false
+    // What stopped the cart is over: only what happened to presses still stands.
+    s.notices.retain { n => n.place != .Cart || n.code == "not_saved" || n.code == "gone" || n.code == "already_ordered" || n.code == "check_basket" }
     let over: bool = cart.status is .Completed || cart.status is .Expired
     let open: Option<str> = match cart.open_order {
         .Some(order) => .Some(order.id.clone()),
         .None => .None,
     }
     if !over {
+        // The order ended without being paid: the basket is the shopper's again.
+        if s.paying is .Confirming { .. } { s.paying = .Idle }
+        if cart.pricing.is_some() || cart.prices_hidden {
+            s.pricing_asked = false
+        } else if !s.pricing_asked {
+            s.pricing_asked = true
+            s.read_wanted = true
+        }
         s.server = .Some(cart)
         return
     }
@@ -197,14 +248,21 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
         s.server = .Some(cart)
         return
     }
-    if s.paying is .Order(order) {
-        out.push(.ShowOrder(order.clone()))
+    // Paid in another tab or on an earlier visit: the order it waited on is shown.
+    if cart.status is .Completed && !(s.paying is .Order(_) || s.paying is .Confirming { .. }) && s.server is .Some(held) && held.open_order is .Some(order) {
+        out.push(.ShowOrder(order.id.clone()))
     }
     new_cart(mut s, mut out)
 }
 
 /// The cart is finished with. What was to be added goes into a new one; the rest is said.
 priv fn new_cart(mut s: State, mut out: Vec<Effect>) {
+    // The basket of an order being paid is forgotten only with the order on screen.
+    match s.paying {
+        .Order(order) => { out.push(.ShowOrder(order.clone())) },
+        .Confirming { order, .. } => { out.push(.ShowOrder(order.clone())) },
+        _ => {},
+    }
     s.server = .None
     s.cart_id = .None
     s.flight = .None
@@ -223,10 +281,21 @@ priv fn carry_over(mut s: State) -> bool {
     let dropped: bool = false
     let old = s.queue.clone()
     s.queue = []
+    s.revive = []
     for q in old {
         match q.intent {
-            .Add(_) => { queue(mut s, q.intent.clone()) },
+            .Add(item) => {
+                // What was pressed on the row while it was on its way counts.
+                let changed = item.clone()
+                for later in old {
+                    if later.intent is .SetAdded { seq: of, quantity } && of == q.seq { changed.quantity = quantity }
+                }
+                if changed.quantity <= 0 { continue }
+                queue(mut s, .Add(changed))
+                s.aliases.push(Alias { from: pending_line(q.seq), to: pending_line(s.queue[s.queue.len() - 1].seq) })
+            },
             .Change(_) => { queue(mut s, q.intent.clone()) },
+            .SetAdded { .. } => {},
             _ => { dropped = true },
         }
     }
@@ -235,13 +304,26 @@ priv fn carry_over(mut s: State) -> bool {
 
 priv fn switch_cart(mut s: State, move id: Option<str>, mut out: Vec<Effect>) {
     s.held = false
+    s.pricing_asked = false
     if id.is_none() {
-        // Signed out: nothing of this shopper stays.
+        // Signed out: nothing of this shopper stays, not even a cart still being made.
         s.queue = []
         s.notices = []
+        s.aliases = []
+        s.revive = []
+        s.server = .None
+        s.cart_id = .None
+        s.flight = .None
+        s.read_wanted = false
+        s.reopen_wanted = .None
+        s.doubt_at = .None
+        s.paying = .Idle
+        out.push(.ForgetCart)
+        return
     }
+    s.notices.retain { n => n.place != .Cart }
     if id == s.cart_id {
-        s.read_wanted = id.is_some()
+        s.read_wanted = true
         return
     }
     s.server = .None
@@ -249,7 +331,7 @@ priv fn switch_cart(mut s: State, move id: Option<str>, mut out: Vec<Effect>) {
     s.reopen_wanted = .None
     s.doubt_at = .None
     s.paying = .Idle
-    s.read_wanted = id.is_some()
+    s.read_wanted = true
     s.cart_id = id
     if carry_over(mut s) { say(mut s, .Cart, "gone", .None, mut out) }
 }
@@ -260,7 +342,8 @@ priv fn reopened(mut s: State, move flight: Flight, status: cart.types.ReopenSta
     match status {
         .Open => {
             s.reopen_wanted = .None
-            s.paying = .Idle
+            // A wallet press that asked for this goes on.
+            if !(s.paying is .Sent(_)) { s.paying = .Idle }
             match cart {
                 .Some(c) => { adopt(mut s, c.clone(), mut out) },
                 .None => { s.read_wanted = true },
@@ -288,7 +371,9 @@ priv fn place_of(s: State, flight: Flight) -> Place {
     }
 }
 
-priv fn refused(mut s: State, move flight: Flight, status: i64, code: str, message: str, mut out: Vec<Effect>) {
+priv fn refused(mut s: State, move flight: Flight, problem: cart.types.Problem, mut out: Vec<Effect>) {
+    let code: str = problem.code.clone()
+    let status: i64 = problem.status.to_i64()
     // Not an answer about the thing asked: the same again later.
     if code == "idempotency_in_flight" || code == "rate_limited" || code == "unavailable" || code == "payment_in_progress" || status >= 500 {
         retry(mut s, flight)
@@ -296,15 +381,19 @@ priv fn refused(mut s: State, move flight: Flight, status: i64, code: str, messa
     }
     if code == "session_ended" {
         out.push(.ForgetSession)
-        retry(mut s, flight)
-        return
+        // Once without it; refused again, it waits like any sign-in.
+        if flight.tickets.len() == 1 {
+            retry(mut s, flight)
+            return
+        }
     }
     let repeated: bool = flight.tickets.len() > 1
     if code == "version" || code == "cart_completed" || code == "price_changed" { s.old_facts = true }
-    if code == "sign_in_required" {
+    if code == "sign_in_required" || code == "session_ended" {
         s.held = true
+        s.read_wanted = s.cart_id.is_some()
         if flight.op is .Checkout { .. } { s.paying = .Idle }
-        say(mut s, .Cart, "sign_in", .Some(message.clone()), mut out)
+        say_problem(mut s, .Cart, "sign_in", problem, mut out)
         return
     }
     // The cart changed under us, or is an order: read, then decide again.
@@ -316,7 +405,7 @@ priv fn refused(mut s: State, move flight: Flight, status: i64, code: str, messa
         }
         return
     }
-    s.read_wanted = s.cart_id.is_some()
+    s.read_wanted = s.read_wanted || (s.cart_id.is_some() && !(flight.op is .Read { .. }))
     // It was applied before, with a body this one does not match.
     if code == "idempotency_mismatch" {
         if flight.seq is .Some(seq) { forget_intent(mut s, seq) }
@@ -326,17 +415,23 @@ priv fn refused(mut s: State, move flight: Flight, status: i64, code: str, messa
     if repeated { s.doubt_at = .Some(s.now + 60000) }
     let missing: bool = code == "not_found"
     match flight.op {
+        // Not again by itself: a press, a `Refresh` or a sign-in asks once more.
         .Read { .. } => {
-            s.read_wanted = false
-            if missing { new_cart(mut s, mut out) } else { retry(mut s, flight) }
+            if missing {
+                new_cart(mut s, mut out)
+            } else {
+                s.held = true
+                say_problem(mut s, .Cart, code, problem, mut out)
+            }
         },
         .Reopen { order, .. } => {
             s.reopen_wanted = .None
+            if s.paying is .Sent(_) { s.paying = .Idle }
             if code == "order_fixed" {
                 out.push(.ShowOrder(order.clone()))
                 new_cart(mut s, mut out)
             } else {
-                say(mut s, .Pay, code, .Some(message.clone()), mut out)
+                say_problem(mut s, .Pay, code, problem, mut out)
                 // The cart stays an order: what waited for it cannot be done, and asking again
                 // would ask for ever.
                 if !s.queue.is_empty() {
@@ -348,12 +443,12 @@ priv fn refused(mut s: State, move flight: Flight, status: i64, code: str, messa
         .Checkout { .. } => {
             s.paying = .Idle
             let why: str = if code == "price_changed" { "total_changed" } else { code.clone() }
-            say(mut s, .Pay, why, .Some(message.clone()), mut out)
+            say_problem(mut s, .Pay, why, problem, mut out)
         },
         .RemoveLine { .. } => {
             // Already gone is what was asked for.
             if flight.seq is .Some(seq) { forget_intent(mut s, seq) }
-            if !missing { say(mut s, place_of(s, flight), code, .Some(message.clone()), mut out) }
+            if !missing { say_problem(mut s, place_of(s, flight), code, problem, mut out) }
         },
         _ => {
             let seq: Option<i64> = match flight.seq {
@@ -362,7 +457,7 @@ priv fn refused(mut s: State, move flight: Flight, status: i64, code: str, messa
                 .None => if s.queue.is_empty() { .None } else { .Some(s.queue[0].seq) },
             }
             if seq is .Some(n) { forget_intent(mut s, n) }
-            say(mut s, place_of(s, flight), code, .Some(message.clone()), mut out)
+            say_problem(mut s, place_of(s, flight), code, problem, mut out)
             payment_off(mut s, mut out)
         },
     }

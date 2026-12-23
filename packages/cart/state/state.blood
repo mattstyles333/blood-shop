@@ -50,6 +50,23 @@ pub enum Paying {
     Sent(PayPress)
     /// The order is made and the provider has it.
     Order(str)
+    /// The provider is done with the page: reading until the order is paid or placed. No way
+    /// to pay is shown.
+    Confirming { order: str, since: i64, reads: i64 }
+}
+
+/// An id a row on screen may still carry, and the one it has now.
+@derive(Eq, std.Json)
+pub struct Alias {
+    pub from: str,
+    pub to: str,
+}
+
+/// A number pressed on a line whose removal is in the air: added again once the line is gone.
+@derive(Eq, std.Json)
+pub struct Revive {
+    pub line: str,
+    pub item: NewLine,
 }
 
 /// Everything the browser knows about one cart.
@@ -69,6 +86,11 @@ pub struct State {
     pub flight: Option<Flight> = .None,
     pub paying: Paying,
     pub notices: Vec<Notice> = [],
+    /// Ids that changed, for the life of the page.
+    pub aliases: Vec<Alias> = [],
+    pub revive: Vec<Revive> = [],
+    /// A cart came without `pricing` and it has been read once for it.
+    pub pricing_asked: bool,
     /// Milliseconds, from the last `Tick`.
     pub now: i64,
     pub online: bool,
@@ -78,10 +100,11 @@ pub struct State {
     pub reopen_wanted: Option<str> = .None,
     /// Read again at this time: an earlier attempt of a refused request may still arrive.
     pub doubt_at: Option<i64> = .None,
-    /// Waiting for the shopper to sign in: nothing is written.
+    /// Refused (sign-in needed, or a read): nothing is sent until a press, a `Refresh` or a
+    /// sign-in.
     pub held: bool,
     /// The page was loaded again because a reply could not be read.
-    pub reloaded: bool,
+    pub reloaded: Reloaded,
     /// A reply could not be read: nothing more is taken.
     pub broken: bool,
     /// Numbers for intentions and tickets.
@@ -90,7 +113,7 @@ pub struct State {
 
 /// A machine for a shopper who has `cart_id` (or none yet); `reloaded` as `Effect.Reload` says.
 /// Follow with a `Tick`.
-pub fn State.new(nonce: str, move cart_id: Option<str>, reloaded: bool) -> State {
+pub fn State.new(nonce: str, move cart_id: Option<str>, reloaded: Reloaded) -> State {
     State {
         nonce: nonce.clone(),
         read_wanted: cart_id.is_some(),
@@ -101,6 +124,7 @@ pub fn State.new(nonce: str, move cart_id: Option<str>, reloaded: bool) -> State
         old_facts: false,
         online: true,
         held: false,
+        pricing_asked: false,
         reloaded: reloaded,
         broken: false,
         next: 1,

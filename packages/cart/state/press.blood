@@ -106,6 +106,10 @@ priv fn removes_line(intent: Intent, line: str) -> bool {
     }
 }
 
+priv fn forget_revive(mut s: State, id: str) {
+    s.revive.retain { r => r.line != id }
+}
+
 priv fn server_line(s: State, id: str) -> Option<cart.types.Line> {
     let .Some(cart) = s.server else { return .None }
     for line in cart.lines {
@@ -151,12 +155,20 @@ priv fn press_quantity(mut s: State, id: str, quantity: i64, mut out: Vec<Effect
     }
     let wanted: i64 = quantity
     let most: i64 = line.max_quantity ?? MOST
-    if wanted > most {
+    // The limit stops "+" only: a number on the way down is taken as it is.
+    if wanted > most && wanted > shown_quantity(s, id) {
         say(mut s, .Line(id.clone()), "max_quantity", .None, mut out)
         if shown_quantity(s, id) >= most { return }
         wanted = most
     }
     unqueue(mut s) { i => sets_line(i, id) || removes_line(i, id) }
+    forget_revive(mut s, id)
+    let going: bool = s.queue.any({ q => removes_line(q.intent, id) })
+    // A configured line cannot be made again from what the cart shows.
+    if going && line.configuration.is_none() {
+        let variant: Option<str> = if line.sku.is_some() { .None } else { line.variant.clone() }
+        s.revive.push(Revive { line: id.clone(), item: NewLine { sku: line.sku.clone(), variant: variant, quantity: wanted, reference: line.reference.clone() } })
+    }
     // Back to what the server has, with nothing else on the way for it: there is nothing to send.
     let touched: bool = s.queue.any({ q => sets_line(q.intent, id) || removes_line(q.intent, id) || q.intent is .Add(_) })
     if wanted == line.quantity && !touched { return }
@@ -193,8 +205,9 @@ priv fn press_remove(mut s: State, id: str, mut out: Vec<Effect>) {
         return
     }
     if server_line(s, id).is_none() { return }
-    if s.queue.any({ q => removes_line(q.intent, id) }) { return }
     unqueue(mut s) { i => sets_line(i, id) }
+    forget_revive(mut s, id)
+    if s.queue.any({ q => removes_line(q.intent, id) }) { return }
     queue(mut s, .Remove(id.clone()))
 }
 
@@ -233,18 +246,23 @@ priv fn field_place(field: Field) -> Place {
 priv fn press_change(mut s: State, move field: Field, mut out: Vec<Effect>) {
     let _ = out.len()
     let key: str = field_key(field)
-    unqueue(mut s) { i => i is .Change(earlier) && field_key(earlier) == key }
+    // Codes compare without case.
+    unqueue(mut s) { i => i is .Change(earlier) && field_key(earlier).eq_ignore_ascii_case(key) }
     queue(mut s, .Change(field))
 }
 
 priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
-    if s.paying is .Sent(_) || s.paying is .Order(_) { return }
+    if s.paying is .Sent(_) || s.paying is .Order(_) || s.paying is .Confirming { .. } { return }
+    s.held = false
     // A wallet sheet shows its own quote; the server compares it.
     if press.express.is_some() {
         if s.paying is .Sheet { s.paying = .Sent(press) }
         return
     }
     forget_notice(mut s, .Pay)
+    let view: Shown = shown(s)
+    // An empty basket is not paid for.
+    if view.adding.is_empty() && !view.lines.any({ l => l.quantity > 0 }) { return }
     if !screen_has(s, press) {
         say(mut s, .Pay, "total_changed", .None, mut out)
         return
