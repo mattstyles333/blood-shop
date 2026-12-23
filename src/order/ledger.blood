@@ -97,6 +97,46 @@ priv fn tell_placed(store: str, order: str) needs { sql.Db } fails { sql.Error }
     }
 }
 
+@derive(sql.Row)
+priv struct News {
+    kind: str,
+    subject: str,
+    email: str,
+    locale: str,
+    storefront_id: str,
+}
+
+/// The mails of money this transaction has written, once each: `refunded` for each refund that
+/// is done, and `order_paid` when an order placed earlier is now paid in full.
+priv fn tell_money(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let news = sql"with news as (
+            select 'refunded' as kind, m.refund_id as subject from money_entry m
+                where m.store_id = $store and m.order_id = $order and m.kind = 'refund' and m.created_at = now()
+                    -- Store credit let go by an order never placed is no refund to tell of.
+                    and (exists (select 1 from orders where store_id = $store and id = $order and placed_at is not null)
+                        or not exists (select 1 from payment p where p.store_id = $store and p.id = m.payment_id
+                            and p.provider = 'store_credit'))
+            union all
+            select 'order_paid', $order where exists (select 1 from money_entry m
+                    where m.store_id = $store and m.order_id = $order and m.kind = 'payment' and m.created_at = now())
+                and 0 >= (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)
+                    from money_entry m join orders o on o.store_id = m.store_id and o.id = m.order_id and o.currency = m.currency
+                    where m.store_id = $store and m.order_id = $order)
+                and exists (select 1 from orders where store_id = $store and id = $order and placed_at < now() and status <> 'cancelled')
+        )
+        select n.kind, n.subject, o.email::text as email, o.locale, o.storefront_id
+        from news n join orders o on o.store_id = $store and o.id = $order
+        where o.email <> '' and not exists (select 1 from message s where s.store_id = $store and s.kind = n.kind
+            and s.subject_id = n.subject)".query_as<News>()?
+    for n in news {
+        let kind: mail.Kind = if n.kind == "refunded" { mail.Kind.Refunded } else { mail.Kind.OrderPaid }
+        let _ = mail.queue(store, mail.Notice {
+            kind, to: n.email.clone(), locale: n.locale.clone(), storefront_id: .Some(n.storefront_id.clone()),
+            subject_id: n.subject.clone(),
+        })?
+    }
+}
+
 /// The database refuses `confirmed` without a number, so it is taken first.
 pub fn confirm_paid(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql.Error } {
     give_number(store, order)?
@@ -115,7 +155,11 @@ pub fn complete_cart(store: str, order: str) needs { sql.Db } fails { sql.Error 
 priv fn accept_quote(store: str, order: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update quote q set status = 'accepted', order_id = o.id, ended_at = null from orders o
         where o.store_id = $store and o.id = $order and q.store_id = o.store_id and q.id = o.quote_id".exec()?
-    // The unchanged lines it was asked from leave the basket, so they are not bought twice.
+    // The unchanged lines it was asked from leave the basket, so they are not bought twice. The
+    // basket is held first: the statement below must see a change that was being saved.
+    let _ = sql"select c.id from cart c join quote q on q.store_id = c.store_id and q.source_cart_id = c.id
+            join orders o on o.store_id = q.store_id and o.quote_id = q.id
+        where o.store_id = $store and o.id = $order for no key update of c".scalar_opt<str>()?
     let taken = sql"delete from cart_line l using orders o, quote q, cart c
         where o.store_id = $store and o.id = $order and q.store_id = o.store_id and q.id = o.quote_id
             and c.store_id = q.store_id and c.id = q.source_cart_id and c.status = 'open'
@@ -200,6 +244,7 @@ priv fn end_hold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
 /// `release_hold`): ends a hold that is over, gives
 /// `payment_status` and sets `completed`. No flow sets one of these by itself.
 pub fn after_ledger(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    tell_money(store, order)?
     let before = sql"select status, coalesce(hold, '') as hold, currency from orders where store_id = $store and id = $order".query_as<FlowState>()?
     for s in before {
         // Nothing is left to ship.

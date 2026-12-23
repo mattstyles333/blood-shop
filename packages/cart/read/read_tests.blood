@@ -169,16 +169,6 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
     let states: [cart.types.CartStatus; 4] = [.Open, .Quoted, .Completed, .Expired]
     let customer: Option<cart.types.CustomerRef> = .None
     if some(mut d) { customer = .Some(cart.types.CustomerRef { id: word(mut d) }) }
-    let company: Option<cart.types.Company> = .None
-    if some(mut d) {
-        let companies: [cart.types.CompanyStatus; 4] = [.Applied, .Approved, .Suspended, .Rejected]
-        let roles: [cart.types.CompanyRole; 3] = [.Admin, .Buyer, .Viewer]
-        company = .Some(cart.types.Company {
-            id: word(mut d), name: word(mut d), status: companies[roll(mut d, 4u64)], role: roles[roll(mut d, 3u64)],
-            currency: otext(mut d), terms_days: onum(mut d), order_limit: omoney(mut d),
-            credit_available: omoney(mut d), tax_exempt: yes(mut d),
-        })
-    }
     let lines: Vec<cart.types.Line> = []
     for _ in 0u64..many(mut d) { lines.push(a_line(mut d)) }
     let taxes: Vec<cart.types.Tax> = []
@@ -203,19 +193,6 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
     if some(mut d) { open_order = .Some(cart.types.OpenOrder { id: word(mut d), due: omoney(mut d), payment_due_at: otext(mut d), express: yes(mut d) }) }
     let placed: Option<cart.types.CartPlaced> = .None
     if some(mut d) { placed = .Some(cart.types.CartPlaced { order_id: word(mut d), number: otext(mut d), order_token: word(mut d) }) }
-    let approval: Option<cart.types.CartApproval> = .None
-    if some(mut d) {
-        let states: [cart.types.ApprovalStatus; 4] = [.Requested, .Placed, .Declined, .Withdrawn]
-        approval = .Some(cart.types.CartApproval {
-            status: states[roll(mut d, 4u64)], note: otext(mut d), message: otext(mut d),
-            requested_by: cart.types.CartPerson { id: word(mut d), name: word(mut d) }, changed: yes(mut d),
-        })
-    }
-    let quote: Option<cart.types.CartQuote> = .None
-    if some(mut d) {
-        let states: [cart.types.QuoteState; 5] = [.Requested, .Offered, .Accepted, .Declined, .Expired]
-        quote = .Some(cart.types.CartQuote { id: word(mut d), status: states[roll(mut d, 5u64)] })
-    }
     let payment_methods: Vec<cart.types.PaymentMethod> = []
     for _ in 0u64..many(mut d) {
         let kinds: [cart.types.PaymentKind; 5] = [.Wallet, .Button, .Fields, .Page, .NoPayment]
@@ -228,7 +205,7 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
     cart.types.Cart {
         id: word(mut d), status: states[roll(mut d, 4u64)], version: num(mut d), market: word(mut d),
         currency: word(mut d), locale: word(mut d), storefront: word(mut d), customer: move customer,
-        company: move company, email: otext(mut d), phone: otext(mut d), first_name: otext(mut d),
+        email: otext(mut d), phone: otext(mut d), first_name: otext(mut d),
         last_name: otext(mut d), shipping_address: an_address(mut d), billing_address: an_address(mut d),
         po_number: otext(mut d), note: otext(mut d), marketing_consent: yes(mut d), lines: lines,
         totals: some_totals(mut d), tax_included: yes(mut d), prices_hidden: yes(mut d), taxes: taxes,
@@ -236,8 +213,6 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
         needs_confirmation: yes(mut d), duties_unpaid: yes(mut d), use_credit: yes(mut d),
         credit: move credit, discounts: discounts, shipping_options: shipping_options,
         delivery_from: move delivery_from, open_order: move open_order, placed: move placed,
-        approval: move approval,
-        quote: move quote,
         payment_methods: payment_methods, payment_setup: payment_setup, blockers: nexts_of(mut d),
         ready: yes(mut d), expires_at: word(mut d), pricing: move priced,
     }
@@ -302,8 +277,10 @@ test "a cart reads the same by hand as by the derived decoder" {
         assert by_hand == derived
         walk(parsed, "cart", mut seen)
     }
-    // The drawer is HTML for `cart.js`, which takes it out before the cart is read here.
-    assert never_filled(seen) == ["cart.drawer"]
+    // The drawer is HTML for `cart.js`, which takes it out before the cart is read here. The
+    // engine shows nothing of the company, an approval or a quote, and its size is budgeted: the
+    // server draws the screens that do, so none of the three is read.
+    assert never_filled(seen) == ["cart.company", "cart.approval", "cart.quote", "cart.drawer"]
 }
 
 fn joined(parts: Vec<str>) -> str {

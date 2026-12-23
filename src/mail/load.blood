@@ -108,7 +108,7 @@ priv fn quote_offered(store: str, subject: str, address: str) -> Loaded needs { 
         page: "/quotes/$subject",
         currency: r.currency.clone(),
         items,
-        sums: Sums { subtotal: .Some(r.total), total: r.total, tax_included: r.tax_included },
+        sums: Sums { subtotal: .Some(r.total), total: r.total, tax_included: r.tax_included, before_tax: !r.tax_included },
         expires_at: .Some(r.expires.clone()),
     }, address.clone())
 }
@@ -126,7 +126,7 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
                 and i.revoked_at is null and i.expires_at > now() and c.status not in ('suspended', 'rejected')".scalar_opt<str>()?,
         // The warning to the old address is never held back from a person who is still there.
         Kind.EmailChange => sql"select $to::text from customer where store_id = $store and id = $subject and status <> 'deleted'".scalar_opt<str>()?,
-        Kind.OrderPlaced | Kind.OrderPaid | Kind.AnswerNeeded =>
+        Kind.OrderPlaced | Kind.OrderPaid | Kind.UnitsOff | Kind.AnswerNeeded =>
             sql"select email::text from orders where store_id = $store and id = $subject and email <> ''".scalar_opt<str>()?,
         Kind.Shipped => sql"select o.email::text from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
             where s.store_id = $store and s.id = $subject and o.email <> ''".scalar_opt<str>()?,
@@ -149,6 +149,8 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
             where a.store_id = $store and a.id = $subject and a.status = 'requested' and u.email = $to::citext)".scalar_opt<str>()?,
         Kind.ApprovalDeclined | Kind.ApprovalPlaced => sql"select u.email::text from cart_approval a
             join customer u on u.store_id = a.store_id and u.id = a.requested_by and u.status = 'active'
+            join company_member m on m.store_id = a.store_id and m.company_id = a.company_id and m.customer_id = u.id
+                and m.role <> 'viewer'
             where a.store_id = $store and a.id = $subject".scalar_opt<str>()?,
     }
     found
@@ -205,7 +207,9 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>, secret: 
         Kind.AnswerNeeded => answer_needed_facts(store, subject, address, secret)?,
         Kind.Shipped => shipped_facts(store, subject, address, secret)?,
         Kind.OrderPlaced => placed_facts(store, subject, address, secret)?,
-        Kind.OrderPaid | Kind.Refunded => Loaded.Unknown,
+        Kind.OrderPaid => paid_facts(store, subject, address, secret)?,
+        Kind.UnitsOff => units_off_facts(store, subject, address, secret)?,
+        Kind.Refunded => refunded_facts(store, subject, address, secret)?,
         Kind.QuoteOffered => quote_offered(store, subject, address)?,
         Kind.ApprovalAsked => asked_facts(store, subject, address)?,
         Kind.ApprovalDeclined => declined_facts(store, subject, address)?,

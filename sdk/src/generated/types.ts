@@ -882,6 +882,58 @@ export interface DispatchSettingsInput {
   closed?: string[];
 }
 
+/** Words of one language that mean the same to shoppers. */
+export interface SameWords {
+  /**
+   * The language, such as `fr`; a shopper reading `fr-CA` gets it too.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * Lists of words or short phrases for the same thing.
+   * @example [["progressif","varifocal"]]
+   */
+  same_words: string[][];
+}
+
+/** Words of one language that mean the same to shoppers. */
+export interface SameWordsInput {
+  /**
+   * The language, such as `fr`; a shopper reading `fr-CA` gets it too.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * Lists of words or short phrases for the same thing.
+   * @example [["progressif","varifocal"]]
+   */
+  same_words?: string[][];
+}
+
+/** How the store's products are searched. */
+export interface SearchSettings {
+  /**
+   * Lists of words or short phrases for the same thing, in the store's language: a search for
+   * one finds the others. At most 10 to a list, and 200 lists in all.
+   * @example [["varifocal","progressive"]]
+   */
+  same_words: string[][];
+  /** The same for other languages. */
+  other_languages: SameWords[];
+}
+
+/** How the store's products are searched. */
+export interface SearchSettingsInput {
+  /**
+   * Lists of words or short phrases for the same thing, in the store's language: a search for
+   * one finds the others. At most 10 to a list, and 200 lists in all.
+   * @example [["varifocal","progressive"]]
+   */
+  same_words?: string[][];
+  /** The same for other languages. */
+  other_languages?: SameWordsInput[];
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -925,6 +977,8 @@ export interface Settings {
   private_on_delete: string;
   /** The working week; null when no arrival dates are promised. */
   dispatch: DispatchSettings | null;
+  /** How products are searched. */
+  search: SearchSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -971,6 +1025,8 @@ export interface SettingsInput {
   private_on_delete?: string;
   /** The working week; leave out to promise no arrival dates. */
   dispatch?: DispatchSettingsInput | null;
+  /** How products are searched. */
+  search?: SearchSettingsInput;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -1110,6 +1166,11 @@ export interface ProductList {
   page: PageInfo;
   /** `null` unless `facets=true`. */
   facets: Facet[] | null;
+  /**
+   * What was searched instead of `q`, when a word of it found nothing as typed; else `null`.
+   * @example "swimming goggles"
+   */
+  searched_for: string | null;
 }
 
 /** One attribute of a product or variant, ready to show. */
@@ -5281,23 +5342,15 @@ export interface CartPlaced {
   order_token: string;
 }
 
-/** Where the last request for approval stands (contract section 20). */
-export type ApprovalStatus = "requested" | "placed" | "declined" | "withdrawn";
-
-/** A member of a company, named to the other members. */
-export interface CartPerson {
-  id: string;
-  /** Their name, else their email address. */
-  name: string;
-}
-
 /** A company cart sent to an admin. */
 export interface CartApproval {
-  status: ApprovalStatus;
+  /** `requested`, `placed`, `declined` or `withdrawn`. */
+  status: string;
   note: string | null;
   /** What the admin said when declining. */
   message: string | null;
-  requested_by: CartPerson;
+  /** Who asked: their name, else their email address. */
+  requested_by: string;
   /** The cart changed since it was asked. */
   changed: boolean;
 }
@@ -5655,9 +5708,9 @@ export interface Order {
   email: string;
   phone: string | null;
   company: CompanyRef | null;
-  /** Who asked for approval and who placed it, on an order that was approved. */
-  requested_by: CartPerson | null;
-  placed_by: CartPerson | null;
+  /** On an order that was approved, who asked and who placed it: names, else email addresses. */
+  requested_by: string | null;
+  placed_by: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;
@@ -6156,6 +6209,18 @@ export interface StaffRefund {
   by_hand: boolean;
 }
 
+/** A refund the provider paid twice, paid although it failed here, or took back. */
+export interface StaffReversed {
+  /** @example "rfd_01" */
+  refund_id: string;
+  amount: number;
+  /**
+   * `paid_twice`, `paid_although_failed` or `taken_back`.
+   * @example "taken_back"
+   */
+  direction: string;
+}
+
 export interface StaffNote {
   /** @example "Called the shopper" */
   note: string;
@@ -6178,6 +6243,11 @@ export interface StaffOrder {
   lines: StaffLine[];
   payments: StaffPayment[];
   refunds: StaffRefund[];
+  /**
+   * Refunds where the provider's money moved against what is recorded here: a need for staff
+   * to look at the provider and settle it with the shopper. Nothing is changed by itself.
+   */
+  reversed: StaffReversed[];
   notes: StaffNote[];
 }
 
@@ -6492,6 +6562,61 @@ export interface Checkup {
   ready: boolean;
   /** What to fix, what stops a sale first. */
   findings: CheckupFinding[];
+}
+
+/** One row of the sales report. Money is in minor units of `currency`. */
+export interface SalesRow {
+  /**
+   * The day in the store's time zone, with `by=day`.
+   * @example "2026-12-23"
+   */
+  day: string | null;
+  /**
+   * The market's code, with `by=day` and `by=market`.
+   * @example "uk"
+   */
+  market: string | null;
+  /** With `by=product`: none on a custom line and on the row of whole-order amounts. */
+  product_id: string | null;
+  /**
+   * With `by=product`: the line's title; none on the row of whole-order amounts (delivery,
+   * credit notes and refunds), which no product carries.
+   */
+  title: string | null;
+  /** @example "GBP" */
+  currency: string;
+  /** Orders whose sale is in this row. */
+  orders: number;
+  /** Units ordered. */
+  units: number;
+  /** Goods before discounts, custom charges included. */
+  goods: number;
+  discount: number;
+  delivery: number;
+  /** Tax of the sales, delivery tax included. */
+  tax: number;
+  /** Charges in the ledger. */
+  charged: number;
+  /** Credit notes in the ledger: goods taken off or returned, sums given off, cancellations. */
+  credited: number;
+  /** Money sent back. */
+  refunds: number;
+  /** `charged` less `credited`. */
+  net: number;
+}
+
+export interface SalesReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "day" */
+  by: string;
+  rows: SalesRow[];
+  /** The rows added up, one for each currency. */
+  totals: SalesRow[];
 }
 
 /** Every `code` a refusal of this server can carry. */
