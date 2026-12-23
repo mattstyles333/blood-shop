@@ -21,8 +21,6 @@ pub struct Checked {
     pub awaiting_needed: Vec<str>,
     /// Fields of shown forms that are not asked now, as `step.field`.
     pub hidden_fields: Vec<str>,
-    /// Fields whose condition waits for an answer still to come: shown, but not demanded.
-    pub unsure_fields: Vec<str>,
     /// Shown forms whose blank PD is to be asked for after ordering.
     pub confirm_pd: Vec<str>,
 }
@@ -400,7 +398,7 @@ priv fn check_form(
         }
         if empty {
             if field_required(step, field, limits) && !off {
-                if holds(c.unsure_fields, "${step.id}.${field.id}") {
+                if holds(c.known.unsure, "${step.id}.${field.id}") {
                     c.awaiting_needed.push(step.id.clone())
                 } else {
                     missing(mut c, here)
@@ -507,14 +505,13 @@ pub fn check(
     answers: std.json.Value,
 ) -> Checked {
     let c: Checked = Checked {
-        known: Known { answers: Map.new(), off_side: [], refused: [], blank_zero: [], left_out: [] },
+        known: Known { answers: Map.new(), off_side: [], unsure: [], refused: [], blank_zero: [], left_out: [] },
         visible: [],
         problems: [],
         complete: true,
         valid: true,
         awaiting_needed: [],
         hidden_fields: [],
-        unsure_fields: [],
         confirm_pd: [],
     }
     let usable: bool = answers.is_object() && member_count(answers) <= MAX_OPTIONS
@@ -556,7 +553,7 @@ pub fn check(
             if field.when.is_none() { continue }
             let at: str = "${step.id}.${field.id}"
             if awaits(field.when, c.known, facts) {
-                c.unsure_fields.push(at)
+                c.known.unsure.push(at)
             } else if guard(field.when, c.known, facts) != .True {
                 c.known.off_side.push(at.clone())
                 hidden.push(at)

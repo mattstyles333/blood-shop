@@ -41,7 +41,7 @@ pub fn still_needed(
     if step.required || pd_required(step, limits) { return .True }
     for field in step.fields {
         let at: str = "${step.id}.${field.id}"
-        if field_required(step, field, limits) && !holds(c.known.off_side, at) && !holds(c.unsure_fields, at) {
+        if field_required(step, field, limits) && !holds(c.known.off_side, at) && !holds(c.known.unsure, at) {
             return .True
         }
     }
@@ -91,7 +91,9 @@ priv fn operand_to_come(x: Operand, known: Known) -> bool {
         .Sum(terms) => terms,
         .AbsDiff(terms) => terms,
     }
-    for p in paths { if to_come(known, p.step) { return true } }
+    for p in paths {
+        if to_come(known, p.step) || holds(known.unsure, "${p.step}.${p.field}") { return true }
+    }
     false
 }
 
@@ -100,9 +102,9 @@ priv fn reads_to_come(e: Expr, known: Known) -> bool {
         .Chosen { step, .. } => to_come(known, step),
         .Answered(step) => to_come(known, step),
         .Product { .. } => false,
-        .Present { step, .. } => to_come(known, step),
-        .Gte { step, .. } => to_come(known, step),
-        .Lte { step, .. } => to_come(known, step),
+        .Present { step, field } => to_come(known, step) || holds(known.unsure, "$step.$field"),
+        .Gte { step, field, .. } => to_come(known, step) || holds(known.unsure, "$step.$field"),
+        .Lte { step, field, .. } => to_come(known, step) || holds(known.unsure, "$step.$field"),
         .Compare { left, right, .. } => operand_to_come(left, known) || operand_to_come(right, known),
         .All(parts) => {
             for p in parts { if reads_to_come(p, known) { return true } }
@@ -175,7 +177,7 @@ priv fn reads_only(e: Expr, step: str) -> bool {
 
 /// True when an empty form breaks the rule in a job without the `off` side, if one is named.
 priv fn empty_breaks(step: Step, rule: Rule, off: Option<Side>, facts: engine.ProductFacts) -> bool {
-    let known: Known = Known { answers: Map.new(), off_side: [], refused: [], blank_zero: [], left_out: [] }
+    let known: Known = Known { answers: Map.new(), off_side: [], unsure: [], refused: [], blank_zero: [], left_out: [] }
     // Reached only when no field is required.
     for field in step.fields {
         if field.blank_zero { known.blank_zero.push("${step.id}.${field.id}") }
