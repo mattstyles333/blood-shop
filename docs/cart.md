@@ -180,9 +180,13 @@ total, so of the sums only the server judges its own.
 amounts and what is not on screen (`as_seen` in `pay.blood` lists each with why). Case is ignored
 in codes, emails and postcodes, ASCII only.
 
+An order that comes back `cancelled` (expired, or ended by "Change" elsewhere, and given again
+for the same key) answers no press: nothing is shown or forgotten, the key is dropped, the cart
+is read and the shopper is asked to press again.
+
 A checkout without a reply is repeated only within two minutes of the press. Then the cart is
 read: a placed order is shown, anything else ends the press (`check_orders` if the read fails
-too). A new press on the unchanged cart sends the same key, so a request that did arrive makes one
+too, or the connection goes). A new press on the unchanged cart sends the same key, so a request that did arrive makes one
 order. Each attempt is its own: a late reply to one given up shows its order and never starts
 payment, and a read that finds an unpaid order says `check_orders`. A clock set back by more than 5 seconds ends the press. A press that cannot go on always
 says why: `gone` at `Place::Cart` when the basket is no longer there. A page loaded again after an

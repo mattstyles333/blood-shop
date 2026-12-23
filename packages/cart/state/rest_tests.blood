@@ -12,7 +12,7 @@ fn walk_check(mut w: Walk, chaos: bool) {
         walk_must(mut w, shown == total, "a total the server would not give")
     }
     if view.due is .Is(shown) {
-        walk_must(mut w, shown == model_due(total, w.wanted_credit), "a due the server would not give")
+        walk_must(mut w, shown == (if w.wanted_credit { total - std.num.min(total, 100) } else { total }), "a due the server would not give")
     }
     if view.shipping is .Is(shown) {
         walk_must(mut w, shown == model_delivery(lines, w.wanted_code, 0, w.wanted_rate), "a delivery the server would not give")
@@ -51,6 +51,7 @@ fn walk_at_rest(mut w: Walk, chaos: bool) {
         }
         let waiting: bool = w.state.held || w.state.paying is .Order(_) || w.state.paying is .Confirming { .. }
         if !waiting && saved(w.state) && w.state.doubt_at.is_none() && w.requests.len() == 0 {
+            walk_expire(mut w)
             if !w.orphan { break }
             // Done after the page stopped waiting: seen at the next look.
             w.orphan = false
@@ -130,7 +131,9 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
             21 => { if chaos { walk_stale_sheet(mut w, mut t) } },
             13 => {
                 // The device sleeps, anywhere between two steps.
-                if chaos && t.pick(4) == 0 { walk_tick(mut w, 100000 + t.pick(100000000).to_i64()) }
+                // Past the hour an unpaid order is held.
+                if chaos && t.pick(5) == 0 { walk_tick(mut w, 3600000 + t.pick(100000).to_i64()) }
+                else if chaos && t.pick(4) == 0 { walk_tick(mut w, 100000 + t.pick(100000000).to_i64()) }
                 // Or its clock is set back.
                 else if chaos && t.pick(8) == 0 { walk_tick(mut w, 0 - 10000 - t.pick(10000000).to_i64()) }
             },

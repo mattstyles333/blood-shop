@@ -344,7 +344,8 @@ test "an unreadable checkout stays marked until a checkout reads" {
     w.state = State.new("nonce-9876543210", .Some(w.server.carts[0].id.clone()), .Checkout)
     w.requests = []
     walk_tick(mut w, 1)
-    assert !flow_answer(mut w).any({ e => e is .Readable })
+    // Said once, so the next load is not told again; this page still remembers.
+    assert flow_answer(mut w).any({ e => e is .Readable })
     assert w.state.reloaded is .Checkout
     rule_pay(mut w, 2800)
     let second = flow(mut w, .Reply { ticket: w.requests[0].ticket, reply: .Unreadable })
@@ -360,6 +361,41 @@ test "a checkout or a cart that reads clears the mark" {
     other.state.reloaded = .Cart
     walk_event(mut other, .Refresh)
     assert flow_answer(mut other).any({ e => e is .Readable }) && other.state.reloaded is .No
+}
+
+test "a cancelled order answers no press and leaves the basket" {
+    let w = rule_shopper(0)
+    rule_pay(mut w, 2800)
+    let ticket: i64 = w.requests[0].ticket
+    let effects = flow(mut w, .Reply { ticket: ticket, reply: .Ordered(model_order_as("o1", "cancelled", 2800, 2800, "none")) })
+    assert !flow_forgets(effects) && !flow_shows(effects, "o1") && !effects.any({ e => e is .Pay(_) })
+    assert rule_said(w, "ask_again") && w.state.paying is .Idle && w.requests[w.requests.len() - 1].op is .Read { .. }
+}
+
+test "a newer open cart ends the record of a checkout that was out" {
+    let w = rule_shopper(0)
+    w.state.checkout_out = true
+    w.server.carts[0].version += 1
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    assert !w.state.checkout_out
+}
+
+test "the connection lost while reading after two minutes ends the press at once" {
+    let w = rule_shopper(0)
+    rule_pay(mut w, 2800)
+    walk_tick(mut w, 121000)
+    assert w.state.paying is .Sent(_)
+    walk_event(mut w, .Online(false))
+    assert w.state.paying is .Idle && rule_said(w, "check_orders")
+}
+
+test "a late reply for an order reopened here says nothing" {
+    let w = branch_reopening()
+    let effects = flow_answer(mut w)
+    assert !flow_shows(effects, "o9")
+    let late = flow(mut w, .Reply { ticket: -1, reply: .Ordered(model_order("o9", 2800, 2800, "widget")) })
+    assert !flow_shows(late, "o9")
 }
 
 test "a read that is always slower than our patience still lands" {

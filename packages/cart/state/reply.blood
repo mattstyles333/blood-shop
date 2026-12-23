@@ -32,7 +32,7 @@ priv fn receive(mut s: State, ticket: i64, reply: Reply, mut out: Vec<Effect>) {
     }
     // An order made by a checkout this page no longer waits for is shown all the same.
     if reply is .Ordered(made) {
-        if !s.orders.contains(made.order.id) {
+        if !s.orders.contains(made.order.id) && !(made.order.status is .Cancelled) {
             s.orders.push(made.order.id.clone())
             // A newer checkout may still be unknown, so what is held about one stays.
             stop_reading(mut s)
@@ -96,7 +96,8 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
             if s.reloaded is .Cart || s.reloaded is .CartUnsaved { readable(mut s, mut out) }
             // `CheckoutUnsaved` has been said by now, and a read has come: the next load is not
             // told again. This one still remembers that paying's reply could not be read.
-            if s.reloaded is .CheckoutUnsaved {
+            // `Checkout` is said once, on the first cart of a page.
+            if s.reloaded is .CheckoutUnsaved || (s.reloaded is .Checkout && s.server.is_none()) {
                 s.reloaded = .Checkout
                 out.push(.Readable)
             }
@@ -129,6 +130,16 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
 priv fn ordered(mut s: State, move order: cart.types.OrderReply, mut out: Vec<Effect>) {
     if !(s.reloaded is .No) { readable(mut s, mut out) }
     let id: str = order.order.id.clone()
+    // An order that expired or was ended elsewhere, given again for its key, answers no press:
+    // the key is dropped, the cart is read and the shopper asks again.
+    if order.order.status is .Cancelled {
+        s.unanswered = .None
+        s.checkout_out = false
+        s.orders.push(id)
+        s.read_wanted = s.cart_id.is_some()
+        payment_off(mut s, mut out)
+        return
+    }
     s.unanswered = .None
     s.orders.push(id.clone())
     s.checkout_out = false
@@ -286,6 +297,8 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
             s.pricing_asked = true
             s.read_wanted = true
         }
+        // A newer version of an open cart: no checkout of an older one can stand.
+        if s.server is .Some(held) && held.id == cart.id && cart.version > held.version { s.checkout_out = false }
         revive_gone(mut s, cart)
         s.server = .Some(cart)
         return
@@ -448,7 +461,8 @@ priv fn reopened(mut s: State, move flight: Flight, status: cart.types.ReopenSta
     match status {
         .Open => {
             s.reopen_wanted = .None
-            // The order that key made is undone.
+            // The order that key made is undone, and a late reply for it says nothing.
+            s.orders.push(order.clone())
             s.unanswered = .None
             // A wallet press that asked for this goes on.
             if !(s.paying is .Sent(_)) { s.paying = .Idle }
