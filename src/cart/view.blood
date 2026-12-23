@@ -292,6 +292,15 @@ pub fn unpriced_form(move c: cart.types.Configuration) -> cart.types.Configurati
     c
 }
 
+/// Whether a line is made or bought in after it is ordered, so that without a lead time it has no
+/// date. A line with no stock of its own (a custom one) is.
+pub fn made(availability: Option<cart.types.Availability>) -> bool {
+    match availability {
+        .Some(a) => a.status is cart.types.AvailabilityStatus.Backorder || a.status is cart.types.AvailabilityStatus.MadeToOrder,
+        .None => true,
+    }
+}
+
 /// The whole cart as a reply carries it.
 priv fn cheapest_delivery(move facts: engine.CartFacts, rules_of: view rules.RuleFacts, country: str, at_once: bool, currency: str, locale: str) -> Option<cart.types.DeliveryFrom> {
     facts.destination = .Some(engine.Destination { country: country.clone(), r#region: .None, postcode: .None })
@@ -439,6 +448,11 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let ink = Ink { hidden: f.hidden, currency: currency.clone(), locale: locale.clone() }
     let facts = engine_facts(f)
     // The rates a missing class is totalled at stay in `facts`, so the browser gets the same total.
+    // Asked before totalling, which adds rates of 0 for classes that have none.
+    let rated: bool = match facts.destination {
+        .Some(to) => cart.rated(facts.tax_rules.view_of(), to.country, to.r#region.clone()),
+        .None => cart.rated(facts.tax_rules.view_of(), facts.country, .None),
+    }
     let (totals, tax_missing) = totalled(mut facts)
 
     let by_line: Map<str, engine.LineTotals> = Map.new()
@@ -509,20 +523,11 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         for p in problems { blockers.push(p.clone()) }
         if good.ships { ships = true }
         if good.sent_in { sent_in = true }
-        match (longest, good.lead_days) {
-            (.Some(so_far), .Some(lead)) => longest = .Some(engine.LeadRange.new(
-                if lead.min > so_far.min { lead.min } else { so_far.min },
-                if lead.max > so_far.max { lead.max } else { so_far.max },
-            )),
-            _ => {
-                // Stock on the shelf needs no lead time; anything else without one has no date.
-                let waits: bool = match good.availability {
-                    .Some(a) => a.status is cart.types.AvailabilityStatus.Backorder || a.status is cart.types.AvailabilityStatus.MadeToOrder,
-                    .None => true,
-                }
-                if waits && good.lead_days is .None { longest = .None }
-            },
+        let put_off: bool = match good.configuration {
+            .Some(c) => !c.confirm_pd.is_empty() || c.summary.any({ row => row.deferred }),
+            .None => false,
         }
+        longest = engine.longest_lead(longest, engine.line_lead(good.lead_days, made(good.availability), put_off))
 
         // The rate whose tax is inside the price and not charged; 0 where the price is what is charged.
         let inside: i64 = if exempt && f.tax_inclusive {
@@ -800,7 +805,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
         payment.cart_withheld(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
     }
-    let tax_words = cart.tax_words(f.country, locale, f.tax_inclusive, match f.company { .Some(c) => c.tax_exempt, .None => false })
+    let tax_words = cart.tax_words(f.country, locale, f.tax_inclusive, match f.company { .Some(c) => c.tax_exempt, .None => false }, rated)
     let notices: Vec<cart.types.CartNotice> = []
     if methods.len() > 0u64 && credit_notice(f.company.clone(), total_minor, currency, locale) is .Some(n) { notices.push(n) }
     let setup: Vec<cart.types.PaymentSetup> = payment.setups(f.money, methods)

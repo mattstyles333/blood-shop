@@ -1,12 +1,12 @@
 /// Runs the catalogue operations, and adds them to the server.
 namespace catalog
 
-priv fn answer(mut at: http.At<Catalog.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Catalog.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { Catalog.Live } { Catalog.handle(mut at) }
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<Catalog.Routes>(mut w, { () -> http.ApiContract => Catalog.contract() }, { () -> Vec<kit.OpDoc> => Catalog.docs() }, []) { mut at => answer(mut at) }
 }
 
@@ -178,7 +178,7 @@ pub layer text.ProductSearch.Catalog: text.ProductSearch needs { sql.Db } {
     }
 }
 
-pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn products_list(
         market: Option<str>,
         currency: Option<str>,
@@ -270,7 +270,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         try {
             let .Some(id) = shown_product_id(store, front.id, handle)? else { fail missing("product") }
             let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
-            noted_product(store, front.id, locale, move p)?
+            noted_product(store, front.id, locale, dated(front.id, at, move p)?)?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -497,6 +497,31 @@ priv fn lock_store(store: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// The product with the shop's notes that belong on its page.
+/// `p` with the delivery dates of each variant. Variants that weigh, cost and are stocked alike
+/// share one answer.
+priv fn dated(front: str, at: price.Context, move p: Product) -> Product needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if p.requires_configuration || p.intake_required { return p }
+    let known: Map<str, Option<Delivery>> = Map.new()
+    let variants: Vec<ShownVariant> = []
+    for v in p.variants {
+        let shown = v.clone()
+        let alike: str = "${v.weight_g ?? 0} ${std.json.encode(v.price)} ${std.json.encode(v.availability)}"
+        if known.get_view_str(alike) is .Some(found) {
+            shown.delivery = found.to_owned()
+        } else {
+            let fresh: Option<Delivery> = match cart.promised(front, at.clone(), v.id.clone())? {
+                .Some(d) => .Some(Delivery { arrives: d.arrives.clone(), order_by: d.order_by.clone() }),
+                .None => .None,
+            }
+            shown.delivery = fresh.clone()
+            known.insert(alike, fresh)
+        }
+        variants.push(move shown)
+    }
+    p.variants = move variants
+    p
+}
+
 priv fn noted_product(shop: str, front: str, locale: str, move p: Product) -> Product needs { sql.Db } fails { sql.Error } {
     let facts: store.NoteFacts = store.NoteFacts { configured: p.configurable }
     if p.intake_required { facts.posts_in = true }
