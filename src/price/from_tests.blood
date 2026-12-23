@@ -86,6 +86,18 @@ fn confirmed(found: Vec<engine.ListPrice>, keys: Vec<price.SourceRow>, shapes: V
     best
 }
 
+fn row_for(rows: Vec<price.FromRow>, book: str, at: i64) -> Option<price.FromRow> {
+    for wanted in [book.clone(), ""] {
+        for r in rows {
+            if r.book != wanted { continue }
+            if r.starts_us is .Some(s) && at < s { continue }
+            if r.ends_us is .Some(e) && at >= e { continue }
+            return .Some(r.clone())
+        }
+    }
+    .None
+}
+
 /// Whether every stored row agrees with a direct working out at several moments.
 fn stored_equals_live(mut t: std.Tape) -> bool fails { std.Overflow, engine.BadMoneyInput } {
     let rates: Vec<str> = ["1", "1.17", "1.17", "0.9"]
@@ -138,22 +150,31 @@ fn stored_equals_live(mut t: std.Tape) -> bool fails { std.Overflow, engine.BadM
             }
             let stored = price.product_from(product(configurable, ["v", "w"]), copy_sources(sources), configured,
                 books.clone(), "m", 0, mut worked)?
-            for row in stored {
+            let all: Vec<str> = [""]
+            for b in books { all.push(b.clone()) }
+            for book in all {
                 for at in [0i64, 1, 4, 9, 15, 25, 60] {
-                    if row.starts_us is .Some(s) && at < s { continue }
-                    if row.ends_us is .Some(e) && at >= e { continue }
-                    let rows = copies(sources, row.book, at)
+                    // As `price_listed` reads: the book's row, else the public one.
+                    let .Some(row) = row_for(stored, book, at) else { return false }
+                    let rows = copies(sources, book, at)
                     let found_lists = price.price_lists(rows, market_money(market, rates, steps))?
                     let wanted: Vec<engine.PriceWanted> = [
                         engine.PriceWanted { item: "v", quantity: 1 }, engine.PriceWanted { item: "w", quantity: 1 },
                     ]
                     let found = engine.price_lines(found_lists.view_of(), engine.PriceAccess.Public, price.shopper(), wanted.view_of())?
                     let live: Option<i64> = if configurable {
-                        confirmed(found, copies(keys, row.book, at), shapes, market_money(market, rates, steps))?
+                        confirmed(found, copies(keys, book, at), shapes, market_money(market, rates, steps))?
                     } else {
                         price.lowest(found).amount
                     }
                     if row.amount != live { return false }
+                    // Every list the row names counts for this book at this moment.
+                    for used in row.lists {
+                        let counts = false
+                        for s in sources { if s.list_id == used && (!s.row.for_companies || price.in_book(book, used)) { counts = true } }
+                        for s in keys { if s.list_id == used && (!s.row.for_companies || price.in_book(book, used)) { counts = true } }
+                        if !counts && row.book == book { return false }
+                    }
                 }
             }
         }

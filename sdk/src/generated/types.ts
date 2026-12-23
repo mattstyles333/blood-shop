@@ -1672,6 +1672,12 @@ export interface PriceListSummaryList {
   page: PageInfo;
 }
 
+/** How far the server is with working prices out. */
+export interface PriceStatusNow {
+  /** Products still to be worked out, at most. Their lists show the price from before. */
+  waiting: number;
+}
+
 /** A product whose `from` price could not be worked out. */
 export interface PriceProblem {
   /** @example "prod_01j9z8x7w6v5u4t3s2r1q0p9n8" */
@@ -1840,6 +1846,11 @@ export interface PriceListDetail {
   configurator_prices: ConfiguratorPrice[];
   /** Only in the reply of `PUT`, and only when there are some: rows that are kept but never used. */
   warnings: PriceWarning[];
+  /**
+   * Only in the reply of `PUT`, and only when not everything is worked out yet: how many
+   * products, at most, still list their price from before.
+   */
+  waiting: number | null;
 }
 
 /**
@@ -4447,6 +4458,48 @@ export interface AdminReviewList {
   page: PageInfo;
 }
 
+/** One thing the browser can say. */
+export interface CartDrawerText {
+  /**
+   * A code of the cart's state, such as `not_saved`, or `offline`, `saving`, `sending`,
+   * `on_request`, `hosted`.
+   * @example "not_saved"
+   */
+  code: string;
+  /**
+   * The sentence.
+   * @example "Your last change was not saved."
+   */
+  text: string;
+}
+
+/** What the drop-in cart draws before the server has drawn a cart. */
+export interface CartDrawer {
+  /**
+   * The language of every text here.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * The basket button and the empty drawer, as HTML.
+   * @example "<button type=button class=quiet popovertarget=cart data-basket>Your basket</button>"
+   */
+  drawer: string;
+  /**
+   * The row of a line being added, as HTML: `data-title` and `data-qty` are filled in by the
+   * browser.
+   * @example "<li class=line data-adding></li>"
+   */
+  adding: string;
+  /**
+   * The stylesheet of the drawer, with the store's brand.
+   * @example ":host{--accent:#0f5c63}"
+   */
+  css: string;
+  /** What only the browser can say, by the code of the cart's state. */
+  texts: CartDrawerText[];
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.
@@ -5167,7 +5220,7 @@ export interface Pricing {
   codes: string[];
   /** The server's time, in Unix seconds. */
   now: number;
-  /** The rates that serve the address, in the cart's currency. */
+  /** Every rate of the zone of the address, in the cart's currency, not only those that serve it. */
   delivery_rates: DeliveryRate[];
   /** Code of the chosen rate. */
   selected_rate: string | null;
@@ -5630,6 +5683,75 @@ export interface Preview {
   text: string;
   /** @example "<!doctype html>..." */
   html: string;
+}
+
+/** An import. */
+export interface Import {
+  /** @example "imp_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  id: string;
+  /**
+   * `waiting`, `running`, `done` or `cancelled`.
+   * @example "done"
+   */
+  status: string;
+  dry_run: boolean;
+  /** Lines of the file, empty ones left out. */
+  rows: number;
+  written: number;
+  /** Lines the store already held, and lines a later one replaces. */
+  unchanged: number;
+  failed: number;
+  /** Written lines whose reply carried warnings. */
+  warned: number;
+  /** Why it stopped by itself. */
+  reason: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00Z"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:05Z"
+   */
+  finished_at: string | null;
+}
+
+export interface ImportList {
+  data: Import[];
+  page: PageInfo;
+}
+
+/** What one line came to. */
+export interface ImportResult {
+  /**
+   * The line's number in the file, from 1.
+   * @example 7
+   */
+  line: number;
+  /** @example "products" */
+  resource: string;
+  /** @example "aviator" */
+  key: string;
+  /**
+   * `written`, `unchanged` or `failed`.
+   * @example "written"
+   */
+  status: string;
+  /**
+   * What the line's reply warned of, as the reply gives it: saved, though perhaps not as a
+   * shopper will see it. None on an `unchanged` line.
+   */
+  warnings: JsonValue[];
+  /** The problem body the line's own `PUT` answered. */
+  problem: JsonValue;
+  /** The failed line this one needs, when that is why it failed. */
+  needs_line: number | null;
+}
+
+export interface ImportResultList {
+  data: ImportResult[];
+  page: PageInfo;
 }
 
 /** Every `code` a refusal of this server can carry. */

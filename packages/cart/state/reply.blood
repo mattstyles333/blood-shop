@@ -1,0 +1,569 @@
+/// What a reply does: the server's cart replaces ours, and what is not yet acknowledged stays on
+/// top of it.
+namespace cart.state
+
+priv fn receive(mut s: State, ticket: i64, reply: Reply, mut out: Vec<Effect>) {
+    if reply is .Unreadable {
+        unreadable(mut s, mut out)
+        return
+    }
+    let current: bool = false
+    let earlier: bool = false
+    if s.flight is .Some(flight) && flight.tickets.contains(ticket) {
+        current = flight.tickets[flight.tickets.len() - 1] == ticket
+        earlier = !current
+    }
+    if current {
+        answered(mut s, reply, mut out)
+        return
+    }
+    // An earlier attempt that succeeded settles the request like the last one.
+    // A read too: one that is always slower than our patience must still land.
+    if earlier {
+        let succeeded: bool = match reply {
+            .Cart(_) => true,
+            .Reopened { .. } => true,
+            .Created { .. } => true,
+            .Ordered(_) => true,
+            _ => false,
+        }
+        if succeeded { answered(mut s, reply, mut out) }
+        return
+    }
+    // An order made by a checkout this page no longer waits for is shown all the same.
+    if reply is .Ordered(made) {
+        if !s.orders.contains(made.order.id) && !(made.order.status is .Cancelled) {
+            s.orders.push(made.order.id.clone())
+            // A newer checkout may still be unknown, so what is held about one stays.
+            stop_reading(mut s)
+            if s.paying is .Sent(_) { s.paying = .Idle }
+            out.push(.ShowOrder { order: made.order.id.clone(), token: .Some(made.order_token.clone()) })
+            // The order changed the cart it came from.
+            if s.cart_id.is_some() { s.read_wanted = true }
+        }
+        return
+    }
+    // Anything else late counts only if it is newer than what is held.
+    if reply is .Cart(cart) {
+        if s.flight.is_none() && s.cart_id is .Some(id) && cart.id == id && s.server is .Some(held) && cart.version > held.version {
+            adopt(mut s, cart.clone(), mut out)
+        }
+    }
+}
+
+priv fn unreadable(mut s: State, mut out: Vec<Effect>) {
+    let checkout: bool = match s.flight {
+        .Some(flight) => flight.op is .Checkout { .. } || flight.op is .Reopen { .. },
+        .None => false,
+    }
+    let checkout: bool = checkout || s.unanswered.is_some() || s.checkout_out
+    // A press on "pay" whose checkout never left is lost like any change.
+    let waiting: bool = s.paying is .Sent(_) || s.paying is .Sheet
+    let lost: bool = !s.queue.is_empty() || (waiting && !checkout)
+    s.broken = true
+    s.flight = .None
+    if !(s.reloaded is .No) {
+        if lost { say(mut s, .Cart, "not_saved", .None, mut out) }
+        out.push(.ShowHosted)
+    } else {
+        let why: Reloaded = if checkout {
+            if lost { .CheckoutUnsaved } else { .Checkout }
+        } else {
+            if lost { .CartUnsaved } else { .Cart }
+        }
+        out.push(.Reload(why))
+    }
+}
+
+/// A reply of the kind that failed before the reload reads now.
+priv fn readable(mut s: State, mut out: Vec<Effect>) {
+    s.reloaded = .No
+    out.push(.Readable)
+}
+
+priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
+    let .Some(flight) = s.flight.clone() else { return }
+    s.flight = .None
+    let brings: bool = match reply {
+        .Cart(_) => true,
+        .Reopened { cart, .. } => cart.is_some(),
+        _ => false,
+    }
+    if brings && s.stale_from is .Some(from) && flight.tickets[0] >= from { s.stale_from = .None }
+    match reply {
+        .Cart(cart) => {
+            if s.cart_id is .Some(id) && cart.id != id { return }
+            if s.reloaded is .Cart || s.reloaded is .CartUnsaved { readable(mut s, mut out) }
+            // `CheckoutUnsaved` has been said by now, and a read has come: the next load is not
+            // told again. This one still remembers that paying's reply could not be read.
+            // `Checkout` is said once, on the first cart of a page.
+            if s.reloaded is .CheckoutUnsaved || (s.reloaded is .Checkout && s.server.is_none()) {
+                s.reloaded = .Checkout
+                out.push(.Readable)
+            }
+            let before = s.server.clone()
+            if flight.seq is .Some(seq) { acknowledge(mut s, seq, before, cart, mut out) }
+            adopt(mut s, cart.clone(), mut out)
+            // The cart is there, so what an add did not find was its item.
+            if flight.op is .Read { .. } && s.lost_add is .Some(seq) {
+                s.lost_add = .None
+                not_found(mut s, seq, mut out)
+            }
+            if flight.op is .Read { .. } { settle(mut s, cart, mut out) }
+        },
+        .Created { cart, token } => {
+            if s.reloaded is .Cart || s.reloaded is .CartUnsaved { readable(mut s, mut out) }
+            s.cart_id = .Some(cart.id.clone())
+            out.push(.SaveCart { cart: cart.id.clone(), token: token.clone() })
+            if flight.seq is .Some(seq) { acknowledge(mut s, seq, .None, cart, mut out) }
+            adopt(mut s, cart.clone(), mut out)
+        },
+        .Ordered(order) => {
+            if other_sums(flight, order) { not_as_pressed(mut s, order.order.id, mut out) } else { ordered(mut s, order.clone(), mut out) }
+        },
+        .Reopened { status, cart } => { reopened(mut s, flight, status, cart.clone(), mut out) },
+        .Refused(problem) => { refused(mut s, flight, problem.clone(), mut out) },
+        .Unreached => { retry(mut s, flight) },
+        .Unreadable => {},
+    }
+}
+
+/// Whether the order asks for another total or amount to pay than the press that was sent: one
+/// another tab made at other prices or other credit.
+priv fn other_sums(flight: Flight, order: cart.types.OrderReply) -> bool {
+    // Only an order that waits for money has a payment to open: one staff must confirm, or one
+    // already paid, is simply shown.
+    if !(order.order.status is .PendingPayment) { return false }
+    let .Checkout { press, .. } = flight.op else { return false }
+    let .Some(total) = order.order.totals.total else { return false }
+    let due: i64 = match order.order.totals.due {
+        .Some(money) => money.amount,
+        .None => total.amount,
+    }
+    total.amount != press.shown_total || due != (press.shown_due ?? press.shown_total)
+}
+
+/// No payment is opened: the cart read again shows that order with its own sums and a button.
+priv fn not_as_pressed(mut s: State, id: str, mut out: Vec<Effect>) {
+    if !(s.reloaded is .No) { readable(mut s, mut out) }
+    s.orders.push(id.clone())
+    s.unanswered = .None
+    s.checkout_out = false
+    s.old_facts = true
+    s.read_wanted = s.cart_id.is_some()
+    if s.paying is .Sent(_) {
+        s.paying = .Idle
+        say(mut s, .Pay, "total_changed", .None, mut out)
+    }
+}
+
+/// The order is made: what happens next is the payment's `action`.
+priv fn ordered(mut s: State, move order: cart.types.OrderReply, mut out: Vec<Effect>) {
+    if !(s.reloaded is .No) { readable(mut s, mut out) }
+    let id: str = order.order.id.clone()
+    // An order that expired or was ended elsewhere, given again for its key, answers no press:
+    // the key is dropped, the cart is read and the shopper asks again.
+    if order.order.status is .Cancelled {
+        s.unanswered = .None
+        s.checkout_out = false
+        s.orders.push(id)
+        s.read_wanted = s.cart_id.is_some()
+        payment_off(mut s, mut out)
+        return
+    }
+    s.unanswered = .None
+    s.orders.push(id.clone())
+    s.checkout_out = false
+    let kind: cart.types.ActionKind = match order.payment {
+        .Some(payment) => match payment.action {
+            .Some(action) => action.kind,
+            .None => .NoAction,
+        },
+        .None => .NoAction,
+    }
+    out.push(.Pay(order))
+    match kind {
+        // Nothing to pay here (on account, credit): the order is shown at once.
+        .NoAction => {
+            s.paying = .Order(id)
+            new_cart(mut s, mut out)
+        },
+        .Poll => { s.paying = .Confirming { order: id, since: s.now, reads: 0 } },
+        _ => { s.paying = .Order(id) },
+    }
+}
+
+/// Sends the same thing again later, waiting longer each time, at most 30 s.
+priv fn retry(mut s: State, move flight: Flight) {
+    let wait: i64 = 1000
+    for _ in 1u64..flight.tickets.len() {
+        if wait < 30000 { wait = wait * 2 }
+    }
+    let at: i64 = s.now + std.num.min(wait, 30000)
+    s.flight = .Some(flight_due(flight, at))
+}
+
+priv fn forget_intent(mut s: State, seq: i64) {
+    let kept: Vec<Queued> = []
+    for q in s.queue {
+        if q.seq == seq { continue }
+        if q.intent is .SetAdded { seq: of, .. } && of == seq { continue }
+        kept.push(q.clone())
+    }
+    s.queue = kept
+}
+
+/// The intention `seq` is done. What waited for its line's id now has it.
+priv fn acknowledge(mut s: State, seq: i64, move before: Option<cart.types.Cart>, after: cart.types.Cart, mut out: Vec<Effect>) {
+    let added: Option<NewLine> = .None
+    for q in s.queue {
+        if q.seq == seq && q.intent is .Add(item) { added = .Some(item.clone()) }
+    }
+    let .Some(item) = added else {
+        forget_intent(mut s, seq)
+        return
+    }
+    let found = added_line(before, after, item)
+    // What was pressed while the add was on its way did not count it: `base` is the line
+    // without it, `more` what the add's own row asks for.
+    let base: i64 = 0
+    let line_id: str = ""
+    if found is .Some(line) {
+        // Another tab may have lowered the line by more than was added.
+        base = std.num.max(line.quantity - item.quantity, 0)
+        line_id = line.id.clone()
+    }
+    let more: i64 = item.quantity
+    let kept: Vec<Queued> = []
+    for q in s.queue {
+        if q.seq == seq { continue }
+        match q.intent {
+            .SetAdded { seq: of, quantity } => if of == seq {
+                more = quantity
+                if found is .Some(_) {
+                    let wanted: i64 = std.num.min(base + more, MOST)
+                    let intent: Intent = if wanted <= 0 { .Remove(line_id.clone()) } else { .Set { line: line_id.clone(), quantity: wanted } }
+                    kept.push(Queued { seq: q.seq, intent: intent })
+                } else {
+                    say(mut s, .Item(item_name(item)), "check_basket", .None, mut out)
+                }
+                continue
+            },
+            .Set { line, quantity } => if line == line_id {
+                base = quantity
+                kept.push(Queued { seq: q.seq, intent: .Set { line: line_id.clone(), quantity: std.num.min(quantity + more, MOST) } })
+                continue
+            },
+            .Remove(line) => if line == line_id {
+                // Removed before the add was counted: the added units stay.
+                base = 0
+                if more > 0 {
+                    kept.push(Queued { seq: q.seq, intent: .Set { line: line_id.clone(), quantity: more } })
+                    continue
+                }
+            },
+            _ => {},
+        }
+        kept.push(q.clone())
+    }
+    s.queue = kept
+    if found is .Some(line) {
+        s.aliases.push(Alias { from: pending_line(seq), to: line.id.clone(), added: .Some(std.num.max(more, 0)) })
+    }
+}
+
+priv fn quantity_in(cart: cart.types.Cart, id: str) -> i64 {
+    for line in cart.lines {
+        if line.id == id { return line.quantity }
+    }
+    0
+}
+
+/// The line an add went into: the one of that item that appeared or grew.
+priv fn added_line(move before: Option<cart.types.Cart>, after: cart.types.Cart, item: NewLine) -> Option<cart.types.Line> {
+    let only: Option<cart.types.Line> = .None
+    let matches: u64 = 0
+    for line in after.lines {
+        if !line_is(line, item) { continue }
+        let had: i64 = match before {
+            .Some(c) => quantity_in(c, line.id),
+            .None => 0,
+        }
+        if line.quantity > had { return .Some(line.clone()) }
+        only = .Some(line.clone())
+        matches += 1
+    }
+    if matches == 1 { only } else { .None }
+}
+
+priv fn line_is(line: cart.types.Line, item: NewLine) -> bool {
+    if line.reference != item.reference { return false }
+    if item.answers.is_none() && line.configuration.is_some() { return false }
+    match item.sku {
+        .Some(sku) => line.sku == .Some(sku.clone()),
+        .None => line.variant == item.variant,
+    }
+}
+
+/// Takes the server's cart, unless a newer one is held.
+priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
+    if s.server is .Some(held) && held.id == cart.id && cart.version < held.version { return }
+    s.seen_at = s.now
+    s.old_facts = false
+    // What stopped the cart is over: only what happened to presses still stands. While held it
+    // is not over, and the shopper must go on being told.
+    s.notices.retain { n => s.held || n.place != .Cart || n.code == "not_saved" || n.code == "gone" || n.code == "already_ordered" || n.code == "check_basket" }
+    let over: bool = cart.status is .Completed || cart.status is .Expired
+    let open: Option<str> = match cart.open_order {
+        .Some(order) => .Some(order.id.clone()),
+        .None => .None,
+    }
+    if !over {
+        // Not paid after all.
+        if s.lookup {
+            s.lookup = false
+            s.notices.retain { n => n.code != "order_lookup" }
+        }
+        // The order ended without being paid: the basket is the shopper's again.
+        if s.paying is .Confirming { .. } { s.paying = .Idle }
+        s.returned = false
+        if cart.pricing.is_some() || cart.prices_hidden {
+            s.pricing_asked = false
+        } else if !s.pricing_asked {
+            s.pricing_asked = true
+            s.read_wanted = true
+        }
+        // A newer version of an open cart: no checkout of an older one can stand.
+        if s.server is .Some(held) && held.id == cart.id && cart.version > held.version { s.checkout_out = false }
+        revive_gone(mut s, cart)
+        s.server = .Some(cart)
+        return
+    }
+    // An unpaid order can be paid or changed: nothing is left to look up.
+    if s.lookup && open.is_some() {
+        s.lookup = false
+        s.notices.retain { n => n.code != "order_lookup" }
+    }
+    if cart.status is .Completed && open.is_none() && cart.placed.is_none() {
+        // Completed, and the cart does not say which order: it is kept, and read again later.
+        // Not even an order waited on here is taken for it, which may still be unpaid.
+        if !s.lookup {
+            s.lookup = true
+            tell(mut s, Notice { place: .Placed, code: "order_lookup" }, mut out)
+        }
+        // A press that waited is over: asking to press again would invite paying twice.
+        if s.paying is .Sent(_) {
+            s.paying = .Idle
+            say(mut s, .Pay, "order_lookup", .None, mut out)
+        }
+        s.server = .Some(cart)
+        s.doubt_at = .Some(s.now + 60000)
+        return
+    }
+    if cart.status is .Completed && open.is_none() && cart.placed is .Some(placed) {
+        // Shown to the tab that was paying it; anyone else is only told, and stays.
+        let paying: bool = s.returned || reading_after(s) || s.paying is .Order(_) || s.paying is .Confirming { .. }
+        let waited: bool = match s.server {
+            .Some(held) => held.id == cart.id && held.open_order.is_some(),
+            .None => false,
+        }
+        if paying || waited || s.lookup {
+            if s.lookup {
+                s.lookup = false
+                s.notices.retain { n => n.code != "order_lookup" }
+            }
+            out.push(.ShowOrder { order: placed.order_id.clone(), token: .Some(placed.order_token.clone()) })
+            s.paying = .Idle
+            s.unanswered = .None
+        } else {
+            tell(mut s, Notice { place: .Placed, code: "order_placed", order: .Some(placed.clone()) }, mut out)
+        }
+        new_cart(mut s, mut out)
+        return
+    }
+    if open is .Some(order) {
+        // Unpaid: an edit ends it, which gives the cart back.
+        if !s.queue.is_empty() {
+            s.reopen_wanted = .Some(order.clone())
+        } else if s.returned && s.paying is .Idle {
+            s.paying = .Confirming { order: order.clone(), since: s.now, reads: 0 }
+        }
+        s.returned = false
+        s.server = .Some(cart)
+        return
+    }
+    new_cart(mut s, mut out)
+}
+
+/// The cart is finished with. What was to be added goes into a new one; the rest is said.
+priv fn new_cart(mut s: State, mut out: Vec<Effect>) {
+    // The basket of an order being paid is forgotten only with the order on screen.
+    match s.paying {
+        .Order(order) => { out.push(.ShowOrder { order: order.clone(), token: .None }) },
+        .Confirming { order, .. } => { out.push(.ShowOrder { order: order.clone(), token: .None }) },
+        _ => {},
+    }
+    let waiting: bool = s.paying is .Sent(_)
+    // A paid order not seen yet is one to look for.
+    let unknown: bool = reading_after(s) || s.lookup
+    s.lookup = false
+    s.unanswered = .None
+    s.server = .None
+    s.cart_id = .None
+    s.flight = .None
+    s.read_wanted = false
+    s.reopen_wanted = .None
+    s.doubt_at = .None
+    s.paying = .Idle
+    s.returned = false
+    s.lost_add = .None
+    s.stale_from = .None
+    s.checkout_out = false
+    out.push(.ForgetCart)
+    let dropped: bool = carry_over(mut s)
+    if dropped { say(mut s, .Cart, "already_ordered", .None, mut out) }
+    if unknown {
+        tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out)
+    } else if waiting && !dropped {
+        say(mut s, .Cart, "gone", .None, mut out)
+    }
+}
+
+/// Keeps what can be done to another cart, under new numbers and so new keys. True when
+/// something about a line of the old one had to go.
+priv fn carry_over(mut s: State) -> bool {
+    let dropped: bool = false
+    let old = s.queue.clone()
+    s.queue = []
+    s.revive = []
+    for q in old {
+        match q.intent {
+            .Add(item) => {
+                // What was pressed on the row while it was on its way counts.
+                let changed = item.clone()
+                for later in old {
+                    if later.intent is .SetAdded { seq: of, quantity } && of == q.seq { changed.quantity = quantity }
+                }
+                if changed.quantity <= 0 { continue }
+                queue(mut s, .Add(changed))
+                s.aliases.push(Alias { from: pending_line(q.seq), to: pending_line(s.queue[s.queue.len() - 1].seq) })
+            },
+            .Change(_) => { queue(mut s, q.intent.clone()) },
+            .SetAdded { .. } => {},
+            _ => { dropped = true },
+        }
+    }
+    dropped
+}
+
+priv fn switch_cart(mut s: State, move id: Option<str>, mut out: Vec<Effect>) {
+    // A checkout that may have made an order is being left behind.
+    let unknown: bool = (s.checkout_out || s.lookup) && (id.is_none() || id != s.cart_id)
+    if unknown {
+        s.checkout_out = false
+        s.lookup = false
+    }
+    s.held = false
+    s.pricing_asked = false
+    // An order being paid is not dropped without a word.
+    if id.is_none() || id != s.cart_id {
+        match s.paying {
+            .Order(order) => { out.push(.ShowOrder { order: order.clone(), token: .None }) },
+            .Confirming { order, .. } => { out.push(.ShowOrder { order: order.clone(), token: .None }) },
+            _ => {},
+        }
+        s.returned = false
+        s.lost_add = .None
+        s.stale_from = .None
+    }
+    if id.is_none() {
+        // Signed out: nothing of this shopper stays, not even a cart still being made.
+        s.queue = []
+        s.notices = []
+        s.aliases = []
+        s.revive = []
+        if !unknown { payment_off(mut s, mut out) }
+        s.unanswered = .None
+        s.server = .None
+        s.cart_id = .None
+        s.flight = .None
+        s.read_wanted = false
+        s.reopen_wanted = .None
+        s.doubt_at = .None
+        s.paying = .Idle
+        out.push(.ForgetCart)
+        if unknown { tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out) }
+        return
+    }
+    if unknown { tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out) }
+    s.notices.retain { n => n.place != .Cart }
+    if id == s.cart_id {
+        s.stale_from = .Some(s.next)
+        s.read_wanted = true
+        return
+    }
+    if !unknown { payment_off(mut s, mut out) }
+    s.unanswered = .None
+    s.server = .None
+    s.flight = .None
+    s.reopen_wanted = .None
+    s.doubt_at = .None
+    s.paying = .Idle
+    s.read_wanted = true
+    s.cart_id = id
+    if carry_over(mut s) { say(mut s, .Cart, "gone", .None, mut out) }
+}
+
+priv fn reopened(mut s: State, move flight: Flight, status: cart.types.ReopenStatus, move cart: Option<cart.types.Cart>, mut out: Vec<Effect>) {
+    let .Reopen { order, .. } = flight.op else { return }
+    let order: str = order.clone()
+    if !(s.reloaded is .No) { readable(mut s, mut out) }
+    match status {
+        .Open => {
+            s.reopen_wanted = .None
+            // The order that key made is undone, and a late reply for it says nothing.
+            s.orders.push(order.clone())
+            s.unanswered = .None
+            // A wallet press that asked for this goes on.
+            if !(s.paying is .Sent(_)) { s.paying = .Idle }
+            match cart {
+                .Some(c) => { adopt(mut s, c.clone(), mut out) },
+                .None => { s.read_wanted = true },
+            }
+        },
+        // Which order was paid is for the cart to say: the one reopened here may be older.
+        .Paid => {
+            s.reopen_wanted = .None
+            s.unanswered = .None
+            // A wallet press that asked for this is over: its sheet closes.
+            let sheet: bool = s.paying is .Sent(press) && press.express.is_some()
+            s.paying = .Idle
+            s.lookup = true
+            look_up(mut s, mut out)
+            if sheet { say(mut s, .Pay, "order_lookup", .None, mut out) }
+        },
+        // The provider is not sure yet: the same reopen again.
+        .Pending => { retry(mut s, flight) },
+    }
+}
+
+/// Says that a paid order is being looked up, and reads for it: after a refused read a press
+/// does something.
+priv fn look_up(mut s: State, mut out: Vec<Effect>) {
+    s.held = false
+    s.read_wanted = true
+    tell(mut s, Notice { place: .Placed, code: "order_lookup" }, mut out)
+}
+
+priv fn place_of(s: State, flight: Flight) -> Place {
+    match flight.op {
+        .SetLine { line, .. } => .Line(line.clone()),
+        .RemoveLine { line, .. } => .Line(line.clone()),
+        .AddLines { lines, .. } => if lines.len() > 0 { .Item(item_name(lines[0])) } else { .Cart },
+        .Create { lines } => if lines.len() > 0 { .Item(item_name(lines[0])) } else { .Cart },
+        .Update { field, .. } => field_place(field),
+        .Checkout { .. } => .Pay,
+        .Reopen { .. } => .Pay,
+        .Read { .. } => .Cart,
+    }
+}

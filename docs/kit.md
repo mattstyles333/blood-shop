@@ -742,15 +742,39 @@ transaction, then write, then `price.changed(store_id, product_ids)`. The lock k
 from deadlocking on each other's marks. After publishing a configurator or changing a market's
 currencies or rates: `price.settle(store_id)`.
 
-`changed` works out only the products it is given; `settle` every marked one. A product marked but
-not yet settled has no row, so it lists as unpriced. A price list `PUT` settles everything it moved
-before it answers, holding the store's price lock: a `PUT` of 20,000 prices took 20 s here (2 s for
-the same body again), and other price writes of that store answer 503 after `LOCK_TIMEOUT_MS`
-meanwhile. What nobody settled (a currency rate, rows written outside `price`) the `settle_prices`
-job does, 100 products to a transaction; with 50 company lists that each price 20,000
-products (4 million rows) the job needed 12 minutes.
-A product that cannot be worked out keeps no row, is logged, listed in
-`GET /v1/admin/price_problems` and tried again ten minutes later.
+**What a write does at once.** `changed`, `settle` and a price list `PUT` work out what they marked
+for about 0.8 s inside the writing transaction, so a small write (one price set to "on request", a
+price taken out of a list) never lists its old amount again: a product a small price write cannot
+finish in that time (many different configurations) is unpriced in lists until the job reaches it. What is left, and every write that
+touches more than 2,000 products (it marks the list or the store instead of each product), is done
+by the `settle_prices` job afterwards. `price.waiting`, `GET /v1/admin/price_status` and the
+`waiting` field of a `PUT` reply say how many products are still to do, at most.
+
+**Until the job reaches a product,** lists, sort and filters show the `from` worked out before.
+The product page, `configure` and the cart always work from the lists, so nobody is charged the old
+price. Only a product or currency that never had a `from` is unpriced meanwhile. Two exceptions:
+
+- A stored row gives no amount once a list it was worked out from no longer counts for that reader
+  (archived, deleted, ended, not started, moved market, closed to them). It shows as `unpriced`.
+- A company whose set of lists changes may see the public price in lists until it is worked out.
+
+**The job** claims marked products (`price_stale.retry_at`, two minutes), works them out with no
+transaction or lock open, and writes only those whose claim still stands: a price written meanwhile
+marks the product again. Any number of servers may run it, and a killed one loses nothing. A
+configurable product with more than 1,000 different calculations per currency, or one that cannot
+be worked out, is listed in `GET /v1/admin/price_problems` and tried again ten minutes later, or at
+once by `POST /v1/admin/price_problems/retry`.
+
+**A product that ends the server.** A panic is not caught in Blood, so a product whose working out
+panics would take the process with it. None is known. So that one could not loop: the job's claim
+commits the attempt before the work (`price_stale.tries`, pauses of 2 then 10 minutes), products of
+an attempt without a result are taken one at a time, and after three the product has no listed
+price, is in `GET /v1/admin/price_problems`, and is left alone until it is marked again. A write
+notes the product in hand in a sequence, which a rollback does not undo; the next write of the store
+finds it, works nothing out itself and leaves that product to the job (`price_try`). The product page
+works a waiting product's price out live, except for one in `price_try` and one that takes more than
+10 calculations, which show the stored price. A product page, `configure` or a cart that reaches such
+a product still ends the process for that request.
 
 `price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
 
@@ -1430,3 +1454,41 @@ a lookup sees it 5 s later: the caller gets `poll`); without one the payment wai
 take new payments. `test` is offered only in `sandbox`, or in `off` with no real provider's key.
 `PAYMENTS_PROOF=true`, allowed only with `PAYMENTS_MODE=off`, makes `test` follow its `test_proof`
 row (delays, lost answers, an ignored key, a lagging lookup).
+
+## Running an operation from inside (`kit.Operations`)
+
+The import runs a line as that resource's own `PUT`, and MCP runs a tool as its operation, through
+`kit.Operations` (`src/kit/call.blood`, provided by `src/app/inside.blood`). `run(call, txn)` goes
+through the same function as an HTTP request: the scope check, a closed storefront, a dead
+session, the body limit, the checks on NUL, unknown query parameters and unknown fields, the
+handler, its events, the localised reply and the problem body. `list()` is every operation of the
+table with its method, path, parameters, scope, audience and shapes: keep no list of your own.
+
+- **Who and which store** are fixed by whoever provides `Operations` (`Acting.Key` for a request's
+  key, `Acting.KeyId` for a job), never by the call. A revoked key answers 401.
+- **`Txn.Own`**: the same transaction, retries and `Idempotency-Key` as over HTTP. Have none open.
+- **`Txn.Inside { tx }`**: a savepoint of your transaction, released below 400 and rolled back
+  otherwise. You commit. `retry` means a deadlock or serialisation failure: roll back and run the
+  whole transaction again. Operations that manage their own transactions and calls with an
+  `Idempotency-Key` are refused.
+- **After the commit:** an HTTP request does nothing once its transaction is through. Events,
+  webhooks and mail are rows that jobs read, and prices settle inside the handler's transaction.
+  So a rolled back call leaves nothing behind. If you add something that must happen after a
+  commit, it has to reach `Inside` callers too.
+- **Limits** keyed on a client count against the outer request's address (`client`); a job has
+  none, so they do not apply to it. No admin `PUT` sends mail.
+- Headers beyond the holder tokens and downloads are not carried.
+
+## Imports (`src/import`)
+
+A line is the `PUT` at `/v1/admin/<put>` followed only by parameters: a new admin `PUT` can be
+imported at once. The key fills the path's parameters (cut at `/`), `locale` the `{locale}` one,
+`storefront` is the query parameter. `ORDER` in `logic.blood` is the table of what refers to what.
+A line whose resource reads the same before and after is rolled back and counts as `unchanged`.
+A dry run is one transaction, rolled back at the end: while it runs, writes of that store that
+need the same locks wait.
+
+Lines are worked in file order (after the order of `ORDER`); where nothing else orders a list,
+that is the order shown. A `stock` line is `POST /stock` under the level's lock, `unchanged` when
+`on_hand` already is that. Other resources without a `PUT` fail with the call to use. The
+`warnings` of a written line's reply are kept on its result; an `unchanged` line has none.

@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartLinePatch, CartPatch, CheckoutInput, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, Order, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ReopenInput, Reopened, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, Order, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ReopenInput, Reopened, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -30,6 +30,18 @@ export interface Shop {
       /** the language to answer in; else `Accept-Language`. */
       locale?: string;
     }, options?: CallOptions): Promise<Store>;
+    /**
+     * The empty drawer, the row of a line being added, the words and the look, for `cart.js`.
+     * May be kept for 5 minutes per key, market and language.
+     *
+     * `GET /v1/cart_drawer`. Any key of the store. Also reads the customer token.
+     */
+    cart_drawer(query?: {
+      /** the market's code; else the storefront's default. */
+      market?: string;
+      /** the language to answer in; else `Accept-Language`. */
+      locale?: string;
+    }, options?: CallOptions): Promise<CartDrawer>;
   };
   storefronts: {
     /**
@@ -366,9 +378,15 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<PriceListSummaryList>;
     /**
+     * How many products are still to be worked out after a big write.
+     *
+     * `GET /v1/admin/price_status`. Needs the secret key.
+     */
+    status_get(options?: CallOptions): Promise<PriceStatusNow>;
+    /**
      * Products whose `from` price could not be worked out, by product ID. None of theirs is listed
      * until it works; each is tried again ten minutes after it failed, and at once when a price of
-     * its changes.
+     * its changes. One whose working out never finished three times is left until it changes.
      *
      * `GET /v1/admin/price_problems`. Needs the secret key.
      */
@@ -378,6 +396,13 @@ export interface Shop {
       /** `page.next_cursor` of the page before. */
       cursor?: string;
     }, options?: CallOptions): Promise<PriceProblemList>;
+    /**
+     * Takes up every product in `price_problems` again, now: for when what stood in the way was
+     * put right without changing the product or its prices. Answers how many are waiting.
+     *
+     * `POST /v1/admin/price_problems/retry`. Needs the secret key.
+     */
+    problems_retry(options?: CallOptions): Promise<PriceStatusNow>;
     /**
      * One price list with its companies and every row.
      *
@@ -1827,11 +1852,75 @@ export interface Shop {
      */
     preview(body: PreviewInput, options?: CallOptions): Promise<Preview>;
   };
+  imports: {
+    /**
+     * Takes a file of up to 50 MB, one `{"put":"products","key":"..","body":{..}}` a line, and
+     * runs each line as that resource's own `PUT`, in any order. A `stock` line, keyed
+     * `sku@location` with the body of `POST /stock`, sets `on_hand` when it differs. Lines are
+     * worked in file order; where nothing else orders a list, that is the order shown. Poll the
+     * answer's import.
+     * requests can wait at a time; further ones are answered at once, to be polled.
+     *
+     * `POST /v1/admin/imports`. Needs the secret key.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query?: {
+      /** run every line and take it back: nothing is written. */
+      dry_run?: boolean;
+      /** hold the answer until the import ends or these seconds (1 to 20) are over. Two */
+      wait?: number;
+    }, options?: CallOptions): Promise<Import>;
+    /**
+     * The store's imports, newest first.
+     *
+     * `GET /v1/admin/imports`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ImportList>;
+    /**
+     * One import and its counts.
+     *
+     * `GET /v1/admin/imports/{id}`. Needs the secret key.
+     * @param id the import's ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Import>;
+    /**
+     * What each line that has run came to, by line. Kept for 30 days. A line that changes nothing
+     * is `unchanged` and records no warnings: sending a file again does not settle the earlier
+     * ones.
+     *
+     * `GET /v1/admin/imports/{id}/results`. Needs the secret key.
+     * @param id the import's ID.
+     */
+    results(id: string, query?: {
+      /** only `written`, `unchanged`, `failed`, or `warned`: written with warnings. */
+      status?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ImportResultList>;
+    /**
+     * Stops an import; what is written stays. One that has ended is answered as it is.
+     *
+     * `POST /v1/admin/imports/{id}/cancel`. Needs the secret key.
+     * @param id the import's ID.
+     */
+    cancel(id: string, options?: CallOptions): Promise<Import>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
   store: {
     get: {"method":"GET","path":"/v1/store","query":true,"tokens":["customer"]},
+    cart_drawer: {"method":"GET","path":"/v1/cart_drawer","query":true,"tokens":["customer"]},
   },
   storefronts: {
     list: {"method":"GET","path":"/v1/admin/storefronts","query":true},
@@ -1875,7 +1964,9 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   price: {
     lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
+    status_get: {"method":"GET","path":"/v1/admin/price_status"},
     problems_list: {"method":"GET","path":"/v1/admin/price_problems","query":true},
+    problems_retry: {"method":"POST","path":"/v1/admin/price_problems/retry","idempotent":true},
     lists_get: {"method":"GET","path":"/v1/admin/price_lists/{code}"},
     lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
     lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},
@@ -2054,5 +2145,12 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   mail: {
     preview: {"method":"POST","path":"/v1/admin/mail_previews","body":"json"},
+  },
+  imports: {
+    create: {"method":"POST","path":"/v1/admin/imports","body":"raw","query":true,"idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/imports","query":true},
+    get: {"method":"GET","path":"/v1/admin/imports/{id}"},
+    results: {"method":"GET","path":"/v1/admin/imports/{id}/results","query":true},
+    cancel: {"method":"POST","path":"/v1/admin/imports/{id}/cancel","idempotent":true},
   },
 };

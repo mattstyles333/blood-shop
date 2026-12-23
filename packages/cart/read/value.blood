@@ -1,0 +1,71 @@
+/// Reading the server's replies by hand: the derived decoder of `Cart` alone is more than half of
+/// the browser's download budget (contract section 17). Unknown members are skipped; a missing or
+/// odd one is `Bad`, never a trap. `read_tests.blood` holds every reader to the derived one.
+namespace cart.read
+
+/// A reply that cannot be read; `at` names the member.
+pub struct Bad {
+    pub at: str,
+}
+
+/// The member `key`, when it is there and not null.
+pub fn opt(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    match v.get_view(key) {
+        .Some(x) => if x.is_null() { .None } else { .Some(x) },
+        .None => .None,
+    }
+}
+
+pub fn need(v: std.json.Value, key: str) -> view std.json.Value fails { Bad } {
+    let .Some(x) = opt(v, key) else { fail Bad { at: key.clone() } }
+    x
+}
+
+pub fn text(v: std.json.Value, key: str) -> str fails { Bad } {
+    let .Some(s) = need(v, key)?.as_str() else { fail Bad { at: key.clone() } }
+    s
+}
+
+pub fn opt_text(v: std.json.Value, key: str) -> Option<str> fails { Bad } {
+    let .Some(x) = opt(v, key) else { return .None }
+    let .Some(s) = x.as_str() else { fail Bad { at: key.clone() } }
+    .Some(s)
+}
+
+pub fn whole(v: std.json.Value, key: str) -> i64 fails { Bad } {
+    let .Some(n) = need(v, key)?.as_i64() else { fail Bad { at: key.clone() } }
+    n
+}
+
+pub fn opt_whole(v: std.json.Value, key: str) -> Option<i64> fails { Bad } {
+    let .Some(x) = opt(v, key) else { return .None }
+    let .Some(n) = x.as_i64() else { fail Bad { at: key.clone() } }
+    .Some(n)
+}
+
+pub fn flag(v: std.json.Value, key: str) -> bool fails { Bad } {
+    let .Some(b) = need(v, key)?.as_bool() else { fail Bad { at: key.clone() } }
+    b
+}
+
+/// How many items the list `key` has; 0 when the member is absent.
+pub fn count(v: std.json.Value, key: str) -> u64 fails { Bad } {
+    let .Some(x) = v.get_view(key) else { return 0u64 }
+    if !x.is_array() { fail Bad { at: key.clone() } }
+    x.len()
+}
+
+/// Item `i` of the list `key`.
+pub fn item(v: std.json.Value, key: str, i: u64) -> view std.json.Value fails { Bad } {
+    let .Some(x) = need(v, key)?.at_view(i) else { fail Bad { at: key.clone() } }
+    x
+}
+
+pub fn texts(v: std.json.Value, key: str) -> Vec<str> fails { Bad } {
+    let out: Vec<str> = []
+    for i in 0u64..count(v, key)? {
+        let .Some(s) = item(v, key, i)?.as_str() else { fail Bad { at: key.clone() } }
+        out.push(s)
+    }
+    out
+}

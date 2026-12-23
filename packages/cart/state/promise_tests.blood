@@ -1,0 +1,205 @@
+/// The promise about "pay", over every walk: what was on screen at the press is what the server
+/// holds when the order is made, or there is no order; and no order is made without the shopper
+/// hearing of it.
+namespace cart.state
+
+/// What the shopper could see at a press of "pay", with every change made before it.
+@derive(Eq, std.Json)
+struct Screen {
+    /// Milliseconds: the press.
+    at: i64,
+    /// What a line of each sku says beside its number; "?" without a line.
+    detail: Vec<str>,
+    /// Units of each sku, pending adds included.
+    units: Vec<i64>,
+    total: i64,
+    /// The amount to pay; less than the total when credit is used.
+    due: i64,
+    code: bool,
+    note: str,
+    po: str,
+    /// A wallet sheet brings its own, so these three are not compared for one.
+    email: str,
+    line1: str,
+    rate: str,
+    wallet: bool,
+}
+
+/// A checkout that was sent: its key, the screen it was pressed on and whether a message has
+/// since pointed to the order.
+struct Sent {
+    key: str,
+    press: PayPress,
+    screen: Screen,
+    pointed: bool,
+}
+
+fn walk_sku_at(sku: Option<str>) -> u64 {
+    if sku == .Some("a") { 0 } else if sku == .Some("b") { 1 } else { 2 }
+}
+
+/// The units on screen: the rows of the cart and the rows still being added.
+fn walk_screen_units(w: Walk) -> Vec<i64> {
+    let view = shown(w.state)
+    let units: Vec<i64> = [0, 0, 0]
+    if w.state.server is .Some(cart) {
+        for row in view.lines {
+            for line in cart.lines {
+                if line.id == row.id { units[walk_sku_at(line.sku.clone())] += row.quantity }
+            }
+        }
+    }
+    for add in view.adding {
+        units[walk_sku_at(add.item.sku.clone())] += add.item.quantity
+    }
+    units
+}
+
+/// What a cart holds, as a screen with no changes on top shows it.
+fn walk_cart_screen(cart: cart.types.Cart) -> Screen {
+    let units: Vec<i64> = [0, 0, 0]
+    let detail: Vec<str> = ["?", "?", "?"]
+    for line in cart.lines {
+        let at: u64 = walk_sku_at(line.sku.clone())
+        units[at] += line.quantity
+        let said: str = ""
+        if line.configuration is .Some(c) {
+            for row in c.summary {
+                said = "$said${row.value ?? ""};"
+            }
+        }
+        detail[at] = "$said/${line.reference ?? ""}"
+    }
+    let total: i64 = match cart.totals.total {
+        .Some(money) => money.amount,
+        .None => -1,
+    }
+    let due: i64 = match cart.totals.due {
+        .Some(money) => if cart.use_credit { money.amount } else { total },
+        .None => total,
+    }
+    let rate: str = ""
+    for option in cart.shipping_options {
+        if option.selected { rate = option.code.clone() }
+    }
+    let line1: str = match cart.shipping_address {
+        .Some(address) => address.line1.clone(),
+        .None => "",
+    }
+    Screen { at: 0, detail: detail, units: units, total: total, due: due, code: cart.discounts.any({ d => d.applied || d.code.is_some() }), note: (cart.note ?? "").clone(), po: (cart.po_number ?? "").clone(), email: (cart.email ?? "").clone(), line1: line1, rate: rate, wallet: false }
+}
+
+/// The screen at a press, the rows as `units`: the fields show what was last typed, saved or not.
+fn walk_screen(w: Walk, units: Vec<i64>, total: i64, due: i64, wallet: bool) -> Option<Screen> {
+    let .Some(cart) = w.state.server else { return .None }
+    // A line the shopper has taken off no longer says how it is answered.
+    let kept = cart.clone()
+    kept.lines.retain { line => !w.state.queue.any({ q => match q.intent {
+        .Remove(id) => id == line.id,
+        .Set { line: id, quantity } => id == line.id && quantity == 0,
+        _ => false,
+    } }) }
+    let out = walk_cart_screen(kept)
+    out.at = w.real
+    out.units = units.clone()
+    out.total = total
+    out.due = due
+    out.wallet = wallet
+    for q in w.state.queue {
+        match q.intent {
+            .Change(field) => match field {
+                .AddCode(_) => { out.code = true },
+                .RemoveCode(_) => { out.code = false },
+                .Note(text) => { out.note = text.clone() },
+                .PoNumber(text) => { out.po = text.clone() },
+                .Email(text) => { out.email = text.clone() },
+                .ShippingAddress(address) => { out.line1 = address.line1.clone() },
+                .ShippingOption(rate) => { out.rate = rate.clone() },
+                _ => {},
+            },
+            _ => {},
+        }
+    }
+    .Some(out)
+}
+
+/// Fails with what differs between the screen and the cart an order is made from.
+fn walk_matches(mut w: Walk, screen: Screen, cart: cart.types.Cart, where_at: str) {
+    let held = walk_cart_screen(cart)
+    walk_must(mut w, held.units == screen.units, "$where_at: other lines than on screen")
+    for i in 0..3 {
+        let same: bool = screen.detail[i] == "?" || held.detail[i] == "?" || held.detail[i] == screen.detail[i]
+        walk_must(mut w, same, "$where_at: a line configured otherwise than on screen")
+    }
+    // A wallet sheet quotes its own total, delivery included, which only the server can judge:
+    // it is held to it when the order is made.
+    if !screen.wallet || where_at == "ordered" {
+        walk_must(mut w, held.total == screen.total, "$where_at: another total than on screen")
+        walk_must(mut w, held.due == screen.due, "$where_at: another amount to pay than on screen")
+    }
+    walk_must(mut w, held.code == screen.code, "$where_at: another code than on screen")
+    walk_must(mut w, held.note == screen.note && held.po == screen.po, "$where_at: another note or order number than on screen")
+    if screen.wallet { return }
+    walk_must(mut w, held.email == screen.email, "$where_at: another email than on screen")
+    walk_must(mut w, held.line1 == screen.line1, "$where_at: another address than on screen")
+    walk_must(mut w, held.rate == screen.rate, "$where_at: another delivery than on screen")
+}
+
+/// A checkout leaves the page.
+fn walk_checkout_sent(mut w: Walk, request: Request) {
+    let .Checkout { version, press, .. } = request.op else { return }
+    let .Some(screen) = w.screen.clone() else { return }
+    let key: str = (request.key ?? "").clone()
+    // Also when it is sent again: without a new press, never later than this.
+    walk_must(mut w, w.real - screen.at < 120000, "a checkout for a press more than two minutes old")
+    if w.sent.any({ s => s.key == key && s.press == press }) { return }
+    let .Some(cart) = w.state.server.clone() else {
+        walk_must(mut w, false, "a checkout without a cart")
+        return
+    }
+    walk_must(mut w, cart.version == version, "a checkout for a version the page does not hold")
+    walk_must(mut w, press.shown_due == .Some(screen.due), "a checkout without the amount to pay on screen")
+    walk_matches(mut w, screen, cart, "sent")
+    w.sent.push(Sent { key: key, press: press.clone(), screen: screen, pointed: false })
+}
+
+/// The server has made or undone an order.
+fn walk_order_made(mut w: Walk, request: Request, reply: Reply) {
+    if request.op is .Reopen { order, .. } && reply is .Reopened { status: .Open, .. } {
+        w.made.retain { m => m.0 != order }
+        return
+    }
+    if !(request.op is .Checkout { .. }) { return }
+    let .Ordered(made) = reply else { return }
+    let order: str = made.order.id.clone()
+    if order == "gone" || w.made.any({ m => m.0 == order }) || w.ever.contains(order) { return }
+    let key: str = (request.key ?? "").clone()
+    w.made.push((order.clone(), key.clone()))
+    w.ever.push(order)
+    let .Some(at) = model_find(w.server, model_target(request.op)) else { return }
+    for i in 0..w.sent.len() {
+        if w.sent[i].key != key || !(request.op is .Checkout { press, .. } && press == w.sent[i].press) { continue }
+        let screen = w.sent[i].screen.clone()
+        // Nothing is due on an order that waits for staff: with credit on, its view says so.
+        if made.order.status is .AwaitingConfirmation && model_view(w.server, at).use_credit { screen.due = 0 }
+        walk_matches(mut w, screen, model_view(w.server, at), "ordered")
+    }
+}
+
+fn walk_pointed(mut w: Walk) {
+    for i in 0..w.sent.len() {
+        w.sent[i].pointed = true
+    }
+}
+
+/// At rest every order the server made has been shown, or a message points to it.
+fn walk_orders_known(mut w: Walk) {
+    let open: str = ""
+    if w.state.server is .Some(cart) && cart.open_order is .Some(order) { open = order.id.clone() }
+    for made in w.made.clone() {
+        // One that ended without money is nothing to hear of.
+        if model_record(w.server, made.0) is .Some(i) && w.server.orders[i].status == "cancelled" { continue }
+        let known: bool = w.told.contains(made.0) || w.widgets.contains(made.0) || made.0 == open || w.sent.any({ s => s.key == made.1 && s.pointed })
+        walk_must(mut w, known, "an order the shopper never heard of")
+    }
+}
