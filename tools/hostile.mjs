@@ -3,13 +3,18 @@
 //
 //   PK=pk_… SK=sk_… node tools/hostile.mjs http://127.0.0.1:8080
 //
-// Use a throwaway database: the header cases send real writes.
+//   PK=pk_… SK=sk_… node tools/hostile.mjs http://127.0.0.1:8080 --deep [path part]
+//
+// Use a throwaway database: the header cases and the second round send real writes.
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
+import { deep } from "./hostile_deep.mjs";
 
-const base = new URL(process.argv[2] ?? "http://127.0.0.1:8080");
+const args = process.argv.slice(2).filter((a) => a !== "--deep");
+const base = new URL(args[0] ?? "http://127.0.0.1:8080");
 const { PK, SK } = process.env;
 if (!PK || !SK) throw new Error("set PK and SK");
+if (process.argv.includes("--deep")) process.exit((await deep(base, { PK, SK }, args[1])) ? 1 : 0);
 const spec = JSON.parse(readFileSync(new URL("../sdk/openapi.json", import.meta.url)));
 const HEADERS = ["Cart-Token", "Order-Token", "Quote-Token", "Customer-Token", "Idempotency-Key", "Shopper-Address",
   "X-Forwarded-For", "Accept-Language", "Accept-Encoding", "Origin", "Content-Type", "Authorization"];
