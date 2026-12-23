@@ -401,7 +401,7 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
         if kit.refused_nul(sent_path, sent_query, sent_form) is .Some(refused) {
             return Done { res: move refused, store }
         }
-        if kit.refused_query(sent_query, plan.query, plan.see) is .Some(refused) {
+        if kit.refused_query(sent_query, plan.query, plan.check, plan.see) is .Some(refused) {
             return Done { res: move refused, store }
         }
         if plan.check is .Some(check) {
@@ -570,8 +570,9 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         let method = method_name(req.head.method)
         // The route after the last operation is `/readyz`.
         let at = meta.route_id.to_u64()
-        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else { "readyz" }
-        let cors = at >= plans.len() || !kit.admin_path(plans[at].path)
+        let page = is_checkout(at, plans.len())
+        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else if page { "checkout" } else { "readyz" }
+        let cors = !page && (at >= plans.len() || !kit.admin_path(plans[at].path))
         if at < plans.len() && req.body_bytes().len > plans[at].limit {
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${plans[at].limit} bytes."))
             log_request(id, method, operation, res.status, started, "")
@@ -592,6 +593,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             provide { sql.pg.Pooled(slots.pools[slot]), payment.Counter(money.clone(), std.sync.Shared.share(waiting), may_wait) } {
                 if at == plans.len() + MCP_ROUTE {
                     for_mcp(req, spec, routes, plans, secret, behind_proxy, counts, sending)
+                } else if page {
+                    for_checkout(req, routes, plans, secret, behind_proxy, counts, sending)
                 } else if at >= plans.len() {
                     Done { res: ready(), store: "" }
                 } else if is_agent_operation(plans[at].operation) {
@@ -606,7 +609,9 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
         if big_body || read { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
-        if at < plans.len() || at == plans.len() + MCP_ROUTE || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
+        if at < plans.len() || at == plans.len() + MCP_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
+        // A page's refusal is a page: it is not made a problem document.
+        if page { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }
         if !is_download(operation) { return answer(move res, id, cors) }
         if res.status == 200u16 && res.body is http.Body.Bytes(_) {
             let http.Response { status, content_type, headers, body } = finished(move res, id, cors)
@@ -645,6 +650,14 @@ priv fn unmatched(routes: Vec<kit.Route>, req: http.Request, status: u16) -> htt
 /// their own and the whole table, so it is not an operation of it.
 priv const MCP_ROUTE: u64 = 5u64
 
+/// The checkout's routes, counted the same way: its pages, then `/checkout.css` and `/checkout.js`.
+priv const CHECKOUT_ROUTE: u64 = 8u64
+priv const CHECKOUT_PATHS: [str; 3] = ["/checkout/{storefront_id}", "/checkout/{storefront_id}/cart", "/checkout/{storefront_id}/order"]
+
+priv fn is_checkout(at: u64, operations: u64) -> bool {
+    at >= operations + CHECKOUT_ROUTE && at < operations + CHECKOUT_ROUTE + 7u64
+}
+
 /// Runs on the reactor: routing, and the answers that need no database.
 priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     defer close_bodies(move bodies)
@@ -662,6 +675,19 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Post, "/mcp", routes.len().to_u32() + MCP_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(transport_cap(kit.MAX_BODY)) })?
+        let first: u32 = routes.len().to_u32() + CHECKOUT_ROUTE.to_u32()
+        let form = http.BodyPlan.Worker { max_bytes: .Some(transport_cap(CHECKOUT_BODY)) }
+        let n: u32 = 0u32
+        // The order page takes a photo.
+        let photo = http.BodyPlan.Worker { max_bytes: .Some(transport_cap(checkout.UPLOAD_MAX)) }
+        for path in CHECKOUT_PATHS {
+            b.add_with_plan(http.Method.Get, path, first + n, form)?
+            b.add_with_plan(http.Method.Post, path, first + n + 1u32, if n == 4u32 { photo } else { form })?
+            n += 2u32
+        }
+        b.add_with_plan(http.Method.Get, "/checkout/{storefront_id}/go", first + 6u32, form)?
+        b.add_with_plan(http.Method.Get, "/checkout.css", first + 7u32, http.BodyPlan.Discard)?
+        b.add_with_plan(http.Method.Get, "/checkout.js", first + 8u32, http.BodyPlan.Discard)?
         // Both files or neither: `serve` has refused anything between.
         let cart: built.EngineFile = built.cart_file()
         if built.carried(cart) {
@@ -724,6 +750,21 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: false, client, import: false }
             let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
             if fits { return http.ExchangeHeadVerdict.Proceed }
+            let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
+        if meta.match_status == 200u16 && is_checkout(at, routes.len()) {
+            // The sixth of these routes is the order page's post, the one that carries a photo.
+            let photo: bool = at == routes.len() + CHECKOUT_ROUTE + 5u64
+            let most: u64 = if photo { checkout.UPLOAD_MAX } else { CHECKOUT_BODY }
+            if chunked || declared > most {
+                let res = kit.problem_response(kit.problem("payload_too_large", "Send a form of at most $most bytes, with its length."))
+                return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+            }
+            if declared <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes: declared, until_ms: now + REQUEST_MS + 5000u64, upload: true, client, import: false }
+            if std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) }) { return http.ExchangeHeadVerdict.Proceed }
             let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
@@ -815,6 +856,10 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             engine_response(built.cart_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 3u32 {
             engine_response(built.configure_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 14u32 {
+            checkout_asset(true)
+        } else if meta.route_id == health + 15u32 {
+            checkout_asset(false)
         } else if meta.route_id == health + 5u32 {
             script_response(built.script_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 6u32 {

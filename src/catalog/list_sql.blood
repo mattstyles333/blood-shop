@@ -11,7 +11,8 @@ pub struct Ask {
     /// One of the sort names `sort_key` knows.
     pub sort: str,
     pub collection: Option<AdminCollection>,
-    pub brand: Option<str>,
+    /// Any of these; empty for all.
+    pub brands: Vec<str>,
     pub price_min: Option<i64>,
     pub price_max: Option<i64>,
     pub in_stock: bool,
@@ -100,7 +101,7 @@ priv fn search_tables(store: str, q: str, locales: Vec<str>, wider: Option<Wider
 /// drops). Attributes count when they are facets, options always. The codes that are filtered by
 /// are counted apart, over the products that fail no other filter: so only the values of those
 /// codes are read for them, and the rest only for what is kept.
-priv fn facet_part(store: str, filtered: Vec<str>) -> sql.Query {
+priv fn facet_part(store: str, filtered: Vec<str>, brand_filtered: bool) -> sql.Query {
     let codes = std.json.encode(filtered)
     let parts: Vec<sql.Query> = []
     if filtered.len() == 0u64 {
@@ -124,6 +125,12 @@ priv fn facet_part(store: str, filtered: Vec<str>) -> sql.Query {
             where f.store_id = $store and md5(f.code) = md5(${name}) and b.failed <@ array[${only}::text]
             group by x.value_n, x.opt")
     }
+    // The brand facet counts what fails no filter but its own, under a code no attribute can have.
+    let branded: sql.Query = if brand_filtered {
+        sql"(select n from base where failed <@ array['@brand'])"
+    } else {
+        sql"(select n from kept)"
+    }
     let grouped = sql.join_queries(parts.view_of(), " union all ")
     sql"(with grouped as ($grouped),
         counted as (
@@ -133,7 +140,12 @@ priv fn facet_part(store: str, filtered: Vec<str>) -> sql.Query {
             group by f.code, f.value)
         select coalesce(json_agg(json_build_object('code', c.code, 'value', c.value, 'count', c.n, 'product', r.id)
             order by c.code collate \"C\", c.n desc, c.value collate \"C\"), '[]')
-        from counted c join product_row r on r.store_id = $store and r.n = c.rep)"
+        from (select code, value, n, rep from counted
+            union all
+            select '@brand', p.brand, count(*), min(p.n) from $branded k
+                join product_row p on p.store_id = $store and p.n = k.n
+                where p.brand <> '' group by p.brand) c
+        join product_row r on r.store_id = $store and r.n = c.rep)"
 }
 
 /// The facets of a list that nothing narrows, remembered until a write changes what they count.
@@ -145,7 +157,7 @@ priv fn remembered_facets(store: str, storefront: str) -> str needs { sql.Db } f
     if held.len() > 0u64 { return held.clone() }
     let visible = visible_condition(store, storefront)
     let none: Vec<str> = []
-    let part = facet_part(store, none)
+    let part = facet_part(store, none, false)
     let made = sql"with kept as materialized (select p.n from product_row p where $visible)
         select $part::text".scalar<str>()?
     let _ = sql"insert into catalog_counts (store_id, storefront_id, n, facets) values ($store, $storefront, $at, $made)
@@ -175,7 +187,7 @@ priv fn plain_page(store: str, storefront: str, after_key: str, after_id: str, t
 
 /// `{"total":n,"rows":[{"id","key"}],"facets":[{"code","value","count","product"}]|null}`.
 pub fn list_products(store: str, storefront: str, prices: price.Context, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
-    let plain = ask.q is .None && ask.collection is .None && ask.brand is .None && ask.filters.len() == 0u64
+    let plain = ask.q is .None && ask.collection is .None && ask.brands.len() == 0u64 && ask.filters.len() == 0u64
         && ask.price_min is .None && ask.price_max is .None && !ask.in_stock
     let remembered: str = if plain && ask.facets { remembered_facets(store, storefront)? } else { "" }
     if plain && ask.sort == "rank" && (ask.after_id.len() == 0u64 || digits(ask.after_key)) {
@@ -209,7 +221,6 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
         let collection_id = c.id.clone()
         from_collection = sql"left join collection_product cp on cp.store_id = $store and cp.collection_id = $collection_id and cp.product_id = p.id"
     }
-    if ask.brand is .Some(brand) { conditions.push(sql"p.brand = ${brand.clone()}") }
     // The stored `from` of the resolver, joined only when the list sorts or filters by it.
     let from_prices: sql.Query = sql""
     if ask.price_min is .Some(_) || ask.price_max is .Some(_) || ask.sort.starts_with("price") {
@@ -230,6 +241,11 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
         let name = code.clone()
         failed = sql"$failed || case when $condition then array[]::text[] else array[${name}::text] end"
     }
+    if ask.brands.len() > 0u64 {
+        let list = std.json.encode(ask.brands)
+        failed = sql"$failed || case when p.brand in (select jsonb_array_elements_text(${list}::jsonb))
+            then array[]::text[] else array['@brand'] end"
+    }
     let where_all = sql.and_all(conditions.view_of())
     let key = sort_key(ask.sort)
     let facets: sql.Query = sql"null"
@@ -241,7 +257,7 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
             for (code, _) in ask.filters {
                 if !codes.contains(code) { codes.push(code.clone()) }
             }
-            facets = facet_part(store, codes)
+            facets = facet_part(store, codes, ask.brands.len() > 0u64)
         }
     }
     let after_key = ask.after_key.clone()
