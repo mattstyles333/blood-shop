@@ -6731,6 +6731,203 @@ export interface SalesReport {
   totals: SalesRow[];
 }
 
+/** The body of `POST /v1/admin/sign_in/code`. */
+export interface StaffCodeInput {
+  /**
+   * Where the code goes.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * The store's handle; needed only when the server has several stores.
+   * @example "demo"
+   */
+  store?: string | null;
+}
+
+/** The body of `POST /v1/admin/sign_in`: `email` and `code`, or `link`. */
+export interface StaffSignInInput {
+  /** @example "demo" */
+  store?: string | null;
+  /**
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email?: string | null;
+  /**
+   * The six digits from the mail.
+   * @example "123456"
+   */
+  code?: string | null;
+  /**
+   * The `signin` value of the mailed link.
+   * @example "sil_9a2b"
+   */
+  link?: string | null;
+  /**
+   * The `request_id` the code request answered: a link signs in only with it.
+   * @example "sir_1f0c"
+   */
+  request_id?: string | null;
+}
+
+/**
+ * What a member of staff may do: a viewer reads; staff also change the shop's things; a manager
+ * and an owner also change settings, keys, staff, webhooks, storefronts and markets.
+ */
+export type StaffRole = "owner" | "manager" | "staff" | "viewer";
+
+export type StaffStatus = "active" | "disabled";
+
+/** A member of the shop's staff. */
+export interface StaffMember {
+  /** @example "stf_1f0c" */
+  id: string;
+  /**
+   * The address they sign in with.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * The name the record of changes shows; empty shows the address.
+   * @example "Sam Lee"
+   */
+  name: string;
+  role: StaffRole;
+  /** A disabled person cannot sign in, and their sessions have ended. */
+  status: StaffStatus;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * When they were last seen, to the minute; `null` with no live session.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  last_seen_at: string | null;
+}
+
+export interface StaffSession {
+  /**
+   * Send as `Authorization: Bearer`, wherever a secret key goes. Shown once.
+   * @example "st_9a2b"
+   */
+  token: string;
+  /**
+   * The latest it can last; it also ends after 12 hours without use.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  expires_at: DateTime;
+  staff: StaffMember;
+}
+
+/** Who is signed in. */
+export interface StaffSessionInfo {
+  staff: StaffMember;
+  /**
+   * What the role allows: `read`, `write`, `private`, `manage`.
+   * @example ["read"]
+   */
+  scopes: string[];
+  /**
+   * The store's handle.
+   * @example "demo"
+   */
+  store: string;
+}
+
+export interface StaffMemberList {
+  data: StaffMember[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/staff/{email}`. What is left out stays as it is. */
+export interface StaffMemberInput {
+  /** @example "Sam Lee" */
+  name?: string | null;
+  role: StaffRole;
+}
+
+export type ApiKeyKind = "publishable" | "secret";
+
+/** An API key. The key itself is shown only when it is made. */
+export interface ApiKey {
+  /** @example "key_1f0c" */
+  id: string;
+  kind: ApiKeyKind;
+  /** @example "warehouse" */
+  name: string;
+  /**
+   * The last four characters of the key.
+   * @example "9a2b"
+   */
+  last4: string;
+  /**
+   * Empty for a publishable key.
+   * @example ["read"]
+   */
+  scopes: string[];
+  /**
+   * The storefront code of a publishable key.
+   * @example "main"
+   */
+  storefront: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * To the minute.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  last_used_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  revoked_at: string | null;
+}
+
+export interface ApiKeyList {
+  data: ApiKey[];
+  page: PageInfo;
+}
+
+export interface ApiKeyInput {
+  kind: ApiKeyKind;
+  /**
+   * What the key is for; the record of changes shows it.
+   * @example "warehouse"
+   */
+  name: string;
+  /**
+   * Of a secret key: at most what you hold yourself, which is also the default.
+   * @example ["read","write"]
+   */
+  scopes?: string[] | null;
+  /**
+   * Of a publishable key; `main` when left out.
+   * @example "main"
+   */
+  storefront?: string | null;
+}
+
+export interface NewApiKey {
+  /**
+   * The key. It is stored only as a hash: copy it now.
+   * @example "sk_9a2b"
+   */
+  key: string;
+  details: ApiKey;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

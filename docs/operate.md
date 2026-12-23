@@ -185,7 +185,25 @@ other admin resource, and the checkup. Sign in with a secret key (`sk_…`); it 
 and every call is the public `/v1/admin` API. The image builds it from `admin/`. For a local build run
 `tools/admin.sh` before `blood build`, and do not commit what it writes into `src/built/admin_file.blood`.
 
+## Staff
+
+People sign in as themselves, with a code or a link sent by mail; there are no passwords. Make the
+first owner on the server, then invite the others through the API or the console:
+
+```sh
+app staff add owner@example.com                 # --store demo with several stores
+```
+
+`POST /v1/admin/sign_in/code` with the address, then `POST /v1/admin/sign_in` with the code, answers
+a token (`st_…`) that works wherever a secret key does, for what the role allows: a viewer reads;
+staff also change the shop's things; a manager and an owner also change settings, keys, staff,
+webhooks, storefronts and markets. A session ends after 12 hours without use, after 30 days, on
+sign-out, or at once when the person is disabled. `staff add` also lets a locked-out owner back in.
+
 ## Stores and keys
+
+A secret key made with `--scopes` holds only those: add `manage` for one that changes settings,
+keys, staff, webhooks, storefronts or markets. Keys that could write before `manage` existed hold it.
 
 In `deploy/`; `app` below stands for `docker compose run --rm --no-deps app`.
 

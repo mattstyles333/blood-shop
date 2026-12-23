@@ -1,0 +1,181 @@
+/// Runs the staff and key operations, and adds them to the server.
+namespace staff
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() },
+        ["staff_request_code", "staff_sign_in"]) { mut at => answer(mut at) }
+}
+
+/// The session of this request: a key has none.
+priv fn need_session() -> str needs { kit.Ctx } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    if who.staff_session.len() == 0u64 { fail kit.refuse("forbidden", "Only a signed-in member of staff has a session.") }
+    who.staff_session.clone()
+}
+
+priv fn last_owner() -> http.Answered { kit.refuse("last_admin", "The store keeps at least one active owner.") }
+
+priv fn owners_only() -> http.Answered { kit.refuse("forbidden", "Only an owner makes or changes an owner.") }
+
+priv fn kind_word(kind: ApiKeyKind) -> str {
+    match kind {
+        .Publishable => "publishable",
+        .Secret => "secret",
+    }
+}
+
+priv fn key_of(r: KeyRow) -> ApiKey {
+    let scopes: Vec<str> = try { std.json.decode<Vec<str>>(r.scopes)? } catch { _ => [] }
+    ApiKey {
+        id: r.id.clone(),
+        kind: if r.kind == "secret" { ApiKeyKind.Secret } else { ApiKeyKind.Publishable },
+        name: r.name.clone(),
+        last4: r.last4.clone(),
+        scopes,
+        storefront: r.storefront.clone(),
+        created_at: r.created_at.clone(),
+        last_used_at: r.last_used_at.clone(),
+        revoked_at: r.revoked_at.clone(),
+    }
+}
+
+pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    fn staff_request_code(input: StaffCodeInput) -> people.CodeSent fails { http.Answered } { request_code(input)? }
+
+    fn staff_sign_in(input: StaffSignInInput) -> StaffSession fails { http.Answered } { sign_in(input)? }
+
+    fn staff_me() -> StaffSessionInfo fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let _ = need_session()?
+        let who = kit.Ctx.caller()
+        try {
+            let .Some(row) = member(store, who.actor_id)? else { fail kit.not_found() }
+            StaffSessionInfo { staff: member_of(row), scopes: who.scopes.clone(), store: handle_of(store)? }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn staff_sign_out() fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let session = need_session()?
+        try { end_session(store, session)? } catch { e => fail kit.db_error(e) }
+    }
+
+    fn staff_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<StaffMember> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = members_after(store, after, size + 1u64)?
+            let out: Vec<StaffMember> = []
+            for r in rows { out.push(member_of(r)) }
+            kit.page(move out, size, |m: StaffMember| std.text.ascii_lower_str(m.email))
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn staff_put(email: str, input: StaffMemberInput) -> StaffMember fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        let who = kit.Ctx.caller()
+        let faults: Vec<engine.ProblemField> = []
+        if !people.usable_email(email) { faults.push(kit.field_error("email", "invalid", "Give an email address.")) }
+        if input.name is .Some(name) && name.len() > 100u64 { faults.push(kit.field_error("name", "too_long", "At most 100 bytes.")) }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let role: str = role_word(input.role)
+        try {
+            lock_staff(store)?
+            let old = member(store, email)?
+            let old_role: str = ""
+            let name: str = (input.name ?? "").clone()
+            if old is .Some(m) {
+                old_role = m.role.clone()
+                if input.name == .None { name = m.name.clone() }
+            }
+            if !may_change(who.staff_role, old_role, role) { fail owners_only() }
+            if old is .Some(m) && loses_last_owner(m.role, m.status == "active", role, true, other_owners(store, m.id)?) { fail last_owner() }
+            let id = keep_member(store, email, name, role)?
+            let .Some(row) = member(store, id)? else { fail kit.not_found() }
+            member_of(row)
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn staff_disable(email: str) -> StaffMember fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        let who = kit.Ctx.caller()
+        try {
+            lock_staff(store)?
+            let .Some(m) = member(store, email)? else { fail kit.not_found() }
+            if !may_change(who.staff_role, m.role, m.role) { fail owners_only() }
+            if loses_last_owner(m.role, m.status == "active", m.role, false, other_owners(store, m.id)?) { fail last_owner() }
+            stop_member(store, m.id)?
+            let .Some(row) = member(store, m.id)? else { fail kit.not_found() }
+            member_of(row)
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn keys_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<ApiKey> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = keys_after(store, after, "", size + 1u64)?
+            let page = kit.page(move rows, size, |r: KeyRow| r.sort.clone())
+            let out: Vec<ApiKey> = []
+            for r in page.data { out.push(key_of(r)) }
+            kit.List { data: out, page: page.page.clone() }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn keys_create(input: ApiKeyInput) -> NewApiKey fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        let who = kit.Ctx.caller()
+        let secret: bool = input.kind == ApiKeyKind.Secret
+        let scopes: Vec<str> = match input.scopes {
+            .Some(asked) => asked.clone(),
+            .None => if secret { who.scopes.clone() } else { [] },
+        }
+        let faults: Vec<engine.ProblemField> = []
+        if input.name.len() == 0u64 || input.name.len() > 100u64 { faults.push(kit.field_error("name", "invalid", "Name the key, in at most 100 bytes.")) }
+        if !secret && scopes.len() > 0u64 { faults.push(kit.field_error("scopes", "not_allowed", "Only a secret key has scopes.")) }
+        if secret && input.storefront is .Some(_) { faults.push(kit.field_error("storefront", "not_allowed", "Only a publishable key belongs to a storefront.")) }
+        for scope in scopes {
+            if !kit.role_scopes("owner").contains(scope) { faults.push(kit.field_error("scopes", "unknown", "Scopes are read, write, private and manage.")) }
+        }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        if beyond(scopes, who.scopes) is .Some(scope) { fail kit.refuse("forbidden", "You do not hold the $scope scope, so no key of yours does.") }
+        try {
+            let token = kit.new_token(if secret { "sk" } else { "pk" })?
+            let front: str = (input.storefront ?? "main").clone()
+            let made = keep_key(store, kind_word(input.kind), input.name, token, std.json.encode(scopes), front)?
+            let .Some(id) = made else { fail kit.invalid([kit.field_error("storefront", "unknown", "The store has no storefront with this code.")]) }
+            let rows = keys_after(store, "", id, 1u64)?
+            if rows.len() == 0u64 { fail kit.not_found() }
+            NewApiKey { key: token, details: key_of(rows[0u64]) }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn keys_revoke(id: str) fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        let known = try { end_key(store, id)? } catch { e => fail kit.db_error(e) }
+        if !known { fail kit.not_found() }
+    }
+}

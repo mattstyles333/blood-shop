@@ -1,0 +1,140 @@
+/// Asking for a code and signing in with it or with the link. The limits, the code's forms and the
+/// mail are the customers' (`people`).
+namespace staff
+
+priv fn refused_code() -> http.Answered { kit.refuse("code_refused", "The code or link does not work. Ask for a new one.") }
+
+/// What `code_hash` takes where a customer's code has its storefront: neither opens the other.
+priv const AT: str = "staff"
+
+/// Makes the code row and says what to mail; 429 when the address has had its mails. An address
+/// that is nobody's gets the mail that says so, and the same answer.
+priv fn make_code(tx: u64, found: StoreFound, email: str, request_id: str, public_url: str) -> mail.Letter needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        try {
+            let store: str = found.id.clone()
+            people.lock_email(store, email)?
+            people.drop_old_codes(store, email)?
+            if !people.may_send(people.sent_in_the_hour(store, email)?) { fail people.too_many_codes(people.send_wait(store, email)?) }
+            let known: bool = match member(store, email)? {
+                .Some(m) => m.status == "active" && m.email.eq_ignore_ascii_case(email),
+                .None => false,
+            }
+            let code = people.new_code()?
+            let token = kit.new_token("sil")?
+            // A code that is never mailed matches nothing, and costs the same to make.
+            let secret: str = if known { code.clone() } else { kit.new_token("none")? }
+            keep_code(store, email, people.code_hash(store, AT, email, secret)?, people.code_hash(store, AT, "", token)?, request_id)?
+            let link: Option<str> = if known && public_url.len() > 0u64 { .Some(people.with_link("$public_url/admin/sign-in", token)) } else { .None }
+            mail.Letter {
+                kind: if known { mail.Urgent.SignIn } else { mail.Urgent.SignUpClosed },
+                store_id: store.clone(),
+                storefront_id: "",
+                to: email.clone(),
+                locale: found.locale.clone(),
+                code: if known { .Some(code) } else { .None },
+                link,
+            }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+priv fn store_of(handle: Option<str>) -> Option<StoreFound> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { store_named(handle)? } catch { e => fail kit.db_error(e) }
+    if handle == .None && found.len() > 1u64 { fail kit.invalid([kit.field_error("store", "required", "Name the store by its handle.")]) }
+    if found.len() == 0u64 { return .None }
+    .Some(found[0u64].clone())
+}
+
+pub fn request_code(input: StaffCodeInput) -> people.CodeSent needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } fails { http.Answered } {
+    let email: str = input.email.clone()
+    if !people.usable_email(email) { fail kit.invalid([kit.field_error("email", "invalid", "Give an email address.")]) }
+    let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
+    let public_url: str = payment.Desk.settings().public_url.clone()
+    people.reserve_send()?
+    defer mail.Mailer.release()
+    people.limit_code_mail()?
+    let letter: Option<mail.Letter> = match store_of(input.store)? {
+        .Some(found) => .Some(kit.tx { tx => try make_code(tx, found, email, request_id, public_url) }?),
+        .None => .None,
+    }
+    people.sent_reply(request_id, letter)
+}
+
+/// What a sign-in came to. A wrong code is an outcome, not a failure, so that its count is kept.
+priv enum Outcome {
+    Done(StaffSession),
+    Refused,
+    OtherDevice,
+}
+
+/// The code row a sign-in may use, with the address proved; nothing when it is refused. True
+/// means the link was opened elsewhere.
+priv fn prove(store: str, input: StaffSignInInput) -> (Option<CodeRow>, bool) needs { sql.Db } fails { sql.Error } {
+    let token: str = (input.link ?? "").clone()
+    if token.len() > 0u64 {
+        let link_hash = people.code_hash(store, AT, "", token)?
+        let .Some(email) = email_of_link(store, link_hash)? else { return (.None, false) }
+        people.lock_email(store, email)?
+        let .Some(row) = newest_code(store, email, "", link_hash)? else { return (.None, false) }
+        if !row.link_matches || row.used || row.expired { return (.None, false) }
+        if !people.link_bound_ok(row.request_id, input.request_id ?? "", row.attempts, people.wrong_today(store, email)?) { return (.None, true) }
+        return (.Some(row.clone()), false)
+    }
+    let email: str = (input.email ?? "").clone()
+    let code: str = (input.code ?? "").clone()
+    people.lock_email(store, email)?
+    let hashed = people.code_hash(store, AT, email, code)?
+    let .Some(row) = newest_code(store, email, hashed, "")? else { return (.None, false) }
+    let state = people.CodeState { used: row.used, expired: row.expired, attempts: row.attempts, wrong_today: people.wrong_today(store, email)? }
+    if !people.code_open(state) { return (.None, false) }
+    if !row.matches {
+        count_wrong_code(store, row.id)?
+        return (.None, false)
+    }
+    (.Some(row.clone()), false)
+}
+
+priv fn attempt(tx: u64, store: str, input: StaffSignInInput) -> Outcome needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        try {
+            let (row, elsewhere) = prove(store, input)?
+            if elsewhere { return Outcome.OtherDevice }
+            let .Some(r) = row else { return Outcome.Refused }
+            use_code(store, r.id)?
+            lock_staff(store)?
+            let .Some(who) = member(store, r.email)? else { return Outcome.Refused }
+            if who.status != "active" { return Outcome.Refused }
+            let token = kit.new_token("st")?
+            let expires_at = keep_session(store, who.id, kit.hash(token)?)?
+            let .Some(seen) = member(store, who.id)? else { return Outcome.Refused }
+            Outcome.Done(StaffSession { token, expires_at, staff: member_of(seen) })
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+pub fn sign_in(input: StaffSignInInput) -> StaffSession needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let by_code = input.email is .Some(_) && input.code is .Some(_)
+    if by_code == (input.link is .Some(_)) {
+        fail kit.invalid([kit.field_error("code", "required", "Send email and code, or link.")])
+    }
+    // A link cannot be guessed: it keeps working for an office whose typed codes are used up.
+    if by_code { people.limit_wrong_tries()? }
+    let outcome: Outcome = match store_of(input.store)? {
+        .Some(found) => kit.tx { tx => try attempt(tx, found.id, input) }?,
+        .None => Outcome.Refused,
+    }
+    match outcome {
+        Outcome.Done(done) => done.clone(),
+        Outcome.Refused => {
+            if by_code { people.count_wrong_try() }
+            fail refused_code()
+        },
+        Outcome.OtherDevice => fail kit.refuse("link_other_device", "Open the link in the browser that asked for it, or type the code."),
+    }
+}
