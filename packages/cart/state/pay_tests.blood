@@ -107,3 +107,90 @@ test "a read ends the unsaved part of a checkout mark and keeps the rest" {
     assert flow_answer(mut w).any({ e => e is .Readable })
     assert w.state.reloaded is .Checkout
 }
+
+/// Another tab changes the first line's answers, at the same price, and the page hears of it.
+fn pay_brown(mut w: Walk) {
+    w.server.carts[0].lines[0].detail = "brown"
+    w.server.carts[0].version += 1
+    walk_event(mut w, .Refresh)
+}
+
+test "a line answered otherwise while pay waits refuses the press" {
+    let w = rule_shopper(0)
+    w.server.carts[0].lines[0].detail = "black"
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    walk_event(mut w, .Change(.Note("n")))
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800 }))
+    w.server.carts[0].lines[0].detail = "brown"
+    w.server.carts[0].version += 1
+    assert !pay_drain(mut w)
+    assert w.state.paying is .Idle && rule_said(w, "ask_again")
+}
+
+test "a basket that is gone while pay waits is said" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Refresh)
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800 }))
+    w.server.carts[0].gone = "expired"
+    assert !pay_drain(mut w)
+    assert rule_said(w, "gone")
+}
+
+test "a checkout without a reply is not repeated after two minutes and keeps its key" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800 }))
+    let first: Request = w.requests[0].clone()
+    w.requests = []
+    walk_tick(mut w, 120000)
+    assert w.requests.len() == 1 && w.requests[0].op is .Read { .. }
+    assert !pay_drain(mut w)
+    assert w.state.paying is .Idle && rule_said(w, "ask_again")
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800 }))
+    assert w.requests[0].key == first.key
+}
+
+test "a clock set back ends the press" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Online(false))
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800 }))
+    walk_tick(mut w, 0 - 60000)
+    assert w.state.paying is .Idle && rule_said(w, "ask_again")
+}
+
+test "an unpaid order is not taken for a paid one" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Refresh)
+    let both = model_view(w.server, 0)
+    both.status = .Completed
+    both.open_order = .Some(cart.types.OpenOrder { id: "o1", express: false })
+    both.placed = .Some(cart.types.CartPlaced { order_id: "o1", number: .Some("100"), order_token: "ot" })
+    let effects = flow(mut w, .Reply { ticket: w.requests[0].ticket, reply: .Cart(both) })
+    assert !effects.any({ e => e is .ForgetCart || e is .ShowOrder { .. } || e is .Say(_) })
+    assert w.state.cart_id.is_some()
+}
+
+test "a late order from an attempt given up is shown and never paid" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800 }))
+    let first: Request = w.requests[0].clone()
+    w.requests = []
+    walk_tick(mut w, 120000)
+    assert !pay_drain(mut w)
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800, method: .Some(.Card) }))
+    let late = model_serve(mut w.server, first)
+    let effects = flow(mut w, .Reply { ticket: first.ticket, reply: late })
+    assert effects.any({ e => e is .ShowOrder { .. } }) && !effects.any({ e => e is .Pay(_) })
+    assert w.state.paying is .Idle
+}
+
+test "a read that finds the unpaid order sends the shopper to it" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800 }))
+    let first: Request = w.requests[0].clone()
+    w.requests = []
+    walk_tick(mut w, 120000)
+    let _ = model_serve(mut w.server, first)
+    assert !pay_drain(mut w)
+    assert w.state.paying is .Idle && rule_said(w, "check_orders") && !rule_said(w, "ask_again")
+}

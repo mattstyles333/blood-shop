@@ -28,21 +28,71 @@ priv fn look(mut s: State) -> bool {
 priv fn payment_off(mut s: State, mut out: Vec<Effect>) {
     if !(s.paying is .Sent(_)) { return }
     s.paying = .Idle
+    // A checkout got no answer and the cart could not tell: an order may stand.
+    if reading_after(s) {
+        stop_reading(mut s)
+        tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out)
+        return
+    }
     say(mut s, .Pay, "ask_again", .None, mut out)
 }
 
-/// Ends a press that has waited too long to be sent: the shopper may have left, or the device
-/// slept.
+/// The cart is being read for what became of a checkout without an answer.
+priv fn reading_after(s: State) -> bool {
+    match s.unanswered {
+        .Some(u) => u.reading,
+        .None => false,
+    }
+}
+
+priv fn stop_reading(mut s: State) {
+    let .Some(u) = s.unanswered else { return }
+    let done = u.clone()
+    done.reading = false
+    s.unanswered = .Some(done)
+}
+
+/// The read after an unanswered checkout came and shows the cart still in hand. The key is kept
+/// while the cart is unchanged, so a first request arriving late and a new press make one order.
+priv fn settle(mut s: State, cart: cart.types.Cart, mut out: Vec<Effect>) {
+    if !reading_after(s) { return }
+    stop_reading(mut s)
+    // An order stands, unpaid: the key has done its work and the shopper is sent to it.
+    if cart.open_order.is_some() {
+        s.unanswered = .None
+        s.paying = .Idle
+        tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out)
+        return
+    }
+    payment_off(mut s, mut out)
+}
+
+/// Ends a press that has waited too long: the shopper may have left, or the device slept. A
+/// checkout without an answer is not repeated by itself then: the cart is read first.
 priv fn expire(mut s: State, mut out: Vec<Effect>) {
-    if !(s.paying is .Sent(_)) { return }
-    if s.flight is .Some(flight) && flight.op is .Checkout { .. } { return }
-    let .Some(seen) = s.seen else { return }
-    if s.now - seen.at >= PRESS_LIFE { payment_off(mut s, mut out) }
+    if !(s.paying is .Sent(_)) || reading_after(s) { return }
+    let .Some(seen) = s.seen else {
+        payment_off(mut s, mut out)
+        return
+    }
+    if s.now - seen.at < PRESS_LIFE { return }
+    if s.flight is .Some(flight) && flight.op is .Checkout { cart, version, .. } {
+        s.unanswered = .Some(Unanswered { cart: cart.clone(), version: version, key: (flight.key ?? "").clone(), reading: true })
+        s.flight = .None
+        s.read_wanted = true
+        // Nothing can be read now: said at once.
+        if s.held || !s.online { payment_off(mut s, mut out) }
+        return
+    }
+    payment_off(mut s, mut out)
 }
 
 priv fn send_checkout(mut s: State, cart: str, move press: PayPress, mut out: Vec<Effect>) {
     let .Some(server) = s.server else { return }
-    let .Some(seen) = s.seen else { return }
+    let .Some(seen) = s.seen else {
+        payment_off(mut s, mut out)
+        return
+    }
     let why: str = if !money_as_pressed(server, press) {
         "total_changed"
     } else if !cart_as_seen(seen, server, press.express.is_some()) {
@@ -62,7 +112,13 @@ priv fn send_checkout(mut s: State, cart: str, move press: PayPress, mut out: Ve
     let sent = press.clone()
     sent.shown_due = .Some(press.shown_due ?? press.shown_total)
     s.checkout_out = true
-    launch(mut s, .Checkout { cart: cart.clone(), version: version, press: sent, use_credit: use_credit }, .Some(write_key(s, seq)), .None, mut out)
+    let key: str = write_key(s, seq)
+    // The same key, but its own attempt: a late reply to the one given up only shows its order,
+    // since this press may have had another amount on screen.
+    if s.unanswered is .Some(u) && u.cart == cart && u.version == version {
+        key = u.key.clone()
+    }
+    launch(mut s, .Checkout { cart: cart.clone(), version: version, press: sent, use_credit: use_credit }, .Some(key), .None, mut out)
 }
 
 /// Whether the server's cart asks what the shopper pressed "pay" under. A wallet sheet quotes
@@ -90,7 +146,54 @@ priv struct Wanted {
 /// Whether the cart is what was on screen with what was still unsaved applied, and nothing else.
 /// A wallet sheet brings its own contact, addresses and delivery.
 priv fn cart_as_seen(seen: Seen, now: cart.types.Cart, express: bool) -> bool {
-    lines_as_seen(seen, now) && fields_as_seen(seen, now, express)
+    same_lines(seen.cart, now) && lines_as_seen(seen, now) && fields_as_seen(seen, now, express)
+}
+
+/// The line as compared with the one the shopper saw. **Everything a line holds is compared, so
+/// that a field shown later cannot be forgotten; what is set aside is blanked here, with why.**
+priv fn as_seen(line: cart.types.Line) -> cart.types.Line {
+    let out = line.clone()
+    // Compared as units, with what was pressed and not yet saved.
+    out.quantity = 0
+    // Amounts move with the quantity. The total and the amount to pay on the button are
+    // compared, and the server holds the checkout to them.
+    out.unit = .None
+    out.total = .None
+    out.subtotal = .None
+    out.discount = .None
+    out.compare_at = .None
+    out.was = .None
+    // Only where "+" stops.
+    out.max_quantity = .None
+    // How many are left is not shown; whether and when it can be had is, and is compared.
+    if out.availability is .Some(a) {
+        let stock = a.clone()
+        stock.quantity = .None
+        out.availability = .Some(stock)
+    }
+    if out.configuration is .Some(c) {
+        let answers = c.clone()
+        // Which fields the form shows: the form is not on screen here.
+        answers.visible_steps = []
+        answers.hidden_fields = []
+        // Amounts, as above.
+        answers.price_lines = []
+        answers.unit = .None
+        answers.line_charge = .None
+        answers.line_total = .None
+        out.configuration = .Some(answers)
+    }
+    out
+}
+
+/// A line that is still there holds what it held.
+priv fn same_lines(seen: cart.types.Cart, now: cart.types.Cart) -> bool {
+    for line in now.lines {
+        for old in seen.lines {
+            if old.id == line.id && as_seen(old) != as_seen(line) { return false }
+        }
+    }
+    true
 }
 
 priv fn lines_as_seen(seen: Seen, now: cart.types.Cart) -> bool {
@@ -172,20 +275,46 @@ priv struct Fields {
     locale: str,
 }
 
+/// Equal but for case, and for spaces in a postcode: a server may write these its own way.
+/// **ASCII only**, to keep the Unicode tables out of the download: a capital outside ASCII in a
+/// code, an email or a postcode that the server writes otherwise costs one needless "please
+/// check again", never a wrong order.
+priv fn same_text(a: str, b: str, no_spaces: bool) -> bool {
+    if !no_spaces { return a.eq_ignore_ascii_case(b) }
+    let i: u64 = 0
+    let j: u64 = 0
+    loop {
+        while i < a.len() && a.byte(i) == 32u8 { i += 1u64 }
+        while j < b.len() && b.byte(j) == 32u8 { j += 1u64 }
+        if i == a.len() || j == b.len() { return i == a.len() && j == b.len() }
+        if small(a.byte(i)) != small(b.byte(j)) { return false }
+        i += 1u64
+        j += 1u64
+    }
+}
+
+priv fn small(byte: u8) -> u8 {
+    if byte >= 65u8 && byte <= 90u8 { byte + 32u8 } else { byte }
+}
+
+priv fn has_code(codes: Vec<str>, code: str) -> bool {
+    codes.any({ c => c.eq_ignore_ascii_case(code) })
+}
+
 priv fn fields_of(c: cart.types.Cart) -> Fields {
     let codes: Vec<str> = []
     let link: str = ""
     for d in c.discounts {
         let .Some(code) = d.code else { continue }
-        if d.source is .Typed { codes.push(std.text.lower(code)) }
-        if d.source is .Link { link = std.text.lower(code) }
+        if d.source is .Typed { codes.push(code.clone()) }
+        if d.source is .Link { link = code.clone() }
     }
     let delivery: str = ""
     for option in c.shipping_options {
         if option.selected { delivery = option.code.clone() }
     }
     Fields {
-        email: std.text.lower(c.email ?? ""),
+        email: (c.email ?? "").clone(),
         phone: (c.phone ?? "").trim().clone(),
         first_name: (c.first_name ?? "").trim().clone(),
         last_name: (c.last_name ?? "").trim().clone(),
@@ -206,7 +335,7 @@ priv fn fields_of(c: cart.types.Cart) -> Fields {
 
 priv fn apply(mut f: Fields, field: Field) {
     match field {
-        .Email(v) => { f.email = std.text.lower(v.trim()) },
+        .Email(v) => { f.email = v.trim().clone() },
         .Phone(v) => { f.phone = v.trim().clone() },
         .FirstName(v) => { f.first_name = v.trim().clone() },
         .LastName(v) => { f.last_name = v.trim().clone() },
@@ -218,32 +347,33 @@ priv fn apply(mut f: Fields, field: Field) {
         .BillingAddress(v) => { f.billing_address = .Some(v.clone()) },
         .UseCredit(v) => { f.use_credit = v },
         .AddCode(v) => {
-            let code: str = std.text.lower(v)
-            f.codes.retain { c => c != code }
-            f.codes.push(code)
+            f.codes.retain { c => !c.eq_ignore_ascii_case(v) }
+            f.codes.push(v.clone())
         },
         .RemoveCode(v) => {
-            let code: str = std.text.lower(v)
-            f.codes.retain { c => c != code }
-            if f.link == code { f.link = "" }
+            f.codes.retain { c => !c.eq_ignore_ascii_case(v) }
+            if f.link.eq_ignore_ascii_case(v) { f.link = "" }
         },
-        .LinkCode(v) => { f.link = std.text.lower(v) },
+        .LinkCode(v) => { f.link = v.clone() },
         .Market(v) => { f.market = v.clone() },
         .Currency(v) => { f.currency = v.clone() },
         .Locale(v) => { f.locale = v.clone() },
     }
 }
 
-/// An address as compared: a server may write the postcode its own way.
-priv fn plain_address(a: Option<cart.types.Address>) -> Option<cart.types.Address> {
-    let .Some(address) = a else { return .None }
-    let out = address.clone()
-    if out.postcode is .Some(code) { out.postcode = .Some(std.text.lower(code.replace(" ", ""))) }
-    .Some(out)
+priv fn same_address(a: Option<cart.types.Address>, b: Option<cart.types.Address>) -> bool {
+    let .Some(one) = a else { return b.is_none() }
+    let .Some(two) = b else { return false }
+    if !same_text(one.postcode ?? "", two.postcode ?? "", true) { return false }
+    let out = one.clone()
+    out.postcode = two.postcode.clone()
+    out == two
 }
 
-priv fn same_address(a: Option<cart.types.Address>, b: Option<cart.types.Address>) -> bool {
-    plain_address(a) == plain_address(b)
+priv fn all_codes(f: Fields) -> Vec<str> {
+    let out: Vec<str> = f.codes.clone()
+    if !f.link.is_empty() && !has_code(out, f.link) { out.push(f.link.clone()) }
+    out
 }
 
 priv fn fields_as_seen(seen: Seen, now: cart.types.Cart, express: bool) -> bool {
@@ -253,10 +383,12 @@ priv fn fields_as_seen(seen: Seen, now: cart.types.Cart, express: bool) -> bool 
     }
     let is: Fields = fields_of(now)
     if !express {
-        if was.email != is.email || was.phone != is.phone || was.delivery != is.delivery { return false }
+        if !same_text(was.email, is.email, false) || was.phone != is.phone || was.delivery != is.delivery { return false }
         if was.first_name != is.first_name || was.last_name != is.last_name { return false }
         if !same_address(was.shipping_address, is.shipping_address) || !same_address(was.billing_address, is.billing_address) { return false }
     }
-    let codes_same: bool = was.codes.len() == is.codes.len() && !was.codes.any({ c => !is.codes.contains(c) })
-    codes_same && was.link == is.link && was.po_number == is.po_number && was.note == is.note && was.marketing_consent == is.marketing_consent && was.use_credit == is.use_credit && was.market == is.market && was.currency == is.currency && was.locale == is.locale
+    // A code is on the cart whether it was typed or came with a link.
+    let before: Vec<str> = all_codes(was)
+    let after: Vec<str> = all_codes(is)
+    before.len() == after.len() && !before.any({ c => !has_code(after, c) }) && was.po_number == is.po_number && was.note == is.note && was.marketing_consent == is.marketing_consent && was.use_credit == is.use_credit && was.market == is.market && was.currency == is.currency && was.locale == is.locale
 }

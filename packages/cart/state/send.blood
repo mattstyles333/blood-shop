@@ -15,12 +15,16 @@ priv fn flight_due(flight: Flight, at: i64) -> Flight {
 priv fn pump(mut s: State, mut out: Vec<Effect>) {
     confirm(mut s, mut out)
     expire(mut s, mut out)
+    // A checkout is repeated only for a press that still waits.
+    if s.flight is .Some(flight) && flight.op is .Checkout { .. } && !(s.paying is .Sent(_)) { s.flight = .None }
     if s.flight is .Some(flight) {
         let due: bool = match flight.retry_at {
             .Some(at) => at <= s.now,
             .None => s.now - flight.sent_at >= PATIENCE,
         }
         if !due || !s.online || s.held { return }
+        // The read after an unanswered checkout got no answer either.
+        if reading_after(s) && flight.op is .Read { .. } { payment_off(mut s, mut out) }
         if flight.key.is_some() && s.now - flight.first_sent >= KEY_LIFE {
             give_up(mut s, mut out)
         } else {

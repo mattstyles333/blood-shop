@@ -6,10 +6,12 @@ pub fn step(move state: State, move event: Event) -> (State, Vec<Effect>) {
     if state.broken { return (state, out) }
     if state.unsaid {
         state.unsaid = false
-        say(mut state, .Cart, "not_saved", .None, mut out)
+        if !(state.reloaded is .Checkout) { say(mut state, .Cart, "not_saved", .None, mut out) }
+        // The unread reply may have been a checkout's.
+        if state.reloaded is .Checkout || state.reloaded is .CheckoutUnsaved { tell(mut state, Notice { place: .Placed, code: "check_orders" }, mut out) }
     }
     match event {
-        .Tick(now) => { state.now = now },
+        .Tick(now) => { tick(mut state, now) },
         .Online(online) => { connection(mut state, online) },
         .Refresh => {
             state.held = false
@@ -44,6 +46,24 @@ pub fn step(move state: State, move event: Event) -> (State, Vec<Effect>) {
     }
     if !state.broken { pump(mut state, mut out) }
     (state, out)
+}
+
+/// The clock set back by more than this is a jump, in milliseconds.
+const CLOCK_SLACK: i64 = 5000
+
+priv fn tick(mut s: State, now: i64) {
+    let at: i64 = now + s.clock_offset
+    if at >= s.now {
+        s.now = at
+        return
+    }
+    s.clock_offset = s.now - now
+    // Set back: how long ago "pay" was pressed is not known, so that press is over.
+    if s.now - at > CLOCK_SLACK && s.seen is .Some(seen) {
+        let old = seen.clone()
+        old.at = s.now - PRESS_LIFE
+        s.seen = .Some(old)
+    }
 }
 
 /// The id a row has now.

@@ -257,7 +257,7 @@ priv fn press_change(mut s: State, move field: Field, mut out: Vec<Effect>) {
 }
 
 priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
-    if s.paying is .Sent(_) || s.paying is .Order(_) || s.paying is .Confirming { .. } { return }
+    if press.express.is_none() && (s.paying is .Sent(_) || s.paying is .Order(_) || s.paying is .Confirming { .. }) { return }
     s.held = false
     // A wallet sheet shows its own quote; the server compares it.
     if press.express.is_some() {
@@ -269,13 +269,19 @@ priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
                 s.seen = .Some(pressed)
             }
             s.paying = .Sent(press)
+        } else if !(s.paying is .Sent(earlier) && earlier == press) {
+            // The sheet waits for an answer: it gets its refusal.
+            say(mut s, .Pay, "ask_again", .None, mut out)
         }
         return
     }
     forget_notice(mut s, .Pay)
     let view: Shown = shown(s)
     // An empty basket is not paid for.
-    if view.adding.is_empty() && !view.lines.any({ l => l.quantity > 0 }) { return }
+    if view.adding.is_empty() && !view.lines.any({ l => l.quantity > 0 }) {
+        say(mut s, .Pay, "ask_again", .None, mut out)
+        return
+    }
     if !screen_allows(s, press) {
         say(mut s, .Pay, "total_changed", .None, mut out)
         return
@@ -288,7 +294,7 @@ priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
 }
 
 priv fn cancel_pay(mut s: State) {
-    if !(s.paying is .Sent(_)) { return }
+    if !(s.paying is .Sent(_)) || reading_after(s) { return }
     if s.flight is .Some(flight) && flight.op is .Checkout { .. } { return }
     s.paying = .Idle
 }

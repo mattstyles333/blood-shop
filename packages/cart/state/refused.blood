@@ -19,9 +19,11 @@ priv fn refused(mut s: State, move flight: Flight, problem: cart.types.Problem, 
             return
         }
     }
-    let repeated: bool = flight.tickets.len() > 1
+    // Sent before: in this flight, or as an attempt given up under the same key.
+    let again: bool = s.unanswered is .Some(u) && flight.key == .Some(u.key.clone())
+    let repeated: bool = flight.tickets.len() > 1 || again
     // Turned down on its only attempt: no order came of it.
-    if flight.op is .Checkout { .. } && !repeated && code != "sign_in_required" && code != "session_ended" && code != "cart_completed" { s.checkout_out = false }
+    if flight.op is .Checkout { .. } && !repeated && code != "cart_completed" { s.checkout_out = false }
     if code == "version" || code == "cart_completed" || code == "price_changed" { s.old_facts = true }
     if code == "sign_in_required" || code == "session_ended" {
         s.held = true
@@ -48,7 +50,12 @@ priv fn refused(mut s: State, move flight: Flight, problem: cart.types.Problem, 
     // It was applied before, with a body this one does not match.
     if code == "idempotency_mismatch" {
         if flight.seq is .Some(seq) { forget_intent(mut s, seq) }
-        if flight.op is .Checkout { .. } { s.paying = .Idle }
+        // The first one did arrive: an order stands.
+        if flight.op is .Checkout { .. } {
+            s.paying = .Idle
+            s.unanswered = .None
+            tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out)
+        }
         return
     }
     if repeated { s.doubt_at = .Some(s.now + 60000) }
