@@ -5625,8 +5625,6 @@ export type ProblemCode =
   | "version"
   /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
   | "cart_completed"
-  /** 409 Payment in progress. A payment is still being checked: read the order again in a few seconds. */
-  | "payment_in_progress"
   /** 422 Too many codes. A cart takes at most 5 discount codes. */
   | "too_many_codes"
   /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */
