@@ -53,6 +53,23 @@ priv fn open_steps(store: str, order: str, line: str) -> Vec<str> needs { sql.Db
     out
 }
 
+/// The open steps that lack only a PD.
+priv fn pd_wanted(store: str, order: str, line: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select field as id from order_need where store_id = $store and order_id = $order and line_id = $line
+        and status = 'open' and kind = 'confirm_pd' order by field".query_as<OpenStep>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.id.clone()) }
+    out
+}
+
+/// A need left for later whose answer came without its PD goes on, asking for the PD alone.
+priv fn ask_for_pd(store: str, order: str, line: str, steps: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let fields = std.json.encode(steps)
+    let _ = sql"update order_need set kind = 'confirm_pd', updated_at = now()
+        where store_id = $store and order_id = $order and line_id = $line and status = 'open'
+            and field in (select jsonb_array_elements_text(${fields}::jsonb))".exec()?
+}
+
 priv fn settle_needs(store: str, order: str, line: str, steps: Vec<str>, status: str) needs { sql.Db } fails { sql.Error } {
     let fields = std.json.encode(steps)
     let _ = sql"update order_need set status = $status, answered_at = now(), updated_at = now()
@@ -142,6 +159,19 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     for held in files.read_answers(files.Line.Order(line.clone()))? { before.insert(held.field.clone(), held.value.clone()) }
     let after = before.clone()
     given.for_each { key, value => after.insert(key.clone(), value.clone()) }
+    // A form that lacks only its PD takes the PD alone: the rest is what was stored.
+    let pd_steps = pd_wanted(store, order, line)?
+    for name in pd_steps {
+        let .Some(sent_one) = given.get_view_str(name) else { continue }
+        let .Some(held) = before.get_view_str(name) else { continue }
+        let parts: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(sent_one.text)? } catch { _ => continue }
+        let keys: Vec<str> = []
+        parts.for_each { key, value => keys.push(key.clone()) }
+        if !only_pd(keys) { continue }
+        let whole = object_members(held.to_owned().text)?
+        parts.for_each { key, value => whole.insert(key.clone(), value.clone()) }
+        after.insert(name.clone(), kit.json(object_text(whole)))
+    }
 
     let quantity = row.quantity.to_u32()
     let done = configurator.evaluate(ctx, setup, base, quantity, files_there, parsed(object_text(after))?)?
@@ -158,8 +188,12 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
         if wrong.len() == 0u64 { wrong.push(kit.field_error("answers", "invalid", "Check these answers.")) }
         fail kit.invalid(wrong)
     }
-    let gaps = still_missing(names.clone(), c.problems.clone(), c.confirm_pd.clone())
+    let gaps = still_missing(names.clone(), c.problems.clone())
     if gaps.len() > 0u64 { fail kit.invalid(gaps) }
+    for name in pd_steps {
+        if names.contains(name) && c.confirm_pd.contains(name) { fail refused("answers.$name.pd", "required", "Give the PD.") }
+    }
+    let pd_left = waits_for_pd(names.clone(), c.confirm_pd.clone(), pd_steps.clone())
     let earlier = configurator.evaluate(ctx, setup, base, quantity, files_there, parsed(object_text(before))?)?
     let was: Option<str> = match earlier {
         .Some(e) => price_of(e.configuration),
@@ -206,8 +240,10 @@ pub fn answer_line(order: str, line: str, sent: str, who: Answerer) needs { sql.
     if ready is .Some(r) { pairs = photo_pairs(r.doc) }
     let settled: Vec<str> = []
     for name in names {
+        if pd_left.contains(name) { continue }
         for step in settled_by(name, pairs) { settled.push(step.clone()) }
     }
+    ask_for_pd(store, order, line, pd_left)?
     settle_needs(store, order, line, settled, "answered")?
 }
 

@@ -3531,6 +3531,8 @@ export interface ResolvedPrice {
   amount: number;
   currency: string;
 } | null;
+  /** `amount` written in the reply's language; show it as it is. `null` without an `amount`. */
+  display: string | null;
   /** How often it is charged: once per line, per unit, or per side of each unit. */
   charge: Charge;
 }
@@ -3690,7 +3692,7 @@ export interface ResolvedStep {
   accept: string[];
   /**
    * Largest file a file step takes, in bytes. The engine leaves it null; the server fills it
-   * from its upload limit (`kit.with_upload_limit`).
+   * from its upload limit (`kit.sent_step`).
    */
   max_bytes: number | null;
   /** Extra days answering needs. */
@@ -3835,12 +3837,21 @@ export interface PriceLine {
 
 /** The answers on a line and their price; never holds a private answer (contract section 6). */
 export interface Configuration {
+  /** `products.configure` only: the market's code the answers were priced for. */
+  market: string;
+  /** `products.configure` only: ISO 4217, the currency of every amount. */
+  currency: string;
   complete: boolean;
   valid: boolean;
   status: ConfigurationStatus;
   visible_steps: string[];
   /** Form fields not to show now, as `step.field`. */
   hidden_fields: string[];
+  /**
+   * Options of a shown step that these answers rule out, as `step.option`: choosing one is
+   * refused. Options a product never offers are `available: false` in its configurator.
+   */
+  hidden_options: string[];
   /** Forms whose blank PD is asked for after ordering. */
   confirm_pd: string[];
   problems: Next[];
@@ -4160,15 +4171,16 @@ export interface Menu {
 /** Where the visitor goes. */
 export interface RedirectTarget {
   /**
-   * The address to send the visitor to, with the query.
+   * The address to send the visitor to, with the query; `null` when nothing redirects from the
+   * path: show your own 404 page.
    * @example "/pages/delivery?utm_source=mail"
    */
-  to_path: string;
+  to_path: string | null;
   /**
-   * The status to answer with: 302 when any step is temporary.
+   * The status to answer with: 302 when any step is temporary. `null` with a `null` `to_path`.
    * @example 301
    */
-  code: number;
+  code: number | null;
 }
 
 /** The score of a product over its published reviews. */
@@ -5188,6 +5200,8 @@ export interface Discount {
   /** Lines it applies to. */
   line_ids: string[];
   reason: DiscountReason | null;
+  /** `reason` as a sentence in the cart's language, naming the code; show it as it is. */
+  message: string | null;
   min_subtotal: Money | null;
   /** Still needed, with `below_minimum`. */
   missing: Money | null;
@@ -5568,6 +5582,11 @@ export interface Need {
   line_id: string | null;
   operation: string;
   status: NeedStatus;
+  /**
+   * The parts of an answer already given that are still wanted: `["pd"]`. Send only those to
+   * `orders.answer`, as `{"<field>":{"pd":63}}`; the rest is kept.
+   */
+  missing: string[];
   input: ResolvedStep | null;
 }
 
@@ -5600,6 +5619,8 @@ export interface Payment {
   /** As the provider reports it. */
   method: PaymentCode | null;
   error_code: PaymentError | null;
+  /** `error_code` as a sentence for the shopper; show it as it is. */
+  message: string | null;
   action: PaymentAction | null;
 }
 
@@ -5610,6 +5631,8 @@ export interface Order {
   number: string | null;
   status: OrderStatus;
   cancel_reason: CancelReason | null;
+  /** `cancel_reason` as a sentence for the shopper. */
+  cancel_message: string | null;
   payment_status: OrderPaymentStatus;
   fulfilment_status: FulfilmentStatus;
   being_checked: boolean;
@@ -6499,7 +6522,7 @@ export type ProblemCode =
   | "price_changed"
   /** 409 Invalid state. Read the resource again: it cannot take this now. */
   | "invalid_state"
-  /** 409 Payment in progress. Wait, then read the order again before paying or cancelling. */
+  /** 409 Payment in progress. Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again. */
   | "payment_in_progress"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
