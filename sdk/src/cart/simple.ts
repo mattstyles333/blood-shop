@@ -68,7 +68,7 @@ export function simple(carrier: Carrier): Simple {
     if (job.kind === "reopen") return null;
     const line = `/v1/carts/${id}/lines/`;
     if (job.kind === "qty") return ["PATCH", line + job.line, JSON.stringify({ version, quantity: job.quantity })];
-    if (job.kind === "remove") return ["DELETE", line + job.line, JSON.stringify({ version })];
+    if (job.kind === "remove") return ["DELETE", `${line}${job.line}?version=${version}`, ""];
     if (job.kind === "credit") return ["PATCH", `/v1/carts/${id}`, JSON.stringify({ version, use_credit: job.on })];
     const typed: string[] = (cart?.discounts ?? [])
       .filter((d: any) => d.source === "typed" && d.code && d.code !== job.remove && d.code !== job.add)
@@ -125,7 +125,7 @@ export function simple(carrier: Carrier): Simple {
       if (!made) return;
       const [method, path, body] = made;
       const was = carrier.current();
-      const answer: Answer = await carrier.ask(method, `${path}?include=pricing,drawer`, body, method === "GET" ? null : key);
+      const answer: Answer = await carrier.ask(method, `${path}${path.includes("?") ? "&" : "?"}include=pricing,drawer`, body, method === "GET" ? null : key);
       // Another tab has changed baskets meanwhile: this reply is of no use. An add goes to the new one.
       if (answer.status && carrier.current() !== was) {
         if (job.kind !== "add") return;

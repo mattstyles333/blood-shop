@@ -186,10 +186,19 @@ export interface Policy {
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
 
-/** What delivery costs in a market's own currency, before there is an address. */
+/**
+ * What delivery costs in a market's own currency, before there is an address. Null in a market
+ * whose prices a visitor may not see.
+ */
 export interface MarketDelivery {
   /** The cheapest rate to any of the market's countries. */
   from: Money;
+  /**
+   * Days in transit of that cheapest rate, after dispatch; null when the shop gave none. Say no
+   * time for a product made to order or one sent in first.
+   */
+  min_days: number | null;
+  max_days: number | null;
   /** The lowest basket at which a rate becomes free. Null: none does. */
   free_from: Money | null;
 }
@@ -5476,6 +5485,12 @@ export interface DeliveryFrom {
   amount: Money | null;
   /** ISO 3166 alpha-2. */
   country: string;
+  /**
+   * Days in transit of that rate, after dispatch. Null when the shop gave none, and while the
+   * basket holds something made to order or sent in first: then promise no time.
+   */
+  min_days: number | null;
+  max_days: number | null;
 }
 
 /** The unpaid order a cart is waiting on; the cart then shows its lines and sums (contract section 19). */
@@ -7316,6 +7331,53 @@ export interface NewApiKey {
    */
   key: string;
   details: ApiKey;
+}
+
+/** One admin write that succeeded. */
+export interface AuditEntry {
+  /** @example "aud_1f0c" */
+  id: string;
+  /**
+   * `staff`, `key` or `system`.
+   * @example "staff"
+   */
+  actor_kind: string;
+  /**
+   * The staff member's ID, or the key's.
+   * @example "stf_1f0c"
+   */
+  actor_id: string;
+  /**
+   * Their name then, or their address; empty once erased.
+   * @example "Sam Lee"
+   */
+  actor_name: string;
+  /** @example "orders.ship" */
+  operation: string;
+  /** @example "orders" */
+  subject_type: string;
+  /**
+   * What was changed or made; empty for a thing the store has one of.
+   * @example "ord_1f0c"
+   */
+  subject_id: string;
+  /**
+   * The names of the fields sent. Never their values.
+   * @example ["carrier"]
+   */
+  changed: string[];
+  /** @example "req_1f0c" */
+  request_id: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  at: DateTime;
+}
+
+export interface AuditEntryList {
+  data: AuditEntry[];
+  page: PageInfo;
 }
 
 /** Every `code` a refusal of this server can carry. */

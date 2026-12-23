@@ -130,7 +130,7 @@ priv fn picture_address(shop: Shop, given: str) -> Option<str> {
 }
 
 /// `more` names the text for the lines that did not fit, which says where to see them.
-priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, items: Vec<Item>, priced: bool, most: u64, more: str) {
+priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, items: Vec<Item>, priced: bool, basis: str, most: u64, more: str) {
     let shown: u64 = std.num.min(items.len(), most)
     let pictured = false
     for i in 0u64..shown {
@@ -152,7 +152,9 @@ priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, item
                 .None => Picture.Empty,
             }
         }
-        let amount: str = if priced { engine.money_display(item.total, currency, locale) } else { "" }
+        let amount: str = if !priced { "" }
+            else if !item.priced { cart.words.word(cart.words.Lang.of(locale), .Onreq) }
+            else { with_basis(engine.money_display(item.total, currency, locale), basis) }
         parts.push(Part.Goods(clean(item.title, 200u64), label, amount, picture))
     }
     if items.len() > shown {
@@ -166,7 +168,7 @@ priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, item
 priv fn listed(mut parts: Vec<Part>, shop: Shop, locale: str, key: str, currency: str, items: Vec<Item>, priced: bool, most: u64) {
     if items.len() == 0u64 { return }
     parts.push(Part.Heading(say(locale, key, [])))
-    goods(mut parts, shop, locale, currency, items, priced, most, "more_lines")
+    goods(mut parts, shop, locale, currency, items, priced, "", most, "more_lines")
 }
 
 priv fn sum(mut parts: Vec<Part>, locale: str, key: str, amount: Option<i64>, currency: str, strong: bool) {
@@ -175,28 +177,63 @@ priv fn sum(mut parts: Vec<Part>, locale: str, key: str, amount: Option<i64>, cu
     }
 }
 
+priv fn with_basis(text: str, basis: str) -> str {
+    if basis.len() == 0u64 { return text.clone() }
+    "$text $basis"
+}
+
+priv fn tax_named(locale: str, sums: Sums) -> str {
+    match sums.tax_name { .Some(n) => clean(n, 60u64), .None => say(locale, "tax_name", []) }
+}
+
+/// `ex VAT` or `inc VAT`: what the amounts of the lines and the subtotal are. Empty with no tax.
+priv fn basis(locale: str, sums: Sums) -> str {
+    let taxed: bool = sums.before_tax || (sums.tax is .Some(t) && t > 0)
+    if !taxed { return "" }
+    say(locale, if sums.tax_included { "basis.inc" } else { "basis.ex" }, [("tax", tax_named(locale, sums))])
+}
+
 priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums) {
     parts.push(Part.Gap)
-    sum(mut parts, locale, "subtotal", sums.subtotal, currency, false)
+    let said: str = basis(locale, sums)
+    if sums.subtotal is .Some(a) {
+        parts.push(Part.Sum(with_basis(say(locale, "subtotal", []), said), engine.money_display(a, currency, locale), false))
+    }
     if sums.discount is .Some(d) && d > 0 { sum(mut parts, locale, "discount", .Some(0 - d), currency, false) }
-    sum(mut parts, locale, "delivery", sums.delivery, currency, false)
-    let tax_name: str = match sums.tax_name { .Some(n) => clean(n, 60u64), .None => say(locale, "tax_name", []) }
+    if sums.delivery == .Some(0i64) { parts.push(Part.Sum(say(locale, "delivery", []), cart.words.word(cart.words.Lang.of(locale), .Free), false)) }
+    else { sum(mut parts, locale, "delivery", sums.delivery, currency, false) }
+    let tax_name: str = tax_named(locale, sums)
     if !sums.tax_included && sums.tax is .Some(t) {
         parts.push(Part.Sum(tax_name.clone(), engine.money_display(t, currency, locale), false))
     }
-    let total_key: str = if sums.before_tax { "total_before_tax" } else { "total" }
-    sum(mut parts, locale, total_key, .Some(sums.total), currency, true)
+    let total_key: str = if sums.before_tax { "total_before_tax" } else if sums.partial { "total_so_far" } else { "total" }
+    // Of an order on request with nothing priced, a total would read as free.
+    if !sums.partial || sums.total > 0 {
+        let with: str = if !sums.before_tax && sums.tax is .Some(t) && t > 0 { say(locale, "basis.inc", [("tax", tax_name.clone())]) } else { "" }
+        parts.push(Part.Sum(with_basis(say(locale, total_key, []), with), engine.money_display(sums.total, currency, locale), true))
+    }
     if sums.tax_included && sums.tax is .Some(t) && t > 0 {
         parts.push(Part.Sum(say(locale, "tax_included", [("tax", tax_name)]), engine.money_display(t, currency, locale), false))
     }
 }
 
 priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderFacts, most: u64) {
-    goods(mut parts, shop, locale, order.currency, order.items, true, most, "more_lines")
+    goods(mut parts, shop, locale, order.currency, order.items, true, basis(locale, order.sums), most, "more_lines")
     sum_parts(mut parts, locale, order.currency, order.sums)
     if order.credit_used is .Some(c) && c > 0 { sum(mut parts, locale, "credit_used", .Some(0 - c), order.currency, false) }
     if order.paid is .Some(p) && p > 0 { sum(mut parts, locale, "paid", .Some(p), order.currency, false) }
     if order.due is .Some(d) && d > 0 { sum(mut parts, locale, "due", .Some(d), order.currency, true) }
+    if order.sums.partial {
+        let lang = cart.words.Lang.of(locale)
+        let unpriced = false
+        for item in order.items {
+            if !item.priced { unpriced = true }
+        }
+        if unpriced && order.sums.total > 0 { parts.push(Part.Para(cart.words.word(lang, .PartialMsg))) }
+        // No line without a price: it is the delivery that is still to be priced.
+        parts.push(Part.Para(cart.words.word(lang, if unpriced { .OnreqMsg } else { .ReqPay })))
+    }
+    if order.invoiced { parts.push(Part.Para(say(locale, "invoice_there", []))) }
     if order.ship_to.len() > 0u64 {
         parts.push(Part.Heading(say(locale, "ship_to", [])))
         for i in 0u64..std.num.min(order.ship_to.len(), 8u64) {
@@ -204,6 +241,23 @@ priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderF
         }
     }
     button(mut parts, say(locale, "order_button", []), address(shop, order.page))
+}
+
+/// The buyer's purchase order number at the head of the mail and on its subject, which is what
+/// their own books match a mail by.
+priv fn referred(mut parts: Vec<Part>, locale: str, subject: str, po: Option<str>) -> str {
+    let .Some(number) = po else { return subject.clone() }
+    let shown: str = clean(number, 60u64)
+    if shown.trim().len() == 0u64 { return subject.clone() }
+    let said: str = say(locale, "your_reference", [("reference", shown.clone())])
+    // Under the title.
+    let headed: Vec<Part> = []
+    for i in 0u64..parts.len() {
+        headed.push(parts[i].clone())
+        if i == 0u64 { headed.push(Part.Para(say(locale, "reference_line", [("reference", shown.clone())]))) }
+    }
+    parts = headed
+    "$subject, $said"
 }
 
 priv fn refund_key(to: RefundTo) -> str {
@@ -256,8 +310,9 @@ priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (s
         if r.parts.len() > 1u64 { sum(mut parts, locale, "to.sum", .Some(total), r.currency, true) }
     }
     listed(mut parts, shop, locale, "to_come", r.currency, r.to_come, false, most)
+    if r.credit_note { parts.push(Part.Para(say(locale, "credit_note_there", []))) }
     button(mut parts, say(locale, "order_button", []), address(shop, r.page))
-    (say(locale, "$kind.subject", values), parts, say(locale, "order.why", values))
+    (referred(mut parts, locale, say(locale, "$kind.subject", values), r.po), parts, say(locale, "order.why", values))
 }
 
 priv fn day(locale: str, at: str) -> str { cart.words.date(cart.words.Lang.of(locale), at, .None) }
@@ -330,16 +385,18 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(order.number, 40u64))]
             parts.push(Part.Title(say(locale, "order_placed.title", [])))
             parts.push(Part.Para(say(locale, "order_placed.intro", values)))
+            let po: Option<str> = order.po.clone()
             order_parts(mut parts, shop, locale, order, most)
-            (say(locale, "order_placed.subject", values), parts, say(locale, "order.why", values))
+            (referred(mut parts, locale, say(locale, "order_placed.subject", values), po), parts, say(locale, "order.why", values))
         },
         Facts.OrderPaid { order } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(order.number, 40u64))]
             parts.push(Part.Title(say(locale, "order_paid.title", [])))
             let part_paid = order.due is .Some(d) && d > 0
             parts.push(Part.Para(say(locale, if part_paid { "order_paid.part" } else { "order_paid.intro" }, values)))
+            let po: Option<str> = order.po.clone()
             order_parts(mut parts, shop, locale, order, most)
-            (say(locale, "order_paid.subject", values), parts, say(locale, "order.why", values))
+            (referred(mut parts, locale, say(locale, "order_paid.subject", values), po), parts, say(locale, "order.why", values))
         },
         Facts.AnswerNeeded { number, page, asked } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
@@ -353,11 +410,11 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             button(mut parts, say(locale, "order_button", []), address(shop, page))
             (say(locale, "answer_needed.subject", values), parts, say(locale, "order.why", values))
         },
-        Facts.Shipped { number, page, items, to_come, carrier, tracking_number, tracking_url } => {
+        Facts.Shipped { number, page, items, to_come, carrier, tracking_number, tracking_url, po, invoiced } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
             parts.push(Part.Title(say(locale, "shipped.title", [])))
             parts.push(Part.Para(say(locale, "shipped.intro", values)))
-            goods(mut parts, shop, locale, "", items, false, most, "more_lines")
+            goods(mut parts, shop, locale, "", items, false, "", most, "more_lines")
             parts.push(Part.Gap)
             if carrier is .Some(c) { parts.push(Part.Sum(say(locale, "shipped.carrier", []), clean(c, 100u64), false)) }
             if tracking_number is .Some(n) { parts.push(Part.Sum(say(locale, "shipped.tracking", []), clean(n, 100u64), false)) }
@@ -370,14 +427,15 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
                 button(mut parts, say(locale, "order_button", []), address(shop, page))
             }
             listed(mut parts, shop, locale, "to_come", "", to_come, false, most)
-            (say(locale, "shipped.subject", values), parts, say(locale, "order.why", values))
+            if invoiced { parts.push(Part.Para(say(locale, "invoice_there", []))) }
+            (referred(mut parts, locale, say(locale, "shipped.subject", values), po), parts, say(locale, "order.why", values))
         },
         Facts.Refunded { refund } => refund_content(shop, locale, refund, most),
         Facts.QuoteOffered { number, page, currency, items, sums, expires_at } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
             parts.push(Part.Title(say(locale, "quote_offered.title", [])))
             parts.push(Part.Para(say(locale, "quote_offered.intro", values)))
-            goods(mut parts, shop, locale, currency, items, true, most, "more_quote_lines")
+            goods(mut parts, shop, locale, currency, items, true, "", most, "more_quote_lines")
             sum_parts(mut parts, locale, currency, sums)
             if expires_at is .Some(at) { parts.push(Part.Para(say(locale, "quote_offered.until", [("date", day(locale, at))]))) }
             button(mut parts, say(locale, "quote_button", []), address(shop, page))
@@ -388,7 +446,7 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             parts.push(Part.Title(say(locale, "approval_asked.title", [])))
             parts.push(Part.Para(say(locale, "approval_asked.intro", values)))
             if note is .Some(n) { parts.push(Part.Para(say(locale, "approval_note", [("note", clean(n, 1000u64))]))) }
-            goods(mut parts, shop, locale, currency, items, false, most, "more_quote_lines")
+            goods(mut parts, shop, locale, currency, items, false, "", most, "more_quote_lines")
             parts.push(Part.Para(say(locale, "approval_total", [("amount", engine.money_display(total, currency, locale))])))
             button(mut parts, say(locale, "approval_button", []), address(shop, page))
             (say(locale, "approval_asked.subject", values), parts, say(locale, "approval.why", values))
