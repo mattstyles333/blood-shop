@@ -91,9 +91,25 @@ pub fn role_of(text: str) -> Role {
     }
 }
 
-/// Whether a route pays, cancels, accepts or declines an order or quote: those need a key of its own
-/// storefront (contract section 11). `path` is the route's pattern.
-pub fn acts_on_holder(post: bool, path: str) -> bool {
-    if !post || !(path.starts_with("/v1/orders/") || path.starts_with("/v1/quotes/")) { return false }
-    path.ends_with("/pay") || path.ends_with("/cancel") || path.ends_with("/accept") || path.ends_with("/decline")
+/// Every `POST` under `/v1/orders/` and `/v1/quotes/` is in one of these two lists (contract
+/// sections 5 and 11). These pay, cancel, accept or decline: only a key of the row's own storefront.
+pub const OWN_STOREFRONT: [str; 4] = ["/v1/orders/{id}/pay", "/v1/orders/{id}/cancel", "/v1/quotes/{id}/accept", "/v1/quotes/{id}/decline"]
+
+/// And these: a key of any storefront of the shop.
+pub const ANY_STOREFRONT: [str; 4] = ["/v1/orders/{id}/answers", "/v1/orders/{id}/returns", "/v1/orders/{id}/reorder", "/v1/quotes/{id}"]
+
+priv fn named(list: [str; 4], path: str) -> bool {
+    for one in list {
+        if one == path { return true }
+    }
+    false
+}
+
+/// Whether a route needs a key of the row's own storefront. `path` is the route's pattern.
+pub fn acts_on_holder(post: bool, path: str) -> bool { post && named(OWN_STOREFRONT, path) }
+
+/// Whether a route is a `POST` on an order or quote that neither list names. The server does not
+/// start with one.
+pub fn unlisted_holder_post(post: bool, path: str) -> bool {
+    post && (path.starts_with("/v1/orders/") || path.starts_with("/v1/quotes/")) && !named(OWN_STOREFRONT, path) && !named(ANY_STOREFRONT, path)
 }

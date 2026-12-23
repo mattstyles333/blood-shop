@@ -78,7 +78,7 @@ pub service Ctx {
     fn set_market(market: kit.Market)
     /// The storefront: the publishable key's, or `main` for a secret key. None without a key.
     fn storefront() -> Option<kit.Storefront>
-    /// For `kit.adopt_storefront`: the market and currency chosen so far are forgotten.
+    /// For `kit.adopt_storefront`: moving to another storefront forgets market and currency.
     fn set_storefront(front: kit.Storefront)
     fn adopted_storefront() -> bool
     /// The language to answer in (BCP 47), one the storefront has.
@@ -208,7 +208,14 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
         out
     }
     fn set_storefront(front: kit.Storefront) {
+        let before: str = ""
+        std.sync.Mutex.with<Option<kit.Storefront>, ()>(moved, |mut held: Option<kit.Storefront>| {
+            if held is .Some(now) { before = now.id.clone() }
+        })
+        if before.len() == 0u64 && who.storefront is .Some(own) { before = own.id.clone() }
         std.sync.Mutex.with<Option<kit.Storefront>, ()>(moved, |mut held: Option<kit.Storefront>| { held = .Some(front.clone()) })
+        // The same storefront keeps what was chosen on it.
+        if before == front.id { return }
         std.sync.Mutex.with<Option<kit.Market>, ()>(chosen, |mut held: Option<kit.Market>| { held = .None })
         std.sync.Mutex.with<str, ()>(paid, |mut held: str| { held = "" })
         let language = kit.choose_locale(who.asked_locale.clone(), who.accept_language, front.locales.clone(), who.store_locale)

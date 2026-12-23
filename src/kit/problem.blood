@@ -116,11 +116,13 @@ priv fn deadlocked() -> bool needs { sql.pg.Pg } {
     state == "40P01" || state == "40001"
 }
 
-/// Whether the last refusal broke a constraint. At a `COMMIT` that is a deferred one, and the
-/// transaction certainly rolled back.
-pub fn broke_constraint() -> bool needs { sql.pg.Pg } {
+/// Whether `e` is Postgres refusing for a constraint. From a `COMMIT` that is a deferred one, and
+/// the transaction certainly rolled back. The driver keeps the last refusal until another replaces
+/// it, so `e` must say so too: a lost reply is not one.
+pub fn broke_constraint(e: sql.Error) -> bool needs { sql.pg.Pg } {
+    let own: bool = e is sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint
     let (state, _) = last_refusal()
-    state.starts_with("23")
+    own && state.starts_with("23")
 }
 
 /// THE place a `sql.Error` becomes a response: `catch { e => fail kit.db_error(e) }`.

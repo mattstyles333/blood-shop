@@ -235,6 +235,9 @@ ID, method, operation, status, time and store, never a path, header or body.
 - **Market:** `need_market` offers only the storefront's markets. A cart's own market comes back even
   when it has been switched off or taken off, with `open` false: show the cart with the blocker
   `market_closed` and refuse its checkout.
+- **Asking again:** `need_market` keeps the currency already chosen when asked again for the same
+  market. `adopt_storefront` forgets the market and currency chosen so far when it moves to another
+  storefront, so call it first.
 - **Currency:** the asked one if the market offers it, else the market's own. A cart keeps its own:
   `need_cart_currency` gives it even when the market no longer offers it, with `open` false: show the
   cart with the blocker `currency_closed` and refuse its checkout. It changes only when the shopper
@@ -243,10 +246,12 @@ ID, method, operation, status, time and store, never a path, header or body.
   (404). A cart of a company opens only to a member acting for that company: with its token alone,
   `holds` is false and `need_open` and `need_holder` answer 401 `sign_in_required`. So pass the
   cart's `company_id`, always.
-- **Orders and quotes** open with any storefront's key, to read. A POST on a path ending `/pay`,
-  `/cancel`, `/accept` or `/decline` under `/v1/orders/` or `/v1/quotes/` needs a key of the row's
+- **Orders and quotes** open with any storefront's key, to read. A `POST` named in `OWN_STOREFRONT`
+  (pay, cancel, accept, decline) needs a key of the row's
   own storefront: `need_open` and `need_holder` answer 403 `forbidden` naming it. `open_to` and
-  `holds` do not, so an operation that changes something uses `need_open`.
+  `holds` do not, so an operation that changes something uses `need_open`. Every `POST` under
+  those two paths is named in `src/kit/access.blood`, in `OWN_STOREFRONT` or `ANY_STOREFRONT`; the
+  server does not start, and `tools/generate.sh` fails, while one is in neither.
 - **A secret key** belongs to no storefront and starts on `main`. `need_open` moves it to the row's.
   Where a body names one, or an admin operation reads a row without `need_open`, call
   `adopt_storefront` before `need_market`.
@@ -280,8 +285,9 @@ A cart write (the row is read by store first, with the columns named here):
         // A closed market or currency does not refuse a change: it is the way out of one.
         let market = kit.need_market(input.market, .Some(cart.market_id.clone()))?
         let money = kit.need_cart_currency(input.currency, cart.currency.clone())?
-        // The shopper chose another market, which does not have the cart's currency.
-        let currency: str = if !money.open && input.market is .Some(_) { kit.need_currency(.Some(market.currency), .None)? } else { money.code.clone() }
+        // The shopper moved to ANOTHER market, which does not have the cart's currency. A client that
+        // sends the current market again, with a note, has not moved.
+        let currency: str = if !money.open && market.id != cart.market_id { kit.need_currency(.Some(market.currency), .None)? } else { money.code.clone() }
         let locale = kit.need_locale(input.locale, .Some(cart.locale.clone()))
         save(store, cart.id, market.id, currency, locale)?
     }
