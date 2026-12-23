@@ -325,6 +325,9 @@ export async function cardFields(box: HTMLElement) {
       outcome: () => String(new FormData(form).get("test_outcome") ?? ""),
     });
     const said = teller(box);
+    // Right above the button: the server's alert, and the block that goes into it.
+    const refused = form.querySelector<HTMLElement>("[data-refused]");
+    const block = refused?.nextElementSibling as HTMLTemplateElement | undefined;
     let busy = false;
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -333,11 +336,17 @@ export async function cardFields(box: HTMLElement) {
       if (busy) return;
       busy = true;
       said.say("");
+      refused?.replaceChildren();
       const ending = await field.submit().catch(() => "closed" as const);
       if (ending === "approved") return location.reload();
       // Not known yet: nothing more can be pressed.
       if (ending === "waiting") return said.say(waiting ?? "");
-      if (ending === "declined") said.say(declined ?? "");
+      if (ending === "declined") {
+        if (refused && block) {
+          refused.replaceChildren(block.content.cloneNode(true));
+          refused.scrollIntoView({ block: "nearest" });
+        } else said.say(declined ?? "");
+      }
       busy = false;
     });
   } catch {
