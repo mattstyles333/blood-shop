@@ -5753,6 +5753,39 @@ export interface CartLinePatch {
   version?: number | null;
 }
 
+/** The file behind a row of kind `file`. */
+export interface AnswerFile {
+  /** @example "rx.jpg" */
+  name: string;
+  /**
+   * Where the signed-in customer downloads it; `null` for a guest.
+   * @example "/v1/me/files/file_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  url: string | null;
+}
+
+/** One entered value, ready to draw, in the reply's language. Show it as it is. */
+export interface AnswerRow {
+  /**
+   * Step id.
+   * @example "rx"
+   */
+  step: string;
+  /** @example "SPH" */
+  label: string;
+  /**
+   * `text`, `choice`, `pair` (`right` and `left`), `file` or `later` (to be sent later).
+   * @example "pair"
+   */
+  kind: string;
+  value: string | null;
+  /** @example "−1.25" */
+  right: string | null;
+  /** @example "−1.00" */
+  left: string | null;
+  file: AnswerFile | null;
+}
+
 /**
  * Everything entered for one line, private values included (`carts.line_answers`,
  * `orders.line_answers`).
@@ -5770,6 +5803,8 @@ export interface LineAnswers {
    * @example "rx"
    */
   purged: string[];
+  /** What was entered, ready to draw, in the document's order. */
+  rows: AnswerRow[];
 }
 
 /** What `carts.request_approval` takes. */

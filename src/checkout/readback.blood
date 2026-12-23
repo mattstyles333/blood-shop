@@ -9,25 +9,44 @@ pub fn read_back(d: Desk, o: cart.types.Order) -> Vec<(str, Vec<(str, str)>)> ne
     let lang = cart.words.Lang.of(o.locale)
     for l in o.lines {
         let .Some(c) = l.configuration else { continue }
-        let private: Set<str> = Set.new()
-        for r in c.summary {
-            if r.private && !r.deferred { private.insert(r.step.clone()) }
-        }
-        if private.len() == 0u64 { continue }
         let asked: Vec<(str, str)> = [("id", o.id.clone()), ("line_id", l.id.clone())]
-        let .Some(found) = read<files.LineAnswers>(call(d, "orders.line_answers", asked, "", .None)) else { continue }
-        let rows: Vec<(str, str)> = []
-        for r in found.rows {
-            if !private.contains(r.step) { continue }
-            let value: str = match r.value {
-                .Some(v) => v.clone(),
-                .None => eyes(lang, r.right.clone(), r.left.clone()),
-            }
-            rows.push((r.label.clone(), value))
-        }
+        let rows: Vec<(str, str)> = private_rows(d, lang, "orders.line_answers", asked, c)
         if !rows.is_empty() { out.push((l.title.clone(), rows)) }
     }
     out
+}
+
+/// The same for a basket, before paying: per line ID, for the holder of the cart.
+pub fn entered(d: Desk, c: cart.types.Cart) -> Vec<(str, Vec<(str, str)>)> needs { kit.Operations } {
+    let out: Vec<(str, Vec<(str, str)>)> = []
+    let lang = cart.words.Lang.of(c.locale)
+    for l in c.lines {
+        let .Some(chosen) = l.configuration else { continue }
+        let asked: Vec<(str, str)> = [("id", c.id.clone()), ("line_id", l.id.clone())]
+        let rows: Vec<(str, str)> = private_rows(d, lang, "carts.line_answers", asked, chosen)
+        if !rows.is_empty() { out.push((l.id.clone(), rows)) }
+    }
+    out
+}
+
+/// The rows of a line's private steps as label and value, read through `operation`.
+priv fn private_rows(d: Desk, lang: cart.words.Lang, operation: str, asked: Vec<(str, str)>, c: cart.types.Configuration) -> Vec<(str, str)> needs { kit.Operations } {
+    let rows: Vec<(str, str)> = []
+    let private: Set<str> = Set.new()
+    for r in c.summary {
+        if r.private && !r.deferred { private.insert(r.step.clone()) }
+    }
+    if private.len() == 0u64 { return rows }
+    let .Some(found) = read<files.LineAnswers>(call(d, operation, asked, "", .None)) else { return rows }
+    for r in found.rows {
+        if !private.contains(r.step) { continue }
+        let value: str = match r.value {
+            .Some(v) => v.clone(),
+            .None => eyes(lang, r.right.clone(), r.left.clone()),
+        }
+        rows.push((r.label.clone(), value))
+    }
+    rows
 }
 
 /// "right −1.25, left −1.00", the eyes that have a value.

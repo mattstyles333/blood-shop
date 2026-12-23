@@ -37,18 +37,20 @@ priv fn option_label(step: engine.configure.Step, id: str) -> str {
     id.clone()
 }
 
-/// A number or choice of a form's field as it is shown.
-priv fn field_value(field: engine.configure.Field, v: std.json.Value, optical: bool, locale: str) -> str {
+/// A number or choice of a form's field as it is shown. A form's powers are known by their names,
+/// whether it came from the optical preset or not.
+priv fn field_value(field: engine.configure.Field, v: std.json.Value, locale: str) -> str {
     let raw: str = text_of(v)
     for o in field.options {
         if o.id == raw { return o.label.clone() }
     }
     if field.kind != .Number { return raw }
-    if !optical { return number(raw, 0u64, false, locale) }
-    if field.id.ends_with("pd") { return "${number(raw, 0u64, false, locale)} mm" }
-    if field.id.ends_with("axis") { return number(raw, 0u64, false, locale) }
-    let signed: bool = !field.id.contains("prism")
-    number(raw, 2u64, signed, locale)
+    match field.id.replace("right_", "").replace("left_", "") {
+        "sphere" | "cylinder" | "add" | "intermediate_add" => number(raw, 2u64, true, locale),
+        "prism" | "prism_2" | "prism_h" | "prism_v" => number(raw, 2u64, false, locale),
+        "pd" => "${number(raw, 0u64, false, locale)} mm",
+        _ => number(raw, 0u64, false, locale),
+    }
 }
 
 /// What the two eyes' fields of one quantity are called together.
@@ -63,7 +65,7 @@ priv fn quantity_label(id: str, label: str, locale: str) -> str {
         "prism_2" => said(locale, "Second prism", "Second prisme", "Zweites Prisma"),
         "base_2" => said(locale, "Second base", "Seconde base", "Zweite Basis"),
         "pd" => said(locale, "Pupil distance", "Écart pupillaire", "Pupillendistanz"),
-        _ => label.clone(),
+        _ => label.replace("Right ", "").replace("Left ", ""),
     }
 }
 
@@ -73,23 +75,23 @@ priv fn form_rows(mut out: Vec<files.AnswerRow>, step: engine.configure.Step, he
         if done.contains(field.id) { continue }
         let quantity: str = field.id.replace("right_", "").replace("left_", "")
         let paired: bool = field.id == "right_$quantity" || field.id == "left_$quantity"
-        if paired && step.optical {
+        if paired {
             done.insert("right_$quantity")
             done.insert("left_$quantity")
             let right: Option<str> = match held.get_view("right_$quantity") {
-                .Some(v) => .Some(field_value(field, v.to_owned(), true, locale)),
+                .Some(v) => .Some(field_value(field, v.to_owned(), locale)),
                 .None => .None,
             }
             let left: Option<str> = match held.get_view("left_$quantity") {
-                .Some(v) => .Some(field_value(field, v.to_owned(), true, locale)),
+                .Some(v) => .Some(field_value(field, v.to_owned(), locale)),
                 .None => .None,
             }
             if right is .None && left is .None { continue }
             out.push(files.AnswerRow { step: step.id.clone(), label: quantity_label(quantity, field.label, locale), kind: "pair", right, left })
         } else {
             let .Some(v) = held.get_view(field.id) else { continue }
-            let label: str = if step.optical && field.id == "pd" { quantity_label("pd", field.label, locale) } else { field.label.clone() }
-            let value: str = field_value(field, v.to_owned(), step.optical, locale)
+            let label: str = if field.id == "pd" { quantity_label("pd", field.label, locale) } else { field.label.clone() }
+            let value: str = field_value(field, v.to_owned(), locale)
             out.push(files.AnswerRow { step: step.id.clone(), label, kind: "text", value: .Some(value) })
         }
     }
