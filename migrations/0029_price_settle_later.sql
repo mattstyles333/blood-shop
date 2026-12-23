@@ -1,8 +1,10 @@
 SET LOCAL lock_timeout = '5s';
--- Both at once and first, the marks before the rows as the server takes them: a lock is never
--- raised later, where it could deadlock with the job of the server still running. Lists wait until
--- this file is done.
-LOCK TABLE price_stale, price_from IN ACCESS EXCLUSIVE MODE;
+-- First the lock every price write and the job of the server still running take before anything
+-- else, store by store: they wait holding no price row, list or store this file needs.
+SELECT pg_advisory_xact_lock(hashtextextended('price:' || s.id, 0)) FROM (SELECT id FROM store ORDER BY id) s;
+-- Then both tables at once, in the order its list reads open them: a lock is never raised later,
+-- where it could deadlock. Lists wait until this file is done.
+LOCK TABLE price_from, price_stale IN ACCESS EXCLUSIVE MODE;
 -- Big price writes no longer work everything out before they answer.
 --
 -- A stored "from" stays listed while its product waits to be worked out. Each row names the lists
@@ -235,10 +237,6 @@ LANGUAGE sql STABLE AS $$
         AND f.starts_at <= p_now AND p_now < f.ends_at
 $$;
 
--- Last, because both lock `store`, which every request reads: held only until the commit.
 -- A mark per store, which only this release reads: the release before keeps working the marks
 -- above while the new server starts, and writes rows that name no lists. Those are done again.
 INSERT INTO price_stale_list (store_id, what) SELECT id, '' FROM store;
-ALTER TABLE price_stale_list ADD CONSTRAINT price_stale_list_store_fkey FOREIGN KEY (store_id) REFERENCES store (id);
--- The product's key already names the store, and checking both for every row is slow.
-ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;

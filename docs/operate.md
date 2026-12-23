@@ -223,7 +223,9 @@ serving until step 3:
    products, by how busy the host is. It gives up when a catalogue write that was under way does not
    finish within 5 seconds.
 2. `0029_price_settle_later.sql`: product lists and price writes wait, for about 4 s on 20,000
-   products with 50 price books. It too gives up after 5 s of waiting.
+   products with 50 price books; one that waits longer than 3 s answers 503. It gives up after 5 s
+   of waiting. `0039_price_store_keys.sql` then needs a moment with no transaction open on the
+   stores, and requests wait for it meanwhile; it gives up after 5 s too.
 3. The new server replaces the old one and works every "from" price out again, which on a large shop
    takes many minutes.
 
@@ -238,9 +240,13 @@ yet done read as unpriced in lists until they are.
 a large shop takes as long as the upgrade did or longer; meanwhile lists show the price from before.
 A list change there has the same effect as above. Two things that release cannot do, because only
 the newer one reads the mark they leave, both until you upgrade again: what a price write of more
-than 2,000 products changes is not worked out; and if the newer release had finished its prices,
-archiving or ending a list that prices more than 2,000 products leaves those products unpriced in
-lists.
+than 2,000 products changes is not worked out, and neither is a changed market currency or a newly
+published configurator over that many, whose products wait, unpriced; and if the newer release had
+finished its prices, archiving or ending a list that prices more than 2,000 products leaves those
+products unpriced in lists. The first price list `PUT` after a rollback can run for minutes, while
+other price and product writes get 503.
+
+Rolling back over `0022` alone touches no prices.
 
 If you write the catalogue by SQL, lock the products first, in ID order (`select … for no key
 update`), then write their variants; a bulk update that does not can deadlock with a product `PUT`.
