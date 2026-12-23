@@ -420,6 +420,43 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     out
 }
 
+/// Whether anything is made for this order: something chosen or made to order, or the shopper's
+/// own item worked on.
+priv fn made(o: cart.types.Order) -> bool {
+    let intakes: Vec<cart.types.Intake> = o.intakes.clone()
+    if !intakes.is_empty() { return true }
+    let lines: Vec<cart.types.Line> = o.lines.clone()
+    for l in lines {
+        if l.configuration is .Some(_) { return true }
+        if l.lead_days is .Some(lead) {
+            if lead.max > 0u32 { return true }
+        }
+    }
+    false
+}
+
+/// What is said above the track: on its way while parcels are, complete once delivered, and
+/// neither while a return is open.
+priv fn progress(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
+    let returns: Vec<cart.types.Return> = o.returns.clone()
+    for r in returns {
+        if r.status != .Closed && r.status != .Rejected { return cart.html.none() }
+    }
+    let shipments: Vec<cart.types.Shipment> = o.shipments.clone()
+    let carrier: str = ""
+    for s in shipments {
+        if s.carrier is .Some(c) { carrier = c.clone() }
+    }
+    let said: str = match o.fulfilment_status {
+        .Shipped => if carrier.is_empty() { cart.words.word(lang, .OnWay) } else { cart.words.filled(lang, .OnWayWith, [("c", carrier.clone())]) },
+        .PartShipped => cart.words.word(lang, .OnWayPart),
+        .Delivered => if o.status == .Completed { cart.words.word(lang, .CompletedMsg) } else { "" },
+        _ => "",
+    }
+    if said.is_empty() { return cart.html.none() }
+    notice(.Good, .None, [para(said)])
+}
+
 /// Where a placed order is. Only a parcel that arrived reads as delivered: an order staff closed
 /// while it was only shipped keeps "Sent" as its last done step.
 fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
@@ -430,7 +467,7 @@ fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     }
     let names: Vec<cart.words.Key> = [.SPlaced]
     if open { names.push(.SNeed) }
-    names.push(.SMake)
+    names.push(if made(o.clone()) { .SMake } else { .SPrepare })
     names.push(.SSent)
     names.push(.SDelivered)
     let make: u64 = if open { 2u64 } else { 1u64 }
@@ -520,8 +557,8 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         body.push(notice(.Neutral, .Some(cart.words.word(lang, .AwaitH)), [para(cart.words.word(lang, .AwaitMsg))]))
         body.push(delivery_to(lang, v))
     } else {
+        body.push(progress(lang, o.clone()))
         if o.status == .Completed {
-            body.push(notice(.Good, .None, [para(cart.words.word(lang, .CompletedMsg))]))
         } else if o.payment_status == .Unpaid {
             let said: str = match o.payment_due_at {
                 .Some(at) => cart.words.filled(lang, .ConfirmedPay, [("d", cart.words.date(lang, at, .None))]),
