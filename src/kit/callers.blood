@@ -6,9 +6,11 @@ namespace kit
 pub fn not_found() -> http.Answered { kit.refuse("not_found", "Nothing has this ID.") }
 
 /// For an operation that takes no key (a provider's webhook): the store of the row it found. A
-/// request that already has another store, from its key, is answered as for a missing row.
-pub fn adopt_store(store_id: str) needs { kit.Ctx } fails { http.Answered } {
-    if !kit.Ctx.adopt_store(store_id) { fail not_found() }
+/// request that already has another store, from its key, is answered as for a missing row. Reads
+/// the store's time zone, so that `kit.Ctx.zone()` answers for it.
+pub fn adopt_store(store_id: str) needs { kit.Ctx, sql.Db } fails { http.Answered, sql.Error } {
+    let zone: str = sql"select coalesce(settings->>'timezone', 'UTC') from store where id = $store_id".scalar_opt<str>()? ?? "UTC"
+    if !kit.Ctx.adopt_store(store_id, zone) { fail not_found() }
 }
 
 /// The store of this request. Every query filters by it.

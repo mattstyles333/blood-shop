@@ -79,7 +79,10 @@ export interface Problem {
 
 /** How to reach the store (contract section 19, Store). */
 export interface Contact {
-  /** Where shoppers write. */
+  /**
+   * Where shoppers write.
+   * Format: email.
+   */
   email: string | null;
   /** As it should be shown. */
   phone: string | null;
@@ -91,7 +94,10 @@ export interface Contact {
 
 /** How to reach the store (contract section 19, Store). */
 export interface ContactInput {
-  /** Where shoppers write. */
+  /**
+   * Where shoppers write.
+   * Format: email.
+   */
   email?: string | null;
   /** As it should be shown. */
   phone?: string | null;
@@ -101,22 +107,14 @@ export interface ContactInput {
   address?: string | null;
 }
 
+/** Which policy (contract section 19, Store). */
+export type PolicyCode = "returns" | "delivery" | "privacy" | "terms" | "other";
+
+/** A link to one of the shop's policies (contract section 19, Store). */
 export interface Policy {
-  /**
-   * For example `returns`.
-   * @example "returns"
-   */
-  code: string;
-  /**
-   * Heading of the policy.
-   * @example "Returns"
-   */
+  code: PolicyCode;
   title: string;
-  /**
-   * The text, in Markdown.
-   * @example "Return unused goods within 30 days."
-   */
-  body_markdown: string;
+  url: string;
 }
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
@@ -183,7 +181,10 @@ export interface Store {
    * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
    */
   contact: Contact;
-  /** Terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies: Policy[];
   /** The active markets. */
   markets: Market[];
@@ -266,7 +267,10 @@ export interface Settings {
    * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
    */
   contact: Contact;
-  /** Terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies: Policy[];
   /**
    * Free-form brand values the storefront reads.
@@ -292,7 +296,10 @@ export interface SettingsInput {
    * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
    */
   contact?: ContactInput;
-  /** Terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies?: Policy[];
   /**
    * Free-form brand values the storefront reads.

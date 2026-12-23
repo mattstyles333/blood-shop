@@ -181,7 +181,7 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` | 422, 409 |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
-| `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
+| `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
   same.
