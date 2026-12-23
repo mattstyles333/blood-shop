@@ -5600,6 +5600,19 @@ export interface OrderList {
   page: PageInfo;
 }
 
+/** What a wallet hands over once the shopper authorised (contract section 18, path 1). */
+export interface ExpressAnswer {
+  /** @example "ada@example.com" */
+  email: string;
+  /** Never required from a wallet. */
+  phone?: string | null;
+  shipping_address: AddressInput;
+  /** Kept as it came. */
+  billing_address?: AddressInput | null;
+  /** A `shipping_options[].code` of the quote the sheet showed. */
+  shipping_option: string;
+}
+
 /** What `carts.checkout` sends (contract sections 7 and 15). */
 export interface CheckoutInput {
   /** The cart `version` the shopper saw. */
@@ -5620,6 +5633,8 @@ export interface CheckoutInput {
   return_url?: string | null;
   /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
   test_outcome?: string | null;
+  /** An express wallet's answer; needs a `payment_method` with `express: true`. */
+  express?: ExpressAnswer | null;
 }
 
 /** The reply of `carts.checkout` and `quotes.accept` (contract section 7). */
