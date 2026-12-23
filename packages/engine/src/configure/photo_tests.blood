@@ -1,0 +1,42 @@
+/// A form and the file it is read from: either is enough (contract section 6).
+namespace engine.configure
+
+priv fn sent(form_when: str, file_when: str, answers: str) -> str {
+    let text: str = "{\"steps\":[{\"id\":\"how\",\"label\":\"How\",\"kind\":\"choice\",\"options\":[{\"id\":\"typed\",\"label\":\"T\"},{\"id\":\"photo\",\"label\":\"P\"}]},{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"required\":true,\"may_defer\":true,\"read_from\":\"file\"$form_when,\"fields\":[{\"id\":\"x\",\"label\":\"X\",\"kind\":\"text\",\"required\":true}]},{\"id\":\"file\",\"label\":\"File\",\"kind\":\"file\",\"required\":true,\"accept\":[\"application/pdf\"]$file_when}]}"
+    let out: str = ""
+    try {
+        let doc: Doc = parse(text)?
+        let facts: engine.ProductFacts = engine.ProductFacts.new("GBP", .Some(.Amount(100)))
+        facts.files.insert("f1", "application/pdf")
+        let made: engine.Configuration = configure(doc, engine.ConfiguratorLimits.new(), facts, engine.PriceMap.new(), std.json.Value.parse(answers)?)
+        out = if made.complete && made.valid { "ok" } else { "no" }
+        for row in made.summary { if row.deferred { out = "$out later:${row.step}" } }
+        for p in made.problems { out = "$out ${p.code}:${p.field ?? ""}" }
+    } catch {
+        _ => assert false,
+    }
+    out
+}
+
+priv fn typed_when() -> str { ",\"when\":{\"is\":[\"how\",\"typed\"]}" }
+priv fn photo_when() -> str { ",\"when\":{\"is\":[\"how\",\"photo\"]}" }
+
+test "the file alone answers its form, which is typed in later" {
+    assert sent("", "", "{\"file\":\"f1\"}") == "ok later:rx"
+    assert sent("", "", "{\"rx\":{},\"file\":\"f1\"}") == "ok later:rx"
+}
+
+test "values typed need no file" {
+    assert sent("", "", "{\"rx\":{\"x\":\"a\"}}") == "ok"
+}
+
+test "the pair works where each shows for its own choice" {
+    assert sent(typed_when(), photo_when(), "{\"how\":\"photo\",\"file\":\"f1\"}") == "ok later:rx"
+    assert sent(typed_when(), photo_when(), "{\"how\":\"typed\",\"rx\":{\"x\":\"a\"}}") == "ok"
+    // After "send it later" the file is taken although its own choice was not made.
+    assert sent(typed_when(), photo_when(), "{\"how\":\"typed\",\"rx\":{\"defer\":true},\"file\":\"f1\"}") == "ok later:rx"
+}
+
+test "a file that does not exist answers nothing" {
+    assert sent("", "", "{\"file\":\"nope\"}").starts_with("no")
+}

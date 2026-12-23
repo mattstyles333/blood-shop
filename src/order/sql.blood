@@ -149,9 +149,15 @@ pub struct SetupRow {
 pub fn setup_rows(store: str, order: str) -> Vec<SetupRow> needs { sql.Db } fails { sql.Error } {
     sql"select l.id as line_id, v.product_id, l.configurator_version_id as version_id, l.configurator_limits::text as limits,
             l.product_facts::text as facts,
-            (select coalesce(jsonb_agg(a.field), '[]') from private_answer a
-                where a.store_id = l.store_id and a.order_line_id = l.id and a.value is not null)::text as answered
-        from order_line l join variant v on v.store_id = l.store_id and v.id = l.variant_id
+            (select coalesce(jsonb_agg(x.field), '[]') from (
+                select a.field from private_answer a
+                where a.store_id = l.store_id and a.order_line_id = l.id and a.value is not null
+                    and a.value::text not like '%defer%'
+                union all
+                select e.key from jsonb_each(coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb)) e
+                where jsonb_typeof(e.value) = 'string') x)::text as answered
+        from order_line l left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+            join variant v on v.store_id = l.store_id and v.id = l.variant_id
         where l.store_id = $store and l.order_id = $order and exists (select 1 from order_need n
             where n.store_id = l.store_id and n.line_id = l.id and n.status = 'open')
         order by l.position, l.id".query_as<SetupRow>()?
