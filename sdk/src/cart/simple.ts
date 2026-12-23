@@ -25,6 +25,8 @@ export interface Carrier {
   ask: Ask;
   cart(): any;
   id(): string | null;
+  /** The kept id: another tab may have changed it since. */
+  current(): string | null;
   /** The body of `carts.create` around these lines. */
   create(lines: unknown[]): Record<string, unknown>;
   /** A reply that answers with a cart. */
@@ -97,7 +99,11 @@ export function simple(carrier: Carrier): Simple {
       if (open) {
         const reply = await carrier.ask("POST", `/v1/carts/${carrier.id()}/reopen?include=pricing,drawer`, JSON.stringify({ order_id: open.id }), random());
         const { status, code, cart, order } = reply.body ?? {};
-        if (status === "paid" || code === "order_fixed") carrier.placed(cart?.placed ?? { order_id: order?.id ?? open.id });
+        if (status === "paid" || code === "order_fixed") {
+          // Which order was paid is for the cart to say: the one reopened may be older.
+          const now = await read();
+          carrier.placed(now.body?.placed ?? cart?.placed ?? { order_id: order?.id ?? open.id });
+        }
         else if (status === "open" && cart) carrier.took(reply.body.cart, job.kind === "reopen" ? job : { kind: "read" });
         // Not sure yet, no reply, or a fault that passes: the same again, later.
         else if (status === "pending" || reply.status < 200 || reply.status >= 500 || WAITS.includes(code)) await pause();
@@ -118,7 +124,14 @@ export function simple(carrier: Carrier): Simple {
       }
       if (!made) return;
       const [method, path, body] = made;
+      const was = carrier.current();
       const answer: Answer = await carrier.ask(method, `${path}?include=pricing,drawer`, body, method === "GET" ? null : key);
+      // Another tab has changed baskets meanwhile: this reply is of no use. An add goes to the new one.
+      if (answer.status && carrier.current() !== was) {
+        if (job.kind !== "add") return;
+        made = undefined;
+        continue;
+      }
       const code: string = answer.body?.code ?? "";
       if (answer.status >= 200 && answer.status < 300) {
         if (answer.body) {

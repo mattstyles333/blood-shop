@@ -40,6 +40,7 @@ const RETRIED = ["version", "cart_completed", "rate_limited", "idempotency_in_fl
 
 /** One cart to a page, however often the file is run: an older one stays. */
 const ONE = Symbol.for("bloodshop.cart");
+const WIRED = Symbol.for("bloodshop.cart.add");
 /** A press waits this long at most for the way to the checkout (contract section 18). */
 const PRESS_LIFE = 120000;
 const MONTH = 30 * 86400000;
@@ -71,7 +72,7 @@ function make_(options: CartOptions) {
   let tagged = false;
   for (const [name, value] of query) if (name.startsWith("utm_")) (((came.attribution ??= {})[name.slice(0, 40)] = value.slice(0, 200)), (tagged = true));
   // The server refuses more than 4,000 characters.
-  if (JSON.stringify(came.attribution ?? {}).length > 3500) delete came.attribution;
+  if (new TextEncoder().encode(JSON.stringify(came.attribution ?? {})).length > 3500) delete came.attribution;
   if (discount || tagged) kept.set("campaign", JSON.stringify((came = { ...came, at: Date.now() })));
   const { at: _, ...campaign } = came;
   const create = (lines: unknown[]) => ({ market: options.market, locale: locale || undefined, ...campaign, lines });
@@ -162,6 +163,10 @@ function make_(options: CartOptions) {
   let leaving = false;
   /** The plain way had no reply and will send again. */
   let stalled = false;
+  /** A change was pressed and its new total has not been said. */
+  let unsaid = false;
+  /** Nothing pressed is still on its way to the server. */
+  const settled = () => plain.idle() && (!primed || !!last?.saved);
 
   const changed = () => {
     emit("change", cart);
@@ -202,6 +207,7 @@ function make_(options: CartOptions) {
     ask,
     cart: () => cart,
     id: () => id,
+    current: () => kept.get("id"),
     create,
     forget,
     placed,
@@ -237,7 +243,11 @@ function make_(options: CartOptions) {
       const asked = job as { line?: any };
       const added = job.kind === "add" ? asked.line?.sku ?? asked.line?.variant : undefined;
       refusedFor(problem.detail, added, asked.line);
-      notice = ["cart", "", "check_basket", refusal ? `${refusal.title}: ${problem.detail}` : (problem.detail ?? null)];
+      // Not on to the checkout with a basket that is not what was asked for.
+      pressed = 0;
+      unsaid = false;
+      const code = problem.status === 401 ? "sign_in" : "check_basket";
+      notice = ["cart", "", code, refusal ? `${refusal.title}: ${problem.detail}` : (problem.detail ?? null)];
       count();
       emit("refused", problem);
     },
@@ -326,6 +336,8 @@ function make_(options: CartOptions) {
     if (broken) said.push(["cart", "", "hosted", null]);
     if (machine) drawer.paint(machine.screen, said, names);
     else drawer.say(said, names);
+    drawer.vat(settled());
+    if (unsaid && settled() && drawer.updated()) unsaid = false;
   }
 
   function carry([kind, a, b, c, d, e]: Effect) {
@@ -374,6 +386,12 @@ function make_(options: CartOptions) {
     const html = parts?.drawer === undefined || stale() ? undefined : drawer.read(parts.drawer);
     if (html) await new Promise((next) => setTimeout(next));
     heard = Date.now();
+    // What the machine sends again by itself is no refusal.
+    const refused = reply[0] === "refused" && !RETRIED.includes((reply[1] as any)?.code);
+    if (refused) {
+      pressed = 0;
+      unsaid = false;
+    }
     if (reply[0] === "refused") {
       const sent = body ? JSON.parse(body).lines?.[0] : undefined;
       refusedFor((reply[1] as any)?.detail, sent?.sku ?? sent?.variant, /\/lines\/([^/?]+)/.exec(path)?.[1]);
@@ -397,8 +415,7 @@ function make_(options: CartOptions) {
     // Only now: the other tabs read what has been saved.
     if (ok && method !== "GET") tell();
     const failed = reply[0] === "refused" || reply[0] === "unreached" || reply[0] === "unreadable";
-    // What the machine sends again by itself is no refusal.
-    if (reply[0] === "refused" && !RETRIED.includes((reply[1] as any)?.code)) emit("refused", reply[1]);
+    if (refused) emit("refused", reply[1]);
     // Only the reply to an add says a row was taken: a read after a refusal drops one too.
     if (frame) settleAdds(frame, !failed && method === "POST" && (path.startsWith("/v1/carts?") || /\/lines(\?|$)/.test(path)));
     if (reply[0] !== "unreached") changed();
@@ -412,15 +429,32 @@ function make_(options: CartOptions) {
       pressed = 0;
       notice = ["cart", "", "press_again", null];
       paint();
-    } else if (navigator.onLine && (broken || (primed ? last?.saved : plain.idle()))) void leave();
+    } else if (navigator.onLine && (broken || settled())) {
+      if (id) void leave();
+      else {
+        pressed = 0;
+        paint();
+      }
+    }
   }
   async function leave() {
     leaving = true;
-    const reply = await ask("POST", `/v1/carts/${id}/checkout_link`, JSON.stringify({ return_url: location.href.split("#")[0] }), random());
+    const asked = id;
+    const reply = await ask("POST", `/v1/carts/${asked}/checkout_link`, JSON.stringify({ return_url: location.href.split("#")[0] }), random());
+    // Refused meanwhile: the press is over. Changed meanwhile: asked for again once that is saved.
+    if (!pressed || (!broken && (id !== asked || !settled()))) {
+      leaving = false;
+      paint();
+      return onward();
+    }
+    if (reply.status >= 200 && reply.status < 300 && typeof reply.body?.url === "string" && /^https?:/.test(reply.body.url)) {
+      // "Sending" stays, and nothing else is asked, until the page has gone.
+      location.assign(reply.body.url);
+      return;
+    }
     leaving = false;
     pressed = 0;
-    if (reply.status >= 200 && reply.status < 300 && typeof reply.body?.url === "string" && /^https?:/.test(reply.body.url)) location.assign(reply.body.url);
-    else notice = ["cart", "", "check_basket", reply.body?.detail ?? null];
+    notice = ["cart", "", reply.status === 401 ? "sign_in" : "check_basket", reply.body?.detail ?? null];
     paint();
   }
   /** A new press: what was said about the last one goes. */
@@ -432,6 +466,8 @@ function make_(options: CartOptions) {
     fresh();
     emit("checkout", cart);
     pressed = Date.now();
+    // A change that waits, after a sign-in refusal say, is tried again.
+    if (primed && last && !last.saved) run(["refresh"]);
     paint();
     onward();
   }
@@ -440,6 +476,7 @@ function make_(options: CartOptions) {
   function press(event: unknown[], job: Job) {
     void start();
     fresh();
+    if (job.kind !== "read" && job.kind !== "reopen") unsaid = true;
     if (step && primed) {
       if (Date.now() - ticked > 1000) run(["tick", Date.now()]);
       if (run(event)) return;
@@ -491,7 +528,11 @@ function make_(options: CartOptions) {
     delete input.dataset["typed"];
     const line = input.closest<HTMLElement>("[data-line]")!.dataset["line"]!;
     const value = input.value.trim();
-    if (step && primed) press(["typed", line, value], { kind: "read" });
+    if (step && primed) {
+      press(["typed", line, value], { kind: "read" });
+      unsaid = true;
+      paint();
+    }
     else if (/^[1-9]\d{0,3}$/.test(value)) quantity(line, Number(value));
     else input.value = input.getAttribute("value") ?? "";
   };
@@ -617,10 +658,15 @@ function make_(options: CartOptions) {
     if (event.key?.endsWith(".changed")) again();
   });
   addEventListener("pageshow", (event) => {
-    if (event.persisted) again();
+    if (!event.persisted) return;
+    // Back from the checkout.
+    leaving = false;
+    pressed = 0;
+    paint();
+    again();
   });
 
-  const buy = express(ask, kept, create, (order) => emit("paid", order), (code) => drawer.text(code));
+  const buy = express(ask, kept, session, create, (order) => emit("paid", order), (code) => drawer.text(code));
   void buy.settle();
 
   if ("requestIdleCallback" in window) requestIdleCallback(() => void start(), { timeout: 3000 });
@@ -658,14 +704,16 @@ export type Shop = ReturnType<typeof createCart>;
 /** `<script type="module" src="…/cart.js" data-key="pk_…">`: the tag alone is a cart. */
 export function boot(script: HTMLScriptElement | null = document.querySelector("script[data-key]")): Shop | undefined {
   if (!script?.dataset["key"]) return;
-  const running = (window as any)[ONE] as Shop | undefined;
   const shop = createCart({
     url: script.dataset["api"] ?? new URL(script.src, location.href).origin,
     key: script.dataset["key"],
     ...(script.dataset["market"] && { market: script.dataset["market"] }),
     ...(script.dataset["locale"] && { locale: script.dataset["locale"] }),
   });
-  if (running) return running;
+  // A cart made by `createCart` from npm has no listener for the page's buttons yet.
+  const page = window as any;
+  if (page[WIRED]) return shop;
+  page[WIRED] = true;
   document.addEventListener("click", (event) => {
     const button = (event.target as Element).closest?.<HTMLElement>("[data-shop-add]");
     if (!button || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;

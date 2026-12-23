@@ -4,7 +4,7 @@
  * and again before `carts.checkout`, so that a lost reply or a reload is settled before the next
  * press. A lost checkout is never sent again.
  */
-import { type Ask, type Saved, random } from "./net.ts";
+import { type Answer, type Ask, type Saved, random } from "./net.ts";
 
 export interface Purchase {
   lines: Record<string, unknown>[];
@@ -34,8 +34,8 @@ interface Held {
 
 /** A create's key is kept 24 hours: after that a lost one cannot be asked about. */
 const KEY_LIFE = 86400000;
-/** A cart's private data goes after 30 days; nothing is left to settle by then. */
-const CART_LIFE = 30 * KEY_LIFE;
+/** No checkout is this late: a cart still without an order then will never have one. */
+const LATE = 600000;
 /** Answers that leave a checkout's outcome open. */
 const UNSETTLED = ["cart_completed", "idempotency_in_flight"];
 
@@ -46,17 +46,23 @@ export interface Settled {
   order?: any;
 }
 
-export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Record<string, unknown>, paid: (order: any) => void, word: (code: string) => string | undefined) {
+export function express(ask: Ask, kept: Saved, backup: Saved, create: (lines: unknown[]) => Record<string, unknown>, paid: (order: any) => void, word: (code: string) => string | undefined) {
   // One record per attempt, under its key: another tab's purchase is never written over.
   const name = (key: string) => `express.${key}`;
-  const keep = (record: Held) => kept.set(name(record.key), JSON.stringify(record));
+  // Where the lasting store refuses, the tab's own is tried, then memory: never is a purchase stopped.
+  const write = (at: string, value: string | null) => {
+    const lasting = kept.set(at, value);
+    backup.set(at, lasting ? null : value);
+  };
+  const keep = (record: Held) => write(name(record.key), JSON.stringify(record));
+  const stored = (at: string) => backup.get(at) ?? kept.get(at);
   const held = (): Held[] =>
-    kept.names("express.").flatMap((each) => {
+    [...new Set([...kept.names("express."), ...backup.names("express.")])].flatMap((each) => {
       try {
-        const record = JSON.parse(kept.get(each) ?? "null");
+        const record = JSON.parse(stored(each) ?? "null");
         return record ? [record as Held] : [];
       } catch {
-        kept.set(each, null);
+        write(each, null);
         return [];
       }
     });
@@ -67,25 +73,33 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     mine.get(key)?.();
     mine.delete(key);
   };
+  /** Null where there are no locks to be had: some browsers have them and throw. */
   const claim = (key: string) =>
-    new Promise<boolean>((got) => {
+    new Promise<boolean | null>((got) => {
       if (mine.has(key)) return got(true);
-      navigator.locks
-        .request(`bloodshop.express.${key}`, { ifAvailable: true }, (lock) => {
-          got(!!lock);
-          return lock ? new Promise<void>((release) => mine.set(key, release)) : undefined;
-        })
-        .catch(() => got(false));
+      try {
+        navigator.locks
+          .request(`bloodshop.express.${key}`, { ifAvailable: true }, (lock) => {
+            got(!!lock);
+            return lock ? new Promise<void>((release) => mine.set(key, release)) : undefined;
+          })
+          .catch(() => got(null));
+      } catch {
+        got(null);
+      }
     });
   const drop = (record: Held) => {
-    kept.set(name(record.key), null);
+    write(name(record.key), null);
     free(record.key);
   };
+
+  /** A refusal that says nothing was done. A 408 does not say that. */
+  const refusal = (reply: Answer) => reply.status >= 400 && reply.status < 500 && reply.status !== 408 && !UNSETTLED.includes(reply.body?.code);
 
   /** The record with its cart, or null when there is none to be had now. */
   const made = async (record: Held): Promise<Held | null> => {
     const reply = await ask("POST", "/v1/carts", record.body, record.key, null);
-    if (reply.status >= 400 && reply.status < 500 && !UNSETTLED.includes(reply.body?.code)) drop(record);
+    if (refusal(reply)) drop(record);
     if (!reply.body?.token) return null;
     const next = { ...record, id: (reply.body.cart ?? reply.body).id, token: reply.body.token };
     keep(next);
@@ -105,7 +119,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     if (!record.id) {
       if (!end) return is("left");
       const next = await made(record);
-      if (!next) return is(kept.get(name(record.key)) === null ? "gone" : "unknown");
+      if (!next) return is(stored(name(record.key)) === null ? "gone" : "unknown");
       record = next;
     }
     for (let turn = 0; turn < 3; turn++) {
@@ -117,15 +131,21 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
       // It can never be read: it must not hold express up for ever.
       if (read.status === 401 || read.status === 403 || read.status === 404) return gone();
       const cart = read.body?.cart ?? read.body;
-      if (read.status !== 200 || !cart) return is("unknown");
+      // Unreadable for a day: its order has expired or been paid, and the mail has gone.
+      if (read.status !== 200 || !cart) return Date.now() - record.at > KEY_LIFE ? gone() : is("unknown");
       if (cart.status === "completed" && !cart.open_order) return placed(cart.placed ?? {});
+      if (cart.status === "open" && !cart.open_order && Date.now() - record.at > LATE) return gone();
       if (!end) return is("left");
       if (cart.open_order) {
         // Made and not paid: it is ended, unless the money was faster.
         const body = JSON.stringify({ order_id: cart.open_order.id });
         const reply = await ask("POST", `/v1/carts/${record.id}/reopen`, body, random(), record.token);
         const { status, code, cart: after, order } = reply.body ?? {};
-        if (status === "paid" || code === "order_fixed") return placed(after?.placed ?? { order_id: order?.id ?? cart.open_order.id });
+        if (status === "paid" || code === "order_fixed") {
+          // Which order was paid is for the cart to say.
+          const now = await ask("GET", `/v1/carts/${record.id}`, undefined, null, record.token);
+          return placed((now.body?.cart ?? now.body)?.placed ?? after?.placed ?? { order_id: order?.id ?? cart.open_order.id });
+        }
         return status === "open" ? gone() : is(status === "pending" ? "pending" : "unknown");
       }
       // No checkout went out, or the cart has been ended already.
@@ -140,13 +160,14 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
 
   /** `press`: the shopper asked, which may end an attempt where the browser has no locks. */
   const settleOne = async (record: Held, press: boolean): Promise<Settled> => {
-    if (Date.now() - record.at > (record.id ? CART_LIFE : KEY_LIFE)) {
+    if (!record.id && Date.now() - record.at > KEY_LIFE) {
       drop(record);
       return { is: "gone", lines: record.lines };
     }
-    if (!navigator.locks) return look(record, press);
     const paying = mine.has(record.key);
-    if (!(await claim(record.key))) {
+    const locked = await claim(record.key);
+    if (locked === null) return look(record, press);
+    if (!locked) {
       const seen = await look(record, false);
       return seen.is === "left" ? { ...seen, is: "busy" } : seen;
     }
@@ -179,7 +200,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     if (results.some((each) => each.is === "unknown")) throw { code: "unreached" };
     const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }), lines: bought, at: Date.now() };
     // Held from the press until the outcome is known.
-    if (navigator.locks) await claim(first.key);
+    await claim(first.key);
     keep(first);
     last = first;
     let record = await made(first);
@@ -204,7 +225,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
       return reply.body;
     }
     // Refused: no order was made.
-    if (reply.status >= 400 && reply.status < 500 && !UNSETTLED.includes(reply.body?.code)) drop(record);
+    if (refusal(reply)) drop(record);
     throw reply.body ?? { code: "unreached" };
   };
 

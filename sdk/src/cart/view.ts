@@ -19,6 +19,10 @@ export interface Drawer {
   count(units: number): void;
   /** Rows for what was pressed and no reply holds yet. */
   adding(rows: Screen["adding"], names: Map<string, Named>): void;
+  /** The VAT sentence states an amount: it is hidden while a change is not saved. */
+  vat(show: boolean): void;
+  /** Says the new total aloud; false when now is no time for it. */
+  updated(): boolean;
   /** A press: what is said next is said aloud again, the same sentence or not. */
   hush(): void;
   /** The sentence of a code. */
@@ -48,7 +52,7 @@ const PARTS: [string, string][] = [
   [".go", "checkout"],
 ];
 /** The notices that lead somewhere: the words of the link. The addresses are every storefront's. */
-const LEADS: Record<string, string> = { order_placed: "see_order", check_orders: "account" };
+const LEADS: Record<string, string> = { order_placed: "see_order", check_orders: "account", sign_in: "account" };
 const SUMS = ["subtotal", "discount", "shipping", "tax", "total", "due"];
 const HOST =
   ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}";
@@ -82,7 +86,7 @@ function morph(now: Node, next: Node, focused: Element | null): void {
   const want = next as Element;
   for (const { name } of Array.from(now.attributes)) {
     // What the browser or this file put there stays.
-    if (name !== "open" && name !== "part" && !want.hasAttribute(name)) now.removeAttribute(name);
+    if (!["open", "part", "data-typed", "data-quiet"].includes(name) && !want.hasAttribute(name)) now.removeAttribute(name);
   }
   for (const { name, value } of Array.from(want.attributes)) {
     if (now.getAttribute(name) !== value) now.setAttribute(name, value);
@@ -170,6 +174,14 @@ export function drawerIn(host: Element): Drawer {
     head?.focus({ preventScroll: true });
   };
 
+  /** A number someone is in the middle of typing: nothing writes over it. */
+  const typedIn = (input: HTMLInputElement) => input === root.activeElement && !!input.dataset["typed"];
+  /** Closing takes focus to the basket button only when the page had not moved it elsewhere. */
+  const mayTake = () => {
+    const at = document.activeElement;
+    return !at || at === document.body || at === root.host || root.host.contains(at);
+  };
+
   const $ = <T extends Element = HTMLElement>(at: string) => box.querySelector<T>(at);
   const panel = () => $<HTMLElement>(".drawer");
   const pops = "popover" in HTMLElement.prototype;
@@ -224,16 +236,17 @@ export function drawerIn(host: Element): Drawer {
     let spoken = "";
     const seen = new Set<string>();
     for (const [place, id, code, message] of said) {
-      if (seen.has(`${place} ${id} ${code}`)) continue;
-      seen.add(`${place} ${id} ${code}`);
       // Nothing is left unsaid: a code with no sentence here says the general one.
       let text = message || texts.get(code) || texts.get("check_basket");
       if (!text) continue;
       const title = place === "item" ? names.get(id)?.title : undefined;
       if (title && !text.startsWith(title)) text = `${title}: ${text}`;
+      // Said once, whatever codes it stands for.
+      if (seen.has(`${place} ${id} ${text}`)) continue;
+      seen.add(`${place} ${id} ${text}`);
       spoken += `${text} `;
       const line = place === "line" ? row(id, []) : null;
-      const to = code === "hosted" ? "#checkout" : code === "order_placed" ? order : code === "check_orders" ? "/account" : "";
+      const to = code === "hosted" ? "#checkout" : code === "order_placed" ? order : code === "check_orders" || code === "sign_in" ? "/account" : "";
       const words = code === "hosted" ? text : (texts.get(LEADS[code] ?? "") ?? "");
       const key = JSON.stringify([line && id, code, text, to]);
       let note = notes.get(key);
@@ -284,7 +297,9 @@ export function drawerIn(host: Element): Drawer {
     },
     read: parse,
     reset() {
-      for (const input of box.querySelectorAll<HTMLInputElement>('input[name="quantity"]')) input.value = input.getAttribute("value") ?? "";
+      for (const input of box.querySelectorAll<HTMLInputElement>('input[name="quantity"]')) {
+        if (!typedIn(input)) input.value = input.getAttribute("value") ?? "";
+      }
     },
     draw(html) {
       const focused = root.activeElement;
@@ -350,7 +365,7 @@ export function drawerIn(host: Element): Drawer {
         line.classList.toggle("leaving", quantity === 0);
         set(line.querySelector('[data-amount="line"]'), total);
         const input = line.querySelector<HTMLInputElement>('input[name="quantity"]');
-        if (input && quantity && !(input === root.activeElement && input.dataset["typed"])) input.value = String(quantity);
+        if (input && quantity && !typedIn(input)) input.value = String(quantity);
         const less = line.querySelector('[data-step="-1"]');
         if (quantity <= 1) less?.setAttribute("aria-disabled", "true");
         else less?.removeAttribute("aria-disabled");
@@ -379,6 +394,22 @@ export function drawerIn(host: Element): Drawer {
       order = id ? `/orders/${encodeURIComponent(id)}${placed.order_token ? `#token=${encodeURIComponent(placed.order_token)}` : ""}` : "";
     },
     say,
+    vat(show) {
+      for (const each of box.querySelectorAll<HTMLElement>(".d-foot .recap small, .d-body .tot + .hint")) each.style.visibility = show ? "" : "hidden";
+    },
+    updated() {
+      // Not while someone types: it waits for the next reply.
+      if ([...box.querySelectorAll<HTMLInputElement>('input[name="quantity"]')].some(typedIn)) return false;
+      const amount = $('[data-amount="recap"]')?.textContent;
+      const empty = $<HTMLElement>("[data-empty]");
+      const text = empty && !empty.hidden ? empty.querySelector("p")?.textContent : amount && texts.get("updated")?.replace("{x}", amount);
+      if (text) {
+        // Emptied first, so that the same total is heard again.
+        live.textContent = "";
+        setTimeout(() => (live.textContent = text), 150);
+      }
+      return true;
+    },
     hush() {
       announced = live.textContent = "";
     },
@@ -395,9 +426,10 @@ export function drawerIn(host: Element): Drawer {
       wanted = false;
       const p = panel();
       if (!p) return;
+      const back = mayTake();
       if (!pops) p.hidden = true;
       else if (p.matches(":popover-open")) p.hidePopover();
-      $<HTMLElement>("[data-basket]")?.focus({ preventScroll: true });
+      if (back) $<HTMLElement>("[data-basket]")?.focus({ preventScroll: true });
     },
   };
 
@@ -409,7 +441,7 @@ export function drawerIn(host: Element): Drawer {
       if (!p.classList.contains("drawer")) return;
       wanted = p.matches(":popover-open");
       if (wanted) toHead();
-      else if (!root.activeElement || p.contains(root.activeElement)) $<HTMLElement>("[data-basket]")?.focus({ preventScroll: true });
+      else if (mayTake() && (!root.activeElement || p.contains(root.activeElement))) $<HTMLElement>("[data-basket]")?.focus({ preventScroll: true });
     },
     true,
   );
