@@ -669,6 +669,7 @@ export interface Shop {
      * Refuses: `code_refused` (422 Code refused). Ask for a new code.
      * Refuses: `email_in_use` (409 Email in use). Use another address.
      * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     confirm_email(body: EmailConfirm, options?: CallOptions): Promise<Me>;
   };
