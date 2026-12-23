@@ -585,6 +585,12 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
 
+The configurator engine speaks English, and it also runs in the shopper's browser, so its own
+messages are translated inside it: pass every `problems[].message` and `summary[].value` of a
+`Configuration` through `engine.words.say(locale, message)`, on the server after laying the overlay
+over the document. Its messages come back translated (numbers with the language's decimal mark),
+everything staff wrote comes back as it is.
+
 ## Names that changed with the `engine` and `cart` packages
 
 For a branch written before them. After merging `main`, run
@@ -605,6 +611,7 @@ then `blood check`, which finds the rest.
 | `kit.adopt_store(id)` | the same call; it now `needs { sql.Db }` and may fail `sql.Error` |
 | `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
 | `src/engine/…` | `packages/engine/src/…` |
+
 
 ## Traps
 
