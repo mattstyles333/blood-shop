@@ -1,0 +1,240 @@
+/// A line of a cart, order or quote, and its quantity.
+namespace cart.view
+
+/// Why an amount is null: it has no price yet, or the reader has not signed in.
+@derive(Copy, Eq)
+pub enum Unpriced {
+    OnRequest
+    SignIn
+}
+
+/// The words that stand for a null amount.
+pub fn unpriced(lang: cart.words.Lang, why: Unpriced) -> str {
+    match why { .OnRequest => cart.words.word(lang, .Onreq), .SignIn => cart.words.word(lang, .SigninPrice) }
+}
+
+/// The amount as written, or why there is none. Never 0.
+pub fn written(lang: cart.words.Lang, amount: Option<cart.types.Money>, why: Unpriced) -> str {
+    match amount { .Some(m) => m.display.clone(), .None => unpriced(lang, why) }
+}
+
+/// One line and what can be done with it.
+pub struct LineView {
+    pub line: cart.types.Line,
+    /// Set in a basket, where the quantity can change.
+    pub edit: Option<Post> = .None,
+    pub why: Unpriced = Unpriced.OnRequest,
+}
+
+/// Draws the line.
+pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
+    let l: cart.types.Line = v.line.clone()
+    let head: Vec<cart.html.Html> = [cart.html.el("h3", [cart.html.attr("tabindex", "-1")], [cart.html.text(l.title)])]
+    let price: Vec<cart.html.Html> = []
+    if l.was is .Some(w) {
+        if w.subtotal is .Some(before) {
+            price.push(cart.html.el("s", [], [spoken("${cart.words.word(lang, .Was)} "), cart.html.text(before.display)]))
+            price.push(cart.html.text(" "))
+        }
+    }
+    price.push(cart.html.text(written(lang, l.total, v.why)))
+    head.push(cart.html.el("p", [cart.html.attr("class", "price"), cart.html.attr("data-amount", "line")], price))
+
+    let more: Vec<cart.html.Html> = []
+    if moved(lang, l) is .Some(m) { more.push(flag_line(m)) }
+    if l.availability is .Some(a) {
+        if a.status == cart.types.AvailabilityStatus.OutOfStock || a.status == cart.types.AvailabilityStatus.Unavailable {
+            more.push(flag_line(cart.words.word(lang, .SoldMsg)))
+        } else if ready_in(lang, a) is .Some(t) {
+            more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(t)]))
+        }
+    }
+    for p in l.problems { more.push(flag_line(p.message)) }
+    for part in details(lang, l) { more.push(part.clone()) }
+    if l.reference is .Some(r) { more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(r)])) }
+    match v.edit {
+        .Some(post) => more.push(quantity(lang, post, l.id, l.title, l.quantity, l.max_quantity)),
+        .None => more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")]))])),
+    }
+    cart.html.el("li", [cart.html.attr("class", "line"), cart.html.attr("id", "line-${l.id}"), cart.html.attr("data-line", l.id)], [
+        picture(l.image),
+        cart.html.el("div", [], head),
+        cart.html.el("div", [cart.html.attr("class", "more")], more),
+    ])
+}
+
+/// The summary's lines: a small picture with everything about the line beside it.
+pub fn mini_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for each in list { out.push(mini(lang, each.clone(), why)) }
+    cart.html.el("ul", [cart.html.attr("class", "mini")], out)
+}
+
+priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced) -> cart.html.Html {
+    let said: Vec<cart.html.Html> = [cart.html.text(l.title)]
+    if moved(lang, l) is .Some(m) { said.push(small_line("flag", m)) }
+    for p in l.problems { said.push(small_line("flag", p.message.clone())) }
+    if l.availability is .Some(a) {
+        if ready_in(lang, a) is .Some(t) { said.push(small_line("", t)) }
+    }
+    for o in l.options { said.push(small_line("", "${o.label}: ${o.value}")) }
+    if l.configuration is .Some(c) {
+        for r in c.summary {
+            if r.value is .Some(value) { said.push(small_line("", "${r.label}: $value")) }
+        }
+    }
+    if l.reference is .Some(r) { said.push(small_line("", r)) }
+    said.push(small_line("", cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")])))
+    cart.html.el("li", [cart.html.attr("data-line", l.id)], [
+        picture(l.image),
+        cart.html.el("span", [], said),
+        cart.html.el("b", [cart.html.attr("data-amount", "line")], [cart.html.text(written(lang, l.total, why))]),
+    ])
+}
+
+priv fn small_line(class: str, s: str) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = []
+    if !class.is_empty() { attrs.push(cart.html.attr("class", class)) }
+    cart.html.el("small", attrs, [cart.html.text(s)])
+}
+
+/// The picture in its own proportions, or an empty box of the same width.
+priv fn picture(image: Option<cart.types.Media>) -> cart.html.Html {
+    let .Some(m) = image else { return cart.html.el("span", [cart.html.attr("class", "pic")], []) }
+    let attrs: Vec<cart.html.Attr> = [cart.html.attr("src", m.url), cart.html.attr("alt", "")]
+    if m.width is .Some(w) { attrs.push(cart.html.attr("width", "$w")) }
+    if m.height is .Some(h) { attrs.push(cart.html.attr("height", "$h")) }
+    cart.html.el("img", attrs, [])
+}
+
+priv fn flag_line(s: str) -> cart.html.Html {
+    cart.html.el("p", [cart.html.attr("class", "flag")], [cart.html.text(s)])
+}
+
+priv fn moved(lang: cart.words.Lang, l: cart.types.Line) -> Option<str> {
+    let .Some(w) = l.was else { return .None }
+    let .Some(before) = w.unit else { return .None }
+    let .Some(now) = l.unit else { return .None }
+    if before.amount == now.amount { return .None }
+    .Some(cart.words.filled(lang, .PriceMoved, [("was", before.display.clone()), ("now", now.display.clone())]))
+}
+
+priv fn ready_in(lang: cart.words.Lang, a: cart.types.Availability) -> Option<str> {
+    if a.status == cart.types.AvailabilityStatus.InStock { return .Some(cart.words.word(lang, .Instock)) }
+    let .Some(d) = a.lead_days else { return .None }
+    if d.min > 0u32 && d.min % 7u32 == 0u32 && d.max % 7u32 == 0u32 {
+        return .Some(cart.words.filled(lang, .Made, [("a", "${d.min / 7u32}"), ("b", "${d.max / 7u32}")]))
+    }
+    .Some(cart.words.filled(lang, .MadeDays, [("a", "${d.min}"), ("b", "${d.max}")]))
+}
+
+/// The variant's options and the configurator's answers: two shown, the rest behind a summary.
+/// A private answer has no value here and is not named.
+priv fn details(lang: cart.words.Lang, l: cart.types.Line) -> Vec<cart.html.Html> {
+    let rows: Vec<(str, str)> = []
+    for o in l.options { rows.push((o.label.clone(), o.value.clone())) }
+    if l.configuration is .Some(c) {
+        for r in c.summary {
+            if r.value is .Some(value) { rows.push((r.label.clone(), value.clone())) }
+        }
+    }
+    let out: Vec<cart.html.Html> = []
+    if rows.is_empty() { return out }
+    let first: Vec<cart.html.Html> = []
+    let rest: Vec<cart.html.Html> = []
+    let n: u64 = 0u64
+    for (label, value) in rows {
+        let dt = cart.html.el("dt", [], [cart.html.text(label)])
+        let dd = cart.html.el("dd", [], [cart.html.text(value)])
+        if n < 2u64 {
+            first.push(dt)
+            first.push(dd)
+        } else {
+            rest.push(dt)
+            rest.push(dd)
+        }
+        n += 1u64
+    }
+    out.push(cart.html.el("dl", [cart.html.attr("class", "cfg")], first))
+    if n > 2u64 {
+        out.push(cart.html.el("details", [], [
+            cart.html.el("summary", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, (n - 2u64).to_i64(), .LineMoreOne, .LineMore), [("n", "${n - 2u64}")]))]),
+            cart.html.el("dl", [cart.html.attr("class", "cfg")], rest),
+        ]))
+    }
+    out
+}
+
+/// The quantity of one line. Without JavaScript a field and Update; with it − field +, in the
+/// same place and height.
+pub fn quantity(lang: cart.words.Lang, post: Post, line_id: str, title: str, n: i64, max: Option<i64>) -> cart.html.Html {
+    let id: str = "q-$line_id"
+    let hidden: Vec<(str, str)> = [("line_id", line_id.clone())]
+    for h in post.hidden { hidden.push(h.clone()) }
+    let less: Vec<cart.html.Attr> = [cart.html.attr("type", "button"), cart.html.attr("class", "step js"), cart.html.attr("data-step", "-1"), cart.html.attr("aria-label", "${cart.words.word(lang, .QtyLess)}, $title")]
+    if n <= 1i64 { less.push(cart.html.attr("aria-disabled", "true")) }
+    let more: Vec<cart.html.Attr> = [cart.html.attr("type", "button"), cart.html.attr("class", "step js"), cart.html.attr("data-step", "1"), cart.html.attr("aria-label", "${cart.words.word(lang, .QtyMore)}, $title")]
+    if max is .Some(most) {
+        if n >= most { more.push(cart.html.attr("aria-disabled", "true")) }
+    }
+    form(Post { action: post.action.clone(), operation: post.operation.clone(), hidden: hidden }, "qty", [
+        cart.html.el("label", [cart.html.attr("for", id)], [cart.html.text("${cart.words.word(lang, .Qty)} "), spoken(title)]),
+        cart.html.el("span", [cart.html.attr("class", "stepper")], [
+            cart.html.el("button", less, [cart.html.text("−")]),
+            cart.html.el("input", [cart.html.attr("id", id), cart.html.attr("name", "quantity"), cart.html.attr("type", "text"), cart.html.attr("inputmode", "numeric"), cart.html.attr("pattern", "[0-9]*"), cart.html.attr("autocomplete", "off"), cart.html.attr("value", "$n")], []),
+            cart.html.el("button", more, [cart.html.text("+")]),
+        ]),
+        cart.html.el("button", [cart.html.attr("class", "mini-b plain"), cart.html.attr("name", "do"), cart.html.attr("value", "update")], [cart.html.text(cart.words.word(lang, .Update)), spoken(" $title")]),
+        button(Button { label: cart.words.word(lang, .Remove), look: .Text, sends: .Some(("do", "remove")), object: title.clone() }),
+    ])
+}
+
+/// A made-up line for the pages that show parts.
+pub fn sample_line(lang: cart.words.Lang, id: str, title: str) -> cart.types.Line {
+    cart.types.Line {
+        id: id.clone(),
+        title: title.clone(),
+        quantity: 1,
+        unit: .Some(gbp(lang, 21400)),
+        total: .Some(gbp(lang, 21400)),
+        options: [cart.types.LineOption { label: "Colour", value: "Smoke tortoise" }],
+        availability: .Some(cart.types.Availability { status: .MadeToOrder, lead_days: .Some(engine.LeadDays.new(14u32, 21u32)) }),
+    }
+}
+
+priv fn alone(x: cart.html.Html) -> cart.html.Html { cart.html.el("ul", [cart.html.attr("class", "lines")], [x.clone()]) }
+
+/// Every state of the line, named.
+pub fn line_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    let edit = Post { action: "#", operation: "carts.update_line" }
+    let long = sample_line(lang, "long", "Rowan frame with varifocal lenses")
+    long.options.push(cart.types.LineOption { label: "Lens type", value: "Varifocal, wide reading area" })
+    long.options.push(cart.types.LineOption { label: "Thickness", value: "1.67 thin" })
+    long.image = .Some(cart.types.Media { url: "frame.svg", alt: "", width: .Some(128), height: .Some(80), kind: .Image })
+    let changed = sample_line(lang, "changed", "Lens cloth, pack of 3")
+    changed.was = .Some(cart.types.Was { unit: .Some(gbp(lang, 500)), subtotal: .Some(gbp(lang, 500)) })
+    changed.unit = .Some(gbp(lang, 600))
+    changed.total = .Some(gbp(lang, 600))
+    changed.availability = .Some(cart.types.Availability { status: .InStock })
+    let sold = sample_line(lang, "sold", "Alder case")
+    sold.availability = .Some(cart.types.Availability { status: .OutOfStock })
+    let asked = sample_line(lang, "asked", "Made to measure frame")
+    asked.total = .None
+    asked.unit = .None
+    let gated = sample_line(lang, "gated", "Trade pack")
+    gated.total = .None
+    gated.unit = .None
+    let kept = sample_line(lang, "kept", "Rowan frame")
+    let most = sample_line(lang, "most", "Last two frames")
+    most.quantity = 2
+    most.max_quantity = .Some(2)
+    [
+        ("configured, long", alone(line(lang, LineView { line: long, edit: .Some(edit.clone()) }))),
+        ("price moved", alone(line(lang, LineView { line: changed, edit: .Some(edit.clone()) }))),
+        ("sold out", alone(line(lang, LineView { line: sold, edit: .Some(edit.clone()) }))),
+        ("at the most that can be had", alone(line(lang, LineView { line: most, edit: .Some(edit.clone()) }))),
+        ("on request", alone(line(lang, LineView { line: asked, edit: .Some(edit) }))),
+        ("sign in to see", alone(line(lang, LineView { line: gated, why: .SignIn }))),
+        ("on an order", alone(line(lang, LineView { line: kept }))),
+    ]
+}

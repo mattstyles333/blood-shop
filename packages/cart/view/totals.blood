@@ -1,0 +1,178 @@
+/// The sums of a cart, order or quote, and the short line of them beside the main button.
+namespace cart.view
+
+/// What the sums are drawn from: the fields a cart, an order and a quote share.
+pub struct Sums {
+    pub totals: cart.types.Totals,
+    pub discounts: Vec<cart.types.Discount> = [],
+    pub tax_included: bool = true,
+    pub tax_estimated: bool = false,
+    pub duties_unpaid: bool = false,
+    pub partial: bool = false,
+    /// The cheapest delivery while there is no address.
+    pub delivery_from: Option<cart.types.DeliveryFrom> = .None,
+    /// Store credit used, if any.
+    pub credit: Option<cart.types.Money> = .None,
+    pub why: Unpriced = Unpriced.OnRequest,
+    pub settle: Settle = Settle.Due,
+    /// For an amount this page works out itself.
+    pub locale: str = "en",
+}
+
+/// What the sum is: still to be paid, already paid or on account, or only what it came to.
+@derive(Copy, Eq)
+pub enum Settle {
+    Due
+    Paid
+    Account
+    Stated
+}
+
+/// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
+pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
+    let credit_used: bool = s.credit is .Some(_)
+    if s.settle == .Due {
+        let key: cart.words.Key = if credit_used { .Due } else if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
+        let amount: Option<cart.types.Money> = if credit_used { s.totals.due.clone() } else { s.totals.total.clone() }
+        return (cart.words.word(lang, key), written(lang, amount, s.why))
+    }
+    // With store credit, a paid or on-account order shows what the rest came to.
+    if s.settle != .Stated && s.credit is .Some(used) {
+        if s.totals.total is .Some(total) {
+            let key: cart.words.Key = if s.settle == .Paid { .Paid } else { .Onaccount }
+            return (cart.words.word(lang, key), engine.money_display(total.amount - used.amount, total.currency, s.locale))
+        }
+    }
+    let key: cart.words.Key = if s.partial { .TotalKnown } else { .OrderTotal }
+    (cart.words.word(lang, key), written(lang, s.totals.total.clone(), s.why))
+}
+
+/// What the tax line under the sum says.
+pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
+    let parts: Vec<str> = []
+    if s.tax_included {
+        if s.totals.tax is .Some(t) {
+            let key: cart.words.Key = if s.tax_estimated { .TaxEst } else { .TaxIncl }
+            parts.push(cart.words.filled(lang, key, [("x", t.display.clone())]))
+        }
+    }
+    if s.totals.shipping is .None { parts.push(cart.words.word(lang, .DelivLater)) }
+    if s.partial { parts.push(cart.words.word(lang, .TotalPartial)) }
+    if s.duties_unpaid { parts.push(cart.words.word(lang, .Duties)) }
+    std.text.join(parts, " ")
+}
+
+priv fn row(class: str, term: str, hook: str, value: str) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = []
+    if !class.is_empty() { attrs.push(cart.html.attr("class", class)) }
+    cart.html.el("div", attrs, [
+        cart.html.el("dt", [], [cart.html.text(term)]),
+        cart.html.el("dd", [cart.html.attr("data-amount", hook)], [cart.html.text(value)]),
+    ])
+}
+
+/// What the discount rows must come to for the block to add up, when every amount is there.
+priv fn taken_off(s: Sums) -> Option<cart.types.Money> {
+    let .Some(subtotal) = s.totals.subtotal else { return .None }
+    let .Some(total) = s.totals.total else { return .None }
+    let before: i64 = subtotal.amount
+    if s.totals.shipping is .Some(m) { before += m.amount }
+    if !s.tax_included {
+        if s.totals.tax is .Some(m) { before += m.amount }
+    }
+    .Some(cart.types.Money { amount: before - total.amount, currency: total.currency.clone(), display: "" })
+}
+
+/// The applied discounts by name. What they do not explain is one row "Discount"; when they
+/// come to more than was taken off (free delivery already shows as free), that row is all.
+priv fn discount_rows(lang: cart.words.Lang, s: Sums) -> Vec<cart.html.Html> {
+    let out: Vec<cart.html.Html> = []
+    let listed: i64 = 0i64
+    for each in s.discounts {
+        let d = each.clone()
+        if !d.applied { continue }
+        if d.amount is .Some(x) {
+            listed += x.amount
+            out.push(row("off", cart.words.filled(lang, .Discount, [("code", d.code ?? d.title.clone())]), "discount", "−${x.display}"))
+        }
+    }
+    let .Some(off) = taken_off(s) else { return out }
+    let rest: i64 = off.amount - listed
+    if rest == 0i64 { return out }
+    if rest < 0i64 {
+        out = []
+        rest = off.amount
+    }
+    if rest > 0i64 {
+        out.push(row("off", cart.words.word(lang, .DiscountRest), "discount", "−${engine.money_display(rest, off.currency, s.locale)}"))
+    }
+    out
+}
+
+/// Draws the sums.
+pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
+    let rows: Vec<cart.html.Html> = []
+    let subtotal: cart.words.Key = if s.tax_included { .Subtotal } else { .SubtotalEx }
+    rows.push(row("", cart.words.word(lang, subtotal), "subtotal", written(lang, s.totals.subtotal, s.why)))
+    for part in discount_rows(lang, s) { rows.push(part.clone()) }
+    let delivery: cart.words.Key = if s.tax_included { .Delivery } else { .DeliveryEx }
+    let carriage: str = match s.totals.shipping {
+        .Some(m) => if m.amount == 0i64 { cart.words.word(lang, .Free) } else { m.display.clone() },
+        .None => match s.delivery_from {
+            .Some(f) => match f.amount {
+                .Some(m) => cart.words.filled(lang, .DeliveryFrom, [("x", m.display.clone())]),
+                .None => unpriced(lang, s.why),
+            },
+            .None => cart.words.word(lang, .DelivLater),
+        },
+    }
+    rows.push(row("", cart.words.word(lang, delivery), "shipping", carriage))
+    if !s.tax_included {
+        rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, s.totals.tax, s.why)))
+    }
+    if s.credit is .Some(used) && s.settle != .Stated {
+        rows.push(row("", cart.words.word(lang, .OrderTotal), "total", written(lang, s.totals.total, s.why)))
+        rows.push(row("off", cart.words.word(lang, .Credit), "credit", "−${used.display}"))
+    }
+    let (label, value) = sum(lang, s)
+    rows.push(row("sum", label, if s.credit is .Some(_) && s.settle != .Stated { "due" } else { "total" }, value))
+    let out: Vec<cart.html.Html> = [cart.html.el("dl", [cart.html.attr("class", "tot")], rows)]
+    let hint: str = tax_hint(lang, s)
+    if !hint.is_empty() { out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(hint)])) }
+    cart.html.el("div", [cart.html.attr("data-part", "totals")], out)
+}
+
+/// The sum on one line, beside the button that pays or moves on.
+pub fn recap(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
+    let (label, value) = sum(lang, s)
+    cart.html.el("p", [cart.html.attr("class", "recap")], [
+        cart.html.el("span", [], [cart.html.text(label), cart.html.el("small", [], [cart.html.text(tax_hint(lang, s))])]),
+        cart.html.el("b", [cart.html.attr("data-amount", "recap")], [cart.html.text(value)]),
+    ])
+}
+
+/// The total at the top of a phone's page, which leads to the summary.
+pub fn peek(lang: cart.words.Lang, s: Sums, items: i64, target: str) -> cart.html.Html {
+    let (_, due) = sum(lang, s)
+    let value: str = if s.settle == .Due { due } else { written(lang, s.totals.total.clone(), s.why) }
+    cart.html.el("a", [cart.html.attr("class", "peek"), cart.html.attr("href", "#$target")], [
+        cart.html.el("span", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, items, .PeekOne, .Peek), [("n", "$items")]))]),
+        cart.html.el("b", [cart.html.attr("data-amount", "peek")], [cart.html.text(value)]),
+    ])
+}
+
+/// Every state of the sums, named.
+pub fn totals_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    let base = cart.types.Totals { subtotal: .Some(gbp(lang, 22000)), tax: .Some(gbp(lang, 3300)), total: .Some(gbp(lang, 19800)), due: .Some(gbp(lang, 19800)) }
+    let paid = cart.types.Totals { shipping: .Some(gbp(lang, 395)), tax: .Some(gbp(lang, 3366)), total: .Some(gbp(lang, 20195)), due: .Some(gbp(lang, 18695)), ..base.clone() }
+    let added = cart.types.Totals { tax: .Some(gbp(lang, 4479)), total: .Some(gbp(lang, 26874)), due: .Some(gbp(lang, 26874)), ..paid.clone() }
+    let code = cart.types.Discount { code: .Some("AUTUMN10"), title: "Autumn", source: .Typed, applied: true, amount: .Some(gbp(lang, 2200)) }
+    [
+        ("estimate", totals(lang, Sums { totals: base.clone(), discounts: [code.clone()], tax_estimated: true, delivery_from: .Some(cart.types.DeliveryFrom { amount: .Some(gbp(lang, 395)), country: "GB" }) })),
+        ("with credit", totals(lang, Sums { totals: paid.clone(), discounts: [code.clone()], credit: .Some(gbp(lang, 1500)) })),
+        ("before tax, duties", totals(lang, Sums { totals: added, discounts: [code.clone()], tax_included: false, duties_unpaid: true })),
+        ("sign in to see", totals(lang, Sums { totals: cart.types.Totals {}, why: .SignIn })),
+        ("on one line", recap(lang, Sums { totals: paid.clone() })),
+        ("at the top", peek(lang, Sums { totals: paid }, 2, "summary")),
+    ]
+}

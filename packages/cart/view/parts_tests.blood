@@ -1,0 +1,42 @@
+/// The shared parts: hostile text stays text, and nothing null is written as 0.
+namespace cart.view
+
+test "a quantity posts the API's fields and works without JavaScript" {
+    let h: str = quantity(.En, Post { action: "/cart", operation: "carts.update_line" }, "l1", "Frame", 1, .Some(1)).render()
+    assert h.starts_with("<form method=\"post\" action=\"/cart\" data-op=\"carts.update_line\" novalidate class=\"qty\"><input type=\"hidden\" name=\"line_id\" value=\"l1\">")
+    assert h.contains("name=\"quantity\" type=\"text\" inputmode=\"numeric\"")
+    assert h.contains("data-step=\"-1\" aria-label=\"Decrease quantity, Frame\" aria-disabled=\"true\">−</button>")
+    assert h.contains("data-step=\"1\" aria-label=\"Increase quantity, Frame\" aria-disabled=\"true\">+</button>")
+    assert h.contains("name=\"do\" value=\"update\">Update<span class=\"vh\"> Frame</span></button>")
+}
+
+test "a null amount shows its reason" {
+    let s = Sums { totals: cart.types.Totals {}, why: .SignIn }
+    let h: str = totals(.En, s).render()
+    assert h.contains("<dd data-amount=\"total\">Sign in to see the price</dd>")
+    assert !h.contains("0.00")
+}
+
+test "a field's error is tied to it" {
+    let h: str = field(.En, Field { id: "e", name: "email", label: "Email", error: .Some("No") }).render()
+    assert h == "<div class=\"f\"><label for=\"e\">Email</label><p class=\"err\" id=\"e-e\">No</p><input id=\"e\" name=\"email\" autocomplete=\"off\" required aria-invalid=\"true\" aria-describedby=\"e-e\" type=\"text\"></div>"
+}
+
+test "hostile text in every string prop is shown as text" {
+    let bad: str = "\"><script>x</script>"
+    let l = sample_line(.En, "l", bad)
+    l.options = [cart.types.LineOption { label: bad.clone(), value: bad.clone() }]
+    l.reference = .Some(bad.clone())
+    l.problems = [engine.Next { code: "x", message: bad.clone(), field: .None, line_id: .None, operation: "o" }]
+    let made: Vec<cart.html.Html> = [
+        line(.En, LineView { line: l, edit: .Some(Post { action: bad.clone(), operation: bad.clone(), hidden: [(bad.clone(), bad.clone())] }) }),
+        field(.En, Field { id: bad.clone(), name: bad.clone(), label: bad.clone(), value: bad.clone(), autocomplete: bad.clone(), hint: .Some(bad.clone()), error: .Some(bad.clone()), width: bad.clone() }),
+        field(.En, Field { id: "s", name: "s", label: "s", control: .Select { options: [(bad.clone(), bad.clone())] } }),
+        choices("c", bad.clone(), .Some(bad.clone()), [Choice { name: bad.clone(), value: bad.clone(), title: bad.clone(), sub: .Some(bad.clone()), price: .Some(bad.clone()) }]),
+        button(Button { label: bad.clone(), object: bad.clone(), sends: .Some((bad.clone(), bad.clone())) }),
+        notice(.Warn, .Some(bad.clone()), [para(bad.clone())]),
+        errors(.En, [(bad.clone(), bad.clone())]),
+        codes(.En, CodesView { post: Post { action: "#", operation: "o" }, typed: bad.clone(), error: .Some(bad.clone()), discounts: [cart.types.Discount { code: .Some(bad.clone()), title: bad.clone(), source: .Typed, applied: false }] }),
+    ]
+    for h in made { assert !h.render().contains("<script") }
+}
