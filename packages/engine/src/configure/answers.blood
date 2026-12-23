@@ -599,9 +599,11 @@ pub fn check(
         }
         let shown: Truth = guard(step.when, c.known, facts)
         if shown != .True {
-            if given { refuse(mut c, "not_applicable", "That step does not apply to these answers.", path) }
+            // A storefront that preselects sends the default of a step it does not show.
+            let chosen: bool = given && !is_preselection(step, written)
+            if chosen { refuse(mut c, "not_applicable", "That step does not apply to these answers.", path) }
             let later: bool = shown == .Unknown || awaits(step.when, c.known, facts)
-            if later && !given && still_needed(mut c, step, limits, facts) != .False {
+            if later && !chosen && still_needed(mut c, step, limits, facts) != .False {
                 c.awaiting_needed.push(step.id.clone())
             }
             if !later { never_asked(mut c, step) }
@@ -644,4 +646,23 @@ pub fn check(
         if filled && rules_hold(step, c.known, facts) == .Unknown { c.awaiting_needed.push(step.id.clone()) }
     }
     c
+}
+
+/// Whether every choice in `written` is one the step preselects.
+priv fn is_preselection(step: Step, written: std.json.Value) -> bool {
+    if step.kind != .Choice && step.kind != .MultiChoice { return false }
+    let picks: u64 = if written.is_array() { written.len() } else { 1 }
+    let found: u64 = 0
+    for o in step.options {
+        if o.preselect.is_null() { continue }
+        if written.is_array() {
+            for i in 0..picks {
+                let .Some(pick) = written.at_view(i) else { continue }
+                if pick.to_owned().as_str_view() is .Some(id) && id.to_owned() == o.id { found += 1 }
+            }
+        } else if written.as_str_view() is .Some(id) && id.to_owned() == o.id {
+            found += 1
+        }
+    }
+    found == picks
 }

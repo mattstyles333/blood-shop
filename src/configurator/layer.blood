@@ -56,6 +56,10 @@ priv fn usable_files(store: str, answers: std.json.Value) -> Map<str, str> needs
         }
     }
     if ids.len() == 0u64 { return out }
+    if kit.Ctx.held().cart.len() == 0u64 {
+        fail kit.invalid([kit.field_error("Cart-Token", "required",
+            "Send the Cart-Token of the cart the file was uploaded to: without it the file cannot be used.")])
+    }
     for file in cart_files(store, std.json.encode(ids))? {
         if kit.holds(kit.Holder.Cart, file.cart_id)? { out.insert(file.id.clone(), file.content_type.clone()) }
     }
@@ -257,7 +261,9 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             let a = asked(handle, input.market.clone(), input.currency.clone(), input.variant.clone(), quantity)?
             let files = usable_files(a.ctx.store_id, answers)?
             let .Some(found) = evaluate(a.ctx, a.setup, a.base, quantity.to_u32(), files, answers)? else { fail unusable() }
-            found.configuration.clone()
+            let reply = found.configuration.clone()
+            reply.answers = .Some(shown_answers(reply, answers.clone()))
+            reply
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
