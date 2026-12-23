@@ -125,14 +125,14 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             fail kit.invalid([kit.field_error("path", "invalid", "Give a path that starts with /.")])
         }
         let start = lookup_path(path)
-        if dot_segments(start) { fail missing("Nothing redirects from this path.") }
+        if dot_segments(start) { return RedirectTarget { to_path: .None, code: .None } }
         let hops = try { walk(store, .Some(front.id.clone()), [start.clone()])? } catch { e => fail kit.db_error(e) }
         // None, or a chain that is a loop or grows without end.
         let endless: bool = hops.len() > 20u64
         for hop in hops {
             if hop.overlong { endless = true }
         }
-        if hops.len() == 0u64 || endless { fail missing("Nothing redirects from this path.") }
+        if hops.len() == 0u64 || endless { return RedirectTarget { to_path: .None, code: .None } }
         let carried = query_of(path)
         let to_path: str = ""
         let code: i64 = 301
@@ -142,7 +142,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             carried = query_of(to_path)
             if hop.code == 302 { code = 302 }
         }
-        RedirectTarget { to_path, code }
+        RedirectTarget { to_path: .Some(to_path), code: .Some(code) }
     }
 
     fn products_reviews(handle: str, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered } {

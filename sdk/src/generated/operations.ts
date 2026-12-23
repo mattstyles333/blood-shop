@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -160,7 +160,9 @@ export interface Shop {
      * Values of one code are alternatives; codes must all hold. A code the shop never defined is
      * refused, naming those this storefront shows; one it knows that nothing here has gives an
      * empty list.
+     * `searched_for` in the reply says what was searched instead.
      * Only the first 200 bytes and 12 words count.
+     * `filter[brand]=A,B`.
      * made to order.
      * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
      * case and accents second.
@@ -179,11 +181,11 @@ export interface Shop {
       market?: string;
       /** one the market offers; its own when left out. Prices, `price_min`, `price_max` */
       currency?: string;
-      /** words to search for; the last one may be unfinished. Typos in titles are forgiven. */
+      /** words to search for; the last one may be unfinished. A word that finds nothing is compared with the shop's own words, and */
       q?: string;
       /** a collection's handle; its own order is the default sort. */
       collection?: string;
-      /** exact brand. */
+      /** a brand, exactly as the `brand` facet's `value`. Several: */
       brand?: string;
       /** lowest price, in minor units of the reply's currency. */
       price_min?: number;
@@ -305,11 +307,16 @@ export interface Shop {
   collections: {
     /**
      * Every collection of this storefront with its number of products. `parent` makes the tree.
-     * Not paged.
      *
      * `GET /v1/collections`. Any key of the store. Also reads the customer token.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
      */
-    list(options?: CallOptions): Promise<CollectionList>;
+    list(query?: {
+      /** page size, 1 to 100; left out, 100. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<CollectionList>;
     /**
      * One collection. Its products: `products.list?collection=<handle>`.
      *
@@ -772,7 +779,7 @@ export interface Shop {
      * @param id the order.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      * Refuses: `price_changed` (409 Price changed). Show the new amount, then send again with it.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `not_offered` (409 Not offered). This is not available here; choose another way.
@@ -787,12 +794,14 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     cancel(id: string, body: CancelInput, options?: CallOptions): Promise<OrderReply>;
     /**
      * Answers what an order still asks, or names the parcel the shopper sent in.
+     * A need with `missing: ["pd"]` takes the PD alone, as `{"<field>":{"pd":63}}`: what was stored
+     * stays, and is not sent back.
      *
      * `POST /v1/orders/{id}/answers`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
@@ -920,7 +929,7 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      */
     admin_cancel(id: string, body: StaffCancelInput, options?: CallOptions): Promise<StaffOrder>;
     /**
@@ -942,7 +951,7 @@ export interface Shop {
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      */
     mark_paid(id: string, body: MarkPaidInput, options?: CallOptions): Promise<StaffOrder>;
     /**
@@ -1748,10 +1757,10 @@ export interface Shop {
      * Where an old address goes. Ask only when the storefront has no page for the path. A row
      * matches its exact path; a `from_path` ending in `/*` matches every path below it. The exact
      * row wins, then the longer pattern, then the storefront's own row over a shared one. Chains
-     * are followed to their end and the visitor's query is kept.
+     * are followed to their end and the visitor's query is kept. No redirect is not a failure:
+     * the answer is 200 with `to_path` null.
      *
      * `GET /v1/redirects`. Any key of the store. Also reads the customer token.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     resolve(query: {
@@ -1861,7 +1870,7 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     test_submit(id: string, query: {
-      /** `approve` or `decline`. */
+      /** `approve`, `decline` or `other_amount` (takes a penny less than asked). */
       outcome: string;
     }, options?: CallOptions): Promise<Response>;
     /**
@@ -1917,6 +1926,19 @@ export interface Shop {
     }, options?: CallOptions): Promise<Country[]>;
   };
   carts: {
+    /**
+     * Delivery options and totals for a wallet's sheet, priced for a part of an address: for a
+     * cart, or for `lines` bought on their own. Reads only. `status` is `refused`, with a
+     * `reason`, where express payment cannot go on.
+     *
+     * `POST /v1/express_quote`. Any key of the store. Also reads the customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    express_quote(body: ExpressQuoteInput, options?: CallOptions): Promise<ExpressQuote>;
     /**
      * Starts a cart, on the market, currency and language asked for. The reply alone carries
      * `token`: send it as `Cart-Token` from then on. Lines, when sent, are all added or none.
@@ -2308,6 +2330,39 @@ export interface Shop {
      */
     cancel(id: string, options?: CallOptions): Promise<Import>;
   };
+  reports: {
+    /**
+     * Sales from the ledger, by day and market, by market or by product. A sale counts on the day
+     * its order was placed (or charged, when that came later), a credit note on the day it was
+     * written, a refund on the day the money went. An order never placed is left out. Days are of
+     * the store's time zone.
+     *
+     * `GET /v1/admin/reports/sales`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    sales(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** `day` (default), `market` or `product`. */
+      by?: string;
+    }, options?: CallOptions): Promise<SalesReport>;
+    /**
+     * The same report as a CSV file, for a bookkeeper: amounts in major units.
+     *
+     * `GET /v1/admin/reports/sales.csv`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    sales_csv(query?: {
+      /** as above. */
+      from?: string;
+      /** as above. */
+      to?: string;
+      /** as above. */
+      by?: string;
+    }, options?: CallOptions): Promise<Response>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -2346,7 +2401,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     reviews: {"method":"GET","path":"/v1/products/{handle}/reviews","query":true,"tokens":["customer"]},
   },
   collections: {
-    list: {"method":"GET","path":"/v1/collections","tokens":["customer"]},
+    list: {"method":"GET","path":"/v1/collections","query":true,"tokens":["customer"]},
     get: {"method":"GET","path":"/v1/collections/{handle}","tokens":["customer"]},
     admin_list: {"method":"GET","path":"/v1/admin/collections","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/collections/{handle}"},
@@ -2545,6 +2600,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/countries","query":true,"tokens":["customer"]},
   },
   carts: {
+    express_quote: {"method":"POST","path":"/v1/express_quote","body":"json","tokens":["customer"]},
     create: {"method":"POST","path":"/v1/carts","body":"json","query":true,"tokens":["customer"],"idempotent":true},
     get: {"method":"GET","path":"/v1/carts/{id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]]},
     update: {"method":"PATCH","path":"/v1/carts/{id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
@@ -2583,5 +2639,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/imports/{id}"},
     results: {"method":"GET","path":"/v1/admin/imports/{id}/results","query":true},
     cancel: {"method":"POST","path":"/v1/admin/imports/{id}/cancel","idempotent":true},
+  },
+  reports: {
+    sales: {"method":"GET","path":"/v1/admin/reports/sales","query":true},
+    sales_csv: {"method":"GET","path":"/v1/admin/reports/sales.csv","query":true,"response":"raw"},
   },
 };
