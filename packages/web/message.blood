@@ -1,0 +1,60 @@
+/// What the host tells an app. One input is `state`, a newline, then one JSON message.
+namespace web
+
+/// A message and what was true when it was sent.
+pub struct Message {
+    /// `start`, `press`, `submit`, `input`, `change`, `leave`, `toggle`, `reply`, `timer`, `online`,
+    /// `offline`, `tabs`, `back`, `url`,
+    /// `call` or `pay`.
+    pub kind: str,
+    /// Unix milliseconds.
+    pub now: i64,
+    pub online: bool,
+    /// 32 random hex digits, new with every message.
+    pub seed: str,
+    /// All of it, for what only some kinds carry.
+    pub body: std.json.Value,
+}
+
+/// An input the host did not write.
+pub struct Unreadable {}
+
+/// The state (empty at the start) and the message of one input.
+pub fn read(input: str) -> (str, Message) fails { Unreadable } {
+    let cut: u64 = try { input.find("\n")? } catch { std.NotFound { .. } => fail Unreadable {} }
+    let state: str = input[0u64..cut].clone()
+    let rest: str = input[cut + 1u64..input.len()].clone()
+    let body: std.json.Value = try { std.json.Value.parse(rest)? } catch { std.json.Bad { .. } => fail Unreadable {} }
+    let kind: str = part(body, "type")
+    let now: i64 = whole(body, "now")
+    let online: bool = yes(body, "online")
+    let seed: str = part(body, "seed")
+    (state, Message { kind: kind, now: now, online: online, seed: seed, body: move body })
+}
+
+/// A text member; empty when there is none.
+pub fn part(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+/// A number member; 0 when there is none.
+pub fn whole(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) { .Some(x) => x.as_i64() ?? 0i64, .None => 0i64 }
+}
+
+/// A flag member; false when there is none.
+pub fn yes(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) { .Some(x) => x.as_bool() ?? false, .None => false }
+}
+
+/// A member of an object member, for example `of(m.body, "data", "line")`.
+pub fn of(v: std.json.Value, key: str, inner: str) -> str {
+    match v.get_view(key) { .Some(x) => part(x, inner), .None => "" }
+}
+
+/// What the host keeps for this app under `key`, as it is now.
+pub fn Message.kept(m: Message, key: str) -> Option<str> {
+    let .Some(all) = m.body.get_view("kept") else { return .None }
+    let .Some(x) = all.get_view(key) else { return .None }
+    x.as_str()
+}

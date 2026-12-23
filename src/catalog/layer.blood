@@ -270,7 +270,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         try {
             let .Some(id) = shown_product_id(store, front.id, handle)? else { fail missing("product") }
             let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
-            p
+            noted_product(store, front.id, locale, move p)?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -494,4 +494,12 @@ priv fn lookup_product(store: str, handle: str) -> Option<str> needs { sql.Db } 
 
 priv fn lock_store(store: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"select id from store where id = $store for no key update".scalar_opt<str>()?
+}
+
+/// The product with the shop's notes that belong on its page.
+priv fn noted_product(shop: str, front: str, locale: str, move p: Product) -> Product needs { sql.Db } fails { sql.Error } {
+    let facts: store.NoteFacts = store.NoteFacts { configured: p.configurable }
+    if p.intake_required { facts.posts_in = true }
+    p.notes = store.notes_for(store.notes_of(shop, front, locale)?, [cart.types.NotePlace.Product], facts)
+    p
 }

@@ -13,12 +13,37 @@ pub service AdminApi {
     @http.get(path: "/customers")
     fn customers_list(email: Option<str>, search: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Customer> fails { http.Answered }
 
-    /// One customer.
+    /// One customer, with their addresses, companies and past orders.
     ///
     /// Refuses: not_found.
-    /// - `id`: the customer's ID.
+    /// - `id`: the customer's ID or email address.
     @http.get(path: "/customers/{id}")
-    fn customers_get(id: str) -> Customer fails { http.Answered }
+    fn customers_get(id: str) -> CustomerRecord fails { http.Answered }
+
+    /// Makes the customer with this address, or adds to the one there is: for moving in from
+    /// another system. No mail is sent, and nothing the customer has is removed.
+    ///
+    /// Refuses: not_found, invalid_input, conflict.
+    /// - `id`: the customer's email address.
+    @http.put(path: "/customers/{id}")
+    fn customers_put(id: str, input: CustomerPut) -> CustomerRecord fails { http.Answered }
+
+    /// One order from the shop's earlier system.
+    ///
+    /// Refuses: not_found.
+    /// - `source`: the system it came from.
+    /// - `number`: its number there.
+    @http.get(path: "/past_orders/{source}/{number}")
+    fn past_orders_get(source: str, number: str) -> PastOrder fails { http.Answered }
+
+    /// Keeps an order from the shop's earlier system, to read and to order again. It is never in
+    /// the ledger, the stock or the reports.
+    ///
+    /// Refuses: not_found, invalid_input.
+    /// - `source`: the system it came from.
+    /// - `number`: its number there.
+    @http.put(path: "/past_orders/{source}/{number}")
+    fn past_orders_put(source: str, number: str, input: PastOrderPut) -> PastOrder fails { http.Answered }
 
     /// Switches a customer off or on. Off ends every session.
     ///
@@ -71,9 +96,24 @@ pub layer AdminApi.Live: AdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         }
     }
 
-    fn customers_get(id: str) -> Customer fails { http.Answered } {
+    fn customers_get(id: str) -> CustomerRecord fails { http.Answered } {
         let store = kit.need_scope("read")?
-        one(store, id)?
+        record(store, id)?
+    }
+
+    fn customers_put(id: str, input: CustomerPut) -> CustomerRecord fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        put_customer(store, id, input)?
+    }
+
+    fn past_orders_get(source: str, number: str) -> PastOrder fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one_past(store, source, number)?
+    }
+
+    fn past_orders_put(source: str, number: str, input: PastOrderPut) -> PastOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        put_past(store, source, number, input)?
     }
 
     fn customers_update(id: str, input: CustomerChange) -> Customer fails { http.Answered } {

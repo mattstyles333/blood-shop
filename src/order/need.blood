@@ -27,6 +27,42 @@ pub fn need_status(row_status: str, read_there: bool) -> cart.types.NeedStatus {
     if read_there { cart.types.NeedStatus.WithUs } else { cart.types.NeedStatus.Open }
 }
 
+/// The step as the answers already given leave it, as the form in the lens builder asks it: no
+/// field or option the line was sold with as hidden, and no field a choice step did not call for.
+/// `private` are steps whose answers cannot be read here: what they call for stays.
+pub fn cut_to(
+    step: engine.configure.ResolvedStep, hidden_fields: Vec<str>, hidden_options: Vec<str>, answers: std.json.Value,
+    private: Vec<str>,
+) -> engine.configure.ResolvedStep {
+    let cut: engine.configure.ResolvedStep = step.clone()
+    let fields: Vec<engine.configure.ResolvedField> = []
+    for field in step.fields {
+        if hidden_fields.contains("${step.id}.${field.id}") { continue }
+        if field.asked_by is .Some(by) && !private.contains(by.step) && !picks(answers, by.step, by.options) { continue }
+        fields.push(field.clone())
+    }
+    cut.fields = move fields
+    let options: Vec<engine.configure.ResolvedOption> = []
+    for option in step.options {
+        if !hidden_options.contains("${step.id}.${option.id}") { options.push(option.clone()) }
+    }
+    cut.options = move options
+    cut
+}
+
+/// Whether the answer to `step`, one option id or a list of them, holds one of `options`.
+priv fn picks(answers: std.json.Value, step: str, options: Vec<str>) -> bool {
+    let .Some(found) = answers.get_view(step) else { return false }
+    let given: std.json.Value = found.to_owned()
+    if given.as_str_view() is .Some(one) { return options.contains(one.to_owned()) }
+    if !given.is_array() { return false }
+    for i in 0..given.len() {
+        let item: std.json.Value = try { given.at(i)? } catch { std.NotFound { .. } => std.json.Value.Null }
+        if item.as_str_view() is .Some(one) && options.contains(one.to_owned()) { return true }
+    }
+    false
+}
+
 priv fn need_code(input: Option<engine.configure.ResolvedStep>) -> str {
     let .Some(step) = input else { return "answer_needed" }
     if step.kind is engine.configure.StepKind.File { "file_needed" } else { "answer_needed" }

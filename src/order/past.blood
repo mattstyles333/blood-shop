@@ -1,0 +1,93 @@
+/// The orders a shopper made in the shop's earlier system: to read and to order again.
+namespace order
+
+priv fn my_email(store: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let customer = kit.need_customer()?
+    try { sql"select coalesce(email::text, '') from customer where store_id = $store and id = $customer".scalar<str>()? } catch { e => fail kit.db_error(e) }
+}
+
+/// A past order in the shape of an order view: what is known of it, and no more.
+priv fn past_view(old: people.PastOrder, market: str, locale: str) -> cart.types.Order {
+    let lines: Vec<cart.types.Line> = []
+    for i in 0u64..old.lines.len() {
+        let line = old.lines[i].clone()
+        lines.push(cart.types.Line {
+            id: "${old.id}-${i + 1u64}", sku: line.sku.clone(), title: line.title.clone(), quantity: line.quantity,
+            total: match line.total {
+                .Some(amount) => .Some(kit.money(amount, old.currency, locale)),
+                .None => .None,
+            },
+        })
+    }
+    let gone: bool = old.status == "cancelled" || old.status == "refunded"
+    cart.types.Order {
+        id: old.id.clone(), number: .Some(old.number.clone()),
+        status: if gone { cart.types.OrderStatus.Cancelled } else { cart.types.OrderStatus.Completed },
+        payment_status: if old.status == "refunded" { cart.types.OrderPaymentStatus.Refunded } else if gone { cart.types.OrderPaymentStatus.Unpaid } else { cart.types.OrderPaymentStatus.Paid },
+        fulfilment_status: if gone { cart.types.FulfilmentStatus.Unfulfilled } else { cart.types.FulfilmentStatus.Delivered },
+        being_checked: false, created_at: old.placed_at.clone(), placed_at: .Some(old.placed_at.clone()),
+        market: market.clone(), currency: old.currency.clone(), locale: locale.clone(), email: old.email.clone(), lines,
+        totals: cart.types.Totals { total: .Some(kit.money(old.total, old.currency, locale)) },
+        tax_included: true, prices_hidden: false, tax_estimated: false, tax_exempt: false, total_is_partial: false, duties_unpaid: false,
+    }
+}
+
+/// A page of the signed-in shopper's past orders, newest first.
+pub fn my_past_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let email = my_email(store)?
+    let size = kit.page_limit(limit)
+    let after = kit.cursor_key(cursor)?
+    let market = kit.need_market(.None, .None)?
+    let locale: str = kit.Ctx.locale()
+    let q: str = (sought.q ?? "").trim().clone()
+    let from: str = (sought.from ?? "").clone()
+    let to: str = (sought.to ?? "").clone()
+    try {
+        let faults: Vec<engine.ProblemField> = []
+        for (name, day) in [("from", from.clone()), ("to", to.clone())] {
+            if day.len() > 0u64 && !is_day(day)? { faults.push(kit.field_error(name, "invalid", "A day as 2026-03-01.")) }
+        }
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let rows = people.past_orders_of(store, email, q, from, to, kit.Ctx.zone(), after, size + 1u64)?
+        let page = kit.page(move rows, size, |o: people.PastOrder| "${o.placed_at} ${o.id}")
+        let data: Vec<cart.types.Order> = []
+        for old in page.data { data.push(past_view(old, market.code, locale)) }
+        kit.List { data, page: page.page.clone() }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// `orders.reorder` of a past order: a new cart with the lines whose SKU can still be bought.
+pub fn reorder_past(id: str) -> Reordered needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let email = my_email(store)?
+    let found: Option<people.PastOrder> = try { people.past_order_of(store, id, email)? } catch { e => fail kit.db_error(e) }
+    let .Some(old) = found else { fail kit.not_found() }
+    let repeat = kit.replay()
+    let made: str = match repeat {
+        .Some(cart_id) => cart_id.clone(),
+        .None => cart.create(cart.CartCreate {})?,
+    }
+    let skipped: Vec<SkippedLine> = []
+    let inputs: Vec<cart.CartLineInput> = []
+    let asked: Vec<(str, str)> = []
+    for i in 0u64..old.lines.len() {
+        let line = old.lines[i].clone()
+        let line_id: str = "${old.id}-${i + 1u64}"
+        let .Some(sku) = line.sku else {
+            skipped.push(SkippedLine { line_id, title: line.title.clone(), code: "unknown", message: "Nothing with this can be bought here." })
+            continue
+        }
+        inputs.push(cart.CartLineInput { sku: .Some(sku.clone()), quantity: line.quantity })
+        asked.push((line_id, line.title.clone()))
+    }
+    for u in cart.refill(made, inputs, repeat is .None)? {
+        let (line_id, title) = asked[u.at].clone()
+        skipped.push(SkippedLine { line_id, title, code: u.code.clone(), message: u.message.clone() })
+    }
+    kit.Ctx.made(made)
+    Reordered { cart: cart.view_of(made, .None)?, token: kit.holder_token(kit.Holder.Cart, made)?, skipped }
+}

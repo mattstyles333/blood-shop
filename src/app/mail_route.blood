@@ -50,12 +50,14 @@ priv fn for_mail_page(req: http.Request, secret: str) -> Done needs { sql.Db, pa
     Done { res, store: "" }
 }
 
-/// Opens the basket as `carts.checkout_link` does, with a code made on this press.
+/// Opens the basket as `carts.checkout_link` does, with a code made on this press. Only while it
+/// is still of who got the mail: a mistyped address, once corrected, opens nothing.
 priv fn back_to_cart(secret: str, message: str, public_url: str) -> http.Response needs { sql.Db } fails { sql.Error } {
     let found = sql"select c.store_id, c.storefront_id, c.id as cart_id, coalesce(f.urls[1], '') as url
         from message m join cart c on c.store_id = m.store_id and c.id = m.subject_id and c.status = 'open' and c.expires_at > now()
         join storefront f on f.store_id = c.store_id and f.id = c.storefront_id
-        where m.id = $message and m.kind = 'cart_reminder'".query_opt<MailedCart>()?
+        left join customer u on u.store_id = c.store_id and u.id = c.customer_id
+        where coalesce(c.email, u.email) = m.to_email and m.id = $message and m.kind = 'cart_reminder'".query_opt<MailedCart>()?
     let .Some(c) = found else { return mail_page(410u16, "<h1>This basket is gone</h1><p>It may already be ordered.</p>") }
     let shop: str = without_slash(c.url.clone())
     let target: str = match checkout.link(c.store_id, c.storefront_id, c.cart_id, "", "", public_url)? {

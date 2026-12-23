@@ -32,3 +32,23 @@ CREATE TABLE mail_stop (
 
 -- One reminder a basket, one review request an order.
 CREATE UNIQUE INDEX message_once_idx ON message (store_id, kind, subject_id) WHERE kind IN ('cart_reminder', 'review_request');
+
+-- Whether `address` agrees to marketing mail about a basket or order made at `made`, with the box
+-- `ticked` or not. The newer choice wins, and a press of unsubscribe since then is a no, for a
+-- guest too. PL/pgSQL: `customer.consented_at` comes with a later migration.
+CREATE FUNCTION mail_consents(shop text, address citext, ticked boolean, made timestamptz) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    chosen boolean;
+    chosen_at timestamptz;
+BEGIN
+    IF EXISTS (SELECT 1 FROM mail_stop x WHERE x.store_id = shop AND x.email_hash = digest(lower(address::text), 'sha256')
+            AND x.created_at >= made) THEN
+        RETURN false;
+    END IF;
+    SELECT c.marketing_consent, c.consented_at INTO chosen, chosen_at FROM customer c
+        WHERE c.store_id = shop AND c.email = address AND c.status = 'active';
+    IF chosen_at >= made THEN
+        RETURN chosen;
+    END IF;
+    RETURN ticked OR coalesce(chosen, false);
+END $$;

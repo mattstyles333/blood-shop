@@ -1,0 +1,51 @@
+/// The server's refusals (RFC 9457), in its own words.
+namespace admin
+
+@derive(std.Json)
+pub struct FieldProblem {
+    pub path: str = "",
+    pub code: str = "",
+    pub message: str = "",
+}
+
+@derive(std.Json)
+pub struct Problem {
+    pub code: str = "",
+    pub detail: str = "",
+    pub title: str = "",
+    pub fix: str = "",
+    pub fields: Vec<FieldProblem> = [],
+}
+
+pub fn problem_of(status: i64, body: str) -> Problem {
+    let p: Problem = try { std.json.decode(body)? } catch { std.json.Bad { .. } => Problem {} }
+    if p.detail.is_empty() {
+        p.detail = if status == 0i64 { "The server did not answer." } else if !p.title.is_empty() { p.title.clone() } else { "The server answered $status." }
+        if status == 0i64 { p.fix = "Check the connection, then try again. A repeated action is not done twice." }
+    }
+    p
+}
+
+/// The refusal above a form's button. What belongs to one of `fields` is shown there instead.
+pub fn refusal(p: Problem, fields: Vec<str>) -> cart.html.Html {
+    let items: Vec<cart.html.Html> = []
+    for i in 0u64..p.fields.len() {
+        let f = p.fields[i].path.clone()
+        if !fields.contains(f) {
+            let name: str = if p.fields[i].path.is_empty() { p.fields[i].code.clone() } else { p.fields[i].path.clone() }
+            items.push(el("li", [], [tag("code", name), t(" "), t(plain(p.fields[i].message))]))
+        }
+    }
+    let kids: Vec<cart.html.Html> = [tag("strong", plain(p.detail))]
+    if !p.fix.is_empty() { kids.push(tag("p", plain(p.fix))) }
+    if !items.is_empty() { kids.push(el("ul", [], items)) }
+    el("div", [cls("problem"), a_("role", "alert")], kids)
+}
+
+/// What the server said of one field, empty when it said nothing.
+pub fn at_field(p: Problem, path: str) -> str {
+    for i in 0u64..p.fields.len() {
+        if p.fields[i].path == path { return plain(p.fields[i].message) }
+    }
+    ""
+}

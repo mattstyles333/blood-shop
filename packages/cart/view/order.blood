@@ -39,7 +39,7 @@ priv fn order_sums(o: cart.types.Order) -> Sums {
         }
     }
     let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
-    Sums { totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
+    Sums { totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, words: o.tax_words.clone(), tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
 }
 
 priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
@@ -318,6 +318,7 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     if test_choice(lang, o.payment_methods.clone()) is .Some(choice) { inside.push(choice) }
     inside.push(button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }))
     out.push(form(post, "", inside))
+    for said in withheld(o.withheld_methods.clone()) { out.push(said.clone()) }
     out
 }
 
@@ -408,6 +409,8 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
     let title: str = cart.words.filled(lang, .OrderH, [("n", o.number.clone() ?? "")])
     let body: Vec<cart.html.Html> = [order_errors(lang, o.clone(), v.refusal.clone())]
+    body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Pay))
+    body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Order))
     if o.prices_hidden { body.push(gate(lang, site)) }
     if o.being_checked {
         body.push(notice(.Warn, .Some(cart.words.word(lang, .CheckPayH)), [para(cart.words.word(lang, .CheckMsg)), para(cart.words.word(lang, .CheckDont))]))
@@ -504,6 +507,7 @@ priv fn accept_form(lang: cart.words.Lang, site: Site, v: QuoteView, s: Sums) ->
     let sends: Option<(str, str)> = if code.is_empty() { .None } else { Option<(str, str)>.Some(("payment_method", code)) }
     let inside: Vec<cart.html.Html> = [recap(lang, s), button(Button { label: cart.words.word(lang, .QuoteAccept), sends: sends })]
     if account && page_code is .Some(way) { inside.push(button(Button { label: cart.words.word(lang, .PayNow), look: .Text, sends: .Some(("payment_method", way.clone())) })) }
+    for said in withheld(q.withheld_methods.clone()) { inside.push(said.clone()) }
     form(accept, "", inside)
 }
 
@@ -511,7 +515,7 @@ priv fn accept_form(lang: cart.words.Lang, site: Site, v: QuoteView, s: Sums) ->
 pub fn quote_page(lang: cart.words.Lang, site: Site, v: QuoteView) -> str {
     let q: cart.types.Quote = v.quote.clone()
     let why: Unpriced = if q.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
-    let s: Sums = Sums { totals: q.totals.clone(), tax_included: q.tax_included, tax_estimated: q.tax_estimated, duties_unpaid: q.duties_unpaid, partial: q.total_is_partial, why: why, settle: if q.status == .Offered { Settle.Due } else { Settle.Stated }, locale: q.locale.clone() }
+    let s: Sums = Sums { totals: q.totals.clone(), tax_included: q.tax_included, words: q.tax_words.clone(), tax_estimated: q.tax_estimated, duties_unpaid: q.duties_unpaid, partial: q.total_is_partial, why: why, settle: if q.status == .Offered { Settle.Due } else { Settle.Stated }, locale: q.locale.clone() }
     let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
     if q.message is .Some(m) { body.push(para(m)) }
     if q.prices_hidden { body.push(gate(lang, site)) }

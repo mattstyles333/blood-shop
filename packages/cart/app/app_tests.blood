@@ -1,0 +1,55 @@
+/// The calls of the page's `shop.cart` that answer.
+namespace cart.app
+
+fn told(state: str, message: str) -> (str, str) {
+    let out: str = try {
+        let (_, m) = web.read("\n$message")?
+        update(state, m)
+    } catch { web.Unreadable { .. } => "\n" }
+    let lines: Vec<str> = out.split("\n")
+    (lines[0u64].clone(), lines[1u64].clone())
+}
+
+fn started(kept: str) -> str {
+    let (state, _) = told("", "{\"type\":\"start\",\"now\":1,\"online\":true,\"seed\":\"00000000000000000000000000000000\",\"kept\":$kept,\"url\":\"https://shop.test/\",\"start\":{\"api\":\"https://api.test\",\"key\":\"pk_1\"}}")
+    state
+}
+
+fn call(state: str, name: str, args: str, kept: str) -> (str, str) {
+    told(state, "{\"type\":\"call\",\"name\":\"$name\",\"args\":$args,\"now\":2,\"online\":true,\"seed\":\"11111111111111111111111111111111\",\"kept\":$kept}")
+}
+
+test "token() makes an empty basket when there is none, and answers with it" {
+    let (state, work) = call(started("{}"), "token", "[7]", "{}")
+    assert work.contains("[\"fetch\",\"new\",\"POST\",\"https://api.test/v1/carts\"")
+    assert !work.contains("answered")
+    let (_, after) = told(state, "{\"type\":\"reply\",\"id\":\"new\",\"status\":201,\"body\":\"{\\\"id\\\":\\\"cart_1\\\",\\\"token\\\":\\\"t1\\\"}\",\"now\":3,\"online\":true,\"seed\":\"22222222222222222222222222222222\",\"kept\":{}}")
+    assert after.contains("[\"keep\",\"id\",\"cart_1\"]")
+    assert after.contains("[\"emit\",\"answered\",{\"n\":7,\"value\":{\"id\":\"cart_1\",\"token\":\"t1\"}}]")
+}
+
+test "token() answers at once with the basket there is" {
+    let kept: str = "{\"id\":\"cart_1\",\"token\":\"t1\"}"
+    let (_, work) = call(started(kept), "token", "[1]", kept)
+    assert work.contains("{\"n\":1,\"value\":{\"id\":\"cart_1\",\"token\":\"t1\"}}")
+    assert !work.contains("\"new\"")
+}
+
+test "use() takes a basket over and tells the other tabs" {
+    let (_, work) = call(started("{}"), "use", "[{\"id\":\"cart_2\",\"token\":\"t2\"},false,3]", "{}")
+    assert work.contains("[\"keep\",\"token\",\"t2\"]")
+    assert work.contains("[\"tell\",\"changed\"]")
+    assert work.contains("{\"n\":3,\"value\":{\"shown\":\"given\",\"id\":\"cart_2\"}}")
+}
+
+test "use() keeps a basket whose lines are not read yet or not saved" {
+    let (state, _) = call(started("{}"), "add", "[{\"sku\":\"A\"}]", "{}")
+    let (_, work) = call(state, "use", "[{\"id\":\"cart_2\",\"token\":\"t2\"},false,4]", "{\"id\":\"cart_1\",\"token\":\"t1\"}")
+    assert work.contains("{\"n\":4,\"value\":{\"shown\":\"present\",\"id\":\"cart_1\"}}")
+}
+
+test "what the script before kept of a campaign is still sent" {
+    let (came, _) = arrived("https://a.test/", "{\"attribution\":{\"utm_source\":\"post\"},\"at\":5}", 6i64)
+    let body: str = create_body(came, "", "", "{}")
+    assert body.contains("\"utm_source\":\"post\"")
+}

@@ -21,7 +21,11 @@ pub fn stop(message: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert into mail_stop (store_id, email_hash, kind)
         select store_id, digest(lower(to_email::text), 'sha256'), kind from message
         where id = $message and to_email is not null and kind in ('cart_reminder', 'review_request', 'back_in_stock')
-        on conflict do nothing".exec()?
+        on conflict on constraint mail_stop_pkey do update set created_at = now()".exec()?
+    // A dated no, so that nothing older, an import among it, switches marketing on again.
+    let _ = sql"update customer c set marketing_consent = false, consented_at = now(), updated_at = now() from message m
+        where m.id = $message and m.kind in ('cart_reminder', 'review_request', 'back_in_stock')
+            and c.store_id = m.store_id and c.email = m.to_email::citext".exec()?
 }
 
 /// Queues what is due, of every store that turned it on. Returns the mails queued.
@@ -41,8 +45,8 @@ priv fn queue_cart_reminders() -> i64 needs { sql.Db } fails { sql.Error } {
         where c.status = 'open' and c.order_id is null and c.expires_at > now() and coalesce(c.email, u.email) is not null
             and c.updated_at <= now() - make_interval(hours => (s.settings->'mail'->'cart_reminder'->>'after_hours')::int)
             and c.updated_at > now() - make_interval(hours => (s.settings->'mail'->'cart_reminder'->>'after_hours')::int + ${LATE_HOURS}::int)
-            and (c.marketing_consent or exists (select 1 from customer m where m.store_id = c.store_id
-                and m.email = coalesce(c.email, u.email) and m.marketing_consent and m.status = 'active'))
+            and mail_consents(c.store_id, coalesce(c.email, u.email)::citext, c.marketing_consent, c.created_at)
+            and not exists (select 1 from message m where m.store_id = c.store_id and m.kind = 'cart_reminder' and m.subject_id = c.id)
             and exists (select 1 from cart_line l where l.store_id = c.store_id and l.cart_id = c.id)
             and not exists (select 1 from orders o where o.store_id = c.store_id and o.email = coalesce(c.email, u.email)
                 and o.created_at >= c.created_at)
@@ -61,6 +65,7 @@ priv fn queue_review_requests() -> i64 needs { sql.Db } fails { sql.Error } {
         join store s on s.id = o.store_id and s.settings->'mail'->'review_request'->>'enabled' = 'true'
         join lateral (select max(p.delivered_at) as at from shipment p where p.store_id = o.store_id and p.order_id = o.id) d on true
         where o.fulfilment_status = 'delivered' and o.status <> 'cancelled' and o.email <> ''
+            and mail_consents(o.store_id, o.email::citext, o.marketing_consent, o.created_at)
             and d.at <= now() - make_interval(days => (s.settings->'mail'->'review_request'->>'after_days')::int)
             and d.at > now() - make_interval(days => (s.settings->'mail'->'review_request'->>'after_days')::int,
                 hours => ${LATE_HOURS}::int)
