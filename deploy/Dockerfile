@@ -25,7 +25,8 @@ COPY src src
 RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
     && echo "deb https://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends brotli clang-23 lld-23 esbuild
-COPY tools/engine.sh tools/engine-build.sh tools/cart-js.sh tools/
+COPY tools/engine.sh tools/engine-build.sh tools/cart-js.sh tools/admin.sh tools/
+COPY admin admin
 COPY sdk/src sdk/src
 RUN ESBUILD=esbuild BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
 RUN /opt/blood/blood build shop.main -o /out/bloodshop
