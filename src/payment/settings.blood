@@ -12,6 +12,11 @@ pub struct Settings {
     /// not set. Never logged.
     pub stripe_key: str = "",
     pub revolut_key: str = "",
+    /// `REVOLUT_WEBHOOK_SECRET`; empty refuses every Revolut webhook. Never logged.
+    pub revolut_webhook_secret: str = "",
+    /// `REVOLUT_API_BASE`: where requests go instead of Revolut's own address, such as the stack's
+    /// outgoing proxy. Empty for Revolut itself.
+    pub revolut_url: str = "",
 }
 
 /// Whether any key of a provider that moves real money is on this server.
@@ -34,8 +39,11 @@ pub fn load_settings() -> Settings needs { std.sys.Env } fails { BadSettings } {
         _ => fail BadSettings { why: "PAYMENTS_PROOF must be true or false" },
     }
     if proof && mode != .Off { fail BadSettings { why: "PAYMENTS_PROOF is allowed only with PAYMENTS_MODE=off" } }
+    let revolut_url: str = std.sys.Env.var("REVOLUT_API_BASE") ?? ""
     Settings {
         mode,
+        revolut_url,
+        revolut_webhook_secret: std.sys.Env.var("REVOLUT_WEBHOOK_SECRET") ?? "",
         proof,
         public_url: std.sys.Env.var("PUBLIC_URL") ?? "",
         stripe_key: std.sys.Env.var("STRIPE_SECRET_KEY") ?? "",
@@ -64,12 +72,15 @@ pub service Desk {
     /// Takes a place to wait in. False when as many wait as may.
     fn enter() -> bool
     fn leave()
+    /// One request to the provider; `.None` when nothing answered.
+    fn send(call: WireCall) -> Option<WireReply>
 }
 
-pub layer Counter(settings_now: Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, limit: u64): Desk {
+pub layer Counter(settings_now: Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, limit: u64): Desk needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     defer close_waiting(move waiting)
 
     fn settings() -> Settings { settings_now.clone() }
+    fn send(call: WireCall) -> Option<WireReply> { send_wire(settings_now.clone(), call) }
     fn enter() -> bool {
         std.sync.Shared.with_mutex(waiting, |mut held: u64| -> bool {
             if held >= limit { return false }
