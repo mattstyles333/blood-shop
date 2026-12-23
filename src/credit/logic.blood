@@ -1,0 +1,42 @@
+/// Rules of store credit: values in, values out.
+namespace credit
+
+/// The most one admin change may move, in minor units. Far above any real one, and far below
+/// what could overflow a balance.
+pub const MOST: i64 = 1000000000000
+
+priv fn currency_code(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len != 3u64 { return false }
+    for i in 0u64..bytes.len {
+        if bytes[i] < 'A' || bytes[i] > 'Z' { return false }
+    }
+    true
+}
+
+/// Every refused field of an admin change.
+pub fn change_faults(input: StoreCreditInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if !currency_code(input.currency) {
+        faults.push(kit.field_error("currency", "invalid", "Use a three letter ISO 4217 code."))
+    }
+    if input.amount == 0 || input.amount > MOST || input.amount < 0 - MOST {
+        faults.push(kit.field_error("amount", "invalid", "Use minor units, not 0: positive gives, negative removes."))
+    }
+    if input.reason.len() == 0u64 || input.reason.len() > 500u64 {
+        faults.push(kit.field_error("reason", "required", "Say why, in up to 500 bytes."))
+    }
+    faults
+}
+
+/// Whether `amount` may be taken from `limit`: a balance, or what a payment still holds.
+pub fn fits(amount: i64, limit: i64) -> bool {
+    amount > 0 && amount <= limit
+}
+
+/// The `credit_note` to write with one part of a refund: its amount less any overpayment, which is
+/// money held above what is charged. `owed` is read before that part's `refund` entry.
+pub fn note_due(owed: i64, amount: i64) -> i64 {
+    let over: i64 = if owed < 0 { 0 - owed } else { 0 }
+    if over >= amount { 0 } else { amount - over }
+}

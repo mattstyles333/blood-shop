@@ -1,0 +1,52 @@
+/// Every sentence the engine puts into a result has words in the other shopper languages.
+namespace engine.configure.tests
+
+/// What a shopper would read in English: every message and file value of `c` that `source`, the
+/// document as staff wrote it, does not hold and `engine.words` does not translate.
+fn unsaid(c: engine.Configuration, doc: engine.configure.Doc, source: str) -> str {
+    let shown: Vec<str> = []
+    for p in c.problems {
+        if !source.contains(p.message) && p.message != "Not offered." { shown.push(p.message.clone()) }
+    }
+    for row in c.summary {
+        let is_file: bool = false
+        for step in doc.steps {
+            if step.id == row.step && step.kind == .File { is_file = true }
+        }
+        if is_file && row.value is .Some(value) { shown.push(value.clone()) }
+    }
+    let out: str = ""
+    for message in shown {
+        if engine.words.say("fr", message) == message || engine.words.say("de", message) == message { out.push("[$message]") }
+    }
+    out
+}
+
+/// One random configuration under random limits and facts.
+fn untranslated(mut g: std.Tape, source: str, doc: engine.configure.Doc) -> str {
+    let parts: Vec<str> = []
+    for step in doc.steps {
+        if g.pick(6) == 0 { continue }
+        parts.push("\"${step.id}\":${answer(mut g, step)}")
+    }
+    let limits: engine.ConfiguratorLimits = engine.ConfiguratorLimits.new()
+    let step = doc.steps[g.pick(doc.steps.len())].clone()
+    if g.pick(4) == 0 { limits.unavailable_steps.insert(step.id.clone(), "Not offered.") }
+    if g.pick(4) == 0 && step.options.len() > 0u64 { limits.removed_options.insert(step.id.clone(), [step.options[0].id.clone()]) }
+    let f: engine.ProductFacts = facts(pick(mut g, ["GBP", "GBP", "JPY"]), if g.pick(10) == 0 { -5 } else { 100 }, g.pick(3).to_u32())
+    if g.pick(10) == 0 { f.base = .None }
+    let c: engine.Configuration = engine.configure.configure(doc, limits, f, engine.PriceMap.new(), json_of("{${std.text.join(parts, ",")}}"))
+    unsaid(c, doc, source)
+}
+
+test "no random result shows a French or German shopper an English sentence of the engine's" {
+    let sources: Vec<str> = [KEEPSAKE, EYEWEAR, REGLAZING, TRADE]
+    for source in sources {
+        let doc = doc_of(source)
+        verify.property(seed: 20261223, trials: 400) { mut t =>
+            let bad: str = untranslated(mut t, source, doc)
+            if !bad.is_empty() { let _ = dbg(bad.clone()) }
+            bad.is_empty()
+        }
+    }
+}

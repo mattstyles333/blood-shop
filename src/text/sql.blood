@@ -196,19 +196,11 @@ priv fn entries(store: str, locale: str, forms: str) -> sql.Query {
     """
 }
 
-/// Postgres guesses that the sources are huge and spends seconds compiling the query
-/// (3.5 s against 25 ms for a handful of rows), so the transaction around it says not to. Outside
-/// a transaction this does nothing: every caller is in one.
-priv fn no_jit() needs { sql.Db } fails { sql.Error } {
-    let _ = sql"set local jit = off".exec()?
-}
-
 /// Up to `limit` texts after the cursor `after`. An empty `status` means missing and stale; an
 /// empty `kind` every kind.
 priv fn entries_after(store: str, locale: str, status: str, kind: str, after: str, limit: u64) -> Vec<EntryRow> needs { sql.Db } fails { sql.Error } {
     let entry = entries(store, locale, forms_of(store)?)
     let take = limit.to_i64()
-    no_jit()?
     sql"""
     select * from ($entry) e
     where sort > $after and ($kind = '' or kind = $kind)
@@ -220,7 +212,6 @@ priv fn entries_after(store: str, locale: str, status: str, kind: str, after: st
 /// Every text of one resource; none when there is no such resource.
 priv fn entries_of(store: str, locale: str, kind: str, key: str, storefront: str) -> Vec<EntryRow> needs { sql.Db } fails { sql.Error } {
     let entry = entries(store, locale, forms_of(store)?)
-    no_jit()?
     sql"select * from ($entry) e where kind = $kind and storefront = $storefront
         -- A discount's key is citext.
         and case when $kind = 'discount' then lower(key) = lower($key) else key = $key end
