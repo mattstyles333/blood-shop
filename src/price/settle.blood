@@ -4,6 +4,8 @@ namespace price
 
 /// How many products are worked out per round.
 priv const BATCH: i64 = 500
+/// The background job takes fewer: it holds the store's lock for its batch, and writers wait for it.
+priv const JOB_BATCH: i64 = 100
 
 /// Take this first in a transaction that writes anything a price depends on (a product, variant,
 /// configurator, currency): it keeps two such writers from blocking each other.
@@ -57,7 +59,7 @@ pub fn settle_pending() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error
         // Another server, or a request, is on this store: leave it to them.
         let free = sql"select pg_try_advisory_xact_lock(hashtextextended('price:' || $store, 0))".scalar<bool>()?
         if free {
-            let ids = take_marks(store, BATCH)?
+            let ids = take_marks(store, JOB_BATCH)?
             worked = ids.len()
             if worked > 0u64 { store_from(store, ids)? }
         }

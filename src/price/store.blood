@@ -17,9 +17,9 @@ pub fn lock_prices(store: str) needs { sql.Db } fails { sql.Error } {
 /// what a writer committed before its mark could be taken is seen; a mark another writer holds is
 /// left for later.
 pub fn take_marks(store: str, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let text = sql"with taken as (delete from price_stale where store_id = $store and product_id in
-            (select product_id from price_stale where store_id = $store and retry_at <= now()
-                order by product_id limit $limit for update skip locked)
+    let text = sql"with taken as (delete from price_stale where store_id = $store and product_id = any(array(
+            select product_id from price_stale where store_id = $store and retry_at <= now()
+                order by product_id limit $limit for update skip locked))
             returning product_id)
         select coalesce(json_agg(product_id), '[]')::text from taken".scalar<str>()?
     decoded<Vec<str>>(text)?
@@ -167,7 +167,7 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Std
                 coalesce((select json_agg(price_attributes(p.attributes, v.attributes)::text order by v.position, v.id) from variant v
                     where p.requires_configuration and v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'),
                     '[]') as attributes
-            from product p where p.store_id = $store and p.id in (select jsonb_array_elements_text(${ids}::jsonb))
+            from product p where p.store_id = $store and p.id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))
         ) x".scalar<str>()?)?
     let sources: Vec<SourceRead> = decoded(sql"select coalesce(json_agg(x order by x.list, x.item, x.min_quantity), '[]')::text from (
             select l.market_id, v.product_id, l.id as list_id,
@@ -177,7 +177,7 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Std
             from variant v
             join price p on p.store_id = v.store_id and p.variant_id = v.id
             join price_list l on l.store_id = p.store_id and l.id = p.price_list_id and l.status = 'active'
-            where v.store_id = $store and v.status = 'active' and v.product_id in (select jsonb_array_elements_text(${ids}::jsonb))
+            where v.store_id = $store and v.status = 'active' and v.product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))
                 and (l.ends_at is null or l.ends_at > now())
         ) x".scalar<str>()?)?
     let configurators: Vec<str> = []
@@ -188,7 +188,7 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Std
     let documents: Vec<DocumentRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
             select g.id, d.doc::text as doc from configurator g
             join configurator_version d on d.store_id = g.store_id and d.configurator_id = g.id and d.version = g.live_version
-            where g.store_id = $store and g.id in (select jsonb_array_elements_text(${wanted}::jsonb))
+            where g.store_id = $store and g.id = any(array(select jsonb_array_elements_text(${wanted}::jsonb)))
         ) x".scalar<str>()?)?
     let settings: Vec<ConfigRead> = decoded(sql"select coalesce(json_agg(x order by x.list, x.item, x.currency), '[]')::text from (
             select l.market_id, p.configurator_id, l.id as list_id,
@@ -197,7 +197,7 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Std
                 p.amount, p.on_request
             from config_price p
             join price_list l on l.store_id = p.store_id and l.id = p.price_list_id and l.status = 'active'
-            where p.store_id = $store and p.configurator_id in (select jsonb_array_elements_text(${wanted}::jsonb))
+            where p.store_id = $store and p.configurator_id = any(array(select jsonb_array_elements_text(${wanted}::jsonb)))
                 and (l.ends_at is null or l.ends_at > now())
         ) x".scalar<str>()?)?
     let books: Vec<BookRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
