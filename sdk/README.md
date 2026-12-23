@@ -18,53 +18,13 @@ cd ../my-app && npm install ../bloodshop/sdk/bloodshop-sdk-0.1.0.tgz
 <!-- quickstart -->
 ```ts
 import { createShop, webStorage } from "@bloodshop/sdk";
-import { createEngine } from "@bloodshop/sdk/engine";
 
-const url = "https://shop.example.com";
-const key = "pk_…";
-const storage = webStorage(localStorage);
-const shop = createShop({ url, key, storage });
-const store = await shop.store.get();
-
-// The server's own pricing, run in the page. `store.engine` is null on a server without it.
-const engine = createEngine({ url, key, storage, engine: store.engine });
-
-// A product's configurator: one choice, the gold one costing 15.00 more than the base 49.00.
-const configured = (await engine.configure({
-  handle: "ring",
-  market: "gb",
-  quantity: 1,
-  currency: "GBP",
-  locale: "en-GB",
-  base: 4900,
-  answers: { colour: "gold" },
-  attributes: {},
-  files: {},
-  prices: {},
-  doc: JSON.stringify({
-    steps: [
-      {
-        id: "colour",
-        label: "Colour",
-        kind: "choice",
-        required: true,
-        options: [
-          { id: "black", label: "Black" },
-          { id: "gold", label: "Gold", price: { GBP: 1500 } },
-        ],
-      },
-    ],
-  }),
-})) as { line_total: { amount: number; currency: string } };
-
-const { amount, currency } = configured.line_total;
-document.body.textContent = `${store.name}: ${await engine.money(amount, currency, "en-GB")}`;
+const shop = createShop({ url: "https://shop.example.com", key: "pk_…", storage: webStorage(localStorage) });
+const { data } = await shop.products.list();
+document.body.textContent = data.map((p) => `${p.title}: ${p.price.unit?.display ?? ""}`).join(", ");
 ```
 
-The document is written by hand here to keep the example short; the server serves a product's own at
-`GET /v1/products/{handle}/configurator`, and prices it at `POST /v1/products/{handle}/configure`.
-`engine.totals(cart)` previews a cart the same way, and
-`engine.ready("cart")` loads that file while the page is idle.
+Every amount comes from the server, with the text to show in `display`.
 
 ## The client
 
