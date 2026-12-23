@@ -4,6 +4,9 @@
  * `'wasm-unsafe-eval'`, a browser without SIMD, a trap, no memory) the same calls answer from the
  * server. A number worked out here is a preview and never goes into an order.
  *
+ * There are two files, each loaded on its own and only when first asked for: `cart` (totals and
+ * `money`) and `configure` (a product's options and their prices). One failing leaves the other.
+ *
  * ```ts
  * import { createShop, webStorage } from "@bloodshop/sdk";
  * import { createEngine } from "@bloodshop/sdk/engine";
@@ -13,6 +16,8 @@
  * const engine = createEngine({ url, key, storage, engine: store.engine });
  * const cart = await shop.carts.get(id, { include: "pricing" });
  * const preview = await engine.totals(cart);
+ * // When the page is idle, so the first change in the cart is already priced here:
+ * requestIdleCallback(() => void engine.ready("cart"));
  * ```
  *
  * Exported apart from the main entry: a storefront that does not import it does not ship it.
@@ -21,12 +26,20 @@ import type { ShopOptions } from "./options.ts";
 import { call } from "./request.ts";
 import type { TokenStorage } from "./tokens.ts";
 
-/** `store.get.engine`. */
+/** One of `store.get.engine`'s files. */
 export interface EngineFile {
   url: string;
   /** SHA-256 of the file, hex. */
   hash: string;
 }
+
+/** `store.get.engine`. */
+export interface EngineFiles {
+  cart: EngineFile;
+  configure: EngineFile;
+}
+
+export type EnginePart = keyof EngineFiles;
 
 /** What the engine configures from, and what to ask the server for when it cannot. */
 export interface ConfigureInput {
@@ -79,14 +92,14 @@ export interface EngineOptions extends ShopOptions {
   /** The shop client's own, so the server is asked with the shopper's tokens. */
   storage: TokenStorage;
   /** Absent when the server carries no engine. */
-  engine?: EngineFile | null | undefined;
-  /** How long to wait for the file before asking the server instead. */
+  engine?: EngineFiles | null | undefined;
+  /** How long to wait for a file before asking the server instead. */
   timeoutMs?: number;
 }
 
 export interface Engine {
-  /** Starts loading; resolves to whether the browser can price by itself. */
-  ready(): Promise<boolean>;
+  /** Starts loading that file; resolves to whether the browser can answer from it. */
+  ready(part: EnginePart): Promise<boolean>;
   /** An `engine.Configuration`, as `products.configure` answers it. */
   configure(input: ConfigureInput): Promise<unknown>;
   totals(cart: PricedCart): Promise<Preview>;
@@ -101,25 +114,29 @@ interface Exports {
   memory: WebAssembly.Memory;
   __wasm_call_ctors(): void;
   blood_alloc(length: number, align: number): number;
-  bs_configure(input: number, length: number, doc: number, limits: number, out: number, room: number): number;
+}
+interface CartExports extends Exports {
   bs_totals(input: number, length: number, out: number, room: number): number;
   bs_money(input: number, length: number, out: number, room: number): number;
 }
+interface ConfigureExports extends Exports {
+  bs_configure(input: number, length: number, doc: number, limits: number, out: number, room: number): number;
+}
 
-interface Machine {
-  exports: Exports;
+interface Machine<E extends Exports> {
+  exports: E;
   input: number;
   output: number;
 }
 
-export function createEngine(options: EngineOptions): Engine {
-  const { storage } = options;
-  let loading: Promise<Machine | null> | undefined;
+/** One file: loaded when first asked for, and by itself. */
+function module<E extends Exports>(options: EngineOptions, part: EnginePart) {
+  let loading: Promise<Machine<E> | null> | undefined;
   // A trap can leave the instance's memory half written: it is never used again.
   let broken = false;
 
-  async function load(): Promise<Machine | null> {
-    const file = options.engine;
+  async function load(): Promise<Machine<E> | null> {
+    const file = options.engine?.[part];
     if (!file) return null;
     try {
       const digest = btoa(String.fromCharCode(...(file.hash.match(/../g) ?? []).map((h) => Number.parseInt(h, 16))));
@@ -129,7 +146,7 @@ export function createEngine(options: EngineOptions): Engine {
       });
       if (!response.ok) return null;
       const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
-      const exports = instance.exports as unknown as Exports;
+      const exports = instance.exports as unknown as E;
       exports.__wasm_call_ctors();
       // Taken once and kept: nothing here is ever freed, so nothing can be freed twice or leak.
       const input = exports.blood_alloc(ROOM, 8) >>> 0;
@@ -142,41 +159,51 @@ export function createEngine(options: EngineOptions): Engine {
 
   const machine = () => (loading ??= load());
 
-  /** Writes the parts one after another, runs, and reads the answer; null asks the server. */
-  async function run(parts: string[], go: (m: Machine, lengths: number[]) => number): Promise<unknown> {
-    const m = await machine();
-    if (!m || broken) return null;
-    try {
-      const into = new Uint8Array(m.exports.memory.buffer, m.input, ROOM);
-      const lengths: number[] = [];
-      let at = 0;
-      for (const part of parts) {
-        const { read, written } = new TextEncoder().encodeInto(part, into.subarray(at));
-        if (read < part.length) return null;
-        lengths.push(written);
-        at += written;
+  return {
+    ready: async () => (await machine()) !== null && !broken,
+
+    /** Writes the parts one after another, runs, and reads the answer; null asks the server. */
+    async run(parts: string[], go: (m: Machine<E>, lengths: number[]) => number): Promise<unknown> {
+      const m = await machine();
+      if (!m || broken) return null;
+      try {
+        const into = new Uint8Array(m.exports.memory.buffer, m.input, ROOM);
+        const lengths: number[] = [];
+        let at = 0;
+        for (const text of parts) {
+          const { read, written } = new TextEncoder().encodeInto(text, into.subarray(at));
+          if (read < text.length) return null;
+          lengths.push(written);
+          at += written;
+        }
+        const length = go(m, lengths);
+        if (length < 0) return null;
+        // The memory may have grown, so its buffer is read again.
+        const bytes = new Uint8Array(m.exports.memory.buffer, m.output, length);
+        const answer = JSON.parse(new TextDecoder().decode(bytes)) as { error?: unknown };
+        return answer.error ? null : answer;
+      } catch {
+        broken = true;
+        return null;
       }
-      const length = go(m, lengths);
-      if (length < 0) return null;
-      // The memory may have grown, so its buffer is read again.
-      const bytes = new Uint8Array(m.exports.memory.buffer, m.output, length);
-      const answer = JSON.parse(new TextDecoder().decode(bytes)) as { error?: unknown };
-      return answer.error ? null : answer;
-    } catch {
-      broken = true;
-      return null;
-    }
-  }
+    },
+  };
+}
+
+export function createEngine(options: EngineOptions): Engine {
+  const { storage } = options;
+  const carts = module<CartExports>(options, "cart");
+  const configurators = module<ConfigureExports>(options, "configure");
 
   const total = (lengths: number[]) => lengths.reduce((a, b) => a + b, 0);
 
   return {
-    ready: async () => (await machine()) !== null && !broken,
+    ready: (part) => (part === "cart" ? carts : configurators).ready(),
 
     async configure(input) {
       const { handle, market, variant, quantity, answers, doc, limits, currency, base, attributes, files, prices, locale } = input;
       const request = JSON.stringify({ currency, quantity, base, attributes, files, prices, answers, locale });
-      const local = await run([doc, limits ?? "", request], (m, lengths) =>
+      const local = await configurators.run([doc, limits ?? "", request], (m, lengths) =>
         m.exports.bs_configure(m.input, total(lengths), lengths[0] ?? 0, lengths[1] ?? 0, m.output, ROOM),
       );
       if (local) return local;
@@ -185,7 +212,7 @@ export function createEngine(options: EngineOptions): Engine {
     },
 
     async money(amount, currency, locale) {
-      const local = (await run([JSON.stringify({ amount, currency, locale })], (m, lengths) =>
+      const local = (await carts.run([JSON.stringify({ amount, currency, locale })], (m, lengths) =>
         m.exports.bs_money(m.input, total(lengths), m.output, ROOM),
       )) as { display: string } | null;
       if (local) return local.display;
@@ -197,7 +224,7 @@ export function createEngine(options: EngineOptions): Engine {
     async totals(cart) {
       if (cart.pricing) {
         const { currency, prices_hidden, pricing } = cart;
-        const local = (await run([JSON.stringify({ currency, prices_hidden, pricing })], (m, lengths) =>
+        const local = (await carts.run([JSON.stringify({ currency, prices_hidden, pricing })], (m, lengths) =>
           m.exports.bs_totals(m.input, total(lengths), m.output, ROOM),
         )) as (Omit<Preview, "from"> & { shipping_on_request: boolean }) | null;
         if (local) {

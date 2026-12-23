@@ -25,7 +25,7 @@ COPY src src
 RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
     && echo "deb https://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends brotli clang-23 lld-23
-COPY tools/engine.sh tools/engine.sh
+COPY tools/engine.sh tools/engine-build.sh tools/
 RUN BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
 RUN /opt/blood/blood build shop.main -o /out/bloodshop
 
@@ -34,6 +34,8 @@ COPY --from=build /out/bloodshop /app/bloodshop
 COPY migrations /app/migrations
 COPY --chmod=755 deploy/shop.sh /app/shop
 ENV MIGRATIONS_DIR=/app/migrations
+# The server does not start without both engine files, each matching its hash.
+ENV ENGINE_REQUIRED=true
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/app/shop"]

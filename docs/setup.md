@@ -35,16 +35,21 @@ two at once in the same worktree.
 
 ## The browser's engine
 
-`src/browser` compiles the pricing engine to WebAssembly. Only that build needs Clang and LLD 23
-(Blood's WebAssembly link asks for them); native builds keep the Clang above.
+`src/browser` compiles the pricing engine to WebAssembly, as two files from one source: `cart`
+(cart totals and amounts) and `configure` (product options and their prices). Only that build needs
+Clang and LLD 23 (Blood's WebAssembly link asks for them); native builds keep the Clang above.
 
 ```sh
 BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
 ```
 
-It writes the compressed file into `src/app/engine_file.blood`, so the next
-`blood build shop.main` serves it at `/engine/<hash>.wasm`. Do not commit that change:
-`git checkout src/app/engine_file.blood`. The image build does the same itself.
+It writes both compressed files into `src/built/engine_file.blood`, so the next
+`blood build shop.main` serves them at `/engine/<hash>.wasm` and names them in `store.get.engine`.
+Do not commit that change: `git checkout src/built/engine_file.blood`. The image build does the
+same itself and sets `ENGINE_REQUIRED=true`, so the server does not start without both files.
+
+Each file may take 130,000 bytes compressed. The `engine-budget` push hook (`tools/budget.sh`)
+fails when one is larger; it needs the same Clang and LLD 23.
 
 ## Formatting
 

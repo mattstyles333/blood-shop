@@ -366,8 +366,13 @@ priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.s
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
-        let engine: str = engine_path()
-        if !engine.is_empty() { b.add_with_plan(http.Method.Get, engine, i + 3u32, http.BodyPlan.Discard)? }
+        // Both files or neither: `serve` has refused anything between.
+        let cart: built.EngineFile = built.cart_file()
+        if built.carried(cart) {
+            let configure: built.EngineFile = built.configure_file()
+            b.add_with_plan(http.Method.Get, built.engine_path(cart.hash), i + 3u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, built.engine_path(configure.hash), i + 4u32, http.BodyPlan.Discard)?
+        }
     }
 
     /// The transport refuses a request itself when too many wait for a worker; a browser must be
@@ -409,7 +414,9 @@ priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.s
         } else if meta.route_id == health + 1u32 {
             json_response(200u16, spec.clone())
         } else if meta.route_id == health + 2u32 {
-            engine_response(req.header("accept-encoding") ?? "")
+            engine_response(built.cart_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 3u32 {
+            engine_response(built.configure_file(), req.header("accept-encoding") ?? "")
         } else {
             // A route that needs a worker reached the reactor: the worker lane is missing.
             kit.problem_response(kit.problem("internal", "The request was not dispatched."))
@@ -439,6 +446,9 @@ priv fn announce(port: u16, operations: u64, server: http.ServerHandle) needs { 
 pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     if config.token_secret.len() < 32u64 {
         fail Stop { code: 2u8, message: "TOKEN_SECRET must be set to at least 32 characters" }
+    }
+    if built.engine_fault(built.cart_file(), built.configure_file(), config.engine_required) is .Some(why) {
+        fail Stop { code: 1u8, message: why }
     }
     let pool = open_pool(config, 1u64)?
     defer pool.close()

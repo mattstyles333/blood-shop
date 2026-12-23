@@ -1,0 +1,37 @@
+namespace built
+
+priv fn file(hash: str, br: str, gz: str, br_hash: str) -> EngineFile {
+    EngineFile { name: "cart", hash: hash.clone(), br: br.clone(), gz: gz.clone(), br_hash: br_hash.clone() }
+}
+
+/// `abc` as the build would write it; its "brotli" form is any bytes, as only their hash is read.
+priv fn good() -> EngineFile {
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    file(abc, "YWJj", std.enc.base64_str(std.compress.gzip.compress("abc"), .Standard), abc)
+}
+
+priv fn none() -> EngineFile { file("", "", "", "") }
+
+test "a whole pair starts, and a build without an engine starts where none is required" {
+    assert engine_fault(good(), good(), true) == .None
+    assert engine_fault(none(), none(), false) == .None
+}
+
+test "a missing file stops the start" {
+    assert engine_fault(none(), none(), true) is .Some(_)
+    assert engine_fault(good(), none(), false) is .Some(_)
+    assert engine_fault(none(), good(), false) is .Some(_)
+}
+
+test "a wrong hash stops the start, for either form of the file" {
+    let other = "0000000000000000000000000000000000000000000000000000000000000000"
+    let plain = good()
+    plain.hash = other.clone()
+    assert engine_fault(good(), plain, false) is .Some(_)
+    let br = good()
+    br.br_hash = other.clone()
+    assert engine_fault(br, good(), false) is .Some(_)
+    let gz = good()
+    gz.gz = "YWJj"
+    assert engine_fault(gz, good(), false) is .Some(_)
+}
