@@ -13,7 +13,7 @@ pub struct Found {
 fn open_needs(o: StaffOrder) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0u64..o.order.needs.len() {
-        if o.order.needs[i].status == .Open && o.order.needs[i].code != "refund_due" { out.push(o.order.needs[i].message.clone()) }
+        if o.order.needs[i].status == "open" && o.order.needs[i].code != "refund_due" { out.push(o.order.needs[i].message.clone()) }
     }
     out
 }
@@ -120,9 +120,7 @@ pub fn pager(path: str, q: Vec<(str, str)>, next: Option<str>) -> cart.html.Html
     el("p", [cls("pager")], to)
 }
 
-fn listed(body: str) -> Orders {
-    try { std.json.decode(body)? } catch { std.json.Bad { .. } => Orders { page: PageInfo {} } }
-}
+fn listed(body: str) -> Orders { read_orders(parsed(body)) }
 
 pub fn orders_screen(mut a: App, mut turn: Turn, q: Vec<(str, str)>) -> Screen {
     let view0 = param(q, "view")
@@ -150,13 +148,18 @@ pub fn orders_screen(mut a: App, mut turn: Turn, q: Vec<(str, str)>) -> Screen {
     let more: bool = false
     for i in 0u64..bodies.len() {
         let page = listed(bodies[i])
-        if i < 3u64 && page.page.next_cursor.is_some() { more = true }
+        if i < 3u64 && page.next.is_some() { more = true }
         for r in 0u64..page.data.len() {
             if ids.insert(page.data[r].id.clone()) { rows.push(row_of(page.data[r])) }
         }
     }
     // Newest first, so the ones opened are the newest that could have a question.
-    rows.sort_by(|x, y| y.created_at.cmp(x.created_at))
+    let made: Vec<str> = []
+    for i in 0u64..rows.len() { made.push(rows[i].created_at.clone()) }
+    let oldest = ordered(made)
+    let newest: Vec<OrderRow> = []
+    for i in 0u64..oldest.len() { newest.push(row_of(rows[oldest[oldest.len() - 1u64 - i]])) }
+    rows = newest
     let scan: bool = view == "attention" || view == "needs" || view == "refund"
     let opened: Vec<StaffOrder> = []
     let scanned: u64 = 0u64
@@ -167,8 +170,7 @@ pub fn orders_screen(mut a: App, mut turn: Turn, q: Vec<(str, str)>) -> Screen {
         match read(mut a, mut turn, "/v1/admin/orders/${seg(rows[i].id)}") {
             .Refused(p) => return failed(p),
             .Ok(b) => {
-                let one: Option<StaffOrder> = try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
-                if one is .Some(o) { opened.push(move o) }
+                if staff_order(b) is .Some(o) { opened.push(move o) }
             },
             .Wait => { waits = true },
         }
@@ -189,13 +191,15 @@ pub fn orders_screen(mut a: App, mut turn: Turn, q: Vec<(str, str)>) -> Screen {
             found.push(Found { row: row_of(rows[i]), why: why, rank: rank })
         }
     }
-    found.sort_by(|x, y| if x.rank != y.rank { x.rank.cmp(y.rank) } else { x.row.created_at.cmp(y.row.created_at) })
+    // By reason (there are fewer than ten), then the longest waiting.
+    let waiting: Vec<str> = []
+    for i in 0u64..found.len() { waiting.push("${found[i].rank}|${found[i].row.created_at}") }
     let notes: Vec<str> = []
     if scanned > 0u64 { notes.push("Open questions and refunds are read from the $scanned newest orders that could have one.") }
     if more { notes.push("Only the 100 newest of each state are listed; use All orders for the rest.") }
     if !notes.is_empty() { head.push(el("p", [cls("hint")], [t(std.text.join(notes, " "))])) }
     let lines: Vec<Vec<cart.html.Html>> = []
-    for i in 0u64..found.len() { lines.push(cells(found[i].row, .Some(std.text.join(found[i].why.clone(), ". ")))) }
+    for i in ordered(waiting) { lines.push(cells(found[i].row, .Some(std.text.join(found[i].why.clone(), ". ")))) }
     head.push(table(view_name(view), columns(true), lines, "Nothing waits for you here."))
     Screen { title: "Orders", body: head }
 }
@@ -218,6 +222,6 @@ fn all_orders(mut a: App, mut turn: Turn, q: Vec<(str, str)>, move head: Vec<car
     let lines: Vec<Vec<cart.html.Html>> = []
     for i in 0u64..page.data.len() { lines.push(cells(page.data[i], .None)) }
     head.push(table("All orders", columns(false), lines, "No order matches."))
-    head.push(pager("/orders", q, page.page.next_cursor.clone()))
+    head.push(pager("/orders", q, page.next.clone()))
     Screen { title: "Orders", body: head }
 }

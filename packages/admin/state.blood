@@ -3,7 +3,6 @@
 namespace admin
 
 /// One answer of the API, kept while its screen is open.
-@derive(std.Json)
 pub struct Reply {
     pub path: str,
     pub status: i64,
@@ -11,7 +10,6 @@ pub struct Reply {
 }
 
 /// A write that is on its way; `key` is its `Idempotency-Key`.
-@derive(std.Json)
 pub struct Sent {
     pub id: str,
     pub what: str,
@@ -19,7 +17,6 @@ pub struct Sent {
     pub busy: bool,
 }
 
-@derive(std.Json)
 pub struct App {
     /// The secret key, read from what is kept for this tab at each message and emptied before
     /// the state line is written. Never in an address, a log or the HTML.
@@ -62,6 +59,59 @@ pub struct App {
     pub store: str = "",
     /// Said once after a write succeeded.
     pub notice: str = "",
+}
+
+/// The state as one line of JSON. Written by hand: derived codecs cost the browser tens of
+/// kilobytes. A new field of `App` goes in both functions; the test sets every one.
+pub fn state_line(a: App) -> str {
+    let out: Vec<str> = []
+    out.push("\"key\":${q(a.key)}")
+    out.push("\"route\":${q(a.route)}")
+    out.push("\"refused_at\":${q(a.refused_at)}")
+    out.push("\"refused_status\":${a.refused_status}")
+    out.push("\"refused\":${q(a.refused)}")
+    out.push("\"private_of\":${q(a.private_of)}")
+    out.push("\"typed_form\":${q(a.typed_form)}")
+    out.push("\"dialog\":${q(a.dialog)}")
+    out.push("\"draft_form\":${q(a.draft_form)}")
+    out.push("\"draft\":${q(a.draft)}")
+    out.push("\"search\":${q(a.search)}")
+    out.push("\"probe\":${q(a.probe)}")
+    out.push("\"probe_name\":${q(a.probe_name)}")
+    out.push("\"probe_then\":${q(a.probe_then)}")
+    out.push("\"secret\":${q(a.secret)}")
+    out.push("\"email\":${q(a.email)}")
+    out.push("\"sent_to\":${q(a.sent_to)}")
+    out.push("\"link\":${q(a.link)}")
+    out.push("\"ask_store\":${a.ask_store}")
+    out.push("\"store\":${q(a.store)}")
+    out.push("\"notice\":${q(a.notice)}")
+    let seen: Vec<str> = []
+    for i in 0u64..a.seen.len() { seen.push("{\"path\":${q(a.seen[i].path)},\"status\":${a.seen[i].status},\"body\":${q(a.seen[i].body)}}") }
+    out.push("\"seen\":${array(seen)}")
+    let asked: Vec<str> = []
+    for i in 0u64..a.asked.len() { asked.push(q(a.asked[i])) }
+    out.push("\"asked\":${array(asked)}")
+    let writes: Vec<str> = []
+    for i in 0u64..a.writes.len() { writes.push("{\"id\":${q(a.writes[i].id)},\"what\":${q(a.writes[i].what)},\"key\":${q(a.writes[i].key)},\"busy\":${a.writes[i].busy}}") }
+    out.push("\"writes\":${array(writes)}")
+    let typed: Vec<str> = []
+    for i in 0u64..a.typed.len() { typed.push("{\"name\":${q(a.typed[i].name)},\"value\":${q(a.typed[i].value)}}") }
+    out.push("\"typed\":${array(typed)}")
+    object(out)
+}
+
+pub fn state_of(line: str) -> App {
+    let v = parsed(line)
+    let seen_: Vec<Reply> = []
+    for x in list_of(member_of(v, "seen")) { seen_.push(Reply { path: web.part(x, "path"), status: web.whole(x, "status"), body: web.part(x, "body") }) }
+    let asked_: Vec<str> = []
+    for x in list_of(member_of(v, "asked")) { asked_.push(x.as_str() ?? "") }
+    let writes_: Vec<Sent> = []
+    for x in list_of(member_of(v, "writes")) { writes_.push(Sent { id: web.part(x, "id"), what: web.part(x, "what"), key: web.part(x, "key"), busy: web.yes(x, "busy") }) }
+    let typed_: Vec<Typed> = []
+    for x in list_of(member_of(v, "typed")) { typed_.push(Typed { name: web.part(x, "name"), value: web.part(x, "value") }) }
+    App { key: web.part(v, "key"), route: web.part(v, "route"), seen: seen_, asked: asked_, writes: writes_, refused_at: web.part(v, "refused_at"), refused_status: web.whole(v, "refused_status"), refused: web.part(v, "refused"), private_of: web.part(v, "private_of"), typed_form: web.part(v, "typed_form"), typed: typed_, dialog: web.part(v, "dialog"), draft_form: web.part(v, "draft_form"), draft: web.part(v, "draft"), search: web.part(v, "search"), probe: web.part(v, "probe"), probe_name: web.part(v, "probe_name"), probe_then: web.part(v, "probe_then"), secret: web.part(v, "secret"), email: web.part(v, "email"), sent_to: web.part(v, "sent_to"), link: web.part(v, "link"), ask_store: web.yes(v, "ask_store"), store: web.part(v, "store"), notice: web.part(v, "notice") }
 }
 
 pub fn App.reply(a: App, path: str) -> Option<Reply> {
