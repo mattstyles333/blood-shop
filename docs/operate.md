@@ -422,11 +422,12 @@ with the address `https://<your address>/v1/webhooks/stripe` and the events
 **Amounts** go as Stripe counts them and are never rounded. Stripe is not offered below its
 smallest charge for the currency (30p, 50 US or euro cents), in BHD, JOD, KWD, OMR or TND for a
 sum whose last decimal is not 0, or in IQD and LYD at all. A charge that Stripe converts must also
-reach the smallest of your account's currency. Store credit is split with a smallest charge of 30
-minor units whatever the currency, so in other currencies a small remainder can be refused.
+reach the smallest of your account's currency. Store credit leaves either nothing to pay or at least
+the same smallest charge of the currency, whoever takes the card.
 
-**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them, but **this server has no browser
-part for Stripe yet:** leave it unset until it does.
+**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them. The server has Stripe's adapter
+at `/pay-stripe.js`, but **neither `cart.js` nor the hosted checkout loads it yet:** leave the key
+unset until they do.
 
 **Apple Pay and Google Pay** need each site that shows the button registered with Stripe:
 `bloodshop payments register-domain <host>`. `bloodshop doctor <store>` says which sites Stripe
