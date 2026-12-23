@@ -8,9 +8,25 @@ SET LOCAL lock_timeout = '5s';
 -- Marking tens of thousands of products costs seconds, so a big write marks what changed (a list,
 -- or the whole store) and the server marks the products in chunks afterwards.
 
--- price_from is worked out from other tables: empty it and do all again.
-TRUNCATE price_from;
-ALTER TABLE price_from ADD COLUMN lists text[] NOT NULL DEFAULT '{}';
+-- Rows already here stay listed until their product is done again, but for those of products that
+-- are waiting now: those were hidden, and stay so.
+DELETE FROM price_from f USING price_stale s WHERE s.store_id = f.store_id AND s.product_id = f.product_id;
+-- '{old}' is a row of the release before, which does not say which lists it came from. It counts
+-- until a list of its market changes in a way that could end it.
+ALTER TABLE price_from ADD COLUMN lists text[] NOT NULL DEFAULT '{old}';
+CREATE INDEX price_from_old_idx ON price_from (store_id, market_id) WHERE lists = '{old}';
+CREATE FUNCTION price_drop_old() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM price_from WHERE store_id = OLD.store_id AND market_id = OLD.market_id AND lists = '{old}';
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER price_list_drop_old AFTER UPDATE ON price_list FOR EACH ROW
+    WHEN ((OLD.market_id, OLD.audience, OLD.starts_at, OLD.ends_at, OLD.status)
+        IS DISTINCT FROM (NEW.market_id, NEW.audience, NEW.starts_at, NEW.ends_at, NEW.status))
+    EXECUTE FUNCTION price_drop_old();
+CREATE TRIGGER price_list_drop_old_delete AFTER DELETE ON price_list
+    FOR EACH ROW EXECUTE FUNCTION price_drop_old();
 -- The product's key already names the store, and checking both for every row is slow.
 ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;
 
@@ -186,7 +202,7 @@ RETURNS TABLE (product_id text, status text, amount bigint, compare_at bigint, m
 LANGUAGE sql STABLE AS $$
     WITH buyer AS MATERIALIZED (SELECT price_book(p_store, p_market, p_company) AS book),
     counting AS MATERIALIZED (
-        SELECT coalesce(array_agg(l.id), '{}') AS ids FROM price_list l
+        SELECT coalesce(array_agg(l.id), '{}') || '{old}'::text[] AS ids FROM price_list l
         WHERE l.store_id = p_store AND l.market_id = p_market AND l.status = 'active'
             AND (l.starts_at IS NULL OR l.starts_at <= p_now) AND (l.ends_at IS NULL OR p_now < l.ends_at)
             AND (l.audience = 'everyone' OR l.id = ANY (string_to_array((SELECT book FROM buyer), ',')))

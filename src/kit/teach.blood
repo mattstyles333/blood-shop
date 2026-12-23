@@ -1,0 +1,325 @@
+/// A refusal that teaches: what is wrong with a body or a query, read off the shapes the kit
+/// already has. Only a request that is being refused comes here. No message repeats a value the
+/// caller sent: names only, and accepted words come from the schema.
+namespace kit
+
+pub const MOST_FAULTS: u64 = 20u64
+priv const NAME_MAX: u64 = 80u64
+priv const LIST_MAX: u64 = 600u64
+
+/// A name the caller sent, at most 80 bytes of it.
+pub fn short_name(name: str) -> str {
+    let bytes: [u8] = name
+    if bytes.len <= NAME_MAX { return name.clone() }
+    let end = NAME_MAX
+    while end > 0u64 {
+        let head: Option<str> = try { .Some(std.bytes.to_str(bytes[0u64..end])?.clone()) } catch { _ => .None }
+        if head is .Some(kept) { return "$kept…" }
+        end -= 1u64
+    }
+    "…"
+}
+
+/// Letter changes, additions, removals and swaps of neighbours between two names.
+pub fn edits(a: str, b: str) -> u64 {
+    let x: [u8] = a
+    let y: [u8] = b
+    let older: Vec<u64> = []
+    let last: Vec<u64> = []
+    for j in 0u64..y.len + 1u64 { last.push(j) }
+    for i in 1u64..x.len + 1u64 {
+        let row: Vec<u64> = [i]
+        for j in 1u64..y.len + 1u64 {
+            let swap: u64 = if x[i - 1u64] == y[j - 1u64] { 0u64 } else { 1u64 }
+            let best = std.num.min<u64>(std.num.min<u64>(last[j] + 1u64, row[j - 1u64] + 1u64), last[j - 1u64] + swap)
+            if i > 1u64 && j > 1u64 && x[i - 1u64] == y[j - 2u64] && x[i - 2u64] == y[j - 1u64] {
+                best = std.num.min<u64>(best, older[j - 2u64] + 1u64)
+            }
+            row.push(best)
+        }
+        older = last.clone()
+        last = row.clone()
+    }
+    last[y.len]
+}
+
+priv fn plain_name(name: str) -> str { std.text.ascii_lower_str(name).replace("_", "").replace("-", "") }
+
+/// The accepted name that `name` was probably meant to be: the same but for case and `_`, one
+/// that starts with it or it starts with, or one letter or two off (two only in a long name).
+pub fn closest(name: str, known: Vec<str>) -> Option<str> {
+    let bytes: [u8] = name
+    if bytes.len == 0u64 || bytes.len > NAME_MAX { return .None }
+    let asked = plain_name(name)
+    let asked_len: u64 = asked.len()
+    let allowed: u64 = if asked_len <= 2u64 { 0u64 } else if asked_len <= 5u64 { 1u64 } else { 2u64 }
+    let best: Option<str> = .None
+    let best_at: u64 = 100u64
+    for k in known {
+        let held = plain_name(k)
+        let held_len: u64 = held.len()
+        let off = edits(asked, held)
+        let score: u64 = if off <= allowed {
+            off
+        } else if asked_len >= 4u64 && held_len >= 4u64 && (held.starts_with(asked) || asked.starts_with(held)) {
+            3u64
+        } else {
+            100u64
+        }
+        if score < best_at {
+            best_at = score
+            best = .Some(k.clone())
+        }
+    }
+    best
+}
+
+/// `a, b, c`, and past 600 bytes `and 12 more, see …`.
+pub fn name_list(names: Vec<str>, see: str) -> str {
+    let out: str = ""
+    for i in 0u64..names.len() {
+        let next: u64 = out.len() + names[i].len() + 2u64
+        if next + see.len() + 24u64 > LIST_MAX && i + 1u64 < names.len() {
+            return "$out and ${names.len() - i} more, see $see"
+        }
+        if i > 0u64 { out.push(", ") }
+        out.push(names[i])
+    }
+    out
+}
+
+/// What was found wrong with one request.
+pub struct Lesson {
+    pub faults: Vec<engine.ProblemField> = [],
+    /// `Did you mean …?` of the first name that has one.
+    pub hint: str = "",
+    /// Whether some name is not taken.
+    pub unknown: bool = false,
+}
+
+priv fn full(lesson: Lesson) -> bool { lesson.faults.len() >= MOST_FAULTS }
+
+priv fn add(mut lesson: Lesson, path: str, code: str, message: str) {
+    if full(lesson) { return }
+    lesson.faults.push(field_error(if path.len() == 0u64 { "body" } else { path }, code, message))
+}
+
+/// A name nothing takes: `what` is `field` or `query parameter`.
+pub fn unknown_name(mut lesson: Lesson, path: str, name: str, what: str, known: Vec<str>, see: str) {
+    lesson.unknown = true
+    let message: str = "Not a $what here."
+    if closest(name, known) is .Some(near) {
+        let meant: str = "Did you mean `$near`?"
+        message.push(" $meant")
+        if lesson.hint.len() == 0u64 { lesson.hint = meant.clone() }
+    }
+    if known.len() == 0u64 { message.push(" None is taken.") } else { message.push(" Accepted: ${name_list(known, see)}.") }
+    add(mut lesson, path, "unknown_field", message)
+}
+
+priv fn member(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value {
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn text_member(value: std.json.Value, key: str) -> str {
+    match member(value, key) {
+        .Some(std.json.Value.Str { value }) => value.clone(),
+        _ => "",
+    }
+}
+
+priv fn parsed(text: str) -> std.json.Value {
+    try { std.json.decode<std.json.Value>(text)? } catch { _ => std.json.Value.Null }
+}
+
+/// The named schemas of one body, parsed once.
+priv struct Named {
+    name: str,
+    schema: std.json.Value,
+}
+
+priv fn referred(schema: std.json.Value, named: Vec<Named>) -> std.json.Value {
+    // A `$$ref` with words of its own beside it is wrapped in `allOf`.
+    if member(schema, "allOf") is .Some(std.json.Value.List { items }) {
+        if items.len() == 1u64 { return referred(items[0u64], named) }
+    }
+    let target = text_member(schema, "$$ref")
+    if target.len() == 0u64 { return schema.clone() }
+    for n in named {
+        if target.ends_with("/${n.name}") { return n.schema.clone() }
+    }
+    std.json.Value.Null
+}
+
+/// `anyOf [X, null]` as `(X, true)`.
+priv fn without_null(schema: std.json.Value) -> (std.json.Value, bool) {
+    if member(schema, "anyOf") is .Some(std.json.Value.List { items }) {
+        for i in 0u64..items.len() {
+            if text_member(items[i], "type") != "null" { return (items[i].clone(), true) }
+        }
+    }
+    (schema.clone(), false)
+}
+
+priv fn words(schema: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if member(schema, "enum") is .Some(std.json.Value.List { items }) {
+        for i in 0u64..items.len() {
+            if items[i] is std.json.Value.Str { value } { out.push(value.clone()) }
+        }
+    }
+    out
+}
+
+/// Fields that hold money.
+priv fn is_money(key: str) -> bool {
+    key == "amount" || key.ends_with("_amount") || key == "compare_at" || key == "free_from" || key == "min_subtotal"
+}
+
+/// What a schema takes, in words of the API.
+priv fn expected(schema: std.json.Value, named: Vec<Named>, key: str) -> str {
+    let (inner, nullable) = without_null(schema)
+    let at = referred(inner, named)
+    let listed = words(at)
+    let kind = text_member(at, "type")
+    let what: str = if listed.len() > 0u64 {
+        "one of: ${name_list(listed, "/openapi.json")}"
+    } else if kind == "integer" {
+        if is_money(key) { "a whole number, in minor units" } else { "a whole number" }
+    } else if kind == "number" {
+        "a number"
+    } else if kind == "string" {
+        "text"
+    } else if kind == "boolean" {
+        "true or false"
+    } else if kind == "array" {
+        "a list"
+    } else if kind == "object" {
+        "an object"
+    } else {
+        "a value"
+    }
+    if nullable { "$what, or null" } else { what }
+}
+
+priv fn bound(schema: std.json.Value, key: str) -> Option<i64> {
+    let .Some(std.json.Value.Number { value }) = member(schema, key) else { return .None }
+    try { .Some(std.text.parse_i64(value.text)?) } catch { _ => .None }
+}
+
+priv fn whole_fits(text: str, schema: std.json.Value) -> bool {
+    let n: i64 = try { std.text.parse_i64(text)? } catch { _ => return false }
+    if bound(schema, "minimum") is .Some(low) && n < low { return false }
+    if bound(schema, "maximum") is .Some(high) && n > high { return false }
+    true
+}
+
+priv fn wrong(mut lesson: Lesson, path: str, key: str, code: str, schema: std.json.Value, named: Vec<Named>) {
+    let range: str = ""
+    if bound(schema, "minimum") is .Some(low) { range.push(" from $low") }
+    if bound(schema, "maximum") is .Some(high) { range.push(" to $high") }
+    add(mut lesson, path, code, "Expected ${expected(schema, named, key)}$range.")
+}
+
+priv fn check_value(value: std.json.Value, schema: std.json.Value, named: Vec<Named>, path: str, key: str, see: str, mut lesson: Lesson) {
+    if full(lesson) { return }
+    let (inner, nullable) = without_null(schema)
+    if value is std.json.Value.Null && nullable { return }
+    let at = referred(inner, named)
+    let listed = words(at)
+    if listed.len() > 0u64 {
+        let known = match value {
+            std.json.Value.Str { value } => listed.contains(value),
+            _ => false,
+        }
+        if !known { wrong(mut lesson, path, key, "unknown_value", at, named) }
+        return
+    }
+    let kind = text_member(at, "type")
+    let fits: bool = match value {
+        std.json.Value.Null => kind.len() == 0u64,
+        std.json.Value.Bool { .. } => kind.len() == 0u64 || kind == "boolean",
+        std.json.Value.Number { value } => kind.len() == 0u64 || kind == "number" || (kind == "integer" && whole_fits(value.text, at)),
+        std.json.Value.Str { .. } => kind.len() == 0u64 || kind == "string",
+        std.json.Value.List { .. } => kind.len() == 0u64 || kind == "array",
+        std.json.Value.Object { .. } => kind.len() == 0u64 || kind == "object",
+    }
+    if !fits {
+        wrong(mut lesson, path, key, "invalid", at, named)
+        return
+    }
+    match value {
+        std.json.Value.List { items } => {
+            let each = member(at, "items") ?? std.json.Value.Null
+            for i in 0u64..items.len() {
+                check_value(items[i], each, named, "$path[$i]", key, see, mut lesson)
+            }
+        },
+        std.json.Value.Object { keys, values } => check_object(keys, values, at, named, path, see, mut lesson),
+        _ => (),
+    }
+}
+
+priv fn joined(path: str, name: str) -> str {
+    if path.len() == 0u64 { short_name(name) } else { "$path.${short_name(name)}" }
+}
+
+priv fn check_object(keys: buf<str>, values: buf<std.json.Value>, at: std.json.Value, named: Vec<Named>, path: str, see: str, mut lesson: Lesson) {
+    let props = member(at, "properties") ?? std.json.Value.Null
+    let .Some(extra) = member(at, "additionalProperties") else { return }
+    let taken: Vec<str> = []
+    if props is std.json.Value.Object { keys: names, values: _ } {
+        for i in 0u64..names.len() { taken.push(names[i].clone()) }
+    }
+    for i in 0u64..keys.len() {
+        if full(lesson) { return }
+        let next = joined(path, keys[i])
+        if member(props, keys[i]) is .Some(prop) {
+            check_value(values[i], prop, named, next, keys[i], see, mut lesson)
+        } else if extra is std.json.Value.Object { .. } {
+            // A map: its keys are the caller's own.
+            check_value(values[i], extra, named, next, keys[i], see, mut lesson)
+        } else if extra is std.json.Value.Bool { value: false } {
+            unknown_name(mut lesson, next, keys[i], "field", taken, see)
+        }
+    }
+    let .Some(std.json.Value.List { items: required }) = member(at, "required") else { return }
+    for i in 0u64..required.len() {
+        let std.json.Value.Str { value: name } = required[i] else { continue }
+        let given = false
+        for j in 0u64..keys.len() {
+            if keys[j] == name { given = true }
+        }
+        if given { continue }
+        let prop = member(props, name) ?? std.json.Value.Null
+        let message: str = "Required: ${expected(prop, named, name)}"
+        if member(prop, "example") is .Some(example) { message.push(", for example ${std.json.encode(example)}") }
+        message.push(".")
+        add(mut lesson, joined(path, name), "required", message)
+    }
+}
+
+/// Everything wrong with a JSON body; `see` says where the operation is described.
+pub fn body_lesson(value: std.json.Value, check: BodyCheck, see: str) -> Lesson {
+    let named: Vec<Named> = []
+    for def in check.defs { named.push(Named { name: def.name.clone(), schema: parsed(def.json) }) }
+    let lesson = Lesson {}
+    check_value(value, parsed(check.root), named, "", "", see, mut lesson)
+    lesson
+}
+
+/// The problem that says it all, 422.
+pub fn lesson_response(move lesson: Lesson, about: str) -> http.Response {
+    let p = problem(if lesson.unknown { "unknown_field" } else { "invalid_input" }, if lesson.hint.len() == 0u64 { about.clone() } else { "$about ${lesson.hint}" })
+    p.fix = "Correct the listed fields and send again."
+    for f in lesson.faults { p.fields.push(f.clone()) }
+    problem_response(p)
+}

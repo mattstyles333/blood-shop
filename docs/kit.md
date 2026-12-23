@@ -126,6 +126,13 @@ The table needs a `store_id` column, and its constraints names.
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
 - A JSON field the request type does not have is refused (422 `unknown_field`, with its path).
+- **A refusal teaches**, made in one place from the shapes and routes (`src/kit/teach.blood`,
+  `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one
+  and what the object takes; a wrong kind or word says what is expected; a missing field gives its
+  kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
+  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
+  message repeats a value the caller sent. Work happens only for a request already refused. The
+  first round of `tools/hostile.mjs` checks these promises for every operation of the spec.
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
@@ -1042,7 +1049,7 @@ caller's transaction.
 |---|---|
 | `company.memberships(store, customer_id)` | `Vec<company.Company>`: `companies[]` of `me.get`, every status |
 | `company.apply_from_sign_up(store, customer_id, application)` | the company ID; 409 `not_offered` on a retail storefront |
-| `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
+| `company.application_faults(lang, "sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
 | `company.offered()` | whether this storefront takes applications |
 | `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
 | `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule (buyer or admin, `use_credit` off), after you checked the `Cart-Token` |
@@ -1075,6 +1082,23 @@ row:
 `application` is `company.CompanyApplication { name, vat_number, registration_number, website,
 address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
 contract's `Address`.
+
+### As staff keeps it
+
+`PATCH /admin/companies/{id}` changes only what is sent. There is no `version`: every change takes
+the company row, so two people changing different fields both keep theirs, and `company.updated`
+(`before`, `after`) tells what each did. Orders keep their own copy of their addresses; nothing
+copies the company's name afterwards.
+
+Company addresses and a person's are one book: `people.owned_addresses`, `save_owned_address` and
+`remove_owned_address` take an `AddressOwner`, and `people.postal_faults` is the only set of address
+rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
+default passes to another address. `me.addresses` of a session acting for a company lists the
+company's first, with `company_id`; `me` operations cannot change them.
+
+Staff may take the last admin out (`companies.remove_member`); `CompanyRecord.needs` then says
+`no_admin`. As with leaving, the company keeps its carts, quotes and orders, and once nobody is left
+its addresses lose the contact's name and phone.
 
 ### Ordering on account
 

@@ -123,6 +123,15 @@ pub struct BodyCheck {
     /// Component name of the body; empty when it is free-form.
     pub target: str,
     pub defs: Vec<kit.SchemaDef>,
+    /// The body's own schema.
+    pub root: str,
+    /// Where the operation is described, for a refusal.
+    pub see: str,
+}
+
+/// Where `/openapi.json` describes a route.
+pub fn described(route: Route) -> str {
+    "GET /openapi.json, paths[\"${route.ep.path}\"].${std.text.ascii_lower_str(method_word("${route.ep.method}"))}"
 }
 
 /// The check of a route, if it takes a JSON body.
@@ -130,7 +139,7 @@ pub fn body_check(route: Route) -> Option<BodyCheck> {
     for p in route.ep.params {
         if !(p.location is http.ParamIn.Body) { continue }
         for d in route.doc.params {
-            if d.name == p.name { return .Some(BodyCheck { target: d.node.target.clone(), defs: d.node.defs.clone() }) }
+            if d.name == p.name { return .Some(BodyCheck { target: d.node.target.clone(), defs: d.node.defs.clone(), root: d.node.json.clone(), see: described(route) }) }
         }
     }
     .None
@@ -151,9 +160,7 @@ pub fn check_body(body: [u8], check: BodyCheck) -> Option<http.Response> {
     let found: Vec<engine.ProblemField> = []
     walk_value(value, check.target, check.defs, "", mut found)
     if found.len() == 0u64 { return .None }
-    let problem = kit.problem("unknown_field", "The body has a field this operation does not take.")
-    for f in found { problem.fields.push(f.clone()) }
-    .Some(kit.problem_response(problem))
+    .Some(lesson_response(body_lesson(value, check, check.see), "The body has a field this operation does not take."))
 }
 
 priv fn walk_value(value: std.json.Value, target: str, defs: Vec<kit.SchemaDef>, path: str, mut found: Vec<engine.ProblemField>) {
