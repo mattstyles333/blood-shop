@@ -880,15 +880,7 @@ kit.Ctx.made(id)                                       // in the transaction tha
 
 ### Purge
 
-<<<<<<< HEAD
-Rows older than 24 hours are no longer used. The runner (slice d12) deletes them:
-
-```sql
-DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
-```
-=======
 Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
->>>>>>> origin/feat/d3b
 
 ## Mail
 
@@ -912,8 +904,3 @@ row's `locale`. A new kind of mail is one variant in `mail.Kind`.
 The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
 after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
 `MAIL_MODE=log`.
-<<<<<<< HEAD
-
-Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
-=======
->>>>>>> origin/feat/d3b
