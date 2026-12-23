@@ -31,8 +31,8 @@ export interface Shop {
       locale?: string;
     }, options?: CallOptions): Promise<Store>;
     /**
-     * Start here: how to build a shop front on this server, in Markdown. No key needed; with a
-     * key it is about that shop, with its real handles, SKUs and markets.
+     * Start here: how to build a shop front on this server, in Markdown.
+     * No key needed; with a key it is about that shop, with its real handles, SKUs and markets.
      *
      * `GET /llms.txt`. No key needed.
      */
