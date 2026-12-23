@@ -255,7 +255,8 @@ priv fn need_customer_or(customer: str, scope: str) -> str needs { kit.Ctx } fai
     store
 }
 
-/// `me.delete` and its admin form. Empties at once what is on the person's carts and quotes and
+/// `me.delete` and its admin form. What a company's carts, quotes and orders hold stays with the
+/// company. Of the person's own, empties at once what is on carts and quotes and
 /// every file never given as an answer. What finished orders hold follows the store setting
 /// `private_on_delete`; what stays is returned, with when the purge takes it. Refuses with
 /// `open_orders` while an order is unfinished, for staff too.
@@ -270,7 +271,7 @@ pub fn erase_customer(customer: str) -> Vec<KeptOrder> needs { sql.Db, sql.pg.Pg
         if unfinished_orders(mine, customer)? > 0 {
             fail kit.refuse("open_orders", "An order is not finished yet.")
         }
-        for f in customer_files(mine, customer, true, "")? {
+        for f in customer_files(mine, customer, "")? {
             let on_order = order_of_file(mine, f.id)?
             let stays: bool = match on_order {
                 .Some(order) => !erase && given_on_order(mine, order, f.id)?,
@@ -298,6 +299,8 @@ pub fn erase_customer(customer: str) -> Vec<KeptOrder> needs { sql.Db, sql.pg.Pg
         let kept = kept_orders(mine, customer, s.private_retention_days)?
         for i in 0u64..kept.len() {
             kept[i].unread = unread.contains(kept[i].order)
+            // The shop is told too: a person should look at what stayed whole.
+            if kept[i].unread { kit.emit("order.private_data_unread", "order", kept[i].order, kit.empty_object())? }
         }
         move kept
     } catch {
@@ -318,7 +321,7 @@ pub fn export_customer(customer: str, staff_key: str) -> CustomerData needs { sq
     try {
         let zone: str = if staff { "" } else { kit.Ctx.zone() }
         let files: Vec<ExportedFile> = []
-        for f in customer_files(store, customer, false, zone)? {
+        for f in customer_files(store, customer, zone)? {
             let url: Option<str> = if f.purged { .None } else if staff { .Some("/v1/admin/files/${f.id}") } else { .Some("/v1/me/files/${f.id}") }
             files.push(ExportedFile {
                 id: f.id.clone(),
@@ -331,7 +334,7 @@ pub fn export_customer(customer: str, staff_key: str) -> CustomerData needs { sq
                 url,
             })
         }
-        CustomerData { files, answers: customer_answers(store, customer, false)? }
+        CustomerData { files, answers: customer_answers(store, customer)? }
     } catch {
         e => fail kit.db_error(e),
     }
