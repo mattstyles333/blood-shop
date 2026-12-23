@@ -688,18 +688,32 @@ caller's transaction.
 | `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
 | `company.offered()` | whether this storefront takes applications |
 | `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
-| `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule, after you checked the `Cart-Token` |
+| `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule (buyer or admin, `use_credit` off), after you checked the `Cart-Token` |
+| `company.account(store, company_id)` | `Option<company.CompanyAccount>`: name, status, currency, terms days, tax exempt |
+| `company.on_terms(account, currency)` | whether an order in this currency goes on account |
 | `company.leave_companies(store, customer_id)` | `me.delete`: 409 `last_admin`; closes and blanks their invites |
 
-Sign-in (after the code proved the address, `store` from the key):
+`auth.request_code` refuses a sign-up form with a company when `!company.offered()` (409
+`not_offered`), and checks it with `application_faults`, before any code is sent.
+
+Sign-in (after the code proved the address, `store` from the key). Lock the cart in hand first,
+then apply (it locks the company, then the customer), and only then write to an existing customer
+row:
 
 ```blood
-    if sign_up.company is .Some(form) { let _ = company.apply_from_sign_up(store, customer, form)? }
+    // 1. `for no key update` on the cart in hand, if there is one.
+    // 2. A form kept from another storefront must not fail the sign-in, so ask again:
+    if sign_up.company is .Some(form) {
+        if company.offered() { let _ = company.apply_from_sign_up(store, customer, form)? }
+    }
+    // 3.
     let companies = company.memberships(store, customer)?
     let invites = company.invites_for(store, email)?
     // The session acts for a company when exactly one membership is approved
     // (`customer_session.company_id`); then `take_cart` on the cart in hand.
 ```
+
+`me.delete` calls `leave_companies` before it locks the customer row.
 
 `application` is `company.CompanyApplication { name, vat_number, registration_number, website,
 address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
@@ -707,24 +721,32 @@ contract's `Address`.
 
 ### Ordering on account
 
-Lock in this order: quote, cart, order, payment, **company**, credit account, discounts, codes,
-stock. In the transaction that puts an order on account (`carts.checkout`, `quotes.accept`,
-`orders.pay` with `invoice`, admin `confirm`):
+Lock in this order (contract section 7): quote, cart, order, payment, **company**, customer, credit
+account, discounts by ID, codes by ID, stock. An order's charge entry is written **once**, at
+checkout or by `confirm`, so there are two checks:
+
+| Operation | Check | Then, in the same transaction |
+|---|---|---|
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer(customer), total, currency)` | the order with `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | `payment_status`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id, customer)` | `payment_status = 'on_account'` and `terms_due_at` **only: no charge entry, no stock** |
 
 ```blood
-    // 1. the cart / order / payment locks, then:
+    // 1. the quote / cart / order / payment locks, then:
     let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
-    // 2. BEFORE the order's charge entry and `terms_due_at` exist:
+    // 2. BEFORE writing anything about the charge or the terms:
     let terms = company.check_terms(locked, company.Orderer.Buyer(customer), total, currency)?
-    // 3. then, same transaction: the order with `payment_status = 'on_account'`,
-    //    `terms_due_at = now() + terms.days`, its charge entry, then stock.
+    // 3. `terms_due_at = now() + terms.days`, and the rest of the row's "Then".
 ```
 
-- `amount` is what this order adds to what is owed, minor units of the order's currency: the total
-  at checkout, acceptance and `confirm`; the ledger's `owed` for `orders.pay`.
-- `confirm` passes `company.Orderer.Confirming(order.customer_id)`.
-- `lock_company` outside a transaction, or a lock kept past it, is refused by `check_terms`
-  (500), so it cannot pass a limit unnoticed.
+- `total` is the order total, in minor units of the order's currency.
+- `check_terms_to_pay` reads what the order owes itself. It answers 409 `conflict` for an order
+  already on account, not waiting for payment, or not charged yet.
+- `confirm` chooses between `on_account` and `pending_payment` without provoking a refusal: after
+  `lock_company`, `company.account` and `company.on_terms(account, order.currency)`. A company on
+  terms over its limit is still refused by `check_terms`.
+- `lock_company` outside a transaction, or a lock kept past it, is refused by the checks (500), so
+  it cannot pass a limit unnoticed.
 - `company.company_exposure(locked)` is what the company owes on account. It counts orders with
   `terms_due_at` or `payment_status = 'on_account'`, so **set one of them when an order goes on
   account and never clear `terms_due_at`**.
@@ -858,11 +880,15 @@ kit.Ctx.made(id)                                       // in the transaction tha
 
 ### Purge
 
+<<<<<<< HEAD
 Rows older than 24 hours are no longer used. The runner (slice d12) deletes them:
 
 ```sql
 DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
 ```
+=======
+Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
+>>>>>>> origin/feat/d3b
 
 ## Mail
 
@@ -886,5 +912,8 @@ row's `locale`. A new kind of mail is one variant in `mail.Kind`.
 The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
 after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
 `MAIL_MODE=log`.
+<<<<<<< HEAD
 
 Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
+=======
+>>>>>>> origin/feat/d3b

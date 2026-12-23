@@ -864,6 +864,15 @@ export interface MemberChange {
   order_limit?: number | null;
 }
 
+/** Another company with a number this one has. */
+export interface SameTaxId {
+  /** @example "comp_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "Reed Ltd" */
+  name: string;
+  status: CompanyStatus;
+}
+
 /** A company as the shop sees it. */
 export interface CompanyRecord {
   /** @example "comp_06c3w8kqjz0000000000000000" */
@@ -894,6 +903,8 @@ export interface CompanyRecord {
   members: CompanyMember[];
   /** Open invites. */
   invites: CompanyInvite[];
+  /** Other companies of the store with the same VAT or company number. */
+  same_tax_id: SameTaxId[];
   /**
    * Format: date-time.
    * @example "2026-12-22T10:00:00Z"

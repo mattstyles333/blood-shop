@@ -29,7 +29,8 @@ priv struct LockedRow {
 }
 
 /// Locks the company for the rest of the transaction; none when the store has no such company.
-/// Lock order: quote, cart, order, payment, then this, then credit account, discounts and stock.
+/// Lock order: quote, cart, order, payment, then this, then customer, credit account, discounts,
+/// discount codes and stock.
 pub fn lock_company(store: str, company_id: str) -> Option<LockedCompany> needs { sql.Db } fails { sql.Error } {
     let row = sql"select status, currency, terms_days::bigint as terms_days, credit_limit, pg_current_xact_id()::text as xact
         from company where store_id = $store and id = $company_id for no key update".query_opt<LockedRow>()?
@@ -67,9 +68,10 @@ priv struct MemberTerms {
     order_limit: Option<i64>,
 }
 
-/// THE check before an order goes on account. `amount` is what this order adds to what the company
-/// owes, in minor units of `currency` (the order's): the order total at checkout, quote acceptance
-/// and `confirm`, the ledger's `owed` for `orders.pay` with `invoice`.
+/// THE check before an order that has NO charge entry yet goes on account: checkout, quote
+/// acceptance and admin `confirm`. `amount` is the order total in minor units of `currency`, the
+/// order's. For `orders.pay` with `invoice`, where the order is already charged, call
+/// `check_terms_to_pay` instead.
 ///
 /// Call it BEFORE writing the order's charge entry or its `terms_due_at`, or the order counts
 /// twice; then write both in the same transaction, with `payment_status` `on_account`.
@@ -108,4 +110,44 @@ pub fn check_terms(locked: LockedCompany, orderer: Orderer, amount: i64, currenc
     }
     if terms_refusal(facts) is .Some((code, detail)) { fail kit.refuse(code, detail) }
     Terms { days: locked.terms_days ?? 0 }
+}
+
+@derive(sql.Row)
+priv struct Charged {
+    status: str,
+    payment_status: str,
+    held: bool,
+    on_terms: bool,
+    currency: str,
+    charged: bool,
+    owed: i64,
+}
+
+/// The check for `orders.pay` with `invoice`: an order of this company that was charged at
+/// checkout or `confirm` and still waits for payment. It reads what the order owes itself.
+///
+/// On success set `payment_status` to `on_account` and `terms_due_at`, in the same transaction,
+/// and NOTHING else: no charge entry (the order has its one) and no stock. Lock the order first.
+///
+/// Refuses: not_found (no such order of this company), conflict (not waiting for payment, held,
+/// already on account, or not charged yet), and what `check_terms` refuses.
+pub fn check_terms_to_pay(locked: LockedCompany, order_id: str, buyer_id: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    still_held(locked)?
+    let found = try {
+        sql"select o.status, o.payment_status, o.hold is not null as held, o.terms_due_at is not null as on_terms, o.currency,
+                coalesce(bool_or(m.kind = 'charge'), false) as charged,
+                coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint as owed
+            from orders o
+            left join money_entry m on m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency
+            where o.store_id = ${locked.store} and o.id = $order_id and o.company_id = ${locked.id}
+            group by o.id".query_opt<Charged>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(order) = found else { fail kit.not_found() }
+    if order.status != "pending_payment" || order.payment_status != "unpaid" || order.held || order.on_terms || !order.charged {
+        fail kit.refuse("conflict", "This order cannot be put on account.")
+    }
+    let owed = if order.owed < 0 { 0 } else { order.owed }
+    check_terms(locked, Orderer.Buyer(buyer_id.clone()), owed, order.currency)?
 }
