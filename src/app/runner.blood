@@ -28,6 +28,32 @@ pub fn run_lane(config: Config, server: http.ServerHandle, lane: events.Lane) ne
     }
 }
 
+/// Sends the queued mail, one message at a time, until the server begins to stop. A thread of its
+/// own, so a slow relay holds up nothing else.
+pub fn run_mailer(config: Config, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let .Some(slots) = own_slots(config) else { return }
+    defer close_slots(move slots)
+    let down = false
+    while !server.is_stopping() {
+        let ok = ready_slot(slots, 0u64)
+        down = events.note_ready(down, ok, "mailer")
+        let sent: u64 = if ok {
+            provide { sql.pg.Pooled(slots.pools[0u64]) } {
+                match (try mail.send_next(config.mail)) {
+                    .Ok(n) => n,
+                    .Err(e) => {
+                        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"mail\",\"error\":\"$e\"}")
+                        0u64
+                    },
+                }
+            }
+        } else {
+            0u64
+        }
+        if sent == 0u64 && server.wait_timeout(500000000u64) { break }
+    }
+}
+
 /// Sends webhooks, one at a time, until the server begins to stop.
 pub fn run_sender(config: Config, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     if !config.webhooks_enabled { return }
