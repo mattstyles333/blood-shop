@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -30,6 +30,37 @@ export interface Shop {
       /** the language to answer in; else `Accept-Language`. */
       locale?: string;
     }, options?: CallOptions): Promise<Store>;
+    /**
+     * Start here: how to build a shop front on this server, in Markdown. No key needed; with a
+     * key it is about that shop, with its real handles, SKUs and markets.
+     *
+     * `GET /llms.txt`. No key needed.
+     */
+    llms(options?: CallOptions): Promise<Response>;
+    /**
+     * The same guide as `/llms.txt`.
+     *
+     * `GET /v1/guide`. Any key of the store. Also reads the customer token.
+     */
+    guide(options?: CallOptions): Promise<Response>;
+    /**
+     * The pages to build for this shop, with the operations each one calls.
+     *
+     * `GET /v1/blueprint`. Any key of the store. Also reads the customer token.
+     * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
+     */
+    blueprint(options?: CallOptions): Promise<Blueprint>;
+    /**
+     * What is still missing before this shop can sell: what a shopper would see, and the call
+     * that fixes it.
+     *
+     * `GET /v1/admin/checkup`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    checkup(query?: {
+      /** a storefront's code; left out, `main`. */
+      storefront?: string;
+    }, options?: CallOptions): Promise<Checkup>;
   };
   storefronts: {
     /**
@@ -1667,6 +1698,10 @@ export interface Shop {
 export const operations: Record<string, Record<string, Operation>> = {
   store: {
     get: {"method":"GET","path":"/v1/store","query":true,"tokens":["customer"]},
+    llms: {"method":"GET","path":"/llms.txt","response":"raw"},
+    guide: {"method":"GET","path":"/v1/guide","tokens":["customer"],"response":"raw"},
+    blueprint: {"method":"GET","path":"/v1/blueprint","tokens":["customer"]},
+    checkup: {"method":"GET","path":"/v1/admin/checkup","query":true},
   },
   storefronts: {
     list: {"method":"GET","path":"/v1/admin/storefronts","query":true},
