@@ -38,6 +38,15 @@ pub struct RevolutOrder {
     /// Of a refund: the order it gives money back from.
     pub related_order_id: Option<str> = .None,
     pub merchant_order_data: Option<RevolutReference> = .None,
+    /// Opens Revolut's widget for this order.
+    pub token: Option<str> = .None,
+    pub metadata: Option<RevolutVia> = .None,
+}
+
+/// How the page pays an order: `sheet` for one a wallet, button or card box pays.
+@derive(std.Json)
+pub struct RevolutVia {
+    pub via: str = "",
 }
 
 @derive(std.Json)
@@ -96,6 +105,46 @@ pub fn revolut_found(order: RevolutOrder) -> Found {
         .None => .None,
     }
     Found { ref: order.id.clone(), said, method, action, last_error }
+}
+
+/// `sandbox` or `live`; `off` still shows what is open, at the live address.
+pub fn revolut_mode(mode: Mode) -> str {
+    if mode == .Sandbox { "sandbox" } else { "live" }
+}
+
+/// Revolut's own script for the browser.
+pub fn revolut_script(mode: str) -> str {
+    if mode == "sandbox" { "https://sandbox-merchant.revolut.com/embed.js" } else { "https://merchant.revolut.com/embed.js" }
+}
+
+/// Where a page that takes payment with Revolut's script has to be let load from, for its content
+/// policy. Read from the script's own code: Revolut documents no list.
+pub struct RevolutOrigins {
+    pub script: Vec<str>,
+    pub frame: Vec<str>,
+    pub connect: Vec<str>,
+}
+
+pub fn revolut_origins(mode: str) -> RevolutOrigins {
+    let own: str = if mode == "sandbox" { "https://sandbox-merchant.revolut.com" } else { "https://merchant.revolut.com" }
+    RevolutOrigins {
+        script: [own.clone(), "https://applepay.cdn-apple.com", "https://pay.google.com"],
+        frame: [own.clone(), "https://merchant-redirect.revolut.com", "https://checkout.revolut.com", "https://pay.google.com"],
+        connect: [own, "https://assets.revolut.com", "https://pay.google.com", "https://google.com"],
+    }
+}
+
+/// An order a wallet, button or card box pays asks for the widget instead of the redirect.
+pub fn revolut_in_page(found: Found, order: RevolutOrder, mode: str, public_key: str) -> Found {
+    let out: Found = found.clone()
+    let sheet: bool = if order.metadata is .Some(m) { m.via == "sheet" } else { false }
+    if !sheet || out.said != .NeedsAction || public_key.len() == 0u64 { return out }
+    if order.token is .Some(token) && token.len() > 0u64 {
+        out.action = .Some(cart.types.PaymentAction {
+            kind: .Widget, provider: .Some("revolut"), mode: .Some(mode.clone()), public_key: .Some(public_key.clone()), token: .Some(token.clone()),
+        })
+    }
+    out
 }
 
 /// A refund as we count it.
