@@ -136,6 +136,23 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     out
 }
 
+/// The answer of an operation that made or moved an order: the caller was let into it by the
+/// cart or order it acted on. It carries the order's token.
+pub fn order_reply(id: str) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let zone = kit.Ctx.zone()
+    let order: cart.types.Order = try {
+        let found = head_of(store, id, zone)?
+        let .Some(head) = found else { fail kit.not_found() }
+        shown_order(store, head, zone)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    let payment = order.payment.clone()
+    cart.types.OrderReply { order: move order, order_token: kit.holder_token(kit.Holder.Order, id)?, payment }
+}
+
 /// A page of the signed-in shopper's own orders, newest first.
 pub fn my_order_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?

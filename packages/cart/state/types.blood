@@ -1,0 +1,218 @@
+/// The cart's state as a machine: `step(state, event) -> (state, effects)` (contract section 17,
+/// One frame). No clock, random number or I/O: time and the nonce come in, work goes out as effects.
+namespace cart.state
+
+
+/// A line the shopper asks to add.
+@derive(Eq, std.Json)
+pub struct NewLine {
+    /// The SKU; or give `variant`.
+    pub sku: Option<str> = .None,
+    pub variant: Option<str> = .None,
+    /// Units, 1 to 9999.
+    pub quantity: i64,
+    /// The configurator answers as the JSON object to send.
+    pub answers: Option<str> = .None,
+    /// The shopper's own note.
+    pub reference: Option<str> = .None,
+}
+
+/// A field of the cart the shopper sets. Each is one intention and one `carts.update`.
+@derive(Eq, std.Json)
+pub enum Field {
+    Email(str)
+    Phone(str)
+    FirstName(str)
+    LastName(str)
+    PoNumber(str)
+    Note(str)
+    MarketingConsent(bool)
+    /// Code of the delivery rate.
+    ShippingOption(str)
+    ShippingAddress(cart.types.Address)
+    BillingAddress(cart.types.Address)
+    UseCredit(bool)
+    /// A code to add to the typed ones.
+    AddCode(str)
+    /// A typed or link code to take off.
+    RemoveCode(str)
+    /// The code from a link.
+    LinkCode(str)
+    Market(str)
+    Currency(str)
+    Locale(str)
+}
+
+/// What a wallet sheet gave, for an express checkout (contract section 18).
+@derive(Eq, std.Json)
+pub struct Express {
+    pub email: str,
+    pub phone: Option<str> = .None,
+    pub shipping_address: cart.types.Address,
+    pub billing_address: Option<cart.types.Address> = .None,
+    pub shipping_option: str,
+}
+
+/// The press of "pay", with the amounts the shopper was looking at.
+@derive(Eq, std.Json)
+pub struct PayPress {
+    /// The total on screen, in minor units.
+    pub shown_total: i64,
+    /// What was shown as left to pay, in minor units, when credit is used.
+    pub shown_due: Option<i64> = .None,
+    pub method: Option<cart.types.PaymentCode> = .None,
+    pub express: Option<Express> = .None,
+    pub return_url: Option<str> = .None,
+    pub test_outcome: Option<str> = .None,
+}
+
+/// Something that happened. `Tick` carries the time; the others use the last one.
+@derive(std.Json)
+pub enum Event {
+    /// The time now, in Unix milliseconds. Send one before other events and every second while
+    /// something waits.
+    Tick(i64)
+    /// Whether there is a connection.
+    Online(bool)
+    /// Read the cart again: page shown, another tab changed it.
+    Refresh
+    /// Use another cart from now: after sign-in, a company change or a sign-out (null).
+    SwitchCart(Option<str>)
+    /// Add to the basket.
+    Add(NewLine)
+    /// The final number for a line. 0 removes nothing: it asks.
+    SetQuantity { line: str, quantity: i64 }
+    /// What stands in a line's quantity field when it is left. Empty and 0 remove nothing.
+    TypedQuantity { line: str, text: str }
+    /// Remove a line: the button that says so.
+    Remove(str)
+    Change(Field)
+    Pay(PayPress)
+    /// Take back a press of "pay" that still waits for the cart to be saved.
+    CancelPay
+    /// A wallet sheet opened (true) or closed without paying (false).
+    Sheet(bool)
+    /// The provider's widget closed or its page came back. Not proof of anything.
+    PaymentEnded
+    /// "Change" beside the items of an unpaid order, or a payment given up: `carts.reopen`.
+    Reopen(str)
+    /// The answer to a `Send`, or that there is none.
+    Reply { ticket: i64, reply: Reply }
+}
+
+/// What a request came to.
+@derive(std.Json)
+pub enum Reply {
+    /// The cart, from a read or a write.
+    Cart(cart.types.Cart)
+    /// From `carts.create`.
+    Created { cart: cart.types.Cart, token: str }
+    /// From `carts.checkout`.
+    Ordered(cart.types.OrderReply)
+    /// From `carts.reopen`; `cart` with `open`.
+    Reopened { status: cart.types.ReopenStatus, cart: Option<cart.types.Cart> }
+    /// Any 4xx.
+    Refused(cart.types.Problem)
+    /// No reply, a timeout or a 5xx: nobody knows whether it happened.
+    Unreached
+    /// A reply this file cannot read: an old `cart.js` meeting a new server.
+    Unreadable
+}
+
+/// One request, as data: the operation of the same name and its body.
+@derive(Eq, std.Json)
+pub enum Op {
+    Read { cart: str }
+    Create { lines: Vec<NewLine> }
+    AddLines { cart: str, version: i64, lines: Vec<NewLine> }
+    SetLine { cart: str, version: i64, line: str, quantity: i64 }
+    RemoveLine { cart: str, version: i64, line: str }
+    /// `codes`, when set, replaces the typed codes.
+    Update { cart: str, version: i64, field: Field, codes: Option<Vec<str>> }
+    Checkout { cart: str, version: i64, press: PayPress, use_credit: bool }
+    Reopen { cart: str, order: str }
+}
+
+/// A request to make. Every write has a key; a repeat carries the same key and the same `op`.
+@derive(Eq, std.Json)
+pub struct Request {
+    /// Name it in the `Reply`.
+    pub ticket: i64,
+    /// The `Idempotency-Key`; null on a read.
+    pub key: Option<str> = .None,
+    /// Ask with `include=pricing`: every call that answers with a cart.
+    pub include_pricing: bool,
+    pub op: Op,
+}
+
+/// Where something is said.
+@derive(Eq, std.Json)
+pub enum Place {
+    Cart
+    Line(str)
+    /// The SKU or variant of an add.
+    Item(str)
+    /// The field's wire name.
+    Input(str)
+    Code(str)
+    Pay
+    /// An order placed elsewhere: kept until sign-out.
+    Placed
+}
+
+/// Something to tell the shopper.
+@derive(Eq, std.Json)
+pub struct Notice {
+    pub place: Place,
+    /// A refusal's code, or one of ours: `confirm_remove`, `not_a_number`, `quantity_range`,
+    /// `max_quantity`, `busy_paying`, `not_saved`, `total_changed`, `gone`, `already_ordered`,
+    /// `check_basket`, `ask_again`, `sign_in`, `order_placed`, `check_orders`, `order_lookup`.
+    pub code: str,
+    /// The server's sentence, when it gave one.
+    pub message: Option<str> = .None,
+    /// The refusal's fields.
+    pub fields: Vec<engine.ProblemField> = [],
+    /// What moved, with `price_changed`.
+    pub price: Option<cart.types.PriceChange> = .None,
+    /// With `order_placed`: the order to link to.
+    pub order: Option<cart.types.CartPlaced> = .None,
+}
+
+/// Why the page was loaded again: what could not be read.
+@derive(Copy, Eq, std.Json)
+pub enum Reloaded {
+    No
+    Cart
+    /// The reply to a checkout or a reopen. The first cart read sends `Readable`; this page
+    /// still remembers.
+    Checkout
+    /// `Cart`, with presses that were not saved: said after the reload.
+    CartUnsaved
+    /// `Checkout`, the same.
+    CheckoutUnsaved
+}
+
+/// Work for whoever runs the machine, in order.
+@derive(std.Json)
+pub enum Effect {
+    Send(Request)
+    /// Announce it; `State` keeps it until its place is touched again.
+    Say(Notice)
+    /// Keep the cart's id and token.
+    SaveCart { cart: str, token: str }
+    /// Drop the saved cart token.
+    ForgetCart
+    /// Drop the `Customer-Token`.
+    ForgetSession
+    /// An order was made: open its widget or page as `payment.action` says, keep its token.
+    Pay(cart.types.OrderReply)
+    /// The order this cart waited on is paid, or can no longer be changed: show it.
+    /// The token, when the server gave one, opens the order.
+    ShowOrder { order: str, token: Option<str> }
+    /// Load the page once more, and start the machine with this as `reloaded`.
+    Reload(Reloaded)
+    /// A reload did not help: say the cart cannot be shown here and link to the hosted cart.
+    ShowHosted
+    /// Replies are readable after a reload: forget that it happened.
+    Readable
+}

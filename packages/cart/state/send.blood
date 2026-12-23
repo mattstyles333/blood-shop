@@ -1,0 +1,252 @@
+/// One request at a time: the repeat of the one in the air, or the next thing there is to do.
+namespace cart.state
+
+/// A request without an answer for this long is sent again, in milliseconds.
+const PATIENCE: i64 = 30000
+/// The server keeps a key for 24 hours; after this a write is not repeated.
+const KEY_LIFE: i64 = 82800000
+
+priv fn flight_due(flight: Flight, at: i64) -> Flight {
+    let again = flight.clone()
+    again.retry_at = .Some(at)
+    again
+}
+
+priv fn pump(mut s: State, mut out: Vec<Effect>) {
+    confirm(mut s, mut out)
+    expire(mut s, mut out)
+    // A checkout is repeated only for a press that still waits.
+    if s.flight is .Some(flight) && flight.op is .Checkout { .. } && !(s.paying is .Sent(_)) { s.flight = .None }
+    if s.flight is .Some(flight) {
+        let due: bool = match flight.retry_at {
+            .Some(at) => at <= s.now,
+            .None => s.now - flight.sent_at >= PATIENCE,
+        }
+        if !due || !s.online || s.held { return }
+        // The read after an unanswered checkout got no answer either.
+        if reading_after(s) && flight.op is .Read { .. } { payment_off(mut s, mut out) }
+        if flight.key.is_some() && s.now - flight.first_sent >= KEY_LIFE {
+            give_up(mut s, mut out)
+        } else {
+            let again = flight.clone()
+            let ticket: i64 = s.number()
+            again.tickets.push(ticket)
+            again.sent_at = s.now
+            again.retry_at = .None
+            out.push(.Send(request_of(ticket, again.key, again.op)))
+            s.flight = .Some(again)
+            return
+        }
+    }
+    if !s.online { return }
+    // A code ran out or began since the facts were made: ask again, once.
+    if !s.old_facts && s.server is .Some(server) && server.pricing is .Some(pricing) && crossed(s, pricing) {
+        s.old_facts = true
+        s.read_wanted = true
+    }
+    if s.doubt_at is .Some(at) && at <= s.now {
+        s.doubt_at = .None
+        s.read_wanted = s.cart_id.is_some()
+    }
+    let .Some(id) = s.cart_id.clone() else {
+        s.read_wanted = false
+        // No cart, so nothing on screen to be out of date.
+        s.stale_from = .None
+        if s.held { return }
+        if s.queue.is_empty() { return }
+        let seq: i64 = s.queue[0].seq
+        if s.queue[0].intent is .Add(item) {
+            let lines: Vec<NewLine> = [item.clone()]
+            launch(mut s, .Create { lines: lines }, .Some(write_key(s, seq)), .Some(seq), mut out)
+        } else {
+            let key: str = write_key(s, seq)
+            key.push("-cart")
+            launch(mut s, .Create { lines: [] }, .Some(key), .None, mut out)
+        }
+        return
+    }
+    if s.held { return }
+    // Sums wait for a reply, so one is asked for, also after a refused read.
+    if s.stale_from.is_some() { s.read_wanted = true }
+    if s.read_wanted {
+        s.read_wanted = false
+        launch(mut s, .Read { cart: id }, .None, .None, mut out)
+        return
+    }
+    // A wallet makes its own order: an unpaid one is ended first.
+    if s.paying is .Sent(press) && press.express.is_some() && s.server is .Some(server) && server.open_order is .Some(open) {
+        s.reopen_wanted = .Some(open.id.clone())
+    }
+    if s.reopen_wanted is .Some(order) {
+        let key: str = "${s.nonce}-reopen-$order"
+        launch(mut s, .Reopen { cart: id, order: order.clone() }, .Some(key), .None, mut out)
+        return
+    }
+    // A paid cart takes no write: what is queued waits for the read that names the order.
+    if s.lookup { return }
+    if s.server.is_none() {
+        if !s.queue.is_empty() || s.paying is .Sent(_) { launch(mut s, .Read { cart: id }, .None, .None, mut out) }
+        return
+    }
+    loop {
+        if s.queue.is_empty() { break }
+        let seq: i64 = s.queue[0].seq
+        match next_op(s, id) {
+            .Some(op) => {
+                launch(mut s, op, .Some(write_key(s, seq)), .Some(seq), mut out)
+                return
+            },
+            .None => { drop_head(mut s, mut out) },
+        }
+    }
+    if s.paying is .Sent(press) { send_checkout(mut s, id, press.clone(), mut out) }
+}
+
+priv fn request_of(ticket: i64, key: Option<str>, op: Op) -> Request {
+    let include_pricing: bool = !(op is .Checkout { .. })
+    Request { ticket: ticket, key: key.clone(), include_pricing: include_pricing, op: op.clone() }
+}
+
+/// Seconds after the provider was done at which the cart is read, then none.
+priv fn read_after(n: i64) -> i64 {
+    match n { 0 => 1000, 1 => 2000, 2 => 4000, 3 => 8000, 4 => 15000, _ => 30000 }
+}
+
+/// Reads on schedule while an order is being confirmed; after a minute the order page takes over.
+priv fn confirm(mut s: State, mut out: Vec<Effect>) {
+    let .Confirming { order, since, reads } = s.paying else { return }
+    let order: str = order.clone()
+    let since: i64 = since
+    let n: i64 = reads
+    if s.now - since >= 60000 {
+        s.paying = .Idle
+        out.push(.ShowOrder { order: order, token: .None })
+        return
+    }
+    let done: i64 = n
+    while done < 6 && s.now - since >= read_after(done) {
+        done += 1
+    }
+    if done == n { return }
+    s.paying = .Confirming { order: order, since: since, reads: done }
+    s.read_wanted = s.cart_id.is_some()
+}
+
+priv fn write_key(s: State, seq: i64) -> str {
+    "${s.nonce}-$seq"
+}
+
+priv fn launch(mut s: State, move op: Op, move key: Option<str>, move seq: Option<i64>, mut out: Vec<Effect>) {
+    let ticket: i64 = s.number()
+    let first: i64 = s.now
+    if seq is .Some(n) {
+        for i in 0..s.queue.len() {
+            if s.queue[i].seq != n { continue }
+            match s.queue[i].sent_at {
+                .Some(at) => { first = at },
+                .None => { s.queue[i].sent_at = .Some(first) },
+            }
+        }
+    }
+    out.push(.Send(request_of(ticket, key, op)))
+    s.flight = .Some(Flight { op: op, key: key, seq: seq, tickets: [ticket], first_sent: first, sent_at: s.now })
+}
+
+/// The head of the queue as a request on the cart the server last showed; none when what it was
+/// about is no longer there.
+priv fn next_op(s: State, cart: str) -> Option<Op> {
+    let .Some(server) = s.server else { return .None }
+    let version: i64 = server.version
+    match s.queue[0].intent {
+        .Add(item) => {
+            let lines: Vec<NewLine> = [item.clone()]
+            .Some(.AddLines { cart: cart.clone(), version: version, lines: lines })
+        },
+        .Set { line, quantity } => if server.lines.any({ l => l.id == line }) {
+            .Some(.SetLine { cart: cart.clone(), version: version, line: line.clone(), quantity: quantity })
+        } else {
+            .None
+        },
+        .Remove(line) => if server.lines.any({ l => l.id == line }) {
+            .Some(.RemoveLine { cart: cart.clone(), version: version, line: line.clone() })
+        } else {
+            .None
+        },
+        .SetAdded { .. } => .None,
+        .Change(field) => {
+            let codes: Option<Vec<str>> = typed_codes(server, field)
+            .Some(.Update { cart: cart.clone(), version: version, field: field.clone(), codes: codes })
+        },
+    }
+}
+
+/// The typed codes after this press, from the server's own, so another tab's codes are kept.
+priv fn typed_codes(server: cart.types.Cart, field: Field) -> Option<Vec<str>> {
+    let add: Option<str> = .None
+    let drop: str = ""
+    match field {
+        .AddCode(code) => {
+            add = .Some(code.clone())
+            drop = code.clone()
+        },
+        .RemoveCode(code) => { drop = code.clone() },
+        _ => return .None,
+    }
+    let codes: Vec<str> = []
+    let linked: bool = false
+    for d in server.discounts {
+        let .Some(code) = d.code else { continue }
+        if d.source is .Link && code.eq_ignore_ascii_case(drop) { linked = true }
+        if d.source is .Typed && !code.eq_ignore_ascii_case(drop) { codes.push(code.clone()) }
+    }
+    // A link code is taken off with `link_code: null`: that is what `RemoveCode` with no `codes` means.
+    if linked && add.is_none() { return .None }
+    if add is .Some(code) { codes.push(code.clone()) }
+    .Some(codes)
+}
+
+priv fn drop_head(mut s: State, mut out: Vec<Effect>) {
+    let gone: Option<str> = match s.queue[0].intent {
+        .Set { line, .. } => .Some(line.clone()),
+        _ => .None,
+    }
+    let _ = try s.queue.remove(0)
+    if gone is .Some(line) {
+        say(mut s, .Line(line.clone()), "gone", .None, mut out)
+        payment_off(mut s, mut out)
+    }
+}
+
+/// A number whose line is gone, after the shopper's own removal: it is an add from now on, and
+/// shown as one.
+priv fn revive_gone(mut s: State, cart: cart.types.Cart) {
+    for r in s.revive.clone() {
+        if cart.lines.any({ l => l.id == r.line }) { continue }
+        for i in 0..s.queue.len() {
+            let .Set { line, quantity } = s.queue[i].intent else { continue }
+            if line != r.line { continue }
+            let item = r.item.clone()
+            item.quantity = quantity
+            s.queue[i].intent = .Add(item)
+            s.aliases.push(Alias { from: r.line.clone(), to: pending_line(s.queue[i].seq) })
+            s.revive.retain { x => x.line != r.line }
+            break
+        }
+    }
+}
+
+/// Too old to repeat safely: nobody knows whether it happened, so the cart is read.
+priv fn give_up(mut s: State, mut out: Vec<Effect>) {
+    let .Some(flight) = s.flight.clone() else { return }
+    s.flight = .None
+    if flight.seq is .Some(seq) { forget_intent(mut s, seq) }
+    // An order may have been made: the shopper is told where to look.
+    if flight.op is .Checkout { .. } {
+        s.paying = .Idle
+        tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out)
+    }
+    payment_off(mut s, mut out)
+    if flight.op is .Reopen { .. } { s.reopen_wanted = .None }
+    s.read_wanted = s.cart_id.is_some()
+    say(mut s, .Cart, "check_basket", .None, mut out)
+}

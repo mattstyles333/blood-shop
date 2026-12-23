@@ -1,0 +1,222 @@
+/// `kit.Operations`: an operation of the table run from inside, through the core of `server.blood`.
+/// The request is written as HTTP would have carried it, so no handler can tell the difference.
+namespace app
+
+/// Who every call of one `Operations` is: a handler cannot name another store or widen its scopes.
+pub enum Acting {
+    /// The key a request came with (MCP).
+    Key { key: str },
+    /// The key a job was started with, by ID (the import).
+    KeyId { id: str },
+}
+
+/// The request line's method and path with its parameters filled in, and where each value stands.
+priv struct Target {
+    head: str,
+    params: [std.bytes.Span; 16],
+    count: u8,
+}
+
+priv const NO_SPAN: std.bytes.Span = std.bytes.Span { off: 0u32, len: 0u32 }
+
+priv fn value_of(args: Vec<kit.Arg>, name: str) -> Option<str> {
+    for arg in args {
+        if arg.name == name { return .Some(arg.value.clone()) }
+    }
+    .None
+}
+
+/// Nothing when a parameter of the path is missing or empty.
+priv fn target_of(method: str, pattern: str, params: Vec<kit.Arg>, query: Vec<kit.Arg>) -> Option<Target> {
+    let head: str = "$method "
+    let spans = [NO_SPAN; 16]
+    let count: u8 = 0u8
+    let first = true
+    for part in pattern.split("/") {
+        if first {
+            first = false
+            continue
+        }
+        head.push("/")
+        let bytes: [u8] = part
+        if bytes.len > 2u64 && bytes[0u64] == '{' {
+            let name: str = std.bytes.to_str(bytes[1u64..bytes.len - 1u64]) ?? ""
+            let .Some(value) = value_of(params, name) else { return .None }
+            if value.len() == 0u64 || count >= 16u8 { return .None }
+            let encoded = kit.url_encoded(value)
+            spans[count.to_u64()] = std.bytes.Span { off: head.len().to_u32(), len: encoded.len().to_u32() }
+            count += 1u8
+            head.push(encoded)
+        } else {
+            head.push(part)
+        }
+    }
+    let separator: str = "?"
+    for arg in query {
+        head.push(separator)
+        head.push(kit.url_encoded(arg.name))
+        head.push("=")
+        head.push(kit.url_encoded(arg.value))
+        separator = "&"
+    }
+    .Some(Target { head, params: spans, count })
+}
+
+/// A header the call gives; false when it could end the line it stands on.
+priv fn add_header(mut head: str, name: str, value: str) -> bool {
+    if value.len() == 0u64 { return true }
+    let bytes: [u8] = value
+    for i in 0u64..bytes.len {
+        if bytes[i] < ' ' || bytes[i] == 127u8 { return false }
+    }
+    head.push("$name: $value\r\n")
+    true
+}
+
+priv fn request_for(call: kit.Call, route: u64, plan: Plan) -> Option<http.Request> {
+    let .Some(target) = target_of(plan.method, plan.path, call.params, call.query) else { return .None }
+    let head: str = target.head.clone()
+    head.push(" HTTP/1.1\r\nHost: inside\r\nContent-Type: application/json\r\nContent-Length: ${call.body.len()}\r\n")
+    let fine = add_header(mut head, "Idempotency-Key", call.idempotency_key ?? "")
+        && add_header(mut head, "Cart-Token", call.cart_token)
+        && add_header(mut head, "Order-Token", call.order_token)
+        && add_header(mut head, "Quote-Token", call.quote_token)
+        && add_header(mut head, "Customer-Token", call.customer_token)
+    if !fine { return .None }
+    head.push("\r\n")
+    let head_bytes: [u8] = head
+    let end: u64 = head_bytes.len
+    let all: Vec<u8> = head_bytes.to_vec()
+    all.append_cloned(call.body)
+    let limits = http.ConnLimits { max_head: 65536u64, max_headers: 32u64 }
+    let parsed: Option<http.RequestHead> = try {
+        .Some(http.parse_head(all.view_of()[0u64..end], end, limits)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(parsed_head) = parsed else { return .None }
+    let wire = http.WireRequest { head: parsed_head, body: std.bytes.Span { off: end.to_u32(), len: call.body.len().to_u32() } }
+    let req = http.Request.from_wire(wire, std.bytes.Bytes.from_vec(move all))
+    req.params = target.params
+    req.param_count = target.count
+    req.route_id = route.to_u32()
+    req.match_status = 200u16
+    .Some(move req)
+}
+
+priv fn reply_text(move res: http.Response) -> str {
+    let http.Response { body, .. } = move res
+    match move body {
+        http.Body.Text(text) => move text,
+        http.Body.Bytes(data) => std.bytes.to_str(data.view_of()) ?? "",
+        _ => "",
+    }
+}
+
+priv fn refused_reply(code: str, why: str) -> kit.Reply {
+    let res = kit.problem_response(kit.problem(code, why))
+    let status = res.status
+    kit.Reply { status, body: reply_text(move res), retry: false }
+}
+
+/// The first paragraph of a doc comment.
+priv fn summary_of(doc: str) -> str {
+    let out: str = ""
+    for line in doc.split("\n") {
+        if line.len() == 0u64 || line.starts_with("- ") { break }
+        if out.len() > 0u64 { out.push(" ") }
+        out.push(line)
+    }
+    out
+}
+
+priv fn operation_of(route: kit.Route, plan: Plan) -> kit.Operation {
+    let admin = kit.admin_path(plan.path)
+    let lower: str = match plan.method {
+        "GET" => "get",
+        "PUT" => "put",
+        "POST" => "post",
+        "PATCH" => "patch",
+        _ => "delete",
+    }
+    let holds = takes_token(lower, plan.path, "cartToken") || takes_token(lower, plan.path, "orderToken")
+        || takes_token(lower, plan.path, "quoteToken") || takes_token(lower, plan.path, "customerToken")
+    let audience: kit.Audience = if admin {
+        kit.Audience.Admin
+    } else if holds || plan.path == "/v1/me" || plan.path.starts_with("/v1/me/") {
+        kit.Audience.Shopper
+    } else {
+        kit.Audience.Storefront
+    }
+    let query: Vec<str> = []
+    for name in plan.query { query.push(name.name.clone()) }
+    let reads = plan.method == "GET" || kit.reads_only(route.doc.doc)
+    kit.Operation {
+        id: plan.operation.clone(),
+        method: plan.method.clone(),
+        path: plan.path.clone(),
+        params: kit.path_params(plan.path),
+        query,
+        summary: summary_of(route.doc.doc),
+        reads_only: reads,
+        scope: kit.asked_scope(plan.operation, plan.path, plan.method == "GET"),
+        audience,
+        own_tx: plan.own_tx,
+        doc: route.doc.clone(),
+    }
+}
+
+/// One caller's way into every operation. `client` is the address of the request this serves,
+/// empty for a job: limits keyed on a client count against it. `plans` is `plans_of(routes)`.
+pub layer Operations.Live(routes: Vec<kit.Route>, plans: Vec<Plan>, acting: Acting, client: str, secret: str, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): kit.Operations needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+    defer kit.close_counts(move counts)
+    defer kit.close_sending(move sending)
+
+    fn run(call: kit.Call, txn: kit.Txn) -> kit.Reply {
+        let found: Option<u64> = plans.find_index(|p: Plan| p.operation == call.operation)
+        let .Some(at) = found else { return refused_reply("not_found", "No operation has this ID.") }
+        if txn is .Inside(_) {
+            if plans[at].own_tx { return refused_reply("conflict", "This operation manages its own transactions: it cannot run inside another.") }
+            if call.idempotency_key is .Some(_) { return refused_reply("conflict", "An Idempotency-Key is not taken inside a transaction.") }
+        }
+        if call.body.len() > plans[at].limit { return refused_reply("payload_too_large", "The body is over ${plans[at].limit} bytes.") }
+        let .Some(req) = request_for(call, at, plans[at]) else { return refused_reply("bad_request", "A path parameter or a token is missing or cannot be sent.") }
+        let id: str = "req_inside_${std.sys.Clock.now()}"
+        try {
+            let key: str = match acting {
+                .Key { key } => key.clone(),
+                .KeyId { id: key_id } => key_id.clone(),
+            }
+            // On the caller's own connection when it has a transaction: a job takes only one.
+            let who: Option<kit.Caller> = match txn {
+                .Inside { tx } => provide { sql.InTx(tx) } {
+                    match acting {
+                        .Key { key } => identify_unnoted(key, call.customer_token, id)?,
+                        .KeyId { id: key_id } => identify_key(key_id, id)?,
+                    }
+                },
+                .Own => match acting {
+                    .Key { key } => identify(key, call.customer_token, id)?,
+                    .KeyId { id: key_id } => identify_key(key_id, id)?,
+                },
+            }
+            let .Some(who) = who else { return refused_reply("invalid_key", "The key is missing, unknown or revoked.") }
+            let done = serve_as(plans[at], mut req, who, key, txn, secret, false, counts, std.sys.Clock.now(), sending, .Some(client.clone()))?
+            let Done { res, retry, .. } = move done
+            let status = res.status
+            kit.Reply { status, body: reply_text(move res), retry }
+        } catch {
+            e => {
+                let Done { res, .. } = broken(e)
+                let status = res.status
+                kit.Reply { status, body: reply_text(move res), retry: false }
+            },
+        }
+    }
+
+    fn list() -> Vec<kit.Operation> {
+        let out: Vec<kit.Operation> = []
+        for i in 0u64..plans.len() { out.push(operation_of(routes[i], plans[i])) }
+        out
+    }
+}

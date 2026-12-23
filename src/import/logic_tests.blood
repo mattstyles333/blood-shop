@@ -1,0 +1,77 @@
+namespace imports
+
+test "a resource comes after what it names, and an unknown one last" {
+    assert rank("markets") < rank("products")
+    assert rank("products") < rank("collections")
+    assert rank("configurators") < rank("products")
+    assert rank("webhooks") > rank("redirects")
+}
+
+test "lines with a fault have a fixed answer; empty ones are passed over" {
+    assert read_line(1, "  \r") is .None
+    assert (read_line(1, "{") ?? faulty(0, "")).fault == "The line is not valid JSON."
+    assert (read_line(1, "[1]") ?? faulty(0, "")).fault == "The line is not an object."
+    assert (read_line(1, "{\"put\":\"pages\"}") ?? faulty(0, "")).fault == "The line has no `body`."
+    assert (read_line(1, "{\"body\":{}}") ?? faulty(0, "")).fault == "The line has no `put`."
+    let good = read_line(7, "{\"put\":\"pages\",\"key\":\"a\",\"body\":{\"n\":1.50}}\r") ?? faulty(0, "")
+    assert good.fault == "" && good.number == 7 && good.key == "a" && good.body == "{\"n\":1.50}"
+}
+
+test "only the resource's own PUT matches" {
+    assert puts("/v1/admin/products/{handle}", "products")
+    assert puts("/v1/admin/settings", "settings")
+    assert puts("/v1/admin/translations/{resource}/{key}/{locale}", "translations")
+    assert !puts("/v1/admin/companies/{id}/terms", "companies")
+    assert !puts("/v1/admin/products_x/{handle}", "products")
+}
+
+test "the key fills the path's parameters" {
+    let three = params_of(["resource", "key", "locale"], "products/a/b", "fr")
+    assert three[0u64].value == "products" && three[1u64].value == "a/b" && three[2u64].value == "fr"
+    assert params_of(["key"], "a/b", "")[0u64].value == "a/b"
+    assert params_of([], "x", "").len() == 0u64
+}
+
+test "reads compare without version and updated_at" {
+    assert comparable("[{\"version\":2,\"b\":1}]") == comparable("[{\"version\":3,\"b\":1}]")
+    assert comparable("{\"o\":{\"version\":\"1\"},\"updated_at\":\"x\"}") != comparable("{\"o\":{\"version\":\"2\"}}")
+}
+
+test "stock lines: the key fills the body, and change is refused" {
+    match stock_line("A@b@main", "{\"on_hand\":3,\"reason\":\"r\"}") {
+        .Ok(line) => assert line.body == "{\"on_hand\":3,\"reason\":\"r\",\"sku\":\"A@b\",\"location\":\"main\"}",
+        .Err(_) => assert false,
+    }
+    assert stock_line("A@main", "{\"change\":1}") is .Err(_)
+    assert stock_line("A@main", "{\"sku\":\"B\",\"on_hand\":1}") is .Err(_)
+}
+
+test "warnings are taken as the reply has them" {
+    assert warnings_of("{\"a\":1,\"warnings\":[]}") == ""
+    assert warnings_of("{\"warnings\":[{\"path\":\"x\"}]}") == "[{\"path\":\"x\"}]"
+}
+
+test "what to call instead of a PUT" {
+    let ops: Vec<(str, str)> = [("POST", "/v1/admin/companies"), ("POST", "/v1/admin/companies/{id}/invites"), ("GET", "/v1/admin/orders")]
+    assert instead(ops, "companies").len() == 1u64
+    assert instead(ops, "invites")[0u64] == "POST /v1/admin/companies/{id}/invites"
+    assert instead(ops, "orders").len() == 0u64
+}
+
+test "a needed line is looked for only in the fields the refusal names" {
+    let found = named_texts("{\"body\":\"x\",\"items\":[{\"h\":\"a\"},{\"h\":\"b\"}]}", "{\"fields\":[{\"path\":\"items[1].h\"}]}")
+    assert found.len() == 1u64 && found[0u64] == "b"
+    assert named_texts("{\"body\":\"x\"}", "{\"code\":\"y\"}").len() == 0u64
+}
+
+test "redirect and tax lines are told apart by their body" {
+    assert identity("redirects", "", "{\"from_path\":\"/a/\"}") == "/a"
+    assert identity("redirects", "k", "{\"from_path\":\"/b\"}") == "/b"
+    assert identity("tax_rates", "x", "{\"country\":\"GB\",\"tax_class\":\"standard\"}") == "GB||standard"
+    assert identity("pages", "about", "{}") == "about"
+}
+
+test "a reply with a secret the read lacks has changed something" {
+    assert tells_more("{\"url\":\"u\",\"secret\":\"s\",\"version\":2}", "{\"url\":\"u\"}")
+    assert !tells_more("{\"url\":\"u\",\"secret\":null,\"warnings\":[]}", "{\"url\":\"u\"}")
+}
