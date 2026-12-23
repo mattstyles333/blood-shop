@@ -410,7 +410,7 @@ export interface Shop {
     }, options?: CallOptions): Promise<FileInfo>;
     /**
      * Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
-     * one address.
+     * one address, 16 MB together: only one file over 8 MB.
      *
      * `GET /v1/admin/files/{id}`. Needs the secret key.
      * @param id the file's ID.
@@ -422,7 +422,7 @@ export interface Shop {
   me: {
     /**
      * Downloads one of the signed-in customer's own files, from their cart, order or quote.
-     * Two at a time from one address.
+     * Two at a time for one customer and from one address, 16 MB together: only one file over 8 MB.
      *
      * `GET /v1/me/files/{id}`. Any key of the store. Needs the customer token.
      * @param id the file's ID.
