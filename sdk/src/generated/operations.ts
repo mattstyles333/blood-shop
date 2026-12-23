@@ -2462,8 +2462,8 @@ export interface Shop {
   };
   staff: {
     /**
-     * Mails a 6-digit code, and a link when the server has `PUBLIC_URL`, to sign in to the admin.
-     * The reply does not say whether the address is known. Takes no key.
+     * Mails a 6-digit code to sign in to the admin. No link is mailed yet. The reply does not say
+     * whether the address is known. Takes no key.
      *
      * `POST /v1/admin/sign_in/code`. No key needed.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -2509,7 +2509,7 @@ export interface Shop {
     /**
      * Invites a member of staff, or changes their name or role; a disabled person is active
      * again. They sign in with their own address, so no mail is sent. Only an owner, or a secret
-     * key, makes or changes an owner, and the last active owner keeps the role. Idempotent.
+     * key, makes or changes an owner, nobody gives a role with scopes they lack, and the last active owner keeps the role. Idempotent.
      *
      * `PUT /v1/admin/staff/{email}`. Needs the secret key.
      * @param email the address they sign in with.
@@ -2543,7 +2543,8 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<ApiKeyList>;
     /**
-     * Makes an API key and shows it, once.
+     * Makes an API key and shows it, once. Among staff only an owner makes one that holds
+     * `manage`.
      *
      * `POST /v1/admin/keys`. Needs the secret key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.

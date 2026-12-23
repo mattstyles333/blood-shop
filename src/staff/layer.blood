@@ -100,6 +100,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
                 if input.name == .None { name = m.name.clone() }
             }
             if !may_change(who.staff_role, old_role, role) { fail owners_only() }
+            if beyond(kit.role_scopes(role), who.scopes) is .Some(scope) { fail kit.refuse("forbidden", "You do not hold the $scope scope, so you cannot give a role that has it.") }
             if old is .Some(m) && loses_last_owner(m.role, m.status == "active", role, true, other_owners(store, m.id)?) { fail last_owner() }
             let id = keep_member(store, email, name, role)?
             let .Some(row) = member(store, id)? else { fail kit.not_found() }
@@ -148,7 +149,15 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         let secret: bool = input.kind == ApiKeyKind.Secret
         let scopes: Vec<str> = match input.scopes {
             .Some(asked) => asked.clone(),
-            .None => if secret { who.scopes.clone() } else { [] },
+            .None => {
+                let mine: Vec<str> = []
+                if secret {
+                    for scope in who.scopes {
+                        if may_make_key(who.staff_role, [scope.clone()]) { mine.push(scope.clone()) }
+                    }
+                }
+                move mine
+            },
         }
         let faults: Vec<engine.ProblemField> = []
         if input.name.len() == 0u64 || input.name.len() > 100u64 { faults.push(kit.field_error("name", "invalid", "Name the key, in at most 100 bytes.")) }
@@ -159,6 +168,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         }
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         if beyond(scopes, who.scopes) is .Some(scope) { fail kit.refuse("forbidden", "You do not hold the $scope scope, so no key of yours does.") }
+        if !may_make_key(who.staff_role, scopes) { fail kit.refuse("forbidden", "Only an owner makes a key that holds manage.") }
         try {
             let token = kit.new_token(if secret { "sk" } else { "pk" })?
             let front: str = (input.storefront ?? "main").clone()

@@ -6782,7 +6782,7 @@ export interface StaffSignInInput {
    */
   code?: string | null;
   /**
-   * The `signin` value of the mailed link.
+   * The `signin` value of a sign-in link. No link is mailed yet.
    * @example "sil_9a2b"
    */
   link?: string | null;

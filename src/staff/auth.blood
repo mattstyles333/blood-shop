@@ -9,7 +9,7 @@ priv const AT: str = "staff"
 
 /// Makes the code row and says what to mail; 429 when the address has had its mails. An address
 /// that is nobody's gets the mail that says so, and the same answer.
-priv fn make_code(tx: u64, found: StoreFound, email: str, request_id: str, public_url: str) -> mail.Letter needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn make_code(tx: u64, found: StoreFound, email: str, request_id: str) -> mail.Letter needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
         try {
             let store: str = found.id.clone()
@@ -25,7 +25,6 @@ priv fn make_code(tx: u64, found: StoreFound, email: str, request_id: str, publi
             // A code that is never mailed matches nothing, and costs the same to make.
             let secret: str = if known { code.clone() } else { kit.new_token("none")? }
             keep_code(store, email, people.code_hash(store, AT, email, secret)?, people.code_hash(store, AT, "", token)?, request_id)?
-            let link: Option<str> = if known && public_url.len() > 0u64 { .Some(people.with_link("$public_url/admin/sign-in", token)) } else { .None }
             mail.Letter {
                 kind: if known { mail.Urgent.SignIn } else { mail.Urgent.SignUpClosed },
                 store_id: store.clone(),
@@ -33,7 +32,8 @@ priv fn make_code(tx: u64, found: StoreFound, email: str, request_id: str, publi
                 to: email.clone(),
                 locale: found.locale.clone(),
                 code: if known { .Some(code) } else { .None },
-                link,
+                // The console has no sign-in page yet: mail no link until it does.
+                link: .None,
             }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -53,12 +53,11 @@ pub fn request_code(input: StaffCodeInput) -> people.CodeSent needs { payment.De
     let email: str = input.email.clone()
     if !people.usable_email(email) { fail kit.invalid([kit.field_error("email", "invalid", "Give an email address.")]) }
     let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
-    let public_url: str = payment.Desk.settings().public_url.clone()
     people.reserve_send()?
     defer mail.Mailer.release()
     people.limit_code_mail()?
     let letter: Option<mail.Letter> = match store_of(input.store)? {
-        .Some(found) => .Some(kit.tx { tx => try make_code(tx, found, email, request_id, public_url) }?),
+        .Some(found) => .Some(kit.tx { tx => try make_code(tx, found, email, request_id) }?),
         .None => .None,
     }
     people.sent_reply(request_id, letter)

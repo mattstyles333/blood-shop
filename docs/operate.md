@@ -187,7 +187,7 @@ and every call is the public `/v1/admin` API. The image builds it from `admin/`.
 
 ## Staff
 
-People sign in as themselves, with a code or a link sent by mail; there are no passwords. Make the
+People sign in as themselves, with a code sent by mail; there are no passwords. Make the
 first owner on the server, then invite the others through the API or the console:
 
 ```sh
