@@ -60,7 +60,10 @@ pub fn zone_faults(name: str, input: RuleZoneInput) -> Vec<kit.FieldError> {
         let pair = "${r.code} ${r.currency}"
         if seen.contains(pair) { faults.push(kit.field_error("$at.code", "duplicate", "This code already has a row in this currency.")) }
         seen.push(pair)
-        if r.amount < 0 || r.amount > RULE_MONEY_MAX { faults.push(kit.field_error("$at.amount", "invalid", "Use 0 or more.")) }
+        if r.on_request != r.amount.is_none() || outside(r.amount, 0, RULE_MONEY_MAX) {
+            faults.push(kit.field_error("$at.amount", "invalid", "Give 0 or more, or on_request with no amount."))
+        }
+        if r.on_request && r.free_from.is_some() { faults.push(kit.field_error("$at.free_from", "invalid", "A rate on request is never free.")) }
         if outside(r.free_from, 0, RULE_MONEY_MAX) { faults.push(kit.field_error("$at.free_from", "invalid", "Use 0 or more.")) }
         if outside(r.min_weight_g, 0, RULE_COUNT_MAX) { faults.push(kit.field_error("$at.min_weight_g", "invalid", "Use 0 or more.")) }
         if outside(r.max_weight_g, r.min_weight_g ?? 0, RULE_COUNT_MAX) { faults.push(kit.field_error("$at.max_weight_g", "invalid", "Not below min_weight_g.")) }
@@ -161,7 +164,7 @@ pub fn serving_zone(zones: [engine.DeliveryZone], to: engine.Destination) -> Opt
             postcode_include: zones[i].postcode_include.clone(),
             postcode_exclude: zones[i].postcode_exclude.clone(),
             position: zones[i].position,
-            rates: [engine.DeliveryRate { code: zones[i].name.clone(), currency: "XXX", amount: 0, free_from: .None, min_weight_g: .None, max_weight_g: .None }],
+            rates: [engine.DeliveryRate { code: zones[i].name.clone(), currency: "XXX", amount: .Some(0), free_from: .None, min_weight_g: .None, max_weight_g: .None }],
         })
     }
     let found = engine.shipping(marked.view_of(), to, "XXX", 0)?

@@ -28,10 +28,10 @@ pub fn zones_after(store: str, only: Option<str>, after: str, limit: u64) -> Vec
     let rows = sql"select jsonb_build_object('name', z.name, 'countries', z.countries, 'postcode_include', z.postcode_include,
             'postcode_exclude', z.postcode_exclude, 'position', z.position, 'duties_unpaid', z.duties_unpaid,
             'rates', coalesce((select jsonb_agg(jsonb_build_object('code', r.code, 'name', r.name, 'description', r.description,
-                    'currency', r.currency, 'amount', r.amount, 'free_from', r.free_from, 'min_weight_g', r.min_weight_g,
+                    'currency', r.currency, 'amount', r.amount, 'on_request', r.on_request, 'free_from', r.free_from, 'min_weight_g', r.min_weight_g,
                     'max_weight_g', r.max_weight_g, 'min_days', r.min_days, 'max_days', r.max_days, 'position', r.position)
                     order by r.position, r.code, r.currency)
-                from shipping_rate r where r.store_id = z.store_id and r.zone_id = z.id and not r.on_request), '[]'))::text as doc
+                from shipping_rate r where r.store_id = z.store_id and r.zone_id = z.id), '[]'))::text as doc
         from shipping_zone z
         where z.store_id = $store and z.name > $after and (${only}::text is null or z.name = ${only}::text)
         order by z.name limit $take".query_as<Doc>()?
@@ -54,9 +54,9 @@ pub fn save_zone(store: str, name: str, input: RuleZoneInput) needs { sql.Db } f
             updated_at = now()
         returning id".scalar<str>()?
     let _ = sql"delete from shipping_rate where store_id = $store and zone_id = $id".exec()?
-    let _ = sql"insert into shipping_rate (store_id, zone_id, code, name, description, currency, amount, free_from, min_weight_g, max_weight_g, min_days, max_days, position)
-        select $store, $id, code, name, coalesce(description, ''), currency, amount, free_from, min_weight_g, max_weight_g, min_days, max_days, coalesce(position, 0)
-        from jsonb_to_recordset(${rates}::jsonb) as r(code text, name text, description text, currency text, amount bigint,
+    let _ = sql"insert into shipping_rate (store_id, zone_id, code, name, description, currency, amount, on_request, free_from, min_weight_g, max_weight_g, min_days, max_days, position)
+        select $store, $id, code, name, coalesce(description, ''), currency, amount, coalesce(on_request, false), free_from, min_weight_g, max_weight_g, min_days, max_days, coalesce(position, 0)
+        from jsonb_to_recordset(${rates}::jsonb) as r(code text, name text, description text, currency text, amount bigint, on_request bool,
             free_from bigint, min_weight_g int, max_weight_g int, min_days int, max_days int, position int)".exec()?
 }
 

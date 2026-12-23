@@ -1063,10 +1063,16 @@ export interface RuleZoneRate {
    */
   currency: string;
   /**
-   * Price in minor units, as the market shows prices.
+   * Price in minor units, as the market shows prices; null, and only null, with `on_request`.
    * @example 495
    */
-  amount: number;
+  amount: number | null;
+  /**
+   * Staff price it after the order: unknown to the shopper, never free. Takes no `amount` and
+   * no `free_from`.
+   * @example false
+   */
+  on_request: boolean;
   /**
    * Discounted goods from which it is free.
    * @example 5000
@@ -1122,10 +1128,16 @@ export interface RuleZoneRateInput {
    */
   currency: string;
   /**
-   * Price in minor units, as the market shows prices.
+   * Price in minor units, as the market shows prices; null, and only null, with `on_request`.
    * @example 495
    */
-  amount: number;
+  amount?: number | null;
+  /**
+   * Staff price it after the order: unknown to the shopper, never free. Takes no `amount` and
+   * no `free_from`.
+   * @example false
+   */
+  on_request?: boolean;
   /**
    * Discounted goods from which it is free.
    * @example 5000
