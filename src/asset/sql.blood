@@ -98,3 +98,53 @@ priv fn file_at(store: str, key: str, name: str, width: i64) -> Option<File> nee
         from asset a left join asset_size s on s.store_id = a.store_id and s.asset_id = a.id and s.width = $width
         where a.store_id = $store and a.key = $key and a.name = $name and ($width = 0 or $width < a.width)".query_opt<File>()?
 }
+
+// The size job.
+
+@derive(sql.Row)
+priv struct Unsized {
+    id: str,
+    store_id: str,
+    content_type: str,
+    content: Vec<u8>,
+}
+
+/// Whether no picture is waiting.
+priv fn none_unsized() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select not exists (select 1 from asset where sized_at is null and tries < 3)".scalar<bool>()?
+}
+
+/// The lock of `lock_pictures`, without waiting; and no limit on how long the work may take.
+priv fn try_lock_pictures() -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"set local idle_in_transaction_session_timeout = 0".exec()?
+    sql"select pg_try_advisory_xact_lock(hashtextextended('pictures', 0))".scalar<bool>()?
+}
+
+/// The oldest picture without sizes, its try counted. Call it outside a transaction: a picture
+/// that stops the server must not be begun for ever.
+priv fn claim_unsized() -> Option<Unsized> needs { sql.Db } fails { sql.Error } {
+    sql"update asset set tries = tries + 1
+        where id = (select id from asset where sized_at is null and tries < 3 order by created_at limit 1 for update skip locked)
+        returning id, store_id, content_type, content".query_opt<Unsized>()?
+}
+
+priv fn insert_size(store: str, id: str, made: view Sized) needs { sql.Db } fails { sql.Error } {
+    let kind: str = made.content_type.clone()
+    let width: i64 = made.width
+    let size: i64 = made.size
+    let _ = match made.bytes {
+        .Some(bytes) => {
+            let content = binary(bytes.view_of())
+            sql"insert into asset_size (store_id, asset_id, width, content_type, content, size)
+                select $store, a.id, $width, $kind, $content::bytea, $size from asset a where a.store_id = $store and a.id = $id
+                on conflict do nothing".exec()?
+        },
+        .None => sql"insert into asset_size (store_id, asset_id, width, content_type, content, size)
+                select $store, a.id, $width, $kind, null, $size from asset a where a.store_id = $store and a.id = $id
+                on conflict do nothing".exec()?,
+    }
+}
+
+priv fn mark_sized(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update asset set sized_at = now() where store_id = $store and id = $id".exec()?
+}

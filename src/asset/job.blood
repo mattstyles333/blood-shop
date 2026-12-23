@@ -1,0 +1,38 @@
+/// Makes the smaller sizes of uploaded pictures, one picture a round.
+namespace asset
+
+/// Always 0, so that the runner takes one picture a round and the other jobs get their turn.
+pub fn size_pictures() -> u64 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    if none_unsized()? { return 0u64 }
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    let free = provide { sql.InTx(tx) } { try_lock_pictures()? }
+    if !free { return 0u64 }
+    let .Some(picture) = claim_unsized()? else { return 0u64 }
+    let began = std.sys.Clock.now()
+    let made = sizes_of(picture.content.view_of(), picture.content_type)
+    provide { sql.InTx(tx) } {
+        match made {
+            .Ok(sizes) => {
+                let told: str = ""
+                for one in sizes {
+                    insert_size(picture.store_id, picture.id, one)?
+                    let kept: str = if one.bytes is .Some(_) { one.content_type.clone() } else { "original" }
+                    let lead: str = if told.is_empty() { "" } else { "," }
+                    told = "$told$lead[${one.width},\"$kept\",${one.size}]"
+                }
+                let ms: u64 = std.u64.saturating_sub(std.sys.Clock.now(), began) / 1000000u64
+                std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"picture_sized\",\"asset\":\"${picture.id}\",\"ms\":$ms,\"original\":${picture.content.len()},\"sizes\":[$told]}")
+            },
+            // It decoded when it was uploaded; the original answers for every width.
+            .Err(_) => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"picture_unsized\",\"asset\":\"${picture.id}\"}"),
+        }
+        mark_sized(picture.store_id, picture.id)?
+    }
+    sql.Db.commit(tx)?
+    done = true
+    0u64
+}
