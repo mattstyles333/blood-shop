@@ -243,7 +243,7 @@ priv fn end_hold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
 /// order or end a hold (shipping, units off, an intake returned or closed, `confirm`,
 /// `release_hold`): ends a hold that is over, gives
 /// `payment_status` and sets `completed`. No flow sets one of these by itself.
-pub fn after_ledger(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+pub fn after_ledger(store: str, order: str, documents: bool = true) needs { sql.Db } fails { sql.Error } {
     tell_money(store, order)?
     let before = sql"select status, coalesce(hold, '') as hold, currency from orders where store_id = $store and id = $order".query_as<FlowState>()?
     for s in before {
@@ -281,4 +281,6 @@ pub fn after_ledger(store: str, order: str) needs { sql.Db } fails { sql.Error }
                 where store_id = $store and id = $order and status = 'confirmed' and hold is null".exec()?
         }
     }
+    // Last: its number is the last lock of the transaction.
+    if documents { document.issue_due(store, order)? }
 }
