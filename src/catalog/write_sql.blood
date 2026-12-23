@@ -110,17 +110,20 @@ pub fn write_variants(store: str, id: str, body: str) needs { sql.Db } fails { s
         and not exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
         and not exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
         and not exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id)".exec()?
-    let _ = sql"insert into variant (store_id, product_id, sku, gtin, title, options, attributes, weight_g, stock_policy, status, position)
+    let _ = sql"insert into variant (store_id, product_id, sku, gtin, title, options, attributes, weight_g, stock_policy, status, position, measure_amount, measure_unit, measure_per)
         select $store, $id, e->>'sku', e->>'gtin', e->>'title', e->'options', e->'attributes', (e->>'weight_g')::int,
-            e->>'stock_policy', e->>'status', coalesce((e->>'position')::int, n::int - 1)
+            e->>'stock_policy', e->>'status', coalesce((e->>'position')::int, n::int - 1),
+            (e->>'measure_amount')::numeric, e->>'measure_unit', (e->>'measure_per')::int
         from jsonb_array_elements(${body}::jsonb->'variants') with ordinality t(e, n)
         on conflict (store_id, sku) do update set gtin = excluded.gtin, title = excluded.title, options = excluded.options,
-            attributes = excluded.attributes, weight_g = excluded.weight_g, stock_policy = excluded.stock_policy,
+            attributes = excluded.attributes, weight_g = excluded.weight_g,
+            measure_amount = excluded.measure_amount, measure_unit = excluded.measure_unit, measure_per = excluded.measure_per,
+            stock_policy = excluded.stock_policy,
             status = excluded.status, position = excluded.position
         where variant.product_id = $id and (variant.gtin, variant.title, variant.options, variant.attributes, variant.weight_g,
-                variant.stock_policy, variant.status, variant.position)
+                variant.stock_policy, variant.status, variant.position, variant.measure_amount, variant.measure_unit, variant.measure_per)
             is distinct from (excluded.gtin, excluded.title, excluded.options, excluded.attributes, excluded.weight_g,
-                excluded.stock_policy, excluded.status, excluded.position)".exec()?
+                excluded.stock_policy, excluded.status, excluded.position, excluded.measure_amount, excluded.measure_unit, excluded.measure_per)".exec()?
 }
 
 /// An image keeps its ID, and so its translated `alt`, while its URL and variant stay.

@@ -163,6 +163,31 @@ priv fn has_value(options: Vec<OptionInput>, code: str, value: str) -> bool {
     false
 }
 
+priv fn is_unit(unit: str) -> bool {
+    match unit {
+        "ml" | "l" | "g" | "kg" | "cm" | "m" | "m2" | "piece" => true,
+        _ => false,
+    }
+}
+
+priv fn measure_faults(mut faults: Vec<engine.ProblemField>, path: str, v: VariantInput) {
+    if v.measure_amount is .Some(amount) && !(amount >= 0.001 && amount <= 1000000.0) {
+        fault(mut faults, "$path.measure_amount", "out_of_range", "Give 0.001 to 1000000.")
+    }
+    if v.measure_amount.is_some() && v.measure_unit.is_none() {
+        fault(mut faults, "$path.measure_unit", "required", "Say what the amount is measured in: `ml`, `l`, `g`, `kg`, `cm`, `m`, `m2` or `piece`.")
+    }
+    if v.measure_amount.is_none() && (v.measure_unit.is_some() || v.measure_per.is_some()) {
+        fault(mut faults, "$path.measure_amount", "required", "Give how much the variant holds, or leave the measure out.")
+    }
+    if v.measure_unit is .Some(unit) && !is_unit(unit) {
+        fault(mut faults, "$path.measure_unit", "invalid", "Use `ml`, `l`, `g`, `kg`, `cm`, `m`, `m2` or `piece`.")
+    }
+    if v.measure_per is .Some(per) && (per < 1 || per > 100000) {
+        fault(mut faults, "$path.measure_per", "out_of_range", "Give 1 to 100000.")
+    }
+}
+
 priv fn variant_faults(mut faults: Vec<engine.ProblemField>, input: ProductInput, defined: Vec<Attribute>) {
     let skus: Map<str, bool> = Map.new()
     for i in 0u64..input.variants.len() {
@@ -172,6 +197,7 @@ priv fn variant_faults(mut faults: Vec<engine.ProblemField>, input: ProductInput
         need_short(mut faults, "$path.gtin", input.variants[i].gtin ?? "")
         need_text(mut faults, "$path.title", input.variants[i].title)
         need_count(mut faults, "$path.weight_g", input.variants[i].weight_g)
+        measure_faults(mut faults, path, input.variants[i])
         need_count(mut faults, "$path.position", input.variants[i].position)
         if skus.contains_str(input.variants[i].sku) { fault(mut faults, "$path.sku", "duplicate", "Another variant has this SKU.") }
         skus.insert(input.variants[i].sku.clone(), true)
