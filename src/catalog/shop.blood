@@ -160,7 +160,15 @@ priv fn facet_views(store: str, counted: Vec<Counted>, locale: str) -> Vec<Facet
 pub fn product_page(store: str, storefront: str, at: price.Context, locale: str, ask: Ask, limit: u64) -> ProductList needs { sql.Db } fails { sql.Error } {
     let scope = cursor_scope(ask.sort, at.market_id, at.currency, locale)
     let wants_facets = ask.facets
-    let found = list_products(store, storefront, at, ask)?
+    let asked = ask
+    let searched_for: Option<str> = .None
+    if ask.q is .Some(q) {
+        let search = plan_search(store, storefront, q, ask.locales.clone())?
+        searched_for = search.searched_for
+        asked.q = .Some(search.q)
+        asked.wider = search.wider
+    }
+    let found = list_products(store, storefront, at, asked)?
     let listed: Listed = try { std.json.decode<Listed>(found)? } catch { _ => fail sql.Error.Decode }
     let more = listed.rows.len() > limit
     let ids: Vec<str> = []
@@ -182,7 +190,7 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
         if listed.facets is .Some(found) { counted = found.clone() }
         facets = .Some(facet_views(store, counted, locale)?)
     }
-    ProductList { data, page: kit.PageInfo { next_cursor: next, has_more: more, total: .Some(listed.total) }, facets }
+    ProductList { data, page: kit.PageInfo { next_cursor: next, has_more: more, total: .Some(listed.total) }, facets, searched_for }
 }
 
 /// A sort key as the cursor `kit.cursor_key` reads back.

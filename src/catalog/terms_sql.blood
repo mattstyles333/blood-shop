@@ -1,0 +1,298 @@
+/// The words a search looks for, read before the products are: what the shop calls the same, what
+/// finds nothing as typed, and the word that was meant.
+namespace catalog
+
+/// A search after planning.
+pub struct Search {
+    /// The query, with the words that were meant in place of those that found nothing.
+    pub q: str,
+    /// `Some` when the search asks for more than the words as written: the units as JSON.
+    pub wider: Option<Wider>,
+    /// `Some` when a word was replaced.
+    pub searched_for: Option<str> = .None,
+}
+
+/// What a wider search matches besides the product's own text.
+pub struct Wider {
+    pub units: str,
+    pub count: i64,
+    /// The unit and the collection whose title it names.
+    pub collections: Vec<(i64, AdminCollection)>,
+}
+
+@derive(std.Json)
+priv struct Read {
+    words: Vec<Word>,
+    lists: Vec<Vec<Phrase>>,
+    own: str,
+}
+
+@derive(std.Json)
+priv struct Probe {
+    n: i64,
+    doc: bool,
+    other: bool,
+    collections: Vec<str>,
+}
+
+priv fn language_of(locales: Vec<str>, own: str) -> str {
+    let tag: str = own.clone()
+    if locales.len() > 0u64 { tag = locales[0u64].clone() }
+    for part in tag.split("-") { return part.clone() }
+    ""
+}
+
+/// The words of `q` with their stems, and the lists of same words that apply to these locales.
+priv fn read_words(store: str, q: str, chain: str) -> Read needs { sql.Db } fails { sql.Error } {
+    let found = sql"with s as (select settings, search_config(coalesce((select l from jsonb_array_elements_text(${chain}::jsonb) l limit 1), locale)) as cfg,
+                locale from store where id = $store),
+        words as (select t.w, t.n, coalesce((tsvector_to_array(to_tsvector(s.cfg, t.w)))[1], '') as stem
+            from s, regexp_split_to_table(search_fold(${q}), '[^[:alnum:]]+') with ordinality t(w, n)
+            where t.w <> '' order by t.n limit 12),
+        list as (
+            select 'own' as kind, l.list, l.at from s, jsonb_array_elements(case when jsonb_typeof(s.settings->'search'->'same_words') = 'array'
+                then s.settings->'search'->'same_words' else '[]' end) with ordinality l (list, at)
+            union all
+            select o.other->>'locale', l.list, l.at from s,
+                jsonb_array_elements(case when jsonb_typeof(s.settings->'search'->'other_languages') = 'array'
+                    then s.settings->'search'->'other_languages' else '[]' end) o (other),
+                jsonb_array_elements(o.other->'same_words') with ordinality l (list, at)
+            where lower(o.other->>'locale') in (select lower(l) from jsonb_array_elements_text(${chain}::jsonb) l)),
+        phrase as (
+            select list.kind, list.at, p.w, (select coalesce(string_agg(coalesce((tsvector_to_array(to_tsvector(s.cfg, x.w)))[1], ''), ' ' order by x.n), '')
+                from regexp_split_to_table(p.w, ' ') with ordinality x (w, n)) as stem
+            from s, list cross join lateral jsonb_array_elements_text(list.list) e
+            cross join lateral (select trim(regexp_replace(search_fold(e), '[^[:alnum:]]+', ' ', 'g')) as w) p
+            where p.w <> '')
+        select json_build_object(
+            'words', (select coalesce(json_agg(json_build_object('w', w, 'stem', stem) order by n), '[]') from words),
+            'lists', (select coalesce(json_agg(g.phrases), '[]') from (select json_agg(json_build_object('w', w, 'stem', stem)) as phrases
+                from phrase group by kind, at) g),
+            'own', (select locale from s))::text".scalar<str>()?
+    try { std.json.decode<Read>(found)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// The units of a search, and the labels that hold each: `units`, then `terms`.
+pub fn unit_rows(store: str, units: str, language: str, chain: str) -> sql.Query {
+    let held = units.clone()
+    let tag = language.clone()
+    let locales = chain.clone()
+    sql"units as materialized (select (u->>'n')::int as n, to_tsquery('simple', u->>'s') as sq,
+            to_tsquery(search_config(${tag}), u->>'c') as cq
+        from jsonb_array_elements(${held}::jsonb) u),
+    terms as materialized (select u.n, t.kind, t.ref, t.value, t.needs, t.step, t.choice
+        from units u join search_term t on t.store_id = $store
+            and t.locale in (select '' union all select jsonb_array_elements_text(${locales}::jsonb))
+            and t.words @@ (u.sq || u.cq))"
+}
+
+/// Whether the choice `t` of `terms` is offered on the product `s`: its conditions on the product
+/// hold, and the product's limits take neither it nor its step away.
+priv fn offered() -> sql.Query {
+    sql"not exists (select 1 from jsonb_array_elements(t.needs) x
+            where coalesce(s.attributes->>(x->>'a') = x->>'v' or (s.attributes->(x->>'a')) ? (x->>'v'), false) = (x->>'not')::boolean)
+        and not coalesce((s.configurator_limits->'remove_options'->t.step) ? t.choice, false)
+        and not coalesce((s.configurator_limits->'unavailable_options'->t.step) ? t.choice, false)
+        and not coalesce((s.configurator_limits->'unavailable_steps') ? t.step, false)"
+}
+
+/// The products that a unit finds, one row for each way it finds them, scored as `ts_rank` scores
+/// the product's own words: a label as a brand, a collection's title and then a choice far below.
+pub fn unit_hits(store: str, chain: str, language: str, collections: Vec<(i64, AdminCollection)>) -> sql.Query {
+    let locales = chain.clone()
+    let tag = language.clone()
+    let is_offered = offered()
+    let parts: Vec<sql.Query> = []
+    parts.push(sql"select u.n, s.id, ts_rank(s.search, u.sq) as score
+        from units u join product s on s.store_id = $store and s.search @@ u.sq")
+    parts.push(sql"select u.n, s.product_id, ts_rank(s.document, u.cq)
+        from units u join product_search s on s.store_id = $store
+            and s.locale in (select jsonb_array_elements_text(${locales}::jsonb)) and s.document @@ u.cq")
+    parts.push(sql"select t.n, p.id, 0.24::real
+        from (select distinct n, ref, value from terms where kind = 'value') t
+        join facet_value f on f.store_id = $store and md5(f.code) = md5(t.ref) and md5(f.value) = md5(t.value)
+        join product_facet x on x.store_id = $store and x.value_n = f.n
+            and (x.opt or f.code in (select code from attribute where store_id = $store and is_facet))
+        join product_row p on p.store_id = $store and p.n = x.product_n")
+    parts.push(sql"select c.n, s.id, 0.015::real
+        from (select distinct n, ref from terms where kind = 'choice') c
+        join product s on s.store_id = $store and s.configurator_id = c.ref
+        where exists (select 1 from terms t where t.kind = 'choice' and t.n = c.n and t.ref = c.ref and $is_offered)")
+    for (n, c) in collections {
+        let unit = n
+        let member = member_condition(store, c)
+        parts.push(sql"select ${unit}::int, p.id, 0.03::real from product_row p where p.store_id = $store and $member")
+    }
+    sql.join_queries(parts.view_of(), " union all ")
+}
+
+/// Which units find a product this storefront shows, and how: in its own words, or only by a
+/// label, a choice or a collection's title.
+priv fn probe(store: str, storefront: str, units: str, chain: str, language: str, shown: Vec<AdminCollection>) -> (Vec<Probe>, Vec<(i64, AdminCollection)>) needs { sql.Db } fails { sql.Error } {
+    let rows = unit_rows(store, units, language, chain)
+    let visible = visible_condition(store, storefront)
+    let locales = chain.clone()
+    let is_offered = offered()
+    let found = sql"with $rows
+        select coalesce(json_agg(json_build_object('n', u.n,
+            'doc', exists (select 1 from product s join product_row p on p.store_id = $store and p.id = s.id
+                    where s.store_id = $store and s.search @@ u.sq and $visible)
+                or exists (select 1 from product_search s join product_row p on p.store_id = $store and p.id = s.product_id
+                    where s.store_id = $store and s.locale in (select jsonb_array_elements_text(${locales}::jsonb))
+                        and s.document @@ u.cq and $visible),
+            'other', exists (select 1 from terms t
+                    join facet_value f on f.store_id = $store and md5(f.code) = md5(t.ref) and md5(f.value) = md5(t.value)
+                    join product_facet x on x.store_id = $store and x.value_n = f.n
+                        and (x.opt or f.code in (select code from attribute where store_id = $store and is_facet))
+                    join product_row p on p.store_id = $store and p.n = x.product_n
+                    where t.n = u.n and t.kind = 'value' and $visible)
+                or exists (select 1 from terms t
+                    join product s on s.store_id = $store and s.configurator_id = t.ref
+                    join product_row p on p.store_id = $store and p.id = s.id
+                    where t.n = u.n and t.kind = 'choice' and $is_offered and $visible),
+            'collections', (select coalesce(json_agg(distinct t.ref), '[]') from terms t where t.n = u.n and t.kind = 'collection')
+        ) order by u.n), '[]')::text
+        from units u".scalar<str>()?
+    let probes: Vec<Probe> = try { std.json.decode<Vec<Probe>>(found)? } catch { _ => fail sql.Error.Decode }
+    let held: Vec<(i64, AdminCollection)> = []
+    for p in probes {
+        let taken = 0u64
+        for c in shown {
+            // A word that is in many titles stands for the first few.
+            if taken < 8u64 && p.collections.contains(c.id) {
+                held.push((p.n, c.clone()))
+                taken += 1u64
+            }
+        }
+    }
+    (probes, held)
+}
+
+priv fn finds(p: Probe, held: Vec<(i64, AdminCollection)>) -> bool {
+    if p.doc || p.other { return true }
+    for (n, _) in held {
+        if n == p.n { return true }
+    }
+    false
+}
+
+/// The shop's words that look like `typed`: from titles, brands, labels and `lists`.
+priv fn near_words(store: str, typed: str, chain: str, lists: Vec<Vec<Phrase>>) -> Vec<Known> needs { sql.Db } fails { sql.Error } {
+    let own: Vec<str> = []
+    for list in lists {
+        for p in list { own.push(p.w.clone()) }
+    }
+    let listed = std.json.encode(own)
+    let found = sql"select coalesce(json_agg(json_build_object('word', word, 'says', says) order by near desc, word, says), '[]')::text
+        from (select word, says, similarity(word, ${typed}) as near from (
+                select word, says from search_word where store_id = $store
+                    and locale in (select '' union all select jsonb_array_elements_text(${chain}::jsonb))
+                    and (word % ${typed} or word = ${typed})
+                union select replace(w, ' ', ''), w from jsonb_array_elements_text(${listed}::jsonb) w) k
+            where word % ${typed} or word = ${typed}
+            order by near desc, word, says limit 40) n".scalar<str>()?
+    try { std.json.decode<Vec<Known>>(found)? } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn joined(words: Vec<Word>) -> str {
+    let out: str = ""
+    for i in 0u64..words.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(words[i].w)
+    }
+    out
+}
+
+/// The words with the one at `at` replaced by `by`, which takes the next `taken` words with it.
+priv fn replaced(words: Vec<Word>, at: u64, taken: u64, by: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for i in 0u64..words.len() {
+        if i == at {
+            for part in by.split(" ") { out.push(Word { w: part.clone(), stem: part.clone() }) }
+        } else if i < at || i >= at + taken {
+            out.push(words[i].clone())
+        }
+    }
+    out
+}
+
+/// The unit a word of the query belongs to, when it is a unit by itself.
+priv fn units_missing(found: Vec<Probe>, held: Vec<(i64, AdminCollection)>) -> u64 {
+    let missing = 0u64
+    for p in found {
+        if !finds(p, held) { missing += 1u64 }
+    }
+    missing
+}
+
+/// Plan the search of `q`: nothing is replaced while every word finds something as typed.
+pub fn plan_search(store: str, storefront: str, q: str, locales: Vec<str>) -> Search needs { sql.Db } fails { sql.Error } {
+    let chain = std.json.encode(locales)
+    let read = read_words(store, q, chain)?
+    let language = language_of(locales, read.own)
+    let words: Vec<Word> = []
+    for w in read.words { words.push(w.clone()) }
+    if words.len() == 0u64 { return Search { q: q.clone(), wider: .None } }
+    let shown = shown_collections(store, storefront)?
+    let changed = false
+    let made = plan(words, read.lists)
+    let (found, held) = probe(store, storefront, std.json.encode(made.units), chain, language, shown)?
+    let missing = units_missing(found, held)
+    // Each word that finds nothing is tried as two words run together, then as a word nearby:
+    // the first that leaves fewer words finding nothing stays.
+    let at = 0u64
+    let tries = 0u64
+    while missing > 0u64 && at < words.len() && tries < 24u64 {
+        let alone: Vec<Word> = [words[at].clone()]
+        let one = plan(alone, read.lists)
+        let (alone_found, alone_held) = probe(store, storefront, std.json.encode(one.units), chain, language, shown)?
+        if units_missing(alone_found, alone_held) == 0u64 {
+            at += 1u64
+            continue
+        }
+        let choices: Vec<(u64, str)> = []
+        if at + 1u64 < words.len() {
+            let together: str = words[at].w.clone()
+            together.push(words[at + 1u64].w)
+            choices.push((2u64, together))
+        }
+        for other in meant(words[at].w, near_words(store, words[at].w, chain, read.lists)?) {
+            if choices.len() < 6u64 { choices.push((1u64, other.clone())) }
+        }
+        for (taken, by) in choices {
+            tries += 1u64
+            let next = replaced(words, at, taken, by)
+            let tried = plan(next, read.lists)
+            let (next_found, next_held) = probe(store, storefront, std.json.encode(tried.units), chain, language, shown)?
+            let now = units_missing(next_found, next_held)
+            if now < missing {
+                words = next
+                missing = now
+                changed = true
+                break
+            }
+        }
+        at += 1u64
+    }
+    let last = plan(words, read.lists)
+    let (end_found, end_held) = probe(store, storefront, std.json.encode(last.units), chain, language, shown)?
+    let wider = last.wider || end_held.len() > 0u64
+    for p in end_found {
+        if p.other { wider = true }
+    }
+    let searched_for: Option<str> = .None
+    let asked: str = q.clone()
+    // A replacement that still leaves a word finding nothing shows nothing, so it is not said.
+    if changed && units_missing(end_found, end_held) == 0u64 {
+        asked = joined(words)
+        searched_for = .Some(asked.clone())
+    } else if changed {
+        return Search { q: q.clone(), wider: .None }
+    }
+    let count = last.units.len().to_i64()
+    Search {
+        q: asked,
+        wider: if wider { .Some(Wider { units: std.json.encode(last.units), count, collections: end_held }) } else { .None },
+        searched_for,
+    }
+}

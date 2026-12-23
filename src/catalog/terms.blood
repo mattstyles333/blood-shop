@@ -1,0 +1,204 @@
+/// What a search asks for, word by word: words the shop calls the same, and the spelling meant.
+/// Pure; `terms_tests.blood` beside it.
+namespace catalog
+
+/// A word of the query, folded as search folds it, and its stem; a stop word has none.
+@derive(std.Json)
+pub struct Word {
+    pub w: str,
+    pub stem: str = "",
+}
+
+/// One word or phrase of a list of same words, folded, and its stems.
+@derive(std.Json)
+pub struct Phrase {
+    pub w: str,
+    pub stem: str = "",
+}
+
+/// What one word, or one phrase of a same-words list, is searched as.
+@derive(std.Json)
+pub struct Unit {
+    pub n: i64,
+    /// A `tsquery` text for words as they are written.
+    pub s: str,
+    /// A `tsquery` text for words in their language's forms.
+    pub c: str,
+}
+
+/// The units of a query, and whether they ask for more than the words themselves.
+pub struct Plan {
+    pub units: Vec<Unit>,
+    pub wider: bool,
+}
+
+priv fn anded(phrase: str, prefix: bool) -> str {
+    let parts: Vec<str> = []
+    for part in phrase.split(" ") {
+        if part.len() > 0u64 { parts.push(part.clone()) }
+    }
+    let out: str = ""
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push(" & ") }
+        out.push(parts[i])
+    }
+    if prefix && out.len() > 0u64 { out.push(":*") }
+    out
+}
+
+priv fn either(alternatives: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0u64..alternatives.len() {
+        if i > 0u64 { out.push(" | ") }
+        out.push("(")
+        out.push(alternatives[i])
+        out.push(")")
+    }
+    out
+}
+
+/// The words `from..to`, as written and by their stems.
+priv fn span(words: Vec<Word>, from: u64, to: u64) -> (str, str) {
+    let written: str = ""
+    let stems: str = ""
+    for i in from..to {
+        if i > from {
+            written.push(" ")
+            stems.push(" ")
+        }
+        written.push(words[i].w)
+        stems.push(words[i].stem)
+    }
+    (written, stems)
+}
+
+/// Every phrase that a list holding `written` (or `stems`) names besides it.
+priv fn others(lists: Vec<Vec<Phrase>>, written: str, stems: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for list in lists {
+        let named = false
+        for p in list {
+            if p.w == written || (p.stem.len() > 0u64 && p.stem == stems) { named = true }
+        }
+        if !named { continue }
+        for p in list {
+            if p.w.len() > 0u64 && p.w != written && !out.contains(p.w) { out.push(p.w.clone()) }
+        }
+    }
+    out
+}
+
+/// One unit for each word, or for the words that together are one phrase of a list. The last word
+/// is also a prefix, since it may be half typed. Stop words ask for nothing, unless all are.
+pub fn plan(words: Vec<Word>, lists: Vec<Vec<Phrase>>) -> Plan {
+    let units: Vec<Unit> = []
+    let wider = false
+    let all_stop = true
+    for w in words {
+        if w.stem.len() > 0u64 { all_stop = false }
+    }
+    let i = 0u64
+    while i < words.len() {
+        let end = i + 1u64
+        let same: Vec<str> = []
+        // The longest phrase first.
+        let width = 4u64
+        while width > 0u64 {
+            if i + width <= words.len() {
+                let (written, stems) = span(words, i, i + width)
+                let found = others(lists, written, stems)
+                if found.len() > 0u64 {
+                    same = found
+                    end = i + width
+                    break
+                }
+            }
+            width -= 1u64
+        }
+        let (written, _) = span(words, i, end)
+        let single = end == i + 1u64
+        if single && same.len() == 0u64 && words[i].stem.len() == 0u64 && !all_stop {
+            wider = true
+            i = end
+            continue
+        }
+        let last = end == words.len()
+        let plain: Vec<str> = [anded(written, last)]
+        let stemmed: Vec<str> = [anded(written, false)]
+        if single && words[i].stem.len() >= 3u64 && words[i].stem != words[i].w {
+            wider = true
+            plain.push(anded(words[i].stem, last))
+        }
+        for other in same {
+            wider = true
+            plain.push(anded(other, false))
+            stemmed.push(anded(other, false))
+        }
+        units.push(Unit { n: units.len().to_i64() + 1i64, s: either(plain), c: either(stemmed) })
+        i = end
+    }
+    Plan { units, wider }
+}
+
+/// How many letters must change to make `a` into `b`; two letters that changed places count once.
+pub fn distance(a: str, b: str) -> u64 {
+    let x: [u8] = a
+    let y: [u8] = b
+    let before: Vec<u64> = []
+    let prior: Vec<u64> = []
+    for j in 0u64..y.len + 1u64 {
+        prior.push(j)
+        before.push(j)
+    }
+    for i in 1u64..x.len + 1u64 {
+        let row: Vec<u64> = [i]
+        for j in 1u64..y.len + 1u64 {
+            let cost: u64 = if x[i - 1u64] == y[j - 1u64] { 0u64 } else { 1u64 }
+            let best = prior[j - 1u64] + cost
+            if prior[j] + 1u64 < best { best = prior[j] + 1u64 }
+            if row[j - 1u64] + 1u64 < best { best = row[j - 1u64] + 1u64 }
+            if i > 1u64 && j > 1u64 && x[i - 1u64] == y[j - 2u64] && x[i - 2u64] == y[j - 1u64] && before[j - 2u64] + 1u64 < best {
+                best = before[j - 2u64] + 1u64
+            }
+            row.push(best)
+        }
+        before = prior
+        prior = row
+    }
+    prior[y.len]
+}
+
+/// A word the shop uses, and what to search when it is the one meant.
+@derive(std.Json)
+pub struct Known {
+    pub word: str,
+    pub says: str,
+}
+
+priv fn has_digit(text: str) -> bool {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        if bytes[i] >= '0' && bytes[i] <= '9' { return true }
+    }
+    false
+}
+
+/// The shop's words near enough to `typed` to be what was meant, nearest first. Short words and
+/// numbers are taken as written: a word of four letters may differ by one, but not at its start,
+/// and one of seven or more by two.
+pub fn meant(typed: str, known: Vec<Known>) -> Vec<str> {
+    let out: Vec<str> = []
+    let size = typed.len()
+    if has_digit(typed) { return out }
+    let first: [u8] = typed
+    let allowed: u64 = if size >= 7u64 { 2u64 } else if size >= 4u64 { 1u64 } else { 0u64 }
+    for at in 0u64..allowed + 1u64 {
+        for k in known {
+            if distance(typed, k.word) != at { continue }
+            let other: [u8] = k.word
+            if size == 4u64 && at > 0u64 && (other.len == 0u64 || other[0u64] != first[0u64]) { continue }
+            if k.says != typed && !out.contains(k.says) { out.push(k.says.clone()) }
+        }
+    }
+    out
+}

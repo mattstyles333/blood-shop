@@ -1,0 +1,48 @@
+/// What a search asks for, word by word.
+namespace catalog
+
+priv fn word(w: str, stem: str) -> Word {
+    Word { w: w.clone(), stem: stem.clone() }
+}
+
+priv fn known(w: str) -> Known {
+    Known { word: w.clone(), says: w.clone() }
+}
+
+test "words as the shop writes them ask for nothing wider" {
+    let p = plan([word("round", "round"), word("metal", "metal")], [])
+    assert !p.wider
+    assert p.units.len() == 2u64
+    assert p.units[0u64].s == "(round)"
+    assert p.units[1u64].s == "(metal:*)"
+}
+
+test "a plural also asks for its stem, and a stop word for nothing" {
+    let p = plan([word("my", ""), word("frames", "frame")], [])
+    assert p.wider
+    assert p.units.len() == 1u64
+    assert p.units[0u64].s == "(frames:*) | (frame:*)"
+    assert p.units[0u64].c == "(frames)"
+}
+
+test "a phrase of a list is one unit, found by the others" {
+    let list: Vec<Phrase> = [Phrase { w: "sun specs", stem: "sun spec" }, Phrase { w: "sunglasses", stem: "sunglass" }]
+    let p = plan([word("sun", "sun"), word("specs", "spec")], [list])
+    assert p.wider
+    assert p.units.len() == 1u64
+    assert p.units[0u64].c == "(sun & specs) | (sunglasses)"
+}
+
+test "letters that changed places count once" {
+    assert distance("golf", "glof") == 1u64
+    assert distance("swiming", "swimming") == 1u64
+    assert distance("kitten", "sitting") == 3u64
+}
+
+test "only near words are meant" {
+    assert meant("rimles", [known("rimless"), known("rim")]).len() == 1u64
+    assert meant("test", [known("best")]).len() == 0u64
+    assert meant("tes", [known("ten")]).len() == 0u64
+    assert meant("ck2054", [known("ck2055")]).len() == 0u64
+    assert meant("rayban", [Known { word: "rayban", says: "ray ban" }])[0u64] == "ray ban"
+}
