@@ -1,0 +1,127 @@
+/// Which of a provider's orders for one payment is ours (contract section 7, "two orders at the
+/// provider for one payment"). Pure.
+namespace payment
+
+/// What the orders a provider holds under our ID mean.
+pub struct Sorted {
+    /// The position of our order in the list. None when the list does not hold it.
+    pub ours: Option<u64>,
+    /// The others that could still take money: closed as soon as they are seen.
+    pub close: Vec<str>,
+    /// The others that took money: each is a payment of its own.
+    pub others: Vec<Capture>,
+}
+
+/// Whether an order can still take money.
+pub fn is_open(said: Said) -> bool {
+    said is Said.Waits || said is Said.NeedsAction || said is Said.Authorised
+}
+
+priv fn took(said: Said) -> bool { said is Said.Captured { .. } }
+
+/// What the provider said, unless it names a capture of nothing: that is not understood.
+pub fn sane(found: Found) -> Found {
+    if found.said is Said.Captured { amount, .. } && amount <= 0i64 {
+        return Found { ref: found.ref.clone(), said: .Unknown, method: found.method, action: found.action.clone() }
+    }
+    found.clone()
+}
+
+/// `stored` is the reference on our row, empty when there is none; `paid` says the row is `paid`.
+/// The stored order stays ours, unless another one is captured and ours is not. With none stored
+/// ours is a captured one, else an open one, else one not understood, else an ended one.
+pub fn sort_out(stored: str, paid: bool, seen: Vec<Found>) -> Sorted {
+    let at_stored: Option<u64> = .None
+    let captured: Option<u64> = .None
+    let open: Option<u64> = .None
+    let unknown: Option<u64> = .None
+    for i in 0u64..seen.len() {
+        if stored.len() > 0u64 && seen[i].ref == stored { at_stored = .Some(i) }
+        if captured is .None && took(seen[i].said) { captured = .Some(i) }
+        if open is .None && is_open(seen[i].said) { open = .Some(i) }
+        if unknown is .None && seen[i].said is Said.Unknown { unknown = .Some(i) }
+    }
+    let ours: Option<u64> = if stored.len() > 0u64 {
+        let ours_took: bool = paid || (at_stored is .Some(i) && took(seen[i].said))
+        if !ours_took && captured is .Some(_) { captured } else { at_stored }
+    } else if captured is .Some(_) {
+        captured
+    } else if open is .Some(_) {
+        open
+    } else if unknown is .Some(_) {
+        unknown
+    } else if seen.len() > 0u64 {
+        .Some(0u64)
+    } else {
+        .None
+    }
+    let close: Vec<str> = Vec.new()
+    let others: Vec<Capture> = Vec.new()
+    for i in 0u64..seen.len() {
+        if ours == .Some(i) { continue }
+        match seen[i].said {
+            Said.Captured { amount, currency } => others.push(Capture { ref: seen[i].ref.clone(), amount, currency: currency.clone() }),
+            said => { if is_open(said) || said is Said.Unknown { close.push(seen[i].ref.clone()) } },
+        }
+    }
+    Sorted { ours, close, others }
+}
+
+/// The orders to close now: every one but ours that could still take money, and ours too when
+/// the payment is being closed (`closing`) or its row has ended (`!live`) and the order is open.
+pub fn targets(closing: bool, live: bool, stored: str, paid: bool, seen: Vec<Found>) -> Vec<str> {
+    let sorted = sort_out(stored, paid, seen)
+    let out: Vec<str> = sorted.close.clone()
+    if sorted.ours is .Some(i) {
+        let late: bool = !live && (is_open(seen[i].said) || seen[i].said is Said.Unknown)
+        if (late || (closing && close_wanted(seen[i].said))) && !out.contains(seen[i].ref) { out.push(seen[i].ref.clone()) }
+    }
+    out
+}
+
+/// Whether an order is closed before its payment may be called over. Only money or a close is
+/// certain: an order read as anything else is closed.
+pub fn close_wanted(said: Said) -> bool {
+    !(said is Said.Captured { .. } || said is Said.Closed)
+}
+
+/// All the refunds a provider holds for one of ours, as one answer.
+pub struct Summed {
+    /// The stored one, else one that is done, else the first.
+    pub ref: str,
+    pub said: RefundSaid,
+    /// The done ones added up.
+    pub paid_out: i64,
+    /// How many have not failed.
+    pub sent: u64,
+}
+
+/// None: the provider has none.
+pub fn sum_up(stored: str, found: Vec<RefundFound>) -> Option<Summed> {
+    if found.len() == 0u64 { return .None }
+    let out = Summed { ref: found[0u64].ref.clone(), said: .Failed, paid_out: 0i64, sent: 0u64 }
+    let done: str = ""
+    let kept = false
+    for f in found {
+        if f.said == .Done {
+            out.paid_out += f.amount
+            done = f.ref.clone()
+        }
+        if f.said != .Failed { out.sent += 1u64 }
+        if f.ref == stored { kept = true }
+        // Done beats pending beats not understood beats failed.
+        if f.said == .Done || (f.said == .Pending && out.said != .Done) || (f.said == .Unknown && out.said == .Failed) {
+            out.said = f.said
+        }
+    }
+    if kept { out.ref = stored.clone() } else if done.len() > 0u64 { out.ref = done }
+    .Some(out)
+}
+
+/// What is known after a close: what was read back, else the close's own answer, but only from a
+/// provider whose close is final. Else nothing.
+pub fn after_close(certain: bool, read_back: Option<Found>, answer: Option<Found>, ref: str) -> Found {
+    if read_back is .Some(now) { return now.clone() }
+    if certain && answer is .Some(said) { return said.clone() }
+    Found { ref: ref.clone(), said: .Unknown }
+}

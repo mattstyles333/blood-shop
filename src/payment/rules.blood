@@ -1,0 +1,164 @@
+/// The small rules of the calls: what may be offered, and what may be sent. Pure.
+namespace payment
+
+/// `PAYMENTS_MODE`.
+@derive(Copy, Eq)
+pub enum Mode {
+    Off,
+    Sandbox,
+    Live,
+}
+
+pub fn mode_of(text: str) -> Option<Mode> {
+    match text {
+        "" | "off" => .Some(.Off),
+        "sandbox" => .Some(.Sandbox),
+        "live" => .Some(.Live),
+        _ => .None,
+    }
+}
+
+/// Whether a NEW payment may be made (and sent) with `provider`. `test` can say "paid" without
+/// money, so it needs `sandbox`, or `off` with no key of a real provider on the server: `off` is
+/// also the emergency stop of a live shop. The others are never offered in `off`. Open payments
+/// are read, closed and refunded in every mode.
+pub fn offered(provider: str, mode: Mode, real_keys: bool) -> bool {
+    match provider {
+        "test" => mode == .Sandbox || (mode == .Off && !real_keys),
+        "stripe" | "revolut" => mode != .Off,
+        _ => false,
+    }
+}
+
+/// Whether a call may still be sent `elapsed_ms` after the lease was taken: the send and the read
+/// back must both end inside it.
+pub fn may_send(elapsed_ms: u64) -> bool {
+    elapsed_ms + 2u64 * DEADLINE_MS < 60000u64
+}
+
+/// Whether to send a create after a lookup that found nothing. `since_sent_s` is the age of the
+/// send before this one, none when nothing was ever sent. A provider whose lookup lags is waited
+/// for, or a lost reply would make two orders; it may have acted up to the deadline after
+/// `sent_at`, so that is waited for too.
+pub fn send_create(since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
+    let .Some(age) = since_sent_s else { return true }
+    age >= seen_after(lookup_lag_s)
+}
+
+/// How old a send must be before an empty lookup means that nothing came of it.
+pub fn seen_after(lookup_lag_s: i64) -> i64 {
+    lookup_lag_s + DEADLINE_MS.to_i64() / 1000i64
+}
+
+/// The same for a refund, which moves money: at least ten minutes (contract section 7).
+pub fn send_refund(since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
+    let .Some(age) = since_sent_s else { return true }
+    age >= REFUND_RESEND_S && age >= seen_after(lookup_lag_s)
+}
+
+/// Whether a refund that was refused when sent again may now be called `failed`, after a lookup
+/// that found nothing.
+pub fn give_up_refund(since_first_s: i64, since_last_s: i64) -> bool {
+    since_first_s >= REFUSED_WAIT_S && since_last_s >= REFUND_RESEND_S
+}
+
+/// Whether an answer is a business refusal, for an adapter's `ProviderError.refused`.
+/// `own_format`: the body is the provider's error; `listed`: its code is one the adapter names as
+/// "refused, nothing done". Never for a status that says nothing about what was done.
+pub fn refusal(status: u16, own_format: bool, listed: bool) -> bool {
+    if status < 400u16 || status >= 500u16 { return false }
+    match status {
+        401u16 | 403u16 | 408u16 | 409u16 | 425u16 | 429u16 => false,
+        _ => own_format && listed,
+    }
+}
+
+/// How many workers may wait on a provider at once: half, and never none.
+pub fn waiting_limit(workers: u64) -> u64 {
+    if workers < 4u64 { return 1u64 }
+    workers / 2u64
+}
+
+/// What the runner does with a payment it was handed: make the order of a live one that has no
+/// reference (`Look` never creates) while its order waits, else look. Never `Close`: what `due`
+/// read may be old (a hold released meanwhile), and a look closes by itself what is still over.
+pub fn payment_call(live: bool, over: bool, has_ref: bool) -> Want {
+    if live && !has_ref && !over { return .Create }
+    .Look
+}
+
+/// The same for a refund: one not yet known at the provider is looked up and sent, one that
+/// contradicts or has a reference is read.
+pub fn refund_call(pending: bool, has_ref: bool) -> RefundWant {
+    if pending && !has_ref { .Send } else { .Look }
+}
+
+/// Whether "every refund the provider shows has failed" must still be read as unknown: a send
+/// with no stored answer may have made one that the list does not show yet.
+pub fn too_soon_to_fail(has_ref: bool, since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
+    let .Some(age) = since_sent_s else { return false }
+    !has_ref && (age < REFUND_RESEND_S || age < seen_after(lookup_lag_s))
+}
+
+/// What one reading says about money that was heard and never written.
+@derive(Copy, Eq)
+pub enum Reading {
+    /// The provider has taken it back.
+    Gone,
+    /// The provider holds it, or can still take it: the count starts again.
+    Otherwise,
+    /// The provider could not be read whole: counts as nothing.
+    Nothing,
+}
+
+/// `heard`: the orders the money was heard in. `seen`: every order read now, without those a
+/// `paid` row stands for. `listed`: the list by our ID answered.
+pub fn reading(heard: Vec<str>, seen: Vec<Found>, listed: bool) -> Reading {
+    for f in seen {
+        if f.said is Said.Captured { .. } || is_open(f.said) { return .Otherwise }
+    }
+    if !listed || heard.len() == 0u64 { return .Nothing }
+    for f in seen {
+        if f.said is Said.Unknown { return .Nothing }
+    }
+    for ref in heard {
+        let found = false
+        for f in seen {
+            if f.ref == ref { found = true }
+        }
+        if !found { return .Nothing }
+    }
+    .Gone
+}
+
+/// Whether the money is given up: `since_s` after the first reading that said it was gone, with
+/// `reads` of them and none in between that said otherwise.
+pub fn given_up(since_s: i64, reads: i64) -> bool {
+    since_s >= GONE_AFTER_S && reads >= GONE_READS
+}
+
+/// Whether a provider's reference is made of ID characters only. No other is taken from an adapter:
+/// references go into logs, events and lists.
+pub fn is_ref(text: str) -> bool {
+    let len = text.len()
+    if len == 0u64 || len > 255u64 { return false }
+    for i in 0u64..len {
+        let b = text.byte(i)
+        let id: bool = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8
+        if !id { return false }
+    }
+    true
+}
+
+/// The `error_code` column's word for a failure.
+pub fn error_code(error: cart.types.PaymentError) -> str {
+    match error {
+        .Declined => "declined",
+        .InsufficientFunds => "insufficient_funds",
+        .AuthenticationFailed => "authentication_failed",
+        .CardExpired => "card_expired",
+        .CancelledByShopper => "cancelled_by_shopper",
+        .TimedOut => "timed_out",
+        .ProviderError => "provider_error",
+    }
+}

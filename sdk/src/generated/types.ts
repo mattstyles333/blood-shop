@@ -1511,6 +1511,7 @@ export interface ProductInput {
    */
   storefronts?: string[] | null;
   options?: OptionInput[];
+  /** At most 2000. */
   variants?: VariantInput[];
   media?: MediaInput[];
 }
@@ -1669,6 +1670,12 @@ export interface PriceListSummary {
 export interface PriceListSummaryList {
   data: PriceListSummary[];
   page: PageInfo;
+}
+
+/** How far the server is with working prices out. */
+export interface PriceStatusNow {
+  /** Products still to be worked out, at most. Their lists show the price from before. */
+  waiting: number;
 }
 
 /** A product whose `from` price could not be worked out. */
@@ -1839,6 +1846,11 @@ export interface PriceListDetail {
   configurator_prices: ConfiguratorPrice[];
   /** Only in the reply of `PUT`, and only when there are some: rows that are kept but never used. */
   warnings: PriceWarning[];
+  /**
+   * Only in the reply of `PUT`, and only when not everything is worked out yet: how many
+   * products, at most, still list their price from before.
+   */
+  waiting: number | null;
 }
 
 /**
@@ -5733,6 +5745,75 @@ export interface Preview {
   html: string;
 }
 
+/** An import. */
+export interface Import {
+  /** @example "imp_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  id: string;
+  /**
+   * `waiting`, `running`, `done` or `cancelled`.
+   * @example "done"
+   */
+  status: string;
+  dry_run: boolean;
+  /** Lines of the file, empty ones left out. */
+  rows: number;
+  written: number;
+  /** Lines the store already held, and lines a later one replaces. */
+  unchanged: number;
+  failed: number;
+  /** Written lines whose reply carried warnings. */
+  warned: number;
+  /** Why it stopped by itself. */
+  reason: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00Z"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:05Z"
+   */
+  finished_at: string | null;
+}
+
+export interface ImportList {
+  data: Import[];
+  page: PageInfo;
+}
+
+/** What one line came to. */
+export interface ImportResult {
+  /**
+   * The line's number in the file, from 1.
+   * @example 7
+   */
+  line: number;
+  /** @example "products" */
+  resource: string;
+  /** @example "aviator" */
+  key: string;
+  /**
+   * `written`, `unchanged` or `failed`.
+   * @example "written"
+   */
+  status: string;
+  /**
+   * What the line's reply warned of, as the reply gives it: saved, though perhaps not as a
+   * shopper will see it. None on an `unchanged` line.
+   */
+  warnings: JsonValue[];
+  /** The problem body the line's own `PUT` answered. */
+  problem: JsonValue;
+  /** The failed line this one needs, when that is why it failed. */
+  needs_line: number | null;
+}
+
+export interface ImportResultList {
+  data: ImportResult[];
+  page: PageInfo;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
@@ -5767,6 +5848,8 @@ export type ProblemCode =
   | "price_changed"
   /** 409 Invalid state. Read the resource again: it cannot take this now. */
   | "invalid_state"
+  /** 409 Payment in progress. Wait, then read the order again before paying or cancelling. */
+  | "payment_in_progress"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
@@ -5791,8 +5874,6 @@ export type ProblemCode =
   | "version"
   /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
   | "cart_completed"
-  /** 409 Payment in progress. A payment is still being checked: read the order again in a few seconds. */
-  | "payment_in_progress"
   /** 422 Too many codes. A cart takes at most 5 discount codes. */
   | "too_many_codes"
   /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */

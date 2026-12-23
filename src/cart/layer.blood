@@ -14,6 +14,7 @@ priv fn may_replay(id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } 
     if who.kind == kit.Kind.Secret { return }
     let untouched = head.customer_id is .None && head.company_id is .None && head.email is .None && head.phone is .None
         && head.first_name is .None && head.last_name is .None && head.shipping_address is .None && head.billing_address is .None
+        && head.po_number is .None && head.note is .None
     if untouched { return }
     if head.customer_id is .Some(owner) && who.customer_id == .Some(owner.clone()) {
         let acting = match head.company_id {
@@ -53,17 +54,9 @@ pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let only: str = if market is .Some(_) { chosen.id.clone() } else { "" }
         let served = try { countries_served(store, front, only)? } catch { e => fail kit.db_error(e) }
         // Every served country is offered: one without a row of its own has the general form.
-        let forms: Vec<cart.types.Country> = []
-        let names: Vec<str> = []
-        let lang = cart.words.Lang.of(language)
-        for code in served {
-            let country = cart.address.country(lang, code)
-            names.push(country.name.clone())
-            forms.push(move country)
-        }
-        let order = try { reading_order(names)? } catch { e => fail kit.db_error(e) }
         let out: Vec<cart.types.Country> = []
-        for at in order { out.push(forms[at.to_u64()].clone()) }
+        let lang = cart.words.Lang.of(language)
+        for code in cart.address.sorted(lang, served) { out.push(cart.address.country(lang, code)) }
         out
     }
 
