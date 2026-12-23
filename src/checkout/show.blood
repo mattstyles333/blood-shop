@@ -102,6 +102,41 @@ pub fn address_view(d: Desk, c: cart.types.Cart, typed: Vec<(str, str)>, refused
     cart.view.AddressView { cart: c.clone(), country, countries, address: held, saved, refusal: refused.clone() }
 }
 
+@derive(std.Json)
+pub struct Request {
+    pub cart_id: str,
+    pub requested_by: str,
+    pub note: Option<str>,
+    pub total: i64,
+    pub currency: str,
+}
+
+@derive(std.Json)
+priv struct Requests {
+    data: Vec<Request>,
+}
+
+/// The requests open to this shopper, as `me.approvals` lists them.
+pub fn requests(d: Desk) -> Vec<Request> needs { kit.Operations } {
+    let reply = send(d, "me.approvals", [], [("status", "requested"), ("limit", "20")], [], .None)
+    match read<Requests>(reply) { .Some(r) => r.data.clone(), .None => [] }
+}
+
+/// What an admin of the cart's company has been sent, this cart aside.
+priv fn waiting(d: Desk, c: cart.types.Cart) -> Vec<cart.view.Waiting> needs { kit.Operations } {
+    let out: Vec<cart.view.Waiting> = []
+    let .Some(company) = c.company else { return out }
+    if !(company.role is cart.types.CompanyRole.Admin) { return out }
+    for r in requests(d) {
+        if r.cart_id == c.id { continue }
+        out.push(cart.view.Waiting {
+            cart_id: r.cart_id.clone(), who: r.requested_by.clone(), note: (r.note ?? "").clone(),
+            amount: engine.money_display(r.total, r.currency, c.locale),
+        })
+    }
+    out
+}
+
 /// The checkout at `asked`, or at the first step not filled in.
 pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let base = base_path(d.v.storefront_id)
@@ -131,7 +166,7 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
         1u64 => cart.view.contact_page(lang, at, cart.view.ContactView { cart: c.clone(), email: value(typed, "email"), refusal: refused.clone() }),
         2u64 => cart.view.address_page(lang, at, address_view(d, c, typed, refused.clone())),
         3u64 => cart.view.delivery_page(lang, at, cart.view.DeliveryView { cart: c.clone(), refusal: refused.clone() }),
-        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", refusal: refused.clone() }),
+        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", waiting: waiting(d, c), refusal: refused.clone() }),
     }
     page_of(status, html)
 }
@@ -140,7 +175,7 @@ pub fn basket(d: Desk, typed: str, refused: cart.view.Refusal, status: u16) -> R
     let .Some(c) = cart_now(d) else { return gone() }
     let .Some(at) = site(d)? else { return gone() }
     let error: Option<str> = if refused.detail.is_empty() { .None } else { .Some(refused.detail.clone()) }
-    let view = cart.view.BasketView { cart: c.clone(), typed: typed.clone(), code_error: error }
+    let view = cart.view.BasketView { cart: c.clone(), typed: typed.clone(), code_error: error, waiting: waiting(d, c) }
     page_of(status, cart.view.basket_page(cart.words.Lang.of(c.locale), at, view))
 }
 
