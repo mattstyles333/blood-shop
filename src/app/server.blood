@@ -97,6 +97,10 @@ pub struct Plan {
     pub check: Option<kit.BodyCheck>,
     /// The body is a urlencoded form.
     pub form: bool,
+    /// The query parameters it takes.
+    pub query: Vec<kit.QueryName>,
+    /// Where it is described.
+    pub see: str,
 }
 
 priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
@@ -113,6 +117,8 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             limit: route.ep.max_body ?? kit.MAX_BODY,
             check: kit.body_check(route),
             form: kit.takes_form(route),
+            query: kit.query_names(route),
+            see: kit.described(route),
         })
     }
     plans
@@ -297,6 +303,9 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
         if kit.refused_nul(sent_path, sent_query, sent_form) is .Some(refused) {
             return Done { res: move refused, store }
         }
+        if kit.refused_query(sent_query, plan.query, plan.see) is .Some(refused) {
+            return Done { res: move refused, store }
+        }
         if plan.check is .Some(check) {
             if kit.check_body(req.body_bytes(), check) is .Some(refused) {
                 return Done { res: move refused, store }
@@ -365,6 +374,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
                 .Some(res) => res.status,
                 .None => 500u16,
             }
+            teach(plan, mut w)
             if settle(plan, status) { w.response = .Some(kit.unrecorded()) }
             if !kit.admin_path(plan.path) { localise(mut w) }
         }
@@ -372,6 +382,26 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
     } catch {
         e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } { kit.db_error(e).answer }, store: "" },
     }
+}
+
+/// Says what was wrong where the router's decoder only said that something was.
+priv fn teach(plan: Plan, mut w: kit.Walk) {
+    let .Some(res) = w.response.take() else { return }
+    let undecoded: bool = (res.status == 400u16 || res.status == 422u16) && match res.body {
+        http.Body.Text(text) => !text.contains("\"code\":"),
+        _ => false,
+    }
+    if !undecoded {
+        w.response = .Some(res)
+        return
+    }
+    let .Some(req) = w.req.take() else {
+        w.response = .Some(res)
+        return
+    }
+    let query: str = std.bytes.to_str(req.query()) ?? ""
+    w.response = .Some(kit.taught(res.status, req.body_bytes(), query, plan.check, plan.query, plan.see))
+    w.req = .Some(move req)
 }
 
 priv fn is_download(operation: str) -> bool { operation == "files.get" || operation == "me.file" }
@@ -458,6 +488,22 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_pr
     }
 }
 
+/// The answer for a path or method no operation has, naming the closest one.
+priv fn unmatched(routes: Vec<kit.Route>, req: http.Request, status: u16) -> http.Response {
+    if status != 404u16 && status != 405u16 { return http.Response.status(status) }
+    let served: Vec<kit.Served> = []
+    for route in routes {
+        let line: str = route.doc.doc.split("\n")[0u64].trim().clone()
+        let bytes: [u8] = line
+        let first: str = if line.ends_with(".") { (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() } else { line.clone() }
+        served.push(kit.Served { method: kit.method_word("${route.ep.method}"), path: route.ep.path.clone(), about: first })
+    }
+    let path: str = std.bytes.to_str(req.path()) ?? ""
+    let detail: str = kit.wrong_path(method_name(req.head.method), path, served)
+    let res = kit.problem_response(kit.problem(if status == 405u16 { "method_not_allowed" } else { "not_found" }, detail))
+    if status == 405u16 { res.with_header("Allow", req.allow) } else { res }
+}
+
 /// Runs on the reactor: routing, and the answers that need no database.
 priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     defer close_bodies(move bodies)
@@ -509,12 +555,11 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         let path: str = std.bytes.to_str(req.path()) ?? ""
         let cors = !kit.admin_path(path)
         if meta.match_status == 405u16 {
-            let res = http.Response.status(405u16).with_header("Allow", req.allow)
+            let res = unmatched(routes, req, 405u16)
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
         if meta.match_status != 200u16 || at >= routes.len() {
-            let code = kit.problem("not_found", "Nothing is served here.")
-            return http.ExchangeHeadVerdict.Reply(finished(kit.problem_response(code), id, cors))
+            return http.ExchangeHeadVerdict.Reply(finished(unmatched(routes, req, 404u16), id, cors))
         }
         let limit: u64 = routes[at].ep.max_body ?? kit.MAX_BODY
         if !chunked && declared > limit {
@@ -589,8 +634,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             return answer(move allowed, id, true)
         }
         let res: http.Response = if meta.match_status != 200u16 {
-            let refused = http.Response.status(meta.match_status)
-            let out = if meta.match_status == 405u16 { refused.with_header("Allow", req.allow) } else { refused }
+            let out = unmatched(routes, req, meta.match_status)
             log_request(id, method_name(req.head.method), "unmatched", out.status, started, "")
             move out
         } else if meta.route_id == health {

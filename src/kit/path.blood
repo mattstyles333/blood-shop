@@ -1,0 +1,98 @@
+/// A path or method nothing answers: names the closest operation. The caller's own path is never
+/// repeated, since it can hold an ID or a token.
+namespace kit
+
+pub struct Served {
+    pub method: str,
+    /// For example `/v1/admin/products/{handle}`.
+    pub path: str,
+    pub about: str,
+}
+
+priv fn path_parts(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in path.split("/") {
+        if s.len() > 0u64 { out.push(s.clone()) }
+    }
+    out
+}
+
+priv fn any(segment: str) -> bool { segment.starts_with("{") }
+
+/// How far `sent` is from `pattern`, segment by segment; 100 when it is another path.
+priv fn apart(sent: Vec<str>, pattern: Vec<str>) -> u64 {
+    if sent.len() != pattern.len() { return 100u64 }
+    let total: u64 = 0u64
+    for i in 0u64..sent.len() {
+        if any(pattern[i]) || sent[i] == pattern[i] { continue }
+        if sent[i].len() > 40u64 { return 100u64 }
+        let off = edits(sent[i], pattern[i])
+        if off > 2u64 || off * 2u64 >= pattern[i].len() { return 100u64 }
+        total += off
+    }
+    total
+}
+
+/// The same with one segment left out or added, such as `/v1` or `/admin`.
+priv fn near(sent: Vec<str>, pattern: Vec<str>) -> u64 {
+    if sent.len() == pattern.len() { return apart(sent, pattern) }
+    if sent.len() + 1u64 != pattern.len() { return 100u64 }
+    let best: u64 = 100u64
+    for skip in 0u64..pattern.len() {
+        if any(pattern[skip]) { continue }
+        let rest: Vec<str> = []
+        for i in 0u64..pattern.len() {
+            if i != skip { rest.push(pattern[i].clone()) }
+        }
+        best = std.num.min<u64>(best, apart(sent, rest) + 2u64)
+    }
+    best
+}
+
+priv fn offer(op: Served) -> str { "`${op.method} ${op.path}` (${op.about})" }
+
+/// `GET` for a method, whatever way the router prints it.
+pub fn method_word(method: str) -> str {
+    let out: str = ""
+    for part in method.split(".") { out = part.upper() }
+    out
+}
+
+/// What to say for `method path`, which no operation answers.
+pub fn wrong_path(method: str, path: str, served: Vec<Served>) -> str {
+    let sent = path_parts(path)
+    let here: Vec<str> = []
+    let exact: u64 = 100u64
+    for op in served {
+        let pattern = path_parts(op.path)
+        if apart(sent, pattern) != 0u64 { continue }
+        // A literal segment beats `{id}` in the same place.
+        let free: u64 = 0u64
+        for s in pattern {
+            if any(s) { free += 1u64 }
+        }
+        if free < exact {
+            exact = free
+            here = []
+        }
+        if free == exact && here.len() < 3u64 { here.push(offer(op)) }
+    }
+    if here.len() > 0u64 {
+        let list: str = here[0u64].clone()
+        for i in 1u64..here.len() { list.push(" or ${here[i]}") }
+        return "There is no $method here. Use $list."
+    }
+    let best: u64 = 4u64
+    let found: str = ""
+    for op in served {
+        let off = near(sent, path_parts(op.path)) * 2u64 + (if op.method == method { 0u64 } else { 1u64 })
+        if off / 2u64 < best {
+            best = off / 2u64
+            found = offer(op)
+        } else if found.len() > 0u64 && off == best * 2u64 {
+            found = offer(op)
+        }
+    }
+    if found.len() == 0u64 { return "Nothing is served here. GET /openapi.json lists every operation." }
+    "Nothing is served here. Did you mean $found?"
+}
