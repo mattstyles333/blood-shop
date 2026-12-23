@@ -85,6 +85,10 @@ priv enum Changed {
     Taken,
 }
 
+priv fn address_of(store: str, customer: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(email::text, '') from customer where store_id = $store and id = $customer".scalar<str>()?
+}
+
 /// Locks what a change of address writes, before the customer row and in the order of contract
 /// section 7: the person's quotes, their carts, their orders, each by ID.
 priv fn hold_their_records(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
@@ -103,9 +107,17 @@ priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) 
                 from sign_in_code where store_id = $store and customer_id = $customer and purpose = 'change_email'
                 order by created_at desc, id desc limit 1".query_opt<ChangeRow>()?
             let .Some(row) = found else { return Changed.Refused }
-            lock_email(store, row.email)?
+            // Both addresses, lower one first, so that two changes that cross do not wait in a
+            // circle.
+            let was = address_of(store, customer)?
+            let first = sql"select least(lower(${was}), lower(${row.email}))".scalar<str>()?
+            let second = sql"select greatest(lower(${was}), lower(${row.email}))".scalar<str>()?
+            lock_email(store, first)?
+            lock_email(store, second)?
             hold_their_records(store, customer)?
             kit.hold_person(store, customer)?
+            // Another change finished while this one waited: the locks are for the wrong address.
+            if address_of(store, customer)? != was { fail kit.refuse("conflict", "The address was changed just now. Try again.") }
             let used = sql"select used_at is not null from sign_in_code where store_id = $store and id = ${row.id} for update".scalar<bool>()?
             let attempts = sql"select attempts::bigint from sign_in_code where store_id = $store and id = ${row.id}".scalar<i64>()?
             if !code_open(CodeState { used, expired: row.expired, attempts, wrong_today: wrong_today(store, row.email)? }) { return Changed.Refused }
