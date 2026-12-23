@@ -1,0 +1,100 @@
+/// The list in `src/people/privacy.tsv` against the schema and the code.
+namespace tools.privacy
+
+/// One line of the list: what `me.export` and `me.delete` do with a table's columns.
+pub struct Listed {
+    pub columns: Vec<str>,
+    pub what: str,
+    pub erased: str,
+}
+
+pub fn read_list(tsv: str) -> Map<str, Listed> {
+    let listed: Map<str, Listed> = Map.new()
+    for line in tsv.split("\n") {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let cells = line.split("\t")
+        let cell: Vec<str> = []
+        for i in 0u64..4u64 { cell.push(if i < cells.len() { cells[i].clone() } else { "" }) }
+        let table: str = cell[0u64].clone()
+        let columns: Vec<str> = []
+        for c in cell[1u64].split(" ") { columns.push(c.clone()) }
+        listed.insert(table, Listed { columns, what: cell[2u64].clone(), erased: cell[3u64].clone() })
+    }
+    listed
+}
+
+priv fn word_after(text: str, from: u64) -> str {
+    let end: u64 = from
+    while end < text.len() && word_byte(text.byte(end)) { end += 1u64 }
+    text[from..end].clone()
+}
+
+/// The tables that `code` writes with `update` or `delete from`; `for update` locks count none,
+/// and `key update` is no write.
+pub fn writes(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..code.len() {
+        if i > 0u64 && word_byte(code.byte(i - 1u64)) { continue }
+        if i >= 4u64 && code[i - 4u64..i] == "key " { continue }
+        let past: u64 = if std.text.matches_at(code, i, "update ") { i + 7u64 }
+            else if std.text.matches_at(code, i, "delete from ") { i + 12u64 }
+            else { continue }
+        let table = word_after(code, past)
+        if !table.is_empty() && table != "of" && !out.contains(table) { out.push(table) }
+    }
+    out
+}
+
+/// Whether `code` reads `table` with `from` or `join`.
+pub fn reads(code: str, table: str) -> bool {
+    for verb in ["from ", "join "] {
+        let want: str = "$verb$table"
+        let from: u64 = 0u64
+        loop {
+            let at: u64 = try { code.find_from(want, from)? } catch { NotFound => { break } }
+            let end = at + want.len()
+            let starts: bool = at == 0u64 || !word_byte(code.byte(at - 1u64))
+            if starts && (end == code.len() || !word_byte(code.byte(end))) { return true }
+            from = at + 1u64
+        }
+    }
+    false
+}
+
+/// What is wrong: a column that may hold a person and is not listed, and a list that no longer
+/// says what the code does.
+pub fn faults(tables: Map<str, Vec<str>>, listed: Map<str, Listed>, export: str, erasing: str) -> Vec<str> {
+    let faults: Vec<str> = []
+    for table in tables.keys_view() {
+        let columns: Vec<str> = tables.lookup(table) ?? []
+        let known: Vec<str> = []
+        if listed.get_view(table) is .Some(entry) { known = entry.columns.clone() }
+        for column in columns {
+            if holds_person(column) && !known.contains(column) { faults.push("$table.$column may hold a person and is not listed") }
+        }
+    }
+    let written = writes(erasing)
+    for table in written {
+        let erased: bool = false
+        if listed.get_view(table) is .Some(entry) { erased = entry.erased == "erased" }
+        if tables.contains(table) && !erased { faults.push("$table is written by the erasure: list it as erased") }
+    }
+    for table in listed.keys_view() {
+        let .Some(entry) = listed.get_view(table) else { continue }
+        if entry.erased == "erased" {
+            if !written.contains(table) { faults.push("$table is listed as erased and the erasure does not write it") }
+        } else if !entry.erased.starts_with("kept: ") {
+            faults.push("$table: say erased, or \"kept: \" and why")
+        }
+        let columns: Vec<str> = tables.lookup(table) ?? []
+        for column in entry.columns {
+            if !columns.contains(column) { faults.push("$table.$column is listed and no migration has it") }
+        }
+        if entry.what == "export" {
+            if !reads(export, table) { faults.push("$table is listed as exported and export.blood does not read it") }
+        } else if !entry.what.starts_with("out: ") {
+            faults.push("$table: say export, or \"out: \" and why")
+        }
+    }
+    faults
+}

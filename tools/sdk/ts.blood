@@ -1,0 +1,143 @@
+/// From a JSON Schema of the OpenAPI document to TypeScript text.
+namespace tools.sdk
+
+/// The component a `$$ref` names.
+pub fn ref_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1u64].clone()
+}
+
+priv fn add(mut used: Vec<str>, name: str) {
+    if !used.contains(name) { used.push(name.clone()) }
+}
+
+priv fn joined(all: Vec<tools.json.Json>, mut used: Vec<str>, between: str, unique: bool) -> str {
+    let parts: Vec<str> = []
+    for part in all {
+        let one = type_of(part, mut used)
+        if !unique || !parts.contains(one) { parts.push(one) }
+    }
+    std.text.join(parts, between)
+}
+
+/// The type of `schema`; `used` collects the component names it mentions.
+pub fn type_of(schema: tools.json.Json, mut used: Vec<str>) -> str {
+    let ref: str = tools.json.text(tools.json.get(schema, "$$ref"))
+    if !ref.is_empty() {
+        let name = ref_name(ref)
+        add(mut used, name)
+        return name
+    }
+    if tools.json.get(schema, "allOf") is .Some(parts) { return joined(tools.json.items(parts), mut used, " & ", false) }
+    let either: Option<tools.json.Json> = tools.json.get(schema, "anyOf")
+    if either.is_none() { either = tools.json.get(schema, "oneOf") }
+    if either is .Some(parts) { return joined(tools.json.items(parts), mut used, " | ", true) }
+    if tools.json.get(schema, "const") is .Some(value) { return tools.json.write(value, 0u64) }
+    if tools.json.get(schema, "prefixItems") is .Some(parts) {
+        let inner = joined(tools.json.items(parts), mut used, ", ", false)
+        return "[$inner]"
+    }
+    if tools.json.get(schema, "enum") is .Some(values) {
+        let all: Vec<str> = []
+        for v in tools.json.items(values) { all.push(tools.json.write(v, 0u64)) }
+        return std.text.join(all, " | ")
+    }
+    let kind: str = tools.json.text(tools.json.get(schema, "type"))
+    if kind == "null" { return "null" }
+    if kind == "string" {
+        let format: str = tools.json.text(tools.json.get(schema, "format"))
+        if format == "date-time" {
+            add(mut used, "DateTime")
+            return "DateTime"
+        }
+        if format == "date" {
+            add(mut used, "IsoDate")
+            return "IsoDate"
+        }
+        return "string"
+    }
+    if kind == "integer" || kind == "number" { return "number" }
+    if kind == "boolean" { return "boolean" }
+    if kind == "array" {
+        let item = type_of(tools.json.get(schema, "items") ?? tools.json.Json.Null, mut used)
+        return if item.contains("|") || item.contains("&") { "($item)[]" } else { "$item[]" }
+    }
+    if kind == "object" {
+        if tools.json.get(schema, "properties").is_some() { return object_type(schema, mut used, "  ") }
+        // `true` or nothing: any JSON value.
+        let rest: tools.json.Json = tools.json.Json.Obj([])
+        if tools.json.get(schema, "additionalProperties") is .Some(more) {
+            if more is tools.json.Json.Obj(_) { rest = more.clone() }
+        }
+        let value = type_of(rest, mut used)
+        return "Record<string, $value>"
+    }
+    // A free-form field: any JSON value.
+    add(mut used, "JsonValue")
+    "JsonValue"
+}
+
+/// A property or method name, quoted unless it is a plain identifier.
+pub fn key(name: str) -> str {
+    let plain: bool = !name.is_empty()
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let letter = std.text.is_ascii_alpha(b) || b == '_' || b == '$'
+        if !(letter || (i > 0u64 && std.text.is_ascii_digit(b))) { plain = false }
+    }
+    if plain { name.clone() } else { tools.json.quoted(name) }
+}
+
+/// The body of an object type, its closing brace one step left of `indent`.
+pub fn object_type(schema: tools.json.Json, mut used: Vec<str>, indent: str) -> str {
+    let required: Vec<str> = []
+    for r in tools.json.items(tools.json.get(schema, "required") ?? tools.json.Json.Null) { required.push(tools.json.text(.Some(r.clone()))) }
+    let lines: Vec<str> = []
+    for p in tools.json.members(tools.json.get(schema, "properties") ?? tools.json.Json.Null) {
+        let about = comment(field_doc(p.value), indent)
+        let name = key(p.key)
+        let mark: str = if required.contains(p.key) { "" } else { "?" }
+        let kind = type_of(p.value, mut used)
+        lines.push("$about$indent$name$mark: $kind;")
+    }
+    let body = std.text.join(lines, "\n")
+    let outer: str = indent[2u64..indent.len()]
+    "{\n$body\n$outer}"
+}
+
+priv fn field_doc(prop: tools.json.Json) -> Vec<str> {
+    let lines: Vec<str> = []
+    let about: str = tools.json.text(tools.json.get(prop, "description"))
+    if !about.is_empty() {
+        for l in about.split("\n") { lines.push(l.clone()) }
+    }
+    let format: str = tools.json.text(tools.json.get(prop, "format"))
+    if format.is_empty() {
+        let any = tools.json.items(tools.json.get(prop, "anyOf") ?? tools.json.Json.Null)
+        if !any.is_empty() { format = tools.json.text(tools.json.get(any[0u64], "format")) }
+    }
+    if !format.is_empty() && format != "int32" && format != "int64" { lines.push("Format: $format.") }
+    if tools.json.get(prop, "example") is .Some(e) {
+        let written = tools.json.write(e, 0u64)
+        lines.push("@example $written")
+    }
+    lines
+}
+
+/// A doc comment of `lines`, ending in a newline; nothing when there are none.
+pub fn comment(lines: Vec<str>, indent: str) -> str {
+    if lines.is_empty() { return "" }
+    let safe: Vec<str> = []
+    for l in lines { safe.push(l.replace("*/", "*\\/")) }
+    if safe.len() == 1u64 {
+        let only: str = safe[0u64].clone()
+        return "$indent/** $only */\n"
+    }
+    let rows: Vec<str> = []
+    for l in safe {
+        let row: str = "$indent * $l"
+        rows.push(row.trim_end())
+    }
+    let body = std.text.join(rows, "\n")
+    "$indent/**\n$body\n$indent */\n"
+}

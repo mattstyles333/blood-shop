@@ -1,0 +1,237 @@
+/// Writes `packages/engine/src/money/display_data.blood` (how each language writes an amount) and
+/// `display_tests.blood` from CLDR:
+///   blood run tools.money.main -- DIR 48.0
+/// DIR is cldr-json's cldr-numbers-full/main of one release. Minor digits are the engine's own
+/// table, read from currency.blood.
+namespace tools.money
+
+priv const LOCALES: str = "en en-IE fr de de-AT de-CH nl es it pt pt-PT fr-CH it-CH es-MX pl sv da nb fi ja"
+
+/// The currencies in use: ISO 4217 without the retired and the fund codes.
+priv const CODES: str = "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XCG XDR XOF XPF XSU YER ZAR ZMW ZWG ZWL"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        tools.Fault { message } => {
+            std.sys.Stdio.eprintln(message)
+            1u8
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("a CLDR file is not JSON")
+            1u8
+        },
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { tools.Fault, std.json.Bad } {
+    let args = tools.args()
+    if args.len() < 2u64 { fail tools.Fault { message: "usage: blood run tools.money.main -- DIR CLDR_VERSION" } }
+    let root: str = "packages/engine/src/money"
+    let digits = minor_digits(tools.read("$root/currency.blood")?)
+    if digits.lookup("JPY") != .Some(0u64) || digits.lookup("KWD") != .Some(3u64) {
+        fail tools.Fault { message: "minor digits not found in currency.blood" }
+    }
+    let data: Vec<Locale> = []
+    for tag in LOCALES.split(" ") {
+        data.push(load(args[0u64], tag, CODES.split(" "))?)
+    }
+    let _ = tools.keep("$root/display_data.blood", data_file(args[1u64], data), false)?
+    let _ = tools.keep("$root/display_tests.blood", tests_file(args[1u64], data, digits), false)?
+    0u8
+}
+
+/// One language's marks, patterns and symbols.
+priv fn load(dir: str, tag: str, codes: Vec<str>) -> Locale needs { std.sys.Fs } fails { tools.Fault, std.json.Bad } {
+    let numbers = section(dir, tag, "numbers")?
+    let currencies = tools.json.get(section(dir, tag, "currencies")?, "currencies") ?? tools.json.Json.Null
+    let symbols = tools.json.get(numbers, "symbols-numberSystem-latn") ?? tools.json.Json.Null
+    let formats = tools.json.get(numbers, "currencyFormats-numberSystem-latn") ?? tools.json.Json.Null
+    let group: str = tools.json.text(tools.json.get(symbols, "currencyGroup"))
+    if group.is_empty() { group = tools.json.text(tools.json.get(symbols, "group")) }
+    let decimal: str = tools.json.text(tools.json.get(symbols, "currencyDecimal"))
+    if decimal.is_empty() { decimal = tools.json.text(tools.json.get(symbols, "decimal")) }
+    let names: Map<str, str> = Map.new()
+    for c in codes {
+        let entry = tools.json.get(currencies, c) ?? tools.json.Json.Null
+        let symbol: str = tools.json.text(tools.json.get(entry, "symbol"))
+        names.insert(c.clone(), if symbol.is_empty() { c.clone() } else { symbol })
+    }
+    let standard: str = tools.json.text(tools.json.get(formats, "standard"))
+    let beside: str = tools.json.text(tools.json.get(formats, "standard-alphaNextToNumber"))
+    Locale {
+        tag: tag.clone(),
+        group,
+        decimal,
+        minus: tools.json.text(tools.json.get(symbols, "minusSign")),
+        grouped_from: if tools.json.text(tools.json.get(numbers, "minimumGroupingDigits")) == "2" { 10000u64 } else { 1000u64 },
+        beside: if beside.is_empty() { standard.clone() } else { beside },
+        standard,
+        names,
+    }
+}
+
+priv fn section(dir: str, tag: str, file: str) -> tools.json.Json needs { std.sys.Fs } fails { tools.Fault, std.json.Bad } {
+    let at = tools.json.parse(tools.read("$dir/$tag/$file.json")?)?
+    for key in ["main", tag.clone(), "numbers"] {
+        at = tools.json.get(at, key) ?? tools.json.Json.Null
+    }
+    at
+}
+
+priv fn key_of(tag: str) -> str { std.text.ascii_lower_str(tag.replace("-", "_")) }
+
+/// Text as it stands between quotes in Blood.
+priv fn lit(s: str) -> str {
+    let q = tools.json.quoted(s)
+    q[1u64..q.len() - 1u64].clone().replace("$$", "$$$$")
+}
+
+/// The template of one side of zero.
+priv fn filled(shape: (str, str)) -> str {
+    let pre = lit(shape.0).replace("¤", "$${s}")
+    let post = lit(shape.1).replace("¤", "$${s}")
+    "\"$pre$${n}$post\""
+}
+
+priv fn either_sign(shapes: Vec<(str, str)>) -> str {
+    let plus = filled((shapes[0u64].0.clone(), shapes[0u64].1.clone()))
+    let minus = filled((shapes[1u64].0.clone(), shapes[1u64].1.clone()))
+    "if negative { $minus } else { $plus }"
+}
+
+/// The first of a few common currencies whose symbol is of the kind asked, shaped for both signs.
+priv fn shapes_for(d: Locale, spaced: bool) -> Option<Vec<(str, str)>> {
+    for c in ["EUR", "GBP", "USD", "CHF", "JPY"] {
+        let symbol: str = d.names.lookup(c) ?? c.clone()
+        if is_spaced(d, symbol) == spaced { return .Some([around(d, symbol, false), around(d, symbol, true)]) }
+    }
+    .None
+}
+
+priv fn arm(d: Locale) -> str {
+    let a = shapes_for(d, true)
+    let b = shapes_for(d, false)
+    if a is .Some(x) && b is .Some(y) {
+        let spaced = either_sign(x)
+        let close = either_sign(y)
+        if spaced == close { return spaced }
+        return "if symbol.spaced { $spaced } else { $close }"
+    }
+    if a is .Some(x) { return either_sign(x) }
+    if b is .Some(y) { return either_sign(y) }
+    ""
+}
+
+priv fn marks(d: Locale) -> str {
+    let group = lit(d.group)
+    let decimal = lit(d.decimal)
+    let from = d.grouped_from
+    "NumberMarks { group: \"$group\", decimal: \"$decimal\", grouped_from: $from }"
+}
+
+priv fn data_file(version: str, data: Vec<Locale>) -> str {
+    let out: str = "/// How each language writes money, from CLDR $version. Written by tools/money.mjs: do not edit.\nnamespace engine\n"
+    out.push(r#"
+/// The separators of a language: between groups of three digits, before the minor units, and the
+/// smallest whole number that is grouped at all.
+priv struct NumberMarks { pub group: str, pub decimal: str, pub grouped_from: u64 }
+
+priv fn number_marks(language: str) -> NumberMarks {
+    match language {
+"#)
+    for i in 1u64..data.len() {
+        let key = key_of(data[i].tag)
+        let row = marks(data[i])
+        out.push("        \"$key\" => $row,\n")
+    }
+    let first = marks(data[0u64])
+    out.push("        _ => $first,\n    }\n}\n")
+    out.push(r#"
+/// A currency's symbol, and whether it is set off from a number it touches.
+priv struct CurrencySymbol { pub text: str, pub spaced: bool }
+
+priv fn sym(text: str, spaced: bool) -> CurrencySymbol { CurrencySymbol { text: text.clone(), spaced } }
+"#)
+    for d in data {
+        let key = key_of(d.tag)
+        out.push("\npriv fn symbol_$key(currency: str) -> CurrencySymbol {\n    match currency {\n")
+        for c in CODES.split(" ") {
+            let text: str = d.names.lookup(c) ?? c.clone()
+            let spaced: bool = is_spaced(d, text)
+            if text != c || !spaced {
+                let code: str = c.clone()
+                let written = lit(text)
+                out.push("        \"$code\" => sym(\"$written\", $spaced),\n")
+            }
+        }
+        out.push("        _ => sym(currency, true),\n    }\n}\n")
+    }
+    out.push("\npriv fn currency_symbol(language: str, currency: str) -> CurrencySymbol {\n    match language {\n")
+    for i in 1u64..data.len() {
+        let key = key_of(data[i].tag)
+        out.push("        \"$key\" => symbol_$key(currency),\n")
+    }
+    out.push("        _ => symbol_en(currency),\n    }\n}\n")
+    out.push(r#"
+/// The number `n` with its symbol and sign where the language puts them.
+priv fn placed(language: str, symbol: CurrencySymbol, negative: bool, n: str) -> str {
+    let s: str = symbol.text.clone()
+    match language {
+"#)
+    for i in 1u64..data.len() {
+        let key = key_of(data[i].tag)
+        let row = arm(data[i])
+        out.push("        \"$key\" => $row,\n")
+    }
+    let last = arm(data[0u64])
+    out.push("        _ => $last,\n    }\n}\n")
+    out
+}
+
+priv fn expect(d: Locale, currency: str, minor: str, digits: Map<str, u64>) -> str {
+    let code: str = currency.clone()
+    let shown = lit(display(d, currency, minor, digits.lookup(currency) ?? 2u64))
+    let tag: str = d.tag.clone()
+    "    assert money_display($${minor}i64, \"$code\", \"$tag\") == \"$shown\"\n".replace("$${minor}", minor)
+}
+
+priv fn tests_file(version: str, data: Vec<Locale>, digits: Map<str, u64>) -> str {
+    let sample: Vec<str> = "GBP EUR USD CHF JPY SEK NOK DKK PLN AUD CAD BRL BHD ISK HUF CNY".split(" ")
+    let values: Vec<str> = ["0", "5", "-5", "123450", "-100000", "123456789"]
+    let out: str = "/// Amounts per language against Intl (CLDR $version). Written by tools/money.mjs: do not edit.\nnamespace engine\n"
+    for d in data {
+        let tag: str = d.tag.clone()
+        out.push("\ntest \"amounts in $tag\" {\n")
+        for i in 0u64..sample.len() {
+            out.push(expect(d, sample[i], values[i % 6u64], digits))
+            out.push(expect(d, sample[i], values[(i + 3u64) % 6u64], digits))
+        }
+        for v in ["99999", "100000", "1000000", "-1234567"] { out.push(expect(d, "EUR", v, digits)) }
+        out.push("}\n")
+    }
+    out.push("\ntest \"the smallest and the largest amount\" {\n")
+    out.push(expect(data[0u64], "GBP", "-9223372036854775808", digits))
+    out.push(expect(data[3u64], "EUR", "9223372036854775807", digits))
+    out.push(r#"}
+
+test "a tag of a language and a country" {
+    assert money_display(199999i64, "EUR", "de-DE") == money_display(199999i64, "EUR", "de")
+    assert money_display(199999i64, "EUR", "de_at") == money_display(199999i64, "EUR", "de-AT")
+    assert money_display(199999i64, "USD", "en-GB") == money_display(199999i64, "USD", "en")
+    assert money_display(199999i64, "EUR", "pt_pt") == money_display(199999i64, "EUR", "pt-PT")
+    assert money_display(199999i64, "NOK", "no") == money_display(199999i64, "NOK", "nb")
+}
+
+test "an unknown or malformed language reads as English, an unknown currency as its code" {
+    for tag in ["", "x", "zz-AT", "é", "dé-AT", "de-é"] {
+        assert money_display(199999i64, "EUR", "zz") == money_display(199999i64, "EUR", "en")
+        let _ = money_display(199999i64, "EUR", tag)
+    }
+    assert money_display(1999i64, "", "en") != ""
+"#)
+    out.push(expect(data[0u64], "XTS", "1999", digits))
+    out.push("}\n")
+    out
+}

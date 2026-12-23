@@ -1,0 +1,122 @@
+/// Just enough HTTP/1.1 to send what a proper client refuses to: one request to a connection,
+/// every byte as given.
+namespace tools.hostile
+
+/// Where the server listens.
+pub struct Base {
+    pub host: str,
+    pub ip: std.sys.Ipv4Addr,
+    pub port: u16,
+}
+
+/// What came back; status 0 when nothing did within 20 seconds.
+pub struct Reply {
+    pub status: u64,
+    pub text: str,
+}
+
+pub struct Header {
+    pub name: str,
+    pub value: Vec<u8>,
+}
+
+pub fn header(name: str, value: str) -> Header { Header { name: name.clone(), value: std.bytes.of_str(value) } }
+
+/// `http://address:port` with an IPv4 address or `localhost`.
+pub fn base_of(url: str) -> Option<Base> {
+    if !url.starts_with("http://") { return .None }
+    let rest: str = url[7u64..url.len()].clone()
+    let host: str = rest.split("/")[0u64].clone()
+    let parts = host.split(":")
+    let name: str = parts[0u64].clone()
+    let number: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "80" }
+    let dotted: str = if name == "localhost" { "127.0.0.1" } else { name }
+    let port: u64 = 0u64
+    for i in 0u64..number.len() {
+        let b = number.byte(i)
+        if !std.text.is_ascii_digit(b) || port > 65535u64 { return .None }
+        port = port * 10u64 + (b - '0').to_u64()
+    }
+    if port == 0u64 || port > 65535u64 { return .None }
+    let ip: std.sys.Ipv4Addr = try { std.sys.Ipv4Addr.parse(dotted)? } catch { std.Malformed { .. } => { return .None } }
+    .Some(Base { host, ip, port: port.to_u16() })
+}
+
+/// The body of a chunked answer.
+pub fn dechunked(body: str) -> str {
+    let out: str = ""
+    let at: u64 = 0u64
+    while at < body.len() {
+        let size: u64 = 0u64
+        while at < body.len() && std.text.is_ascii_hexdigit(body.byte(at)) {
+            let c = std.text.ascii_lower(body.byte(at))
+            size = size * 16u64 + (if c >= 'a' { c - 'a' + 10u8 } else { c - '0' }).to_u64()
+            at += 1u64
+        }
+        at += 2u64
+        if size == 0u64 || at + size > body.len() { break }
+        out.push(body[at..at + size])
+        at += size + 2u64
+    }
+    out
+}
+
+/// The status and body of an answer as received.
+pub fn reply_of(text: str) -> Reply {
+    let line: u64 = text.find("\r\n") ?? text.len()
+    let words = text[0u64..line].clone().split(" ")
+    let status: u64 = 0u64
+    if words.len() > 1u64 {
+        let code: str = words[1u64].clone()
+        for i in 0u64..code.len() {
+            if std.text.is_ascii_digit(code.byte(i)) { status = status * 10u64 + (code.byte(i) - '0').to_u64() }
+        }
+    }
+    let split: u64 = text.find("\r\n\r\n") ?? text.len()
+    if split == text.len() { return Reply { status, text: "" } }
+    let head = std.text.ascii_lower_str(text[0u64..split].clone())
+    let body: str = text[split + 4u64..text.len()].clone()
+    Reply { status, text: if head.contains("transfer-encoding: chunked") { dechunked(body) } else { body } }
+}
+
+/// Sends one request and reads until the server closes.
+pub fn send(base: Base, method: str, target: str, headers: Vec<Header>, body: Vec<u8>) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let tx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    let length = body.len()
+    let host: str = base.host.clone()
+    tx.push_str("$method $target HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nContent-Length: $length\r\n")
+    for h in headers {
+        let name: str = h.name.clone()
+        tx.push_str("$name: ")
+        tx.push_bytes(h.value)
+        tx.push_str("\r\n")
+    }
+    tx.push_str("\r\n")
+    tx.push_bytes(body)
+    let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    try {
+        let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(base.ip, base.port), .Some(std.os.Timespec { sec: 20i64, nsec: 0i64 }))?
+        defer { let _ = (try std.sys.Net.close(move fd)).ok() }
+        // A server may answer and close before it has read everything.
+        let at: u64 = 0u64
+        while at < tx.len() {
+            let n: u64 = try { std.sys.Net.send_from(fd, tx, at)? } catch { _ => { break } }
+            at += n
+        }
+        let poll: std.sys.Poller = std.sys.Poll.open()?
+        defer { let _ = (try std.sys.Poll.close(mut poll)).ok() }
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+        let deadline: u64 = std.sys.Clock.now() + 20000000000u64
+        loop {
+            let now: u64 = std.sys.Clock.now()
+            if now >= deadline { break }
+            let events: Vec<std.sys.PollEvent> = []
+            if std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now))? == 0u64 { continue }
+            let n: u64 = try { std.sys.Net.recv_upto(fd, mut got, 65536u64)? } catch { _ => { break } }
+            if n == 0u64 { break }
+        }
+    } catch {
+        _ => {},
+    }
+    reply_of(std.text.from_utf8_lossy(got.view_of()))
+}

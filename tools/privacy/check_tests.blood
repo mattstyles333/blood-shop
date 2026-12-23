@@ -1,0 +1,45 @@
+namespace tools.privacy
+
+priv fn schema(sql: str) -> Map<str, Vec<str>> {
+    let tables: Map<str, Vec<str>> = Map.new()
+    for s in split(sql).statements { let _ = apply(s, mut tables) }
+    tables
+}
+
+test "tables follow their creation, renames, added and dropped columns" {
+    let tables = schema("CREATE TABLE a (id text, email text, -- gone; really\n  CHECK (id <> ''), note text DEFAULT 'x;,y');\nalter table only a ADD COLUMN IF NOT EXISTS phone text, DROP COLUMN note, ADD CONSTRAINT k UNIQUE (id);\nALTER TABLE a RENAME email TO mail;\nALTER TABLE a RENAME TO b;\nCREATE UNLOGGED TABLE IF NOT EXISTS c (x int) WITH (fillfactor = 50);\nDROP TABLE IF EXISTS c;")
+    assert tables.lookup("b") == .Some(["id", "phone", "mail"])
+    assert !tables.contains("a")
+    assert !tables.contains("c")
+}
+
+test "every written CREATE or ALTER TABLE is counted, but none in a string or comment" {
+    let sql: str = "CREATE TABLE a (x int); create temp table b (y int); ALTER FOREIGN TABLE c ADD z int; -- CREATE TABLE no\nSELECT 'ALTER TABLE no';"
+    assert table_statements(split(sql).bare) == 3u64
+}
+
+test "a column that may hold a person" {
+    assert holds_person("billing_email")
+    assert holds_person("note")
+    assert !holds_person("emailed_at")
+    assert !holds_person("staff_note")
+}
+
+test "what the erasure writes and the export reads" {
+    assert writes("update a set x = 1; delete from b where 1; on conflict do key update c; for update of d") == ["a", "b"]
+    assert reads("select 1 from a join b_c on 1", "b_c")
+    assert !reads("select 1 from ab", "a")
+}
+
+test "a list out of step with schema and code is told line by line" {
+    let tables = schema("CREATE TABLE a (email text, phone text); CREATE TABLE b (note text)")
+    let listed = read_list("a\temail gone\texport\tkept: law\nb\tnote\twhy\terased\n")
+    assert faults(tables, listed, "select from x", "delete from a") == [
+        "a.phone may hold a person and is not listed",
+        "a is written by the erasure: list it as erased",
+        "a.gone is listed and no migration has it",
+        "a is listed as exported and export.blood does not read it",
+        "b is listed as erased and the erasure does not write it",
+        "b: say export, or \"out: \" and why",
+    ]
+}
