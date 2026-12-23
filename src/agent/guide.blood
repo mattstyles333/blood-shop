@@ -211,11 +211,16 @@ priv fn basket(mut out: str, facts: Facts, served: Vec<Served>) {
     let market = market_of(facts)
     let code: str = if market.code.len() > 0u64 { "\"market\":\"${market.code}\"," } else { "" }
     line(mut out, "\n## 3. Basket\n")
-    line(mut out, "1. `POST /v1/carts` `{$code\"lines\":[{\"sku\":\"${plain_sku(facts)}\",\"quantity\":1}]}`. Reply: the cart and `token`, shown only here. Keep `id` and `token`; then send `Cart-Token: <token>`.")
-    match facts.configured {
-        .Some(done) => line(mut out, "   A configured line: `{\"sku\":\"${done.sku}\",\"quantity\":1,\"answers\":${done.answers}}`."),
-        .None => (),
+    let plain: str = plain_sku(facts)
+    let made: str = match facts.configured {
+        .Some(done) => "{\"sku\":\"${done.sku}\",\"quantity\":1,\"answers\":${done.answers}}",
+        .None => "",
     }
+    // Where every product needs choices, the configured line is the example.
+    let first: str = if plain != "<sku>" || made.len() == 0u64 { "{\"sku\":\"$plain\",\"quantity\":1}" } else { made.clone() }
+    line(mut out, "1. `POST /v1/carts` `{$code\"lines\":[$first]}`. Reply: the cart and `token`, shown only here. Keep `id` and `token`; then send `Cart-Token: <token>`.")
+    if plain != "<sku>" && made.len() > 0u64 { line(mut out, "   A configured line: `$made`.") }
+    if facts.configured is .Some(done) && done.result.status == "sign_in" { line(mut out, "   Prices here are for signed-in buyers: sign in first and send `Customer-Token` with the basket.") }
     line(mut out, "2. `POST /v1/carts/<id>/lines` `{\"lines\":[…],\"version\":n}`; `PATCH /v1/carts/<id>/lines/<line_id>` `{\"quantity\":2,\"version\":n}`; `DELETE /v1/carts/<id>/lines/<line_id>?version=n`; `GET /v1/carts/<id>`.")
     line(mut out, "3. Every write answers with the whole cart: draw from that reply. `version` guards against another tab: on 409 `version`, read the cart and repeat the change.")
     line(mut out, "   Until there is an address, delivery and tax are estimates (`tax_estimated`): do not promise them.")

@@ -47,7 +47,7 @@ pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
     page(mut pages, served, "checkout", "/checkout", "Email, address, delivery, pay", ["carts.checkout", "carts.update", "countries.list", "payments.get", "carts.reopen", ""], ["price changed", "declined", "reply lost", "order expired"], ["Press Pay once; repeat with the same Idempotency-Key", "A cancelled order keeps the basket", "No card fields of your own", ""])
     page(mut pages, served, "order", "/orders/{id}", "What was bought and what is still needed", ["orders.get", "orders.answer", "orders.pay", "files.create", "orders.request_return", ""], ["confirming payment", "waiting for an answer", "waiting for your item", "shipped"], ["Show needs[] with the control that fills each", "Say how to post an item when intake is open", "", ""])
     page(mut pages, served, "sign-in", "/sign-in", "Sign in or sign up with a code", ["auth.request_code", "auth.sign_in", "", "", "", ""], ["code sent", "wrong code", "", ""], ["The same answer for a new and a known email", "", "", ""])
-    page(mut pages, served, "account", "/account", "Orders, addresses and details", ["me.get", "me.orders", "me.addresses", "me.carts", "me.credit", "auth.sign_out"], ["signed out", "session ended", "", ""], ["", "", "", ""])
+    page(mut pages, served, "account", "/account", if has(served, "orders.get") { "Orders, addresses and details" } else { "Addresses and details" }, ["me.get", "me.orders", "me.addresses", "me.carts", "me.credit", "auth.sign_out"], ["signed out", "session ended", "", ""], ["", "", "", ""])
     if can.contains("companies") {
         page(mut pages, served, "company", "/account/company", "A business account, its people and terms", ["me.company", "companies.apply", "me.select_company", "me.add_member", "", ""], ["waiting for approval", "more than one company", "", ""], ["", "", "", ""])
     }
@@ -65,8 +65,11 @@ pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
         .None => (),
     }
     let plain: str = plain_sku(facts)
-    let sku: str = if plain != "<sku>" { plain } else { match facts.configured { .Some(done) => done.sku.clone(), .None => "<sku>" } }
-    step(mut steps, served, "carts.create", "Start a basket", "{\"lines\":[{\"sku\":\"$sku\",\"quantity\":1}]}")
+    let first: str = match facts.configured {
+        .Some(done) if plain == "<sku>" => "{\"sku\":\"${done.sku}\",\"quantity\":1,\"answers\":${done.answers}}",
+        _ => "{\"sku\":\"$plain\",\"quantity\":1}",
+    }
+    step(mut steps, served, "carts.create", "Start a basket", "{\"lines\":[$first]}")
     step(mut steps, served, "carts.update", "Email, address and delivery", "{\"email\":\"a@example.com\",\"shipping_option\":\"<code>\"}")
     step(mut steps, served, "carts.checkout", "Place and pay", "{\"version\":1,\"payment_method\":\"<code>\",\"expected_total\":0}")
     step(mut steps, served, "orders.get", "Show the order and what it still needs", "")
