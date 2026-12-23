@@ -6,9 +6,10 @@ pub fn steps(s: State) -> Vec<std.json.Value> { items(parsed(s.doc), "steps") }
 
 pub fn step_of(s: State, id: str) -> std.json.Value { by_id(parsed(s.doc), "steps", id) }
 
-/// A file step that stands in for typing a form is drawn inside that form.
-pub fn stands_in(all: Vec<std.json.Value>, id: str) -> bool {
-    for step in all { if web.part(step, "read_from") == id { return true } }
+/// A file step that stands in for typing a form is drawn inside that form. Where the form is not
+/// asked, because each shows for its own choice, the file is a step of its own.
+pub fn stands_in(s: State, all: Vec<std.json.Value>, id: str) -> bool {
+    for step in all { if web.part(step, "read_from") == id { return shown(s, step) } }
     false
 }
 
@@ -147,11 +148,15 @@ pub fn answers(s: State, open: bool) -> str {
     for step in all {
         let id = web.part(step, "id")
         let visible = s.reply.is_empty() || shown(s, step)
-        let read = items_reading(all, id)
+        // Where the form that reads a file is not asked, the file answers for itself.
+        let read = match items_reading(all, id) {
+            .Some(form) => if shown(s, form) { .Some(form) } else { .None },
+            .None => .None,
+        }
         if !visible && !read.is_some() { continue }
         if read is .Some(form) {
             // A file that stands in for a form counts when the form is given that way.
-            if !shown(s, form) || form_how(s, form) != "file" { continue }
+            if form_how(s, form) != "file" { continue }
             if open && web.yes(form, "private") { continue }
         }
         if open && web.yes(step, "private") { continue }
