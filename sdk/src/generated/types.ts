@@ -4785,6 +4785,512 @@ export interface Erasure {
   forfeit_credit?: boolean;
 }
 
+/** One value of an address field's list (contract section 19, Addresses). */
+export interface CountryChoice {
+  value: string;
+  label: string;
+}
+
+/** One field of a country's address form (contract section 19, Addresses). */
+export interface CountryField {
+  /** The `Address` field it fills. */
+  name: string;
+  label: string;
+  required: boolean;
+  autocomplete: string;
+  inputmode: string | null;
+  options: CountryChoice[] | null;
+}
+
+/** What a postcode looks like in a country (contract section 19, Addresses). */
+export interface Postcode {
+  /** A regular expression. */
+  pattern: string;
+  example: string;
+}
+
+/** One country of `countries.list` (contract section 19, Addresses). */
+export interface Country {
+  /** ISO 3166 alpha-2. */
+  code: string;
+  name: string;
+  /** In the order to show. */
+  fields: CountryField[];
+  postcode: Postcode | null;
+}
+
+/** One line to add. */
+export interface CartLineInput {
+  /**
+   * The SKU to buy; or give `variant`.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  /** A variant ID. */
+  variant?: string | null;
+  /**
+   * 1 to 9999.
+   * @example 1
+   */
+  quantity?: number;
+  /** A configured product's answers, by step. */
+  answers?: JsonValue;
+  /** The shopper's own note on the line. */
+  reference?: string | null;
+}
+
+export interface CartCreate {
+  /** Market code; the storefront's default when left out. */
+  market?: string | null;
+  currency?: string | null;
+  locale?: string | null;
+  lines?: CartLineInput[];
+  discount_codes?: string[] | null;
+  /** A code from a link: applied when it fits, never an error. */
+  link_code?: string | null;
+  /** Where the shopper came from, as the shop wants it kept. */
+  attribution?: JsonValue;
+  /** A cart of its own for one product bought with a wallet. */
+  express?: boolean;
+}
+
+/** Where a cart is (contract section 4). */
+export type CartStatus = "open" | "quoted" | "completed" | "expired";
+
+/** Who a cart belongs to (contract section 7, `customer {id}?`). */
+export interface CustomerRef {
+  id: string;
+}
+
+/** The product a line is of (contract section 7). */
+export interface ProductRef {
+  handle: string;
+  title: string;
+}
+
+/** One chosen option of a variant, as text (contract section 7). */
+export interface LineOption {
+  label: string;
+  value: string;
+}
+
+/** A picture, video or model (contract section 2). */
+export interface Media {
+  url: string;
+  alt: string;
+  /** Pixels. */
+  width: number | null;
+  /** Pixels. */
+  height: number | null;
+  kind: MediaKind;
+  role: string | null;
+}
+
+/** What a line cost before its price moved (contract section 19). */
+export interface Was {
+  unit: Money | null;
+  subtotal: Money | null;
+}
+
+/** Whether a thing can be had (contract section 2). */
+export type AvailabilityStatus = "in_stock" | "low_stock" | "made_to_order" | "backorder" | "out_of_stock" | "unavailable";
+
+/**
+ * A line of a cart, order or quote (contract sections 7 and 19).
+ * One shape for all three, so one part draws them.
+ */
+export interface Line {
+  id: string;
+  /** Null for a custom line (contract section 17). */
+  sku: string | null;
+  /** Variant id; null for a custom line. */
+  variant: string | null;
+  /** Null for a custom line. */
+  product: ProductRef | null;
+  title: string;
+  variant_title: string | null;
+  options: LineOption[];
+  image: Media | null;
+  quantity: number;
+  /** One unit. */
+  unit: Money | null;
+  /** After discount; holds tax only where the market is exclusive. */
+  total: Money | null;
+  /** Goods before discount, and before tax in an exclusive market. */
+  subtotal: Money | null;
+  discount: Money | null;
+  compare_at: Money | null;
+  /** Set when the price moved since the shopper last saw it. */
+  was: Was | null;
+  configuration: Configuration | null;
+  availability: {
+  status: AvailabilityStatus;
+  quantity: number | null;
+  lead_days: LeadRange | null;
+} | null;
+  /** The shopper's own note. */
+  reference: string | null;
+  /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
+  max_quantity: number | null;
+  /** A custom line's page. */
+  url: string | null;
+  /** What blocks this line; always empty on an order. */
+  problems: Next[];
+  /** Units sent; set on an order only. */
+  shipped: number | null;
+  /** Units returned; set on an order only. */
+  returned: number | null;
+}
+
+/** One tax rate's share (contract section 19, `taxes[]`). */
+export interface Tax {
+  name: string;
+  /** Parts per million: 200000 is 20%. */
+  rate_ppm: number;
+  amount: Money | null;
+}
+
+/** Store credit on a cart (contract section 15). */
+export interface CartCredit {
+  available: Money | null;
+  applied: Money | null;
+  /** Why none can be used, for example `wrong_currency`. */
+  reason: string | null;
+}
+
+/** How a code got onto the cart (contract section 19). */
+export type DiscountSource = "typed" | "link" | "automatic";
+
+/** Why a discount did nothing (contract section 19). Words: `code.r.<value>`. */
+export type DiscountReason = "not_found" | "not_active" | "used_up" | "wrong_currency" | "no_matching_lines" | "below_minimum" | "not_combinable" | "would_cost_more" | "no_saving" | "email_needed";
+
+/** The discount used in place of one that was not (contract section 19). */
+export interface Kept {
+  code: string | null;
+  title: string;
+  /** How much more it lowers the total; null with `would_cost_more`. */
+  more: Money | null;
+}
+
+/** One code entered, or an automatic discount (contract section 19, `discounts[]`). */
+export interface Discount {
+  code: string | null;
+  title: string;
+  source: DiscountSource;
+  applied: boolean;
+  /** What it takes off. */
+  amount: Money | null;
+  /** Lines it applies to. */
+  line_ids: string[];
+  reason: DiscountReason | null;
+  min_subtotal: Money | null;
+  /** Still needed, with `below_minimum`. */
+  missing: Money | null;
+  kept: Kept | null;
+}
+
+/** Whether a delivery option has a price (contract section 7). */
+export type ShippingStatus = "priced" | "on_request";
+
+/** The two dates between which goods arrive (contract section 19). */
+export interface Arrives {
+  /** A date, `2026-12-31`. */
+  from: string;
+  /** A date. */
+  to: string;
+}
+
+/** A way of delivery (contract sections 7 and 19). */
+export interface ShippingOption {
+  code: string;
+  name: string;
+  description: string | null;
+  status: ShippingStatus;
+  /** Null when on request or hidden. */
+  amount: Money | null;
+  min_days: number | null;
+  max_days: number | null;
+  /** Only where the shop set dispatch days. */
+  arrives: Arrives | null;
+  selected: boolean;
+}
+
+/** The cheapest delivery while there is no address; never in a total (contract section 19). */
+export interface DeliveryFrom {
+  amount: Money | null;
+  /** ISO 3166 alpha-2. */
+  country: string;
+}
+
+/** The unpaid order a cart is waiting on; the cart then shows its lines and sums (contract section 19). */
+export interface OpenOrder {
+  id: string;
+  due: Money | null;
+  /** RFC 3339 with the shop's offset. */
+  payment_due_at: string | null;
+  /** True when only "Change" may be offered. */
+  express: boolean;
+}
+
+/** A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now. */
+export type PaymentCode = "apple_pay" | "google_pay" | "revolut_pay" | "link" | "card" | "page" | "invoice" | "none";
+
+/** How a way of paying is drawn (contract section 18). */
+export type PaymentKind = "wallet" | "button" | "fields" | "page" | "none";
+
+/** One entry of `payment_methods[]` (contract section 18). Its label comes from `cart.words`. */
+export interface PaymentMethod {
+  code: PaymentCode;
+  /** Null where none takes part (`invoice`, `none`). */
+  provider: string | null;
+  kind: PaymentKind;
+  express: boolean;
+  /** The provider's smallest charge. */
+  smallest: Money | null;
+}
+
+/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
+export interface PaymentSetup {
+  provider: string;
+  /** `sandbox` or `live`; `test` for the test provider. */
+  mode: string;
+  public_key: string | null;
+  /** Address of the provider's script. */
+  script: string | null;
+}
+
+/** Where goods are going. */
+export interface Destination {
+  /** ISO 3166 alpha-2 country. */
+  country: string;
+  /** Region inside the country, as the tax table writes it. */
+  region: string | null;
+  /** Postcode as typed; matching compares `postcode_normal`. */
+  postcode: string | null;
+}
+
+/** One row of a store's tax table. */
+export interface TaxRule {
+  /** ISO 3166 alpha-2 country. */
+  country: string;
+  /** Region inside the country, `None` for the whole country. */
+  region: string | null;
+  /** Tax class the rate is for. */
+  tax_class: string;
+  /** Rate in parts per million: 200000 is 20%. */
+  rate_ppm: number;
+}
+
+/** One step of a line's quantity ladder. */
+export interface PricingTier {
+  /** The least quantity this price is for. */
+  min_quantity: number;
+  /** One unit of this line, as configured; null when on request or hidden. */
+  unit_amount: number | null;
+}
+
+/** A line as `engine.CartItem` takes it, with its ladder. */
+export interface PricingLine {
+  id: string;
+  /** Product, variant and collection ids a discount can be limited to. */
+  groups: string[];
+  tax_class: string;
+  /** Price of one unit at this quantity. */
+  unit_amount: number | null;
+  /** Charged once for the line. */
+  line_charge: number | null;
+  quantity: number;
+  /** Weight of one unit. */
+  weight_g: number;
+  ships: boolean;
+  ladder: PricingTier[];
+}
+
+/** What a discount does. */
+export type DiscountKind = "percent" | "amount" | "free_shipping" | "quantity_free";
+
+/**
+ * A discount the cart already has or gets by itself. Its limits and use counts stay on the
+ * server, which says in `usable` whether it may be used.
+ */
+export interface PricingDiscount {
+  id: string;
+  code: string | null;
+  title: string;
+  kind: DiscountKind;
+  /** As `engine.Discount.value`. */
+  value: number;
+  currency: string | null;
+  applies_to: string[];
+  min_subtotal: number | null;
+  min_quantity: number | null;
+  /** Unix seconds. */
+  starts_at: number | null;
+  /** Unix seconds, itself excluded. */
+  ends_at: number | null;
+  combines: boolean;
+  usable: boolean;
+}
+
+/** One way of delivering within a zone. */
+export interface DeliveryRate {
+  /** Code the shopper selects, unique in its zone. */
+  code: string;
+  /** ISO 4217 currency of `amount` and `free_from`. */
+  currency: string;
+  /**
+   * Price in minor units, as the market shows prices (with or without tax). `None` when staff
+   * price it after the order ("on request"): it is unknown, never free.
+   */
+  amount: number | null;
+  /** Discounted goods from which this rate costs nothing, in minor units. The edge is free. */
+  free_from: number | null;
+  /** Lightest parcel the rate takes, in grams, itself included. */
+  min_weight_g: number | null;
+  /** Heaviest parcel the rate takes, in grams, itself included. */
+  max_weight_g: number | null;
+}
+
+/** Everything the engine needs besides the cart's `currency` and `prices_hidden`. */
+export interface Pricing {
+  tax_inclusive: boolean;
+  tax_exempt: boolean;
+  /** The market's first country, for tax until there is an address. */
+  country: string;
+  destination: Destination | null;
+  /** The tax rows of the country. */
+  tax_rules: TaxRule[];
+  delivery_tax_class: string;
+  lines: PricingLine[];
+  discounts: PricingDiscount[];
+  /** Codes the shopper entered. */
+  codes: string[];
+  /** The server's time, in Unix seconds. */
+  now: number;
+  /** The rates that serve the address, in the cart's currency. */
+  delivery_rates: DeliveryRate[];
+  /** Code of the chosen rate. */
+  selected_rate: string | null;
+}
+
+/** The order a completed cart became, for whoever holds the cart (contract section 7). */
+export interface CartPlaced {
+  order_id: string;
+  number: string | null;
+  order_token: string;
+}
+
+/** The cart view (contract section 7, added to by sections 15, 17 and 19). */
+export interface Cart {
+  id: string;
+  status: CartStatus;
+  /** Every write may name it. */
+  version: number;
+  /** Market code. */
+  market: string;
+  /** ISO 4217. */
+  currency: string;
+  /** BCP 47. */
+  locale: string;
+  /** Storefront code. */
+  storefront: string;
+  customer: CustomerRef | null;
+  company: Company | null;
+  email: string | null;
+  phone: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  shipping_address: Address | null;
+  billing_address: Address | null;
+  po_number: string | null;
+  note: string | null;
+  marketing_consent: boolean;
+  lines: Line[];
+  totals: Totals;
+  tax_included: boolean;
+  /**
+   * The market shows amounts only to someone signed in or approved and this caller is not:
+   * every amount is null. When false, a null amount is on request or not known yet.
+   */
+  prices_hidden: boolean;
+  taxes: Tax[];
+  /** No address yet: the market's first country was used. */
+  tax_estimated: boolean;
+  tax_exempt: boolean;
+  /** Some amount is not known and is left out. */
+  total_is_partial: boolean;
+  /** Staff confirm before anything is paid. */
+  needs_confirmation: boolean;
+  /** Import charges may be due on arrival. */
+  duties_unpaid: boolean;
+  use_credit: boolean;
+  credit: CartCredit | null;
+  discounts: Discount[];
+  /** The chosen one has `selected`. */
+  shipping_options: ShippingOption[];
+  delivery_from: DeliveryFrom | null;
+  open_order: OpenOrder | null;
+  /** In the order to show. */
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
+  /** What must happen before checkout. */
+  blockers: Next[];
+  ready: boolean;
+  /** When the cart is forgotten: RFC 3339 with the shop's offset. */
+  expires_at: string;
+  /** What the browser's engine prices from; only with `include=pricing`. */
+  pricing: Pricing | null;
+  /** Set on a completed cart. */
+  placed: CartPlaced | null;
+}
+
+/** The reply of `carts.create`. */
+export interface CartCreated {
+  cart: Cart;
+  /** The `Cart-Token`, given this once. */
+  token: string;
+}
+
+/** Every field left out stays as it is; empty text clears a text field. */
+export interface CartPatch {
+  /** The version the cart was read at. */
+  version?: number | null;
+  email?: string | null;
+  phone?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  shipping_address?: AddressInput | null;
+  billing_address?: AddressInput | null;
+  /** A `shipping_options[].code`. */
+  shipping_option?: string | null;
+  /** Replaces the typed codes. */
+  discount_codes?: string[] | null;
+  /** Replaces the code from a link; `null` takes it off. */
+  link_code?: JsonValue;
+  use_credit?: boolean | null;
+  market?: string | null;
+  currency?: string | null;
+  locale?: string | null;
+  po_number?: string | null;
+  note?: string | null;
+  marketing_consent?: boolean | null;
+}
+
+export interface CartAdd {
+  lines: CartLineInput[];
+  /** The version the cart was read at. */
+  version?: number | null;
+}
+
+export interface CartLinePatch {
+  quantity?: number | null;
+  answers?: JsonValue;
+  /** Empty text clears it. */
+  reference?: string | null;
+  /** The version the cart was read at. */
+  version?: number | null;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */
@@ -4908,6 +5414,14 @@ export type ProblemCode =
   | "internal"
   /** 422 Code refused. Ask for a new code. */
   | "code_refused"
+  /** 409 The cart changed since you read it.. Read it again and repeat the change. */
+  | "version"
+  /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
+  | "cart_completed"
+  /** 422 Too many codes. A cart takes at most 5 discount codes. */
+  | "too_many_codes"
+  /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */
+  | "currency_fixed"
   /** 409 Other device. Type the code, or open the link where it was asked for. */
   | "link_other_device"
   /** 401 Sign in again. Sign in again, then repeat the call. */

@@ -1,0 +1,35 @@
+/// What a refused discount says: how much is missing, and what was used instead.
+namespace engine
+
+priv fn refused_of(facts: CartFacts, id: str) -> RefusedDiscount fails { std.Overflow, BadMoneyInput, TaxRateMissing } {
+    for d in total_cart(facts)?.refused {
+        if d.id == .Some(id.clone()) { return d.clone() }
+    }
+    RefusedDiscount { id: .None, code: .None, title: .None, reason: .NotFound }
+}
+
+test "missing counts only the lines the discount covers" {
+    let c = money_cart(false, [money_item("a", 600, 1, "zero"), money_item("b", 5000, 1, "zero")])
+    let d = money_off("d", .Percent, 1000)
+    d.applies_to = ["a"]
+    d.min_subtotal = .Some(1000)
+    d.currency = .Some(c.currency.clone())
+    c.discounts = [d]
+    let told = refused_of(c, "d")?
+    assert told.reason is .BelowMinimum
+    assert told.missing == .Some(400)
+}
+
+test "a discount beaten by another names it and by how much" {
+    let c = money_cart(false, [money_item("a", 1000, 1, "zero")])
+    c.lines[0].ships = false
+    let small = money_off("small", .Percent, 500)
+    small.combines = false
+    let big = money_off("big", .Percent, 2000)
+    big.combines = false
+    c.discounts = [small, big]
+    let told = refused_of(c, "small")?
+    assert told.reason is .NotCombinable
+    assert told.kept == .Some("big")
+    assert told.more == .Some(150)
+}

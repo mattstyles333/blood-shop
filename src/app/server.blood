@@ -326,7 +326,13 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
             quote: req.header("quote-token") ?? "",
         }
         let sent: Option<str> = sent_header(req, "idempotency-key")
-        if sent is .Some(key) && req.head.method is http.Method.Post && store.len() > 0u64 && plan.keyed {
+        let method: str = match req.head.method {
+            http.Method.Post => "post",
+            http.Method.Patch => "patch",
+            http.Method.Delete => "delete",
+            _ => "",
+        }
+        if sent is .Some(key) && store.len() > 0u64 && plan.keyed && takes_idempotency_key(method, plan.path) {
             if kit.key_fault(key) is .Some(why) {
                 let p = kit.problem("invalid_input", "The Idempotency-Key cannot be used.")
                 p.fields.push(kit.field_error("Idempotency-Key", "invalid", why))
@@ -351,10 +357,10 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
             let query: str = std.bytes.to_str(req.query()) ?? ""
             // Only a token this route takes says whose key it is.
             let holder = kit.holder_of(
-                if takes_token("post", plan.path, "cartToken") { held.cart.clone() } else { "" },
-                if takes_token("post", plan.path, "orderToken") { held.order.clone() } else { "" },
-                if takes_token("post", plan.path, "quoteToken") { held.quote.clone() } else { "" },
-                if takes_token("post", plan.path, "customerToken") { session.clone() } else { "" },
+                if takes_token(method, plan.path, "cartToken") { held.cart.clone() } else { "" },
+                if takes_token(method, plan.path, "orderToken") { held.order.clone() } else { "" },
+                if takes_token(method, plan.path, "quoteToken") { held.quote.clone() } else { "" },
+                if takes_token(method, plan.path, "customerToken") { session.clone() } else { "" },
                 api_key,
             )
             match kit.claim(store, plan.operation, holder, held.key, "$path?$query", req.body_bytes().to_vec())? {
