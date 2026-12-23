@@ -97,6 +97,18 @@ pub struct FactCheck {
     /// Language and how many of its texts are missing or stale, up to 100.
     pub untranslated: Vec<(str, u64)> = [],
     pub sends_mail: bool = true,
+    /// The messages given up in the last seven days, 100 at most.
+    pub mail_failed: Vec<FactMessage> = [],
+}
+
+@derive(std.Json)
+pub struct FactMessage {
+    pub kind: str = "",
+}
+
+@derive(std.Json)
+pub struct FactMessages {
+    pub data: Vec<FactMessage> = [],
 }
 
 priv fn finding(mut out: Vec<CheckupFinding>, code: str, blocks_sale: bool, shopper_sees: str, fix: str) {
@@ -174,6 +186,14 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     }
     if !facts.sends_mail {
         finding(mut found, "no_mail", false, "No mail arrives: no receipt, order news or sign-in code.", "Set MAIL_MODE to smtp or webhook on the server, with MAIL_FROM")
+    }
+    if facts.mail_failed.len() > 0u64 {
+        let kinds: Vec<str> = []
+        for message in facts.mail_failed {
+            if !kinds.contains(message.kind.clone()) { kinds.push(message.kind.clone()) }
+        }
+        let count: str = if facts.mail_failed.len() < 100u64 { "${facts.mail_failed.len()}" } else { "100 or more" }
+        finding(mut found, "mail_failed", false, "Messages given up in the last seven days: $count (${comma(kinds, 8u64)}).", "GET /v1/admin/messages?status=failed&days=7 says why; see docs/operate.md")
     }
     if facts.front.urls.len() == 0u64 {
         finding(mut found, "no_urls", false, "Links in mails and after payment lead nowhere, and return_url is refused.", "PUT /v1/admin/storefronts/{code} with urls")

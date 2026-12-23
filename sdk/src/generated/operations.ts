@@ -2358,6 +2358,8 @@ export interface Shop {
     list(query?: {
       /** `queued`, `sent`, `failed` or `skipped`; left out, all. */
       status?: string;
+      /** only those of the last so many days, 1 to 365; left out, all. */
+      days?: number;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
