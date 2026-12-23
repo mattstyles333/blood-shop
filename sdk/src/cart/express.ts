@@ -25,33 +25,46 @@ interface Held {
   lines?: string;
   id?: string;
   token?: string;
+  /** When it was pressed, in milliseconds. */
+  at: number;
 }
 
+/** A create's key is kept 24 hours: after that a lost one cannot be asked about. */
+const KEY_LIFE = 86400000;
+/** A cart's private data goes after 30 days; nothing is left to settle by then. */
+const CART_LIFE = 30 * KEY_LIFE;
+
 export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Record<string, unknown>, paid: (order: any) => void) {
-  const held = (): Held | null => JSON.parse(kept.get("express") ?? "null");
-  const keep = (value: Held | null) => kept.set("express", value && JSON.stringify(value));
+  // One record per attempt, under its key: another tab's purchase is never written over.
+  const name = (key: string) => `express.${key}`;
+  const keep = (record: Held) => kept.set(name(record.key), JSON.stringify(record));
+  const drop = (record: Held) => kept.set(name(record.key), null);
+  const held = (): Held[] => kept.names("express.").flatMap((each) => JSON.parse(kept.get(each) ?? "[]"));
 
   const made = async (record: Held): Promise<Held | null> => {
     const reply = await ask("POST", "/v1/carts", record.body, record.key, null);
-    if (reply.status >= 400 && reply.status < 500) keep(null);
+    if (reply.status >= 400 && reply.status < 500) drop(record);
     if (!reply.body?.token) return null;
     const next = { ...record, id: (reply.body.cart ?? reply.body).id, token: reply.body.token };
     keep(next);
     return next;
   };
 
-  /** Ends what an earlier press left behind: false when that cannot be found out yet, the order
+  /** Ends what one earlier press left behind: false when that cannot be found out yet, the order
    * when it turns out to have been placed. */
-  const settle = async (): Promise<any> => {
-    let record = held();
-    if (!record) return true;
+  const settleOne = async (start: Held): Promise<any> => {
+    let record: Held | null = start;
+    if (Date.now() - record.at > (record.id ? CART_LIFE : KEY_LIFE)) {
+      drop(record);
+      return true;
+    }
     if (!record.id) {
       record = await made(record);
-      if (!record) return !held();
+      if (!record) return kept.get(name(start.key)) === null;
     }
     const read = await ask("GET", `/v1/carts/${record.id}`, undefined, null, record.token);
     if (read.status === 404) {
-      keep(null);
+      drop(record);
       return true;
     }
     const cart = read.body?.cart ?? read.body;
@@ -67,13 +80,21 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     } else if (cart.status === "completed") order = cart.placed ?? {};
     // No order yet: the record stays, as another tab may be paying with it.
     else if (cart.status === "open") return true;
-    keep(null);
+    drop(record);
     if (order) paid(order);
     return order ? { order, lines: record.lines } : true;
   };
 
+  /** Settles every record: false when one cannot be yet, else the orders found placed. */
+  const settle = async (): Promise<false | { order: any; lines?: string }[]> => {
+    const results = await Promise.all(held().map(settleOne));
+    return results.includes(false) ? false : results.filter((result) => result !== true);
+  };
+
   /** One at a time: a second press while the first runs is the same purchase. */
   let buying: Promise<any> | undefined;
+  /** This page's own last attempt. */
+  let last: Held | undefined;
   let settling: Promise<any> | undefined;
   const settled = () => (settling ??= settle().finally(() => (settling = undefined)));
 
@@ -82,9 +103,11 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     if (!earlier) throw { code: "unreached" };
     const { lines, ...press } = wanted;
     // The same thing again is that purchase; anything else is the next one.
-    if (earlier !== true && earlier.lines === JSON.stringify(lines)) return { order: earlier.order, already_paid: true };
-    const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }), lines: JSON.stringify(lines) };
+    const same = earlier.find((each: { lines?: string }) => each.lines === JSON.stringify(lines));
+    if (same) return { order: same.order, already_paid: true };
+    const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }), lines: JSON.stringify(lines), at: Date.now() };
     keep(first);
+    last = first;
     const record = await made(first);
     if (!record) throw { code: "unreached" };
     const read = await ask("GET", `/v1/carts/${record.id}`, undefined, null, record.token);
@@ -101,7 +124,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     const reply = await ask("POST", `/v1/carts/${record.id}/checkout`, body, random(), record.token);
     if (reply.status >= 200 && reply.status < 300) {
       // Nothing left to pay: it is placed, and the next press is another purchase.
-      if (reply.body?.payment?.action?.kind === "none") keep(null);
+      if (reply.body?.payment?.action?.kind === "none") drop(record);
       return reply.body;
     }
     throw reply.body ?? { code: "unreached" };
@@ -111,7 +134,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     settle: settled,
     /** Makes the cart and checks it out. Throws the server's problem, or `unreached`. */
     buy: (wanted: Purchase): Promise<any> => (buying ??= purchase(wanted).finally(() => (buying = undefined))),
-    /** The order is placed or ended: nothing is left to settle. */
-    done: () => keep(null),
+    /** This page's order is placed or ended: nothing of it is left to settle. */
+    done: () => last && drop(last),
   };
 }

@@ -18,6 +18,8 @@ export interface Drawer {
   /** Rows for what was pressed and no reply holds yet. */
   adding(rows: Screen["adding"], names: Map<string, Named>): void;
   note(code: string, message?: string | null): void;
+  /** Where "See your order" leads, on the shop's own origin. */
+  ordered(order: { order_id?: string; order_token?: string } | null): void;
   open(): void;
   close(): void;
   readonly root: ShadowRoot;
@@ -40,8 +42,11 @@ const PARTS: [string, string][] = [
   [".d-foot", "foot"],
   [".go", "checkout"],
 ];
+/** The notices that lead somewhere: the words of the link. The addresses are every storefront's. */
+const LEADS: Record<string, string> = { order_placed: "see_order", check_orders: "account" };
 const SUMS = ["subtotal", "discount", "shipping", "tax", "total", "due"];
-const HOST = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}.leaving{display:none}";
+const HOST =
+  ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}";
 
 let policy: { createHTML(html: string): any } | undefined;
 /** The server's HTML as nodes, under a page that asks for Trusted Types too. */
@@ -143,6 +148,16 @@ export function drawerIn(host: Element): Drawer {
   const texts = new Map<string, string>();
   let announced = "";
   let wanted = false;
+  let order = "";
+  /** The last thing done was a key: only then is a ring drawn round what is focused for you. */
+  let keyed = false;
+  addEventListener("keydown", () => (keyed = true), true);
+  addEventListener("pointerdown", () => (keyed = false), true);
+  const toHead = () => {
+    const head = $<HTMLElement>(".d-head h2");
+    head?.toggleAttribute("data-quiet", !keyed);
+    head?.focus({ preventScroll: true });
+  };
 
   const $ = <T extends Element = HTMLElement>(at: string) => box.querySelector<T>(at);
   const panel = () => $<HTMLElement>(".drawer");
@@ -194,14 +209,25 @@ export function drawerIn(host: Element): Drawer {
     for (const old of box.querySelectorAll(".said")) old.remove();
     const body = $(".d-body");
     let spoken = "";
+    const seen = new Set<string>();
     for (const [place, id, code, message] of said) {
+      if (seen.has(`${place} ${id} ${code}`)) continue;
+      seen.add(`${place} ${id} ${code}`);
       const text = message ?? texts.get(code);
       if (!text) continue;
       spoken += `${text} `;
       const line = place === "line" ? row(id, []) : null;
       const note = document.createElement("p");
-      note.className = line ? "said flag" : "said box warn";
+      note.className = line ? "said flag" : code === "order_placed" ? "said box ok" : "said box warn";
       note.textContent = text;
+      const to = code === "order_placed" ? order : code === "check_orders" ? "/account" : "";
+      const words = texts.get(LEADS[code] ?? "");
+      if (to && words) {
+        const link = document.createElement("a");
+        link.href = to;
+        link.textContent = words;
+        note.append(link);
+      }
       if (line) (line.querySelector(".more") ?? line).prepend(note);
       else body?.prepend(note);
     }
@@ -247,7 +273,7 @@ export function drawerIn(host: Element): Drawer {
       const body = $(".d-body");
       if (body && scroll) body.scrollTop = scroll;
       // The focused thing went: stay in the drawer.
-      if (focused && !focused.isConnected) $<HTMLElement>(".d-head h2")?.focus({ preventScroll: true });
+      if (focused && !focused.isConnected) toHead();
     },
     count(units) {
       const element = $("[data-count]");
@@ -317,6 +343,11 @@ export function drawerIn(host: Element): Drawer {
       set($('[data-amount="recap"]'), screen.sums[box.querySelector('[data-amount="due"]') ? 5 : 4]!);
       say(said);
     },
+    ordered(placed) {
+      const id = placed?.order_id;
+      // The token rides after the `#`, which no server or log is sent.
+      order = id ? `/orders/${encodeURIComponent(id)}${placed.order_token ? `#token=${encodeURIComponent(placed.order_token)}` : ""}` : "";
+    },
     note(code, message) {
       say([["cart", "", code, message ?? null]]);
     },
@@ -326,7 +357,7 @@ export function drawerIn(host: Element): Drawer {
       if (!p) return;
       if (!pops) p.hidden = false;
       else if (!p.matches(":popover-open")) p.showPopover();
-      $<HTMLElement>(".d-head h2")?.focus({ preventScroll: true });
+      toHead();
     },
     close() {
       wanted = false;
@@ -345,7 +376,7 @@ export function drawerIn(host: Element): Drawer {
       const p = event.target as HTMLElement;
       if (!p.classList.contains("drawer")) return;
       wanted = p.matches(":popover-open");
-      if (wanted) $<HTMLElement>(".d-head h2")?.focus({ preventScroll: true });
+      if (wanted) toHead();
       else if (!root.activeElement || p.contains(root.activeElement)) $<HTMLElement>("[data-basket]")?.focus({ preventScroll: true });
     },
     true,

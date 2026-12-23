@@ -3,6 +3,8 @@
 export interface Saved {
   get(name: string): string | null;
   set(name: string, value: string | null): void;
+  /** The names that start with `start`. */
+  names(start: string): string[];
 }
 
 /** `localStorage` under the key's own prefix; memory when the browser refuses it. */
@@ -10,6 +12,19 @@ export function saved(key: string, box: () => Storage = () => localStorage): Sav
   const prefix = `bs.${key.slice(-12)}.`;
   const held = new Map<string, string>();
   return {
+    names(start) {
+      const found = new Set([...held.keys()].filter((name) => name.startsWith(start)));
+      try {
+        const all = box();
+        for (let i = 0; i < all.length; i++) {
+          const name = all.key(i)!;
+          if (name.startsWith(prefix + start)) found.add(name.slice(prefix.length));
+        }
+      } catch {
+        // Only what is in memory.
+      }
+      return [...found];
+    },
     get(name) {
       try {
         return box().getItem(prefix + name);

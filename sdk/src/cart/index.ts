@@ -108,6 +108,15 @@ export function createCart(options: CartOptions) {
   let last: Frame | null = null;
   let ticked = 0;
   const names = new Map<string, Named>();
+  /** The last refusal's sentence, and what it was about. */
+  let refusal: { message: string; title: string } | null = null;
+  const refusedFor = (message: unknown, sku: unknown, line: unknown) => {
+    const title = typeof sku === "string" ? names.get(sku)?.title : (cart?.lines ?? []).find((l: any) => l.id === line)?.title;
+    refusal = typeof message === "string" && title ? { message, title } : null;
+  };
+  /** The server's sentence does not name the item: it is put before it. */
+  const named = (said: Said[]): Said[] =>
+    said.map(([place, id, code, message]) => (place !== "line" && refusal && message === refusal.message ? [place, id, code, `${refusal.title}: ${message}`] : [place, id, code, message]));
   /** Lines the machine is still adding, by the id of their row. */
   const adds = new Map<string, unknown>();
   /** The empty drawer as the server drew it. */
@@ -189,7 +198,10 @@ export function createCart(options: CartOptions) {
       if (problem.code === "session_ended") kept.set("customer", null);
       drawer.reset();
       count();
-      drawer.note("check_basket", problem.detail);
+      const asked = job as { line?: any };
+      const added = job.kind === "add" ? asked.line?.sku ?? asked.line?.variant : undefined;
+      refusedFor(problem.detail, added, asked.line);
+      drawer.note("check_basket", refusal ? `${refusal.title}: ${problem.detail}` : problem.detail);
       emit("refused", problem);
     },
     waiting: () => drawer.note(navigator.onLine ? "sending" : "offline"),
@@ -202,6 +214,7 @@ export function createCart(options: CartOptions) {
   function placed(order: unknown) {
     forget();
     ordered = true;
+    drawer.ordered(order as any);
     drawer.note("order_placed");
     emit("paid", order ?? {});
   }
@@ -261,7 +274,7 @@ export function createCart(options: CartOptions) {
   function paint() {
     // Before the first read the machine knows of no cart: the server's drawer stands.
     if (!last || (id && !cart)) return;
-    const said = [...last.said];
+    const said = named(last.said);
     if (!navigator.onLine) said.push(["cart", "", "offline", null]);
     if (ordered) said.push(["cart", "", "order_placed", null]);
     drawer.paint(last.screen, said, names);
@@ -280,6 +293,7 @@ export function createCart(options: CartOptions) {
     else if (kind === "pay") emit("checkout", { order: a, order_token: b });
     else if (kind === "order") {
       ordered = true;
+      drawer.ordered({ order_id: a, order_token: b });
       drawer.note("order_placed");
       emit("paid", { order_id: a, order_token: b });
     } else if (kind === "reload") {
@@ -312,6 +326,10 @@ export function createCart(options: CartOptions) {
     const html = drawn === undefined ? undefined : drawer.read(drawn);
     if (html) await new Promise((next) => setTimeout(next));
     heard = Date.now();
+    if (reply[0] === "refused") {
+      const sent = body ? JSON.parse(body).lines?.[0] : undefined;
+      refusedFor((reply[1] as any)?.detail, sent?.sku ?? sent?.variant, /\/lines\/([^/?]+)/.exec(path)?.[1]);
+    }
     // The machine first, so what is painted over the new drawer is up to date.
     const frame = step!(["reply", ticket, ...reply]);
     if (!frame) return;
@@ -366,6 +384,7 @@ export function createCart(options: CartOptions) {
 
   function add(item: Item) {
     ordered = false;
+    refusal = null;
     const quantity = item.quantity ?? 1;
     const answers = item.configuration === undefined ? undefined : item.configuration;
     const line = { sku: item.sku, variant: item.variant, quantity, reference: item.reference };
@@ -547,16 +566,20 @@ export function boot(script: HTMLScriptElement | null = document.querySelector("
     const button = (event.target as Element).closest?.<HTMLElement>("[data-shop-add]");
     if (!button || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
     event.preventDefault();
+    // Before anything else: nothing may stand between the press and its sign.
+    button.setAttribute("aria-busy", "true");
+    button.style.opacity = "0.6";
+    const calm = () => {
+      button.removeAttribute("aria-busy");
+      button.style.opacity = "";
+    };
     const d = button.dataset;
     let configuration: unknown;
     try {
       configuration = d["shopConfiguration"] ? JSON.parse(d["shopConfiguration"]) : undefined;
     } catch {
-      return;
+      return calm();
     }
-    // Shown on the pressed button at once: the drawer may still be on its way.
-    button.setAttribute("aria-busy", "true");
-    button.style.opacity = "0.6";
     shop.cart.add({
       sku: d["shopAdd"]!,
       quantity: Number(d["shopQuantity"]) || 1,
@@ -564,10 +587,8 @@ export function boot(script: HTMLScriptElement | null = document.querySelector("
       title: d["shopTitle"],
       image: d["shopImage"],
     });
-    void shop.cart.open().then(() => {
-      button.removeAttribute("aria-busy");
-      button.style.opacity = "";
-    });
+    // One frame is painted busy even when the drawer is here already.
+    void shop.cart.open().then(() => requestAnimationFrame(() => setTimeout(calm)));
   });
   return ((window as any).shop = shop);
 }
