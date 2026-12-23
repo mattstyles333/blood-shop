@@ -3668,6 +3668,10 @@ export interface Configuration {
   valid: boolean;
   status: ConfigurationStatus;
   visible_steps: string[];
+  /** Form fields not to show now, as `step.field`. */
+  hidden_fields: string[];
+  /** Forms whose blank PD is asked for after ordering. */
+  confirm_pd: string[];
   problems: Next[];
   summary: SummaryRow[];
   price_lines: PriceLine[];
