@@ -149,6 +149,8 @@ pub fn db_error(e: sql.Error) -> http.Answered needs { sql.pg.Pg, kit.Ctx, std.s
         _ if state == "57014" || state == "55P03" || state == "25P03" => "unavailable",
         _ => "internal",
     }
+    // An index row holds about 2700 bytes: only a text far too long gets that far.
+    if state == "54000" { return refuse("invalid_input", "A value is too long to be stored.") }
     if class == "internal" || class == "unavailable" {
         std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"db\",\"error\":\"$e\",\"sqlstate\":\"$state\"}")
         return refuse(class, "The database refused the request.")
@@ -174,6 +176,8 @@ pub fn finish_problem(move res: http.Response, request_id: str) -> http.Response
     } else {
         foreign_problem(res.status, fallback, "")
     }
+    // A refusal that lists no field does not tell the caller to look at the list.
+    if p.code == "invalid_input" && p.fields.len() == 0u64 { p.fix = "Correct what `detail` says and send again." }
     p.request_id = request_id.clone()
     let out = problem_response(p)
     out.headers = res.headers.clone()

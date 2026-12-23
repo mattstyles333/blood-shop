@@ -1,7 +1,7 @@
 /// The `bloodshop` executable.
 namespace shop
 
-priv const USAGE: str = "usage: bloodshop serve | migrate | store create <handle> [--timezone <IANA name>] [--locale <tag>] | keys create <store> --kind publishable|secret [--scopes read,write,private] [--storefront <code>] | purge | openapi | parts <folder>"
+priv const USAGE: str = "usage: bloodshop serve | migrate | store create <handle> [--timezone <IANA name>] [--locale <tag>] | keys create <store> --kind publishable|secret [--scopes read,write,private] [--storefront <code>] | purge | openapi | parts <folder> | mails <folder>"
 
 priv fn usable_handle(handle: str) -> bool {
     let bytes: [u8] = handle
@@ -164,10 +164,27 @@ priv fn write_parts(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { app
     std.sys.Stdio.eprintln("wrote the parts to $folder")
 }
 
+/// Writes every mail in every language, of example data, and a page showing them all.
+priv fn write_mails(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { app.Stop } {
+    try {
+        std.sys.Fs.make_dir_all(folder.clone())?
+        for (name, text) in mail.sample_files() {
+            std.sys.Fs.write_atomic("$folder/$name", text)?
+        }
+    } catch {
+        e => fail app.Stop { code: 1u8, message: "write: $e" },
+    }
+    std.sys.Stdio.eprintln("wrote the mails to $folder")
+}
+
 priv fn run(args: Vec<str>) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { app.Stop } {
     let command: str = if args.len() > 0u64 { args[0u64].clone() } else { "" }
     if command == "parts" && args.len() == 2u64 {
         write_parts(args[1u64].clone())?
+        return
+    }
+    if command == "mails" && args.len() == 2u64 {
+        write_mails(args[1u64].clone())?
         return
     }
     // `openapi` needs no database, so it needs no settings either.
