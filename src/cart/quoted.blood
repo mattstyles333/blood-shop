@@ -71,3 +71,26 @@ pub fn without_list_amounts(move view: cart.types.Cart, prices: Vec<Price>) -> c
     view.lines = move lines
     view
 }
+
+@derive(sql.Row)
+priv struct AskedRow {
+    id: str,
+    status: str,
+}
+
+/// `cart.quote`: the last quote asked from this cart.
+pub fn quote_of_cart(store: str, cart_id: str) -> Option<cart.types.CartQuote> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select id, case when status = 'offered' and expires_at <= now() then 'expired' else status end as status
+        from quote where store_id = $store and source_cart_id = $cart_id order by id desc limit 1".query_opt<AskedRow>()?
+    let .Some(r) = found else { return .None }
+    .Some(cart.types.CartQuote {
+        id: r.id.clone(),
+        status: match r.status {
+            "offered" => cart.types.QuoteState.Offered,
+            "accepted" => cart.types.QuoteState.Accepted,
+            "declined" => cart.types.QuoteState.Declined,
+            "expired" => cart.types.QuoteState.Expired,
+            _ => cart.types.QuoteState.Requested,
+        },
+    })
+}

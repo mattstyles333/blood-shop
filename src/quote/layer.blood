@@ -181,6 +181,7 @@ priv fn ask(source: str, head: cart.HeadRow, input: QuoteRequest) -> str needs {
         if swapped.len() > 0u64 {
             for row in line_answers(store, made)? { set_answers(store, row.id, files.swap_ids(row.answers, swapped))? }
         }
+        mark_source(store, id, source)?
         kit.emit("quote.requested", "quote", id, kit.empty_object())?
         id
     } catch {
@@ -339,6 +340,25 @@ pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         let wanted: str = (status ?? "").clone()
         try {
             let rows = list_quotes(store, wanted, after, size + 1u64)?
+            kit.page(move rows, size, |q: QuoteSummary| "${q.number}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn me_quotes(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<QuoteSummary> fails { http.Answered } {
+        let store = kit.need_store()?
+        let who = kit.need_customer()?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let wanted: str = (status ?? "").clone()
+        if wanted != "" && wanted != "requested" && wanted != "offered" && wanted != "accepted" && wanted != "declined" && wanted != "expired" {
+            fail kit.invalid([kit.field_error("status", "invalid", "requested, offered, accepted, declined or expired.")])
+        }
+        let acting: str = ""
+        if kit.Ctx.caller().company is .Some(m) { acting = m.company_id.clone() }
+        try {
+            let rows = my_quotes(store, who, acting, wanted, after, size + 1u64)?
             kit.page(move rows, size, |q: QuoteSummary| "${q.number}")
         } catch {
             e => fail kit.db_error(e),
