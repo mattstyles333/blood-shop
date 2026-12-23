@@ -165,6 +165,24 @@ pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, s
     }
 }
 
+/// `carts.line_answers`, for a caller who has opened the cart.
+pub fn answers_of_line(id: str, line_id: str) -> files.LineAnswers needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    try {
+        for line in lines_of(store, id, kit.Ctx.caller().now.clone())? {
+            if line.id != line_id { continue }
+            let private: Vec<files.Answer> = []
+            if files.read_cart_answers(store, id)?.get_view_str(line_id) is .Some(list) {
+                for a in list.to_owned() { private.push(files.Answer { field: a.field.clone(), value: kit.json(a.value.text.clone()) }) }
+            }
+            return files.cart_line_data(store, line_id, line.answers, private)?
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    fail kit.not_found()
+}
+
 /// The private answers already kept, then what was sent over them, as one object.
 priv fn merged_answers(public: str, kept: Vec<files.Answer>, sent: str) -> str fails { http.Answered } {
     let refused = kit.invalid([kit.field_error("answers", "invalid", "Send the answers as an object.")])
@@ -285,6 +303,7 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                 set_answers(store, id, line_id, picked.public, picked.version_id.clone())?
                 files.write_cart_answers(store, line_id, picked.private.clone(), true)?
             }
+            if input.answers is .Some(sent) { clear_check(store, line_id, sent.text)? }
         }
         if quantity != line.quantity { set_quantity(store, id, line_id, quantity)? }
         if input.reference is .Some(reference) { set_reference(store, id, line_id, reference)? }

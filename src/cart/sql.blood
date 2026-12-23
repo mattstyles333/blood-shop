@@ -93,6 +93,7 @@ priv struct StoredLine {
     variant_id: Option<str>,
     quantity: i64,
     answers: str,
+    check_steps: str,
     reference: Option<str>,
     seen_unit: Option<i64>,
     seen_charge: Option<i64>,
@@ -106,7 +107,7 @@ priv struct StoredLine {
 }
 
 pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"select id, source, variant_id, quantity::bigint as quantity, coalesce(answers::text, '') as answers, reference,
+    let rows = sql"select id, source, variant_id, quantity::bigint as quantity, coalesce(answers::text, '') as answers, to_jsonb(check_steps)::text as check_steps, reference,
             seen_unit_amount as seen_unit, seen_line_charge as seen_charge, fixed_unit_amount as fixed_unit,
             fixed_line_charge as fixed_charge, custom::text as custom, custom_unit_amount as custom_unit, custom_compare_at,
             max_quantity::bigint as max_quantity, coalesce(valid_until <= ${now}::timestamptz, false) as lapsed
@@ -115,7 +116,7 @@ pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.
     for r in rows {
         out.push(LineRow {
             id: r.id.clone(), source: r.source.clone(), variant_id: r.variant_id.clone(), quantity: r.quantity,
-            answers: r.answers.clone(), reference: r.reference.clone(), seen_unit: r.seen_unit, seen_charge: r.seen_charge,
+            answers: r.answers.clone(), check: r.check_steps.clone(), reference: r.reference.clone(), seen_unit: r.seen_unit, seen_charge: r.seen_charge,
             fixed_unit: r.fixed_unit, fixed_charge: r.fixed_charge, custom: r.custom.clone(), custom_unit: r.custom_unit,
             custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed,
         })
@@ -383,4 +384,17 @@ pub fn countries_served(store: str, front: str, market: str) -> Vec<str> needs {
     let out: Vec<str> = []
     for r in rows { out.push(r.code.clone()) }
     out
+}
+
+/// Marks every private answer of a repeated cart's lines as one to ask about again.
+pub fn mark_check(store: str, cart: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line l set check_steps = array(select a.field from private_answer a
+            where a.store_id = l.store_id and a.owner_type = 'cart_line' and a.owner_id = l.id order by a.field)
+        where l.store_id = $store and l.cart_id = $cart".exec()?
+}
+
+/// Steps the shopper answered again are no longer asked about. `sent` is the answers object.
+pub fn clear_check(store: str, line: str, sent: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line set check_steps = array(select s from unnest(check_steps) s where not (${sent}::jsonb ? s))
+        where store_id = $store and id = $line".exec()?
 }
