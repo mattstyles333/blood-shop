@@ -186,6 +186,14 @@ export interface Policy {
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
 
+/** What delivery costs in a market's own currency, before there is an address. */
+export interface MarketDelivery {
+  /** The cheapest rate to any of the market's countries. */
+  from: Money;
+  /** The lowest basket at which a rate becomes free. Null: none does. */
+  free_from: Money | null;
+}
+
 /** A market as a shopper sees it. */
 export interface StoreMarket {
   /**
@@ -230,6 +238,8 @@ export interface StoreMarket {
    * @example true
    */
   is_default: boolean;
+  /** Null: no priced delivery rate. */
+  delivery: MarketDelivery | null;
 }
 
 export interface StoreLocale {
@@ -882,6 +892,58 @@ export interface DispatchSettingsInput {
   closed?: string[];
 }
 
+/** Words of one language that mean the same to shoppers. */
+export interface SameWords {
+  /**
+   * The language, such as `fr`; a shopper reading `fr-CA` gets it too.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * Lists of words or short phrases for the same thing.
+   * @example [["progressif","varifocal"]]
+   */
+  same_words: string[][];
+}
+
+/** Words of one language that mean the same to shoppers. */
+export interface SameWordsInput {
+  /**
+   * The language, such as `fr`; a shopper reading `fr-CA` gets it too.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * Lists of words or short phrases for the same thing.
+   * @example [["progressif","varifocal"]]
+   */
+  same_words?: string[][];
+}
+
+/** How the store's products are searched. */
+export interface SearchSettings {
+  /**
+   * Lists of words or short phrases for the same thing, in the store's language: a search for
+   * one finds the others. At most 10 to a list, and 200 lists in all.
+   * @example [["varifocal","progressive"]]
+   */
+  same_words: string[][];
+  /** The same for other languages. */
+  other_languages: SameWords[];
+}
+
+/** How the store's products are searched. */
+export interface SearchSettingsInput {
+  /**
+   * Lists of words or short phrases for the same thing, in the store's language: a search for
+   * one finds the others. At most 10 to a list, and 200 lists in all.
+   * @example [["varifocal","progressive"]]
+   */
+  same_words?: string[][];
+  /** The same for other languages. */
+  other_languages?: SameWordsInput[];
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -925,6 +987,8 @@ export interface Settings {
   private_on_delete: string;
   /** The working week; null when no arrival dates are promised. */
   dispatch: DispatchSettings | null;
+  /** How products are searched. */
+  search: SearchSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -971,6 +1035,8 @@ export interface SettingsInput {
   private_on_delete?: string;
   /** The working week; leave out to promise no arrival dates. */
   dispatch?: DispatchSettingsInput | null;
+  /** How products are searched. */
+  search?: SearchSettingsInput;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -1110,6 +1176,11 @@ export interface ProductList {
   page: PageInfo;
   /** `null` unless `facets=true`. */
   facets: Facet[] | null;
+  /**
+   * What was searched instead of `q`, when a word of it found nothing as typed; else `null`.
+   * @example "swimming goggles"
+   */
+  searched_for: string | null;
 }
 
 /** One attribute of a product or variant, ready to show. */
@@ -3470,6 +3541,8 @@ export interface ResolvedPrice {
   amount: number;
   currency: string;
 } | null;
+  /** `amount` written in the reply's language; show it as it is. `null` without an `amount`. */
+  display: string | null;
   /** How often it is charged: once per line, per unit, or per side of each unit. */
   charge: Charge;
 }
@@ -3629,7 +3702,7 @@ export interface ResolvedStep {
   accept: string[];
   /**
    * Largest file a file step takes, in bytes. The engine leaves it null; the server fills it
-   * from its upload limit (`kit.with_upload_limit`).
+   * from its upload limit (`kit.sent_step`).
    */
   max_bytes: number | null;
   /** Extra days answering needs. */
@@ -3774,12 +3847,21 @@ export interface PriceLine {
 
 /** The answers on a line and their price; never holds a private answer (contract section 6). */
 export interface Configuration {
+  /** `products.configure` only: the market's code the answers were priced for. */
+  market: string;
+  /** `products.configure` only: ISO 4217, the currency of every amount. */
+  currency: string;
   complete: boolean;
   valid: boolean;
   status: ConfigurationStatus;
   visible_steps: string[];
   /** Form fields not to show now, as `step.field`. */
   hidden_fields: string[];
+  /**
+   * Options of a shown step that these answers rule out, as `step.option`: choosing one is
+   * refused. Options a product never offers are `available: false` in its configurator.
+   */
+  hidden_options: string[];
   /** Forms whose blank PD is asked for after ordering. */
   confirm_pd: string[];
   problems: Next[];
@@ -3790,6 +3872,11 @@ export interface Configuration {
   line_total: Money | null;
   /** Days. */
   lead_days: LeadRange | null;
+  /**
+   * With `products.configure`: the sent answers without those of steps and fields that are not
+   * shown. Send these to the cart.
+   */
+  answers: JsonValue;
 }
 
 /** A configurator in a list. */
@@ -4099,15 +4186,16 @@ export interface Menu {
 /** Where the visitor goes. */
 export interface RedirectTarget {
   /**
-   * The address to send the visitor to, with the query.
+   * The address to send the visitor to, with the query; `null` when nothing redirects from the
+   * path: show your own 404 page.
    * @example "/pages/delivery?utm_source=mail"
    */
-  to_path: string;
+  to_path: string | null;
   /**
-   * The status to answer with: 302 when any step is temporary.
+   * The status to answer with: 302 when any step is temporary. `null` with a `null` `to_path`.
    * @example 301
    */
-  code: number;
+  code: number | null;
 }
 
 /** The score of a product over its published reviews. */
@@ -5127,6 +5215,8 @@ export interface Discount {
   /** Lines it applies to. */
   line_ids: string[];
   reason: DiscountReason | null;
+  /** `reason` as a sentence in the cart's language, naming the code; show it as it is. */
+  message: string | null;
   min_subtotal: Money | null;
   /** Still needed, with `below_minimum`. */
   missing: Money | null;
@@ -5505,6 +5595,11 @@ export interface Need {
   line_id: string | null;
   operation: string;
   status: NeedStatus;
+  /**
+   * The parts of an answer already given that are still wanted: `["pd"]`. Send only those to
+   * `orders.answer`, as `{"<field>":{"pd":63}}`; the rest is kept.
+   */
+  missing: string[];
   input: ResolvedStep | null;
 }
 
@@ -5530,6 +5625,9 @@ export interface PaymentAction {
   token: string | null;
 }
 
+/** What the shopper's page should do about a payment. */
+export type PaymentNext = "pay_again" | "wait" | "done";
+
 /** A payment as a shopper sees it (contract section 19). */
 export interface Payment {
   id: string;
@@ -5537,7 +5635,19 @@ export interface Payment {
   /** As the provider reports it. */
   method: PaymentCode | null;
   error_code: PaymentError | null;
+  /**
+   * A sentence to show the shopper as it is, in the order's language: why it failed, or what
+   * happens now.
+   */
+  message: string | null;
   action: PaymentAction | null;
+  /** What the page should do now. */
+  next: PaymentNext | null;
+  /**
+   * While the payment is not settled: read it, or its order, again after this many
+   * milliseconds. Null: nothing to wait for.
+   */
+  poll_after_ms: number | null;
 }
 
 /** The order view (contract section 19). */
@@ -5547,6 +5657,8 @@ export interface Order {
   number: string | null;
   status: OrderStatus;
   cancel_reason: CancelReason | null;
+  /** `cancel_reason` as a sentence for the shopper. */
+  cancel_message: string | null;
   payment_status: OrderPaymentStatus;
   fulfilment_status: FulfilmentStatus;
   being_checked: boolean;
@@ -5672,10 +5784,10 @@ export interface CancelInput {
 /** What `carts.reopen` sends. */
 export interface ReopenInput {
   /**
-   * The cart's current order.
+   * The cart's current order. Leave it, or the whole body, out to end whatever order is open.
    * @example "ord_06c3w8kqjz0000000000000000"
    */
-  order: string;
+  order?: string | null;
 }
 
 /** What `carts.reopen` found (contract section 18). */
@@ -6064,6 +6176,18 @@ export interface StaffRefund {
   by_hand: boolean;
 }
 
+/** A refund the provider paid twice, paid although it failed here, or took back. */
+export interface StaffReversed {
+  /** @example "rfd_01" */
+  refund_id: string;
+  amount: number;
+  /**
+   * `paid_twice`, `paid_although_failed` or `taken_back`.
+   * @example "taken_back"
+   */
+  direction: string;
+}
+
 export interface StaffNote {
   /** @example "Called the shopper" */
   note: string;
@@ -6086,6 +6210,11 @@ export interface StaffOrder {
   lines: StaffLine[];
   payments: StaffPayment[];
   refunds: StaffRefund[];
+  /**
+   * Refunds where the provider's money moved against what is recorded here: a need for staff
+   * to look at the provider and settle it with the shopper. Nothing is changed by itself.
+   */
+  reversed: StaffReversed[];
   notes: StaffNote[];
 }
 
@@ -6423,6 +6552,61 @@ export interface Checkup {
   findings: CheckupFinding[];
 }
 
+/** One row of the sales report. Money is in minor units of `currency`. */
+export interface SalesRow {
+  /**
+   * The day in the store's time zone, with `by=day`.
+   * @example "2026-12-23"
+   */
+  day: string | null;
+  /**
+   * The market's code, with `by=day` and `by=market`.
+   * @example "uk"
+   */
+  market: string | null;
+  /** With `by=product`: none on a custom line and on the row of whole-order amounts. */
+  product_id: string | null;
+  /**
+   * With `by=product`: the line's title; none on the row of whole-order amounts (delivery,
+   * credit notes and refunds), which no product carries.
+   */
+  title: string | null;
+  /** @example "GBP" */
+  currency: string;
+  /** Orders whose sale is in this row. */
+  orders: number;
+  /** Units ordered. */
+  units: number;
+  /** Goods before discounts, custom charges included. */
+  goods: number;
+  discount: number;
+  delivery: number;
+  /** Tax of the sales, delivery tax included. */
+  tax: number;
+  /** Charges in the ledger. */
+  charged: number;
+  /** Credit notes in the ledger: goods taken off or returned, sums given off, cancellations. */
+  credited: number;
+  /** Money sent back. */
+  refunds: number;
+  /** `charged` less `credited`. */
+  net: number;
+}
+
+export interface SalesReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "day" */
+  by: string;
+  rows: SalesRow[];
+  /** The rows added up, one for each currency. */
+  totals: SalesRow[];
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
@@ -6457,7 +6641,7 @@ export type ProblemCode =
   | "price_changed"
   /** 409 Invalid state. Read the resource again: it cannot take this now. */
   | "invalid_state"
-  /** 409 Payment in progress. Wait, then read the order again before paying or cancelling. */
+  /** 409 Payment in progress. Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again. */
   | "payment_in_progress"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"

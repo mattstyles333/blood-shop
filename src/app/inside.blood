@@ -8,6 +8,8 @@ pub enum Acting {
     Key { key: str },
     /// The key a job was started with, by ID (the import).
     KeyId { id: str },
+    /// A storefront key and the session of a shopper signed in at the hosted checkout.
+    Session { key_id: str, session_id: str },
 }
 
 /// The request line's method and path with its parameters filled in, and where each value stands.
@@ -186,6 +188,7 @@ pub layer Operations.Live(routes: Vec<kit.Route>, plans: Vec<Plan>, acting: Acti
             let key: str = match acting {
                 .Key { key } => key.clone(),
                 .KeyId { id: key_id } => key_id.clone(),
+                .Session { key_id, .. } => key_id.clone(),
             }
             // On the caller's own connection when it has a transaction: a job takes only one.
             let who: Option<kit.Caller> = match txn {
@@ -193,11 +196,13 @@ pub layer Operations.Live(routes: Vec<kit.Route>, plans: Vec<Plan>, acting: Acti
                     match acting {
                         .Key { key } => identify_unnoted(key, call.customer_token, id)?,
                         .KeyId { id: key_id } => identify_key(key_id, id)?,
+                        .Session { key_id, session_id } => identify_session(key_id, session_id, id)?,
                     }
                 },
                 .Own => match acting {
                     .Key { key } => identify(key, call.customer_token, id)?,
                     .KeyId { id: key_id } => identify_key(key_id, id)?,
+                    .Session { key_id, session_id } => identify_session(key_id, session_id, id)?,
                 },
             }
             let .Some(who) = who else { return refused_reply("invalid_key", "The key is missing, unknown or revoked.") }

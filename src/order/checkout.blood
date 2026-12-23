@@ -117,6 +117,12 @@ priv fn after_step(tx: u64, store: str, verdict: payment.Verdict) -> Result<str,
     }
 }
 
+/// `made` with its failure as a sentence in `locale`.
+pub fn said_payment(move made: cart.types.Payment, locale: str) -> cart.types.Payment {
+    if made.error_code is .Some(e) { made.message = text.say(locale, "payment.${payment.error_code(e)}") }
+    made
+}
+
 /// What `after` of every provider call does: the money that was heard goes through the ledger.
 /// A decline or a close is already on the payment. Returns the order's ID.
 pub fn apply_verdict(store: str, verdict: payment.Verdict) -> str needs { sql.Db, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
@@ -273,7 +279,7 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
             let terms = company.check_terms(held, company.Orderer.Buyer, total, head.currency)?
             order_on_account(store, order, terms.days, uses)?
         },
-        _ => { let _ = flow_checkout(store, order, .Some(use_credit), ask.expected_due, uses)? },
+        _ => { let _ = flow_checkout(store, order, .Some(use_credit), ask.expected_due, uses, payment.online_provider(payment.Desk.settings()))? },
     }
     kit.Ctx.made(order)
     match live_payment(store, order)? {
@@ -364,20 +370,41 @@ priv struct Seen {
     customer_id: Option<str>,
     company_id: Option<str>,
     live: bool,
+    locale: str,
+}
+
+/// `orders.get`: a shopper's read of an order with a live payment asks the provider first, as
+/// `payments.get` does, so an order page that polls the order sees the money arrive.
+pub fn look_at_order(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let order = read_order(id)?
+    let .Some(payment) = order.payment else { return order }
+    if payment.poll_after_ms is .None { return order }
+    let _ = look_at_payment(payment.id.clone())?
+    read_order(id)?
 }
 
 /// `payments.get`: the provider is asked about a live payment, then the row is answered.
 pub fn look_at_payment(id: str) -> cart.types.Payment needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let found = try {
-        sql"select p.order_id, o.customer_id, o.company_id, p.status in ('created', 'requires_action', 'authorised') as live
+        sql"select p.order_id, o.customer_id, o.company_id, p.status in ('created', 'requires_action', 'authorised') as live,
+                o.locale
             from payment p join orders o on o.store_id = p.store_id and o.id = p.order_id
             where p.store_id = $store and p.id = $id and p.provider <> 'store_credit'".query_opt<Seen>()?
     } catch {
         e => fail kit.db_error(e),
     }
     let .Some(p) = found else { fail kit.not_found() }
-    kit.need_open(kit.Holder.Order, .Some(p.order_id.clone()), p.customer_id.clone(), p.company_id.clone())?
+    try {
+        kit.need_open(kit.Holder.Order, .Some(p.order_id.clone()), p.customer_id.clone(), p.company_id.clone())?
+    } catch {
+        http.Answered { answer } => {
+            if answer.status != 404u16 || kit.Ctx.held().order.len() > 0u64 { fail http.Answered { answer: move answer } }
+            let missing = kit.problem("not_found", "Nothing has this ID.")
+            missing.fix = "Send `Order-Token`, the `order_token` of the checkout reply, with payments.get."
+            fail http.Answered { answer: kit.problem_response(missing) }
+        },
+    }
     if p.live {
         // Busy, lost or too busy: the stored row says `poll`.
         try {
@@ -395,10 +422,11 @@ pub fn look_at_payment(id: str) -> cart.types.Payment needs { sql.Db, sql.pg.Pg,
                 'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
                     'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end,
                 'action', case when p.status in ('created', 'requires_action', 'authorised')
-                    then coalesce(p.action, jsonb_build_object('kind', 'poll')) else jsonb_build_object('kind', 'none') end)::text
+                    then coalesce(p.action, jsonb_build_object('kind', 'poll')) else jsonb_build_object('kind', 'none') end,
+                'poll_after_ms', case when p.status in ('created', 'requires_action', 'authorised') then 3000 end)::text
             from payment p where p.store_id = $store and p.id = $id".scalar<str>()?
         match (try std.json.decode<cart.types.Payment>(row)) {
-            .Ok(payment) => payment,
+            .Ok(payment) => told(payment, p.locale),
             .Err(_) => fail kit.refuse("internal", "The payment could not be read."),
         }
     } catch {

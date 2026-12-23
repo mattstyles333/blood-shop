@@ -21,6 +21,8 @@ pub struct Checked {
     pub awaiting_needed: Vec<str>,
     /// Fields of shown forms that are not asked now, as `step.field`.
     pub hidden_fields: Vec<str>,
+    /// Options of shown steps that the answers rule out, as `step.option`.
+    pub hidden_options: Vec<str>,
     /// Shown forms whose blank PD is to be asked for after ordering.
     pub confirm_pd: Vec<str>,
 }
@@ -521,6 +523,7 @@ pub fn check(
         valid: true,
         awaiting_needed: [],
         hidden_fields: [],
+        hidden_options: [],
         confirm_pd: [],
     }
     let usable: bool = answers.is_object() && member_count(answers) <= MAX_OPTIONS
@@ -599,9 +602,11 @@ pub fn check(
         }
         let shown: Truth = guard(step.when, c.known, facts)
         if shown != .True {
-            if given { refuse(mut c, "not_applicable", "That step does not apply to these answers.", path) }
+            // A storefront that preselects sends the default of a step it does not show.
+            let chosen: bool = given && !is_preselection(step, written)
+            if chosen { refuse(mut c, "not_applicable", "That step does not apply to these answers.", path) }
             let later: bool = shown == .Unknown || awaits(step.when, c.known, facts)
-            if later && !given && still_needed(mut c, step, limits, facts) != .False {
+            if later && !chosen && still_needed(mut c, step, limits, facts) != .False {
                 c.awaiting_needed.push(step.id.clone())
             }
             if !later { never_asked(mut c, step) }
@@ -610,6 +615,11 @@ pub fn check(
         }
         c.visible.push(step.id.clone())
         for at in hidden { c.hidden_fields.push(at.clone()) }
+        for option in step.options {
+            if option.when.is_some() && guard(option.when, c.known, facts) != .True {
+                c.hidden_options.push("${step.id}.${option.id}")
+            }
+        }
         // A deferred form has its own need already.
         let deferred: bool = given && step.may_defer && is_deferral(written)
         if step.confirm_pd && given && !deferred && written.is_object() && !pd_given(written) && !pd_required(step, limits) {
@@ -644,4 +654,23 @@ pub fn check(
         if filled && rules_hold(step, c.known, facts) == .Unknown { c.awaiting_needed.push(step.id.clone()) }
     }
     c
+}
+
+/// Whether every choice in `written` is one the step preselects.
+priv fn is_preselection(step: Step, written: std.json.Value) -> bool {
+    if step.kind != .Choice && step.kind != .MultiChoice { return false }
+    let picks: u64 = if written.is_array() { written.len() } else { 1 }
+    let found: u64 = 0
+    for o in step.options {
+        if o.preselect.is_null() { continue }
+        if written.is_array() {
+            for i in 0..picks {
+                let .Some(pick) = written.at_view(i) else { continue }
+                if pick.to_owned().as_str_view() is .Some(id) && id.to_owned() == o.id { found += 1 }
+            }
+        } else if written.as_str_view() is .Some(id) && id.to_owned() == o.id {
+            found += 1
+        }
+    }
+    found == picks
 }

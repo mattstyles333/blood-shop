@@ -48,6 +48,53 @@ priv fn code_of(code: cart.types.PaymentCode) -> str {
     }
 }
 
+/// The method paid on the provider's own page, which is what a button sends without a widget: a
+/// provider may offer its page as `card`.
+priv fn page_way(methods: Vec<cart.types.PaymentMethod>) -> Option<cart.types.PaymentCode> {
+    for m in methods {
+        if m.kind is cart.types.PaymentKind.Page { return .Some(m.code.clone()) }
+    }
+    .None
+}
+
+/// Whether the provider draws card fields into the page.
+priv fn has_fields(methods: Vec<cart.types.PaymentMethod>) -> bool {
+    for m in methods {
+        if m.code == cart.types.PaymentCode.Card && !(m.kind is cart.types.PaymentKind.Page) { return true }
+    }
+    false
+}
+
+/// What the button of an order or a quote sends, when the provider has a page of its own.
+pub fn page_field(methods: Vec<cart.types.PaymentMethod>) -> Option<str> {
+    page_way(methods).map({ move c => code_of(c) })
+}
+
+/// Whether the total is more than this buyer may order on account.
+priv fn over_limit(c: cart.types.Cart) -> bool {
+    let .Some(company) = c.company else { return false }
+    let .Some(limit) = company.order_limit else { return false }
+    let .Some(total) = c.totals.total else { return false }
+    total.currency == limit.currency && total.amount > limit.amount
+}
+
+/// Beside paying now: have the basket quoted.
+priv fn quote_offer(lang: cart.words.Lang, site: Site, c: cart.types.Cart) -> cart.html.Html {
+    let post = site.post(site.checkout_url, "carts.request_quote")
+    post.hidden.push(("version", "${c.version}"))
+    form(post, "", [
+        para(cart.words.word(lang, .QuoteLimit)),
+        button(Button { label: cart.words.word(lang, .QuoteAsk), look: .Quiet }),
+    ])
+}
+
+priv fn signed_out(c: cart.types.Cart) -> Option<str> {
+    for b in c.blockers {
+        if b.code == "sign_in_required" { return .Some(b.message.clone()) }
+    }
+    .None
+}
+
 priv fn hidden(name: str, value: str) -> cart.html.Html {
     cart.html.el("input", [cart.html.attr("type", "hidden"), cart.html.attr("name", name), cart.html.attr("value", value)], [])
 }
@@ -87,16 +134,19 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
         out.push(place(lang, cart.words.word(lang, .PlaceAccount), .Invoice, .Go))
         if offers(c.payment_methods, .Card) || offers(c.payment_methods, .Page) {
             let now: str = cart.words.word(lang, .PayNow)
-            let by_page: bool = offers(c.payment_methods, .Page)
-            if by_page && offers(c.payment_methods, .Card) {
-                out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(lang, now.clone(), .Card, .Text)]))
-                out.push(cart.html.el("noscript", [], [place(lang, now, .Page, .Text)]))
+            if page_way(c.payment_methods) is .Some(page) {
+                if has_fields(c.payment_methods) {
+                    out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(lang, now.clone(), .Card, .Text)]))
+                    out.push(cart.html.el("noscript", [], [place(lang, now, page, .Text)]))
+                } else {
+                    out.push(place(lang, now, page, .Text))
+                }
             } else {
-                out.push(place(lang, now, if by_page { cart.types.PaymentCode.Page } else { cart.types.PaymentCode.Card }, .Text))
+                out.push(place(lang, now, .Card, .Text))
             }
         }
     } else {
-        let widget: bool = offers(c.payment_methods, .Card)
+        let widget: bool = has_fields(c.payment_methods)
         if widget {
             out.push(cart.html.el("noscript", [], [
                 recap(lang, cart_sums(c)),
@@ -111,7 +161,7 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
             ]))
         } else {
             out.push(recap(lang, cart_sums(c)))
-            out.push(place(lang, pay, .Page, .Go))
+            out.push(place(lang, pay, page_way(c.payment_methods) ?? .Page, .Go))
             out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .CardNext))]))
         }
     }
@@ -143,9 +193,13 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
     body.push(credit_of(lang, site, c))
     if v.reopening {
         body.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .ReopenHint))]))
+    } else if signed_out(c) is .Some(why) {
+        // No price for this buyer, so nothing to press: say what stands in the way.
+        body.push(notice(.Warn, .None, [para(why)]))
     } else {
         let post = site.post(site.checkout_url, "carts.checkout")
         post.hidden.push(("return_url", v.return_url.clone()))
+        post.hidden.push(("version", "${c.version}"))
         let inside: Vec<cart.html.Html> = []
         if c.totals.total is .Some(t) { inside.push(hidden("expected_total", "${t.amount}")) }
         if c.totals.due is .Some(d) { inside.push(hidden("expected_due", "${d.amount}")) }
@@ -159,6 +213,7 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
         for part in methods(lang, site, v) { inside.push(part.clone()) }
         inside.push(agree(lang, site))
         body.push(form(post, "", inside))
+        if over_limit(c) { body.push(quote_offer(lang, site, c)) }
     }
     checkout_page(lang, site, c, title, 4u64, body, v.refusal.any() || v.failed is .Some(_))
 }

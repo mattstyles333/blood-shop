@@ -51,9 +51,9 @@ pub struct CancelInput {
 /// What `carts.reopen` sends.
 @derive(std.Json, kit.Shape)
 pub struct ReopenInput {
-    /// The cart's current order.
+    /// The cart's current order. Leave it, or the whole body, out to end whatever order is open.
     @kit.Shape(example: "ord_06c3w8kqjz0000000000000000")
-    pub order: str,
+    pub order: Option<str> = .None,
 }
 
 /// Orders.
@@ -94,6 +94,16 @@ pub service OrderApi {
     @http.post(path: "/orders/{id}/pay")
     fn orders_pay(id: str, input: PayInput) -> cart.types.OrderReply fails { http.Answered }
 
+    /// For the payment provider, not for a shop: it says that a payment or refund changed. The
+    /// request is taken only with the provider's signature over its body, and nothing in it is
+    /// believed: the provider is asked. 204 when done; on anything else the provider sends again.
+    /// Refuses: not_found, invalid_key, unavailable.
+    /// - `provider`: `revolut`.
+    @http.post(path: "/webhooks/{provider}", max_body: 65536)
+    @http.headers(signature: "Revolut-Signature", sent_at: "Revolut-Request-Timestamp")
+    @http.raw_body(body)
+    fn payments_webhook(provider: str, signature: Option<str>, sent_at: Option<str>, body: [u8]) -> http.Response fails { http.Answered }
+
     /// Cancels an order of which nothing has shipped.
     /// - `id`: the order.
     /// Refuses: not_found, invalid_state, invalid_input, payment_in_progress, unavailable.
@@ -106,9 +116,10 @@ pub service OrderApi {
     @http.post(path: "/carts/{id}/reopen")
     fn carts_reopen(id: str, input: ReopenInput) -> cart.types.Reopened fails { http.Answered }
 
-    /// Where to send the shopper to check out: the storefront's `/checkout` page, on the origin of
-    /// `return_url` when given, with the cart's ID in `cart`. The page finds the cart's token where
-    /// `cart.js` keeps it.
+    /// Where to send the shopper to check out: the hosted checkout, by a link that works once, for
+    /// ten minutes; `return_url` is where its way back to the shop leads. A storefront with a
+    /// checkout of its own (`settings.checkout.own` true), or a server without `PUBLIC_URL`, gets
+    /// the storefront's `/checkout` page on the origin of `return_url`, with the cart's ID in `cart`.
     /// - `id`: the cart.
     /// Refuses: not_found, sign_in_required, forbidden, invalid_input, conflict, cart_completed.
     @http.post(path: "/carts/{id}/checkout_link")
