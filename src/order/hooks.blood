@@ -32,17 +32,66 @@ priv fn look_at_refund(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, 
     }
 }
 
+@derive(sql.Row)
+priv struct Disputed {
+    order_id: str,
+}
+
+/// The mark for staff and `payment.disputed`, once for each change. No money moves here.
+priv fn mark_dispute(store: str, id: str, state: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    kit.tx { _ => {
+        try {
+            let changed = sql"update payment set dispute = $state where store_id = $store and id = $id
+                and dispute is distinct from $state returning order_id".query_opt<Disputed>()?
+            if changed is .Some(row) { kit.emit("payment.disputed", "order", row.order_id, kit.empty_object())? }
+        } catch {
+            e => return .Err(kit.db_error(e)),
+        }
+        .Ok(())
+    } }?
+}
+
+/// A dispute: read at Revolut, then the payment of the order it names is marked.
+priv fn hear_dispute(dispute: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let found: Option<(payment.Heard, str)> = try {
+        match payment.revolut_disputed(dispute)? {
+            .Some((ref, state)) => .Some((payment.revolut_heard(ref)?, state)),
+            .None => .None,
+        }
+    } catch {
+        payment.ProviderError {} => fail again_later(),
+        e => fail kit.db_error(e),
+    }
+    match found {
+        .Some((.Payment(store, id), state)) => {
+            adopt(store)?
+            mark_dispute(store, id, state)?
+        },
+        _ => std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_dispute\",\"provider\":\"revolut\"}"),
+    }
+}
+
 /// Answers 204 once what it says is taken care of; anything else makes the provider send it again.
 pub fn hear_webhook(provider: str, signature: str, sent_at: str, body: [u8]) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     if provider != "revolut" { fail kit.not_found() }
-    let heard: payment.Heard = try {
+    let told: payment.Told = try {
         let .Some(named) = payment.revolut_webhook(sent_at, signature, body)? else {
             fail kit.refuse("invalid_key", "The signature of this webhook is not good.")
         }
-        let .Some(ref) = named else { return taken() }
-        payment.revolut_heard(ref)?
+        named
     } catch {
         http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+    let ref: str = match told {
+        .Order(ref) => ref.clone(),
+        .Dispute(dispute) => {
+            hear_dispute(dispute)?
+            return taken()
+        },
+        .Nothing => return taken(),
+    }
+    let heard: payment.Heard = try { payment.revolut_heard(ref)? } catch {
         payment.ProviderError {} => fail again_later(),
         e => fail kit.db_error(e),
     }
