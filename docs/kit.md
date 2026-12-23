@@ -695,9 +695,13 @@ from deadlocking on each other's marks. After publishing a configurator or chang
 currencies or rates: `price.settle(store_id)`.
 
 `changed` works out only the products it is given; `settle` every marked one. A product marked but
-not yet settled has no row; the `settle_prices` job works through what nobody else did, 500 products
-of one store a second or so. A price list `PUT` settles everything it moved before it answers
-(SETTLE_TIME). A product that cannot be worked out keeps no row, is logged, listed in
+not yet settled has no row, so it lists as unpriced. A price list `PUT` settles everything it moved
+before it answers, holding the store's price lock: a `PUT` of 20,000 prices took 20 s here (2 s for
+the same body again), and other price writes of that store answer 503 after `LOCK_TIMEOUT_MS`
+meanwhile. What nobody settled (a currency rate, rows written outside `price`) the `settle_prices`
+job does, 100 products to a transaction; with 50 company lists that each price 20,000
+products (4 million rows) the job needed 12 minutes.
+A product that cannot be worked out keeps no row, is logged, listed in
 `GET /v1/admin/price_problems` and tried again ten minutes later.
 
 `price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
