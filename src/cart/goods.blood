@@ -63,6 +63,8 @@ pub struct Good {
 
 /// The goods of a cart, keyed by line ID.
 pub struct Goods {
+    /// This caller may see amounts.
+    pub sees: bool,
     pub by_line: Map<str, Good>,
 }
 
@@ -93,9 +95,8 @@ priv struct VariantRow {
     free: i64,
 }
 
-/// The request's price context, turned into the cart's (its company and currency). Call
-/// `kit.need_market`, `kit.need_locale` and `kit.need_cart_currency` first.
-pub fn price_context(move company: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
+/// The request's price context, turned into the cart's (its company and currency).
+priv fn price_context(move company: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
     price.cart_context(price.context()?, company, currency)
 }
 
@@ -241,8 +242,10 @@ priv fn answers_of(public: str, private: Vec<files.Answer>) -> std.json.Value fa
     try { std.json.decode<std.json.Value>(text)? } catch { _ => fail sql.Error.Decode }
 }
 
-/// Every line of a cart. The caller has let the holder in and holds the cart's row.
-pub fn read(ctx: price.Context, storefront: str, cart_id: str, lines: Vec<LineRow>) -> Goods needs { sql.Db } fails { sql.Error } {
+/// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
+/// `kit.need_locale` and `kit.need_cart_currency`.
+pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let ctx = price_context(move company, move currency)?
     let store = ctx.store_id.clone()
     let ids: Vec<str> = []
     for line in lines {
@@ -375,5 +378,5 @@ pub fn read(ctx: price.Context, storefront: str, cart_id: str, lines: Vec<LineRo
         }
         by_line.insert(line.id.clone(), move good)
     }
-    Goods { by_line }
+    Goods { sees: ctx.sees, by_line }
 }
