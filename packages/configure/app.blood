@@ -82,7 +82,22 @@ priv fn resume(mut out: Step, m: web.Message, drawn: str) {
     out.state.ui.attrs.for_each { name, value => held.ui.attrs.insert(name.clone(), value.clone()) }
     if held.ui.attrs.lookup("quantity") is .Some(n) { held.ui.quantity = n }
     out.state = held
+    info_of(mut out, m)
     price(mut out, m)
+}
+
+/// The first view of a product, as `GET /v1/products/{handle}/configurator` answers it to
+/// `Accept: text/html`: `doc` is that reply's JSON. The host keeps it until the app draws, and
+/// the app starts from `data-state`.
+pub fn first_view(doc: str, locale: str) -> str {
+    let s = State.new()
+    s.ui.locale = locale.clone()
+    s.ui.market = web.part(parsed(doc), "market")
+    ready(mut s, doc)
+    // The box is written around the view's own markup: its state is escaped as any attribute is.
+    let box: str = cart.html.el("div", [cart.html.attr("class", "app"), cart.html.attr("data-state", s.write())], []).render()
+    let open: str = box[0u64..box.len() - "</div>".len()].clone()
+    "<template shadowrootmode=\"open\"><style>${css()}</style>$open${view(s)}</div></template>"
 }
 
 priv fn headers(s: State, m: web.Message) -> Vec<(str, str)> {
@@ -150,9 +165,21 @@ priv fn product(mut out: Step, m: web.Message) {
     let s = out.state.ui
     let handle = encoded(out.state.attr("product"))
     let doc = query([("market", s.market.clone()), ("variant", out.state.attr("variant")), ("locale", s.locale.clone())])
-    let info = query([("market", s.market.clone()), ("locale", s.locale.clone())])
     fetch(mut out, m, "doc", "/v1/products/$handle/configurator$doc")
-    fetch(mut out, m, "info", "/v1/products/$handle$info")
+    info_of(mut out, m)
+}
+
+priv fn info_of(mut out: Step, m: web.Message) {
+    let s = out.state.ui
+    let handle = product_of(out.state)
+    let asked = query([("market", s.market.clone()), ("locale", s.locale.clone())])
+    fetch(mut out, m, "info-$handle", "/v1/products/$handle$asked")
+}
+
+priv fn product_of(s: State) -> str {
+    let handle: str = s.attr("product")
+    if handle.is_empty() { handle = web.of(parsed(s.target), "product", "handle") }
+    encoded(handle)
 }
 
 priv fn text_of(v: std.json.Value) -> str {
@@ -510,6 +537,11 @@ priv fn checked(mut out: Step, m: web.Message) {
 }
 
 priv fn read_cart(mut out: Step, m: web.Message) {
+    // The line names a variant of the product.
+    if out.state.info.is_empty() && out.state.attr("line").is_empty() {
+        out.state.ui.doing = "info"
+        return
+    }
     out.state.ui.doing = "read"
     out.state.ui.round += 1i64
     match m.kept("id") {
@@ -686,6 +718,14 @@ priv fn replied(mut out: Step, m: web.Message) {
         return
     }
     let kind = parts[0u64].clone()
+    // Of a product, not of a round: a price asked meanwhile does not replace it.
+    if kind.starts_with("info-") {
+        if status != 200i64 || kind != "info-${product_of(out.state)}" { return }
+        out.state.info = raw
+        // A press that waited for it goes on.
+        if out.state.ui.doing == "info" { read_cart(mut out, m) }
+        return
+    }
     // What a later question replaced is not read.
     if parts[1u64] != "${out.state.ui.round}" { return }
     let ok = status >= 200i64 && status < 300i64
@@ -694,9 +734,6 @@ priv fn replied(mut out: Step, m: web.Message) {
             if !ok { out.state.ui.phase = "failed"; return }
             ready(mut out.state, raw)
             price(mut out, m)
-        },
-        "info" => {
-            if ok { out.state.info = raw }
         },
         "need" => {
             if !ok { out.state.ui.phase = "failed"; return }

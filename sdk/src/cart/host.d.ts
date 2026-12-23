@@ -18,5 +18,12 @@ export declare function start(config: {
   calls?: string[];
   slots?: string[];
   adapters?: Record<string, (data: any, tell: (result: unknown) => void, box: Element | null) => void>;
-  lost?: (element: { href?: string }) => string | undefined;
+  lost?: (element: { href?: string }, host?: Element) => string | undefined;
 }): Part;
+/** One app for each element of `tag`; `start` is told its attributes. */
+export declare function each(
+  config: Omit<Parameters<typeof start>[0], "calls"> & {
+    observed?: string[];
+    first?: (element: Element) => Promise<string>;
+  },
+): void;

@@ -181,7 +181,7 @@ async function engine(url, hash) {
  * - `calls`: names of the public methods; `events` come by `on`
  * - `slots`: names of light-DOM boxes the page's scripts may fill
  * - `adapters`: payment adapters by name, `(data, tell, box)`
- * - `lost(element)`: the address to go to for a press when wasm cannot run here
+ * - `lost(element, host)`: the address to go to for a press when wasm cannot run here
  * - `el`: the one element to draw in (`each` sets it)
  * - `first(element)`: a promise of the first view as the server draws it
  *
@@ -503,7 +503,7 @@ export function start(config) {
 
   /** Wasm cannot run: the press leads where the page works without script. */
   function lost(more) {
-    const to = config.lost?.(more);
+    const to = config.lost?.(more, host);
     if (to) location.assign(to);
   }
 

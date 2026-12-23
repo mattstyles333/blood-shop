@@ -302,6 +302,8 @@ export interface Engines {
   configure: EngineRef;
   /** The drop-in cart itself, which `cart.js` loads. */
   drawer: EngineRef;
+  /** The drop-in configurator, which `configure.js` loads. */
+  form: EngineRef;
 }
 
 /** A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now. */
@@ -3777,6 +3779,8 @@ export interface ResolvedDoc {
   market: string;
   /** ISO 4217 code of every amount. */
   currency: string;
+  /** `included` or `excluded`: whether every amount holds tax. The server says it. */
+  tax: string;
   /** Product attributes, which `product` conditions read. */
   attributes: Record<string, string[]>;
   /** Sides of the job, or `null`. */
@@ -3870,6 +3874,11 @@ export interface Configuration {
   market: string;
   /** `products.configure` only: ISO 4217, the currency of every amount. */
   currency: string;
+  /**
+   * `products.configure` only: `included` or `excluded`, whether every amount holds tax, as a
+   * product's `price.tax` says.
+   */
+  tax: string;
   complete: boolean;
   valid: boolean;
   status: ConfigurationStatus;
