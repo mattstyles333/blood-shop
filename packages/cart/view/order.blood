@@ -14,6 +14,18 @@ pub struct OrderView {
     pub order_url: str,
 }
 
+/// Only an order that is waiting for money reads as money to pay.
+priv fn settle_of(o: cart.types.Order) -> Settle {
+    if o.being_checked || o.status == .Cancelled { return .Stated }
+    match o.payment_status {
+        .Paid => .Paid,
+        .Refunded => .Paid,
+        .PartRefunded => if o.terms_due_at is .Some(_) { Settle.Account } else { Settle.Paid },
+        .OnAccount => .Account,
+        .Unpaid => if o.status == .PendingPayment || o.status == .Confirmed { Settle.Due } else { Settle.Stated },
+    }
+}
+
 priv fn order_sums(o: cart.types.Order) -> Sums {
     let used: Option<cart.types.Money> = .None
     if o.credit is .Some(k) {
@@ -22,7 +34,7 @@ priv fn order_sums(o: cart.types.Order) -> Sums {
         }
     }
     let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
-    Sums { totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, ended: o.status == .Cancelled }
+    Sums { totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
 }
 
 priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
@@ -34,7 +46,7 @@ priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpr
 priv fn order_aside(lang: cart.words.Lang, list: Vec<cart.types.Line>, s: Sums, why: Unpriced) -> cart.html.Html {
     cart.html.el("aside", [cart.html.attr("id", "summary"), cart.html.attr("aria-labelledby", "sum-h")], [
         cart.html.el("h2", [cart.html.attr("id", "sum-h")], [cart.html.text(cart.words.word(lang, .YourOrder))]),
-        fixed_lines(lang, list, why),
+        mini_lines(lang, list, why),
         totals(lang, s),
     ])
 }
@@ -172,7 +184,7 @@ priv fn cancelled(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.h
         let act: cart.html.Html = if v.has_cart { link_button(site.cart_url, cart.words.word(lang, .BasketBack)) } else { reorder(lang, site, v) }
         return [notice(.Warn, .Some(cart.words.word(lang, .ExpiredH)), [para(cart.words.word(lang, msg))]), act]
     }
-    let day: str = cart.words.date(lang, o.cancelled_at.clone() ?? "", v.today.clone())
+    let day: str = cart.words.date(lang, o.cancelled_at.clone() ?? "", .None)
     [notice(.Warn, .Some(cart.words.word(lang, .CancelH)), [para(cart.words.filled(lang, .CancelMsg, [("d", day)]))]), reorder(lang, site, v)]
 }
 
@@ -342,14 +354,14 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
             body.push(notice(.Good, .None, [para(cart.words.word(lang, .CompletedMsg))]))
         } else if o.payment_status == .Unpaid {
             let said: str = match o.payment_due_at {
-                .Some(at) => cart.words.filled(lang, .ConfirmedPay, [("d", cart.words.date(lang, at, v.today.clone()))]),
+                .Some(at) => cart.words.filled(lang, .ConfirmedPay, [("d", cart.words.date(lang, at, .None))]),
                 .None => cart.words.word(lang, .ConfirmedPayOpen),
             }
             body.push(para(said))
             for part in waiting_body(lang, site, v) { body.push(part.clone()) }
         } else if o.payment_status == .OnAccount {
             let said: str = match o.terms_due_at {
-                .Some(at) => cart.words.filled(lang, .AccountLead, [("date", cart.words.date(lang, at, v.today.clone()))]),
+                .Some(at) => cart.words.filled(lang, .AccountLead, [("date", cart.words.date(lang, at, .None))]),
                 .None => cart.words.word(lang, .Onaccount),
             }
             body.push(cart.html.el("p", [cart.html.attr("class", "lead")], [cart.html.text(said)]))
@@ -419,7 +431,7 @@ priv fn accept_form(lang: cart.words.Lang, site: Site, v: QuoteView, s: Sums) ->
 pub fn quote_page(lang: cart.words.Lang, site: Site, v: QuoteView) -> str {
     let q: cart.types.Quote = v.quote.clone()
     let why: Unpriced = if q.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
-    let s: Sums = Sums { totals: q.totals.clone(), tax_included: q.tax_included, tax_estimated: q.tax_estimated, duties_unpaid: q.duties_unpaid, partial: q.total_is_partial, why: why }
+    let s: Sums = Sums { totals: q.totals.clone(), tax_included: q.tax_included, tax_estimated: q.tax_estimated, duties_unpaid: q.duties_unpaid, partial: q.total_is_partial, why: why, settle: if q.status == .Offered { Settle.Due } else { Settle.Stated }, locale: q.locale.clone() }
     let body: Vec<cart.html.Html> = [refused(lang, v.refusal.clone())]
     if q.message is .Some(m) { body.push(para(m)) }
     if q.prices_hidden { body.push(gate(lang, site)) }
@@ -432,7 +444,7 @@ pub fn quote_page(lang: cart.words.Lang, site: Site, v: QuoteView) -> str {
     } else if q.status == .Expired {
         body.push(notice(.Warn, .None, [para(cart.words.word(lang, .QuoteExpired))]))
     } else if !q.prices_hidden {
-        if q.expires_at is .Some(at) { body.push(para(cart.words.filled(lang, .QuoteUntil, [("d", cart.words.date(lang, at, v.today.clone()))]))) }
+        if q.expires_at is .Some(at) { body.push(para(cart.words.filled(lang, .QuoteUntil, [("d", cart.words.date(lang, at, .None))]))) }
         if q.ready {
             body.push(accept_form(lang, site, v, s))
         } else {
