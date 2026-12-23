@@ -92,6 +92,10 @@ pub fn write_options(store: str, id: str, body: str) needs { sql.Db } fails { sq
 /// Variants are matched by SKU. One that left the body is archived when a cart, an order or a stock
 /// movement names it, else deleted. Stock is not written.
 pub fn write_variants(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {
+    // A cart line waits for these locks, so none appears between the archiving and the delete.
+    let _ = sql"select 1 from variant where store_id = $store and product_id = $id
+        and sku not in (select e->>'sku' from jsonb_array_elements(${body}::jsonb->'variants') e)
+        order by id for update".exec()?
     let _ = sql"update variant v set status = 'archived' where v.store_id = $store and v.product_id = $id and v.status <> 'archived'
         and v.sku not in (select e->>'sku' from jsonb_array_elements(${body}::jsonb->'variants') e)
         and (exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
@@ -178,16 +182,17 @@ pub fn reindex(store: str, product_id: str, locale: Option<str>) needs { sql.Db 
 }
 
 /// Removes a product, or archives it when a cart, an order or a stock movement names one of its
-/// variants. False when there is none.
-pub fn remove_product(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+/// variants. False when it was archived already.
+pub fn remove_product(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select 1 from variant where store_id = $store and product_id = $id order by id for update".exec()?
     let used = sql"select exists (select 1 from variant v where v.store_id = $store and v.product_id = $id and (
             exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
             or exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
             or exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id)))".scalar<bool>()?
     if used {
-        let _ = sql"update product set status = 'archived', revision = revision + 1 where store_id = $store and id = $id and status <> 'archived'".exec()?
+        sql"update product set status = 'archived', revision = revision + 1 where store_id = $store and id = $id and status <> 'archived'".exec()? > 0i64
     } else {
-        let _ = sql"delete from product where store_id = $store and id = $id".exec()?
+        sql"delete from product where store_id = $store and id = $id".exec()? > 0i64
     }
 }
 

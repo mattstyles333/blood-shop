@@ -1,61 +1,42 @@
-/// Which products a filter or a collection rule keeps. Each condition is on `p`, a row of
-/// `product`, and reads the GIN indexes through `@> any(..)`.
+/// Which products a filter or a collection rule keeps. Conditions are on `p`, a row of
+/// `product_row`, and read the values stored in `facet_value` and `product_facet`.
 namespace catalog
 
-/// The values of one `filter[code]=` or `in` term, as the JSON documents that mean a match.
-pub struct Wanted {
-    /// JSON list of documents that `attributes` may contain.
-    pub attributes: str,
-    /// JSON list of documents that a variant's `options` may contain.
-    pub options: str,
+/// A value written as a JSON number also matches that number: `52` finds 52.0.
+priv fn numbers_in(values: str) -> sql.Query {
+    let held = values.clone()
+    sql"select x::numeric from jsonb_array_elements_text(${held}::jsonb) x
+        where length(x) <= 30 and x ~ '^-?(0|[1-9][0-9]*)([.][0-9]+)?$$'"
 }
 
-priv fn json_string(text: str) -> str { std.json.encode(text) }
-
-/// A scalar Postgres can hold: no exponent, which can overflow its numbers, and not endless.
-priv fn is_plain_scalar(value: str) -> bool {
-    if value == "true" || value == "false" { return true }
-    value.len() <= 30u64 && !value.contains("e") && !value.contains("E") && is_json_scalar(value)
-}
-
-/// A value matches a text, one item of a list, a number or a boolean.
-pub fn wanted(code: str, values: Vec<str>) -> Wanted {
-    let key = json_string(code)
-    let attributes: Vec<kit.Json> = []
-    let options: Vec<kit.Json> = []
-    for value in values {
-        let text = json_string(value)
-        attributes.push(kit.json("{$key:$text}"))
-        attributes.push(kit.json("{$key:[$text]}"))
-        options.push(kit.json("{$key:$text}"))
-        if is_plain_scalar(value) { attributes.push(kit.json("{$key:$value}")) }
-    }
-    Wanted { attributes: std.json.encode(attributes), options: std.json.encode(options) }
+/// The products that have one of `values` for `code`; `options_only` when only a variant's option
+/// counts.
+priv fn value_products(store: str, code: str, values: Vec<str>, options_only: bool) -> sql.Query {
+    let held = std.json.encode(values)
+    let numbers = numbers_in(held)
+    let name = code.clone()
+    let only = options_only
+    sql"p.n in (select x.product_n from facet_value f
+        join product_facet x on x.store_id = $store and x.value_n = f.n
+        where f.store_id = $store and md5(f.code) = md5(${name}) and (not ${only} or x.opt)
+            and (md5(f.value) in (select md5(v) from jsonb_array_elements_text(${held}::jsonb) v)
+                or f.number in ($numbers)))"
 }
 
 /// Some active variant or the product itself carries a wanted value.
-pub fn value_condition(store: str, w: Wanted) -> sql.Query {
-    let attributes = w.attributes.clone()
-    let options = w.options.clone()
-    sql"p.id in (select id from product where store_id = $store
-            and attributes @> any (array(select jsonb_array_elements(${attributes}::jsonb)))
-        union all
-        select product_id from variant where store_id = $store and status = 'active'
-            and attributes @> any (array(select jsonb_array_elements(${attributes}::jsonb)))
-        union all
-        select product_id from variant where store_id = $store and status = 'active'
-            and options @> any (array(select jsonb_array_elements(${options}::jsonb))))"
+pub fn value_condition(store: str, code: str, values: Vec<str>) -> sql.Query {
+    value_products(store, code, values, false)
 }
 
 /// An attribute that is a number, on the product or a variant, within the bounds.
 priv fn range_condition(store: str, code: str, low: Option<f64>, high: Option<f64>) -> sql.Query {
-    sql"p.id in (select id from product where store_id = $store and jsonb_typeof(attributes->${code}) = 'number'
-            and (${low}::float8 is null or (attributes->>${code})::float8 >= ${low}::float8)
-            and (${high}::float8 is null or (attributes->>${code})::float8 <= ${high}::float8)
-        union all
-        select product_id from variant where store_id = $store and status = 'active' and jsonb_typeof(attributes->${code}) = 'number'
-            and (${low}::float8 is null or (attributes->>${code})::float8 >= ${low}::float8)
-            and (${high}::float8 is null or (attributes->>${code})::float8 <= ${high}::float8))"
+    let name = code.clone()
+    sql"p.n in (select x.product_n from facet_value f
+        join product_facet x on x.store_id = $store and x.value_n = f.n
+        where f.store_id = $store and md5(f.code) = md5(${name}) and x.attr
+            and (${low}::float8 is null or f.number >= (${low}::float8)::numeric)
+            and (${high}::float8 is null or f.number <= (${high}::float8)::numeric)
+            and f.number is not null)"
 }
 
 priv fn term_condition(store: str, term: RuleTerm) -> sql.Query {
@@ -70,12 +51,10 @@ priv fn term_condition(store: str, term: RuleTerm) -> sql.Query {
     if term.option is .Some(code) {
         let values: Vec<str> = []
         if term.r#in is .Some(listed) { values = listed.clone() }
-        let options = wanted(code, values).options.clone()
-        return sql"p.id in (select product_id from variant where store_id = $store and status = 'active'
-            and options @> any (array(select jsonb_array_elements(${options}::jsonb))))"
+        return value_products(store, code, values, true)
     }
     if term.attribute is .Some(code) {
-        if term.r#in is .Some(listed) { return value_condition(store, wanted(code, listed.clone())) }
+        if term.r#in is .Some(listed) { return value_condition(store, code, listed.clone()) }
         return range_condition(store, code, term.gte, term.lte)
     }
     sql"false"
@@ -105,6 +84,31 @@ pub fn member_condition(store: str, c: AdminCollection) -> sql.Query {
     sql"(p.id in (select product_id from collection_product where store_id = $store and collection_id = $id) or $by_rule)"
 }
 
+/// A filter code that names nothing is a mistake of the caller: these of `codes` are no attribute
+/// of the store and no code of a value the storefront shows.
+pub fn unknown_codes(store: str, storefront: str, codes: Vec<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let held = std.json.encode(codes)
+    let visible = visible_condition(store, storefront)
+    sql"select coalesce(json_agg(c), '[]')::text from jsonb_array_elements_text(${held}::jsonb) c
+        where not exists (select 1 from attribute a where a.store_id = $store and a.code = c)
+            and not exists (select 1 from facet_value f where f.store_id = $store and md5(f.code) = md5(c)
+                -- A scalar subquery stops at the first product and stays one lookup per value.
+                and (select true from product_facet x join product_row p on p.store_id = $store and p.n = x.product_n
+                    where x.store_id = $store and x.value_n = f.n and $visible limit 1))".scalar<str>()?
+}
+
+/// Every code `filter[code]=` takes on this storefront, as a JSON list.
+pub fn filter_codes(store: str, storefront: str) -> str needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront)
+    sql"select coalesce(json_agg(code order by code), '[]')::text from (
+        select code from attribute where store_id = $store
+        union
+        select f.code from facet_value f
+            join product_facet x on x.store_id = $store and x.value_n = f.n
+            join product_row p on p.store_id = $store and p.n = x.product_n
+            where f.store_id = $store and $visible) k".scalar<str>()?
+}
+
 pub fn visible_condition(store: str, storefront: str) -> sql.Query {
     sql"p.store_id = $store and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
         where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))"
@@ -116,28 +120,82 @@ pub struct CountRow {
     pub products: i64,
 }
 
-/// How many products of the storefront each collection holds, in one statement.
+/// The members of the collections `ids` (a JSON list) among `product_row p` where `extra` holds:
+/// picked by hand, or every term of `all` and one of `any` holds. One statement, however many.
+priv fn counted_members(store: str, ids: str, extra: sql.Query) -> sql.Query {
+    let held = ids.clone()
+    let numbers = sql"length(v) <= 30 and v ~ '^-?(0|[1-9][0-9]*)([.][0-9]+)?$$'"
+    sql"with c as materialized (select id, rule from collection
+            where store_id = $store and id in (select jsonb_array_elements_text(${held}::jsonb))),
+        term as materialized (
+            select c.id, t.n, g.any_of, t.term from c
+            cross join lateral (values (false, c.rule->'all'), (true, c.rule->'any')) g (any_of, terms)
+            cross join lateral jsonb_array_elements(case when jsonb_typeof(g.terms) = 'array' then g.terms else '[]' end)
+                with ordinality t (term, n)),
+        listed as materialized (
+            select term.id, term.n, term.any_of, v,
+                case when $numbers then v::numeric end as number
+            from term cross join lateral jsonb_array_elements_text(
+                case when jsonb_typeof(term.term->'in') = 'array' then term.term->'in' else '[]' end) v),
+        hit as (
+            select t.id, t.n, t.any_of, p.n as product_n from term t
+                join product_row p on p.store_id = $store and t.term->'brand' ? p.brand
+                where jsonb_typeof(t.term->'brand') = 'array'
+            union
+            select t.id, t.n, t.any_of, p.n from term t
+                join product_row p on p.store_id = $store and t.term->'kind' ? p.kind
+                where jsonb_typeof(t.term->'brand') is distinct from 'array' and jsonb_typeof(t.term->'kind') = 'array'
+            union
+            select t.id, t.n, t.any_of, x.product_n from term t
+                join listed l on l.id = t.id and l.n = t.n and l.any_of = t.any_of
+                join facet_value f on f.store_id = $store
+                    and md5(f.code) = md5(coalesce(t.term->>'option', t.term->>'attribute'))
+                    and (md5(f.value) = md5(l.v) or f.number = l.number)
+                join product_facet x on x.store_id = $store and x.value_n = f.n
+                    and (t.term->>'option' is null or x.opt)
+                where jsonb_typeof(t.term->'brand') is distinct from 'array'
+                    and jsonb_typeof(t.term->'kind') is distinct from 'array'
+            union
+            select t.id, t.n, t.any_of, x.product_n from term t
+                join facet_value f on f.store_id = $store and md5(f.code) = md5(t.term->>'attribute') and f.number is not null
+                    and (t.term->>'gte' is null or f.number >= (t.term->>'gte')::numeric)
+                    and (t.term->>'lte' is null or f.number <= (t.term->>'lte')::numeric)
+                join product_facet x on x.store_id = $store and x.value_n = f.n and x.attr
+                where jsonb_typeof(t.term->'brand') is distinct from 'array'
+                    and jsonb_typeof(t.term->'kind') is distinct from 'array'
+                    and t.term->>'option' is null and jsonb_typeof(t.term->'in') is distinct from 'array'),
+        ruled as (
+            select h.id, h.product_n from hit h group by h.id, h.product_n
+            having count(distinct h.n) filter (where not h.any_of)
+                    = (select count(*) from term t where t.id = h.id and not t.any_of)
+                and (bool_or(h.any_of) or not exists (select 1 from term t where t.id = h.id and t.any_of))),
+        member as (
+            select r.id, r.product_n from ruled r
+            union
+            select cp.collection_id, p.n from collection_product cp
+                join product_row p on p.store_id = $store and p.id = cp.product_id
+                where cp.store_id = $store and cp.collection_id in (select id from c))
+        select m.id, count(*) as products from member m
+            join product_row p on p.store_id = $store and p.n = m.product_n
+            where $extra
+            group by m.id"
+}
+
+priv fn id_json(collections: Vec<AdminCollection>) -> str {
+    let ids: Vec<str> = []
+    for c in collections { ids.push(c.id.clone()) }
+    std.json.encode(ids)
+}
+
+/// How many products of the storefront each collection holds; none is listed for an empty one.
 pub fn collection_counts(store: str, storefront: str, collections: Vec<AdminCollection>) -> Vec<CountRow> needs { sql.Db } fails { sql.Error } {
     if collections.len() == 0u64 { return [] }
-    let parts: Vec<sql.Query> = []
-    for c in collections {
-        let id = c.id.clone()
-        let visible = visible_condition(store, storefront)
-        let member = member_condition(store, c)
-        parts.push(sql"select ${id}::text as id, count(*) as products from product p where $visible and $member")
-    }
-    sql.join_queries(parts.view_of(), " union all ").query_as<CountRow>()?
+    counted_members(store, id_json(collections), visible_condition(store, storefront)).query_as<CountRow>()?
 }
 
 /// The IDs among `collections` that hold the product.
 pub fn collections_holding(store: str, product_id: str, collections: Vec<AdminCollection>) -> Vec<CountRow> needs { sql.Db } fails { sql.Error } {
     if collections.len() == 0u64 { return [] }
-    let parts: Vec<sql.Query> = []
-    for c in collections {
-        let id = c.id.clone()
-        let member = member_condition(store, c)
-        parts.push(sql"select ${id}::text as id, count(*) as products from product p
-            where p.store_id = $store and p.id = $product_id and $member")
-    }
-    sql.join_queries(parts.view_of(), " union all ").query_as<CountRow>()?
+    let id = product_id.clone()
+    counted_members(store, id_json(collections), sql"p.id = ${id}").query_as<CountRow>()?
 }

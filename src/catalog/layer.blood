@@ -90,6 +90,8 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     let defined = all_attributes(store)?
     let faults = product_faults(handle, input, defined)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
+    // Before the checks: a publish or an archive cannot then commit between a check and the write.
+    lock_before_products(store)?
     let configurator: Option<str> = .None
     if input.configurator is .Some(code) {
         let .Some(found) = configurator_id(store, code)? else {
@@ -108,7 +110,6 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
         let unknown = unknown_storefronts(store, std.json.encode(codes))?
         if unknown != "[]" { fail kit.invalid([kit.field_error("storefronts", "unknown_value", "No storefront has these codes: $unknown.")]) }
     }
-    lock_before_products(store)?
     let before_id = lock_product(store, handle)?
     let taken = taken_skus(store, handle, body)?
     if taken != "[]" { fail kit.invalid([kit.field_error("variants", "duplicate", "Another product has these SKUs: $taken.")]) }
@@ -151,6 +152,7 @@ pub layer text.ProductSearch.Catalog: text.ProductSearch needs { sql.Db } {
 pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn products_list(
         market: Option<str>,
+        currency: Option<str>,
         q: Option<str>,
         collection: Option<str>,
         brand: Option<str>,
@@ -165,7 +167,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
     ) -> ProductList fails { http.Answered } {
         let store = kit.need_store()?
         let front = kit.need_storefront()?
-        let at = at_market(market)?
+        let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
         let asked: Option<str> = .None
         if q is .Some(text) {
@@ -189,6 +191,20 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let brand_asked: Option<str> = .None
         if brand is .Some(b) { brand_asked = .Some(clean(b)) }
         try {
+            if filters.len() > 0u64 {
+                let codes: Vec<str> = []
+                for (code, _) in filters { codes.push(code.clone()) }
+                let unknown = unknown_codes(store, front.id, codes)?
+                if unknown != "[]" {
+                    let known = filter_codes(store, front.id)?
+                    let wrong: Vec<str> = try { std.json.decode<Vec<str>>(unknown)? } catch { _ => fail sql.Error.Decode }
+                    let faults: Vec<engine.ProblemField> = []
+                    for code in wrong {
+                        faults.push(kit.field_error("filter[$code]", "unknown_value", "No attribute or option has this code here. The codes are: $known."))
+                    }
+                    fail kit.invalid(faults)
+                }
+            }
             let held: Option<AdminCollection> = .None
             if collection is .Some(handle) {
                 let locale_free = shown_collections(store, front.id)?
@@ -219,10 +235,10 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         }
     }
 
-    fn products_get(handle: str, market: Option<str>) -> Product fails { http.Answered } {
+    fn products_get(handle: str, market: Option<str>, currency: Option<str>) -> Product fails { http.Answered } {
         let store = kit.need_store()?
         let front = kit.need_storefront()?
-        let at = at_market(market)?
+        let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
         try {
             let .Some(id) = shown_product_id(store, front.id, clean(handle))? else { fail missing("product") }
@@ -355,9 +371,11 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         try {
             lock_before_products(store)?
             let .Some(id) = lock_product(store, clean(handle))? else { fail missing("product") }
-            remove_product(store, id)?
-            price.changed(store, [id.clone()])?
-            kit.emit("product.deleted", "product", id, kit.empty_object())?
+            // Deleting an archived product again changes nothing and says nothing.
+            if remove_product(store, id)? {
+                price.changed(store, [id.clone()])?
+                kit.emit("product.deleted", "product", id, kit.empty_object())?
+            }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

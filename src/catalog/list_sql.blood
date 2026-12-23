@@ -21,17 +21,27 @@ pub struct Ask {
     pub take: i64,
 }
 
-/// The text a sort orders by, ascending; the product ID breaks ties.
+/// The text a sort orders by, ascending; the product ID breaks ties. A title sorts without case
+/// and accents first, in the reply's language (`tr`, when it has one).
 priv fn sort_key(sort: str) -> sql.Query {
     match sort {
         "newest" => sql"lpad((9999999999999999 - (extract(epoch from p.created_at) * 1000000)::bigint)::text, 16, '0')",
-        "title" => sql"lower(p.title)",
-        "price_asc" => sql"lpad(coalesce(f.amount, 999999999999999)::text, 15, '0')",
-        "price_desc" => sql"lpad((999999999999999 - coalesce(f.amount, 0))::text, 15, '0')",
+        "title" => sql"left(coalesce(tr.fold, p.title_fold), 200) || chr(1) || left(coalesce(tr.title, p.title), 200)",
+        "price_asc" => sql"coalesce(lpad(f.amount::text, 19, '0'), '~')",
+        "price_desc" => sql"lpad((9223372036854775807 - coalesce(f.amount, 0))::text, 19, '0')",
         "relevance" => sql"(case when h.exact then '0' else '1' end) || lpad((1000000000 - least(h.score * 1000000, 999999999)::bigint)::text, 10, '0')",
         "collection" => sql"coalesce('0' || lpad((cp.position::bigint + 2147483648)::text, 10, '0'), '1' || lpad((p.rank::bigint + 2147483648)::text, 10, '0'))",
         _ => sql"lpad((p.rank::bigint + 2147483648)::text, 10, '0')",
     }
+}
+
+priv fn digits(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len == 0u64 || bytes.len > 12u64 { return false }
+    for i in 0u64..bytes.len {
+        if bytes[i] < '0' || bytes[i] > '9' { return false }
+    }
+    true
 }
 
 /// The matches of a search: full text with the last word as a prefix, in the store's language and
@@ -65,10 +75,11 @@ priv fn search_tables(store: str, storefront: str, q: str, locales: Vec<str>) ->
                     and s.document @@ to_tsquery(a.cfg, a.text)),
         fuzzy as materialized (
             select id, word_similarity(lower(f_unaccent(${q})), f_unaccent(title)) as score from product
-            where not exists (select 1 from found h join product p on p.id = h.id where $visible) and store_id = $store and lower(f_unaccent(${q})) <% f_unaccent(title)),
+            where not exists (select 1 from found h join product_row p on p.store_id = $store and p.id = h.id where $visible) and store_id = $store and lower(f_unaccent(${q})) <% f_unaccent(title)),
         titled as (
-            select id from product where store_id = $store and id in (select id from found)
-                and lower(f_unaccent(title)) = lower(f_unaccent(${q}))
+            select id from product_row where store_id = $store
+                and md5(title_fold) = md5(lower(f_unaccent(${q}))) and title_fold = lower(f_unaccent(${q}))
+                and id in (select id from found)
             union
             select resource_id from translation where store_id = $store and resource_type = 'product'
                 and resource_id in (select id from found) and locale in (select jsonb_array_elements_text(${chain}::jsonb))
@@ -79,39 +90,94 @@ priv fn search_tables(store: str, storefront: str, q: str, locales: Vec<str>) ->
             group by m.id),"
 }
 
-priv fn facet_part(store: str) -> sql.Query {
-    sql"(with held as (
-            select b.id, b.failed, a.key as code, v.value
-                from base b
-                join product p on p.store_id = $store and p.id = b.id
-                cross join lateral jsonb_each(p.attributes) a
-                cross join lateral jsonb_array_elements_text(case jsonb_typeof(a.value) when 'array' then a.value else jsonb_build_array(a.value) end) v
-                where a.key in (select code from attribute where store_id = $store and is_facet)
-            union all
-            select b.id, b.failed, a.key, v.value
-                from base b
-                join variant x on x.store_id = $store and x.product_id = b.id and x.status = 'active'
-                    and x.attributes <> '{}'::jsonb
-                cross join lateral jsonb_each(x.attributes) a
-                cross join lateral jsonb_array_elements_text(case jsonb_typeof(a.value) when 'array' then a.value else jsonb_build_array(a.value) end) v
-                where a.key in (select code from attribute where store_id = $store and is_facet)
-            union all
-            select b.id, b.failed, o.key, o.value
-                from base b
-                join variant x on x.store_id = $store and x.product_id = b.id and x.status = 'active'
-                cross join lateral jsonb_each_text(x.options) o),
+/// Counts of each value among the listed products (`kept`, and `base` for what one filter alone
+/// drops). Attributes count when they are facets, options always. The codes that are filtered by
+/// are counted apart, over the products that fail no other filter: so only the values of those
+/// codes are read for them, and the rest only for what is kept.
+priv fn facet_part(store: str, filtered: Vec<str>) -> sql.Query {
+    let codes = std.json.encode(filtered)
+    let parts: Vec<sql.Query> = []
+    if filtered.len() == 0u64 {
+        parts.push(sql"select x.value_n, x.opt, count(*) as n, min(x.product_n) as rep
+            from kept b join product_facet x on x.store_id = $store and x.product_n = b.n
+            group by x.value_n, x.opt")
+    } else {
+        parts.push(sql"select x.value_n, x.opt, count(*) as n, min(x.product_n) as rep
+            from kept b join product_facet x on x.store_id = $store and x.product_n = b.n
+            where x.value_n not in (select n from facet_value where store_id = $store
+                and code in (select jsonb_array_elements_text(${codes}::jsonb)))
+            group by x.value_n, x.opt")
+    }
+    for code in filtered {
+        let name = code.clone()
+        let only = code.clone()
+        parts.push(sql"select x.value_n, x.opt, count(*) as n, min(x.product_n) as rep
+            from facet_value f
+            join product_facet x on x.store_id = $store and x.value_n = f.n
+            join base b on b.n = x.product_n
+            where f.store_id = $store and md5(f.code) = md5(${name}) and b.failed <@ array[${only}::text]
+            group by x.value_n, x.opt")
+    }
+    let grouped = sql.join_queries(parts.view_of(), " union all ")
+    sql"(with grouped as ($grouped),
         counted as (
-            -- Deduplicated by grouping twice: `count(distinct)` sorts every row, on disk.
-            select code, value, count(*) as n, min(id) as id from (
-                select code, value, id from held where value is not null and failed <@ array[code]
-                group by code, value, id) one
-            group by code, value)
-        select coalesce(json_agg(json_build_object('code', code, 'value', value, 'count', n, 'product', id)
-            order by code collate \"C\", n desc, value collate \"C\"), '[]') from counted)"
+            select f.code, f.value, sum(g.n)::bigint as n, min(g.rep) as rep
+            from grouped g join facet_value f on f.store_id = $store and f.n = g.value_n
+            where g.opt or f.code in (select code from attribute where store_id = $store and is_facet)
+            group by f.code, f.value)
+        select coalesce(json_agg(json_build_object('code', c.code, 'value', c.value, 'count', c.n, 'product', r.id)
+            order by c.code collate \"C\", c.n desc, c.value collate \"C\"), '[]')
+        from counted c join product_row r on r.store_id = $store and r.n = c.rep)"
+}
+
+/// The facets of a list that nothing narrows, remembered until a write changes what they count.
+/// The number is read before the counting, so a remembered row is never older than its number.
+priv fn remembered_facets(store: str, storefront: str) -> str needs { sql.Db } fails { sql.Error } {
+    let at = sql"select coalesce((select n from catalog_version where store_id = $store), 0)".scalar<i64>()?
+    let held = sql"select coalesce((select facets from catalog_counts
+        where store_id = $store and storefront_id = $storefront and n = $at), '')".scalar<str>()?
+    if held.len() > 0u64 { return held.clone() }
+    let visible = visible_condition(store, storefront)
+    let none: Vec<str> = []
+    let part = facet_part(store, none)
+    let made = sql"with kept as materialized (select p.n from product_row p where $visible)
+        select $part::text".scalar<str>()?
+    let _ = sql"insert into catalog_counts (store_id, storefront_id, n, facets) values ($store, $storefront, $at, $made)
+        on conflict (store_id, storefront_id) do update set n = excluded.n, facets = excluded.facets
+        where catalog_counts.n < excluded.n".exec()?
+    made.clone()
+}
+
+/// The default order of a list that nothing narrows: the page in index order, not by sorting
+/// every product.
+priv fn plain_page(store: str, storefront: str, after_key: str, after_id: str, take: i64, facets: sql.Query) -> str needs { sql.Db } fails { sql.Error } {
+    let visible = visible_condition(store, storefront)
+    let after: sql.Query = sql"true"
+    if after_id.len() > 0u64 {
+        let key = after_key.clone()
+        let id = after_id.clone()
+        // The key is the rank, moved to be positive and written with ten digits.
+        after = sql"(p.rank, p.id) > ((${key}::bigint - 2147483648)::int, ${id})"
+    }
+    sql"with page as (select p.id, p.rank from product_row p where $visible and $after order by p.rank, p.id limit $take)
+        select json_build_object('total', (select count(*) from product_row p where $visible),
+            'rows', coalesce((select json_agg(json_build_object('id', id,
+                'key', lpad((rank::bigint + 2147483648)::text, 10, '0')) order by rank, id) from page), '[]'),
+            'facets', $facets)::text".scalar<str>()?
 }
 
 /// `{"total":n,"rows":[{"id","key"}],"facets":[{"code","value","count","product"}]|null}`.
 pub fn list_products(store: str, storefront: str, prices: price.Context, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
+    // The shapes of these statements differ with what is asked: a plan made for any value is slow.
+    let _ = sql"set local plan_cache_mode = force_custom_plan".exec()?
+    let _ = sql"set local work_mem = '32MB'".exec()?
+    let plain = ask.q is .None && ask.collection is .None && ask.brand is .None && ask.filters.len() == 0u64
+        && ask.price_min is .None && ask.price_max is .None && !ask.in_stock
+    let remembered: str = if plain && ask.facets { remembered_facets(store, storefront)? } else { "" }
+    if plain && ask.sort == "rank" && (ask.after_id.len() == 0u64 || digits(ask.after_key)) {
+        let facets: sql.Query = if ask.facets { sql"${remembered}::json" } else { sql"null" }
+        return plain_page(store, storefront, ask.after_key, ask.after_id, ask.take, facets)?
+    }
     let searched: sql.Query = sql""
     let from_hits: sql.Query = sql""
     if ask.q is .Some(q) {
@@ -119,6 +185,19 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
         from_hits = sql"join hits h on h.id = p.id"
     }
     let from_collection: sql.Query = sql""
+    // Titles in the reply's language, read only to sort by them.
+    let from_titles: sql.Query = sql""
+    if ask.sort == "title" {
+        let chain = std.json.encode(ask.locales)
+        from_titles = sql"left join (
+            select distinct on (t.resource_id) t.resource_id as id,
+                lower(f_unaccent(replace(t.fields->>'title', chr(10), ' '))) as fold,
+                replace(t.fields->>'title', chr(10), ' ') as title
+            from jsonb_array_elements_text(${chain}::jsonb) with ordinality l (locale, at)
+            join translation t on t.store_id = $store and t.resource_type = 'product' and t.locale = l.locale
+            where t.fields->>'title' <> ''
+            order by t.resource_id, l.at) tr on tr.id = p.id"
+    }
     let conditions: Vec<sql.Query> = []
     conditions.push(visible_condition(store, storefront))
     if ask.collection is .Some(c) {
@@ -136,32 +215,40 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
     if ask.price_max is .Some(high) { conditions.push(sql"f.amount <= ${high}") }
     if ask.in_stock {
         conditions.push(sql"exists (select 1 from variant x where x.store_id = $store and x.product_id = p.id and x.status = 'active'
-            and (x.stock_policy = 'untracked' or (select sum(s.on_hand - s.reserved) from stock s
+            and (x.stock_policy <> 'tracked' or (select sum(s.on_hand - s.reserved) from stock s
                 where s.store_id = $store and s.variant_id = x.id) > 0))")
     }
     // A product keeps the codes of the filters it fails: a facet counts those that fail none, or
     // only its own.
     let failed: sql.Query = sql"array[]::text[]"
     for (code, values) in ask.filters {
-        let condition = value_condition(store, wanted(code, values.clone()))
+        let condition = value_condition(store, code, values.clone())
         let name = code.clone()
         failed = sql"$failed || case when $condition then array[]::text[] else array[${name}::text] end"
     }
     let where_all = sql.and_all(conditions.view_of())
     let key = sort_key(ask.sort)
     let facets: sql.Query = sql"null"
-    if ask.facets { facets = facet_part(store) }
+    if ask.facets {
+        if plain {
+            facets = sql"${remembered}::json"
+        } else {
+            let codes: Vec<str> = []
+            for (code, _) in ask.filters {
+                if !codes.contains(code) { codes.push(code.clone()) }
+            }
+            facets = facet_part(store, codes)
+        }
+    }
     let after_key = ask.after_key.clone()
     let after_id = ask.after_id.clone()
     let take = ask.take
-    // The planner cannot size the jsonb expansion of facets and sorts it on disk at the default.
-    if ask.facets { let _ = sql"set local work_mem = '32MB'".exec()? }
     sql"with $searched
         base as materialized (
-            select p.id, (($key)::text) collate \"C\" as key, $failed as failed
-            from product p $from_hits $from_collection $from_prices
+            select p.id, p.n, (($key)::text) collate \"C\" as key, $failed as failed
+            from product_row p $from_hits $from_collection $from_titles $from_prices
             where $where_all),
-        kept as (select id, key from base where cardinality(failed) = 0),
+        kept as (select id, key, n from base where cardinality(failed) = 0),
         page as (select id, key from kept where (key, id) > (${after_key}::text, ${after_id}::text) order by key, id limit $take)
         select json_build_object('total', (select count(*) from kept),
             'rows', coalesce((select json_agg(json_build_object('id', id, 'key', key) order by key, id) from page), '[]'),
