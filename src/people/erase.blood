@@ -112,19 +112,27 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
     let c: str = theirs.carts.clone()
     // Before the names on the rows are emptied: an address under the person's own name, as on the
     // account or as they gave it with that cart or order, loses it and its phone.
-    let _ = sql"update cart t set shipping_address = case when lower(t.shipping_address->>'first_name') in (lower(c.first_name), lower(t.first_name))
-                and lower(shipping_address->>'last_name') in (lower(c.last_name), lower(t.last_name))
+    let _ = sql"update cart t set shipping_address = case when lower(btrim(regexp_replace(t.shipping_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(shipping_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
             then (shipping_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else shipping_address end,
-            billing_address = case when lower(billing_address->>'first_name') in (lower(c.first_name), lower(t.first_name))
-                and lower(billing_address->>'last_name') in (lower(c.last_name), lower(t.last_name))
+            billing_address = case when lower(btrim(regexp_replace(billing_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(billing_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
             then (billing_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else billing_address end
         from customer c where c.store_id = $store and c.id = $customer
             and t.store_id = $store and t.id = any(string_to_array($c, ',')) and t.company_id is not null".exec()?
-    let _ = sql"update orders t set shipping_address = case when lower(t.shipping_address->>'first_name') in (lower(c.first_name), lower(t.first_name))
-                and lower(shipping_address->>'last_name') in (lower(c.last_name), lower(t.last_name))
+    let _ = sql"update orders t set shipping_address = case when lower(btrim(regexp_replace(t.shipping_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(shipping_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
             then (shipping_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else shipping_address end,
-            billing_address = case when lower(billing_address->>'first_name') in (lower(c.first_name), lower(t.first_name))
-                and lower(billing_address->>'last_name') in (lower(c.last_name), lower(t.last_name))
+            billing_address = case when lower(btrim(regexp_replace(billing_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(billing_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
             then (billing_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else billing_address end
         from customer c where c.store_id = $store and c.id = $customer
             and t.store_id = $store and t.id = any(string_to_array($o, ',')) and t.company_id is not null".exec()?
@@ -172,7 +180,8 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
 
 priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fails { sql.Error } {
     // Invites to an address the person had before, while the notices still name it. Every address was
-    // proved by code, so there is no earliest time. A code from the notice's request lasts 10 minutes: until then the old address was still theirs.
+    // proved by code, so there is no earliest time. A code from the notice's request lasts 10 minutes:
+    // until then the old address was still theirs.
     let _ = sql"with former as (select to_email, created_at from message
                 where store_id = $store and subject_type = 'customer' and subject_id = $customer and to_email is not null)
         update company_invite i set email = null,
