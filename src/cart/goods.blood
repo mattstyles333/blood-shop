@@ -259,6 +259,22 @@ priv fn answers_of(public: str, private: Vec<files.Answer>) -> std.json.Value fa
     try { std.json.decode<std.json.Value>(text)? } catch { _ => fail sql.Error.Decode }
 }
 
+@derive(sql.Row)
+priv struct OptionName {
+    product_id: str,
+    code: str,
+    value: str,
+    option_label: str,
+    value_label: str,
+}
+
+priv fn option_names(store: str, products: str) -> Vec<OptionName> needs { sql.Db } fails { sql.Error } {
+    sql"select o.product_id, o.code, v.code as value, o.label as option_label, v.label as value_label
+        from product_option o
+        join product_option_value v on v.store_id = o.store_id and v.option_id = o.id
+        where o.store_id = $store and o.product_id in (select jsonb_array_elements_text(${products}::jsonb))".query_as<OptionName>()?
+}
+
 /// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
 /// `kit.need_locale` and `kit.need_cart_currency`.
 pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>, shown: bool) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
@@ -296,6 +312,9 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
     let private = files.read_cart_answers(store, cart_id)?
     let product_words = text.overlay(store, text.Kind.Product, products, ctx.locale)?
     let collections = collections_of(store, storefront, products, limited_to)?
+    // A line says an option and its value as the product names them, not by their codes.
+    let names: Map<str, (str, str)> = Map.new()
+    for r in option_names(store, std.json.encode(products))? { names.insert("${r.product_id}.${r.code}.${r.value}", (r.option_label.clone(), r.value_label.clone())) }
 
     let by_line: Map<str, Good> = Map.new()
     for line in lines {
@@ -311,9 +330,13 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
         let chosen: Map<str, str> = try { std.json.decode<Map<str, str>>(v.options)? } catch { _ => Map.new() }
         let options: Vec<cart.types.LineOption> = []
         chosen.for_each { code, value =>
+            let (option, said) = match names.get_view_str("${v.product_id}.$code.$value") {
+                .Some(held) => held.to_owned(),
+                .None => (code.clone(), value.clone()),
+            }
             options.push(cart.types.LineOption {
-                label: product_words.pick(v.product_id, "options.$code.label", code),
-                value: product_words.pick(v.product_id, "options.$code.values.$value.label", value),
+                label: product_words.pick(v.product_id, "options.$code.label", option),
+                value: product_words.pick(v.product_id, "options.$code.values.$value.label", said),
             })
         }
         let kind = kind_of_product(v.kind)

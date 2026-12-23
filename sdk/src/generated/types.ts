@@ -133,6 +133,8 @@ export interface Brand {
   muted: string;
   paper: string;
   wash: string;
+  /** Behind product pictures; empty for the wash. */
+  picture_bg: string;
   line: string;
   edge: string;
   head_bg: string;
@@ -414,6 +416,11 @@ export interface BrandSettings {
    */
   wash: string | null;
   /**
+   * Behind product pictures, which are often photographed on white; the wash when not said.
+   * @example "#ffffff"
+   */
+  picture_bg: string | null;
+  /**
    * Dividing lines.
    * @example "#d5d1c9"
    */
@@ -488,6 +495,11 @@ export interface BrandSettingsInput {
    */
   wash?: string | null;
   /**
+   * Behind product pictures, which are often photographed on white; the wash when not said.
+   * @example "#ffffff"
+   */
+  picture_bg?: string | null;
+  /**
    * Dividing lines.
    * @example "#d5d1c9"
    */
@@ -524,6 +536,9 @@ export interface BrandSettingsInput {
   case_head?: HeadCase | null;
 }
 
+/** Whose order page a shopper is sent to after paying. */
+export type OrderPage = "hosted" | "own";
+
 /** What a storefront says differently from the store's settings, field by field. */
 export interface StorefrontSettings {
   /** @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"} */
@@ -539,6 +554,11 @@ export interface StorefrontSettings {
    * @example {"enabled":true}
    */
   checkout: JsonValue;
+  /**
+   * `hosted` when not said: the hosted checkout shows its own order page.
+   * @example "own"
+   */
+  order_page: OrderPage | null;
 }
 
 /** What a storefront says differently from the store's settings, field by field. */
@@ -556,6 +576,11 @@ export interface StorefrontSettingsInput {
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
+  /**
+   * `hosted` when not said: the hosted checkout shows its own order page.
+   * @example "own"
+   */
+  order_page?: OrderPage | null;
 }
 
 /** One site or channel of the store. */

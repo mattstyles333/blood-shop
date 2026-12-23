@@ -173,6 +173,7 @@ export function shop(ctx: Shop) {
    */
   const none = (el: HTMLElement) => {
     if (el.slot !== "express") return void (el.style.minHeight = "0");
+    el.parentElement?.removeAttribute("data-drawn");
     el.parentElement?.setAttribute("data-nowallet", ctx.shown() ? "kept" : "gone");
   };
 
@@ -211,8 +212,10 @@ export function shop(ctx: Shop) {
     };
     if (targets.get(el) !== target) return all();
     target.remove = all;
-    if (row.childElementCount) el.parentElement?.removeAttribute("data-nowallet");
-    else {
+    if (row.childElementCount) {
+      el.parentElement?.removeAttribute("data-nowallet");
+      el.parentElement?.setAttribute("data-drawn", "");
+    } else {
       row.remove();
       none(el);
     }
@@ -250,7 +253,6 @@ for (const kind of ["pointerdown", "keydown"]) addEventListener(kind, () => (tou
  */
 export async function hosted(el: HTMLElement) {
   const form = el.querySelector("form");
-  const line = el.querySelector<HTMLElement>(".or");
   if (!form || el.dataset["mounted"]) return;
   el.dataset["mounted"] = "1";
   const none = () => {
@@ -295,7 +297,7 @@ export async function hosted(el: HTMLElement) {
       return none();
     }
     form.querySelectorAll("button:disabled").forEach((each) => each.remove());
-    if (line) line.style.animation = "none";
+    el.setAttribute("data-drawn", "");
   } catch {
     none();
   }
