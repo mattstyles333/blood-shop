@@ -40,11 +40,10 @@ pub fn flow_expire(store: str, order: str, closed: str, reason: str) -> str need
     // Only an order with a store_credit payment has an account to lock. A guest's or a company's
     // order has none, and `lock_order` would refuse it.
     if spent_credit(store, order)? {
-        let held = credit.lock_order(store, order)?
         for p in payments_of(store, order, o.currency)? {
             let left = p.captured - p.refunded
             if p.provider != "store_credit" || left == 0 { continue }
-            let _ = credit.give_back(held, p.id, left, "expiry", "expired", "runner")?
+            let _ = credit.give_back(credit.lock_payment(store, order, p.id)?, p.id, left, "expiry", "expired", "runner")?
             count_refunded(store, order, left, o.currency)?
         }
     }
@@ -124,6 +123,7 @@ pub fn flow_cancel(store: str, order: str, closed: str, choice: str, by: str, se
     let hold: str = o.hold ?? ""
     if hold == "stock_short" || hold == "amount_mismatch" { end_hold(store, order)? }
     release_uses_and_stock(store, order)?
+    credit.take_back(store, order)?
     after_ledger(store, order)?
     said
 }

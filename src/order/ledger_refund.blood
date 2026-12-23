@@ -100,9 +100,10 @@ priv fn send_back(store: str, order: str, order_currency: str, currency: str, am
     let parts = engine.split_refund(paid.view_of(), amount, way)?
     // The account is locked only when a part touches credit: a card refund needs none, also for a
     // guest, a company or a deleted customer.
+    // Spent credit goes back to the account or gift card it came from.
     let held: Option<credit.LockedAccount> = .None
     for part in parts {
-        if part.route != .Provider && held is .None { held = .Some(credit.lock_order(store, order)?) }
+        if part.route == .IssueCredit && held is .None { held = .Some(credit.lock_order(store, order)?) }
     }
     let said: str = ""
     for part in parts {
@@ -129,8 +130,7 @@ priv fn send_back(store: str, order: str, order_currency: str, currency: str, am
             .ReturnCredit => {
                 // Spent credit goes back to its account, never by hand.
                 if to == "manual" { fail kit.refuse("invalid_state", "Store credit is not sent by hand.") }
-                let .Some(h) = held else { fail kit.refuse("internal", "No account locked.") }
-                row = credit.give_back(h, payment, part.amount, key, "refund", "staff")?
+                row = credit.give_back(credit.lock_payment(store, order, payment)?, payment, part.amount, key, "refund", "staff")?
             },
         }
         let _ = sql"update refund set note = $part_note, return_id = nullif($return_id, '') where store_id = $store and id = $row".exec()?
@@ -254,6 +254,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
                 and created_at = now() order by id desc limit 1".scalar<str>()?
             tell_buyer(store, order, mail.Kind.AccountCredited, entry)?
         }
+        credit.take_back(store, order)?
         after_ledger(store, order, !ask.more)?
         return "noted $amount ${o.currency}"
     }
@@ -313,6 +314,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
     let .Some(note) = due else { fail kit.refuse("invalid_input", "Above what is left of the charge, or above what is owed back.") }
     ledger(store, order, "credit_note", note, currency)?
     let said = send_back(store, order, o.currency, currency, amount, note > 0, to, ask.key, ask.payment_id, ask.reference, ask.purpose == "payment" || resend, ask.return_id)?
+    credit.take_back(store, order)?
     after_ledger(store, order, !ask.more)?
     said
 }

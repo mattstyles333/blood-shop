@@ -9,6 +9,8 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
     let o = lock_rows(store, order)?
     ledger(store, order, "charge", o.total, o.currency)?
     let applied: i64 = 0
+    // Gift cards first: whoever holds the code pays with it.
+    let gifts = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))?
     // Credit needs the signed-in customer, and theirs must be the order. A cart token is not enough.
     let wants: bool = use_credit ?? o.cart_use_credit
     if wants {
@@ -34,7 +36,7 @@ pub fn flow_checkout(store: str, order: str, use_credit: Option<bool>, expected_
     complete_cart(store, order)?
     if due == 0 { confirm_paid(store, order)? } else { provider_payment(store, order, due, o.currency, provider)? }
     after_ledger(store, order)?
-    "applied $applied due $due"
+    "applied $applied gifts $gifts due $due"
 }
 
 /// d8, `orders.pay`, in the lease transaction BEFORE the provider close: a wrong `expected_due`
@@ -166,7 +168,7 @@ pub fn apply_capture(store: str, order: str, o: OrderNow, currency: str) -> str 
 /// may, and is held otherwise. It never returns silently. Only a capture in the order's currency
 /// tries a revival.
 pub fn arrived_late(store: str, order: str, o: OrderNow, payment: str, currency: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    if currency != o.currency || !may_revive(store, order)? { return hold_late(store, order, payment)? }
+    if currency != o.currency || !may_revive(store, order)? || credit.paid_by_gift(store, order)? { return hold_late(store, order, payment)? }
     let _ = sql"savepoint revive".exec()?
     try {
         // Credit account, then discounts, codes and stock, then the counter.

@@ -1,0 +1,92 @@
+/// Rules of gift cards: values in, values out.
+namespace credit
+
+/// The letters and digits of a code: none that reads like another (no 0, O, 1, I, L).
+pub const CODE_LETTERS: str = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+/// Letters and digits in a code.
+pub const CODE_LENGTH: u64 = 16u64
+/// The gift cards one basket takes.
+pub const MOST_CARDS: u64 = 3u64
+
+/// A code as it is compared: capitals, without the spaces and dashes it is read out with. None
+/// for anything that cannot be a code.
+pub fn normal_code(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    if bytes.len > 40u64 { return .None }
+    let letters: [u8] = CODE_LETTERS
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        let raw = bytes[i]
+        if raw == ' ' || raw == '-' { continue }
+        let c = if raw >= 'a' && raw <= 'z' { raw - 32u8 } else { raw }
+        let known = false
+        for j in 0u64..letters.len { if letters[j] == c { known = true } }
+        if !known { return .None }
+        out.push(c)
+    }
+    if out.len() != CODE_LENGTH { return .None }
+    try { .Some(std.bytes.to_str(out)?) } catch { _ => .None }
+}
+
+/// A code made from the first 32 hex digits of a keyed hash.
+pub fn code_from_hex(hex: str) -> str {
+    let digits: [u8] = hex
+    let letters: [u8] = CODE_LETTERS
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i + 1u64 < digits.len && out.len() < CODE_LENGTH {
+        let value: u64 = hex_value(digits[i]) * 16u64 + hex_value(digits[i + 1u64])
+        out.push(letters[value % letters.len])
+        i += 2u64
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+priv fn hex_value(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10u64 } else { 0u64 }
+}
+
+/// A code in the groups of four it is shown in.
+pub fn shown_code(code: str) -> str {
+    let bytes: [u8] = code
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        if i > 0u64 && i % 4u64 == 0u64 { out.push('-') }
+        out.push(bytes[i])
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// What gift cards pay of a total: never the gift cards in the basket itself (`vouchers`), and
+/// never so much that less than `smallest` is left for a payment provider.
+pub fn gift_limit(total: i64, vouchers: i64, held: i64, smallest: i64) -> i64 {
+    let limit = total - vouchers
+    if limit > held { limit = held }
+    if limit <= 0 { return 0 }
+    let rest = total - limit
+    if rest > 0 && rest < smallest { limit = total - smallest }
+    if limit > 0 { limit } else { 0 }
+}
+
+/// What each card gives towards `limit`, in the order the cards are given.
+pub fn gift_parts(balances: Vec<i64>, limit: i64) -> Vec<i64> {
+    let left = limit
+    let out: Vec<i64> = []
+    for balance in balances {
+        let part = if balance < left { balance } else { left }
+        let part = if part > 0 { part } else { 0 }
+        out.push(part)
+        left -= part
+    }
+    out
+}
+
+/// What must still leave the gift cards an order sold: `cancelled` is the value of units taken
+/// off, `noted` what was credit noted of a `charged` order that sold cards worth `sold`, and
+/// `removed` what already left them. Other goods are refunded first.
+pub fn to_take_back(sold: i64, cancelled: i64, noted: i64, charged: i64, removed: i64) -> i64 {
+    let beyond = noted - (charged - sold)
+    let due = if beyond > cancelled { beyond } else { cancelled }
+    let due = if due > sold { sold } else { due }
+    if due > removed { due - removed } else { 0 }
+}

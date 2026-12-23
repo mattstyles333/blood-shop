@@ -167,6 +167,8 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
             join company_member m on m.store_id = c.store_id and m.company_id = c.id and m.role = 'admin'
             join customer u on u.store_id = m.store_id and u.id = m.customer_id and u.status = 'active'
             where c.store_id = $store and c.id = $subject and c.status = 'approved' and u.email = $to::citext)".scalar_opt<str>()?,
+        Kind.GiftCard => sql"select to_email::text from credit_account where store_id = $store and id = $subject
+            and kind = 'gift_card' and status = 'active' and balance > 0 and coalesce(expires_at > now(), true)".scalar_opt<str>()?,
         Kind.CreditIssued => sql"select $to::text from credit_entry e
             join credit_account a on a.store_id = e.store_id and a.id = e.account_id
             join customer c on c.store_id = a.store_id and c.id = a.customer_id
@@ -235,6 +237,7 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>, secret: 
                 .None => Loaded.Stale,
             }
         },
+        Kind.GiftCard => gift_facts(store, subject, address, secret)?,
         // Each gets its address from `recipient` above.
         Kind.AnswerNeeded => answer_needed_facts(store, subject, address, secret)?,
         Kind.Shipped => shipped_facts(store, subject, address, secret)?,
@@ -269,4 +272,30 @@ pub fn hosted_orders(tenant: str, storefront: Option<str>, public_url: str) -> s
     let .Some(id) = found else { return "" }
     let base: str = if public_url.ends_with("/") { "${public_url}checkout" } else { "$public_url/checkout" }
     "$base/$id/order?open="
+}
+
+@derive(sql.Row)
+priv struct GiftRow {
+    currency: str,
+    balance: i64,
+    expires_at: Option<str>,
+    to_name: Option<str>,
+    message: Option<str>,
+    sender: str,
+}
+
+/// A gift card's mail. Sending it sets the card's code, which is the same every time until staff
+/// ask for a new one. A preview sets none.
+priv fn gift_facts(store: str, card: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let row = sql"select a.currency, a.balance, to_json(a.expires_at) #>> '{}' as expires_at, a.to_name, a.message,
+            case when o.id is null or lower(o.email::text) = lower(a.to_email::text) then ''
+                else trim(coalesce(o.billing_address ->> 'first_name', '') || ' ' || coalesce(o.billing_address ->> 'last_name', '')) end as sender
+        from credit_account a left join orders o on o.store_id = a.store_id and o.id = a.order_id
+        where a.store_id = $store and a.id = $card and a.kind = 'gift_card'".query_opt<GiftRow>()?
+    let .Some(r) = row else { return Loaded.Stale }
+    let code: str = if address == "" { "ABCDEFGH23456789" } else { credit.set_code(store, card, secret)? }
+    Loaded.Ready(Facts.GiftCard {
+        code: credit.shown_code(code), currency: r.currency.clone(), amount: r.balance, expires_at: r.expires_at.clone(),
+        to_name: r.to_name.clone(), from: r.sender.clone(), message: r.message.clone(),
+    }, address.clone())
 }
