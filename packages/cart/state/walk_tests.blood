@@ -407,19 +407,13 @@ fn walk_paid(mut w: Walk, at: u64) {
     if model_record(w.server, order) is .Some(i) { w.server.orders[i].status = "confirmed" }
 }
 
-fn walk_page_holds(w: Walk, at: u64) -> bool {
-    let now = model_view(w.server, at)
-    match w.state.server {
-        .Some(held) => held.id == now.id && held.totals == now.totals,
-        .None => false,
-    }
-}
-
 fn walk_other_checkout(mut w: Walk, at: u64) {
     let total: i64 = model_total(model_pairs(w.server.carts[at]), w.server.carts[at].code, w.server.dearer, w.server.carts[at].rate)
     let press = PayPress { shown_total: total }
     let op: Op = .Checkout { cart: w.server.carts[at].id.clone(), version: w.server.carts[at].version, press: press, use_credit: w.server.carts[at].credit }
-    let _ = model_answer(mut w.server, Request { ticket: -1, key: .Some("other-${w.server.next}"), include_pricing: false, op: op })
+    let reply = model_answer(mut w.server, Request { ticket: -1, key: .Some("other-${w.server.next}"), include_pricing: false, op: op })
+    // Not this page's order: nothing is owed to it about the screen of a press.
+    if reply is .Ordered(made) { w.ever.push(made.order.id.clone()) }
 }
 
 /// Someone else: another tab, staff, a price change. The page hears of it, as a `Refresh`.
@@ -487,9 +481,6 @@ fn walk_elsewhere(mut w: Walk, mut t: std.Tape) {
         },
         23 => {
             // Another tab presses "Checkout": the order is at what that tab saw.
-            // Only at the amounts this page holds. At others the machine still opens payment
-            // for another sum than the button said: open with the lead.
-            if !walk_page_holds(w, at) { return }
             walk_other_checkout(mut w, at)
             // With or without a word to this page, which looks again before it rests.
             w.orphan = true
@@ -566,6 +557,21 @@ fn walk_tick(mut w: Walk, by: i64) {
 test "no press is lost or done twice and no total is invented, on a bad network" {
     for seed in 1u64..WALKS + 1 {
         let fault: str = walk(seed, false, 60)
+        assert fault == ""
+    }
+}
+
+test "the page holds to the button's sum also when the server does not compare" {
+    for seed in 1u64..WALKS + 1 {
+        let fault: str = walk(seed, true, 60, true)
+        assert fault == ""
+    }
+}
+
+/// Seeds that found a `paid` reopen showing an older order.
+test "a paid reopen shows the order that was paid, on the walks that found otherwise" {
+    for seed in [754943u64, 905447u64, 960046u64] {
+        let fault: str = walk(seed, true, 60)
         assert fault == ""
     }
 }

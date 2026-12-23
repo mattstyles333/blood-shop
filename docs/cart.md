@@ -184,6 +184,14 @@ An order that comes back `cancelled` (expired, or ended by "Change" elsewhere, a
 for the same key) answers no press: nothing is shown or forgotten, the key is dropped, the cart
 is read and the shopper is asked to press again.
 
+A checkout that answers with an order at another total or amount to pay than the button said
+(another tab ordered, at another price or credit) opens no payment: `total_changed`, and the
+cart read again shows that order as `open_order`, with its own sums, to pay or to change.
+
+A `reopen` that answers `paid` does not say which order: the cart is read and its `placed` is
+shown. Until it names one, `order_lookup` stands at `Place::Placed`, nothing can be pressed and
+the cart is kept.
+
 A checkout without a reply is repeated only within two minutes of the press. Then the cart is
 read: a placed order is shown, anything else ends the press (`check_orders` if the read fails
 too, or the connection goes). A new press on the unchanged cart sends the same key, so a request that did arrive makes one

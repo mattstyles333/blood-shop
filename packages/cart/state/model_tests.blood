@@ -64,6 +64,9 @@ struct ModelServer {
     unsure: i64,
     /// Orders are made with nothing to pay now.
     on_account: bool,
+    /// A server that gives a completed cart's order without comparing the sums sent: what the
+    /// page's own check is proven against.
+    lax: bool = false,
     orders: Vec<ModelOrder> = [],
     /// The account's store credit.
     balance: i64 = 100,
@@ -448,6 +451,8 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
     if server.carts[at].paid || server.carts[at].order.is_some() {
         // An ordinary checkout of the same version gets the same order, under any key.
         if request.op is .Checkout { version, press, .. } && version == server.carts[at].version && press.express.is_none() && model_held(server, at) is .Some(held) && !held.express {
+            // Only at the sums sent; the order stays as it is.
+            if !server.lax && (press.shown_total != held.total || (press.shown_due ?? held.due) != held.due) { return model_problem(409u16, "price_changed") }
             server.keys.push(((request.key ?? "").clone(), request.op.clone(), held.id.clone()))
             return .Ordered(model_order_now(server, held.id))
         }
