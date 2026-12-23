@@ -42,26 +42,20 @@ pub fn need_storefront() -> Storefront needs { kit.Ctx } fails { http.Answered }
 
 priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32u8 } else { c } }
 
-/// Whether two tags are the same, ignoring case; with `primary`, only up to the first `-`.
-priv fn same_tag(a: str, b: str, primary: bool) -> bool {
-    let left: [u8] = a
-    let right: [u8] = b
-    let i: u64 = 0u64
-    while i < left.len && i < right.len && lower(left[i]) == lower(right[i]) {
-        if primary && left[i] == '-' { return true }
-        i += 1u64
-    }
-    let left_ends = i == left.len || (primary && left[i] == '-')
-    let right_ends = i == right.len || (primary && right[i] == '-')
-    i > 0u64 && left_ends && right_ends
-}
-
+/// The offered language for `wanted`: the closest of its chain (`fr-CA`, then `fr`), else one of
+/// the same language (`fr` finds `fr-FR`). Tags are compared as `text.canonical_locale` writes them.
 priv fn matching(wanted: str, offered: Vec<str>) -> Option<str> {
-    for tag in offered {
-        if same_tag(wanted, tag, false) { return .Some(tag.clone()) }
+    let chain = text.locale_chain(wanted)
+    if chain.len() == 0u64 { return .None }
+    for near in chain {
+        for tag in offered {
+            if text.canonical_locale(tag) == .Some(near.clone()) { return text.canonical_locale(tag) }
+        }
     }
+    let language: str = chain[chain.len() - 1u64].clone()
     for tag in offered {
-        if same_tag(wanted, tag, true) { return .Some(tag.clone()) }
+        let own = text.locale_chain(tag)
+        if own.len() > 0u64 && own[own.len() - 1u64] == language { return text.canonical_locale(tag) }
     }
     .None
 }
@@ -152,37 +146,134 @@ pub fn need_locale(asked: Option<str>, cart_locale: Option<str>) -> str needs { 
     chosen
 }
 
-/// The currency of this request in its market (`need_market`, or the storefront's default):
-/// `asked` if the market offers it (422 if not), else the cart's (`cart.currency`) while it is
-/// still offered, else the market's own. It becomes `kit.Ctx.currency()`. A cart whose currency
-/// differs from the answer can no longer be paid in it.
-pub fn need_currency(asked: Option<str>, cart_currency: Option<str>) -> str needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
-    let store = need_store()?
-    let market: Market = match kit.Ctx.market() {
+priv fn offers(store: str, market: Market, code: str) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if code == market.currency { return true }
+    try {
+        sql"select exists (select 1 from market_currency where store_id = $store and market_id = ${market.id} and currency = $code and status = 'active')".scalar<bool>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn market_in_use() -> Market needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    match kit.Ctx.market() {
         .Some(m) => m.clone(),
         .None => need_market(.None, .None)?,
     }
-    let wanted: Option<str> = match asked {
-        .Some(code) => .Some(code.clone()),
-        .None => cart_currency,
-    }
-    let chosen: str = match wanted {
-        .None => market.currency.clone(),
+}
+
+priv fn not_offered_currency() -> http.Answered {
+    kit.invalid([kit.field_error("currency", "unknown", "The market does not offer this currency.")])
+}
+
+/// The currency of this request in its market (`need_market`, or the storefront's default):
+/// `asked` if the market offers it (422 if not), else `cart_currency`, else the market's own. It
+/// becomes `kit.Ctx.currency()`. It never answers with a currency other than the one named: a
+/// `cart_currency` that is no longer offered is 409. A cart uses `need_cart_currency`.
+pub fn need_currency(asked: Option<str>, cart_currency: Option<str>) -> str needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let store = need_store()?
+    let market = market_in_use()?
+    let chosen: str = match asked {
         .Some(code) => {
-            let offered: bool = code == market.currency || (try {
-                sql"select exists (select 1 from market_currency where store_id = $store and market_id = ${market.id} and currency = $code and status = 'active')".scalar<bool>()?
-            } catch {
-                e => fail kit.db_error(e),
-            })
-            if offered {
+            if !offers(store, market, code)? { fail not_offered_currency() }
+            code.clone()
+        },
+        .None => match cart_currency {
+            .Some(code) => {
+                if !offers(store, market, code)? { fail kit.refuse("conflict", "The cart's currency is no longer offered; choose another with carts.update.") }
                 code.clone()
-            } else if asked is .Some(_) {
-                fail kit.invalid([kit.field_error("currency", "unknown", "The market does not offer this currency.")])
-            } else {
-                market.currency.clone()
-            }
+            },
+            .None => market.currency.clone(),
         },
     }
     kit.Ctx.set_currency(chosen)
     chosen
+}
+
+/// A cart's currency, and whether its market still offers it.
+pub struct CartCurrency {
+    pub code: str,
+    /// False: show the cart with the blocker `currency_closed` and refuse its checkout.
+    pub open: bool,
+}
+
+/// A cart's currency: `asked` (the shopper's choice, 422 if the market does not offer it), else the
+/// cart's own, which stays even when it is no longer offered, with `open` false. It becomes
+/// `kit.Ctx.currency()`.
+pub fn need_cart_currency(asked: Option<str>, cart_currency: str) -> CartCurrency needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let store = need_store()?
+    let market = market_in_use()?
+    let found: CartCurrency = match asked {
+        .Some(code) => {
+            if !offers(store, market, code)? { fail not_offered_currency() }
+            CartCurrency { code: code.clone(), open: true }
+        },
+        .None => CartCurrency { code: cart_currency.clone(), open: offers(store, market, cart_currency)? },
+    }
+    kit.Ctx.set_currency(found.code)
+    found
+}
+
+@derive(sql.Row)
+priv struct StorefrontFound {
+    id: str,
+    code: str,
+    name: str,
+    kind: str,
+    status: str,
+    urls: str,
+    locales: str,
+    default_market_id: str,
+}
+
+priv fn listed(json: str) -> Vec<str> {
+    try { std.json.decode<Vec<str>>(json)? } catch { _ => [] }
+}
+
+/// For a secret key, which belongs to no storefront: the rest of the request is on the storefront
+/// of the cart, order or quote (`row_storefront_id`), or on the one the body names (`code`, 422 if
+/// unknown). Its markets, languages and URLs then apply. Call it BEFORE `need_market`; with neither,
+/// `main` stands. A publishable key keeps its own storefront: another `code` is 422.
+///
+/// `need_open` already does this for the row it opens.
+pub fn adopt_storefront(code: Option<str>, row_storefront_id: Option<str>) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let store = need_store()?
+    let who = kit.Ctx.caller()
+    let unknown = kit.invalid([kit.field_error("storefront", "unknown", "No storefront of this key has this code.")])
+    if who.kind != kit.Kind.Secret {
+        if code is .Some(named) {
+            let own: str = match who.storefront {
+                .Some(f) => f.code.clone(),
+                .None => "",
+            }
+            if named != own { fail unknown }
+        }
+        return
+    }
+    let by_id: bool = row_storefront_id is .Some(_)
+    let wanted: str = match row_storefront_id {
+        .Some(id) => id.clone(),
+        .None => match code {
+            .Some(c) => c.clone(),
+            .None => return,
+        },
+    }
+    let row: Option<StorefrontFound> = try {
+        sql"select id, code, name, kind, status, to_json(urls)::text as urls, to_json(locales)::text as locales,
+                coalesce(default_market_id, '') as default_market_id
+            from storefront where store_id = $store and case when ${by_id} then id = ${wanted} else code = ${wanted} end".query_opt<StorefrontFound>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(f) = row else { fail unknown }
+    kit.Ctx.set_storefront(Storefront {
+        id: f.id.clone(),
+        code: f.code.clone(),
+        name: f.name.clone(),
+        kind: storefront_kind_of(f.kind),
+        active: f.status == "active",
+        urls: listed(f.urls),
+        locales: listed(f.locales),
+        default_market_id: if f.default_market_id.len() > 0u64 { .Some(f.default_market_id.clone()) } else { .None },
+    })
 }

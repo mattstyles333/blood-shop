@@ -13,6 +13,7 @@ priv struct MarketRow {
     price_access: str,
     is_default: bool,
     status: str,
+    currencies: kit.Json,
 }
 
 priv fn access_text(a: PriceAccess) -> str {
@@ -20,6 +21,15 @@ priv fn access_text(a: PriceAccess) -> str {
         PriceAccess.Public => "public",
         PriceAccess.SignedIn => "signed_in",
         PriceAccess.ApprovedCompany => "approved_company",
+    }
+}
+
+/// An unknown value shows prices to the fewest.
+priv fn access_of(text: str) -> PriceAccess {
+    match text {
+        "public" => PriceAccess.Public,
+        "signed_in" => PriceAccess.SignedIn,
+        _ => PriceAccess.ApprovedCompany,
     }
 }
 
@@ -39,29 +49,28 @@ priv fn market_of(row: MarketRow) -> Market fails { sql.Error } {
         locale: row.locale.clone(),
         countries,
         tax_inclusive: row.tax_inclusive,
-        price_access: match row.price_access {
-            "signed_in" => PriceAccess.SignedIn,
-            "approved_company" => PriceAccess.ApprovedCompany,
-            "public" => PriceAccess.Public,
-            // An unknown value shows prices to the fewest.
-            _ => PriceAccess.ApprovedCompany,
-        },
+        price_access: access_of(row.price_access),
         is_default: row.is_default,
         status: if row.status == "disabled" { MarketStatus.Disabled } else { MarketStatus.Active },
+        currencies: try { std.json.decode<Vec<MarketCurrency>>(row.currencies.text)? } catch { _ => fail sql.Error.Decode },
     }
 }
 
 /// Up to `limit` markets whose code sorts after `after`.
 pub fn markets_after(store: str, after: str, limit: u64) -> Vec<Market> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status from market where store_id = $store and code > $after order by code limit $take".query_as<MarketRow>()?
+    let rows = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status,
+        (select coalesce(json_agg(json_build_object('currency', c.currency, 'rate', trim_scale(c.rate)::text, 'round_to', c.round_to, 'ending', c.ending, 'status', c.status) order by c.currency), '[]') from market_currency c where c.store_id = market.store_id and c.market_id = market.id)::text as currencies
+        from market where store_id = $store and code > $after order by code limit $take".query_as<MarketRow>()?
     let out: Vec<Market> = []
     for row in rows { out.push(market_of(row)?) }
     out
 }
 
 pub fn find_market(store: str, code: str) -> Option<Market> needs { sql.Db } fails { sql.Error } {
-    let row = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status from market where store_id = $store and code = $code".query_opt<MarketRow>()?
+    let row = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status,
+        (select coalesce(json_agg(json_build_object('currency', c.currency, 'rate', trim_scale(c.rate)::text, 'round_to', c.round_to, 'ending', c.ending, 'status', c.status) order by c.currency), '[]') from market_currency c where c.store_id = market.store_id and c.market_id = market.id)::text as currencies
+        from market where store_id = $store and code = $code".query_opt<MarketRow>()?
     match row {
         .Some(r) => .Some(market_of(r)?),
         .None => .None,
@@ -70,33 +79,76 @@ pub fn find_market(store: str, code: str) -> Option<Market> needs { sql.Db } fai
 
 /// Writes the whole market; the same call twice leaves the same row.
 pub fn upsert_market(store: str, code: str, m: MarketInput) needs { sql.Db } fails { sql.Error } {
-    // One market write per store at a time: two new defaults would otherwise deadlock.
-    let _ = sql"select id from store where id = $store for no key update".scalar_opt<str>()?
+    // Two new defaults would otherwise deadlock.
+    lock_store(store)?
+    let was_default = sql"select is_default from market where store_id = $store and code = $code".scalar_opt<bool>()?
+    let added = was_default == .None
+    let made_default = m.is_default && was_default != .Some(true)
     if m.is_default {
         let _ = sql"update market set is_default = false where store_id = $store and code <> $code and is_default".exec()?
     }
     let countries = std.json.encode(m.countries)
     let access = access_text(m.price_access)
     let status = status_text(m.status)
+    let locale: str = text.canonical_locale(m.locale) ?? m.locale.clone()
     let _ = sql"insert into market (store_id, code, name, currency, locale, countries, tax_inclusive, price_access, is_default, status)
-        values ($store, $code, ${m.name}, ${m.currency}, ${m.locale}, array(select jsonb_array_elements_text(${countries}::jsonb)), ${m.tax_inclusive}, $access, ${m.is_default}, $status)
+        values ($store, $code, ${m.name}, ${m.currency}, $locale, array(select jsonb_array_elements_text(${countries}::jsonb)), ${m.tax_inclusive}, $access, ${m.is_default}, $status)
         on conflict (store_id, code) do update set name = excluded.name, currency = excluded.currency, locale = excluded.locale,
             countries = excluded.countries, tax_inclusive = excluded.tax_inclusive, price_access = excluded.price_access,
             is_default = excluded.is_default, status = excluded.status".exec()?
-    list_on_only_storefront(store, code, m.is_default)?
+    save_currencies(store, code, m.currencies)?
+    list_on_only_storefront(store, code, added, made_default)?
 }
 
-/// A store with one storefront lists every market on it; its first market, and a new default,
-/// become the storefront's default. With more storefronts, each one names its own markets.
-priv fn list_on_only_storefront(store: str, code: str, is_default: bool) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"insert into storefront_market (store_id, storefront_id, market_id, position)
-        select m.store_id, f.id, m.id, (select coalesce(max(position), 0) + 1 from storefront_market where store_id = $store and storefront_id = f.id)
-        from market m join storefront f on f.store_id = m.store_id
-        where m.store_id = $store and m.code = $code and (select count(*) from storefront where store_id = $store) = 1
-        on conflict do nothing".exec()?
+/// The further currencies of a market, replaced as one list. `rate_at` moves only with the rate.
+priv fn save_currencies(store: str, code: str, currencies: Vec<MarketCurrency>) needs { sql.Db } fails { sql.Error } {
+    let listed = kit.json(std.json.encode(currencies))
+    let _ = sql"delete from market_currency c using market m
+        where m.store_id = $store and m.code = $code and c.store_id = $store and c.market_id = m.id
+            and c.currency not in (select x->>'currency' from jsonb_array_elements(${listed}::jsonb) x)".exec()?
+    let _ = sql"insert into market_currency (store_id, market_id, currency, rate, round_to, ending, status)
+        select m.store_id, m.id, x.currency, x.rate::numeric, x.round_to, x.ending, x.status
+        from market m, jsonb_to_recordset(${listed}::jsonb) as x(currency text, rate text, round_to integer, ending integer, status text)
+        where m.store_id = $store and m.code = $code
+        on conflict (store_id, market_id, currency) do update set rate = excluded.rate, round_to = excluded.round_to,
+            ending = excluded.ending, status = excluded.status,
+            rate_at = case when market_currency.rate = excluded.rate then market_currency.rate_at else now() end".exec()?
+}
+
+/// A store with one storefront lists each NEW market on it. Its default moves only when it has none
+/// or `is_default` turned true, and only to an open market it lists. So a repeated `PUT` never undoes
+/// what a storefront `PUT` chose. With more storefronts, each one names its own markets.
+priv fn list_on_only_storefront(store: str, code: str, added: bool, made_default: bool) needs { sql.Db } fails { sql.Error } {
+    if added {
+        let _ = sql"insert into storefront_market (store_id, storefront_id, market_id, position)
+            select m.store_id, f.id, m.id, (select coalesce(max(position), 0) + 1 from storefront_market where store_id = $store and storefront_id = f.id)
+            from market m join storefront f on f.store_id = m.store_id
+            where m.store_id = $store and m.code = $code and (select count(*) from storefront where store_id = $store) = 1
+            on conflict do nothing".exec()?
+    }
     let _ = sql"update storefront f set default_market_id = m.id from market m
-        where f.store_id = $store and m.store_id = $store and m.code = $code and (f.default_market_id is null or ${is_default})
+        where f.store_id = $store and m.store_id = $store and m.code = $code and m.status = 'active'
+            and (f.default_market_id is null or ${made_default})
+            and exists (select 1 from storefront_market sm where sm.store_id = f.store_id and sm.storefront_id = f.id and sm.market_id = m.id)
             and (select count(*) from storefront where store_id = $store) = 1".exec()?
+}
+
+/// The codes of the active storefronts whose default market is open.
+pub fn open_storefronts(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"select coalesce(json_agg(f.code order by f.code), '[]')::text from storefront f
+        join market m on m.store_id = f.store_id and m.id = f.default_market_id and m.status = 'active'
+        where f.store_id = $store and f.status = 'active'".scalar<str>()?
+    try { std.json.decode<Vec<str>>(all)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// The codes of the storefronts whose default or only market this is.
+pub fn storefronts_needing(store: str, code: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"select coalesce(json_agg(f.code order by f.code), '[]')::text from storefront f
+        join market m on m.store_id = f.store_id and m.code = $code
+        join storefront_market sm on sm.store_id = f.store_id and sm.storefront_id = f.id and sm.market_id = m.id
+        where f.store_id = $store and (f.default_market_id = m.id
+            or not exists (select 1 from storefront_market o where o.store_id = f.store_id and o.storefront_id = f.id and o.market_id <> m.id))".scalar<str>()?
+    try { std.json.decode<Vec<str>>(all)? } catch { _ => fail sql.Error.Decode }
 }
 
 /// Whether a market was there to remove.
@@ -105,41 +157,101 @@ pub fn delete_market(store: str, code: str) -> bool needs { sql.Db } fails { sql
     gone > 0
 }
 
+/// One write of the store's markets, storefronts or settings at a time.
+pub fn lock_store(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select id from store where id = $store for no key update".scalar_opt<str>()?
+}
+
 @derive(sql.Row)
 priv struct StoreRow {
     name: str,
     settings: kit.Json,
 }
 
-/// The part of `store.settings` this domain owns; other keys are left alone.
-@derive(std.Json)
-priv struct Stored {
-    contact: Contact = Contact {},
-    policies: Vec<Policy> = [],
-    brand: kit.Json = kit.Json { text: "{}" },
-    checkout: kit.Json = kit.Json { text: "{}" },
+/// Each part of `store.settings` is read on its own, so one that no longer fits its shape takes
+/// its default and leaves the others.
+priv fn contact_of(text: str) -> cart.types.Contact {
+    try { std.json.decode<cart.types.Contact>(text)? } catch { _ => cart.types.Contact {} }
+}
+
+priv fn policies_of(text: str) -> Vec<cart.types.Policy> {
+    try { std.json.decode<Vec<cart.types.Policy>>(text)? } catch { _ => [] }
+}
+
+priv fn brand_of(text: str) -> BrandSettings {
+    try { std.json.decode<BrandSettings>(text)? } catch { _ => BrandSettings {} }
+}
+
+@derive(sql.Row)
+priv struct SettingsRow {
+    name: str,
+    timezone: str,
+    contact: str,
+    policies: str,
+    brand: str,
+    checkout: str,
 }
 
 pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sql.Error } {
-    let row = sql"select name, settings::text as settings from store where id = $store".query_opt<StoreRow>()?
+    let row = sql"select name, coalesce(settings->>'timezone', 'UTC') as timezone,
+            coalesce(settings->'contact', '{}')::text as contact, coalesce(settings->'policies', '[]')::text as policies,
+            coalesce(settings->'brand', '{}')::text as brand, coalesce(settings->'checkout', '{}')::text as checkout
+        from store where id = $store".query_opt<SettingsRow>()?
     let .Some(r) = row else { return .None }
-    let held: Stored = try { std.json.decode<Stored>(r.settings.text)? } catch { _ => fail sql.Error.Decode }
     .Some(Settings {
         name: r.name.clone(),
-        contact: held.contact,
-        policies: held.policies,
-        brand: held.brand,
-        checkout: held.checkout,
+        timezone: r.timezone.clone(),
+        contact: contact_of(r.contact),
+        policies: policies_of(r.policies),
+        brand: brand_of(r.brand),
+        checkout: kit.json(r.checkout),
     })
+}
+
+/// The keys of `store.settings` this domain writes; `timezone` only when sent.
+@derive(std.Json)
+priv struct Stored {
+    contact: cart.types.Contact,
+    policies: Vec<cart.types.Policy>,
+    brand: BrandSettings,
+    checkout: kit.Json,
 }
 
 pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { sql.Error } {
     let held = Stored {
         contact: input.contact.clone(),
         policies: input.policies.clone(),
-        brand: input.brand.clone() ?? kit.empty_object(),
+        brand: input.brand.clone() ?? BrandSettings {},
         checkout: input.checkout.clone() ?? kit.empty_object(),
     }
     let settings = kit.json(std.json.encode(held))
-    let _ = sql"update store set name = ${input.name}, settings = settings || ${settings}::jsonb where id = $store".exec()?
+    let zone: str = (input.timezone ?? "").clone()
+    // The only storefront goes by the store's name until it is given its own.
+    let _ = sql"update storefront f set name = ${input.name} from store s
+        where s.id = $store and f.store_id = s.id and f.name in (s.name, s.handle)
+            and (select count(*) from storefront where store_id = $store) = 1".exec()?
+    let _ = sql"update store set name = ${input.name}, settings = settings || jsonb_strip_nulls(${settings}::jsonb)
+            || case when $zone = '' then '{}'::jsonb else jsonb_build_object('timezone', ${zone}::text) end
+        where id = $store".exec()?
+}
+
+/// Whether Postgres knows the time zone by this name.
+pub fn known_timezone(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from pg_timezone_names where name = $name and name not like 'posix%' and name not in ('localtime', 'Factory'))".scalar<bool>()?
+}
+
+/// Every origin of the store's storefronts.
+pub fn store_origins(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"select coalesce(json_agg(u), '[]')::text from storefront f, unnest(f.urls) u where f.store_id = $store".scalar<str>()?
+    try { std.json.decode<Vec<str>>(all)? } catch { _ => fail sql.Error.Decode }
+}
+
+pub fn store_brand(store: str) -> BrandSettings needs { sql.Db } fails { sql.Error } {
+    let held = sql"select coalesce(settings->'brand', '{}')::text from store where id = $store".scalar<str>()?
+    brand_of(held)
+}
+
+pub fn market_codes(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"select coalesce(json_agg(code), '[]')::text from market where store_id = $store".scalar<str>()?
+    try { std.json.decode<Vec<str>>(all)? } catch { _ => fail sql.Error.Decode }
 }

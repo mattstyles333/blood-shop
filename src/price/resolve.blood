@@ -2,7 +2,8 @@
 /// other domain reads `price` or `config_price`.
 namespace price
 
-/// The context of this request. Call `kit.need_market` and then `kit.need_currency` first.
+/// The context of this request. Call `kit.need_market`, `kit.need_locale` and then
+/// `kit.need_currency` first.
 /// `need_market` already sets the market's own currency, so leaving `need_currency` out is not
 /// noticed: the caller's choice of currency is then ignored.
 pub fn context() -> Context needs { kit.Ctx } fails { http.Answered } {
@@ -22,6 +23,7 @@ pub fn context() -> Context needs { kit.Ctx } fails { http.Answered } {
         tax_inclusive: market.tax_inclusive,
         sees: may_see(market.price_access, caller.customer_id.is_some(), company.is_some()),
         company,
+        locale: kit.Ctx.locale(),
         now: caller.now.clone(),
     }
 }
@@ -56,7 +58,7 @@ pub fn rows(ctx: Context, wanted: Vec<Wanted>) -> Vec<kit.Price> needs { sql.Db 
     try {
         let lists = price_lists(source, money)?
         for found in engine.price_lines(lists.view_of(), engine.PriceAccess.Public, shopper(), items.view_of())? {
-            out.push(wire_price(found, ctx.currency, ctx.tax_inclusive))
+            out.push(wire_price(found, ctx.currency, ctx.locale, ctx.tax_inclusive))
         }
     } catch {
         _ => fail sql.Error.Decode,
@@ -79,12 +81,12 @@ pub fn products(ctx: Context, product_ids: Vec<str>) -> Vec<kit.Price> needs { s
         match slots.lookup(id) {
             .Some(i) => {
                 let row = held[i].clone()
-                let unit: Option<kit.Money> = match row.amount {
-                    .Some(a) => .Some(kit.money(a, ctx.currency)),
+                let unit: Option<cart.types.Money> = match row.amount {
+                    .Some(a) => .Some(kit.money(a, ctx.currency, ctx.locale)),
                     .None => .None,
                 }
-                let compare: Option<kit.Money> = match row.compare_at {
-                    .Some(a) => .Some(kit.money(a, ctx.currency)),
+                let compare: Option<cart.types.Money> = match row.compare_at {
+                    .Some(a) => .Some(kit.money(a, ctx.currency, ctx.locale)),
                     .None => .None,
                 }
                 let price = bare_price(listed_status(row.status), ctx.tax_inclusive)

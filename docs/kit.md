@@ -144,8 +144,8 @@ server: a test that touches a database, network or clock is never cached.
 ```blood
 namespace note
 
-pub fn note_faults(input: NoteInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn note_faults(input: NoteInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if input.text.len() == 0u64 { faults.push(kit.field_error("text", "required", "Write something.")) }
     faults
 }
@@ -172,14 +172,17 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_store()` | the store every query filters by | 401 |
 | `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
 | `kit.need_customer()` | customer ID | 401 `sign_in_required` |
+| `kit.signed_in()` | `Option<kit.SignedIn>`: proof of a signed-in customer (`who.id()`), for what a cart or order token must not do, such as spending credit | |
 | `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
-| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
+| `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404, 401, 403 |
 | `kit.open_to(..)`, the same arguments | the same as a `bool` | |
-| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404 |
+| `kit.need_holder(kit.Holder.Cart, row.id)` | nothing, where only the holder token may pass. Read the row first: a raw path value (`/v1/carts/abc`) must give 404, not 500 | 404, 401, 403 |
 | `kit.holds(kit.Holder.Order, id)` | `bool` | |
 | `kit.holder_token(kit.Holder.Cart, id)` | the token to return, the same every time | |
 | `kit.need_market(market_parameter, cart_market_id)` | `kit.Market` of this storefront | 422, 409 |
-| `kit.need_currency(currency_parameter, cart_currency)` | the currency, `str` | 422 |
+| `kit.need_currency(currency_parameter, cart_currency)` | the currency, `str`, never another than the one named; not for a cart | 422, 409 |
+| `kit.need_cart_currency(currency_parameter, cart.currency)` | `kit.CartCurrency { code, open }` | 422 |
+| `kit.adopt_storefront(body_storefront, row_storefront_id)` | nothing: a secret key takes that storefront | 422 |
 | `kit.need_locale(body_locale, cart_locale)` | the language of a resource that keeps its own | |
 | `kit.need_storefront()` | `kit.Storefront` | 401 |
 | `kit.Ctx.storefront()` | `Option<kit.Storefront>`; none without a key | |
@@ -187,7 +190,7 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.Ctx.currency()` | `Option<str>`: none until `need_market` or `need_currency` | |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, storefront, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
-| `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
+| `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
   same.
@@ -233,11 +236,30 @@ ID, method, operation, status, time and store, never a path, header or body.
 - **Market:** `need_market` offers only the storefront's markets. A cart's own market comes back even
   when it has been switched off or taken off, with `open` false: show the cart with the blocker
   `market_closed` and refuse its checkout.
-- **Currency:** the asked one if the market offers it, else the cart's while it is still offered,
-  else the market's own. When it differs from `cart.currency`, the cart cannot be paid in that one.
+- **Asking again:** `need_market` keeps the currency already chosen when asked again for the same
+  market. `adopt_storefront` forgets the market and currency chosen so far when it moves to another
+  storefront, so call it first.
+- **Currency:** the asked one if the market offers it, else the market's own. A cart keeps its own:
+  `need_cart_currency` gives it even when the market no longer offers it, with `open` false: show the
+  cart with the blocker `currency_closed` and refuse its checkout. It changes only when the shopper
+  chooses.
 - **Carts:** `need_open` and `need_holder` open no cart of another storefront to a publishable key
   (404). A cart of a company opens only to a member acting for that company: with its token alone,
-  401 `sign_in_required`. So pass the cart's `company_id`, always.
+  `holds` is false and `need_open` and `need_holder` answer 401 `sign_in_required`. So pass the
+  cart's `company_id`, always.
+- **Orders and quotes** open with any storefront's key, to read. A `POST` named in `OWN_STOREFRONT`
+  (pay, cancel, accept, decline) needs a key of the row's
+  own storefront: `need_open` and `need_holder` answer 403 `forbidden` naming it. `open_to` and
+  `holds` do not, so an operation that changes something uses `need_open`. Every `POST` under
+  those two paths is named in `src/kit/access.blood`, in `OWN_STOREFRONT` or `ANY_STOREFRONT`; the
+  server does not start, and `tools/generate.sh` fails, while one is in neither.
+- **A secret key** belongs to no storefront and starts on `main`. `need_open` moves it to the row's.
+  Where a body names one, or an admin operation reads a row without `need_open`, call
+  `adopt_storefront` before `need_market`.
+- **`need_open` decides who may see the resource, not who may see prices.** That is the market's
+  `price_access` and the caller's session.
+- **Caches:** a reply to a request with a session or a holder token, or in a market that gates
+  prices, carries `Cache-Control: private, no-store` by itself.
 
 A storefront read:
 
@@ -259,13 +281,36 @@ A cart write (the row is read by store first, with the columns named here):
     let found = try { read_cart(store, id)? } catch { e => fail kit.db_error(e) }
     let .Some(cart) = found else { fail kit.not_found() }
     kit.need_open(kit.Holder.Cart, .Some(cart.id.clone()), cart.customer_id.clone(), cart.company_id.clone())?
-    let done = kit.replay()
-    let market = kit.need_market(.None, .Some(cart.market_id.clone()))?
-    if !market.open { fail kit.refuse("conflict", "The cart's market has closed.") }
-    let currency = kit.need_currency(input.currency, .Some(cart.currency.clone()))?
-    let locale = kit.need_locale(input.locale, .Some(cart.locale.clone()))
-    if done == .None { save(store, cart.id, currency, locale)? }
+    // A repeat is answered from what the first call did, before anything can refuse it.
+    if kit.replay() == .None {
+        // A closed market or currency does not refuse a change: it is the way out of one.
+        let market = kit.need_market(input.market, .Some(cart.market_id.clone()))?
+        let money = kit.need_cart_currency(input.currency, cart.currency.clone())?
+        // The shopper moved to ANOTHER market, which does not have the cart's currency. A client that
+        // sends the current market again, with a note, has not moved.
+        let currency: str = if !money.open && market.id != cart.market_id { kit.need_currency(.Some(market.currency), .None)? } else { money.code.clone() }
+        let locale = kit.need_locale(input.locale, .Some(cart.locale.clone()))
+        save(store, cart.id, market.id, currency, locale)?
+    }
     kit.Ctx.made(cart.id)
+```
+
+Only checkout refuses a closed one, again after `need_open` and `replay`:
+
+```blood
+    let market = kit.need_market(.None, .Some(cart.market_id.clone()))?
+    if !market.open { fail kit.refuse("conflict", "The cart's market has closed: choose another.") }
+    let money = kit.need_cart_currency(.None, cart.currency.clone())?
+    if !money.open { fail kit.refuse("conflict", "The cart's currency is no longer offered: choose another.") }
+```
+
+A secret key that names the storefront in the body:
+
+```blood
+    let store = kit.need_scope("write")?
+    kit.adopt_storefront(input.storefront, .None)?
+    let front = kit.need_storefront()?
+    let market = kit.need_market(input.market, .None)?
 ```
 
 A company cart: `need_open` above already asks for a member acting for the cart's company. A change
@@ -340,13 +385,14 @@ priv fn lease_refund(tx: u64, store: str, id: str) -> Result<i64, http.Answered>
     let key = kit.need_key()?
     let id: str = match kit.replay() {
         .Some(made) => made.clone(),
-        .None => kit.tx { tx => try start_refund(tx, store, payment, amount, key) }?,
+        .None => kit.tx { tx => start_refund(tx, store, payment, amount, key) }?,
     }
     // The kit's key guards our own rows, never the provider; the domain that calls a provider owns
     // the rule for sending again. Only the holder of the lease calls it.
-    let leased = kit.tx { tx => try lease_refund(tx, store, id) }?
+    let leased = kit.tx { tx => lease_refund(tx, store, id) }?
     if leased == 1i64 {
-        // Call the provider here (no transaction is open), then record the result in a `kit.tx`.
+        // Call the domain's one provider function here (no transaction is open): it looks up
+        // before it sends again, and records the result only while this lease is still its own.
     }
     read_refund(store, id)?
 ```
@@ -457,7 +503,10 @@ It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they ca
 Each server has four senders, each on its own thread and connections, and one send in flight per
 endpoint, so a slow receiver holds up only its own queue (while at most three are slow at once on
 a server). After an unanswered send the whole endpoint is left alone for 1, 5, 30, 120, then 720
-minutes; a delivery counts an attempt only when it is sent, and is `failed` after six.
+minutes; a delivery counts an attempt when a sender takes it to send, also one given back unsent
+at shutdown, and is `failed` after six. A delivery still waiting after three days is `failed` too
+(within ten minutes if it was never sent; one being retried, at its next failure or within about
+four days), so a dead endpoint's queue does not grow without limit.
 
 What a receiver is told:
 
@@ -465,6 +514,7 @@ What a receiver is told:
   answer within 10 s delivers; anything else, a redirect included, is retried.
 - **At least once, in no order.** Drop an `id` you have already handled, and read the resource
   again rather than trust the order of arrival.
+- A body has no `seq`: an event may not have its number yet when it is sent.
 - **Check the signature** `Bloodshop-Signature: t=<unix seconds>,v1=<hex>`: the HMAC-SHA256 of
   `<t>.<raw body>`, the bytes as received and not re-encoded, keyed with the whole `whsec_…`
   string. Compare in constant time and refuse a `t` more than 5 minutes old.
@@ -472,14 +522,16 @@ What a receiver is told:
   with the new one. Every such call makes another.
 - A changed address applies to what is already queued.
 - **Nothing is queued for an endpoint while it is disabled**, so what happens then is never sent;
-  what was queued before waits and is sent when it is enabled. A changed address, status or secret
-  ends the backoff.
+  what was queued before waits, for three days at most, and is sent when it is enabled.
+- Every `PUT`, an unchanged one too, ends the backoff: send one when a receiver is repaired.
 - With `WEBHOOKS_ENABLED` turned off nothing is queued or sent; what was queued waits and is sent
-  when it is on again. What happened in between is never queued.
-- **To catch up**, page `GET /v1/admin/events?after=<last seq handled>`: it has every event,
-  whatever webhooks did.
-- `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait
-  and failed. Finished deliveries are dropped after 30 days.
+  when it is on again, unless it is three days old by then. What happened in between is never
+  queued.
+- **To catch up**, keep the highest `seq` you have read from `GET /v1/admin/events` (not from
+  webhooks) and page `?after=<that>`, dropping the `id`s already handled: the log has every
+  event, whatever webhooks did.
+- `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait,
+  failed and, of those, `expired` by age. Finished deliveries are dropped after 30 days.
 - `DELETE` removes the queue in batches. If it does not finish, send it again.
 
 **Through the proxy** a host that is not in `EGRESS_HOSTS` is answered 403, and counts as a failed
@@ -590,7 +642,11 @@ validate, so check the value in `logic`.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
-- Money: `kit.money(1999, "GBP")`, or `kit.money_of(engine_money)`.
+- Money: `kit.money(1999, "GBP", locale)`, or `kit.money_of(engine_money, locale)`, with the shopper's
+  language. The text is `engine.money_display`, from CLDR (`node tools/money.mjs` rewrites its data).
+- Times: an admin reply or event is UTC, `to_jsonb(col) #>> '{}'`. A storefront reply carries the
+  shop's own offset: `shop_time(col, ${zone})` in the query, with `let zone = kit.Ctx.zone()`. It
+  gives `2026-07-01T15:04:00+01:00` and null for null.
 - A `jsonb` column or free-form field: `kit.Json`; select `col::text`, bind `${value}::jsonb`.
 - Lists: `kit.List<T>` with `kit.page_limit`, `kit.cursor_key` and `kit.page`, as above. Query
   `size + 1` rows ordered by the cursor's key.
@@ -598,8 +654,8 @@ validate, so check the value in `logic`.
 
 ## Prices
 
-Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_market` and
-`kit.need_currency` first, then:
+Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_market`,
+`kit.need_locale` and `kit.need_currency` first, then:
 
 ```blood
 let ctx = price.context()?                       // this request: market, currency, company, time
@@ -711,6 +767,33 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
 
+The configurator engine speaks English, and it also runs in the shopper's browser, so its own
+messages are translated inside it: pass every `problems[].message` and `summary[].value` of a
+`Configuration` through `engine.words.say(locale, message)`, on the server after laying the overlay
+over the document. Its messages come back translated (numbers with the language's decimal mark),
+everything staff wrote comes back as it is.
+
+## Names that changed with the `engine` and `cart` packages
+
+For a branch written before them. After merging `main`, run
+
+```sh
+git grep -lE 'kit\.(FieldError|Problem)\b' -- '*.blood' | xargs -r sed -i -E 's/\bkit\.FieldError\b/engine.ProblemField/g; s/\bkit\.Problem\b/cart.types.Problem/g'
+```
+
+then `blood check`, which finds the rest.
+
+| Old | New |
+|---|---|
+| `kit.FieldError` | `engine.ProblemField` (`kit.field_error` is unchanged) |
+| `kit.Problem` | `cart.types.Problem` |
+| `kit.money(amount, currency)` | `kit.money(amount, currency, locale)`; `kit.money_of(m, locale)` |
+| the `locale` to pass | the shopper's: what `kit.need_locale(asked, cart_locale)` settled (or `kit.Ctx.locale()`), never the market's own `locale` |
+| a time in a storefront reply | `shop_time(col, ${zone})`, `let zone = kit.Ctx.zone()`; admin replies and events stay UTC |
+| `kit.adopt_store(id)` | the same call; it now `needs { sql.Db }` and may fail `sql.Error` |
+| `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
+| `src/engine/…` | `packages/engine/src/…` |
+
 ## Traps
 
 - **A panic or failed overflow check in a handler stops the whole process.** Postgres rolls the
@@ -750,7 +833,7 @@ kit.Ctx.made(id)                                       // in the transaction tha
 - In an `own_tx` operation, `kit.tx` refuses before its body when `replay()` was not asked. A success
   that recorded nothing is answered `internal` and **keeps the key** for 24 hours (repeats get
   `idempotency_in_flight`), because what it wrote cannot be taken back. So does a refusal after a
-  `kit.tx` committed a write and nothing was named.
+  `kit.tx` committed a write or a row lock and nothing was named.
 - **`own_tx`: call `made` in the first `kit.tx` that writes**, which with a provider is the one that
   creates the row, before any provider call. A replay then **resumes** what is unfinished for that
   row.

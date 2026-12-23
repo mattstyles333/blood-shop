@@ -16,8 +16,8 @@ priv const MAX_ROWS: u64 = 100000u64
 priv const MAX_COMPANIES: u64 = 1000u64
 
 /// Faults seen in the body alone.
-pub fn list_faults(code: str, input: PriceListInput) -> Vec<kit.FieldError> {
-    let out: Vec<kit.FieldError> = []
+pub fn list_faults(code: str, input: PriceListInput) -> Vec<engine.ProblemField> {
+    let out: Vec<engine.ProblemField> = []
     if code.len() == 0u64 || code.len() > 100u64 { out.push(kit.field_error("code", "invalid", "Use 1 to 100 characters.")) }
     if input.name.len() == 0u64 { out.push(kit.field_error("name", "required", "Give the list a name.")) }
     if input.priority < -1000000 || input.priority > 1000000 { out.push(kit.field_error("priority", "invalid", "Use -1000000 to 1000000.")) }
@@ -61,7 +61,7 @@ pub fn list_faults(code: str, input: PriceListInput) -> Vec<kit.FieldError> {
     out
 }
 
-priv fn check_amount(mut out: Vec<kit.FieldError>, at: str, amount: Option<i64>, on_request: bool) {
+priv fn check_amount(mut out: Vec<engine.ProblemField>, at: str, amount: Option<i64>, on_request: bool) {
     match amount {
         .Some(a) => {
             if on_request { out.push(kit.field_error("$at.amount", "invalid", "A row on request has no amount.")) }
@@ -73,7 +73,7 @@ priv fn check_amount(mut out: Vec<kit.FieldError>, at: str, amount: Option<i64>,
     }
 }
 
-priv fn check_currency(mut out: Vec<kit.FieldError>, at: str, currency: Option<str>) {
+priv fn check_currency(mut out: Vec<engine.ProblemField>, at: str, currency: Option<str>) {
     if currency is .Some(c) && c.len() != 3u64 {
         out.push(kit.field_error("$at.currency", "invalid", "Use an ISO 4217 code."))
     }
@@ -129,7 +129,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             lock_prices(store)?
             let unknown = unknown_names(store, input)?
             if unknown.len() > 0u64 {
-                let fields: Vec<kit.FieldError> = []
+                let fields: Vec<engine.ProblemField> = []
                 for u in unknown { fields.push(kit.field_error(u.path, "invalid", u.message)) }
                 fail kit.invalid(fields)
             }
@@ -140,11 +140,11 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             for r in body.configurator_prices {
                 if !codes.contains(r.configurator) { codes.push(r.configurator.clone()) }
             }
-            let refused: Vec<kit.FieldError> = []
-            let warnings: Vec<kit.FieldError> = []
+            let refused: Vec<engine.ProblemField> = []
+            let warnings: Vec<PriceWarning> = []
             for d in live_documents(store, codes)? {
                 for f in document_faults(d.code, d.doc, body.configurator_prices, own) { refused.push(f.clone()) }
-                for w in unknown_keys(d.code, d.doc, body.configurator_prices) { warnings.push(w.clone()) }
+                for w in unknown_keys(d.code, d.doc, body.configurator_prices) { warnings.push(PriceWarning { path: w.path.clone(), code: w.code.clone(), message: w.message.clone() }) }
             }
             if refused.len() > 0u64 { fail kit.invalid(refused) }
             if write_list(store, code, body)? > 0i64 {
