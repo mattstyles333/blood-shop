@@ -1,0 +1,23 @@
+/// Numbers too large for 64-bit floating point.
+namespace kit
+
+priv fn status_of(body: str) -> u16 {
+    let value: std.json.Value = try { std.json.decode<std.json.Value>(body)? } catch { _ => return 400u16 }
+    let .Some(res) = refused_json_number(body, value) else { return 0u16 }
+    res.status
+}
+
+test "a number beyond floating point is refused wherever it is" {
+    for body in ["1e400", "{\"a\":{\"b\":[1,-1E400]}}", "{\"a\":1e309,\"a\":1}"] {
+        assert finite_number("1e308") && !finite_number("1e400")
+        assert may_overflow(body)
+    }
+    assert status_of("{\"a\":{\"b\":[1,-1E400]}}") == 422u16
+}
+
+test "a long run of digits is looked at, and an ordinary number passes" {
+    let digits: str = ""
+    for _ in 0u64..400u64 { digits.push("9") }
+    assert status_of("{\"a\":${digits}}") == 422u16
+    assert status_of("{\"a\":9223372036854775807,\"b\":1.5e3,\"c\":1e-400,\"d\":\"1e400\"}") == 0u16
+}
