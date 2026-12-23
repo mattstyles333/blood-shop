@@ -208,7 +208,7 @@ export function shop(ctx: Shop) {
     };
     target.remove = gone;
     const hooks = lines ? product(lines, said.say) : basket(declined, said.say);
-    const remove = await wallets(row, from?.payment_methods ?? [], from?.payment_setup ?? [], { api: ctx.api, locale: ctx.locale, shown: due, returnUrl: location.href }, hooks);
+    const remove = await wallets(row, from?.payment_methods ?? [], from?.payment_setup ?? [], { api: ctx.api, locale: ctx.locale, shown: due, due: (lines ? from?.due : from?.totals?.due) ?? undefined, returnUrl: location.href }, hooks);
     const all = () => {
       remove();
       gone();
@@ -271,7 +271,7 @@ export async function hosted(el: HTMLElement) {
     const first = await send("carts.express_quote", {});
     if (!first.ok || first.body.prices_hidden) return none();
     const said = teller(el);
-    const remove = await wallets(form, first.body.payment_methods ?? [], first.body.payment_setup ?? [], { api: location.origin, locale: document.documentElement.lang, shown: first.body.due?.display ?? "", returnUrl: `${page}/order` }, {
+    const remove = await wallets(form, first.body.payment_methods ?? [], first.body.payment_setup ?? [], { api: location.origin, locale: document.documentElement.lang, shown: first.body.due?.display ?? "", due: first.body.due ?? undefined, returnUrl: `${page}/order` }, {
       async quote(address) {
         const reply = await send("carts.express_quote", address);
         if (!reply.ok) throw reply.body ?? { code: "unreached" };
