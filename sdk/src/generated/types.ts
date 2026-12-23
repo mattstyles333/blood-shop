@@ -368,6 +368,11 @@ export interface Store {
    * @example ["configurators"]
    */
   capabilities: string[];
+  /**
+   * Whether the server sends mail. When false no receipt, sign-in code or other mail reaches
+   * anybody, so a page should not say one was sent or offer to send one.
+   */
+  sends_mail: boolean;
 }
 
 export type StorefrontStatus = "active" | "disabled";
