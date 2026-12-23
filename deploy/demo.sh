@@ -17,6 +17,8 @@ revoke() {
 }
 trap revoke EXIT
 
+# The page is served only once it is here.
+docker compose cp ../examples/demo/site/. caddy:/data/demo >/dev/null 2>&1
 docker compose cp ../examples/demo/shop.jsonl caddy:/tmp/shop.jsonl >/dev/null 2>&1
 reply=$(docker compose exec -T caddy wget -qO- --header "Authorization: Bearer $secret" \
     --header 'Content-Type: application/x-ndjson' --post-file /tmp/shop.jsonl \

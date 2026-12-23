@@ -24,7 +24,9 @@ if [ -z "$app" ] || [ "$(settled "$app")" != healthy ]; then
     exit 1
 fi
 
+created=
 if made=$(docker compose run --rm --no-deps -T app store create "$STORE" 2>&1); then
+    created=yes
     echo "$made"
     echo "Publishable key for $STORE (shown once):"
     docker compose run --rm --no-deps -T app keys create "$STORE" --kind publishable
@@ -35,7 +37,14 @@ else
     esac
 fi
 docker compose ps
-[ -z "$demo" ] || ./demo.sh "$STORE"
+# The demo overwrites what has its names, so it goes only into a store made just now.
+if [ -n "$demo" ]; then
+    if [ -n "$created" ]; then
+        ./demo.sh "$STORE"
+    else
+        echo "the store $STORE already exists: no demo was loaded"
+    fi
+fi
 if [ "$stack" = failed ]; then
     echo "started: the server is serving, but another service is not healthy (docker compose ps)" >&2
     report_unhealthy
