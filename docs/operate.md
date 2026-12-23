@@ -185,8 +185,8 @@ must arrive within 3 minutes and pause no longer than 30 seconds; the slowest li
 through in that time is about 0.7 Mbit/s; Caddy refuses a body over 16 MiB.
 
 Downloads of files are sent in pieces, under 32 MB for shoppers and 32 MB for staff, two for one
-client and 16 MB of them together. A file is counted, at its size, once the key or session and the
-file are checked. One not taken whole within 5 minutes is cut off. A download takes no body.
+client address or signed-in shopper and 16 MB of them together, so only one file over 8 MB. A file
+is counted, at its size, once the key or session and the file are checked. One not taken whole within 5 minutes is cut off. A download takes no body.
 
 A database connection keeps its buffers at the largest they have been, so a worker closes its
 connections after a request that moved more than 1 MB; the next one opens them again.
@@ -201,20 +201,26 @@ drops in the middle of a body: its share is freed when the next request takes it
 A client is the last address in `X-Forwarded-For`, an IPv6 one as its /64, believed only with
 `BEHIND_PROXY=1`. Set it only when nothing but the proxy can reach the app's port, as in
 `compose.yaml`. Another proxy in front of Caddy needs Caddy's `trusted_proxies`, or all shoppers
-count as one address. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
+count as one address: with Cloudflare in front, for one, they share 20 sign-in code mails an hour. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
 from the right and takes the first address that is not a trusted proxy. Without it Caddy reads from
 the left, where a client can write anything. In both cases `compose.yaml`'s Caddyfile
 then sends the one address Caddy believes (`header_up X-Forwarded-For {client_ip}`). Keep that line in a Caddyfile of your own: the app reads
-the first `X-Forwarded-For` line, so a proxy that adds a second one lets the client choose.
+the first `X-Forwarded-For` line, so a proxy that adds a second one lets the client choose. A port
+after the address is dropped; everything without a readable address counts as one client.
+
+With `BEHIND_PROXY=0` no limit per client address works: those on uploads, other bodies and
+downloads, and `kit.within` on `kit.Ctx.client()`. Only a secret key's `Shopper-Address` and the
+download limit per signed-in shopper remain. The server logs a `warn` line when it starts so.
 
 The limits on uploads, downloads and other bodies are counted by the proxy's address even for a
 secret key with `Shopper-Address`: they apply before the key is checked. A shop's server that passes
-files through for many shoppers sends or fetches two at a time and retries on 503, or better lets the
-browser upload with the publishable key and the cart's token.
+files through for many shoppers sends two at a time, fetches two at a time (one for files over
+8 MB) and retries on 503, or better lets the browser upload with the publishable key and the cart's
+token.
 
 One 15 MB upload costs about 80 MB while it is handled. Measured with the image's
 `MALLOC_MMAP_THRESHOLD_=1048576` and 8 workers under a 512 MB limit: 40 uploads at once peaked at
-267 MB, and with every budget full at once and 960 small bodies held, at 409 MB.
+171 MB, and with every budget full at once and 960 small bodies held, at 350 MB.
 Without that variable the app passes the limit and is killed.
 
 ## Settings

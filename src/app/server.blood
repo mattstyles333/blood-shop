@@ -427,8 +427,9 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_pr
             }
         }
         let Done { res, store } = move done
-        // An upload, or a file read to be sent.
-        if big_body || (is_download(operation) && res.status == 200u16) { recycle_slot(slots, slot) }
+        // An upload, or a file that may have been read, whatever the answer came to.
+        let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
+        if big_body || read { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         if !is_download(operation) { return answer(move res, id, cors) }
@@ -641,6 +642,9 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
         http.WorkerLimitExceeded { requested, limit } => fail Stop { code: 2u8, message: "WORKERS: $requested is over $limit" },
     }
     defer workers.release()
+    if !config.behind_proxy {
+        std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"no_client_address\",\"message\":\"BEHIND_PROXY is 0: no limit per client address works\"}")
+    }
     let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr: 0u32, port: config.port, max_conns: CONNECTIONS, config: http.Config { max_body: transport_cap(most), idle_ms: REQUEST_MS, read_progress_ms: SILENCE_MS } })? } catch {
         e => fail Stop { code: 1u8, message: "cannot listen on port ${config.port}: $e" },
     }

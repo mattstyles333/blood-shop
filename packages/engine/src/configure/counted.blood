@@ -1,0 +1,50 @@
+/// What an order keeps of a shopper's answers.
+namespace engine.configure
+
+/// The answers in minus cylinder form and without what does not count: steps that are not asked,
+/// fields a preset condition hides and fields of a side not in the job. A cart keeps everything
+/// typed; an order is placed with this, so the workshop reads no ADD on a single vision order.
+/// [[configure]] prices both the same. `prices` are those it is called with: an option with no
+/// price is refused, which can change what is asked after it.
+pub fn counted_answers(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    answers: std.json.Value,
+) -> std.json.Value {
+    let written: std.json.Value = normalize_answers(doc, answers)
+    if !written.is_object() || member_count(written) > MAX_OPTIONS { return written }
+    let checked: Checked = check(doc, limits, facts, prices, written)
+    let object: std.json.ObjectBuilder = std.json.object()
+    for i in 0..member_count(written) {
+        let key: str = member_key(written, i)
+        if !holds(checked.visible, key) { continue }
+        let value: std.json.Value = match written.get_view(key) {
+            .Some(found) => found.to_owned(),
+            .None => std.json.Value.Null,
+        }
+        let out: std.json.Value = match find_step(doc.steps, key) {
+            .Some(at) => if doc.steps[at].kind == .Form && value.is_object() {
+                counted_fields(checked, key, value)
+            } else {
+                value
+            },
+            .None => value,
+        }
+        object.push(key, out)
+    }
+    (move object).finish()
+}
+
+priv fn counted_fields(checked: Checked, step: str, values: std.json.Value) -> std.json.Value {
+    if member_count(values) > MAX_OPTIONS { return values.clone() }
+    let object: std.json.ObjectBuilder = std.json.object()
+    for i in 0..member_count(values) {
+        let key: str = member_key(values, i)
+        if holds(checked.known.off_side, "$step.$key") { continue }
+        let value: std.json.Value = match values.get_view(key) {
+            .Some(found) => found.to_owned(),
+            .None => std.json.Value.Null,
+        }
+        object.push(key, value)
+    }
+    (move object).finish()
+}
