@@ -5373,6 +5373,28 @@ export interface CartPlaced {
   order_token: string;
 }
 
+/** A company cart sent to an admin. */
+export interface CartApproval {
+  /** `requested`, `placed`, `declined` or `withdrawn`. */
+  status: string;
+  note: string | null;
+  /** What the admin said when declining. */
+  message: string | null;
+  /** Who asked: their name, else their email address. */
+  requested_by: string;
+  /** The cart changed since it was asked. */
+  changed: boolean;
+}
+
+/** Where a quote is (contract section 4). */
+export type QuoteState = "requested" | "offered" | "accepted" | "declined" | "expired";
+
+/** The last quote asked from the cart (contract section 20). */
+export interface CartQuote {
+  id: string;
+  status: QuoteState;
+}
+
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */
 export interface Cart {
   id: string;
@@ -5435,6 +5457,9 @@ export interface Cart {
   pricing: Pricing | null;
   /** Set on a completed cart. */
   placed: CartPlaced | null;
+  /** The last request to have an admin order it. */
+  approval: CartApproval | null;
+  quote: CartQuote | null;
   /**
    * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
    * puts it in its shadow root.
@@ -5487,6 +5512,65 @@ export interface CartLinePatch {
   reference?: string | null;
   /** The version the cart was read at. */
   version?: number | null;
+}
+
+/** What `carts.request_approval` takes. */
+export interface ApprovalRequest {
+  /**
+   * A sentence for the admin.
+   * @example "Needed by Friday"
+   */
+  note?: string | null;
+}
+
+/** What `carts.decline_approval` takes. */
+export interface ApprovalDecline {
+  /**
+   * A sentence for the person who asked.
+   * @example "Over this month's budget"
+   */
+  message?: string | null;
+}
+
+/** A request in `me.approvals`. */
+export interface ApprovalSummary {
+  /** @example "apr_06c3w8kqjz0000000000000000" */
+  id: string;
+  /**
+   * Open it with `carts.get` while acting for the company.
+   * @example "cart_06c3w8kqjz0000000000000000"
+   */
+  cart_id: string;
+  /**
+   * `requested`, `placed`, `declined` or `withdrawn`.
+   * @example "requested"
+   */
+  status: string;
+  /**
+   * Who asked.
+   * @example "Sam Buyer"
+   */
+  requested_by: string;
+  note: string | null;
+  /** What the admin said when declining. */
+  message: string | null;
+  /** Whether the cart changed since it was asked. */
+  changed: boolean;
+  /** Units in the cart when asked. */
+  items: number;
+  /** The cart's total when asked, in minor units. */
+  total: number;
+  /** @example "GBP" */
+  currency: string;
+  order_id: string | null;
+  /** @example "2027-01-15T09:30:00+00:00" */
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface ApprovalSummaryList {
+  data: ApprovalSummary[];
+  page: PageInfo;
 }
 
 /** Where an order is (contract section 4). */
@@ -5677,6 +5761,9 @@ export interface Order {
   email: string;
   phone: string | null;
   company: CompanyRef | null;
+  /** On an order that was approved, who asked and who placed it: names, else email addresses. */
+  requested_by: string | null;
+  placed_by: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;
@@ -5820,9 +5907,6 @@ export interface QuoteRequest {
   /** The version the cart was read at. */
   version?: number | null;
 }
-
-/** Where a quote is (contract section 4). */
-export type QuoteState = "requested" | "offered" | "accepted" | "declined" | "expired";
 
 /** The quote view (contract section 19). It has no discounts. */
 export interface Quote {
