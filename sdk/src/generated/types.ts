@@ -5008,9 +5008,10 @@ export interface ExpressQuoteInput {
   link_code?: string | null;
   /**
    * ISO 3166 alpha-2.
+   * Empty: the market's first.
    * @example "GB"
    */
-  country: string;
+  country?: string;
   region?: string | null;
   city?: string | null;
   /** The part the wallet gives is enough. */
@@ -5052,6 +5053,16 @@ export interface ShippingOption {
   selected: boolean;
 }
 
+/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
+export interface PaymentSetup {
+  provider: string;
+  /** `sandbox` or `live`; `test` for the test provider. */
+  mode: string;
+  public_key: string | null;
+  /** Address of the provider's script. */
+  script: string | null;
+}
+
 /** The reply of `carts.express_quote`, which stores nothing (contract section 18). */
 export interface ExpressQuote {
   status: QuoteStatus;
@@ -5069,6 +5080,9 @@ export interface ExpressQuote {
   /** The only figure a wallet sheet shows. */
   due: Money | null;
   currency: string;
+  /** What the page draws its buttons from, also before there is a cart (`lines`). */
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
 }
 
 export interface CartCreate {
@@ -5244,16 +5258,6 @@ export interface OpenOrder {
   express: boolean;
   /** For the holder of the cart, who can pay it with this and nothing else (`orders.pay`). */
   order_token: string | null;
-}
-
-/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
-export interface PaymentSetup {
-  provider: string;
-  /** `sandbox` or `live`; `test` for the test provider. */
-  mode: string;
-  public_key: string | null;
-  /** Address of the provider's script. */
-  script: string | null;
 }
 
 /** Where goods are going. */
