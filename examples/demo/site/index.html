@@ -14,21 +14,39 @@ button{font:inherit;min-height:44px;padding:0 1rem}
 <h1>Demo shop</h1>
 <p>Invented products. Payments are test payments. Try the code <code>WELCOME10</code> in the basket.</p>
 <p id="note" role="status">Loading…</p>
+<button id="again" type="button" hidden>Try again</button>
 <ul id="products"></ul>
 <script type="module">
   const key = new URLSearchParams(location.search).get("key");
   const note = document.getElementById("note");
   const make = (tag, text) => Object.assign(document.createElement(tag), { textContent: text ?? "" });
+  const again = document.getElementById("again");
+  again.onclick = () => location.reload();
+  const failed = (message) => { note.textContent = message; again.hidden = false; };
+  // A browser drops requests when its machine's network changes (Docker starting a container does
+  // that), so a read that got no answer, or a passing server error, is asked again.
+  async function read(path) {
+    for (let tries = 1; ; tries++) {
+      try {
+        const reply = await fetch(path, { headers: { Authorization: `Bearer ${key}` } });
+        if (reply.ok) return await reply.json();
+        if (reply.status < 500 && reply.status !== 429) tries = 4;
+        throw new Error(`The server answered ${reply.status}.`);
+      } catch (error) {
+        if (tries >= 4) throw error;
+        await new Promise((done) => setTimeout(done, tries * 700));
+      }
+    }
+  }
   async function show() {
     const cart = make("script");
     cart.type = "module";
     cart.src = "/cart.js";
     cart.dataset.key = key;
+    cart.onerror = () => failed("The basket could not be loaded.");
     document.head.append(cart);
-    const reply = await fetch("/v1/products?limit=50", { headers: { Authorization: `Bearer ${key}` } });
-    if (!reply.ok) throw new Error(`The server answered ${reply.status}.`);
-    const products = (await reply.json()).data;
-    const details = await Promise.all(products.map(async (p) => (await fetch(`/v1/products/${p.handle}`, { headers: { Authorization: `Bearer ${key}` } })).json()));
+    const products = (await read("/v1/products?limit=50")).data;
+    const details = await Promise.all(products.map((p) => read(`/v1/products/${p.handle}`)));
     for (const [at, product] of products.entries()) {
       const detail = details[at];
       const item = make("li");
@@ -45,9 +63,11 @@ button{font:inherit;min-height:44px;padding:0 1rem}
       item.append(image, make("h2", product.title), make("p", price), add);
       document.getElementById("products").append(item);
     }
-    note.textContent = "";
+    // A basket that failed to load has already said so.
+    if (again.hidden) note.textContent = products.length ? "" : "This shop has no products yet.";
+    if (!products.length) again.hidden = false;
   }
-  if (key) show().catch((error) => { note.textContent = error.message; });
+  if (key) show().catch((error) => failed(`The products could not be loaded. ${error.message}`));
   else note.textContent = "Open this page with ?key=pk_… (deploy/demo.sh prints the address).";
 </script>
 </html>
