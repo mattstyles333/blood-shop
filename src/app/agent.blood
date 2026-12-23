@@ -135,3 +135,35 @@ priv fn checkup_reply(front: str, served: Vec<agent.Served>) -> http.Response ne
     }
     json_text(std.json.encode(agent.checkup(facts, served)))
 }
+
+/// The `doctor` command: the checkup of a shop, run with one of its own secret keys, as lines.
+/// `.None` when no store has the handle or it has no secret key that may read.
+pub fn doctor(config: Config, handle: str, storefront: str) -> Option<Vec<str>> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
+    let pool = open_pool(config, 2u64)?
+    defer pool.close()
+    let routes = routes_of(pool)?
+    provide { sql.pg.Pooled(pool), payment.Counter(payment.Settings {}, payment.new_waiting(), 1u64), mail.LogMailer(false) } {
+        try {
+            let key_id: Option<str> = sql"select k.id from api_key k join store s on s.id = k.store_id
+                where s.handle = $handle and k.kind = 'secret' and k.revoked_at is null and 'read' = any(k.scopes)
+                order by k.created_at limit 1".scalar_opt<str>()?
+            match key_id {
+                .None => .None,
+                .Some(id) => {
+                    provide { Operations.Live(routes.clone(), plans_of(routes), Acting.KeyId { id }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
+                        let served = served_of(kit.Operations.list())
+                        let res = checkup_reply(storefront.clone(), served)
+                        let status: u16 = res.status
+                        let body = reply_body(move res)
+                        if status >= 300u16 { fail Stop { code: 1u8, message: body } }
+                        let checked: agent.FactCheckup = try { std.json.decode<agent.FactCheckup>(body)? } catch { _ => fail Stop { code: 1u8, message: "the checkup could not be read" } }
+                        .Some(agent.doctor_lines(checked))
+                    }
+                },
+            }
+        } catch {
+            Stop { code, message } => fail Stop { code, message },
+            e => fail Stop { code: 1u8, message: "database: $e" },
+        }
+    }
+}

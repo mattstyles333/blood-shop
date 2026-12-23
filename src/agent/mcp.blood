@@ -1,0 +1,239 @@
+/// MCP over Streamable HTTP, stateless (modelcontextprotocol.io, 2026-07-28, and the `initialize`
+/// handshake of 2025-11-25 and earlier). Pure: the tools from the OpenAPI document, and a tool's
+/// arguments split into what an operation takes.
+namespace agent
+
+pub const MCP_MODERN: str = "2026-07-28"
+pub const MCP_LEGACY: [str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"]
+
+/// An operation offered as a tool.
+pub struct ToolOp {
+    pub id: str,
+    pub method: str,
+    pub path: str,
+    pub summary: str,
+    pub params: Vec<str> = [],
+    pub query: Vec<str> = [],
+}
+
+/// The tool arguments that are not a path, query or body field.
+pub struct ToolArgs {
+    pub params: Vec<(str, str)> = [],
+    pub query: Vec<(str, str)> = [],
+    /// The body as JSON; empty for none.
+    pub body: str = "",
+    pub cart_token: str = "",
+    pub order_token: str = "",
+    pub quote_token: str = "",
+    pub customer_token: str = "",
+    pub idempotency_key: Option<str> = .None,
+}
+
+/// The tool's name: the operation ID with dots as underscores (contract section 5).
+pub fn tool_name(id: str) -> str { id.replace(".", "_") }
+
+/// Operations a tool call cannot carry (raw bytes in or out), or that no client calls.
+pub fn is_tool(id: str, path: str) -> bool {
+    id != "store.llms" && id != "files.create" && id != "files.get" && id != "me.file" && id != "imports.create"
+        && !path.starts_with("/v1/webhooks/") && !path.starts_with("/v1/test_payments/")
+}
+
+pub fn member(value: std.json.Value, name: str) -> Option<std.json.Value> {
+    if value is std.json.Value.Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if keys[i] == name { return .Some(values[i].clone()) }
+        }
+    }
+    .None
+}
+
+pub fn text_of(value: std.json.Value, name: str) -> str {
+    match member(value, name) {
+        .Some(std.json.Value.Str { value: text }) => text.clone(),
+        _ => "",
+    }
+}
+
+/// A query or path value as it stands in an address; a list is its items with commas.
+priv fn plain_text(value: std.json.Value) -> str {
+    match value {
+        std.json.Value.Str { value: text } => text.clone(),
+        std.json.Value.List { items } => {
+            let out: str = ""
+            for i in 0u64..items.len() {
+                if out.len() > 0u64 { out.push(",") }
+                out.push(plain_text(items[i].clone()))
+            }
+            out
+        },
+        other => std.json.encode(other),
+    }
+}
+
+pub fn split_args(op: ToolOp, arguments: std.json.Value) -> ToolArgs {
+    let out = ToolArgs {}
+    let body: str = ""
+    if arguments is std.json.Value.Object { keys, values } {
+        for i in 0u64..keys.len() {
+            let name: str = keys[i].clone()
+            let value = values[i].clone()
+            if name == "cart_token" {
+                out.cart_token = plain_text(value)
+            } else if name == "order_token" {
+                out.order_token = plain_text(value)
+            } else if name == "quote_token" {
+                out.quote_token = plain_text(value)
+            } else if name == "customer_token" {
+                out.customer_token = plain_text(value)
+            } else if name == "idempotency_key" {
+                out.idempotency_key = .Some(plain_text(value))
+            } else if op.params.contains(name.clone()) {
+                out.params.push((name, plain_text(value)))
+            } else if op.query.contains(name.clone()) || op.method == "GET" || op.method == "DELETE" {
+                out.query.push((name, plain_text(value)))
+            } else {
+                if body.len() > 0u64 { body.push(",") }
+                body.push("${std.json.encode(name)}:${std.json.encode(value)}")
+            }
+        }
+    }
+    if op.method != "GET" && op.method != "DELETE" { out.body = "{$body}" }
+    out
+}
+
+/// Every `$ref` to a component under `value`, added to `names` once.
+priv fn refs_of(value: std.json.Value, mut names: Vec<str>) {
+    match value {
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                if keys[i] == "$$ref" && values[i] is std.json.Value.Str { value: target } {
+                    let name = target.replace("#/components/schemas/", "")
+                    if !names.contains(name.clone()) { names.push(name) }
+                } else {
+                    refs_of(values[i].clone(), mut names)
+                }
+            }
+        },
+        std.json.Value.List { items } => {
+            for i in 0u64..items.len() { refs_of(items[i].clone(), mut names) }
+        },
+        _ => (),
+    }
+}
+
+priv fn local_refs(value: std.json.Value) -> str {
+    std.json.encode(value).replace("\"#/components/schemas/", "\"#/$$defs/")
+}
+
+priv fn property(mut out: str, mut taken: Vec<str>, name: str, schema: str) {
+    if taken.contains(name.clone()) { return }
+    taken.push(name.clone())
+    if out.len() > 0u64 { out.push(",") }
+    out.push("${std.json.encode(name)}:$schema")
+}
+
+priv fn lower(method: str) -> str {
+    match method {
+        "GET" => "get",
+        "PUT" => "put",
+        "POST" => "post",
+        "PATCH" => "patch",
+        _ => "delete",
+    }
+}
+
+/// The `initialize` versions this server speaks.
+pub fn is_legacy(version: str) -> bool { MCP_LEGACY[0u64] == version || MCP_LEGACY[1u64] == version || MCP_LEGACY[2u64] == version }
+
+/// The arguments of one tool: path and query parameters, the tokens it takes and the body's own
+/// fields, side by side.
+pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
+    let components = member(member(spec, "components") ?? std.json.Value.Null, "schemas") ?? std.json.Value.Null
+    let paths = member(spec, "paths") ?? std.json.Value.Null
+    let item = member(paths, op.path) ?? std.json.Value.Null
+    let operation = member(item, lower(op.method)) ?? std.json.Value.Null
+    let properties: str = ""
+    let taken: Vec<str> = []
+    let required: Vec<str> = []
+    let refs: Vec<str> = []
+    if member(operation, "parameters") is .Some(std.json.Value.List { items }) {
+        for i in 0u64..items.len() {
+            let parameter = items[i].clone()
+            let at = text_of(parameter.clone(), "in")
+            let name = if at == "header" {
+                if text_of(parameter.clone(), "name") != "Idempotency-Key" { continue }
+                "idempotency_key"
+            } else {
+                text_of(parameter.clone(), "name")
+            }
+            let schema = member(parameter.clone(), "schema") ?? std.json.Value.Null
+            refs_of(schema.clone(), mut refs)
+            if at == "path" { required.push(name.clone()) }
+            property(mut properties, mut taken, name, local_refs(schema))
+        }
+    }
+    if member(operation, "security") is .Some(std.json.Value.List { items }) {
+        for (scheme, name) in [("cartToken", "cart_token"), ("orderToken", "order_token"), ("quoteToken", "quote_token"), ("customerToken", "customer_token")] {
+            let used = false
+            for i in 0u64..items.len() {
+                if member(items[i].clone(), scheme) is .Some(_) { used = true }
+            }
+            if used { property(mut properties, mut taken, name.clone(), "{\"type\":\"string\"}") }
+        }
+    }
+    let content = member(member(operation, "requestBody") ?? std.json.Value.Null, "content") ?? std.json.Value.Null
+    let schema = member(member(content, "application/json") ?? std.json.Value.Null, "schema") ?? std.json.Value.Null
+    let body = match member(schema.clone(), "$$ref") {
+        .Some(std.json.Value.Str { value: target }) => member(components.clone(), target.replace("#/components/schemas/", "")) ?? std.json.Value.Null,
+        _ => schema.clone(),
+    }
+    if member(body.clone(), "properties") is .Some(std.json.Value.Object { keys, values }) {
+        for i in 0u64..keys.len() {
+            refs_of(values[i].clone(), mut refs)
+            property(mut properties, mut taken, keys[i].clone(), local_refs(values[i].clone()))
+        }
+    }
+    if member(body, "required") is .Some(std.json.Value.List { items }) {
+        for i in 0u64..items.len() {
+            let name = items[i].clone()
+            if name is std.json.Value.Str { value: text } && !required.contains(text.clone()) { required.push(text.clone()) }
+        }
+    }
+    // What the refs refer to, and what that refers to.
+    let defs: str = ""
+    let at: u64 = 0u64
+    while at < refs.len() {
+        let name: str = refs[at].clone()
+        at += 1u64
+        let found = member(components.clone(), name.clone()) ?? std.json.Value.Null
+        refs_of(found.clone(), mut refs)
+        if defs.len() > 0u64 { defs.push(",") }
+        defs.push("${std.json.encode(name)}:${local_refs(found)}")
+    }
+    let out: str = "{\"type\":\"object\",\"properties\":{$properties}"
+    if required.len() > 0u64 { out.push(",\"required\":${std.json.encode(required)}") }
+    if defs.len() > 0u64 { out.push(",\"$$defs\":{$defs}") }
+    out.push("}")
+    out
+}
+
+pub fn tools_json(spec: std.json.Value, ops: Vec<ToolOp>) -> str {
+    let out: str = ""
+    for op in ops {
+        if out.len() > 0u64 { out.push(",") }
+        let reads: bool = op.method == "GET"
+        out.push("{\"name\":${std.json.encode(tool_name(op.id))},\"description\":${std.json.encode(op.summary)},\"inputSchema\":${input_schema(spec.clone(), op.clone())},\"annotations\":{\"readOnlyHint\":$reads}}")
+    }
+    "[$out]"
+}
+
+/// A tool result: the reply's JSON as text and, when it is an object, structured.
+pub fn tool_result(status: u16, body: str) -> str {
+    let failed: bool = status >= 300u16
+    let structured: str = match (try std.json.Value.parse(body)).ok() {
+        .Some(std.json.Value.Object { .. }) => ",\"structuredContent\":$body",
+        _ => "",
+    }
+    let text: str = if body.len() > 0u64 { body.clone() } else { "{\"status\":$status}" }
+    "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]$structured,\"isError\":$failed}"
+}

@@ -34,3 +34,26 @@ test "a first answer takes an option that may be chosen" {
     let step = FactStep { kind: "choice", options: [FactOption { id: "a", available: false }, FactOption { id: "b" }] }
     assert guess(step) == .Some("\"b\"")
 }
+
+test "tool arguments go where the operation takes them" {
+    let op = ToolOp { id: "carts.update_line", method: "PATCH", path: "/v1/carts/{id}/lines/{line_id}", summary: "", params: ["id", "line_id"], query: ["include"] }
+    let given = try std.json.Value.parse("{\"id\":\"c1\",\"line_id\":\"l1\",\"include\":\"pricing\",\"quantity\":2,\"cart_token\":\"t\"}")
+    let args = split_args(op, given.ok() ?? std.json.Value.Null)
+    assert args.params.len() == 2u64
+    assert args.query.len() == 1u64
+    assert args.cart_token == "t"
+    assert args.body == "{\"quantity\":2}"
+}
+
+test "a tool's schema holds the body's fields and what they refer to" {
+    let text: str = "{\"paths\":{\"/v1/x/{id}\":{\"post\":{\"parameters\":[{\"name\":\"id\",\"in\":\"path\",\"schema\":{\"type\":\"string\"}}],\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$$ref\":\"#/components/schemas/B\"}}}}}}},\"components\":{\"schemas\":{\"B\":{\"properties\":{\"line\":{\"$$ref\":\"#/components/schemas/L\"}},\"required\":[\"line\"]},\"L\":{\"type\":\"string\"}}}}"
+    let spec = try std.json.Value.parse(text)
+    let made = input_schema(spec.ok() ?? std.json.Value.Null, ToolOp { id: "x.y", method: "POST", path: "/v1/x/{id}", summary: "" })
+    assert made.contains("\"required\":[\"id\",\"line\"]")
+    assert made.contains("#/$$defs/L")
+    assert made.contains("\"$$defs\":{\"L\":{\"type\":\"string\"}}")
+}
+
+test "a refusal is a tool error" {
+    assert tool_result(403u16, "{\"code\":\"forbidden\"}").contains("\"isError\":true")
+}
