@@ -1,0 +1,61 @@
+/// The facts of the mails about fulfilling an order.
+namespace mail
+
+@derive(sql.Row)
+priv struct OrderRef {
+    order_id: str,
+    number: str,
+    carrier: Option<str>,
+    tracking_number: Option<str>,
+    tracking_url: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct ItemRow {
+    title: str,
+    variant_title: Option<str>,
+    picture: Option<str>,
+    quantity: i64,
+}
+
+priv fn items(rows: Vec<ItemRow>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for r in rows {
+        let details: Vec<str> = []
+        if r.variant_title is .Some(v) { details.push(v.clone()) }
+        // Neither list of a parcel shows a price.
+        out.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: 0i64, picture: r.picture.clone() })
+    }
+    out
+}
+
+/// What a parcel holds and what is still to come.
+pub fn shipped_facts(store: str, shipment: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select s.order_id, coalesce(o.number::text, '') as number, s.carrier, s.tracking_number, s.tracking_url
+        from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+        where s.store_id = $store and s.id = $shipment".query_opt<OrderRef>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let order: str = r.order_id.clone()
+    let sent = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity
+        from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
+        where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
+    let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity)::bigint as quantity
+        from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity
+        order by position, id".query_as<ItemRow>()?
+    Loaded.Ready(Facts.Shipped {
+        number: r.number.clone(), page: "/orders/$order", items: items(sent), to_come: items(left), carrier: r.carrier.clone(),
+        tracking_number: r.tracking_number.clone(), tracking_url: r.tracking_url.clone(),
+    }, address.clone())
+}
+
+/// The labels of what an order still asks, never an answer. Stale once nothing is asked.
+pub fn answer_needed_facts(store: str, order: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let number = sql"select coalesce(number::text, '') from orders where store_id = $store and id = $order and status <> 'cancelled'".scalar_opt<str>()?
+    let .Some(number) = number else { return Loaded.Stale }
+    let rows = sql"select label as title, null::text as variant_title, null::text as picture, 1::bigint as quantity
+        from order_need where store_id = $store and order_id = $order and status = 'open' order by created_at, field".query_as<ItemRow>()?
+    let asked: Vec<str> = []
+    for r in rows { asked.push(r.title.clone()) }
+    if asked.len() == 0u64 { return Loaded.Stale }
+    Loaded.Ready(Facts.AnswerNeeded { number, page: "/orders/$order", asked }, address.clone())
+}
