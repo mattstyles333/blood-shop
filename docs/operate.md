@@ -186,6 +186,9 @@ Downloads of files are sent in pieces, under 32 MB for shoppers and 32 MB for st
 client and 16 MB of them together. A file is counted, at its size, once the key or session and the
 file are checked. One not taken whole within 5 minutes is cut off. A download takes no body.
 
+A database connection keeps its buffers at the largest they have been, so a worker closes its
+connections after a request that moved more than 1 MB; the next one opens them again.
+
 No key is checked before a body is counted, so someone who holds several addresses
 can fill a budget: other uploads, other bodies over 16 KB (staff writes and large webhooks among
 them) then get 503 until theirs end, a few minutes at most. Requests with small bodies

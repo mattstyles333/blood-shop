@@ -417,6 +417,8 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_pr
         }
         let slot = take_slot(slots)
         defer give_slot(slots, slot)
+        // Asked before the handler takes the body.
+        let big_body = req.body_bytes().len > BIG
         let done: Done = if !ready_slot(slots, slot) {
             Done { res: unavailable(), store: "" }
         } else {
@@ -425,6 +427,8 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_pr
             }
         }
         let Done { res, store } = move done
+        // An upload, or a file read to be sent.
+        if big_body || (is_download(operation) && res.status == 200u16) { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         if !is_download(operation) { return answer(move res, id, cors) }

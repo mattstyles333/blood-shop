@@ -1,0 +1,67 @@
+/// Outgoing mail. A mail that tells of a change is queued as a `message` row in the transaction
+/// that makes the change, and sent later. The sign-in mail holds a code, so it is never stored:
+/// `mail.Mailer` sends it at once.
+namespace mail
+
+/// What a queued mail is about (`message.kind`). Its words are made when it is sent.
+@derive(std.Eq)
+pub enum Kind {
+    /// An invite to a company. Subject: the `company_invite`.
+    Invite,
+    /// Someone asked to change the address of an account; goes to the old one. Subject: the
+    /// `customer`.
+    EmailChange,
+    /// Subject of these three: the `order`.
+    OrderPlaced,
+    OrderPaid,
+    AnswerNeeded,
+    /// Subject: the `shipment`.
+    Shipped,
+    /// Subject: the `refund`.
+    Refunded,
+    /// Subject: the `quote`.
+    QuoteOffered,
+    /// Subject: the `company`.
+    CompanyApproved,
+    /// Subject: the `credit_entry`.
+    CreditIssued,
+}
+
+/// The `message.kind` column.
+pub fn kind_name(kind: Kind) -> str {
+    match kind {
+        Kind.Invite => "invite",
+        Kind.EmailChange => "email_change",
+        Kind.OrderPlaced => "order_placed",
+        Kind.OrderPaid => "order_paid",
+        Kind.AnswerNeeded => "answer_needed",
+        Kind.Shipped => "shipped",
+        Kind.Refunded => "refunded",
+        Kind.QuoteOffered => "quote_offered",
+        Kind.CompanyApproved => "company_approved",
+        Kind.CreditIssued => "credit_issued",
+    }
+}
+
+/// One mail to queue. It names what it tells by ID: never a code, a link or a private answer.
+pub struct Notice {
+    pub kind: Kind,
+    /// The address it goes to.
+    pub to: str,
+    /// BCP 47: the language it is written in, the resource's own where it has one.
+    pub locale: str,
+    /// Whose name and brand it carries; none for a mail from staff about no storefront.
+    pub storefront_id: Option<str>,
+    /// The kind of row told about, the table name: `order`, `company_invite`.
+    pub subject_type: str,
+    pub subject_id: str,
+}
+
+/// Queues the mail in the caller's transaction, so it goes exactly when the change is committed.
+/// Returns the `message` ID.
+pub fn queue(store: str, notice: Notice) -> str needs { sql.Db } fails { sql.Error } {
+    let kind = kind_name(notice.kind)
+    sql"insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
+        values ($store, ${notice.storefront_id}, $kind, ${notice.to}, ${notice.locale}, ${notice.subject_type}, ${notice.subject_id})
+        returning id".scalar<str>()?
+}

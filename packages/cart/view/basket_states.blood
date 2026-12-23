@@ -1,0 +1,128 @@
+/// A made-up shop and cart, and the basket in every state.
+namespace cart.view
+
+/// The site of the pages that show parts.
+pub fn sample_site() -> Site {
+    Site {
+        name: "Alder & Quist",
+        email: .Some("help@alder.example"),
+        policies: [
+            cart.types.Policy { code: .Returns, title: "Returns", url: "#returns" },
+            cart.types.Policy { code: .Privacy, title: "Privacy", url: "#privacy" },
+            cart.types.Policy { code: .Terms, title: "Terms of sale", url: "#terms" },
+        ],
+        css: "cart.css",
+        cart_url: "#cart",
+        checkout_url: "#checkout",
+        shop_url: "#shop",
+    }
+}
+
+/// A cart of two lines and one code.
+pub fn sample_cart(lang: cart.words.Lang) -> cart.types.Cart {
+    let frame = sample_line(lang, "a", "Rowan frame with varifocal lenses")
+    let cloth = sample_line(lang, "b", "Lens cloth, pack of 3")
+    cloth.options = []
+    cloth.unit = .Some(gbp(lang, 600))
+    cloth.total = .Some(gbp(lang, 600))
+    cloth.availability = .Some(cart.types.Availability { status: .InStock })
+    cart.types.Cart {
+        id: "cart_sample",
+        status: .Open,
+        version: 1,
+        market: "gb",
+        currency: "GBP",
+        locale: sample_locale(lang),
+        storefront: "main",
+        marketing_consent: false,
+        lines: [frame, cloth],
+        totals: cart.types.Totals { subtotal: .Some(gbp(lang, 22000)), tax: .Some(gbp(lang, 3300)), total: .Some(gbp(lang, 19800)), due: .Some(gbp(lang, 19800)) },
+        tax_included: true,
+        prices_hidden: false,
+        tax_estimated: false,
+        tax_exempt: false,
+        total_is_partial: false,
+        needs_confirmation: false,
+        duties_unpaid: false,
+        use_credit: false,
+        discounts: [cart.types.Discount { code: .Some("AUTUMN10"), title: "Autumn", source: .Typed, applied: true, amount: .Some(gbp(lang, 2200)), line_ids: ["a"] }],
+        delivery_from: .Some(cart.types.DeliveryFrom { amount: .Some(gbp(lang, 395)), country: "GB" }),
+        payment_methods: [
+            cart.types.PaymentMethod { code: .ApplePay, kind: .Wallet, express: true },
+            cart.types.PaymentMethod { code: .GooglePay, kind: .Wallet, express: true },
+        ],
+        ready: true,
+        expires_at: "2027-01-22T12:00:00+00:00",
+    }
+}
+
+priv fn basket_of(lang: cart.words.Lang, name: str, v: BasketView) -> (str, str) {
+    (name.clone(), basket_page(lang, sample_site(), v))
+}
+
+/// Every basket page, by file name.
+pub fn basket_pages(lang: cart.words.Lang) -> Vec<(str, str)> {
+    let site = sample_site()
+    let saving = BasketView { cart: sample_cart(lang), sync: .Saving }
+    let corrected = BasketView { cart: sample_cart(lang), sync: .Corrected(gbp(lang, 19800).display) }
+    let offline = BasketView { cart: sample_cart(lang), sync: .Offline }
+    let coded = sample_cart(lang)
+    coded.discounts.push(cart.types.Discount { code: .Some("WELCOME5"), title: "Welcome", source: .Link, applied: false, reason: .Some(.BelowMinimum), min_subtotal: .Some(gbp(lang, 25000)), missing: .Some(gbp(lang, 2100)) })
+    coded.discounts.push(cart.types.Discount { code: .Some("SUMER20"), title: "Summer", source: .Typed, applied: false, reason: .Some(.NotFound) })
+    let credit = sample_cart(lang)
+    credit.use_credit = true
+    credit.credit = .Some(cart.types.CartCredit { available: .Some(gbp(lang, 1500)), applied: .Some(gbp(lang, 1500)) })
+    credit.totals.due = .Some(gbp(lang, 18300))
+    let problems = sample_cart(lang)
+    let sold = sample_line(lang, "sold", "Alder case")
+    sold.availability = .Some(cart.types.Availability { status: .OutOfStock })
+    problems.lines.push(sold)
+    problems.blockers = [engine.Next { code: "sold_out", message: cart.words.filled(lang, .PSold, [("name", "Alder case")]), field: .None, line_id: .Some("sold"), operation: "carts.remove_line" }]
+    problems.ready = false
+    problems.total_is_partial = true
+    let empty = sample_cart(lang)
+    empty.lines = []
+    let unpaid = sample_cart(lang)
+    unpaid.open_order = .Some(cart.types.OpenOrder { id: "order_sample", express: false })
+    let gated = sample_cart(lang)
+    gated.prices_hidden = true
+    gated.totals = cart.types.Totals {}
+    for l in mut gated.lines {
+        l.unit = .None
+        l.total = .None
+    }
+    gated.discounts = []
+    let free = sample_cart(lang)
+    free.discounts.push(cart.types.Discount { title: "Free delivery", source: .Automatic, applied: false, reason: .Some(.BelowMinimum), min_subtotal: .Some(gbp(lang, 25000)), missing: .Some(gbp(lang, 3000)) })
+    let out: Vec<(str, str)> = [
+        basket_of(lang, "cart", BasketView { cart: sample_cart(lang) }),
+        basket_of(lang, "cart-saving", saving),
+        basket_of(lang, "cart-corrected", corrected),
+        basket_of(lang, "cart-offline", offline),
+        basket_of(lang, "cart-codes", BasketView { cart: coded, typed: "SUMER20", code_error: .Some("SUMER20 ${cart.words.word(lang, .CodeRNotFound)}") }),
+        basket_of(lang, "cart-credit", BasketView { cart: credit }),
+        basket_of(lang, "cart-problems", BasketView { cart: problems }),
+        basket_of(lang, "cart-closed", BasketView { cart: sample_cart(lang), closed: true }),
+        basket_of(lang, "cart-empty", BasketView { cart: empty }),
+        basket_of(lang, "cart-unpaid", BasketView { cart: unpaid }),
+        basket_of(lang, "cart-gated", BasketView { cart: gated }),
+        basket_of(lang, "cart-free-delivery", BasketView { cart: free }),
+    ]
+    let inside = drawer(lang, site, BasketView { cart: sample_cart(lang) }, "drawer")
+    out.push(("drawer", shop_page(lang, inside)))
+    out
+}
+
+/// A host shop's page with only the drawer's button on it.
+priv fn shop_page(lang: cart.words.Lang, inside: cart.html.Html) -> str {
+    let code: str = match lang { .En => "en", .Fr => "fr", .De => "de" }
+    cart.html.document(cart.html.el("html", [cart.html.attr("lang", code)], [
+        cart.html.el("head", [], [
+            cart.html.el("meta", [cart.html.attr("charset", "utf-8")], []),
+            cart.html.el("meta", [cart.html.attr("name", "viewport"), cart.html.attr("content", "width=device-width,initial-scale=1")], []),
+            cart.html.el("title", [], [cart.html.text("A shop")]),
+            cart.html.el("link", [cart.html.attr("rel", "stylesheet"), cart.html.attr("href", "cart.css")], []),
+        ]),
+        cart.html.el("body", [], [cart.html.el("main", [cart.html.attr("class", "page solo")], [cart.html.el("div", [], [cart.html.el("h1", [], [cart.html.text("A shop")]), inside.clone()])])]),
+    ]))
+}

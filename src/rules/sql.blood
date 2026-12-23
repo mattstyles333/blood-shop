@@ -1,0 +1,224 @@
+/// Every query of the admin operations and of the banner lookup. Each one filters by the store.
+namespace rules
+
+/// A zone as JSON, its rates in order.
+priv fn zones_of(rows: Vec<str>) -> Vec<RuleZone> fails { sql.Error } {
+    let out: Vec<RuleZone> = []
+    for text in rows {
+        let zone: RuleZone = try { std.json.decode<RuleZone>(text)? } catch { _ => fail sql.Error.Decode }
+        out.push(zone)
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct Doc {
+    doc: str,
+}
+
+priv fn docs_of(rows: Vec<Doc>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { out.push(r.doc.clone()) }
+    out
+}
+
+/// Zones after `after` by name; with `only`, that one.
+pub fn zones_after(store: str, only: Option<str>, after: str, limit: u64) -> Vec<RuleZone> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select jsonb_build_object('name', z.name, 'countries', z.countries, 'postcode_include', z.postcode_include,
+            'postcode_exclude', z.postcode_exclude, 'position', z.position, 'duties_unpaid', z.duties_unpaid,
+            'rates', coalesce((select jsonb_agg(jsonb_build_object('code', r.code, 'name', r.name, 'description', r.description,
+                    'currency', r.currency, 'amount', r.amount, 'on_request', r.on_request, 'free_from', r.free_from, 'min_weight_g', r.min_weight_g,
+                    'max_weight_g', r.max_weight_g, 'min_days', r.min_days, 'max_days', r.max_days, 'position', r.position)
+                    order by r.position, r.code, r.currency)
+                from shipping_rate r where r.store_id = z.store_id and r.zone_id = z.id), '[]'))::text as doc
+        from shipping_zone z
+        where z.store_id = $store and z.name > $after and (${only}::text is null or z.name = ${only}::text)
+        order by z.name limit $take".query_as<Doc>()?
+    zones_of(docs_of(rows))?
+}
+
+/// Writes the whole zone and its rates; the same call twice leaves the same rows. The zone's row
+/// is locked first, so two writers of one zone take turns.
+pub fn save_zone(store: str, name: str, input: RuleZoneInput) needs { sql.Db } fails { sql.Error } {
+    let countries = std.json.encode(input.countries)
+    let include = std.json.encode(input.postcode_include)
+    let exclude = std.json.encode(input.postcode_exclude)
+    let rates = std.json.encode(input.rates)
+    let id = sql"insert into shipping_zone (store_id, name, countries, postcode_include, postcode_exclude, position, duties_unpaid)
+        values ($store, $name, array(select jsonb_array_elements_text(${countries}::jsonb)),
+            array(select jsonb_array_elements_text(${include}::jsonb)), array(select jsonb_array_elements_text(${exclude}::jsonb)),
+            ${input.position}::int, ${input.duties_unpaid})
+        on conflict (store_id, name) do update set countries = excluded.countries, postcode_include = excluded.postcode_include,
+            postcode_exclude = excluded.postcode_exclude, position = excluded.position, duties_unpaid = excluded.duties_unpaid,
+            updated_at = now()
+        returning id".scalar<str>()?
+    let _ = sql"delete from shipping_rate where store_id = $store and zone_id = $id".exec()?
+    let _ = sql"insert into shipping_rate (store_id, zone_id, code, name, description, currency, amount, on_request, free_from, min_weight_g, max_weight_g, min_days, max_days, position)
+        select $store, $id, code, name, coalesce(description, ''), currency, amount, coalesce(on_request, false), free_from, min_weight_g, max_weight_g, min_days, max_days, coalesce(position, 0)
+        from jsonb_to_recordset(${rates}::jsonb) as r(code text, name text, description text, currency text, amount bigint, on_request bool,
+            free_from bigint, min_weight_g int, max_weight_g int, min_days int, max_days int, position int)".exec()?
+}
+
+pub fn remove_zone(store: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from shipping_zone where store_id = $store and name = $name".exec()? > 0
+}
+
+@derive(sql.Row)
+priv struct TaxListRow {
+    country: str,
+    r#region: Option<str>,
+    tax_class: str,
+    rate_ppm: i64,
+    name: str,
+}
+
+pub fn taxes_after(store: str, country: str, tax_class: str, r#region: str, limit: u64) -> Vec<RuleTaxRate> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select country, region, tax_class, rate_ppm::bigint as rate_ppm, name from tax_rate
+        where store_id = $store and (country, tax_class, coalesce(region, '')) > ($country, $tax_class, ${r#region})
+        order by country, tax_class, coalesce(region, '') limit $take".query_as<TaxListRow>()?
+    let out: Vec<RuleTaxRate> = []
+    for r in rows { out.push(RuleTaxRate { country: r.country.clone(), r#region: r.r#region.clone(), tax_class: r.tax_class.clone(), rate_ppm: r.rate_ppm, name: r.name.clone() }) }
+    out
+}
+
+pub fn save_tax(store: str, input: RuleTaxRate) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into tax_rate (store_id, country, region, tax_class, rate_ppm, name)
+        values ($store, ${input.country}, ${input.r#region}, ${input.tax_class}, ${input.rate_ppm}::int, ${input.name})
+        on conflict (store_id, country, tax_class, region) do update set rate_ppm = excluded.rate_ppm, name = excluded.name, updated_at = now()".exec()?
+}
+
+pub fn remove_tax(store: str, country: str, tax_class: str, r#region: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from tax_rate where store_id = $store and country = $country and tax_class = $tax_class
+        and region is not distinct from ${r#region}::text".exec()? > 0
+}
+
+pub fn discounts_after(store: str, only: Option<str>, after: str, limit: u64) -> Vec<RuleDiscount> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select jsonb_build_object('key', d.key, 'storefront', f.code, 'title', d.title, 'kind', d.kind, 'value', d.value,
+            'currency', d.currency, 'applies_to', d.applies_to, 'min_subtotal', d.min_subtotal, 'min_quantity', d.min_quantity,
+            'starts_at', to_char(d.starts_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+            'ends_at', to_char(d.ends_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+            'usage_limit', d.usage_limit, 'per_customer_limit', d.per_customer_limit, 'used', d.used,
+            'combines', d.combines, 'status', d.status, 'automatic', d.automatic,
+            'code_count', (select count(*) from discount_code c where c.store_id = d.store_id and c.discount_id = d.id))::text as doc
+        from discount d left join storefront f on f.store_id = d.store_id and f.id = d.storefront_id
+        where d.store_id = $store and d.key::text > $after and (${only}::text is null or d.key = ${only}::citext)
+        order by d.key::text limit $take".query_as<Doc>()?
+    let out: Vec<RuleDiscount> = []
+    for r in rows {
+        let d: RuleDiscount = try { std.json.decode<RuleDiscount>(r.doc)? } catch { _ => fail sql.Error.Decode }
+        out.push(d)
+    }
+    out
+}
+
+pub fn time_ok(value: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select $value ~ '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d(:\\d\\d(\\.\\d+)?)?(Z|[+-]\\d\\d:\\d\\d)$$' and pg_input_is_valid($value, 'timestamptz')".scalar<bool>()?
+}
+
+pub fn times_ordered(starts: str, ends: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select ${ends}::timestamptz > ${starts}::timestamptz".scalar<bool>()?
+}
+
+pub fn find_storefront(store: str, code: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from storefront where store_id = $store and code = $code".scalar_opt<str>()?
+}
+
+/// Writes the discount and adds the codes it lacks. A code another discount has is refused.
+pub fn save_discount(store: str, key: str, storefront_id: Option<str>, input: RuleDiscountInput) -> bool needs { sql.Db } fails { sql.Error } {
+    let targets = std.json.encode(input.applies_to)
+    let id = sql"insert into discount (store_id, key, storefront_id, title, kind, value, currency, applies_to, min_subtotal, min_quantity,
+            starts_at, ends_at, usage_limit, per_customer_limit, combines, status, automatic)
+        values ($store, $key, $storefront_id, ${input.title}, ${input.kind}, ${input.value}, ${input.currency}, ${targets}::jsonb,
+            ${input.min_subtotal}, ${input.min_quantity}::int, ${input.starts_at}::timestamptz, ${input.ends_at}::timestamptz,
+            ${input.usage_limit}::int, ${input.per_customer_limit}::int, ${input.combines}, ${input.status}, ${input.automatic})
+        on conflict (store_id, key) do update set storefront_id = excluded.storefront_id, title = excluded.title, kind = excluded.kind,
+            value = excluded.value, currency = excluded.currency, applies_to = excluded.applies_to, min_subtotal = excluded.min_subtotal,
+            min_quantity = excluded.min_quantity, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
+            usage_limit = excluded.usage_limit, per_customer_limit = excluded.per_customer_limit, combines = excluded.combines,
+            status = excluded.status, automatic = excluded.automatic, updated_at = now()
+        returning id".scalar<str>()?
+    if input.codes.is_empty() { return true }
+    let codes = std.json.encode(input.codes)
+    let _ = sql"insert into discount_code (store_id, discount_id, code)
+        select $store, $id, c from jsonb_array_elements_text(${codes}::jsonb) c
+        on conflict (store_id, code) do nothing".exec()?
+    let taken = sql"select count(*) from discount_code where store_id = $store and discount_id <> $id
+        and code in (select c::citext from jsonb_array_elements_text(${codes}::jsonb) c)".scalar<i64>()?
+    taken == 0
+}
+
+/// Whether the discount applies by itself. Its row stays locked, so that no `PUT` changes that
+/// before the commit.
+pub fn lock_automatic(store: str, discount: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select automatic from discount where store_id = $store and id = $discount for no key update".scalar<bool>()?
+}
+
+pub fn remove_discount(store: str, key: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from discount where store_id = $store and key = $key".exec()? > 0
+}
+
+pub fn find_discount_id(store: str, key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from discount where store_id = $store and key = $key".scalar_opt<str>()?
+}
+
+pub fn codes_after(store: str, discount: str, after: str, limit: u64) -> Vec<RuleCode> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select code::text as code, usage_limit::bigint as usage_limit, used::bigint as used, status from discount_code
+        where store_id = $store and discount_id = $discount and code::text > $after
+        order by code::text limit $take".query_as<RuleCode>()?
+}
+
+/// Makes the codes in one statement: the prefix and 10 characters of 32 that cannot be mistaken
+/// for each other. Returns the time they were made, which names the batch.
+pub fn make_codes(store: str, discount: str, input: RuleCodeBatch) -> str needs { sql.Db } fails { sql.Error } {
+    let made = sql"insert into discount_code (store_id, discount_id, code, usage_limit)
+        select $store, $discount, ${input.prefix} || (
+                select string_agg(substr('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', (get_byte(b.bytes, i) % 32) + 1, 1), '' order by i)
+                from generate_series(0, 9) i),
+            ${input.usage_limit}::int
+        from (select gen_random_bytes(10) as bytes from generate_series(1, ${input.count}::int)) b
+        on conflict (store_id, code) do nothing".exec()?
+    // A clash of 50 random bits: the transaction is rolled back and the caller retries.
+    if made != input.count { fail sql.Error.UniqueViolation }
+    sql"select now()::text".scalar<str>()?
+}
+
+pub fn batch_codes(store: str, discount: str, made_at: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select code::text as doc from discount_code where store_id = $store and discount_id = $discount and created_at = ${made_at}::timestamptz order by code".query_as<Doc>()?
+    docs_of(rows)
+}
+
+pub fn disable_code(store: str, discount: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update discount_code set status = 'disabled' where store_id = $store and discount_id = $discount and code = ${code}::citext".exec()? > 0
+}
+
+@derive(sql.Row)
+pub struct BannerRow {
+    pub id: str,
+    pub title: str,
+    pub status: str,
+    pub min_subtotal: Option<i64>,
+    pub currency: Option<str>,
+    pub ends_at: Option<str>,
+}
+
+pub fn find_banner(store: str, code: str, storefront_id: Option<str>, now: str) -> Option<BannerRow> needs { sql.Db } fails { sql.Error } {
+    sql"select d.id, d.title,
+            case when d.status <> 'active' or c.status <> 'active' or d.starts_at > ${now}::timestamptz or d.ends_at <= ${now}::timestamptz then 'not_active'
+                when d.used >= d.usage_limit or c.used >= c.usage_limit then 'used_up'
+                else 'available' end as status,
+            d.min_subtotal::bigint as min_subtotal, d.currency,
+            to_char(d.ends_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as ends_at
+        from discount_code c join discount d on d.store_id = c.store_id and d.id = c.discount_id
+        where c.store_id = $store and c.code = ${code}::citext
+            and (d.storefront_id is null or d.storefront_id = ${storefront_id}::text)".query_opt<BannerRow>()?
+}
+
+/// A threshold of the market's own money in `currency`, or none when the market has no such rate.
+pub fn banner_threshold(store: str, market_id: str, base: str, currency: str, amount: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let ask = RuleAsk { store: store.clone(), market_id: market_id.clone(), base_currency: base.clone(), currency: currency.clone(), now: "", country: "", r#region: .None }
+    in_currency(ask, amount)?
+}
