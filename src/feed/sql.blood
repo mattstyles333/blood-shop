@@ -1,0 +1,147 @@
+/// What the feed and the sitemap read, a batch at a time.
+namespace feed
+
+@derive(sql.Row)
+pub struct FrontRow {
+    pub store_id: str,
+    pub name: str,
+    pub store_locale: str,
+    pub front_id: str,
+    pub url: str,
+    pub locale: str,
+    pub locales: str,
+}
+
+/// The active storefront of this code, of the store of this handle.
+pub fn front_row(handle: str, code: str) -> Option<FrontRow> needs { sql.Db } fails { sql.Error } {
+    sql"select s.id as store_id, s.name, s.locale as store_locale, f.id as front_id, coalesce(f.urls[1], '') as url,
+            coalesce(f.locales[1], '') as locale, array_to_string(f.locales, ',') as locales
+        from store s join storefront f on f.store_id = s.id and f.code = $code and f.status = 'active'
+        where s.handle = $handle".query_opt<FrontRow>()?
+}
+
+@derive(sql.Row)
+pub struct MarketRow {
+    pub id: str,
+    pub currency: str,
+    pub locale: str,
+    pub tax_inclusive: bool,
+    pub price_access: str,
+    pub countries: str,
+    pub now: str,
+}
+
+pub fn market_row(store: str, storefront: str, code: str) -> Option<MarketRow> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id, m.currency, m.locale, m.tax_inclusive, m.price_access, to_json(m.countries)::text as countries,
+            now()::text as now
+        from market m join storefront_market sm on sm.store_id = $store and sm.market_id = m.id and sm.storefront_id = $storefront
+        where m.store_id = $store and m.code = $code and m.status = 'active'".query_opt<MarketRow>()?
+}
+
+/// The cheapest delivery to each country (a JSON list) that has one priced in `currency`, taking
+/// the first zone that covers the whole country.
+pub fn delivery_rows(store: str, countries: str, currency: str) -> Vec<DeliveryRow> needs { sql.Db } fails { sql.Error } {
+    sql"select c.country, r.amount from jsonb_array_elements_text(${countries}::jsonb) c (country)
+        cross join lateral (select z.id from shipping_zone z where z.store_id = $store and c.country = any(z.countries)
+            and z.postcode_include = '{}' order by z.position, z.name limit 1) z
+        cross join lateral (select min(r.amount) as amount from shipping_rate r
+            where r.store_id = $store and r.zone_id = z.id and r.currency = $currency and not r.on_request
+                and coalesce(r.min_weight_g, 0) = 0 and r.max_weight_g is null) r
+        where r.amount is not null order by c.country".query_as<DeliveryRow>()?
+}
+
+@derive(sql.Row)
+pub struct DeliveryRow {
+    pub country: str,
+    pub amount: i64,
+}
+
+@derive(sql.Row)
+pub struct ProductRow {
+    pub id: str,
+    pub handle: str,
+    pub title: str,
+    pub description: str,
+    pub brand: str,
+    pub kind: str,
+    pub requires_configuration: bool,
+    pub changed: str,
+}
+
+/// The next `take` products the storefront sells, by ID, after `after`.
+pub fn product_rows(store: str, storefront: str, after: str, take: i64) -> Vec<ProductRow> needs { sql.Db } fails { sql.Error } {
+    let visible = catalog.visible_condition(store, storefront)
+    sql"select p.id, p.handle, p.title, p.description, coalesce(p.brand, '') as brand, p.kind, p.requires_configuration,
+            to_char(p.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as changed
+        from product p where $visible and p.id > $after order by p.id limit $take".query_as<ProductRow>()?
+}
+
+@derive(sql.Row)
+pub struct VariantRow {
+    pub product_id: str,
+    pub id: str,
+    pub sku: str,
+    pub gtin: str,
+    pub title: str,
+    pub stock_policy: str,
+}
+
+/// The active variants of these products (a JSON list of IDs).
+pub fn variant_rows(store: str, ids: str) -> Vec<VariantRow> needs { sql.Db } fails { sql.Error } {
+    sql"select v.product_id, v.id, v.sku, coalesce(v.gtin, '') as gtin, v.title, v.stock_policy
+        from variant v where v.store_id = $store and v.product_id in (select jsonb_array_elements_text(${ids}::jsonb))
+            and v.status = 'active' order by v.product_id, v.position, v.sku".query_as<VariantRow>()?
+}
+
+@derive(sql.Row)
+pub struct PictureRow {
+    pub product_id: str,
+    /// "" for a picture of the whole product.
+    pub variant_id: str,
+    pub url: str,
+}
+
+pub fn picture_rows(store: str, ids: str) -> Vec<PictureRow> needs { sql.Db } fails { sql.Error } {
+    sql"select m.product_id, coalesce(m.variant_id, '') as variant_id, m.url from media m
+        where m.store_id = $store and m.product_id in (select jsonb_array_elements_text(${ids}::jsonb)) and m.kind = 'image'
+        order by m.product_id, m.position, m.url".query_as<PictureRow>()?
+}
+
+@derive(sql.Row)
+pub struct TypeRow {
+    pub product_id: str,
+    pub collection_id: str,
+    pub title: str,
+}
+
+/// The first collection the storefront shows that holds each product by hand.
+pub fn type_rows(store: str, storefront: str, ids: str) -> Vec<TypeRow> needs { sql.Db } fails { sql.Error } {
+    sql"select distinct on (cp.product_id) cp.product_id, c.id as collection_id, c.title
+        from collection_product cp join collection c on c.store_id = $store and c.id = cp.collection_id
+        where cp.store_id = $store and cp.product_id in (select jsonb_array_elements_text(${ids}::jsonb)) and c.status = 'active'
+            and (c.all_storefronts or exists (select 1 from collection_storefront cs
+                where cs.store_id = $store and cs.collection_id = c.id and cs.storefront_id = $storefront))
+        order by cp.product_id, c.position, c.id".query_as<TypeRow>()?
+}
+
+@derive(sql.Row)
+pub struct AddressRow {
+    pub handle: str,
+    pub changed: str,
+}
+
+pub fn collection_rows(store: str, storefront: str) -> Vec<AddressRow> needs { sql.Db } fails { sql.Error } {
+    sql"select c.handle, to_char(c.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as changed
+        from collection c where c.store_id = $store and c.status = 'active' and (c.all_storefronts
+            or exists (select 1 from collection_storefront cs
+                where cs.store_id = $store and cs.collection_id = c.id and cs.storefront_id = $storefront))
+        order by c.handle".query_as<AddressRow>()?
+}
+
+/// The pages this storefront shows: its own, and the shared ones. One address per handle.
+pub fn page_rows(store: str, storefront: str) -> Vec<AddressRow> needs { sql.Db } fails { sql.Error } {
+    sql"select distinct on (handle) handle, to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as changed
+        from page where store_id = $store and (storefront_id is null or storefront_id = $storefront)
+            and status = 'published' and (published_at is null or published_at <= now())
+        order by handle, storefront_id nulls last".query_as<AddressRow>()?
+}

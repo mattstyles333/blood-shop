@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -167,6 +167,7 @@ export interface Shop {
      * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
      * case and accents second.
      * and the price sort are in it.
+     * `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count.
      * currency (a title sort: the same `locale` too); with another, 400 `bad_request`.
      *
      * `GET /v1/products`. Any key of the store. Also reads the customer token.
@@ -203,6 +204,8 @@ export interface Shop {
       facets?: boolean;
       /** `attributes` puts each product's attributes on its card. */
       include?: string;
+      /** only products changed at or after this time, such as */
+      updated_since?: string;
       /** attributes and options. Sent as filter[code]=a,b. */
       filter?: Record<string, string[]>;
     }, options?: CallOptions): Promise<ProductList>;
@@ -223,6 +226,7 @@ export interface Shop {
     }, options?: CallOptions): Promise<Product>;
     /**
      * Every product, drafts included, by handle.
+     * `2026-01-05T09:00:00Z`. A change of price, stock or translation alone does not count.
      *
      * `GET /v1/admin/products`. Needs the secret key.
      */
@@ -231,6 +235,8 @@ export interface Shop {
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** only products changed at or after this time, such as */
+      updated_since?: string;
     }, options?: CallOptions): Promise<AdminProductList>;
     /**
      * One product as stored.
@@ -1007,6 +1013,21 @@ export interface Shop {
      * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      */
     admin_cancel(id: string, body: StaffCancelInput, options?: CallOptions): Promise<StaffOrder>;
+    /**
+     * Changes an order before it is sent: address, delivery option, lines and quantities. Units
+     * taken off are priced as sold; more units and new products are new lines at today's price.
+     * With `dry_run` it answers with the difference and changes nothing. More to pay shows on the
+     * order as `payment_due`; money to give back as `refund_due`, paid with `orders.refund`.
+     *
+     * `POST /v1/admin/orders/{id}/change`. Needs the secret key.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    change(id: string, body: ChangeInput, options?: CallOptions): Promise<OrderChange>;
     /**
      * Gives money back, pays for a received return, or takes unshipped units off.
      *
@@ -2062,7 +2083,8 @@ export interface Shop {
     /**
      * Starts a cart, on the market, currency and language asked for. The reply alone carries
      * `token`: send it as `Cart-Token` from then on. Lines, when sent, are all added or none.
-     * drawer's HTML; both as `pricing,drawer`.
+     * drawer's HTML, `goes_with` the products that go with what is in it; several as
+     * `pricing,drawer`.
      *
      * `POST /v1/carts`. Any key of the store. Also reads the customer token.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -2076,7 +2098,8 @@ export interface Shop {
     }, options?: CallOptions): Promise<CartCreated>;
     /**
      * The cart, priced now.
-     * drawer's HTML; both as `pricing,drawer`.
+     * drawer's HTML, `goes_with` the products that go with what is in it; several as
+     * `pricing,drawer`.
      *
      * `GET /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2089,7 +2112,8 @@ export interface Shop {
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes any of the cart's own fields, in one write.
-     * drawer's HTML; both as `pricing,drawer`.
+     * drawer's HTML, `goes_with` the products that go with what is in it; several as
+     * `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2110,7 +2134,8 @@ export interface Shop {
     /**
      * Adds lines, all or none. The same SKU with the same answers and reference adds to the line
      * already there.
-     * drawer's HTML; both as `pricing,drawer`.
+     * drawer's HTML, `goes_with` the products that go with what is in it; several as
+     * `pricing,drawer`.
      *
      * `POST /v1/carts/{id}/lines`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2129,7 +2154,8 @@ export interface Shop {
     /**
      * Changes a line's quantity, answers or reference. Lowering a quantity is always accepted.
      * A private answer not sent again is kept; `null` forgets it.
-     * drawer's HTML; both as `pricing,drawer`.
+     * drawer's HTML, `goes_with` the products that go with what is in it; several as
+     * `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2148,7 +2174,8 @@ export interface Shop {
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Removes a line.
-     * drawer's HTML; both as `pricing,drawer`.
+     * drawer's HTML, `goes_with` the products that go with what is in it; several as
+     * `pricing,drawer`.
      *
      * `DELETE /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2889,6 +2916,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     admin_get: {"method":"GET","path":"/v1/admin/orders/{id}"},
     confirm: {"method":"POST","path":"/v1/admin/orders/{id}/confirm","body":"json","idempotent":true},
     admin_cancel: {"method":"POST","path":"/v1/admin/orders/{id}/cancel","body":"json","idempotent":true},
+    change: {"method":"POST","path":"/v1/admin/orders/{id}/change","body":"json","idempotent":true},
     refund: {"method":"POST","path":"/v1/admin/orders/{id}/refund","body":"json","idempotent":true},
     mark_paid: {"method":"POST","path":"/v1/admin/orders/{id}/mark_paid","body":"json","idempotent":true},
     hold: {"method":"POST","path":"/v1/admin/orders/{id}/hold","body":"json","idempotent":true},

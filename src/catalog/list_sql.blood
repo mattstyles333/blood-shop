@@ -20,6 +20,8 @@ pub struct Ask {
     pub facets: bool,
     /// Whether each card carries its attributes.
     pub attributes: bool = false,
+    /// Only products written at or after this moment.
+    pub updated_since: Option<str> = .None,
     /// The cursor's sort key and product ID; both empty for the first page.
     pub after_key: str,
     pub after_id: str,
@@ -190,7 +192,7 @@ priv fn plain_page(store: str, storefront: str, after_key: str, after_id: str, t
 /// `{"total":n,"rows":[{"id","key"}],"facets":[{"code","value","count","product"}]|null}`.
 pub fn list_products(store: str, storefront: str, prices: price.Context, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
     let plain = ask.q is .None && ask.collection is .None && ask.brands.len() == 0u64 && ask.filters.len() == 0u64
-        && ask.price_min is .None && ask.price_max is .None && !ask.in_stock
+        && ask.price_min is .None && ask.price_max is .None && !ask.in_stock && ask.updated_since is .None
     let remembered: str = if plain && ask.facets { remembered_facets(store, storefront)? } else { "" }
     if plain && ask.sort == "rank" && (ask.after_id.len() == 0u64 || digits(ask.after_key)) {
         let facets: sql.Query = if ask.facets { sql"${remembered}::json" } else { sql"null" }
@@ -227,6 +229,10 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
     let from_prices: sql.Query = sql""
     if ask.price_min is .Some(_) || ask.price_max is .Some(_) || ask.sort.starts_with("price") {
         from_prices = sql"left join price_listed($store, ${prices.market_id}, ${prices.currency}, ${prices.company}, ${prices.sees}, ${prices.now}::timestamptz) f on f.product_id = p.id"
+    }
+    if ask.updated_since is .Some(since) {
+        let moment = since.clone()
+        conditions.push(sql"exists (select 1 from product u where u.store_id = $store and u.id = p.id and u.updated_at >= ${moment}::timestamptz)")
     }
     if ask.price_min is .Some(low) { conditions.push(sql"f.amount >= ${low}") }
     if ask.price_max is .Some(high) { conditions.push(sql"f.amount <= ${high}") }
