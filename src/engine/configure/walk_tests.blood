@@ -64,6 +64,7 @@ fn same_price(mut w: Walk, c: engine.Configuration, id: str, price: engine.confi
         .Priced => got == amount || included || (got == -1 && nothing_shown(c)),
         .OnRequest => got == -1 || included,
         .SignIn => got == -1 && (c.status == .SignIn || c.status == .Unavailable),
+        .NeedsConfirmation => (got == -1 && (c.status == .NeedsConfirmation || nothing_shown(c))) || included,
         .Unpriced => false,
     }
     if !fine { bad(mut w, "price $id want ${std.json.encode(price)} $amount got $got", text, c) }
@@ -234,6 +235,15 @@ fn walk_trial(mut w: Walk, mut g: std.Tape, doc: engine.configure.Doc, bases: Ve
                 if g.pick(20) == 0 { prices.keys.insert("${step.id}.${o.id}", random_price(mut g)) }
             }
             if !gone.is_empty() { limits.removed_options.insert(step.id.clone(), gone) }
+            let greyed: Map<str, str> = Map.new()
+            let any: bool = false
+            for o in step.options {
+                if g.pick(20) == 0 {
+                    greyed.insert(o.id.clone(), "Not for this frame.")
+                    any = true
+                }
+            }
+            if any { limits.unavailable_options.insert(step.id.clone(), greyed) }
             if (step.kind == .Text || step.kind == .File || step.kind == .Form) && g.pick(8) == 0 {
                 prices.keys.insert(step.id.clone(), random_price(mut g))
             }
@@ -350,6 +360,15 @@ test "reglazing: configure agrees with everything the resolved tree offers" {
     }
     assert never_verified(w) == 0
     assert offered_count(w) == 7
+}
+
+test "row whens, price_when, per eye fees and sums: random answers never break the invariants" {
+    let doc = doc_of(PRICED_EVERY_WAY)
+    verify.property(seed: 20261222, trials: 300) { mut t =>
+        let bad: str = broken_by(mut t, "priced", doc)
+        if !bad.is_empty() { let _ = dbg(bad.clone()) }
+        bad.is_empty()
+    }
 }
 
 test "trade job: random answers never break the money, privacy or refusal invariants" {

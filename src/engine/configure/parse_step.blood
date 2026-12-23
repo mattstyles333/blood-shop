@@ -32,6 +32,30 @@ pub fn read_price(mut f: Faults, v: std.json.Value, path: str) -> Option<DocPric
     .Some(DocPrice { amounts: amounts })
 }
 
+/// The `status` member of a priced part, which stands instead of its `price`.
+pub fn read_status(mut f: Faults, v: std.json.Value, path: str) -> Option<Ask> {
+    let text: str = text_at(mut f, v, path, "status", 30)
+    if text.is_empty() { return .None }
+    if member(v, "price").is_some() {
+        f.add("$path.status", "invalid_value", "Give a price or a status, not both.")
+    }
+    if text == "on_request" { return .Some(.OnRequest) }
+    if text == "needs_confirmation" { return .Some(.NeedsConfirmation) }
+    f.add("$path.status", "invalid_value", "Must be on_request or needs_confirmation.")
+    .None
+}
+
+/// The `{"min","max"}` range in member `key`, if there is one.
+priv fn read_range(mut f: Faults, v: std.json.Value, path: str, key: str) -> Option<engine.Range> {
+    let .Some(found) = member(v, key) else { return .None }
+    let here: str = "$path.$key"
+    if !check_object(mut f, found, here, ["min", "max"]) { return .None }
+    let min: Option<i64> = decimal_at(mut f, found, here, "min")
+    let max: Option<i64> = decimal_at(mut f, found, here, "max")
+    if min is .Some(a) && max is .Some(b) && a > b { f.add("$here.max", "invalid_value", "max is less than min.") }
+    .Some(engine.Range { min: min, max: max })
+}
+
 /// The `charge` member, `line` when absent.
 pub fn read_charge(mut f: Faults, v: std.json.Value, path: str) -> engine.Charge {
     let text: str = text_at(mut f, v, path, "charge", 20)
@@ -56,7 +80,7 @@ pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.L
 
 priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Choice {
     check_object(mut f, v, path, [
-        "id", "label", "help", "media", "when", "price", "charge", "included_when", "lead_days",
+        "id", "label", "help", "media", "when", "price", "status", "charge", "included_when", "unavailable", "unavailable_message", "default", "price_when", "lead_days",
     ])
     let id: str = required_text(mut f, v, path, "id")
     if !id.is_empty() && !valid_id(id, true) {
@@ -72,16 +96,35 @@ priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step
         },
         when: read_cond(mut f, v, path, "when", steps),
         price: read_price(mut f, v, path),
+        status: read_status(mut f, v, path),
         charge: read_charge(mut f, v, path),
         included_when: read_cond(mut f, v, path, "included_when", steps),
+        price_when: [],
+        unavailable: read_reason(mut f, v, path, "unavailable"),
+        unavailable_message: read_reason(mut f, v, path, "unavailable_message"),
+        preselect: match member(v, "default") {
+            .Some(x) => x.to_owned(),
+            .None => std.json.Value.Null,
+        },
         lead_days: read_lead(mut f, v, path),
     }
+}
+
+/// The sentence in member `key`, if there is one.
+priv fn read_reason(mut f: Faults, v: std.json.Value, path: str, key: str) -> Option<str> {
+    if member(v, key).is_none() { return .None }
+    let text: str = text_at(mut f, v, path, key, 300)
+    if text.is_empty() {
+        f.add("$path.$key", "required", "Give the reason to show.")
+        return .None
+    }
+    .Some(text)
 }
 
 priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {
     check_object(mut f, v, path, [
         "id", "label", "help", "kind", "required", "min", "max", "step", "options", "max_length",
-        "side",
+        "side", "blank",
     ])
     let id: str = required_text(mut f, v, path, "id")
     if !id.is_empty() && (!valid_id(id, false) || id == "defer") {
@@ -122,19 +165,24 @@ priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {
     if side.is_none() && !side_text.is_empty() {
         f.add("$path.side", "invalid_value", "Must be left or right.")
     }
+    let required: bool = bool_at(mut f, v, path, "required")
+    let blank: str = text_at(mut f, v, path, "blank", 10)
+    if member(v, "blank").is_some() && (blank != "zero" || kind != .Number || required) {
+        f.add("$path.blank", "invalid_value", "Only zero, on a number field that is not required.")
+    }
     Field {
         id: id,
         label: required_text(mut f, v, path, "label"),
         help: text_at(mut f, v, path, "help", 2000),
         kind: kind,
-        required: bool_at(mut f, v, path, "required"),
+        required: required,
         min: min,
         max: max,
         step: step,
         options: options,
         max_length: count_at(mut f, v, path, "max_length", 200, MAX_TEXT),
         side: side,
-        sum_with: .None,
+        blank_zero: blank == "zero",
     }
 }
 
@@ -144,6 +192,7 @@ priv fn read_rule(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>)
     if !severity.is_empty() && severity != "error" && severity != "warning" {
         f.add("$path.severity", "invalid_value", "Must be error or warning.")
     }
+    f.in_rule = true
     let require: Cond = match move read_cond(mut f, v, path, "require", steps) {
         .Some(c) => c,
         .None => {
@@ -151,12 +200,21 @@ priv fn read_rule(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>)
             Cond { expr: .All([]), source: std.json.Value.Null }
         },
     }
+    let when: Option<Cond> = read_cond(mut f, v, path, "when", steps)
+    f.in_rule = false
     Rule {
         id: required_text(mut f, v, path, "id"),
-        when: read_cond(mut f, v, path, "when", steps),
+        when: when,
         require: require,
         message: required_text(mut f, v, path, "message"),
         warning: severity == "warning",
+    }
+}
+
+priv fn item_of(v: std.json.Value) -> std.json.Value {
+    match v.get_view("rule") {
+        .Some(x) => x.to_owned(),
+        .None => std.json.Value.Null,
     }
 }
 
@@ -199,9 +257,9 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
     match kind {
         .Choice => ["options"],
         .MultiChoice => ["options", "min", "max"],
-        .Text => ["max_length", "price", "charge"],
-        .Form => ["fields", "rules", "preset", "price", "charge", "may_defer", "private"],
-        .File => ["accept", "price", "charge", "may_defer", "private"],
+        .Text => ["max_length", "price", "status", "charge"],
+        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "price", "status", "charge", "may_defer", "private"],
+        .File => ["accept", "price", "status", "charge", "may_defer", "private"],
     }
 }
 
@@ -211,9 +269,9 @@ priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
     f.broken.push(id.clone())
     steps.push(Step {
         id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
-        private: false, may_defer: false, price: .None, charge: .Line, lead_days: .None,
+        private: false, may_defer: false, price: .None, status: .None, charge: .Line, lead_days: .None,
         options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
-        optical: false,
+        optical: false, sph_cyl: .None, pd_needed: .None,
     })
 }
 
@@ -262,7 +320,8 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
     }
     let price: Option<DocPrice> = read_price(mut f, v, path)
     let may_defer: bool = bool_at(mut f, v, path, "may_defer")
-    if may_defer && price.is_some() {
+    let status: Option<Ask> = read_status(mut f, v, path)
+    if may_defer && (price.is_some() || status.is_some()) {
         f.add("$path.may_defer", "invalid_value", "A priced step cannot be deferred.")
     }
     let accept: Vec<str> = texts_at(mut f, v, path, "accept", 20)
@@ -272,6 +331,12 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
     let preset: str = text_at(mut f, v, path, "preset", 30)
     let optical: bool = preset == "optical_rx"
     if !preset.is_empty() && !optical { f.add("$path.preset", "invalid_value", "Unknown preset.") }
+
+    let pd_text: str = text_at(mut f, v, path, "pd", 20)
+    let pd: Pd = if pd_text == "optional" { .Optional } else if pd_text == "none" { .None } else { .Required }
+    if !pd_text.is_empty() && (!optical || (pd == .Required && pd_text != "required")) {
+        f.add("$path.pd", "invalid_value", "required, optional or none, on an optical_rx form.")
+    }
 
     let step: Step = Step {
         id: id.clone(),
@@ -283,6 +348,7 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         private: bool_at(mut f, v, path, "private"),
         may_defer: may_defer,
         price: price,
+        status: status,
         charge: read_charge(mut f, v, path),
         lead_days: read_lead(mut f, v, path),
         options: options,
@@ -294,21 +360,28 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         rules: [],
         accept: accept,
         optical: optical,
+        sph_cyl: read_range(mut f, v, path, "sph_cyl"),
+        pd_needed: .None,
+    }
+    if step.sph_cyl.is_some() && !optical {
+        f.add("$path.sph_cyl", "invalid_value", "Only an optical_rx form has a combined range.")
     }
     if kind == .Form {
         if optical {
-            add_fields(mut f, wrapped("fields", optical_fields()), path, mut step)
-            for field in mut step.fields {
-                if field.id == "right_cylinder" { field.sum_with = .Some("right_sphere") }
-                if field.id == "left_cylinder" { field.sum_with = .Some("left_sphere") }
-            }
+            add_fields(mut f, wrapped("fields", optical_fields(pd != .None)), path, mut step)
         }
         add_fields(mut f, v, path, mut step)
         if step.fields.is_empty() { f.add("$path.fields", "required", "A form needs fields.") }
     }
     steps.push(step)
     if optical && kind == .Form && valid_id(id, false) {
-        add_rules(mut f, wrapped("rules", optical_rules(id)), path, mut steps)
+        add_rules(mut f, wrapped("rules", optical_rules(id, pd)), path, mut steps)
+        if pd == .Optional {
+            let rule: std.json.Value = wrapped("rule", pd_needed_rule(id))
+            let at: u64 = steps.len() - 1
+            let held: Rule = read_rule(mut f, item_of(rule), "$path.pd", steps)
+            steps[at].pd_needed = .Some(held)
+        }
     }
     if kind == .Form { add_rules(mut f, v, path, mut steps) }
 }

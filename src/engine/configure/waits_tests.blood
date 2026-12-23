@@ -1,0 +1,23 @@
+namespace engine.configure.tests
+
+fn places(document: str) -> str needs { std.test.Asserts } {
+    let out: str = ""
+    for p in engine.configure.deferred_reads(doc_of(document)) { out.push("[${p.path} ${p.code}]") }
+    out
+}
+
+test "a fee on present of a deferred form is named and waits, one on answered is neither" {
+    let text: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"x","label":"X","kind":"text"}]}],"fees":[{"id":"f","label":"F","price":{"GBP":500},"when":{"present":"rx"}}]}"#
+    assert places(text) == "[fees[0].when waits_for_deferred]"
+    let sent: str = r#"{"rx":{"defer":true}}"#
+    assert run(doc_of(text), facts("GBP", 100, 1), sent).status == .NeedsConfirmation
+    let at_once: str = text.replace("\"present\":\"rx\"", "\"answered\":\"rx\"")
+    assert places(at_once) == ""
+    assert shown(run(doc_of(at_once), facts("GBP", 100, 1), sent)) == "priced unit=100 line=500 total=600 valid=true complete=true"
+}
+
+test "numbers of a deferred form are named wherever a price, limit or rule reads them" {
+    let text: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"x","label":"X","kind":"number","blank":"zero"}]},{"id":"c","label":"C","kind":"choice","when":{"gte":["rx.x",1]},"options":[{"id":"a","label":"A","price":{"GBP":1},"when":{"not":{"lt":["rx.x",2]}},"included_when":{"any":[{"gt":[{"sum":["rx.x"]},3]}]}}]}]}"#
+    assert places(text) == "[steps[1].when waits_for_deferred][steps[1].options[0].when waits_for_deferred][steps[1].options[0].included_when waits_for_deferred]"
+    assert places(text.replace("\"may_defer\":true,", "")) == ""
+}
