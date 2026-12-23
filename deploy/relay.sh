@@ -4,16 +4,20 @@
 set -eu
 
 # The healthcheck, `relay.sh check`: listening, and no mail waits longer than 5 minutes, which
-# is before a sign-in mail is swept. A mail whose recipient the provider says does not exist is left out: it says nothing about the relay.
+# is before a sign-in mail is swept, and none was dropped unsent in the last hour. A mail whose
+# recipient the provider says does not exist is left out of both: it says nothing about the relay.
+DEAD='said: 5[0-9][0-9][ -]5\.(1\.(1|2|3|6|10)|2\.1)[^0-9].*in reply to RCPT TO'
 if [ "${1:-}" = check ]; then
     [ -n "${RELAY_HOST:-}" ] || exit 0
     netstat -lnt | grep -q ':25 ' || { echo "not listening"; exit 1; }
     old=$(($(date +%s) - 300))
     stuck=$(postqueue -j |
-        grep -Ev 'said: 5[0-9][0-9][ -]5\.(1\.(1|2|3|6|10)|2\.1)[^0-9].*in reply to RCPT TO' |
+        grep -Ev "$DEAD" |
         sed -n 's/.*"arrival_time": \([0-9]*\),.*/\1/p' |
         awk -v old="$old" '$1 < old' | wc -l)
     [ "$stuck" -eq 0 ] || { echo "$stuck mail(s) waiting over 5 minutes: see postqueue -p"; exit 1; }
+    [ -z "$(find /tmp/dropped -mmin -60 2>/dev/null)" ] ||
+        { echo "a sign-in mail was dropped unsent in the last hour: see the log"; exit 1; }
     exit 0
 fi
 
@@ -91,13 +95,19 @@ postconf -e \
 
 # A sign-in mail holds a code that works for 10 minutes: after that it is thrown away, not sent.
 # The server gives these, and only these, a Message-ID that starts with `s` and a digit.
+# `sweep mark` also notes that one was dropped unsent, which the healthcheck reports.
 sweep() {
     old=$(($(date +%s) - 600))
-    postqueue -j |
+    queue=$(postqueue -j) || return 1
+    printf '%s\n' "$queue" |
         sed -n 's/.*"queue_id": "\([^"]*\)", "arrival_time": \([0-9]*\),.*/\1 \2/p' |
         while read -r id at; do
             [ "$at" -le "$old" ] || continue
             if postcat -hq "$id" 2>/dev/null | grep -qi '^Message-ID: <s[0-9]'; then
+                if [ "${1:-}" = mark ] &&
+                    ! printf '%s\n' "$queue" | grep -F "\"queue_id\": \"$id\"" | grep -Eq "$DEAD"; then
+                    touch /tmp/dropped
+                fi
                 postsuper -d "$id"
             fi
         done
@@ -112,6 +122,6 @@ trap 'postfix stop; wait "$server"; exit 0' TERM INT
 while kill -0 "$server" 2>/dev/null; do
     sleep 60 &
     wait $!
-    sweep || echo "relay: could not look through the queue" >&2
+    sweep mark || echo "relay: could not look through the queue" >&2
 done
 wait "$server"
