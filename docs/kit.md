@@ -694,8 +694,10 @@ pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.Stock
 - **`cart_facts` needs everything about the shopper and the lines** that rules cannot read: none of
   `RuleCart`'s fields has a default. `RuleAsk.country` and `region` are the destination's, else the
   market's first country.
-- **`RuleFacts.currency_withdrawn` means checkout refuses.** Reading the cart still works, with what
-  needs a conversion unknown.
+- **`RuleFacts.currency_withdrawn` means a cart's checkout refuses.** Reading the cart still works,
+  with what needs a conversion unknown. `quotes.accept` does not refuse: it runs the checkout
+  transaction with the amounts stored in the offer (contract section 7, *A withdrawn currency*), and
+  takes none from `load_rules`, which gives converted rates as unknown.
 - **A non-empty answer means refuse the request.** `count_uses` answers the discounts that are used
   up and `reserve`, `ship.short` and `restock` the lines that cannot be done. Each then wrote nothing
   of its own, but what ran before it in the transaction has, so fail the request. A late payment is
@@ -719,14 +721,17 @@ webhook's retries would fail the same way for ever. What these functions do in i
 - Inside the savepoint, in this order: the credit account (`credit.lock_order`, only when the order
   had spent credit), `count_uses`, `reserve`, then the order number from the store's `counter`, then
   `confirmed` (the database refuses it without a number) and the rest.
-- A non-empty answer of `count_uses` or `reserve`, and a refusal from `credit` (a deleted customer's
-  account is one), all end the same way: `rollback to savepoint`, which undoes uses, stock and the
-  number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
+- **Every failure inside the savepoint ends the same way**: a non-empty answer of `count_uses` or
+  `reserve`, a refusal from `credit` (a deleted customer's account is one) or anything else, except
+  a deadlock or serialisation error. That way is `rollback to savepoint`, which undoes uses, stock
+  and the number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
   cancelled order.
-- Then `hold = late_payment`, event `payment.late`, the order number (provider money is recorded)
-  and commit. **The same for every payment that may not revive its order at all** (cancelled by
-  staff or the shopper, cart changed since, quote gone): it never returns silently.
-- A deadlock is still an error: `kit.tx` runs the whole transaction again.
+- Then `hold = late_payment` where no hold is set (one that is set stays), event `payment.late`, the
+  order number (provider money is recorded) and commit.
+- **The same for every payment that may not revive its order at all**: cancelled by staff or the
+  shopper, cart changed since, quote gone, the cart has another order by now, or a second capture on
+  a confirmed order (which keeps its status). It never returns silently.
+- A deadlock or serialisation error stays an error: `kit.tx` runs the whole transaction again.
 
 ## Traps
 
