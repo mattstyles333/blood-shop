@@ -70,6 +70,17 @@ priv fn plain_text(value: std.json.Value) -> str {
     }
 }
 
+/// A body field whose name a path or query parameter has too is offered as `body_<name>`.
+priv fn hidden_field(op: ToolOp, name: str) -> Option<str> {
+    for taken in op.params {
+        if name == "body_${taken}" { return .Some(taken.clone()) }
+    }
+    for taken in op.query {
+        if name == "body_${taken}" { return .Some(taken.clone()) }
+    }
+    .None
+}
+
 pub fn split_args(op: ToolOp, arguments: std.json.Value) -> ToolArgs {
     let out = ToolArgs {}
     let body: str = ""
@@ -93,7 +104,8 @@ pub fn split_args(op: ToolOp, arguments: std.json.Value) -> ToolArgs {
                 out.query.push((name, plain_text(value)))
             } else {
                 if body.len() > 0u64 { body.push(",") }
-                body.push("${std.json.encode(name)}:${std.json.encode(value)}")
+                let field: str = hidden_field(op, name) ?? name.clone()
+                body.push("${std.json.encode(field)}:${std.json.encode(value)}")
             }
         }
     }
@@ -190,13 +202,17 @@ pub fn input_schema(spec: std.json.Value, op: ToolOp) -> str {
     if member(body.clone(), "properties") is .Some(std.json.Value.Object { keys, values }) {
         for i in 0u64..keys.len() {
             refs_of(values[i].clone(), mut refs)
-            property(mut properties, mut taken, keys[i].clone(), local_refs(values[i].clone()))
+            let shown: str = if op.params.contains(keys[i].clone()) || op.query.contains(keys[i].clone()) { "body_${keys[i]}" } else { keys[i].clone() }
+            property(mut properties, mut taken, shown, local_refs(values[i].clone()))
         }
     }
     if member(body, "required") is .Some(std.json.Value.List { items }) {
         for i in 0u64..items.len() {
             let name = items[i].clone()
-            if name is std.json.Value.Str { value: text } && !required.contains(text.clone()) { required.push(text.clone()) }
+            if name is std.json.Value.Str { value: text } {
+                let shown: str = if op.params.contains(text.clone()) || op.query.contains(text.clone()) { "body_${text}" } else { text.clone() }
+                if !required.contains(shown.clone()) { required.push(shown) }
+            }
         }
     }
     // What the refs refer to, and what that refers to.

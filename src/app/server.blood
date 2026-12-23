@@ -577,6 +577,11 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             log_request(id, method, operation, res.status, started, "")
             return answer(move res, id, cors)
         }
+        if at == plans.len() + MCP_ROUTE && req.body_bytes().len > kit.MAX_BODY {
+            let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
+            log_request(id, method, operation, res.status, started, "")
+            return answer(move res, id, cors)
+        }
         let slot = take_slot(slots)
         defer give_slot(slots, slot)
         // Asked before the handler takes the body.
@@ -600,7 +605,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         // An upload, or a file that may have been read, whatever the answer came to.
         let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
         if big_body || read { recycle_slot(slots, slot) }
-        let res = if operation == "orders.private_answers" { res.with_header("Cache-Control", "no-store") } else { move res }
+        let res = if operation == "orders.private_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || at == plans.len() + MCP_ROUTE || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         if !is_download(operation) { return answer(move res, id, cors) }
         if res.status == 200u16 && res.body is http.Body.Bytes(_) {
@@ -700,7 +705,19 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
                 let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
                 return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
             }
-            return http.ExchangeHeadVerdict.Proceed
+            if req.header("authorization") == .None {
+                let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
+                return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+            }
+            // Counted with the other large bodies.
+            let bytes: u64 = if chunked { transport_cap(kit.MAX_BODY) } else { declared }
+            if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: false, client, import: false }
+            let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
+            if fits { return http.ExchangeHeadVerdict.Proceed }
+            let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
         if meta.match_status != 200u16 || at >= routes.len() {
             return http.ExchangeHeadVerdict.Reply(finished(unmatched(routes, req, 404u16), id, cors))
