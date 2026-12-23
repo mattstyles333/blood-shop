@@ -48,10 +48,14 @@ or one company.
 
 `customer`, `sign_in_code`, `customer_session`, `company`, `company_member`, `address`
 
+`company.storefront_id` (`0020`) is the storefront a company applied on, which mail about it
+names; none when staff made it.
+
 ### Prices and stock (`0005`)
 
 A price list belongs to a market. A price is an amount or "on request", never both. Stock is a
-level per variant and location plus an append-only list of movements. `on_hand` may go below zero
+level per variant and location plus an append-only list of movements. Locations are reserved from by
+`position`, and a `disabled` one not at all (`0018`). `on_hand` may go below zero
 after shipping a backorder.
 
 `price_list`, `price_list_company`, `price`, `config_price`, `location`, `stock`, `stock_movement`
@@ -711,10 +715,8 @@ them being changed where no foreign key names them.
 A discount limited to one storefront can still be recorded in `discount_use` for an order of
 another: the server refuses that.
 
-Search: ranking reads every match, so a word in half of 50,000 products takes tens of
-milliseconds. The server ranks up to 10,000 matches; above that it
-takes those with the highest `product.rank` first. With half of 50,000 products matching, ranking
-all 25,000 took 38 ms; picking 10,000 by `product.rank` through a join first took 112 ms.
+Search: `products.list` ranks every match, with no cap, so an exact title is always first. The cost
+grows with the number of matches: a word in half of 50,000 products takes tens of milliseconds.
 
 A `store_credit` payment of 0 can never commit (its spend would have no amount), so the server
 skips it.

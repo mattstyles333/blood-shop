@@ -1,0 +1,63 @@
+/// The byte budgets of request bodies.
+namespace app
+
+priv fn full(slot: u32, request: u64) -> Hold {
+    Hold { slot, request, bytes: UPLOAD_BUDGET / 4u64, until_ms: 100u64, upload: true, client: "" }
+}
+
+priv fn from(slot: u32, request: u64, client: str) -> Hold {
+    Hold { slot, request, bytes: 1u64, until_ms: 100u64, upload: true, client: client.clone() }
+}
+
+priv fn four(mut held: Vec<Hold>) {
+    for i in 1u32..5u32 { assert admit(mut held, full(i, i.to_u64()), 0u64) }
+}
+
+test "uploads are admitted up to their budget, and other bodies have their own" {
+    let held: Vec<Hold> = []
+    four(mut held)
+    assert !admit(mut held, full(5u32, 5u64), 0u64)
+    let other = Hold { slot: 6u32, request: 6u64, bytes: OTHER_BUDGET, until_ms: 100u64, upload: false, client: "" }
+    assert admit(mut held, other.clone(), 0u64)
+    let_go(mut held, 1u64)
+    assert admit(mut held, full(5u32, 7u64), 0u64)
+}
+
+test "one address has two uploads under way, and no limit when it is unknown" {
+    let held: Vec<Hold> = []
+    assert admit(mut held, from(1u32, 1u64, "a"), 0u64)
+    assert admit(mut held, from(2u32, 2u64, "a"), 0u64)
+    assert !admit(mut held, from(3u32, 3u64, "a"), 0u64)
+    assert admit(mut held, from(4u32, 4u64, "b"), 0u64)
+    for i in 5u32..8u32 { assert admit(mut held, from(i, i.to_u64(), ""), 0u64) }
+}
+
+test "a dropped upload is forgotten when its slot is used again, or when its time is over" {
+    let held: Vec<Hold> = []
+    four(mut held)
+    assert !admit(mut held, full(9u32, 9u64), 99u64)
+    forget_slot(mut held, 4u32)
+    assert admit(mut held, full(9u32, 10u64), 99u64)
+    assert admit(mut held, full(8u32, 11u64), 100u64)
+}
+
+test "a queued body stays when its connection is gone and the slot used again" {
+    let held: Vec<Hold> = []
+    four(mut held)
+    mark_queued(mut held, 1u64)
+    forget_slot(mut held, 1u32)
+    assert !admit(mut held, full(1u32, 5u64), 0u64)
+    let_go(mut held, 1u64)
+    assert admit(mut held, full(1u32, 6u64), 0u64)
+}
+
+priv fn other(slot: u32, bytes: u64, client: str) -> Hold {
+    Hold { slot, request: slot.to_u64(), bytes, until_ms: 100u64, upload: false, client: client.clone() }
+}
+
+test "one address has a share of the other bodies, so it cannot fill them" {
+    let held: Vec<Hold> = []
+    for i in 1u32..5u32 { assert admit(mut held, other(i, 1048576u64, "a"), 0u64) }
+    assert !admit(mut held, other(5u32, 1048576u64, "a"), 0u64)
+    assert admit(mut held, other(6u32, 1048576u64, "b"), 0u64)
+}

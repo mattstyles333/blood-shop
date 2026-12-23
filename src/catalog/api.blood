@@ -1,0 +1,139 @@
+/// The catalogue domain: products, collections and attributes, with search and facets.
+namespace catalog
+
+/// Catalogue: products, collections, attributes, search and facets.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Catalogue")
+pub service Catalog {
+    /// Products on this storefront, with search, filters and facets.
+    ///
+    /// Follow `page.next_cursor` with the same parameters until `page.has_more` is false. Filter
+    /// by any attribute or option code: `filter[colour]=black,brown&filter[frame_shape]=round`.
+    /// Values of one code are alternatives; codes must all hold.
+    /// - `q`: words to search for; the last one may be unfinished. Typos in titles are forgiven.
+    /// - `collection`: a collection's handle; its own order is the default sort.
+    /// - `brand`: exact brand.
+    /// - `price_min`: lowest price, in minor units of the reply's currency.
+    /// - `price_max`: highest price, in minor units of the reply's currency.
+    /// - `in_stock`: only what can be bought from stock now.
+    /// - `sort`: `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`.
+    /// - `market`: the market's code; left out, the storefront's default.
+    /// - `currency`: one the market offers; its own when left out. Prices, `price_min`, `price_max`
+    ///   and the price sort are in it.
+    /// - `facets`: `true` counts the values of every filter.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Filters: attributes and options.
+    /// Refuses: not_found, invalid_input.
+    @http.get(path: "/products")
+    @http.request(req)
+    fn products_list(
+        market: Option<str>,
+        currency: Option<str>,
+        q: Option<str>,
+        collection: Option<str>,
+        brand: Option<str>,
+        price_min: Option<i64>,
+        price_max: Option<i64>,
+        in_stock: Option<bool>,
+        sort: Option<str>,
+        limit: Option<u64>,
+        cursor: Option<str>,
+        facets: Option<bool>,
+        req: http.Request,
+    ) -> ProductList fails { http.Answered }
+
+    /// One product with its variants, media, prices and availability.
+    /// - `handle`: the product's handle or ID.
+    /// - `market`: the market's code; left out, the storefront's default.
+    /// - `currency`: one the market offers; its own when left out. Prices are in it.
+    /// Refuses: not_found, invalid_input.
+    @http.get(path: "/products/{handle}")
+    fn products_get(handle: str, market: Option<str>, currency: Option<str>) -> Product fails { http.Answered }
+
+    /// Every collection of this storefront with its number of products. `parent` makes the tree.
+    /// Not paged.
+    @http.get(path: "/collections")
+    fn collections_list() -> kit.List<Collection> fails { http.Answered }
+
+    /// One collection. Its products: `products.list?collection=<handle>`.
+    /// - `handle`: the collection's handle.
+    /// Refuses: not_found.
+    @http.get(path: "/collections/{handle}")
+    fn collections_get(handle: str) -> Collection fails { http.Answered }
+
+    /// The attributes, by code.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/attributes")
+    fn attributes_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Attribute> fails { http.Answered }
+
+    /// One attribute.
+    /// - `code`: the attribute's code.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/attributes/{code}")
+    fn attributes_get(code: str) -> Attribute fails { http.Answered }
+
+    /// Creates or replaces an attribute. Idempotent.
+    /// - `code`: the attribute's code.
+    /// Refuses: invalid_input, unknown_field, conflict.
+    @http.put(path: "/admin/attributes/{code}")
+    fn attributes_put(code: str, input: AttributeInput) -> Attribute fails { http.Answered }
+
+    /// Removes an attribute. Values that products hold stay, unshown.
+    /// - `code`: the attribute's code.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/attributes/{code}")
+    fn attributes_delete(code: str) fails { http.Answered }
+
+    /// Every product, drafts included, by handle.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/products")
+    fn products_admin_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminProduct> fails { http.Answered }
+
+    /// One product as stored.
+    /// - `handle`: the product's handle.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/products/{handle}")
+    fn products_admin_get(handle: str) -> AdminProduct fails { http.Answered }
+
+    /// Creates or replaces a product with its options, variants and media. Idempotent.
+    ///
+    /// Variants are matched by `sku` and keep their IDs. A variant left out is removed, or
+    /// archived when a cart or an order names it. Stock is not changed.
+    /// - `handle`: the product's handle.
+    /// Refuses: invalid_input, unknown_field, conflict, payload_too_large.
+    @http.put(path: "/admin/products/{handle}", max_body: 4194304)
+    fn products_put(handle: str, input: ProductInput) -> AdminProduct fails { http.Answered }
+
+    /// Removes a product, or archives it when a cart or an order names one of its variants.
+    /// - `handle`: the product's handle.
+    /// Refuses: not_found.
+    @http.delete(path: "/admin/products/{handle}")
+    fn products_delete(handle: str) fails { http.Answered }
+
+    /// Every collection, by handle.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/collections")
+    fn collections_admin_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminCollection> fails { http.Answered }
+
+    /// One collection as stored.
+    /// - `handle`: the collection's handle.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/collections/{handle}")
+    fn collections_admin_get(handle: str) -> AdminCollection fails { http.Answered }
+
+    /// Creates or replaces a collection. Idempotent. Write its products and parent first.
+    /// - `handle`: the collection's handle.
+    /// Refuses: invalid_input, unknown_field, conflict.
+    @http.put(path: "/admin/collections/{handle}")
+    fn collections_put(handle: str, input: CollectionInput) -> AdminCollection fails { http.Answered }
+
+    /// Removes a collection that has no collection under it.
+    /// - `handle`: the collection's handle.
+    /// Refuses: not_found, conflict.
+    @http.delete(path: "/admin/collections/{handle}")
+    fn collections_delete(handle: str) fails { http.Answered }
+}

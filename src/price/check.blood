@@ -42,14 +42,16 @@ pub fn document_faults(configurator: str, doc: str, rows: Vec<ConfiguratorPrice>
 }
 
 /// A warning for every row whose key one configurator's live document does not have, so nothing
-/// ever reads it, with the nearest key it does have.
+/// ever reads it; the first 20 also name the nearest key it does have.
 pub fn unknown_keys(configurator: str, doc: str, rows: Vec<ConfiguratorPrice>) -> Vec<engine.ProblemField> {
     let parsed = try { engine.configure.parse(doc)? } catch { _ => return [] }
     let known = document_keys(parsed)
     let out: Vec<engine.ProblemField> = []
     for i in 0u64..rows.len() {
         if rows[i].configurator != configurator || known.contains(rows[i].key) { continue }
-        let hint: str = match nearest(rows[i].key, known) {
+        // Edit distance against every key is dear and runs under the store's price lock.
+        let near: Option<str> = if out.len() < 20u64 { nearest(rows[i].key, known) } else { .None }
+        let hint: str = match near {
             .Some(k) => " Did you mean `$k`?",
             .None => "",
         }

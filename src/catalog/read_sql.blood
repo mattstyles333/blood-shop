@@ -1,0 +1,140 @@
+/// Reads of whole resources, each built as JSON by Postgres in one statement. Each query filters by
+/// the store.
+namespace catalog
+
+@derive(sql.Row)
+pub struct DocRow {
+    pub id: str,
+    pub doc: str,
+}
+
+priv fn decode_docs<T: std.Json>(rows: Vec<DocRow>) -> Vec<T> fails { sql.Error } {
+    let out: Vec<T> = []
+    for row in rows {
+        let one: T = try { std.json.decode<T>(row.doc)? } catch { _ => fail sql.Error.Decode }
+        out.push(move one)
+    }
+    out
+}
+
+pub fn attributes_of(store: str, after: str, limit: u64) -> Vec<Attribute> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select id, json_build_object('id', id, 'code', code, 'label', label, 'type', type, 'unit', unit,
+            'is_facet', is_facet, 'position', position)::text as doc
+        from attribute where store_id = $store and code collate \"C\" > $after order by code collate \"C\" limit $take".query_as<DocRow>()?
+    decode_docs<Attribute>(rows)?
+}
+
+pub fn attribute_of(store: str, code: str) -> Option<Attribute> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select id, json_build_object('id', id, 'code', code, 'label', label, 'type', type, 'unit', unit,
+            'is_facet', is_facet, 'position', position)::text as doc
+        from attribute where store_id = $store and code = $code".query_opt<DocRow>()?
+    match row {
+        .Some(r) => .Some(try { std.json.decode<Attribute>(r.doc)? } catch { _ => fail sql.Error.Decode }),
+        .None => .None,
+    }
+}
+
+/// Products as staff see them, in the order of `ids` (a JSON list of IDs).
+pub fn product_docs(store: str, ids: str) -> Vec<AdminProduct> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select p.id, json_build_object(
+            'id', p.id, 'handle', p.handle, 'title', p.title, 'subtitle', p.subtitle, 'description', p.description,
+            'brand', p.brand, 'kind', p.kind, 'status', p.status, 'tax_class', p.tax_class, 'attributes', p.attributes,
+            'content', p.content, 'seo', p.seo,
+            'configurator', (select c.code from configurator c where c.store_id = $store and c.id = p.configurator_id),
+            'configurator_limits', p.configurator_limits, 'requires_configuration', p.requires_configuration,
+            'lead_min_days', p.lead_min_days, 'lead_max_days', p.lead_max_days, 'intake_required', p.intake_required,
+            'rank', p.rank,
+            'storefronts', case when p.all_storefronts then null else coalesce((select json_agg(f.code order by f.code)
+                from product_storefront ps join storefront f on f.store_id = $store and f.id = ps.storefront_id
+                where ps.store_id = $store and ps.product_id = p.id), '[]') end,
+            'options', coalesce((select json_agg(json_build_object('code', o.code, 'label', o.label, 'position', o.position,
+                    'values', coalesce((select json_agg(json_build_object('code', v.code, 'label', v.label, 'swatch', v.swatch,
+                            'position', v.position) order by v.position, v.code)
+                        from product_option_value v where v.store_id = $store and v.option_id = o.id), '[]'))
+                    order by o.position, o.code)
+                from product_option o where o.store_id = $store and o.product_id = p.id), '[]'),
+            'variants', coalesce((select json_agg(json_build_object('id', v.id, 'sku', v.sku, 'gtin', v.gtin, 'title', v.title,
+                    'options', v.options, 'attributes', v.attributes, 'weight_g', v.weight_g, 'stock_policy', v.stock_policy,
+                    'status', v.status, 'position', v.position) order by v.position, v.sku)
+                from variant v where v.store_id = $store and v.product_id = p.id), '[]'),
+            'media', coalesce((select json_agg(json_build_object('id', m.id, 'url', m.url, 'alt', m.alt, 'kind', m.kind,
+                    'role', m.role, 'variant', v.sku, 'width', m.width, 'height', m.height, 'position', m.position)
+                    order by m.position, m.url)
+                from media m left join variant v on v.store_id = $store and v.id = m.variant_id
+                where m.store_id = $store and m.product_id = p.id), '[]')
+        )::text as doc
+        from jsonb_array_elements_text(${ids}::jsonb) with ordinality w(id, n)
+        join product p on p.store_id = $store and p.id = w.id
+        order by w.n".query_as<DocRow>()?
+    decode_docs<AdminProduct>(rows)?
+}
+
+/// The next product IDs by handle.
+pub fn product_ids_after(store: str, after: str, limit: u64) -> Vec<DocRow> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    sql"select id, handle as doc from product where store_id = $store and handle collate \"C\" > $after
+        order by handle collate \"C\" limit $take".query_as<DocRow>()?
+}
+
+/// An active product of this handle that the storefront sells.
+pub fn shown_product_id(store: str, storefront: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id from product p where p.store_id = $store and (p.handle = $handle or p.id = $handle) and p.status = 'active'
+        and (p.all_storefronts or exists (select 1 from product_storefront ps
+            where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))".scalar_opt<str>()?
+}
+
+@derive(sql.Row)
+pub struct StockRow {
+    pub variant_id: str,
+    pub available: i64,
+}
+
+/// What is free to sell of each variant of these products (a JSON list of product IDs).
+pub fn stock_of(store: str, ids: str) -> Vec<StockRow> needs { sql.Db } fails { sql.Error } {
+    sql"select s.variant_id, sum(s.on_hand - s.reserved)::bigint as available
+        from variant v join stock s on s.store_id = $store and s.variant_id = v.id
+        where v.store_id = $store and v.product_id in (select jsonb_array_elements_text(${ids}::jsonb))
+        group by s.variant_id".query_as<StockRow>()?
+}
+
+priv fn collection_select(store: str, cond: sql.Query) -> sql.Query {
+    sql"select c.id, json_build_object(
+            'id', c.id, 'handle', c.handle, 'title', c.title, 'description', c.description, 'content', c.content,
+            'seo', c.seo, 'media', c.media,
+            'parent', (select up.handle from collection up where up.store_id = $store and up.id = c.parent_id),
+            'rule', c.rule, 'position', c.position, 'status', c.status,
+            'products', coalesce((select json_agg(p.handle order by cp.position, p.id) from collection_product cp
+                join product p on p.store_id = $store and p.id = cp.product_id
+                where cp.store_id = $store and cp.collection_id = c.id), '[]'),
+            'storefronts', case when c.all_storefronts then null else coalesce((select json_agg(f.code order by f.code)
+                from collection_storefront cs join storefront f on f.store_id = $store and f.id = cs.storefront_id
+                where cs.store_id = $store and cs.collection_id = c.id), '[]') end
+        )::text as doc
+        from collection c where c.store_id = $store and $cond"
+}
+
+pub fn collection_doc(store: str, handle: str) -> Option<AdminCollection> needs { sql.Db } fails { sql.Error } {
+    let cond = sql"c.handle = $handle"
+    let row = collection_select(store, cond).query_opt<DocRow>()?
+    match row {
+        .Some(r) => .Some(try { std.json.decode<AdminCollection>(r.doc)? } catch { _ => fail sql.Error.Decode }),
+        .None => .None,
+    }
+}
+
+pub fn collections_after(store: str, after: str, limit: u64) -> Vec<AdminCollection> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let cond = sql"c.handle collate \"C\" > $after order by c.handle collate \"C\" limit $take"
+    let rows = collection_select(store, cond).query_as<DocRow>()?
+    decode_docs<AdminCollection>(rows)?
+}
+
+/// Every active collection the storefront shows, in tree order.
+pub fn shown_collections(store: str, storefront: str) -> Vec<AdminCollection> needs { sql.Db } fails { sql.Error } {
+    let cond = sql"c.status = 'active' and (c.all_storefronts or exists (select 1 from collection_storefront cs
+            where cs.store_id = $store and cs.collection_id = c.id and cs.storefront_id = $storefront))
+        order by c.position, c.handle collate \"C\""
+    let rows = collection_select(store, cond).query_as<DocRow>()?
+    decode_docs<AdminCollection>(rows)?
+}
