@@ -28,11 +28,16 @@ pub enum Settle {
     Stated
 }
 
+/// What the total is called: whether all of it is known is said here alone.
+priv fn total_key(s: Sums) -> cart.words.Key {
+    if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
+}
+
 /// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     let credit_used: bool = s.credit is .Some(_)
     if s.settle == .Due {
-        let key: cart.words.Key = if credit_used { .Due } else if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
+        let key: cart.words.Key = if credit_used { .Due } else { total_key(s) }
         let amount: Option<cart.types.Money> = if credit_used { s.totals.due.clone() } else { s.totals.total.clone() }
         return (cart.words.word(lang, key), written(lang, amount, s.why))
     }
@@ -160,12 +165,12 @@ pub fn recap(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
 
 /// The total at the top of a phone's page, which leads to the summary.
 pub fn peek(lang: cart.words.Lang, s: Sums, items: i64, target: str) -> cart.html.Html {
-    let (_, due) = sum(lang, s)
-    let value: str = if s.settle == .Due { due } else { written(lang, s.totals.total.clone(), s.why) }
-    cart.html.el("a", [cart.html.attr("class", "peek"), cart.html.attr("href", "#$target")], [
-        cart.html.el("span", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, items, .PeekOne, .Peek), [("n", "$items")]))]),
-        cart.html.el("b", [cart.html.attr("data-amount", "peek")], [cart.html.text(value)]),
-    ])
+    let (label, value) = sum(lang, s)
+    let said: Vec<cart.html.Html> = []
+    if s.partial { said.push(cart.html.el("small", [], [cart.html.text(cart.words.word(lang, .TotalPartial))])) }
+    said.push(cart.html.el("span", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, items, .PeekOne, .Peek), [("t", label), ("n", "$items")]))]))
+    said.push(cart.html.el("b", [cart.html.attr("data-amount", "peek")], [cart.html.text(value)]))
+    cart.html.el("a", [cart.html.attr("class", "peek"), cart.html.attr("href", "#$target")], said)
 }
 
 /// Every state of the sums, named.
