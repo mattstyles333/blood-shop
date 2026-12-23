@@ -173,6 +173,7 @@ export function shop(ctx: Shop) {
    */
   const none = (el: HTMLElement) => {
     if (el.slot !== "express") return void (el.style.minHeight = "0");
+    el.parentElement?.removeAttribute("data-drawn");
     el.parentElement?.setAttribute("data-nowallet", ctx.shown() ? "kept" : "gone");
   };
 
@@ -211,8 +212,10 @@ export function shop(ctx: Shop) {
     };
     if (targets.get(el) !== target) return all();
     target.remove = all;
-    if (row.childElementCount) el.parentElement?.removeAttribute("data-nowallet");
-    else {
+    if (row.childElementCount) {
+      el.parentElement?.removeAttribute("data-nowallet");
+      el.parentElement?.setAttribute("data-drawn", "");
+    } else {
       row.remove();
       none(el);
     }
@@ -250,7 +253,6 @@ for (const kind of ["pointerdown", "keydown"]) addEventListener(kind, () => (tou
  */
 export async function hosted(el: HTMLElement) {
   const form = el.querySelector("form");
-  const line = el.querySelector<HTMLElement>(".or");
   if (!form || el.dataset["mounted"]) return;
   el.dataset["mounted"] = "1";
   const none = () => {
@@ -295,8 +297,50 @@ export async function hosted(el: HTMLElement) {
       return none();
     }
     form.querySelectorAll("button:disabled").forEach((each) => each.remove());
-    if (line) line.style.animation = "none";
+    el.setAttribute("data-drawn", "");
   } catch {
     none();
+  }
+}
+
+/**
+ * The card fields of an order that waits in the page: `box` is the server's `[data-card]` inside
+ * the order's "pay again" form. Without them the button posts that form, and the ordinary way pays.
+ */
+export async function cardFields(box: HTMLElement) {
+  const form = box.closest("form");
+  const { card: provider, payment: id, token, mode, key, script, amount, currency, due, declined, waiting } = box.dataset;
+  if (!form || !provider || !id || box.dataset["mounted"]) return;
+  box.dataset["mounted"] = "1";
+  const setup: Setup = { provider, mode: mode ?? "", public_key: key ?? null, script: script ?? null };
+  try {
+    const adapter = await adapterFor(location.origin, setup);
+    const field = await adapter.card(box, { id, status: "needs_action", action: { kind: "widget", provider, mode: mode ?? null, public_key: key ?? null, token: token ?? null } }, {
+      api: location.origin,
+      setup,
+      locale: document.documentElement.lang,
+      shown: due ?? "",
+      due: amount && currency ? { amount: Number(amount), currency } : undefined,
+      returnUrl: location.href,
+      outcome: () => String(new FormData(form).get("test_outcome") ?? ""),
+    });
+    const said = teller(box);
+    let busy = false;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      // `checkout.js` would take this as the page's one post.
+      event.stopPropagation();
+      if (busy) return;
+      busy = true;
+      said.say("");
+      const ending = await field.submit().catch(() => "closed" as const);
+      if (ending === "approved") return location.reload();
+      // Not known yet: nothing more can be pressed.
+      if (ending === "waiting") return said.say(waiting ?? "");
+      if (ending === "declined") said.say(declined ?? "");
+      busy = false;
+    });
+  } catch {
+    // Blocked, slow or broken: the button posts the form.
   }
 }

@@ -96,3 +96,26 @@ test "inputs carry the API's names and errors link to them" {
     let h: str = page_named("order-errors")
     assert h.contains("<a href=\"#need-1-sphere_r\">") && h.contains("id=\"need-1-sphere_r\"")
 }
+
+fn way(provider: str) -> cart.types.PaymentMethod {
+    cart.types.PaymentMethod { code: .Card, provider: .Some(provider.clone()), kind: .Fields, express: false, label: "Card" }
+}
+
+test "the test payment's choice is drawn for the test provider and no other" {
+    for provider in ["revolut", "stripe", ""] {
+        assert cart.view.test_choice(.En, [way(provider)]) is .None
+    }
+    let html: str = match cart.view.test_choice(.En, [way("test")]) {
+        .Some(shown) => shown.render(),
+        .None => "",
+    }
+    assert html.contains("no money moves")
+    assert html.contains("value=\"paid\" checked")
+}
+
+test "a shop's own order page takes over only when nothing is left to pay here" {
+    assert cart.view.done_paying(.Confirmed, .None)
+    assert cart.view.done_paying(.AwaitingConfirmation, .None)
+    assert !cart.view.done_paying(.Cancelled, .None)
+    assert !cart.view.done_paying(.PendingPayment, .None)
+}
