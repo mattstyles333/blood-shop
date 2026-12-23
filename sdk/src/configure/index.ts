@@ -309,7 +309,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       this.review();
       parts.total.classList.remove("stale");
       parts.lines.replaceChildren(
-        ...reply.price_lines.map((l: any) => el("li", {}, el("span", {}, l.label), el("span", { class: "price" }, l.included ? say("included") : l.amount ? money(l.amount, locale) : ""))),
+        ...reply.price_lines.filter((l: any) => l.included || l.amount).map((l: any) => el("li", {}, el("span", {}, l.label), el("span", { class: "price" }, l.included ? say("included") : l.amount ? money(l.amount, locale) : ""))),
       );
       const note =
         reply.status === "on_request" ? say("onRequest") : reply.status === "sign_in" ? say("signIn") : reply.status === "unavailable" ? say("unavailable") : reply.status === "needs_confirmation" ? say("confirm") : "";
