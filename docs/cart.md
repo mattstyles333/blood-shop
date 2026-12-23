@@ -49,6 +49,11 @@ script. `settings.checkout.own` true keeps the storefront's `/checkout` page ins
 `settings.order_page` `own` sends a shopper who has paid, or whose payment is being checked, from the
 hosted order page to `<storefront url>/orders/{id}`; paying again stays on the hosted page.
 
+Without `own`, order mails open the hosted order page: `order?open={id}#token=…`. The token stays
+after `#`, so no server log holds it; `checkout.js` posts it, the server checks it and sets the
+visit's cookie. It needs `PUBLIC_URL`. The page shows tracking, returns and a request form, refunds,
+invoices as PDF and what is still needed. Mail previews keep the storefront's link.
+
 ## Forms and hooks
 
 Every action is a `<form method="post">` that works without JavaScript. `data-op` names the

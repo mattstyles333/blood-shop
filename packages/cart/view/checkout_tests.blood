@@ -34,6 +34,51 @@ test "a closed order that was only shipped is not called delivered" {
     assert h.contains("<li class=\"past\">Sent</li><li>Delivered</li>")
 }
 
+test "an order is on its way until delivered, and not complete while a return is open" {
+    let sent = sample_order(.En)
+    sent.status = .Completed
+    sent.fulfilment_status = .Shipped
+    sent.needs = []
+    let h: str = order_page(.En, sample_site(), OrderView { order: sent.clone(), order_url: "#order" })
+    assert h.contains("Your order is on its way.") && !h.contains("Your order is complete.")
+    sent.fulfilment_status = .Delivered
+    assert order_page(.En, sample_site(), OrderView { order: sent.clone(), order_url: "#order" }).contains("Your order is complete.")
+    sent.returns = [cart.types.Return { id: "r", status: .Requested }]
+    assert !order_page(.En, sample_site(), OrderView { order: sent.clone(), order_url: "#order" }).contains("Your order is complete.")
+}
+
+test "the shop's words on a return stand in the order, a paragraph for each line, as text" {
+    let sent = sample_order(.En)
+    sent.returns = [cart.types.Return { id: "r", status: .Approved, message: .Some("Send it to:\n1 High Street <Leeds>") }]
+    let h: str = order_page(.En, sample_site(), OrderView { order: sent, order_url: "#order" })
+    assert h.contains("<p>Send it to:</p><p>1 High Street &lt;Leeds&gt;</p>")
+}
+
+test "only goods that are made are called being made" {
+    let plain = sample_order(.En)
+    plain.needs = []
+    let lines: Vec<cart.types.Line> = plain.lines.clone()
+    let bare: Vec<cart.types.Line> = []
+    for l in lines {
+        let one: cart.types.Line = l.clone()
+        one.configuration = .None
+        one.lead_days = .None
+        bare.push(one)
+    }
+    plain.lines = bare
+    let h: str = order_page(.En, sample_site(), OrderView { order: plain.clone(), order_url: "#order" })
+    assert h.contains("Being prepared") && !h.contains("Being made")
+    let chosen: Vec<cart.types.Line> = plain.lines.clone()
+    let made: Vec<cart.types.Line> = []
+    for l in chosen {
+        let one: cart.types.Line = l.clone()
+        one.lead_days = .Some(engine.LeadRange.new(5u32, 7u32))
+        made.push(one)
+    }
+    plain.lines = made
+    assert order_page(.En, sample_site(), OrderView { order: plain.clone(), order_url: "#order" }).contains("Being made")
+}
+
 test "the shopper's own tracking number is text and changeable" {
     let h: str = page_named("order-item-tracked")
     assert h.contains("AB123456789GB")

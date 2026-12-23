@@ -13,6 +13,7 @@ pub fn site(d: Desk, locale: str) -> Option<cart.view.Site> needs { sql.Db, kit.
         name: shop.name.clone(),
         brand: .Some(shop.brand.clone()),
         email: shop.contact.email.clone(),
+        phone: shop.contact.phone.clone(),
         policies: shop.policies.clone(),
         css: "/checkout.css",
         script: .Some("/checkout.js"),
@@ -201,6 +202,15 @@ pub fn order(d: Desk, refused: cart.view.Refusal, status: u16) -> Reply needs { 
     page_of(status, cart.view.order_page(cart.words.Lang.of(o.locale), at, view))
 }
 
+/// An invoice or credit note of this order: only one the order's answer lists with its amount,
+/// so who may not see prices does not get it.
+pub fn download(d: Desk, wanted: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(o) = order_now(d) else { return gone() }
+    if !o.documents.any({ x => x.id == wanted && x.gross is .Some(_) }) { return gone() }
+    let .Some(found) = document.pdf_of(d.v.store_id, o.id, wanted)? else { return gone() }
+    Reply { pdf: .Some(found) }
+}
+
 /// A quote of the shopper's own; the operation refuses anyone else's.
 pub fn quote(d: Desk, id: str, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let held: Desk = for_quote(d, id)?
@@ -211,6 +221,13 @@ pub fn quote(d: Desk, id: str, refused: cart.view.Refusal, status: u16) -> Reply
 }
 
 /// A checkout that has ended, or a page opened without one.
+/// The page a mail's link opens: it moves the token from after `#`, which no server sees, into a
+/// posted form (`checkout.js`), in the order's language.
+pub fn opener(storefront: str, order: str) -> Reply needs { sql.Db } fails { sql.Error } {
+    let locale: str = sql"select locale from orders where id = $order and storefront_id = $storefront".scalar_opt<str>()? ?? ""
+    Reply { status: 200u16, html: cart.view.open_page(cart.words.Lang.of(locale), "${base_path(storefront)}/order?open=${kit.url_encoded(order)}") }
+}
+
 pub fn gone() -> Reply {
     Reply { status: 410u16, html: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Checkout ended</title><link rel=\"stylesheet\" href=\"/checkout.css\"></head><body><div class=\"page solo\"><main><h1>This checkout has ended</h1><p>Go back to the shop and press Checkout again. Your basket is kept there.</p></main></div></body></html>" }
 }

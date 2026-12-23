@@ -676,7 +676,8 @@ export interface Storefront {
   /** A disabled one refuses its publishable keys. */
   status: StorefrontStatus;
   /**
-   * The origins it is served from, the main one first.
+   * The origins it is served from, the main one first. Only the shop's own pages belong here:
+   * sign-in links may lead to each of them.
    * @example ["https://trade.example.com"]
    */
   urls: string[];
@@ -699,8 +700,8 @@ export interface Storefront {
   sign_up: SignUp;
   settings: StorefrontSettings;
   /**
-   * What the pages do otherwise than asked, such as a store-wide web font that is not on this
-   * storefront's `urls`.
+   * What the pages do otherwise than asked, such as a store-wide web font on another
+   * storefront's own address.
    * @example [{"path":"settings.brand.font","code":"font_fallback","message":"The pages use the device font of that family."}]
    */
   warnings: ProblemField[];
@@ -730,7 +731,8 @@ export interface StorefrontInput {
   kind?: StorefrontKind;
   status: StorefrontStatus;
   /**
-   * The origins it is served from, the main one first.
+   * The origins it is served from, the main one first. Only the shop's own pages belong here:
+   * sign-in links may lead to each of them.
    * @example ["https://trade.example.com"]
    */
   urls?: string[];
@@ -1173,6 +1175,58 @@ export interface InvoiceSettingsInput {
   terms?: string;
 }
 
+/** A mail about a basket left behind, to shoppers who agreed to marketing. */
+export interface CartReminder {
+  enabled: boolean;
+  /** Hours the basket has been left, 1 to 720. */
+  after_hours: number;
+}
+
+/** A mail about a basket left behind, to shoppers who agreed to marketing. */
+export interface CartReminderInput {
+  enabled?: boolean;
+  /** Hours the basket has been left, 1 to 720. */
+  after_hours?: number;
+}
+
+/** A mail asking for a review after delivery. */
+export interface ReviewRequest {
+  enabled: boolean;
+  /** Days after delivery, 0 to 90. */
+  after_days: number;
+}
+
+/** A mail asking for a review after delivery. */
+export interface ReviewRequestInput {
+  enabled?: boolean;
+  /** Days after delivery, 0 to 90. */
+  after_days?: number;
+}
+
+/** A mail to shoppers who asked to hear when a variant can be bought again. */
+export interface BackInStock {
+  enabled: boolean;
+}
+
+/** A mail to shoppers who asked to hear when a variant can be bought again. */
+export interface BackInStockInput {
+  enabled?: boolean;
+}
+
+/** The mails a shop may turn on. Each is off until it is. */
+export interface MailSettings {
+  cart_reminder: CartReminder;
+  review_request: ReviewRequest;
+  back_in_stock: BackInStock;
+}
+
+/** The mails a shop may turn on. Each is off until it is. */
+export interface MailSettingsInput {
+  cart_reminder?: CartReminderInput;
+  review_request?: ReviewRequestInput;
+  back_in_stock?: BackInStockInput;
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -1220,6 +1274,8 @@ export interface Settings {
   search: SearchSettings;
   /** Invoices and credit notes. */
   invoices: InvoiceSettings;
+  /** The mails that are off until the shop turns them on. */
+  mail: MailSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -1270,6 +1326,8 @@ export interface SettingsInput {
   search?: SearchSettingsInput;
   /** Invoices and credit notes; left out, they stay as they are. */
   invoices?: InvoiceSettingsInput | null;
+  /** Left out, what was set stays. */
+  mail?: MailSettingsInput | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -5278,6 +5336,173 @@ export interface CustomerList {
   page: PageInfo;
 }
 
+/** A company and what the customer may do for it. */
+export interface CompanyPlace {
+  /** @example "Reed Opticians" */
+  name: string;
+  /**
+   * `admin`, `buyer` or `viewer`.
+   * @example "buyer"
+   */
+  role: string;
+}
+
+/** One line of a past order. */
+export interface PastLine {
+  /**
+   * With it the line can be ordered again.
+   * @example "TEE-M"
+   */
+  sku: string | null;
+  /** @example "Cotton tee, medium" */
+  title: string;
+  /** @example 1 */
+  quantity: number;
+  /**
+   * What the line cost, in minor units.
+   * @example 1500
+   */
+  total: number | null;
+}
+
+/** One line of a past order. */
+export interface PastLineInput {
+  /**
+   * With it the line can be ordered again.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  /** @example "Cotton tee, medium" */
+  title: string;
+  /** @example 1 */
+  quantity?: number;
+  /**
+   * What the line cost, in minor units.
+   * @example 1500
+   */
+  total?: number | null;
+}
+
+/** An order from the shop's earlier system. */
+export interface PastOrder {
+  /** @example "past_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "magento" */
+  source: string;
+  /** @example "100004512" */
+  number: string;
+  /** @example "sam@example.com" */
+  email: string;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00+00:00"
+   */
+  placed_at: DateTime;
+  /** @example "GBP" */
+  currency: string;
+  total: number;
+  /** @example "completed" */
+  status: string;
+  lines: PastLine[];
+}
+
+/** A customer with what hangs on them. */
+export interface CustomerRecord {
+  /** @example "cus_06c3w8kqjz0000000000000000" */
+  id: string;
+  /**
+   * Null once the person has been erased.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string | null;
+  /** @example "Sam" */
+  first_name: string | null;
+  /** @example "Reed" */
+  last_name: string | null;
+  /** @example "+44 20 7946 0000" */
+  phone: string | null;
+  marketing_consent: boolean;
+  /**
+   * When that was last chosen.
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00+00:00"
+   */
+  consented_at: string | null;
+  /**
+   * Answers to `profile_fields`, by field name.
+   * @example {}
+   */
+  profile: JsonValue;
+  /**
+   * `active`, `disabled` or `deleted`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+  addresses: SavedAddress[];
+  companies: CompanyPlace[];
+  /** Orders from the shop's earlier system, newest first, the last 100. */
+  past_orders: PastOrder[];
+}
+
+/** What the shopper chose about marketing, and when. */
+export interface ConsentGiven {
+  given: boolean;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  at: DateTime;
+}
+
+export interface CustomerPut {
+  /** This and the next two fill what is empty; what the customer has is left. */
+  first_name?: string | null;
+  last_name?: string | null;
+  phone?: string | null;
+  /** Added when the customer does not have them; none is removed, and no default they have moves. */
+  addresses?: AddressBookEntry[];
+  /** Left alone when the shopper has chosen since `at`. */
+  marketing_consent?: ConsentGiven | null;
+  /**
+   * The approved company of this name, made when no company has the name; one that is not
+   * approved refuses the line. A membership already there is left as it is.
+   */
+  company?: CompanyPlace | null;
+}
+
+export interface PastOrderPut {
+  /**
+   * Whose it is.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * Format: date-time.
+   * @example "2025-03-01T10:00:00Z"
+   */
+  placed_at: DateTime;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * In minor units.
+   * @example 1500
+   */
+  total: number;
+  /**
+   * The earlier system's word; `cancelled` and `refunded` are shown as cancelled.
+   * @example "completed"
+   */
+  status?: string;
+  lines: PastLineInput[];
+}
+
 /** The body of `PATCH /v1/admin/customers/{id}`. */
 export interface CustomerChange {
   /**
@@ -6105,6 +6330,8 @@ export interface Return {
   id: string;
   status: ReturnStatus;
   lines: Quantity[];
+  /** What the shop wrote for the buyer when it answered. */
+  message: string | null;
   /** What was paid back for it. */
   refunded: Money | null;
   /** What its units are worth of what was charged; for the shop only. */
@@ -6675,10 +6902,18 @@ export interface ReturnSummaryList {
   page: PageInfo;
 }
 
-/** A note for staff. */
-export interface ReturnNoteInput {
-  /** @example "Agreed by phone." */
+/** The answer to a return. */
+export interface ReturnAnswerInput {
+  /**
+   * For staff only: the buyer never sees it.
+   * @example "Agreed by phone."
+   */
   note?: string | null;
+  /**
+   * For the buyer: on their order page and in the mail. Plain text, at most 600 characters.
+   * @example "Use the label in the parcel."
+   */
+  message?: string | null;
 }
 
 /** What came back. */
@@ -6689,6 +6924,15 @@ export interface ReturnReceiveInput {
    */
   restock?: string[];
   /** @example "Box opened." */
+  note?: string | null;
+}
+
+/** A note for staff. */
+export interface ReturnNoteInput {
+  /**
+   * For staff only: the buyer never sees it.
+   * @example "Agreed by phone."
+   */
   note?: string | null;
 }
 
@@ -6943,6 +7187,23 @@ export interface Preview {
   text: string;
   /** @example "<!doctype html>..." */
   html: string;
+}
+
+/** Asks for stock mail. */
+export interface StockAlertInput {
+  /**
+   * The variant's ID or SKU.
+   * @example "var_01"
+   */
+  variant: string;
+  /** @example "sam@example.com" */
+  email: string;
+}
+
+/** The same whether the address had asked before or not. */
+export interface StockAlert {
+  /** @example "waiting" */
+  status: string;
 }
 
 /** An import. */
