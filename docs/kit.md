@@ -1454,3 +1454,41 @@ a lookup sees it 5 s later: the caller gets `poll`); without one the payment wai
 take new payments. `test` is offered only in `sandbox`, or in `off` with no real provider's key.
 `PAYMENTS_PROOF=true`, allowed only with `PAYMENTS_MODE=off`, makes `test` follow its `test_proof`
 row (delays, lost answers, an ignored key, a lagging lookup).
+
+## Running an operation from inside (`kit.Operations`)
+
+The import runs a line as that resource's own `PUT`, and MCP runs a tool as its operation, through
+`kit.Operations` (`src/kit/call.blood`, provided by `src/app/inside.blood`). `run(call, txn)` goes
+through the same function as an HTTP request: the scope check, a closed storefront, a dead
+session, the body limit, the checks on NUL, unknown query parameters and unknown fields, the
+handler, its events, the localised reply and the problem body. `list()` is every operation of the
+table with its method, path, parameters, scope, audience and shapes: keep no list of your own.
+
+- **Who and which store** are fixed by whoever provides `Operations` (`Acting.Key` for a request's
+  key, `Acting.KeyId` for a job), never by the call. A revoked key answers 401.
+- **`Txn.Own`**: the same transaction, retries and `Idempotency-Key` as over HTTP. Have none open.
+- **`Txn.Inside { tx }`**: a savepoint of your transaction, released below 400 and rolled back
+  otherwise. You commit. `retry` means a deadlock or serialisation failure: roll back and run the
+  whole transaction again. Operations that manage their own transactions and calls with an
+  `Idempotency-Key` are refused.
+- **After the commit:** an HTTP request does nothing once its transaction is through. Events,
+  webhooks and mail are rows that jobs read, and prices settle inside the handler's transaction.
+  So a rolled back call leaves nothing behind. If you add something that must happen after a
+  commit, it has to reach `Inside` callers too.
+- **Limits** keyed on a client count against the outer request's address (`client`); a job has
+  none, so they do not apply to it. No admin `PUT` sends mail.
+- Headers beyond the holder tokens and downloads are not carried.
+
+## Imports (`src/import`)
+
+A line is the `PUT` at `/v1/admin/<put>` followed only by parameters: a new admin `PUT` can be
+imported at once. The key fills the path's parameters (cut at `/`), `locale` the `{locale}` one,
+`storefront` is the query parameter. `ORDER` in `logic.blood` is the table of what refers to what.
+A line whose resource reads the same before and after is rolled back and counts as `unchanged`.
+A dry run is one transaction, rolled back at the end: while it runs, writes of that store that
+need the same locks wait.
+
+Lines are worked in file order (after the order of `ORDER`); where nothing else orders a list,
+that is the order shown. A `stock` line is `POST /stock` under the level's lock, `unchanged` when
+`on_hand` already is that. Other resources without a `PUT` fail with the call to use. The
+`warnings` of a written line's reply are kept on its result; an `unchanged` line has none.
