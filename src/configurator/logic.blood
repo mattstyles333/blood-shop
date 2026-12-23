@@ -24,6 +24,36 @@ pub fn split_answers(doc: engine.configure.Doc, answers: std.json.Value) -> Spli
 /// An object from members already written as `"key":value`.
 priv fn object_of(members: Vec<str>) -> kit.Json { kit.json("{${std.text.join(members, ",")}}") }
 
+priv fn listed(names: Vec<str>, wanted: str) -> bool {
+    for n in names {
+        if n == wanted { return true }
+    }
+    false
+}
+
+/// The members of `answers` for steps the configuration shows, without its hidden form fields.
+pub fn shown_answers(c: cart.types.Configuration, answers: std.json.Value) -> std.json.Value {
+    let out: std.json.ObjectBuilder = std.json.object()
+    if answers is std.json.Value.Object { keys, values } {
+        for i in 0u64..keys.len() {
+            let step: str = keys[i].clone()
+            if !listed(c.visible_steps, step) { continue }
+            let value: std.json.Value = values[i].clone()
+            if value is std.json.Value.Object { keys: names, values: held } {
+                let fields: std.json.ObjectBuilder = std.json.object()
+                for j in 0u64..names.len() {
+                    let path: str = "$step.${names[j]}"
+                    if !listed(c.hidden_fields, path) { fields.push(names[j].clone(), held[j].clone()) }
+                }
+                out.push(step, (move fields).finish())
+            } else {
+                out.push(step, value.clone())
+            }
+        }
+    }
+    (move out).finish()
+}
+
 /// THE one place a `Configuration` becomes what a reply carries: the engine's own messages in the
 /// shopper's language (staff texts were translated in the document before) and amounts written.
 pub fn wire(c: engine.Configuration, locale: str, typed: Set<str>) -> cart.types.Configuration {
