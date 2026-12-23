@@ -36,17 +36,17 @@ function patch(old, next, focused) {
   const was = attr(old, "value");
   for (const { name, value } of next.attributes) if (!mine(name) && attr(old, name) !== value) old.setAttribute(name, value);
   for (const { name } of [...old.attributes]) if (!mine(name) && !next.hasAttribute(name)) old.removeAttribute(name);
-  if (old.nodeName == "INPUT") {
-    // What is typed stays until the app draws another value, or the field is left.
-    const value = attr(next, "value") ?? "";
-    if (was !== attr(next, "value") ? !(old === focused && old.dataset.typed) : old !== focused && !old.dataset.typed) {
+  if (old.nodeName == "INPUT" || old.nodeName == "TEXTAREA") {
+    // What the shopper wrote stays until the app draws another value. `data-follow` asks for the
+    // drawn one whenever the field is not focused.
+    const value = next.nodeName == "TEXTAREA" ? next.value : (attr(next, "value") ?? "");
+    const moved = old.nodeName == "TEXTAREA" ? old.defaultValue !== next.value : was !== attr(next, "value");
+    const writing = old === focused && old.dataset.typed;
+    if ((moved && !writing) || (next.hasAttribute("data-follow") && old !== focused)) {
       if (old.value !== value && old.type != "file") old.value = value;
     }
+    if (old.nodeName == "TEXTAREA" && moved) old.defaultValue = value;
     if (old.type == "checkbox" || old.type == "radio") old.checked = next.hasAttribute("checked");
-    return;
-  }
-  if (old.nodeName == "TEXTAREA") {
-    if (old !== focused && !old.dataset.typed && old.value !== next.value) old.value = next.value;
     return;
   }
   morph(old, next, focused);

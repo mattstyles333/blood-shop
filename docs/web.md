@@ -70,7 +70,9 @@ as it is now.
 
 Answer with `.Some(html)` to draw, `.None` to leave the page alone. Nodes are matched by `data-key`
 or `id`, else by tag, type and name: give a key to siblings that come and go. Focus, scroll, typed
-text and an open `<details>` stay. Mark the element to focus when the focused one goes with
+text and an open `<details>` stay. A field takes a new value when you draw another one than before;
+with `data-follow` it takes the drawn value whenever it is not focused (a number you may refuse);
+to clear a field, change its `data-key`. Mark the element to focus when the focused one goes with
 `data-home`.
 
 ## Paying (the wallet seam)
