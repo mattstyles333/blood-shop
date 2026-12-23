@@ -1,6 +1,7 @@
 // Sign-in, navigation and the routes, kept in the address after the `#`.
 import { get, session, Refusal } from './api.ts';
 import { announce, h, type Child, add } from './dom.ts';
+import { checkupScreen } from './checkup.ts';
 import { companiesScreen } from './companies.ts';
 import { orderScreen } from './order.ts';
 import { ordersScreen } from './orders.ts';
@@ -11,6 +12,7 @@ import { control, problem } from './ui.ts';
 type Screen = (parts: string[], query: URLSearchParams) => Promise<Child>;
 
 const routes: Record<string, Screen> = {
+  checkup: checkupScreen,
   quotes: quotesScreen,
   companies: companiesScreen,
   ...Object.fromEntries(Object.keys(RESOURCES).map((slug): [string, Screen] => [slug, (parts, query) => resourceScreen(slug, parts, query)])),
@@ -19,6 +21,7 @@ const routes: Record<string, Screen> = {
 
 const listed = (...slugs: string[]): [string, string][] => slugs.map((slug) => [slug, RESOURCES[slug]!.title]);
 const NAV: [string, [string, string][]][] = [
+  ['Shop health', [['checkup', 'Checkup']]],
   ['Sell', [['orders', 'Orders'], ['quotes', 'Quotes'], ['companies', 'Companies'], ...listed('customers', 'returns', 'reviews')]],
   ['Catalogue', listed('products', 'collections', 'price_lists', 'stock', 'configurators', 'attributes')],
   ['Rules', listed('discounts', 'shipping_zones', 'tax_rates', 'locations')],
@@ -27,6 +30,7 @@ const NAV: [string, [string, string][]][] = [
 
 const root = document.getElementById('app')!;
 let turn = 0;
+let home: Promise<string> | undefined;
 
 function signIn(): void {
   const key = control({ name: 'key', label: 'Secret key', hint: 'Starts with sk_. It is kept in this browser tab only and forgotten when you close it.' });
@@ -60,7 +64,7 @@ function shell(): HTMLElement {
   root.replaceChildren(h('div', { class: 'shell' },
     h('nav', { class: 'side', 'aria-label': 'Main' },
       NAV.map(([group, links]) => h('div', {}, h('p', { class: 'group' }, group), h('ul', {}, links.map(([path, label]) => h('li', {}, h('a', { href: `#/${path}` }, label)))))),
-      h('button', { type: 'button', class: 'quiet', onclick: () => { session.end(); location.hash = ''; signIn(); } }, 'Sign out')),
+      h('button', { type: 'button', class: 'quiet', onclick: () => { session.end(); home = undefined; location.hash = ''; signIn(); } }, 'Sign out')),
     main));
   return main;
 }
@@ -71,7 +75,9 @@ async function draw(keepFocus = false): Promise<void> {
   const [path, search] = location.hash.replace(/^#\/?/, '').split('?');
   const [name = '', ...parts] = path!.split('/').map(decodeURIComponent);
   const main = shell();
-  const current = name || 'orders';
+  // A shop nobody has ordered from yet starts at its checkup.
+  home ??= get<{ data: unknown[] }>('/v1/admin/orders', { limit: 1 }).then((p) => p.data.length ? 'orders' : 'checkup', () => 'orders');
+  const current = name || await home;
   for (const link of root.querySelectorAll<HTMLAnchorElement>('nav.side a')) {
     if (link.hash === `#/${current}`) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   }
@@ -96,6 +102,6 @@ async function draw(keepFocus = false): Promise<void> {
 
 addEventListener('hashchange', () => { if (location.hash !== '#main') void draw(); });
 addEventListener('redraw', () => void draw(true));
-addEventListener('signed-out', () => { signIn(); announce('Signed out: the key was not accepted.'); });
+addEventListener('signed-out', () => { home = undefined; signIn(); announce('Signed out: the key was not accepted.'); });
 document.querySelector('.skip')!.addEventListener('click', (event) => { event.preventDefault(); document.getElementById('main')?.focus(); });
 void draw();
