@@ -55,3 +55,14 @@ test "a condition that waits reads its fields as unknown, not as blank" {
     assert c.valid && c.complete && c.status == .NeedsConfirmation
     assert c.hidden_fields.len() == 0
 }
+
+test "a condition waiting in a step the product does not offer holds nothing up" {
+    let doc: engine.configure.Doc = doc_of(r#"{"steps":[{"id":"job","label":"J","kind":"form","fields":[{"id":"x","label":"X","kind":"number","required":true}]},{"id":"rx","label":"Rx","kind":"form","preset":"optical_rx","add":{"lte":["job.x",2]}},{"id":"more","label":"M","kind":"form","when":{"not":{"gte":[{"sum":["rx.right_cylinder","rx.right_add"]},-8]}},"fields":[{"id":"x","label":"X","kind":"number"}]}]}"#)
+    let limits: engine.ConfiguratorLimits = try {
+        engine.configure.parse_limits(r#"{"unavailable_steps":{"rx":"No."}}"#)?
+    } catch {
+        engine.configure.DocFault { .. } => engine.ConfiguratorLimits.new()
+    }
+    let c: engine.Configuration = engine.configure.configure(doc, limits, facts("GBP", 1000, 1), engine.PriceMap.new(), json_of("{}"))
+    assert std.json.encode(c.visible_steps) == "[\"job\",\"more\"]"
+}

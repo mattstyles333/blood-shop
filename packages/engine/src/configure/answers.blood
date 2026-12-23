@@ -354,6 +354,15 @@ priv fn vertical(values: Map<str, FieldValue>, id: str) -> Option<bool> {
     }
 }
 
+/// A step that is not asked at all leaves no field of it waiting on its own condition.
+priv fn never_asked(mut c: Checked, step: Step) {
+    let still: Vec<str> = []
+    for at in c.known.unsure {
+        if !at.starts_with("${step.id}.") { still.push(at.clone()) }
+    }
+    c.known.unsure = still
+}
+
 priv fn check_form(
     mut c: Checked, doc: Doc, step: Step, written: std.json.Value, path: str,
     limits: engine.ConfiguratorLimits,
@@ -584,6 +593,7 @@ pub fn check(
                     c.awaiting_needed.push(step.id.clone())
                 }
             }
+            never_asked(mut c, step)
             c.known.answers.insert(step.id.clone(), .Absent)
             continue
         }
@@ -594,6 +604,7 @@ pub fn check(
             if later && !given && still_needed(mut c, step, limits, facts) != .False {
                 c.awaiting_needed.push(step.id.clone())
             }
+            if !later { never_asked(mut c, step) }
             c.known.answers.insert(step.id.clone(), if later { .Pending } else { .Absent })
             continue
         }
