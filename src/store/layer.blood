@@ -1,7 +1,7 @@
 /// Runs the store operations, and adds them to the server.
 namespace store
 
-priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { Api.Live } { Api.handle(mut at) }
 }
 
@@ -15,12 +15,38 @@ priv fn engines() -> Option<Engines> {
     .Some(Engines { cart: engine_ref(cart), configure: engine_ref(built.configure_file()) })
 }
 
+/// What the store's data allows (contract section 8), as far as this read knows it.
+priv fn abilities(markets: Vec<StoreMarket>, locales: u64, trade: bool, methods: Vec<cart.types.PaymentMethod>, configurators: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if configurators { out.push("configurators") }
+    let gated = false
+    let currencies = false
+    for market in markets {
+        if market.price_access != PriceAccess.Public { gated = true }
+        if market.currencies.len() > 1u64 { currencies = true }
+    }
+    if trade {
+        out.push("companies")
+        out.push("quotes")
+    }
+    if gated { out.push("gated_prices") }
+    for m in methods {
+        if m.code is cart.types.PaymentCode.Invoice { out.push("on_account") }
+    }
+    if markets.len() > 1u64 { out.push("multi_market") }
+    if currencies || markets.len() > 1u64 { out.push("multi_currency") }
+    if locales > 1u64 { out.push("languages") }
+    out.push("discount_codes")
+    out.push("store_credit")
+    out
+}
+
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
 }
 
-pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn store_get(country: Option<str>, locale: Option<str>) -> Store fails { http.Answered } {
         let store = kit.need_store()?
         let front = kit.need_storefront()?
@@ -38,6 +64,13 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 .Some(c) => suggest(markets, c, chosen),
                 .None => .None,
             }
+            // `invoice` where a trade storefront has a company with terms; each cart says whether they cover it.
+            let trade = shown.kind != "retail"
+            let settings = payment.Desk.settings()
+            let methods: Vec<cart.types.PaymentMethod> = []
+            if trade && has_terms(store)? { methods.push(payment.invoice_method(chosen)) }
+            for m in payment.online_methods(settings, chosen) { methods.push(m.clone()) }
+            let capabilities = abilities(markets, locales.len(), trade, methods, has_configurators(store)?)
             Store {
                 name: shown.name.clone(),
                 storefront: StorefrontRef { code: front.code.clone(), kind: kind_of_text(shown.kind) },
@@ -49,8 +82,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 locales,
                 suggested,
                 engine: engines(),
-                payment_methods: [],
-                capabilities: [],
+                payment_methods: move methods,
+                capabilities: move capabilities,
             }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

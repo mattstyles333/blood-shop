@@ -1,0 +1,43 @@
+/// The ways of paying a shopper is shown (contract section 18). The cart, the order, `GET
+/// /v1/store`, the guide and checkup all take them from here, and checkout accepts the same ones.
+namespace payment
+
+priv fn entry(code: cart.types.PaymentCode, provider: Option<str>, kind: cart.types.PaymentKind, label: cart.words.Key, locale: str) -> cart.types.PaymentMethod {
+    cart.types.PaymentMethod { code, provider: provider.clone(), kind, express: false, label: cart.words.word(cart.words.Lang.of(locale), label) }
+}
+
+/// What `payment.offered` allows in this mode. `test` sends the shopper to a page of this server
+/// or settles at once, so the page only follows `payment.action`.
+pub fn online_methods(settings: Settings, locale: str) -> Vec<cart.types.PaymentMethod> {
+    let out: Vec<cart.types.PaymentMethod> = []
+    if offered("test", settings.mode, real_keys(settings)) {
+        out.push(entry(cart.types.PaymentCode.Card, .Some("test"), cart.types.PaymentKind.Page, cart.words.Key.MethodTest, locale))
+    }
+    out
+}
+
+pub fn invoice_method(locale: str) -> cart.types.PaymentMethod {
+    entry(cart.types.PaymentCode.Invoice, .None, cart.types.PaymentKind.NoPayment, cart.words.Key.MethodInvoice, locale)
+}
+
+/// Whether this member's company terms cover `total`.
+pub fn terms_cover(company: Option<cart.types.Company>, total: i64, currency: str) -> bool {
+    let .Some(c) = company else { return false }
+    if !(c.status is cart.types.CompanyStatus.Approved) || c.role is cart.types.CompanyRole.Viewer { return false }
+    if c.terms_days is .None || c.currency != .Some(currency.clone()) { return false }
+    if total == 0 { return true }
+    if c.order_limit is .Some(limit) && total > limit.amount { return false }
+    if c.credit_available is .Some(left) && total > left.amount { return false }
+    true
+}
+
+/// For a cart: `invoice` first when the terms cover it; `none` alone when nothing is paid now.
+pub fn cart_methods(settings: Settings, company: Option<cart.types.Company>, total: i64, due: i64, currency: str, needs_confirmation: bool, locale: str) -> Vec<cart.types.PaymentMethod> {
+    if needs_confirmation || due == 0 {
+        return [entry(cart.types.PaymentCode.NoPayment, .None, cart.types.PaymentKind.NoPayment, cart.words.Key.MethodNone, locale)]
+    }
+    let out: Vec<cart.types.PaymentMethod> = []
+    if terms_cover(company, total, currency) { out.push(invoice_method(locale)) }
+    for m in online_methods(settings, locale) { out.push(m.clone()) }
+    out
+}
