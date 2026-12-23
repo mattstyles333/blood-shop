@@ -11,6 +11,8 @@ priv fn binary(bytes: [u8]) -> sql.Val {
 /// One picture at a time: the lock is held until the transaction ends, and a wait over the
 /// server's lock timeout answers `unavailable`.
 priv fn lock_pictures() needs { sql.Db } fails { sql.Error } {
+    // Reading a large picture takes longer than a transaction may otherwise sit idle.
+    let _ = sql"set local idle_in_transaction_session_timeout = 0".exec()?
     let _ = sql"select 1::bigint from pg_advisory_xact_lock(hashtextextended('pictures', 0))".scalar<i64>()?
 }
 
@@ -65,6 +67,7 @@ priv fn lock_asset(store: str, id: str) -> Option<str> needs { sql.Db } fails { 
 priv fn named(store: str, id: str, part: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select exists (select 1 from media where store_id = $store and (asset_id = $id or position($part in url) > 0))
         or exists (select 1 from product x where x.store_id = $store and position($part in concat(x.description, x.content::text, x.seo::text, x.attributes::text)) > 0)
+        or exists (select 1 from product_option_value x where x.store_id = $store and position($part in x.swatch) > 0)
         or exists (select 1 from variant x where x.store_id = $store and position($part in x.attributes::text) > 0)
         or exists (select 1 from collection x where x.store_id = $store and position($part in concat(x.description, x.content::text, x.seo::text, x.media::text)) > 0)
         or exists (select 1 from page x where x.store_id = $store and position($part in concat(x.body_markdown, x.sections::text, x.seo::text)) > 0)
