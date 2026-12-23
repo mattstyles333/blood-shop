@@ -14,10 +14,12 @@ priv fn ask_refund(store: str, want: RefundWant, id: str, claim: RefundClaim, st
     try {
         let there: Option<RefundFound> = if sent_before { Provider.read_refund(provider, store, claim.payment_ref, id, claim.ref)? } else { .None }
         if there is .Some(f) { return heard_refund(claim, id, f.ref, f.said) }
-        if want != .Send || claim.status != "pending" || claim.payment_ref.len() == 0u64 { return unknown }
+        // A stored reference proves the refund exists.
+        if claim.ref.len() > 0u64 || want != .Send || claim.status != "pending" || claim.payment_ref.len() == 0u64 { return unknown }
         let lag = Provider.capabilities(provider).lookup_lag_s
         if !send_refund(claim.sent_age, lag) || !may_send((std.sys.Clock.now() - started_ns) / 1000000u64) { return unknown }
         if !mark_refund_sent(store, id, claim.until)? { return unknown }
+        if !may_send((std.sys.Clock.now() - started_ns) / 1000000u64) { return unknown }
         let ask = RefundAsk { store_id: store.clone(), refund_id: id.clone(), payment_ref: claim.payment_ref.clone(), amount: claim.amount, currency: claim.currency.clone() }
         try {
             let made = Provider.refund(provider, ask)?

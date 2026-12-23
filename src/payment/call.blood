@@ -54,6 +54,8 @@ priv fn create_at(store: str, go: Go, claim: PaymentClaim, started_ns: u64) -> R
     let lag = Provider.capabilities(provider).lookup_lag_s
     if !send_create(claim.sent_age, lag) || !may_send(elapsed_ms(started_ns)) { return unsure(go.id, claim.ref) }
     if !mark_payment_sent(store, go.id, claim.until)? { return unsure(go.id, claim.ref) }
+    // The mark may have waited for a lock or a connection.
+    if !may_send(elapsed_ms(started_ns)) { return unsure(go.id, claim.ref) }
     let ask = CreateAsk {
         store_id: store.clone(), payment_id: go.id.clone(), amount: claim.amount, currency: claim.currency.clone(),
         method: go.method, test_outcome: go.test_outcome, return_url: go.return_url.clone(),
@@ -70,7 +72,8 @@ priv fn create_at(store: str, go: Go, claim: PaymentClaim, started_ns: u64) -> R
             try {
                 match Provider.read(provider, store, go.id, "")? {
                     .Some(now) => heard(go.id, now),
-                    .None => if refused {
+                    // A refused resend says nothing about the send before it, which may not be visible yet.
+                    .None => if refused && claim.sent_age is .None {
                         Report { payment_id: go.id.clone(), said: .Declined { error: .ProviderError } }
                     } else {
                         unsure(go.id, "")
@@ -119,6 +122,8 @@ priv fn ask_payment(store: str, want: Want, go: Go, claim: PaymentClaim, started
                 .Close => close_at(store, go, claim, found, started_ns),
                 _ => heard(go.id, found),
             },
+            // A stored reference proves there is an order: one that cannot be found is not gone.
+            .None if claim.ref.len() > 0u64 => unsure(go.id, claim.ref),
             .None => match want {
                 .Create => if live { create_at(store, go, claim, started_ns)? } else { unsure(go.id, claim.ref) },
                 .Close => {

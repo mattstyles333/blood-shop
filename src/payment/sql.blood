@@ -123,12 +123,12 @@ fn keep_refund_ref(store: str, id: str, ref: str) needs { sql.Db } fails { sql.E
     let _ = sql"update refund set provider_ref = $ref where store_id = $store and id = $id and $ref <> '' and status = 'pending'".exec()?
 }
 
-/// Whether the order made at the provider belongs to nothing: its payment has ended or has
-/// another order, or the order it pays is cancelled.
+/// Whether an order made by a caller who lost the claim is one nobody will read: its payment has
+/// ended, has another order or has none stored, or the order it pays is cancelled.
 fn is_orphan(store: str, payment_id: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select exists (select 1 from payment p join orders o on o.store_id = p.store_id and o.id = p.order_id
         where p.store_id = $store and p.id = $payment_id
-            and (p.status in ('failed', 'cancelled') or coalesce(p.provider_ref, $ref) <> $ref or o.status = 'cancelled'))".scalar<bool>()?
+            and (p.status in ('failed', 'cancelled') or p.provider_ref is distinct from $ref or o.status = 'cancelled'))".scalar<bool>()?
 }
 
 /// Whether statements run inside a transaction somebody opened: only there do two of them see the
@@ -178,7 +178,7 @@ pub fn record_end(store: str, payment_id: str, decision: Decision) needs { sql.D
         .Closed => ("cancelled", ""),
         _ => return,
     }
-    let _ = sql"update payment set status = $status, error_code = nullif($code, ''), action = null, leased_until = null
+    let _ = sql"update payment set status = $status, error_code = nullif($code, ''), action = null
         where store_id = $store and id = $payment_id and status in ('created', 'requires_action', 'authorised')".exec()?
 }
 
