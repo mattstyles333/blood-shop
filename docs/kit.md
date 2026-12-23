@@ -742,15 +742,39 @@ transaction, then write, then `price.changed(store_id, product_ids)`. The lock k
 from deadlocking on each other's marks. After publishing a configurator or changing a market's
 currencies or rates: `price.settle(store_id)`.
 
-`changed` works out only the products it is given; `settle` every marked one. A product marked but
-not yet settled has no row, so it lists as unpriced. A price list `PUT` settles everything it moved
-before it answers, holding the store's price lock: a `PUT` of 20,000 prices took 20 s here (2 s for
-the same body again), and other price writes of that store answer 503 after `LOCK_TIMEOUT_MS`
-meanwhile. What nobody settled (a currency rate, rows written outside `price`) the `settle_prices`
-job does, 100 products to a transaction; with 50 company lists that each price 20,000
-products (4 million rows) the job needed 12 minutes.
-A product that cannot be worked out keeps no row, is logged, listed in
-`GET /v1/admin/price_problems` and tried again ten minutes later.
+**What a write does at once.** `changed`, `settle` and a price list `PUT` work out what they marked
+for about 0.8 s inside the writing transaction, so a small write (one price set to "on request", a
+price taken out of a list) never lists its old amount again: a product a small price write cannot
+finish in that time (many different configurations) is unpriced in lists until the job reaches it. What is left, and every write that
+touches more than 2,000 products (it marks the list or the store instead of each product), is done
+by the `settle_prices` job afterwards. `price.waiting`, `GET /v1/admin/price_status` and the
+`waiting` field of a `PUT` reply say how many products are still to do, at most.
+
+**Until the job reaches a product,** lists, sort and filters show the `from` worked out before.
+The product page, `configure` and the cart always work from the lists, so nobody is charged the old
+price. Only a product or currency that never had a `from` is unpriced meanwhile. Two exceptions:
+
+- A stored row gives no amount once a list it was worked out from no longer counts for that reader
+  (archived, deleted, ended, not started, moved market, closed to them). It shows as `unpriced`.
+- A company whose set of lists changes may see the public price in lists until it is worked out.
+
+**The job** claims marked products (`price_stale.retry_at`, two minutes), works them out with no
+transaction or lock open, and writes only those whose claim still stands: a price written meanwhile
+marks the product again. Any number of servers may run it, and a killed one loses nothing. A
+configurable product with more than 1,000 different calculations per currency, or one that cannot
+be worked out, is listed in `GET /v1/admin/price_problems` and tried again ten minutes later, or at
+once by `POST /v1/admin/price_problems/retry`.
+
+**A product that ends the server.** A panic is not caught in Blood, so a product whose working out
+panics would take the process with it. None is known. So that one could not loop: the job's claim
+commits the attempt before the work (`price_stale.tries`, pauses of 2 then 10 minutes), products of
+an attempt without a result are taken one at a time, and after three the product has no listed
+price, is in `GET /v1/admin/price_problems`, and is left alone until it is marked again. A write
+notes the product in hand in a sequence, which a rollback does not undo; the next write of the store
+finds it, works nothing out itself and leaves that product to the job (`price_try`). The product page
+works a waiting product's price out live, except for one in `price_try` and one that takes more than
+10 calculations, which show the stored price. A product page, `configure` or a cart that reaches such
+a product still ends the process for that request.
 
 `price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
 

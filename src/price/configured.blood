@@ -34,12 +34,20 @@ priv struct Inputs {
 pub struct Worked {
     pub money: Exchange,
     pub known: Map<str, Option<i64>>,
+    /// Calculations the product in hand may still cost. `short` says it needed more.
+    pub left: u64,
+    pub short: bool,
+    /// The product in hand had a calculation that failed, not merely no price.
+    pub broken: bool,
+    failed: Map<str, bool>,
 }
 
-pub fn Worked.new(move money: Exchange) -> Worked { Worked { money, known: Map.new() } }
+pub fn Worked.new(move money: Exchange) -> Worked {
+    Worked { money, known: Map.new(), left: std.u64.MAX, short: false, broken: false, failed: Map.new() }
+}
 
-/// The cheapest line total of one variant, or `.None` when `engine` cannot give one.
-priv fn cheapest_of(document: str, inputs: Inputs, money: Exchange) -> Option<i64> {
+/// The cheapest line total of one variant, `.None` when `engine` cannot give one.
+priv fn cheapest_of(document: str, inputs: Inputs, money: Exchange, mut failed: bool) -> Option<i64> {
     try {
         let doc = engine.configure.parse(document)?
         let limits: engine.ConfiguratorLimits = match inputs.limits {
@@ -62,7 +70,10 @@ priv fn cheapest_of(document: str, inputs: Inputs, money: Exchange) -> Option<i6
             .None => .None,
         }
     } catch {
-        _ => .None,
+        _ => {
+            failed = true
+            .None
+        },
     }
 }
 
@@ -83,9 +94,22 @@ pub fn cheapest_from(setup: Setup, found: Vec<engine.ListPrice>, rows: Vec<Sourc
         }
         let key = std.json.encode(inputs)
         let amount: Option<i64> = match worked.known.lookup(key) {
-            .Some(known) => known,
+            .Some(known) => {
+                if worked.failed.contains(key) { worked.broken = true }
+                known
+            },
             .None => {
-                let fresh = cheapest_of(setup.doc, inputs, worked.money)
+                if worked.left == 0u64 {
+                    worked.short = true
+                    break
+                }
+                worked.left -= 1u64
+                let failed = false
+                let fresh = cheapest_of(setup.doc, inputs, worked.money, mut failed)
+                if failed {
+                    worked.broken = true
+                    worked.failed.insert(key.clone(), true)
+                }
                 worked.known.insert(key, fresh)
                 fresh
             },
