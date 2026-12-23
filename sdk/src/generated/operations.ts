@@ -1888,7 +1888,7 @@ export interface Shop {
      * believed: the provider is asked. 204 when done; on anything else the provider sends again.
      *
      * `POST /v1/webhooks/{provider}`. No key needed.
-     * @param provider `revolut`.
+     * @param provider `revolut` or `stripe`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
