@@ -48,12 +48,13 @@ pub fn insert_rows(store: str, id: str, rows: str) needs { sql.Db } fails { sql.
 
 /// Of the lines for one resource, key, storefront and locale the last one runs; the others say so.
 pub fn supersede(id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update import_row a set status = 'unchanged', body = null,
+    // One pass over the file, then by primary key: a new table has no statistics, and a join on
+    // the four columns was run as every line against every line.
+    let _ = sql"with d as materialized (select line, max(line) over (partition by resource, key, storefront, locale) as last
+            from import_row where import_id = $id and status = 'pending')
+        update import_row a set status = 'unchanged', body = null,
             problem = jsonb_build_object('code', 'superseded', 'detail', 'Line ' || d.last || ' has the same resource and key: it wins.')::text
-        from (select resource, key, storefront, locale, max(line) as last from import_row where import_id = $id and status = 'pending'
-            group by 1, 2, 3, 4 having count(*) > 1) d
-        where a.import_id = $id and a.status = 'pending' and a.resource = d.resource and a.key = d.key
-            and a.storefront = d.storefront and a.locale = d.locale and a.line < d.last".exec()?
+        from d where d.line < d.last and a.import_id = $id and a.line = d.line".exec()?
 }
 
 pub fn count_lines(id: str, lines: i64) needs { sql.Db } fails { sql.Error } {
