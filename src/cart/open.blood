@@ -8,6 +8,8 @@ pub struct Sold {
     pub line_charge: i64,
     pub discount: i64,
     pub total: i64,
+    /// As checkout wrote it.
+    pub configuration: Option<cart.types.Configuration>,
 }
 
 /// The order a completed cart became.
@@ -28,6 +30,8 @@ pub struct Became {
     pub discounts: Vec<cart.types.Discount>,
     pub taxes: Vec<cart.types.Tax>,
     pub lines: Vec<Sold>,
+    pub shipping: Option<cart.types.ShippingOption>,
+    pub total_is_partial: bool,
     /// For the holder of the cart only.
     pub token: Option<str>,
 }
@@ -70,10 +74,27 @@ pub fn with_order(move view: cart.types.Cart, order: Option<Became>) -> cart.typ
             kept.discount = if sold.discount > 0 { money(hidden, currency, locale, sold.discount) } else { .None }
             kept.subtotal = money(hidden, currency, locale, sold.total.saturating_add(sold.discount))
             kept.was = .None
+            kept.compare_at = .None
+            kept.max_quantity = .None
+            // Never today's: its prices may have moved, and its private answers are the order's now.
+            kept.configuration = match sold.configuration {
+                .Some(c) => .Some(if hidden { unpriced_form(c.clone()) } else { c.clone() }),
+                .None => .None,
+            }
             shown.push(move kept)
         }
     }
     view.lines = move shown
+    let options: Vec<cart.types.ShippingOption> = []
+    if o.shipping is .Some(chosen) {
+        let option: cart.types.ShippingOption = chosen.clone()
+        option.selected = true
+        if hidden { option.amount = .None }
+        options.push(move option)
+    }
+    view.shipping_options = move options
+    view.delivery_from = .None
+    view.total_is_partial = o.total_is_partial && !hidden
     let due = o.total.saturating_sub(o.credit)
     view.totals = cart.types.Totals {
         subtotal: money(hidden, currency, locale, o.subtotal),

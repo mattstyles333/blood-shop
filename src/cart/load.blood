@@ -51,6 +51,7 @@ pub fn open_cart(id: str, write: bool) -> HeadRow needs { sql.Db, sql.pg.Pg, kit
     let found = try { head_of(store, id, now, zone, write)? } catch { e => fail kit.db_error(e) }
     let .Some(head) = found else { fail kit.not_found() }
     let who = kit.Ctx.caller()
+    if who.kind == kit.Kind.Secret { kit.adopt_storefront(.None, .Some(head.storefront_id.clone()))? }
     if !(who.kind == kit.Kind.Secret && who.scopes.contains(if write { "write" } else { "read" })) {
         kit.need_open(kit.Holder.Cart, .Some(id.clone()), head.customer_id.clone(), head.company_id.clone())?
         if write && head.company_id is .Some(company) {
@@ -70,16 +71,28 @@ priv fn became(store: str, head: HeadRow, id: str) -> Option<Became> needs { sql
     let .Some(o) = order_of(store, id, zone)? else { return .None }
     let lines: Vec<Sold> = []
     for r in sold_lines(store, o.id)? {
-        lines.push(Sold { cart_line_id: r.cart_line_id.clone(), unit: r.unit, line_charge: r.line_charge, discount: r.discount, total: r.total })
+        let configuration: Option<cart.types.Configuration> = match r.configuration {
+            .Some(text) => try { .Some(std.json.decode<cart.types.Configuration>(text)?) } catch { _ => .None },
+            .None => .None,
+        }
+        lines.push(Sold { cart_line_id: r.cart_line_id.clone(), unit: r.unit, line_charge: r.line_charge, discount: r.discount, total: r.total, configuration })
     }
     // What checkout wrote, in the reply's own shapes.
+    let shipping: Option<cart.types.ShippingOption> = match o.shipping_rate {
+        .Some(text) => try { .Some(std.json.decode<cart.types.ShippingOption>(text)?) } catch { _ => .None },
+        .None => .None,
+    }
     let discounts: Vec<cart.types.Discount> = try { std.json.decode<Vec<cart.types.Discount>>(o.discounts)? } catch { _ => [] }
     let taxes: Vec<cart.types.Tax> = try { std.json.decode<Vec<cart.types.Tax>>(o.taxes)? } catch { _ => [] }
-    let token: Option<str> = if kit.Ctx.caller().kind == kit.Kind.Secret { .None } else { .Some(kit.holder_token(kit.Holder.Order, o.id)?) }
+    // The token pays and cancels, so a company's viewer, who may only read, gets none.
+    let who = kit.Ctx.caller()
+    let viewer = who.company is .Some(m) && head.company_id == .Some(m.company_id.clone()) && m.role is kit.Role.Viewer
+    let token: Option<str> = if who.kind == kit.Kind.Secret || viewer { .None } else { .Some(kit.holder_token(kit.Holder.Order, o.id)?) }
     .Some(Became {
         id: o.id.clone(), number: o.number.clone(), waiting: o.waiting, express: o.express, subtotal: o.subtotal,
         discount_total: o.discount_total, shipping_total: o.shipping_total, tax_total: o.tax_total, total: o.total,
         credit: o.credit, payment_due_at: o.payment_due_at.clone(), discounts, taxes, lines, token,
+        shipping, total_is_partial: o.total_is_partial,
     })
 }
 

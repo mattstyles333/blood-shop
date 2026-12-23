@@ -293,6 +293,8 @@ pub struct OrderRow {
     pub payment_due_at: Option<str>,
     pub discounts: str,
     pub taxes: str,
+    pub shipping_rate: Option<str>,
+    pub total_is_partial: bool,
 }
 
 /// The order a completed cart became; `zone` is the shop's.
@@ -306,7 +308,8 @@ pub fn order_of(store: str, cart_id: str, zone: str) -> Option<OrderRow> needs {
                 || case when (o.payment_due_at at time zone ${zone}) < (o.payment_due_at at time zone 'UTC') then '-' else '+' end
                 || to_char(greatest((o.payment_due_at at time zone ${zone}) - (o.payment_due_at at time zone 'UTC'),
                     (o.payment_due_at at time zone 'UTC') - (o.payment_due_at at time zone ${zone})), 'HH24:MI') as payment_due_at,
-            o.discounts::text as discounts, o.taxes::text as taxes
+            o.discounts::text as discounts, o.taxes::text as taxes, o.shipping_rate::text as shipping_rate,
+            o.total_is_partial
         from cart c join orders o on o.store_id = c.store_id and o.id = c.order_id
         where c.store_id = $store and c.id = $cart_id".query_opt<OrderRow>()?
 }
@@ -318,11 +321,12 @@ pub struct SoldRow {
     pub line_charge: i64,
     pub discount: i64,
     pub total: i64,
+    pub configuration: Option<str>,
 }
 
 pub fn sold_lines(store: str, order_id: str) -> Vec<SoldRow> needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(cart_line_id, '') as cart_line_id, unit_amount as unit, line_charge_amount as line_charge,
-            discount_amount as discount, total
+            discount_amount as discount, total, configuration::text as configuration
         from order_line where store_id = $store and order_id = $order_id order by position, id".query_as<SoldRow>()?
 }
 
