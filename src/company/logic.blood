@@ -1,0 +1,205 @@
+/// Rules of company accounts: values in, values out.
+namespace company
+
+pub fn role_text(role: CompanyRole) -> str {
+    match role {
+        CompanyRole.Viewer => "viewer",
+        CompanyRole.Buyer => "buyer",
+        CompanyRole.Admin => "admin",
+    }
+}
+
+/// An unknown value may do the least.
+pub fn role_named(text: str) -> CompanyRole {
+    match text {
+        "admin" => CompanyRole.Admin,
+        "buyer" => CompanyRole.Buyer,
+        _ => CompanyRole.Viewer,
+    }
+}
+
+pub fn status_text(status: CompanyStatus) -> str {
+    match status {
+        CompanyStatus.Applied => "applied",
+        CompanyStatus.Approved => "approved",
+        CompanyStatus.Suspended => "suspended",
+        CompanyStatus.Rejected => "rejected",
+    }
+}
+
+/// An unknown value gives the company nothing.
+pub fn status_named(text: str) -> CompanyStatus {
+    match text {
+        "approved" => CompanyStatus.Approved,
+        "applied" => CompanyStatus.Applied,
+        "rejected" => CompanyStatus.Rejected,
+        _ => CompanyStatus.Suspended,
+    }
+}
+
+/// What staff may do to a company: the status it then has, or none when the step is not allowed.
+/// Asking for the status it already has changes nothing and is allowed.
+pub fn staff_step(from: CompanyStatus, to: CompanyStatus) -> Option<CompanyStatus> {
+    if from == to { return .Some(to.clone()) }
+    let allowed = match to {
+        CompanyStatus.Approved => true,
+        CompanyStatus.Suspended => from == CompanyStatus.Approved,
+        CompanyStatus.Rejected => from == CompanyStatus.Applied,
+        CompanyStatus.Applied => false,
+    }
+    if allowed { .Some(to.clone()) } else { .None }
+}
+
+priv fn text_faults(mut faults: Vec<engine.ProblemField>, path: str, value: str, max: u64) {
+    if value.trim().len() == 0u64 { faults.push(kit.field_error(path, "required", "Fill this in.")) }
+    if value.len() > max { faults.push(kit.field_error(path, "too_long", "This is too long.")) }
+}
+
+priv fn optional_faults(mut faults: Vec<engine.ProblemField>, path: str, value: Option<str>, max: u64) {
+    if value is .Some(v) {
+        if v.len() > max { faults.push(kit.field_error(path, "too_long", "This is too long.")) }
+    }
+}
+
+priv fn country_code(value: str) -> bool {
+    let bytes: [u8] = value
+    bytes.len() == 2u64 && bytes[0u64] >= 'A' && bytes[0u64] <= 'Z' && bytes[1u64] >= 'A' && bytes[1u64] <= 'Z'
+}
+
+/// What is wrong with an application, with paths under `prefix` (`""` for `companies.apply`,
+/// `"sign_up.company."` for a sign-up form). `auth.request_code` calls this, so that a bad form is
+/// refused when it is sent and not when the code comes back.
+pub fn application_faults(prefix: str, input: CompanyApplication) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    text_faults(mut faults, "${prefix}name", input.name, 200u64)
+    optional_faults(mut faults, "${prefix}vat_number", input.vat_number, 40u64)
+    optional_faults(mut faults, "${prefix}registration_number", input.registration_number, 40u64)
+    optional_faults(mut faults, "${prefix}website", input.website, 200u64)
+    if input.address is .Some(a) {
+        text_faults(mut faults, "${prefix}address.first_name", a.first_name, 100u64)
+        text_faults(mut faults, "${prefix}address.last_name", a.last_name, 100u64)
+        text_faults(mut faults, "${prefix}address.line1", a.line1, 200u64)
+        text_faults(mut faults, "${prefix}address.city", a.city, 100u64)
+        optional_faults(mut faults, "${prefix}address.company", a.company, 200u64)
+        optional_faults(mut faults, "${prefix}address.line2", a.line2, 200u64)
+        optional_faults(mut faults, "${prefix}address.region", a.r#region, 100u64)
+        optional_faults(mut faults, "${prefix}address.postcode", a.postcode, 20u64)
+        optional_faults(mut faults, "${prefix}address.phone", a.phone, 40u64)
+        if !country_code(a.country) { faults.push(kit.field_error("${prefix}address.country", "invalid", "Use two letters, such as GB.")) }
+    }
+    faults
+}
+
+/// Who orders on account, for `company.check_terms`.
+pub enum Orderer {
+    /// The customer placing the order themselves (checkout, quote accept, `orders.pay`): they must
+    /// be a buyer or admin of the company now.
+    Buyer,
+    /// Staff confirming an order placed earlier, by this customer when it has one. Their order
+    /// limit still holds while they are a member; leaving the company does not strand the order.
+    Confirming(Option<str>),
+}
+
+/// The facts `terms_refusal` decides on. Amounts are minor units of the company's currency.
+pub struct TermsFacts {
+    pub status: CompanyStatus,
+    pub currency: Option<str>,
+    pub terms_days: Option<i64>,
+    pub credit_limit: Option<i64>,
+    /// What the company owes on account now.
+    pub exposure: i64,
+    /// The member's role, when the orderer is one.
+    pub role: Option<CompanyRole>,
+    pub order_limit: Option<i64>,
+    /// Staff are confirming: the order is already placed.
+    pub confirming: bool,
+    pub amount: i64,
+    pub asked_currency: str,
+}
+
+/// Why this order may not go on account: a problem code and a sentence; none when it may.
+pub fn terms_refusal(f: TermsFacts) -> Option<(str, str)> {
+    if f.status != CompanyStatus.Approved { return .Some(("forbidden", "The company account is not approved.")) }
+    if !f.confirming {
+        let may = match f.role {
+            .Some(role) => role != CompanyRole.Viewer,
+            .None => false,
+        }
+        if !may { return .Some(("forbidden", "Only a buyer or admin of the company may order for it.")) }
+    }
+    if f.terms_days == .None || f.currency == .None { return .Some(("not_offered", "The company has no terms: pay now.")) }
+    if f.currency != .Some(f.asked_currency.clone()) { return .Some(("not_offered", "The company's terms are in another currency: pay now.")) }
+    if f.amount < 0 { return .Some(("internal", "An order cannot be below zero.")) }
+    // Nothing to owe: no limit is in the way.
+    if f.amount == 0 { return .None }
+    if f.order_limit is .Some(limit) {
+        if f.amount > limit { return .Some(("order_limit", "The order is over your limit for one order on account.")) }
+    }
+    if f.credit_limit is .Some(limit) {
+        // `exposure` may be negative (the shop owes the company), so compare without adding to it.
+        let room = limit.checked_sub(f.exposure) ?? 0
+        if f.amount > room { return .Some(("credit_limit", "The order would take the company over its credit limit.")) }
+    }
+    .None
+}
+
+/// The credit left to order with: never below 0, none without a limit.
+pub fn credit_left(limit: Option<i64>, exposure: i64) -> Option<i64> {
+    let .Some(limit) = limit else { return .None }
+    let left = limit.checked_sub(exposure) ?? 0
+    .Some(if left < 0 { 0 } else { left })
+}
+
+/// Whether this looks like one email address. Sending is what proves it.
+pub fn email_like(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() > 254u64 { return false }
+    let at: u64 = 0u64
+    let ats: u64 = 0u64
+    for i in 0u64..bytes.len() {
+        if bytes[i] <= ' ' { return false }
+        if bytes[i] == '@' {
+            at = i
+            ats += 1u64
+        }
+    }
+    ats == 1u64 && at > 0u64 && at + 1u64 < bytes.len()
+}
+
+/// What is wrong with an order limit: it needs the company's currency to mean anything.
+pub fn limit_faults(limit: Option<i64>, currency: Option<str>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if limit is .Some(amount) {
+        if amount < 0 { faults.push(kit.field_error("order_limit", "invalid", "Use 0 or more.")) }
+        if currency == .None { faults.push(kit.field_error("order_limit", "no_currency", "The company has no currency yet: the shop sets it with its terms.")) }
+    }
+    faults
+}
+
+priv fn currency_code(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() != 3u64 { return false }
+    for i in 0u64..3u64 {
+        if bytes[i] < 'A' || bytes[i] > 'Z' { return false }
+    }
+    true
+}
+
+pub fn terms_faults(input: CompanyTermsInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.currency is .Some(c) {
+        if !currency_code(c) { faults.push(kit.field_error("currency", "invalid", "Use an ISO 4217 code, such as GBP.")) }
+    }
+    if input.terms_days is .Some(days) {
+        if days < 0 || days > 365 { faults.push(kit.field_error("terms_days", "invalid", "Use 0 to 365.")) }
+        if input.currency == .None { faults.push(kit.field_error("currency", "required", "Terms need a currency.")) }
+    }
+    if input.credit_limit is .Some(limit) {
+        if limit < 0 { faults.push(kit.field_error("credit_limit", "invalid", "Use 0 or more.")) }
+        if input.currency == .None { faults.push(kit.field_error("currency", "required", "A credit limit needs a currency.")) }
+    }
+    if input.note is .Some(note) {
+        if note.len() > 2000u64 { faults.push(kit.field_error("note", "too_long", "This is too long.")) }
+    }
+    faults
+}
