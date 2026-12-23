@@ -312,6 +312,28 @@ fn reorder(d: Desk) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error 
     redirect("${base_path(d.v.storefront_id)}/cart")
 }
 
+/// An operation on the approval of this cart, then the pay step again.
+fn approval(d: Desk, operation: str, body: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, operation, on_cart(d), body, .None)
+    if ok(reply) { return here(d, "pay") }
+    checkout(d, "pay", [], refusal(reply), reply.status)?
+}
+
+fn said(form: Vec<(str, str)>, name: str, member: str) -> str {
+    let v: str = value(form, name).trim().clone()
+    if v.is_empty() { "{}" } else { object([(member.clone(), text(v))]) }
+}
+
+/// Goes on with a cart that was sent for approval: only one `me.approvals` lists for this shopper.
+fn open_approval(d: Desk, cart_id: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    for r in requests(d) {
+        if r.cart_id != cart_id { continue }
+        keep_new_cart(d.v, cart_id)?
+        return here(d, "pay")
+    }
+    redirect(base_path(d.v.storefront_id))
+}
+
 /// Accepts the quote the form names: the order is placed at the offered prices.
 fn accept_quote(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let id: str = value(form, "quote")
@@ -396,6 +418,10 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "carts.request_quote" => ask_quote(d, form)?,
         "orders.get" => to_order(d),
         "orders.reorder" => reorder(d)?,
+        "carts.request_approval" => approval(d, "carts.request_approval", said(form, "approval_note", "note"))?,
+        "carts.withdraw_approval" => approval(d, "carts.withdraw_approval", "")?,
+        "carts.decline_approval" => approval(d, "carts.decline_approval", said(form, "message", "message"))?,
+        "me.approvals" => open_approval(d, value(form, "cart"))?,
         "quotes.accept" => accept_quote(d, form)?,
         "quotes.decline" => decline_quote(d, value(form, "quote"))?,
         _ => redirect(base),
