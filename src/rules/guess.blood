@@ -1,0 +1,26 @@
+/// The limit on guessing codes (contract section 15): unknown codes are counted per client, banner
+/// and cart together. A secret key is a shop's server and is not counted.
+namespace rules
+
+pub const UNKNOWN_CODES_A_MINUTE: u64 = 60u64
+
+priv fn guesser() -> str needs { kit.Ctx } {
+    if kit.Ctx.caller().kind == kit.Kind.Secret { "" } else { kit.Ctx.client() }
+}
+
+/// This client has had its unknown codes: no code is looked up for it until the window ends.
+pub fn codes_spent() -> bool needs { kit.Ctx } { kit.spent("unknown_code", guesser(), UNKNOWN_CODES_A_MINUTE) }
+
+pub fn codes_slow_down() -> http.Answered needs { kit.Ctx } {
+    let seconds: u64 = kit.wait("unknown_code", guesser())
+    let refused = kit.refuse("rate_limited", "Too many unknown codes: try again later.")
+    http.Answered { answer: refused.answer.with_header("Retry-After", "$seconds") }
+}
+
+/// Counts `code` when no discount of this storefront has it.
+pub fn count_if_unknown(store: str, code: str, storefront_id: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let now = kit.Ctx.caller().now.clone()
+    if find_banner(store, code, storefront_id, now)? is .None {
+        let _ = kit.within("unknown_code", guesser(), UNKNOWN_CODES_A_MINUTE, 60u64)
+    }
+}

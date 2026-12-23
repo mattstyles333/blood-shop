@@ -1,0 +1,81 @@
+namespace payment
+
+test "the test provider is never offered live, a real one never when payments are off" {
+    assert offered("test", .Off, false) && !offered("test", .Off, true)
+    assert offered("test", .Sandbox, true) && !offered("test", .Live, false)
+    assert !offered("revolut", .Off, true) && offered("revolut", .Sandbox, true) && offered("stripe", .Live, true)
+    assert !offered("manual", .Live, true) && !offered("store_credit", .Off, false)
+    assert mode_of("") == .Some(Mode.Off) && mode_of("Live") == .None
+}
+
+test "nothing is sent when the lease could end before the read back" {
+    assert may_send(0u64) && may_send(39999u64)
+    assert !may_send(40000u64) && !may_send(70000u64)
+}
+
+test "a create waits out the lookup lag and the deadline, a sent refund ten minutes" {
+    assert send_create(.None, 30i64)
+    assert !send_create(.Some(39i64), 30i64) && send_create(.Some(40i64), 30i64)
+    assert !send_create(.Some(9i64), 0i64)
+    assert send_refund(.None, 0i64)
+    assert !send_refund(.Some(599i64), 30i64) && send_refund(.Some(600i64), 30i64)
+    assert !send_refund(.Some(600i64), 595i64) && send_refund(.Some(605i64), 595i64)
+}
+
+test "a refused resend fails a day after the first send and ten minutes after the last" {
+    assert !give_up_refund(86399i64, 600i64) && !give_up_refund(86400i64, 599i64)
+    assert give_up_refund(86400i64, 600i64)
+}
+
+test "only a listed refusal in the provider's format is refused" {
+    assert refusal(400u16, true, true) && refusal(422u16, true, true)
+    assert !refusal(400u16, false, true) && !refusal(400u16, true, false)
+    for s in [200u16, 401u16, 403u16, 408u16, 409u16, 425u16, 429u16, 500u16, 502u16] {
+        assert !refusal(s, true, true)
+    }
+}
+
+test "half the workers may wait, and one of one" {
+    assert waiting_limit(1u64) == 1u64 && waiting_limit(3u64) == 1u64
+    assert waiting_limit(8u64) == 4u64 && waiting_limit(9u64) == 4u64
+}
+
+test "the runner only creates for a waiting order, never closes by itself and only looks at the rest" {
+    for has_ref in [true, false] {
+        assert payment_call(true, true, has_ref) == .Look
+        for over in [true, false] { assert payment_call(false, over, has_ref) == .Look }
+    }
+    assert payment_call(true, false, false) == .Create && payment_call(true, false, true) == .Look
+    assert refund_call(true, false) == .Send && refund_call(true, true) == .Look
+    assert refund_call(false, false) == .Look && refund_call(false, true) == .Look
+}
+
+test "a reading says the money is gone only when every order it was heard in is read and ended" {
+    let closed: Vec<Found> = [Found { ref: "a", said: .Closed }]
+    assert reading(["a"], closed, true) == .Gone
+    assert reading(["a"], closed, false) == .Nothing
+    assert reading(["a", "b"], closed, true) == .Nothing
+    assert reading([], closed, true) == .Nothing
+    assert reading(["a"], [Found { ref: "a", said: .Unknown }], true) == .Nothing
+    assert reading(["a"], [Found { ref: "a", said: .Captured { amount: 1i64, currency: "GBP" } }], false) == .Otherwise
+    assert reading(["a"], [Found { ref: "a", said: .Closed }, Found { ref: "b", said: .NeedsAction }], true) == .Otherwise
+}
+
+test "money is given up after an hour and three readings, not before" {
+    assert given_up(3600i64, 3i64)
+    assert !given_up(3599i64, 30i64)
+    assert !given_up(90000i64, 2i64)
+}
+
+test "a reference is ID characters only" {
+    assert is_ref("pi_3Q-abc09XYZ")
+    for bad in ["", "a b", "a,b", "a\"b", "a/b", "é"] { assert !is_ref(bad) }
+}
+
+test "refunds that all failed say nothing about a send without an answer" {
+    assert too_soon_to_fail(false, .Some(599i64), 5i64)
+    assert !too_soon_to_fail(false, .Some(600i64), 5i64)
+    assert too_soon_to_fail(false, .Some(600i64), 700i64)
+    assert !too_soon_to_fail(true, .Some(0i64), 5i64)
+    assert !too_soon_to_fail(false, .None, 5i64)
+}

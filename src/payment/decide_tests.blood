@@ -1,0 +1,168 @@
+namespace payment
+
+test "a capture of nothing is not money, and a settled order closes the other payment" {
+    let order = OrderNow { status: .PendingPayment, held: false, owed: 10i64, currency: "GBP", other_live: .Some("pay_b") }
+    let pay = PaymentNow { status: .Cancelled, amount: 10i64 }
+    assert decide(order, pay, .Captured { amount: 0i64, currency: "GBP" }) is Decision.AskAgain { .. }
+    assert to_close(order, "pay_a", .Paid, decide(order, pay, .Captured { amount: 10i64, currency: "GBP" })) == .Some("pay_b")
+    assert to_close(order, "pay_a", .Cancelled, .NothingNew) == .None && to_close(order, "pay_a", .Cancelled, .Closed) == .None
+    let done = OrderNow { status: .Confirmed, held: false, owed: 0i64, currency: "GBP", other_live: .Some("pay_b") }
+    assert to_close(done, "pay_a", .Paid, .NothingNew) == .Some("pay_b")
+}
+
+priv fn order(status: cart.types.OrderStatus, held: bool, owed: i64) -> OrderNow {
+    OrderNow { status, held, owed, currency: "GBP" }
+}
+
+priv fn waiting() -> OrderNow { order(.PendingPayment, false, 1000i64) }
+
+priv fn pay(status: cart.types.PaymentStatus) -> PaymentNow {
+    if status == .Paid {
+        return PaymentNow { status, amount: 1000i64, captured_amount: 1000i64, captured_currency: .Some("GBP") }
+    }
+    PaymentNow { status, amount: 1000i64 }
+}
+
+priv fn statuses() -> Vec<cart.types.PaymentStatus> {
+    [.Created, .RequiresAction, .Authorised, .Paid, .Failed, .Cancelled]
+}
+
+priv fn captured(amount: i64, currency: str) -> Said { .Captured { amount, currency: currency.clone() } }
+
+/// One letter per payment status, in the order of `statuses()`.
+priv fn row(o: OrderNow, said: Said) -> str {
+    let out: str = ""
+    for s in statuses() {
+        let letter: str = match decide(o, pay(s), said) {
+            .NothingNew => "-",
+            .Record { .. } => "R",
+            .Confirm { .. } => "C",
+            .Late { .. } => "L",
+            .WrongAmount { .. } => "A",
+            .WrongCurrency { .. } => "Y",
+            .Declined { .. } => "D",
+            .Closed => "X",
+            .AskAgain { .. } => "?",
+            .Contradicts => "!",
+        }
+        out.push(letter)
+    }
+    out
+}
+
+test "the table of a waiting order: created, requires_action, authorised, paid, failed, cancelled" {
+    let o = waiting()
+    assert row(o, .Waits) == "???---"
+    assert row(o, .NeedsAction) == "???---"
+    assert row(o, .Authorised) == "???---"
+    assert row(o, .Unknown) == "???---"
+    assert row(o, captured(1000i64, "GBP")) == "CCC-CC"
+    assert row(o, captured(900i64, "GBP")) == "AAA!AA"
+    assert row(o, captured(1100i64, "GBP")) == "AAA!AA"
+    assert row(o, captured(1000i64, "EUR")) == "YYY!YY"
+    assert row(o, .Declined { error: .Declined }) == "DDD!--"
+    assert row(o, .Closed) == "XXX!--"
+    assert row(o, .Expired) == "XXX!--"
+}
+
+test "money on an order that is not waiting is late, whatever its amount; a held one only records" {
+    let ended: Vec<cart.types.OrderStatus> = [.Cancelled, .Confirmed, .Completed, .AwaitingConfirmation]
+    for status in ended {
+        for said in [captured(1000i64, "GBP"), captured(5i64, "EUR")] {
+            assert row(order(status, false, 0i64), said) == "LLL?LL".replace("?", if said == captured(1000i64, "GBP") { "-" } else { "!" })
+        }
+        assert row(order(status, false, 0i64), .Closed) == "XXX!--"
+    }
+    assert row(order(.PendingPayment, true, 1000i64), captured(1000i64, "GBP")) == "RRR-RR"
+}
+
+test "a capture that leaves something owed does not confirm" {
+    assert row(order(.PendingPayment, false, 1200i64), captured(1000i64, "GBP")) == "AAA-AA"
+}
+
+/// The state a decision leaves behind, as the flows write it.
+priv fn applied(o: OrderNow, p: PaymentNow, d: Decision) -> (OrderNow, PaymentNow) {
+    let status = o.status
+    let held = o.held
+    let owed = o.owed
+    let paid = p.status
+    let got = p.captured_amount
+    let money: Option<str> = p.captured_currency.clone()
+    match d {
+        .Record { amount, currency } | .Late { amount, currency } => { paid = .Paid; got = amount; money = .Some(currency.clone()) },
+        .Confirm { amount, currency } => { paid = .Paid; got = amount; money = .Some(currency.clone()); status = .Confirmed; owed -= amount },
+        .WrongAmount { amount, currency } | .WrongCurrency { amount, currency } => { paid = .Paid; got = amount; money = .Some(currency.clone()); held = true },
+        .Declined { .. } => paid = .Failed,
+        .Closed => paid = .Cancelled,
+        _ => {},
+    }
+    (OrderNow { status, held, owed, currency: o.currency.clone() }, PaymentNow { status: paid, amount: p.amount, captured_amount: got, captured_currency: money })
+}
+
+test "every report applied once is nothing new the second time" {
+    let orders = [waiting(), order(.PendingPayment, true, 1000i64), order(.Cancelled, false, 0i64), order(.Confirmed, false, 0i64)]
+    let reports = [Said.Waits, Said.NeedsAction, Said.Authorised, Said.Unknown, Said.Closed, Said.Expired, Said.Declined { error: .CardExpired }, captured(1000i64, "GBP"), captured(1i64, "GBP"), captured(1000i64, "EUR")]
+    let seen: u64 = 0u64
+    for o in orders {
+        for s in statuses() {
+            for said in reports {
+                let first = decide(o, pay(s), said)
+                let (after_o, after_p) = applied(o, pay(s), first)
+                let second = decide(after_o, after_p, said)
+                // These two write nothing, so they are the same again.
+                let ok = match first {
+                    .AskAgain { .. } | .Contradicts => second == first,
+                    _ => second == .NothingNew,
+                }
+                assert ok
+                seen += 1u64
+            }
+        }
+    }
+    assert seen == 240u64
+}
+
+test "the next look grows from 2 minutes to an hour" {
+    assert next_look(0i64) == 120i64 && next_look(900i64) == 900i64 && next_look(100000i64) == 3600i64
+}
+
+test "a payment only moves forward" {
+    assert progressed(.Created, .NeedsAction) == .RequiresAction
+    assert progressed(.Authorised, .NeedsAction) == .Authorised
+    assert progressed(.RequiresAction, .Authorised) == .Authorised
+    assert progressed(.Cancelled, .Authorised) == .Cancelled
+    assert progressed(.RequiresAction, .Waits) == .RequiresAction
+}
+
+test "every refund status with every report" {
+    let said = [RefundSaid.Pending, RefundSaid.Done, RefundSaid.Failed, RefundSaid.Unknown]
+    let expected = ["?SF?", "--!-", "-!--"]
+    let i: u64 = 0u64
+    for status in [RefundStatus.Pending, RefundStatus.Done, RefundStatus.Failed] {
+        let got: str = ""
+        for s in said {
+            let letter: str = match decide_refund(status, s) {
+                .NothingNew => "-",
+                .Settle => "S",
+                .Fail => "F",
+                .AskAgain => "?",
+                .Contradicts => "!",
+            }
+            got.push(letter)
+        }
+        assert got == expected[i]
+        i += 1u64
+    }
+}
+
+test "a live payment of an order that is over or held names itself to be closed" {
+    let over = [order(.Confirmed, false, 0i64), order(.Cancelled, false, 0i64), order(.PendingPayment, true, 1000i64)]
+    for o in over {
+        assert to_close(o, "pay_a", .RequiresAction, .AskAgain { seconds: 120i64 }) == .Some("pay_a")
+        assert to_close(o, "pay_a", .Created, .NothingNew) == .Some("pay_a")
+        // Ended by this very decision, or already: nothing to close.
+        assert to_close(o, "pay_a", .Cancelled, .Closed) == .None
+        assert to_close(o, "pay_a", .Paid, .NothingNew) == .None
+    }
+    assert to_close(waiting(), "pay_a", .RequiresAction, .AskAgain { seconds: 120i64 }) == .None
+}
