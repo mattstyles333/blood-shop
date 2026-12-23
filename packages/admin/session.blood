@@ -1,0 +1,61 @@
+/// Who is signed in, and how: today a secret key, kept for this tab only.
+namespace admin
+
+/// The read that says whether the key is accepted.
+pub const WHOAMI: str = "/v1/admin/orders?limit=1"
+
+/// The key of this message, from what the host keeps for the tab.
+pub fn signed_in_key(m: web.Message) -> str { m.kept("key") ?? "" }
+
+pub fn signed_out(a: App) -> bool { a.key.is_empty() || a.waiting(WHOAMI) }
+
+pub fn sign_in_form(a: App) -> cart.html.Html {
+    el("main", [a_("id", "main"), a_("tabindex", "-1")], [
+        el("div", [cls("signin")], [
+            tag("h1", "Shop admin"),
+            form(a, "signin", [Field { name: "key", label: "Secret key", hint: "Starts with sk_. It is kept in this browser tab only and forgotten when you close it.", kind: "password" }], "Sign in", false, []),
+        ]),
+    ])
+}
+
+pub fn sign_in(mut a: App, mut turn: Turn, m: web.Message) {
+    let key: str = field(m, "key")
+    // A refused key is not drawn again.
+    a.typed_form = ""
+    a.typed = []
+    if !key.starts_with("sk_") {
+        complain(mut a, "signin", "key", "A secret key starts with sk_.")
+        return
+    }
+    a.key = key.clone()
+    turn.work.push(.Stash { key: "key", value: key })
+    a.refused_at = ""
+    a.stale()
+    need(mut a, mut turn, WHOAMI)
+}
+
+/// What the server made of the key.
+pub fn whoami(mut a: App, mut turn: Turn, status: i64, body: str) {
+    if status == 200i64 {
+        turn.work.push(.Focus("h1"))
+        return
+    }
+    a.key = ""
+    turn.work.push(.Forget("key"))
+    a.refused_at = "signin"
+    a.refused_status = status
+    a.refused = body.clone()
+    a.stale()
+}
+
+pub fn sign_out(mut a: App, mut turn: Turn) {
+    a.key = ""
+    turn.work.push(.Forget("key"))
+    a.writes = []
+    a.stale()
+    a.seen = []
+    a.dialog = ""
+    a.draft = ""
+    a.draft_form = ""
+    a.secret = ""
+}
