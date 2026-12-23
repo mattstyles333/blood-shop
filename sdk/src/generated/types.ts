@@ -5520,6 +5520,47 @@ export interface OrderReply {
   payment: Payment | null;
 }
 
+/** What `orders.pay` sends. */
+export interface PayInput {
+  /** Left out: the first online method. */
+  payment_method?: PaymentCode | null;
+  /** Where the provider sends the shopper back to; a page of this storefront. */
+  return_url?: string | null;
+  /** Pay with store credit first. */
+  use_credit?: boolean;
+  /** What the button showed as left to pay. */
+  expected_due?: number | null;
+  /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
+  test_outcome?: string | null;
+}
+
+/** What `orders.cancel` sends. */
+export interface CancelInput {
+  /** `full` or `none`; needed once money was taken. */
+  refund?: string | null;
+}
+
+/** What `carts.reopen` sends. */
+export interface ReopenInput {
+  /**
+   * The cart's current order.
+   * @example "ord_06c3w8kqjz0000000000000000"
+   */
+  order: string;
+}
+
+/** What `carts.reopen` found (contract section 18). */
+export type ReopenStatus = "open" | "paid" | "pending";
+
+/** The reply of `carts.reopen` (contract section 18). */
+export interface Reopened {
+  status: ReopenStatus;
+  /** With `open`. */
+  cart: Cart | null;
+  /** With `paid`. */
+  order: Order | null;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */
@@ -5653,6 +5694,8 @@ export type ProblemCode =
   | "cart_completed"
   /** 409 Cart not ready. Correct what `fields` lists, then check out again. */
   | "cart_not_ready"
+  /** 409 Order fixed. Leave it and start a new cart. */
+  | "order_fixed"
   /** 422 Payment method required. Send `payment_method`, one the cart offers. */
   | "payment_method_required"
   /** 422 Too many codes. A cart takes at most 5 discount codes. */

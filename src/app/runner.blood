@@ -84,3 +84,26 @@ pub fn run_sender(config: Config, server: http.ServerHandle) needs { http.HostLo
         if sent == 0u64 && server.wait_timeout(500000000u64) { break }
     }
 }
+
+/// Reads payments at their providers, sends refunds and expires orders, until the server begins to
+/// stop. A thread and a desk of its own, so shoppers never starve expiry.
+pub fn run_payments(config: Config, money: payment.Settings, server: http.ServerHandle) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let .Some(slots) = own_slots(config) else { return }
+    defer close_slots(move slots)
+    while !server.is_stopping() {
+        let did: u64 = if ready_slot(slots, 0u64) {
+            provide { sql.pg.Pooled(slots.pools[0u64]), payment.Counter(money.clone(), payment.new_waiting(), 1u64) } {
+                match (try order.run_payments_round()) {
+                    .Ok(n) => n,
+                    .Err(e) => {
+                        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"payments\",\"error\":\"$e\"}")
+                        0u64
+                    },
+                }
+            }
+        } else {
+            0u64
+        }
+        if did == 0u64 && server.wait_timeout(1000000000u64) { break }
+    }
+}

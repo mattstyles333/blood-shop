@@ -2,7 +2,7 @@ namespace order
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
-    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payments_get"]) { mut at => answer(mut at) }
+    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payments_get", "orders_pay", "orders_cancel", "carts_reopen"]) { mut at => answer(mut at) }
 }
 
 priv fn answer(mut at: http.At<OrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
@@ -30,4 +30,23 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
     }
 
     fn payments_get(id: str) -> cart.types.Payment fails { http.Answered } { look_at_payment(id)? }
+
+    fn orders_pay(id: str, input: PayInput) -> cart.types.OrderReply fails { http.Answered } {
+        if input.return_url is .Some(url) {
+            if !people.return_url_ok(url, kit.need_storefront()?.urls) {
+                fail kit.invalid([kit.field_error("return_url", "not_allowed", "Use a page of this storefront.")])
+            }
+        }
+        pay(Pay {
+            order_id: id.clone(), payment_method: input.payment_method, return_url: input.return_url.clone(),
+            use_credit: input.use_credit, expected_due: input.expected_due, test_outcome: input.test_outcome.clone(),
+        })?
+    }
+
+    fn orders_cancel(id: str, input: CancelInput) -> cart.types.OrderReply fails { http.Answered } {
+        let choice: str = input.refund ?? ""
+        cancel(id, choice)?
+    }
+
+    fn carts_reopen(id: str, input: ReopenInput) -> cart.types.Reopened fails { http.Answered } { reopen(id, input.order)? }
 }

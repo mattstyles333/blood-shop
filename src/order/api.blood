@@ -20,6 +20,36 @@ pub struct CheckoutInput {
     pub test_outcome: Option<str> = .None,
 }
 
+/// What `orders.pay` sends.
+@derive(std.Json, kit.Shape)
+pub struct PayInput {
+    /// Left out: the first online method.
+    pub payment_method: Option<cart.types.PaymentCode> = .None,
+    /// Where the provider sends the shopper back to; a page of this storefront.
+    pub return_url: Option<str> = .None,
+    /// Pay with store credit first.
+    pub use_credit: bool = false,
+    /// What the button showed as left to pay.
+    pub expected_due: Option<i64> = .None,
+    /// `test` only: `paid`, `redirect`, `declined` or `timeout`.
+    pub test_outcome: Option<str> = .None,
+}
+
+/// What `orders.cancel` sends.
+@derive(std.Json, kit.Shape)
+pub struct CancelInput {
+    /// `full` or `none`; needed once money was taken.
+    pub refund: Option<str> = .None,
+}
+
+/// What `carts.reopen` sends.
+@derive(std.Json, kit.Shape)
+pub struct ReopenInput {
+    /// The cart's current order.
+    @kit.Shape(example: "ord_06c3w8kqjz0000000000000000")
+    pub order: str,
+}
+
 /// Orders.
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Orders")
@@ -50,4 +80,22 @@ pub service OrderApi {
     /// Refuses: not_found.
     @http.get(path: "/payments/{id}")
     fn payments_get(id: str) -> cart.types.Payment fails { http.Answered }
+
+    /// Another attempt, or another way of paying, for an order that waits for money.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, payment_in_progress, price_changed, invalid_input, not_offered, unavailable.
+    @http.post(path: "/orders/{id}/pay")
+    fn orders_pay(id: str, input: PayInput) -> cart.types.OrderReply fails { http.Answered }
+
+    /// Cancels an order of which nothing has shipped.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input, payment_in_progress, unavailable.
+    @http.post(path: "/orders/{id}/cancel")
+    fn orders_cancel(id: str, input: CancelInput) -> cart.types.OrderReply fails { http.Answered }
+
+    /// Ends the cart's unpaid order and gives the cart back.
+    /// - `id`: the cart.
+    /// Refuses: not_found, order_fixed, unavailable.
+    @http.post(path: "/carts/{id}/reopen")
+    fn carts_reopen(id: str, input: ReopenInput) -> cart.types.Reopened fails { http.Answered }
 }
