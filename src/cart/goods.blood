@@ -124,11 +124,15 @@ priv fn variants(store: str, storefront: str, ids: Vec<str>) -> Map<str, Variant
     out
 }
 
-/// The collections of the storefront that hold each product.
-priv fn collections_of(store: str, storefront: str, product_ids: Vec<str>) -> Map<str, Vec<str>> needs { sql.Db } fails { sql.Error } {
+/// The collections named in `wanted` that hold each product: what a discount may be limited to.
+/// Working out every collection of a shop would be the slowest read of a cart.
+priv fn collections_of(store: str, storefront: str, product_ids: Vec<str>, wanted: Set<str>) -> Map<str, Vec<str>> needs { sql.Db } fails { sql.Error } {
     let out: Map<str, Vec<str>> = Map.new()
-    if product_ids.len() == 0u64 { return out }
-    let held = catalog.shown_collections(store, storefront)?
+    if product_ids.len() == 0u64 || wanted.len() == 0u64 { return out }
+    let held: Vec<catalog.AdminCollection> = []
+    for c in catalog.shown_collections(store, storefront)? {
+        if wanted.contains(c.id) { held.push(c.clone()) }
+    }
     for row in catalog.collections_of_products(store, product_ids, held)? {
         let list: Vec<str> = []
         if out.get_view_str(row.product_id) is .Some(found) {
@@ -247,7 +251,7 @@ priv fn answers_of(public: str, private: Vec<files.Answer>) -> std.json.Value fa
 
 /// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
 /// `kit.need_locale` and `kit.need_cart_currency`.
-pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>, ladders: bool) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>, ladders: bool, limited_to: Set<str>) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let ctx = price_context(move company, move currency)?
     let store = ctx.store_id.clone()
     let ids: Vec<str> = []
@@ -280,7 +284,7 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
     for f in configurator.cart_files_of(store, cart_id)? { uploads.insert(f.id.clone(), f.content_type.clone()) }
     let private = files.read_cart_answers(store, cart_id)?
     let product_words = text.overlay(store, text.Kind.Product, products, ctx.locale)?
-    let collections = collections_of(store, storefront, products)?
+    let collections = collections_of(store, storefront, products, limited_to)?
 
     let by_line: Map<str, Good> = Map.new()
     for line in lines {
