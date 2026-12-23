@@ -1,0 +1,302 @@
+/// Draws what the machine shows over the drawer the server drew. The server's HTML comes from
+/// `cart.html`, so every `<` starts a tag and no attribute holds a raw `>`.
+namespace cart.app
+
+/// What an amount says.
+pub enum Cell {
+    Is(str)
+    Checking
+}
+
+pub struct PaintLine {
+    /// The row's id, then the ids it had before.
+    pub ids: Vec<str>,
+    /// 0 while its removal is on the way.
+    pub quantity: i64,
+    pub total: Cell,
+}
+
+/// A sentence to show: on a line when `line` is set, else at the top of the drawer.
+pub struct Note {
+    pub key: str,
+    pub line: str = "",
+    pub class: str,
+    pub text: str,
+    /// Where the link leads and what it says; empty for none.
+    pub to: str = "",
+    pub words: str = "",
+}
+
+pub struct Paint {
+    /// The machine has a picture: counts, rows and sums are written.
+    pub shown: bool = false,
+    pub units: i64 = 0i64,
+    pub lines: Vec<PaintLine> = [],
+    /// Name of `data-amount` and what it says.
+    pub sums: Vec<(str, Cell)> = [],
+    pub notes: Vec<Note> = [],
+    /// Rows for what is being added, as HTML.
+    pub adding: str = "",
+    /// Whether the VAT sentence, which states an amount, may show.
+    pub vat: bool = true,
+}
+
+priv struct Tag {
+    name: str,
+    attrs: Vec<(str, str, bool)>,
+}
+
+priv struct Open {
+    name: str,
+    line: str,
+    foot: bool,
+}
+
+priv fn parse_tag(head: str) -> Tag {
+    let bytes: [u8] = head
+    let n: u64 = bytes.len
+    let i: u64 = 0u64
+    while i < n && bytes[i] != 32u8 { i += 1u64 }
+    let name: str = head[0u64..i].clone()
+    let attrs: Vec<(str, str, bool)> = []
+    while i < n {
+        while i < n && bytes[i] == 32u8 { i += 1u64 }
+        if i >= n { break }
+        let from: u64 = i
+        while i < n && bytes[i] != 32u8 && bytes[i] != 61u8 { i += 1u64 }
+        let key: str = head[from..i].clone()
+        if i + 1u64 < n && bytes[i] == 61u8 && bytes[i + 1u64] == 34u8 {
+            i += 2u64
+            let start: u64 = i
+            while i < n && bytes[i] != 34u8 { i += 1u64 }
+            attrs.push((key, head[start..i].clone(), true))
+            i += 1u64
+        } else {
+            attrs.push((key, "", false))
+        }
+    }
+    Tag { name: name, attrs: attrs }
+}
+
+priv fn Tag.get(t: Tag, key: str) -> Option<str> {
+    for i in 0u64..t.attrs.len() {
+        let (k, v, _) = t.attrs[i].clone()
+        if k == key { return .Some(v) }
+    }
+    .None
+}
+
+priv fn Tag.has(t: Tag, key: str) -> bool { t.get(key) is .Some(_) }
+
+priv fn Tag.class_is(t: Tag, class: str) -> bool {
+    for each in (t.get("class") ?? "").split(" ") {
+        if each == class { return true }
+    }
+    false
+}
+
+/// `value` is HTML already escaped.
+priv fn Tag.set(mut t: Tag, key: str, value: str) {
+    for i in 0u64..t.attrs.len() {
+        let (k, _, _) = t.attrs[i].clone()
+        if k == key {
+            t.attrs[i] = (k, value.clone(), true)
+            return
+        }
+    }
+    t.attrs.push((key.clone(), value.clone(), true))
+}
+
+priv fn Tag.unset(mut t: Tag, key: str) {
+    let out: Vec<(str, str, bool)> = []
+    for i in 0u64..t.attrs.len() {
+        let (k, v, valued) = t.attrs[i].clone()
+        if k != key { out.push((k, v, valued)) }
+    }
+    t.attrs = out
+}
+
+priv fn Tag.write(t: Tag) -> str {
+    let out: str = "<${t.name}"
+    for i in 0u64..t.attrs.len() {
+        let (k, v, valued) = t.attrs[i].clone()
+        out.push(" ")
+        out.push(k)
+        if valued { out.push("=\"$v\"") }
+    }
+    out.push(">")
+    out
+}
+
+pub fn escaped(s: str) -> str { cart.html.text(s).render() }
+
+priv fn note_html(n: Note) -> str {
+    let link: str = if n.to.is_empty() || n.words.is_empty() { "" } else {
+        let mark: str = if n.to == "#checkout" { " data-checkout" } else { "" }
+        "<a href=\"${escaped(n.to)}\"$mark>${escaped(n.words)}</a>"
+    }
+    "<p class=\"${n.class}\" data-key=\"${escaped(n.key)}\">${escaped(n.text)} $link</p>"
+}
+
+priv fn line_of(p: Paint, id: str) -> Option<u64> {
+    for i in 0u64..p.lines.len() {
+        for j in 0u64..p.lines[i].ids.len() {
+            if p.lines[i].ids[j] == id { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The text of a sum cell; `.None` leaves the server's.
+priv fn sum_of(p: Paint, name: str) -> Option<Cell> {
+    for i in 0u64..p.sums.len() {
+        if p.sums[i].0 == name {
+            return match p.sums[i].1 {
+                .Is(x) => .Some(Cell.Is(x.clone())),
+                .Checking => .Some(Cell.Checking),
+            }
+        }
+    }
+    .None
+}
+
+priv fn cell_text(c: Cell) -> str {
+    match c { .Is(x) => escaped(x), .Checking => "…" }
+}
+
+/// The part names a shop's stylesheet reaches.
+priv fn part_of(t: Tag) -> str {
+    if t.has("data-basket") { return "button" }
+    if t.class_is("drawer") { return "drawer" }
+    if t.class_is("d-head") { return "head" }
+    if t.class_is("d-body") { return "body" }
+    if t.class_is("d-foot") { return "foot" }
+    if t.class_is("go") { return "checkout" }
+    ""
+}
+
+priv fn is_void(name: str) -> bool { name == "input" || name == "img" || name == "br" }
+
+/// `html` with `p` drawn over it.
+pub fn paint(html: str, p: Paint) -> str {
+    let out: str = ""
+    let stack: Vec<Open> = []
+    // Depth of the element whose content is being replaced; 0 for none.
+    let skipping: u64 = 0u64
+    let noted: Vec<u64> = []
+    let discounts: u64 = html.split("data-amount=\"discount\"").len() - 1u64
+    let pieces: Vec<str> = html.split("<")
+    out.push(pieces[0u64])
+    for i in 1u64..pieces.len() {
+        let piece: str = pieces[i].clone()
+        let end: u64 = try { piece.find(">")? } catch { std.NotFound { .. } => piece.len() }
+        let head: str = piece[0u64..end].clone()
+        let rest: str = if end < piece.len() { piece[end + 1u64..piece.len()].clone() } else { "" }
+        if head.starts_with("/") {
+            let depth: u64 = stack.len()
+            if skipping > 0u64 && depth > skipping {
+                let _ = stack.pop() ?? Open { name: "", line: "", foot: false }
+                continue
+            }
+            skipping = 0u64
+            let name: str = head[1u64..head.len()].clone()
+            if name == "ul" && depth > 0u64 {
+                let top: Open = stack[depth - 1u64].clone()
+                if top.name == "ul:lines" { out.push(p.adding) }
+            }
+            let _ = stack.pop() ?? Open { name: "", line: "", foot: false }
+            out.push("</$name>")
+            out.push(rest)
+            continue
+        }
+        let t: Tag = parse_tag(head)
+        let line: str = if stack.len() > 0u64 { stack[stack.len() - 1u64].line.clone() } else { "" }
+        let foot: bool = stack.len() > 0u64 && stack[stack.len() - 1u64].foot
+        if skipping > 0u64 {
+            if !is_void(t.name) { stack.push(Open { name: t.name.clone(), line: line, foot: foot }) }
+            continue
+        }
+        if t.get("data-line") is .Some(id) { line = id }
+        if t.class_is("d-foot") { foot = true }
+        let text: Option<str> = .None
+        let after: str = ""
+        let part: str = part_of(t)
+        if !part.is_empty() { t.set("part", part) }
+        // Keys the host keeps nodes by.
+        if !t.has("id") {
+            if t.get("data-line") is .Some(x) { t.set("data-key", "line:$x") }
+            else if t.get("data-part") is .Some(x) { t.set("data-key", "part:$x") }
+            else if t.get("data-op") is .Some(x) { t.set("data-key", "op:$x") }
+        }
+        if t.name == "h2" && (t.get("tabindex") ?? "") == "-1" { t.set("data-home", "") }
+        if t.name == "input" && (t.get("type") ?? "") == "text" && !t.has("data-follow") { t.set("data-follow", "") }
+        let found: Option<u64> = if line.is_empty() { .None } else { line_of(p, line) }
+        if p.shown {
+            if t.has("data-count") { text = .Some("${p.units}") }
+            if t.has("data-empty") {
+                if p.units > 0i64 { t.set("hidden", "") } else { t.unset("hidden") }
+            }
+            if found is .Some(at) {
+                let quantity: i64 = p.lines[at].quantity
+                if t.has("data-line") && quantity == 0i64 { t.set("class", "${t.get("class") ?? ""} leaving") }
+                if t.name == "input" && (t.get("name") ?? "") == "quantity" && quantity > 0i64 { t.set("value", "$quantity") }
+                if (t.get("data-step") ?? "") == "-1" {
+                    if quantity <= 1i64 { t.set("aria-disabled", "true") } else { t.unset("aria-disabled") }
+                }
+            }
+            if t.get("data-amount") is .Some(name) {
+                let cell: Option<Cell> = .None
+                if name == "line" {
+                    if found is .Some(at) {
+                        cell = .Some(match p.lines[at].total { .Is(x) => Cell.Is(x.clone()), .Checking => Cell.Checking })
+                    }
+                } else if name != "discount" || discounts == 1u64 {
+                    cell = sum_of(p, name)
+                }
+                if cell is .Some(c) {
+                    if c is .Checking { t.set("data-checking", "") } else { t.unset("data-checking") }
+                    text = .Some(cell_text(c))
+                }
+            }
+        }
+        if !p.vat && ((foot && t.name == "small") || (t.name == "p" && t.class_is("hint") && i > 1u64 && pieces[i - 1u64].starts_with("/dl>"))) {
+            t.set("style", "visibility:hidden")
+        }
+        out.push(t.write())
+        // Notices: at the top of the body, and at the top of their line's details.
+        if t.class_is("d-body") {
+            for n in 0u64..p.notes.len() {
+                let note: str = p.notes[n].line.clone()
+                if note.is_empty() || !html.contains("data-line=\"$note\"") { out.push(note_html(p.notes[n].clone())) }
+            }
+        }
+        if t.class_is("more") && !line.is_empty() {
+            for n in 0u64..p.notes.len() {
+                if p.notes[n].line == line { out.push(note_html(p.notes[n].clone())) }
+            }
+        }
+        if is_void(t.name) {
+            out.push(rest)
+            continue
+        }
+        let name: str = if t.name == "ul" && t.class_is("lines") { "ul:lines" } else { t.name.clone() }
+        stack.push(Open { name: name, line: line, foot: foot })
+        if text is .Some(x) {
+            out.push(x)
+            skipping = stack.len()
+        } else {
+            out.push(rest)
+        }
+    }
+    out
+}
+
+/// The row of a line being added: `template` is the server's, `picture` an address or empty.
+pub fn adding_row(template: str, id: str, title: str, picture: str, quantity: i64) -> str {
+    let row: str = template.replace(" data-adding>", " data-adding data-line=\"${escaped(id)}\" data-key=\"line:${escaped(id)}\">")
+    row = row.replace(" data-title></h3>", " data-title>${escaped(title)}</h3>")
+    row = row.replace("<span data-qty></span>", "<span data-qty>$quantity</span>")
+    let src: str = if picture.is_empty() { "#" } else { cart.html.safe_url(picture) }
+    if src != "#" { row = row.replace("<span class=\"pic\"></span>", "<img class=\"pic\" alt=\"\" src=\"${escaped(src)}\">") }
+    row
+}

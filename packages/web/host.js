@@ -229,7 +229,10 @@ export function start(config) {
   /** Tells the app one thing and carries out what it says, at once when the app is there. */
   function send(type, more, done) {
     if (!run) {
-      if (dead) return lost(more);
+      if (dead) {
+        done?.();
+        return lost(more);
+      }
       queue.push([type, more, done]);
       return load();
     }
