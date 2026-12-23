@@ -162,6 +162,7 @@ export interface Shop {
      * empty list.
      * `searched_for` in the reply says what was searched instead.
      * Only the first 200 bytes and 12 words count.
+     * `filter[brand]=A,B`.
      * made to order.
      * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
      * case and accents second.
@@ -184,7 +185,7 @@ export interface Shop {
       q?: string;
       /** a collection's handle; its own order is the default sort. */
       collection?: string;
-      /** exact brand. */
+      /** a brand, exactly as the `brand` facet's `value`. Several: */
       brand?: string;
       /** lowest price, in minor units of the reply's currency. */
       price_min?: number;
@@ -306,11 +307,16 @@ export interface Shop {
   collections: {
     /**
      * Every collection of this storefront with its number of products. `parent` makes the tree.
-     * Not paged.
      *
      * `GET /v1/collections`. Any key of the store. Also reads the customer token.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
      */
-    list(options?: CallOptions): Promise<CollectionList>;
+    list(query?: {
+      /** page size, 1 to 100; left out, 100. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<CollectionList>;
     /**
      * One collection. Its products: `products.list?collection=<handle>`.
      *
@@ -773,7 +779,7 @@ export interface Shop {
      * @param id the order.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      * Refuses: `price_changed` (409 Price changed). Show the new amount, then send again with it.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `not_offered` (409 Not offered). This is not available here; choose another way.
@@ -788,12 +794,14 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     cancel(id: string, body: CancelInput, options?: CallOptions): Promise<OrderReply>;
     /**
      * Answers what an order still asks, or names the parcel the shopper sent in.
+     * A need with `missing: ["pd"]` takes the PD alone, as `{"<field>":{"pd":63}}`: what was stored
+     * stays, and is not sent back.
      *
      * `POST /v1/orders/{id}/answers`. Any key of the store. Also reads the order or customer token.
      * @param id the order.
@@ -921,7 +929,7 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      */
     admin_cancel(id: string, body: StaffCancelInput, options?: CallOptions): Promise<StaffOrder>;
     /**
@@ -943,7 +951,7 @@ export interface Shop {
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
-     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again.
      */
     mark_paid(id: string, body: MarkPaidInput, options?: CallOptions): Promise<StaffOrder>;
     /**
@@ -1749,10 +1757,10 @@ export interface Shop {
      * Where an old address goes. Ask only when the storefront has no page for the path. A row
      * matches its exact path; a `from_path` ending in `/*` matches every path below it. The exact
      * row wins, then the longer pattern, then the storefront's own row over a shared one. Chains
-     * are followed to their end and the visitor's query is kept.
+     * are followed to their end and the visitor's query is kept. No redirect is not a failure:
+     * the answer is 200 with `to_path` null.
      *
      * `GET /v1/redirects`. Any key of the store. Also reads the customer token.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     resolve(query: {
@@ -2392,7 +2400,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     reviews: {"method":"GET","path":"/v1/products/{handle}/reviews","query":true,"tokens":["customer"]},
   },
   collections: {
-    list: {"method":"GET","path":"/v1/collections","tokens":["customer"]},
+    list: {"method":"GET","path":"/v1/collections","query":true,"tokens":["customer"]},
     get: {"method":"GET","path":"/v1/collections/{handle}","tokens":["customer"]},
     admin_list: {"method":"GET","path":"/v1/admin/collections","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/collections/{handle}"},
