@@ -410,6 +410,65 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
     Goods { sees: ctx.sees, by_line }
 }
 
+/// Of the private answers a line kept, those `doc` still asks for: a step that is gone, or a
+/// field that left a form, goes. Nothing is asked without a configurator (`.None`).
+///
+/// NEVER put what this returns in a reply, a log, an event or an error.
+pub fn still_asked(doc: Option<engine.configure.Doc>, kept: Vec<files.Answer>) -> Vec<files.Answer> {
+    let out: Vec<files.Answer> = []
+    let .Some(doc) = doc else { return out }
+    for answer in kept {
+        for step in doc.steps {
+            if step.id != answer.field { continue }
+            if step.kind != .Form {
+                out.push(answer.clone())
+                continue
+            }
+            let members: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(answer.value.text)? } catch {
+                _ => {
+                    out.push(answer.clone())
+                    continue
+                },
+            }
+            // Sent to us later: not a field, and only where the step still allows it.
+            if members.get_view_str("defer") is .Some(_) {
+                if step.may_defer { out.push(answer.clone()) }
+                continue
+            }
+            let asked: Vec<str> = []
+            let fewer = false
+            members.for_each { name, value =>
+                if step.fields.any({ f => f.id == name }) {
+                    asked.push("${std.json.encode(name)}:${value.text}")
+                } else {
+                    fewer = true
+                }
+            }
+            if !fewer {
+                out.push(answer.clone())
+            } else if asked.len() > 0u64 {
+                out.push(files.Answer { field: answer.field.clone(), value: kit.json("{${std.text.join(asked, ",")}}") })
+            }
+        }
+    }
+    out
+}
+
+/// [[still_asked]] by the live setup of `variant`. Without one, or with a document that does not
+/// read, all are left for the check of the line to refuse.
+pub fn kept_for(variant: str, move kept: Vec<files.Answer>) -> Vec<files.Answer> needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if kept.len() == 0u64 { return kept }
+    let store = kit.need_store()?
+    let ids: Vec<str> = [variant.clone()]
+    let setups = configurator.product_setups(store, ids)?
+    let .Some(found) = setups.get_view_str(variant) else { return kept }
+    let setup: configurator.Setup = found.to_owned()
+    if setup.configurator_id.len() == 0u64 { return still_asked(.None, kept) }
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    if doc is .None { return kept }
+    still_asked(doc, kept)
+}
+
 /// What a write asks a line to become.
 pub struct Wish {
     /// The variant by ID, or by `sku`.

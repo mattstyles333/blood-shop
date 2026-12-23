@@ -856,6 +856,11 @@ tax-exempt company.
 | `total` | `bigint` | that less the discount, **plus tax** where tax is added on top |
 | `configuration` | `jsonb` null | a `cart.types.Configuration`, amounts as charged, no private value |
 
+- A cart finds its order through `cart.order_id`, set together with `status = 'completed'`.
+- Lines are shown in `order_line.position` order, each with the quantity of its cart line.
+- `ready: true` can come with `needs_confirmation: true` and a null price. Checkout makes that
+  order `awaiting_confirmation` and charges nothing.
+
 | `orders` column | Type | Holds |
 |---|---|---|
 | `number` | `bigint` null | |
