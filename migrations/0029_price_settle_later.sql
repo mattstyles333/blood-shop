@@ -55,6 +55,9 @@ CREATE TABLE price_stale_list (
 -- Every product, in the table the release before reads too: a rollback fills the prices again.
 INSERT INTO price_stale (store_id, product_id) SELECT store_id, id FROM product
     ON CONFLICT (store_id, product_id) DO UPDATE SET cause = NULL, failed_at = NULL, retry_at = '-infinity';
+-- And a mark per store, which only this release reads: the release before keeps working the marks
+-- above while the new server starts, and writes rows that name no lists. Those are done again.
+INSERT INTO price_stale_list (store_id, what) SELECT id, '' FROM store;
 
 -- Marking again does not start over, or writes in a row would keep the last products from ever
 -- being reached. The server locks the row before it reads `after`, so one of the two waits.

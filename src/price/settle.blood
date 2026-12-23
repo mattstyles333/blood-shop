@@ -57,7 +57,7 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
             for id in ids { later.push(id.clone()) }
             continue
         }
-        let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false, noted: true })?
+        let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false, noted: true, only: .None })?
         clear_in_hand(store)?
         replace_rows(store, outcome.done, outcome.rows)?
         if outcome.failed.len() > 0u64 {
@@ -89,9 +89,10 @@ pub fn waiting_price(ctx: Context, product_id: str) -> Option<kit.Price> needs {
     if !ctx.sees { return .None }
     let store = ctx.store_id.clone()
     if !waits(store, product_id)? { return .None }
-    let outcome = work_out(store, [product_id.clone()], Allowed { calculations: JOB_CALCULATIONS, until: clock_us()? + JOB_US, over_is_failure: true, noted: false })?
     let now = micros(ctx.now.clone())?
     let book = book_of(store, ctx.market_id, ctx.company.clone())?
+    let only = Only { market: ctx.market_id.clone(), currency: ctx.currency.clone(), book: book.clone() }
+    let outcome = work_out(store, [product_id.clone()], Allowed { calculations: JOB_CALCULATIONS, until: clock_us()? + JOB_US, over_is_failure: true, noted: false, only: .Some(only) })?
     let found: Option<ListedRow> = .None
     let own = false
     for r in outcome.rows {
@@ -146,7 +147,7 @@ priv fn work_claimed(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.s
     let all: Vec<str> = []
     for id in ids { all.push(id.clone()) }
     try {
-        work_out(store, all, Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false })?
+        work_out(store, all, Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false, only: .None })?
     } catch {
         _ => one_by_one(store, ids)?,
     }
@@ -161,7 +162,7 @@ priv fn one_by_one(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys
             continue
         }
         try {
-            let one = work_out(store, [id.clone()], Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false })?
+            let one = work_out(store, [id.clone()], Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false, only: .None })?
             for r in one.rows { out.rows.push(r.clone()) }
             for d in one.done { out.done.push(d.clone()) }
             for f in one.failed { out.failed.push(Failed { product_id: f.product_id.clone(), cause: f.cause.clone() }) }

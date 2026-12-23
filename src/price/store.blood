@@ -101,6 +101,9 @@ pub fn keep_suspect(store: str) -> bool needs { sql.Db } fails { sql.Error } {
 
 pub fn forget_tried(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
     let ids = std.json.encode(product_ids)
+    let _ = sql"select setval(price_in_write($store), 0)
+        where pg_sequence_last_value(price_in_write($store)) = any(array(
+            select hashtextextended(x, 0) from jsonb_array_elements_text(${ids}::jsonb) x))".scalar_opt<i64>()?
     let _ = sql"delete from price_try where store_id = $store
         and product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))".exec()?
 }
@@ -375,6 +378,25 @@ pub struct Outcome {
 }
 
 /// How much one product may cost, and until when (microseconds since 1970) new ones are begun.
+pub struct Only {
+    pub market: str,
+    pub currency: str,
+    pub book: str,
+}
+
+priv fn wanted_money(only: Option<Only>, market: str, currency: str) -> bool {
+    let .Some(o) = only else { return true }
+    o.market == market && o.currency == currency
+}
+
+/// The window a source is read with, or none when it is left out: for one reader now, only the
+/// lists open now, and with no later moments to work out.
+priv fn window_of(only: Option<Only>, window: Window, now: i64) -> Option<Window> {
+    if only is .None { return .Some(Window { starts: window.starts, ends: window.ends }) }
+    if !open_at(window, now) { return .None }
+    .Some(Window { starts: .None, ends: .None })
+}
+
 pub struct Allowed {
     pub calculations: u64,
     pub until: i64,
@@ -382,6 +404,8 @@ pub struct Allowed {
     pub over_is_failure: bool,
     /// A write: each product is noted before it is worked out.
     pub noted: bool,
+    /// Only what one reader pays now, for a page that cannot wait.
+    pub only: Option<Only>,
 }
 
 pub fn clock_us() -> i64 needs { sql.Db } fails { sql.Error } {
@@ -466,6 +490,7 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
     let kept: Vec<u64> = []
     let unreadable: Map<str, bool> = Map.new()
     for i in 0u64..money.len() {
+        if !wanted_money(allowed.only, money[i].market_id, money[i].currency) { continue }
         try {
             let m = money[i].clone()
             memos.push(Worked.new(exchange(m.currency, m.base, m.rate, m.round_to, m.ending)?))
@@ -503,15 +528,21 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
             if at.len() == 0u64 { continue }
             if unreadable.contains(m.market_id) { cause = "A currency rate of the market cannot be read." }
             let mine: Vec<str> = []
-            for b in books {
-                if b.market_id == m.market_id { mine.push(b.book.clone()) }
+            if allowed.only is .Some(o) {
+                if o.book != "" { mine.push(o.book.clone()) }
+            } else {
+                for b in books {
+                    if b.market_id == m.market_id { mine.push(b.book.clone()) }
+                }
             }
             let listed: Vec<ListedSource> = []
             for i in at {
+                let window = window_of(allowed.only, Window { starts: sources[i].starts, ends: sources[i].ends }, now)
+                let .Some(open) = window else { continue }
                 listed.push(ListedSource {
                     product_id: p.id.clone(),
                     list_id: sources[i].list_id.clone(),
-                    window: Window { starts: sources[i].starts, ends: sources[i].ends },
+                    window: open,
                     row: SourceRow {
                         item: sources[i].item.clone(),
                         list: sources[i].list.clone(),
@@ -526,7 +557,20 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
                 })
             }
             let priceable = Priceable { id: p.id.clone(), requires_configuration: p.requires_configuration, variant_ids: p.variant_ids.clone() }
-            let configured: Option<Configured> = configured_of(p, m.market_id, documents, settings)
+            let configured: Option<Configured> = match configured_of(p, m.market_id, documents, settings) {
+                .Some(c) => {
+                    let rows: Vec<ListedSource> = []
+                    for s in c.rows {
+                        if window_of(allowed.only, Window { starts: s.window.starts, ends: s.window.ends }, now) is .Some(open) {
+                            let one = copy_of(s)
+                            one.window = open
+                            rows.push(one)
+                        }
+                    }
+                    .Some(Configured { setup: c.setup.clone(), rows })
+                },
+                .None => .None,
+            }
             // The job has the budget once per currency; a write shares one over them all.
             if allowed.over_is_failure { calculations = allowed.calculations }
             memos[at_money].left = calculations
