@@ -1,0 +1,95 @@
+/// Work an app asks the host to do, in the order given.
+namespace web
+
+/// A request. The reply comes back as a `reply` message with the same `id`, `status` (0 when
+/// nothing came) and `body` (the text).
+pub struct Request {
+    pub id: str,
+    pub method: str,
+    pub url: str,
+    pub headers: Vec<(str, str)> = [],
+    /// Empty for none.
+    pub body: str = "",
+    /// Given up after this long.
+    pub limit_ms: i64 = 20000,
+}
+
+pub enum Effect {
+    Fetch(Request)
+    /// Keep a value under the app's own prefix.
+    Keep { key: str, value: str }
+    Forget(str)
+    /// A `timer` message named `name` after `ms`. The same name again replaces the wait.
+    Wait { name: str, ms: i64 }
+    /// An event to the page; `detail` is JSON.
+    Emit { name: str, detail: str }
+    /// A value the page can read back from the app's public object; JSON.
+    Expose { name: str, value: str }
+    Reload
+    Go(str)
+    /// Focus the first element matching a selector in the app's root.
+    Focus(str)
+    /// Open (or close) the popover matching a selector.
+    Show { at: str, open: bool }
+    /// Say a sentence aloud.
+    Say(str)
+    /// A `tabs` message to the app's other tabs.
+    Tell(str)
+    /// The app's stylesheet.
+    Style(str)
+    /// Call a payment adapter now, within the shopper's press; `data` is JSON.
+    Pay { adapter: str, data: str }
+}
+
+fn q(s: str) -> str { std.json.encode(s) }
+
+fn Effect.write(e: Effect) -> str {
+    match e {
+        .Fetch(r) => {
+            let heads: str = ""
+            for i in 0u64..r.headers.len() {
+                let (name, value) = r.headers[i].clone()
+                if i > 0u64 { heads.push(",") }
+                heads.push("${q(name)}:${q(value)}")
+            }
+            "[\"fetch\",${q(r.id)},${q(r.method)},${q(r.url)},{$heads},${q(r.body)},${r.limit_ms}]"
+        },
+        .Keep { key, value } => "[\"keep\",${q(key)},${q(value)}]",
+        .Forget(key) => "[\"keep\",${q(key)},null]",
+        .Wait { name, ms } => "[\"wait\",${q(name)},$ms]",
+        .Emit { name, detail } => "[\"emit\",${q(name)},${json_or_null(detail)}]",
+        .Expose { name, value } => "[\"expose\",${q(name)},${json_or_null(value)}]",
+        .Reload => "[\"reload\"]",
+        .Go(url) => "[\"go\",${q(url)}]",
+        .Focus(at) => "[\"focus\",${q(at)}]",
+        .Show { at, open } => "[\"show\",${q(at)},$open]",
+        .Say(text) => "[\"say\",${q(text)}]",
+        .Tell(text) => "[\"tell\",${q(text)}]",
+        .Style(css) => "[\"style\",${q(css)}]",
+        .Pay { adapter, data } => "[\"pay\",${q(adapter)},${json_or_null(data)}]",
+    }
+}
+
+fn json_or_null(text: str) -> str { if text.is_empty() { "null" } else { text.clone() } }
+
+/// The answer to one message: the state to give back (one line), the work and, when it changed,
+/// the HTML.
+pub fn answer(state: str, work: Vec<Effect>, view: Option<str>) -> str {
+    let list: str = ""
+    for i in 0u64..work.len() {
+        if i > 0u64 { list.push(",") }
+        list.push(work[i].write())
+    }
+    match view {
+        .Some(html) => "$state\n[$list]\n$html",
+        .None => "$state\n[$list]",
+    }
+}
+
+/// Copies an answer into the host's memory: its length, or -1 when it does not fit.
+pub fn put(text: str, mut out: [u8]) -> i32 {
+    let bytes: [u8] = text
+    if bytes.len > out.len { return -1i32 }
+    for i in 0u64..bytes.len { out[i] = bytes[i] }
+    try { bytes.len.to_i32() } catch { _ => -1i32 }
+}

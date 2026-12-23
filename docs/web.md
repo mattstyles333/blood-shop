@@ -1,0 +1,88 @@
+# Parts in the browser (`packages/web`)
+
+A part of the page is an app in Blood: `update(state, message) -> (state, effects)` and
+`view(state) -> html`, compiled to WebAssembly. The server draws the first picture with the same
+`view`. `host.js` is the only JavaScript: it loads the file, sends messages, puts the HTML in place
+and does the work. It knows nothing of what the app is about, so nothing about one app goes in it.
+
+## A counter
+
+```blood
+namespace browser.counter_file
+
+fn view(n: i64) -> str { "<button data-do=add>$n</button>" }
+
+@export("bk_app")
+pub fn bk_app(input: [u8], mut out: [u8]) -> i32 {
+    let answer: str = try {
+        let (state, m) = web.read(str.from_utf8_lossy(input))?
+        let n: i64 = std.num.parse_i64(state) ?? 0i64
+        if m.kind == "press" && web.of(m.body, "data", "do") == "add" { n += 1i64 }
+        web.answer("$n", [], .Some(view(n)))
+    } catch {
+        web.Unreadable => "",
+    }
+    web.put(answer, mut out)
+}
+```
+
+The package needs `Dep { name: "web", … }` and `ffi: Ffi { symbols: ["bk_*"] }`. On the page:
+
+```js
+import { start } from "./host.js";
+start({ tag: "shop-counter", prefix: "bs.counter.", wasm: "/engine/<hash>.wasm", hash: "<sha-256>" });
+```
+
+Views escape what they write: use `cart.html` or anything that does.
+
+## State
+
+The host keeps one line of text between calls and never reads it. Encode what you need into it
+(no newline). Empty means: just started. Nothing else survives between calls.
+
+## Messages
+
+`web.read` gives `kind`, `now`, `online`, `seed` (random) and `body`. `m.kept(key)` reads storage
+as it is now.
+
+| kind | when | in the body |
+|---|---|---|
+| `start` | first | `start` (the config's), `url`, `lang`, `reloaded` |
+| `press` | a button, `[data-on]` or `#` link; with `outside`, a press on the page | `data`, `fields`, `name`, `value`, `key` (by keyboard) |
+| `submit` | a form in the root | the same, of the button that sent it |
+| `leave` | a field that was typed in is left | the same |
+| `toggle` | a popover opened or closed | the same and `open` |
+| `reply` | the answer to a `Fetch` | `id`, `status` (0: none), `body` |
+| `timer` | a `Wait` is over | `name` |
+| `online`, `offline`, `back` | the network; back from the back/forward cache | |
+| `tabs` | another tab's `Tell` | `text` |
+| `call` | a public method | `name`, `args` |
+| `pay` | an adapter's answer | `name`, `result` |
+
+`data` holds every `data-*` of the element and of those around it, the nearest winning.
+
+## Effects
+
+`web.Effect`: `Fetch`, `Keep`, `Forget`, `Wait`, `Emit`, `Expose`, `Reload`, `Go`, `Focus`, `Show`,
+`Say`, `Tell`, `Style`, `Pay`. They run in order after the new HTML is in place (`Style` before).
+
+## Drawing
+
+Answer with `.Some(html)` to draw, `.None` to leave the page alone. Nodes are matched by `data-key`
+or `id`, else by tag, type and name: give a key to siblings that come and go. Focus, scroll, typed
+text and an open `<details>` stay. Mark the element to focus when the focused one goes with
+`data-home`.
+
+## Paying (the wallet seam)
+
+A wallet sheet must open inside the shopper's press, so the path is synchronous: once the app is
+loaded, a `press` is answered and its effects carried out before the click handler returns. Answer
+it with `Effect.Pay { adapter, data }`; the host calls `config.adapters[adapter](data, tell)` right
+then. The adapter calls the provider's library and reports with `tell(result)`, which arrives as a
+`pay` message; `tell` may be called more than once (address changed, authorised, closed). An
+adapter makes no decisions. Load the app before the button is shown (`api.ready()`), or the first
+press comes too late.
+
+## Limits
+
+`host.js` is at most 5,000 bytes brotli (`tools/budget.sh`).
