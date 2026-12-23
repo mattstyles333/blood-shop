@@ -160,13 +160,37 @@ pub struct ListRow {
 
 /// A customer's own orders, and those they placed for the company they act for, newest first, after the cursor's `(created_at, id)`. Orders without a
 /// number never became one.
-pub fn own_orders(store: str, customer: str, company: str, after: str, count: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
+pub fn own_orders(store: str, customer: str, company: str, sought: Sought, zone: str, after: str, count: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
     let take = count.to_i64()
+    let asked: str = sought.q ?? ""
+    let q: str = asked.trim().clone()
+    let status: str = sought.status ?? ""
+    let from: str = sought.from ?? ""
+    let to: str = sought.to ?? ""
     sql"select id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') || ' ' || id as key
         from orders where store_id = $store and customer_id = $customer and (company_id is null or company_id = $company)
             and (number is not null or status = 'pending_payment')
+            and (${status} = '' or status = $status)
+            and (${from} = '' or created_at >= (nullif($from, '')::date::timestamp at time zone $zone))
+            and (${to} = '' or created_at < ((nullif($to, '')::date + 1)::timestamp at time zone $zone))
+            and (${q} = '' or number::text = ltrim($q, '#') or strpos(lower(coalesce(po_number, '')), lower($q)) > 0
+                or exists (select 1 from order_line l where l.store_id = orders.store_id and l.order_id = orders.id
+                    and (strpos(lower(coalesce(l.reference, '')), lower($q)) > 0 or strpos(lower(l.title), lower($q)) > 0)))
             and (${after} = '' or (created_at, id) < (nullif(split_part(${after}, ' ', 1), '')::timestamptz, split_part(${after}, ' ', 2)))
         order by created_at desc, id desc limit $take".query_as<ListRow>()?
+}
+
+/// What `me.orders` is asked for.
+pub struct Sought {
+    pub q: Option<str>,
+    pub status: Option<str>,
+    pub from: Option<str>,
+    pub to: Option<str>,
+}
+
+/// A day written `2026-03-01` that the calendar has.
+pub fn is_day(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select ${text} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid($text, 'date')".scalar<bool>()?
 }
 
 /// Whether the caller buys for the order's company, which has terms, and no hold stands.
