@@ -95,6 +95,8 @@ pub struct Plan {
     /// The largest body in bytes.
     pub limit: u64,
     pub check: Option<kit.BodyCheck>,
+    /// The body is a urlencoded form.
+    pub form: bool,
 }
 
 priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
@@ -110,6 +112,7 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             read_only: route.ep.method is http.Method.Post && kit.reads_only(route.doc.doc),
             limit: route.ep.max_body ?? kit.MAX_BODY,
             check: kit.body_check(route),
+            form: kit.takes_form(route),
         })
     }
     plans
@@ -286,6 +289,13 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
         }
         if kit.dead_session(plan.path, session, who.session_id) {
             return Done { res: kit.problem_response(kit.problem("session_ended", "The customer session is not live.")), store }
+        }
+        // Before a handler, a claim of a key or an upload check sees what the client sent.
+        let sent_path: str = std.bytes.to_str(req.path()) ?? ""
+        let sent_query: str = std.bytes.to_str(req.query()) ?? ""
+        let sent_form: str = if plan.form { std.bytes.to_str(req.body_bytes()) ?? "" } else { "" }
+        if kit.refused_nul(sent_path, sent_query, sent_form) is .Some(refused) {
+            return Done { res: move refused, store }
         }
         if plan.check is .Some(check) {
             if kit.check_body(req.body_bytes(), check) is .Some(refused) {

@@ -132,6 +132,12 @@ The table needs a `store_id` column, and its constraints names.
   with the first `_` turned into `.` (`notes_list` is `notes.list`). The first doc line is the
   summary; a line ``- `name`: text`` describes that parameter.
 - A body over 1 MiB (or the operation's `max_body:`) answers 413.
+- A NUL (U+0000), which Postgres cannot store, is refused before your code runs
+  (`src/kit/nul.blood`): 404 in a path, 422 with the field's path in a query, form or JSON body.
+  Do not check for it in what a request says. Text you decode a second time (a cursor) is still
+  yours to check, and so are a multipart route's names and values: none exists yet, so nothing
+  reads them. `PK=… SK=… node tools/hostile.mjs <base URL>` sends one to every field of every
+  operation; run it on a throwaway database after adding routes.
 
 ## Tests
 

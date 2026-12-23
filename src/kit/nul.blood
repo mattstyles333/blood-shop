@@ -1,0 +1,93 @@
+/// Postgres stores no U+0000 in text or JSON, so what a client sends with one is refused at the
+/// server's entrance. No domain checks for it in what a request says; text that a handler decodes a
+/// second time (a cursor) is still its own to check.
+///
+/// Headers need nothing: the transport refuses a request with a NUL in one. A path needs no escape
+/// but `%00` (a target holds no raw bytes), and JSON none but `\u0000`. File bytes are not text.
+/// No route takes multipart; one that does must check its field names, values and file names.
+namespace kit
+
+priv const WHY: str = "Text cannot contain the character U+0000."
+
+/// The answer to a path or a `?query` that holds a NUL once decoded, and to a form body that does
+/// (`form`, else empty). A path reads as unknown (404), a field is refused by name (422).
+pub fn refused_nul(path: str, query: str, form: str) -> Option<http.Response> {
+    if path.contains("%00") { return .Some(problem_response(problem("not_found", "Nothing is served here."))) }
+    if pair_with_nul(query) is .Some(name) { return .Some(nul_refusal(name, "query")) }
+    if pair_with_nul(form) is .Some(name) { return .Some(nul_refusal(name, "body")) }
+    .None
+}
+
+/// The first name of `a=1&b=2` whose value holds a NUL; empty when a name itself does. What does not
+/// decode is left to the reader of the query, which answers 400.
+fn pair_with_nul(text: str) -> Option<str> {
+    if !text.contains("%00") && !text.contains("\0") { return .None }
+    for pair in text.split("&") {
+        let parts: Vec<str> = pair.split("=")
+        let name: str = decoded(parts[0u64])
+        if name.contains("\0") { return .Some("") }
+        for i in 1u64..parts.len() {
+            if decoded(parts[i]).contains("\0") { return .Some(name) }
+        }
+    }
+    .None
+}
+
+priv fn decoded(part: str) -> str {
+    let out: str = ""
+    try { std.url.decode_component(part, mut out)? } catch { _ => () }
+    out
+}
+
+/// Whether JSON text escapes a NUL: `\u0000` after an even number of backslashes, so that the
+/// harmless text `\\u0000` passes. It reads the bytes and not the parsed value, which keeps only one
+/// of two members with the same name.
+fn escapes_nul(body: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i + 1u64 < body.len {
+        if body[i] != '\\' {
+            i += 1u64
+        } else if body[i + 1u64] == 'u' && i + 5u64 < body.len && body[i + 2u64] == '0' && body[i + 3u64] == '0'
+            && body[i + 4u64] == '0' && body[i + 5u64] == '0' {
+            return true
+        } else {
+            // The escaped character, a backslash too, starts nothing.
+            i += 2u64
+        }
+    }
+    false
+}
+
+/// Where the first NUL of `value` is: `lines[0].note`. A name that holds one is not repeated: the
+/// path is its object's.
+priv fn nul_path(value: std.json.Value, at: str) -> Option<str> {
+    match value {
+        std.json.Value.Str { value: text } => if text.contains("\0") { return .Some(at.clone()) },
+        std.json.Value.List { items } => {
+            for i in 0u64..items.len() {
+                if nul_path(items[i], "$at[$i]") is .Some(found) { return .Some(found) }
+            }
+        },
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                if keys[i].contains("\0") { return .Some(at.clone()) }
+                let next: str = if at.len() == 0u64 { keys[i].clone() } else { "$at.${keys[i]}" }
+                if nul_path(values[i], next) is .Some(found) { return .Some(found) }
+            }
+        },
+        _ => (),
+    }
+    .None
+}
+
+/// The answer to a JSON body that holds a NUL anywhere, in a name or a value; `value` is the same
+/// body parsed.
+fn refused_json_nul(body: [u8], value: std.json.Value) -> Option<http.Response> {
+    if !escapes_nul(body) { return .None }
+    .Some(nul_refusal(nul_path(value, "") ?? "", "body"))
+}
+
+priv fn nul_refusal(path: str, whole: str) -> http.Response {
+    let at: str = if path.len() == 0u64 { whole.clone() } else { path.clone() }
+    invalid([field_error(at, "invalid", WHY)]).answer
+}
