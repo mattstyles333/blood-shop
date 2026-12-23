@@ -11,7 +11,7 @@
  * import { createShop, webStorage } from "@bloodshop/sdk";
  * import { createEngine } from "@bloodshop/sdk/engine";
  * // One token store for both, so a call to the server is made as the same shopper.
- * const storage = webStorage();
+ * const storage = webStorage(localStorage);
  * const shop = createShop({ url, key, storage });
  * const engine = createEngine({ url, key, storage, engine: store.engine });
  * const cart = await shop.carts.get(id, { include: "pricing" });
