@@ -29,8 +29,8 @@ pub fn takes(accepts: str, coding: str) -> bool {
     any
 }
 
-/// The compressed file for a client that says `accepts`; 406 for one that takes neither, and it
-/// then asks the server for prices.
+/// The file as a client that says `accepts` can take it: compressed, or unpacked for one that
+/// names no coding, such as `curl`.
 pub fn engine_response(file: built.EngineFile, accepts: str) -> http.Response {
     packed_response(file, accepts, "application/wasm", "public, max-age=31536000, immutable")
 }
@@ -44,18 +44,21 @@ pub fn script_response(file: built.EngineFile, accepts: str) -> http.Response {
 fn packed_response(file: built.EngineFile, accepts: str, kind: str, cache: str) -> http.Response {
     let (coding, packed): (str, str) = if takes(accepts, "br") {
         ("br", file.br.clone())
-    } else if takes(accepts, "gzip") {
-        ("gzip", file.gz.clone())
     } else {
-        return http.Response.status(406u16)
+        (if takes(accepts, "gzip") { "gzip" } else { "" }, file.gz.clone())
     }
     let bytes: Vec<u8> = try { std.enc.base64_decode_vec(packed, .Standard)? } catch {
         std.Malformed { .. } => return http.Response.status(500u16),
     }
-    let out = http.Response.bytes(200u16, move bytes)
+    let body: Vec<u8> = if coding.is_empty() {
+        try { std.compress.gzip.decompress(bytes, 4194304u64)? } catch { _ => return http.Response.status(500u16) }
+    } else {
+        move bytes
+    }
+    let out = http.Response.bytes(200u16, move body)
     out.content_type = kind.clone()
-    out.with_header("Content-Encoding", coding)
-        .with_header("Cache-Control", cache)
+    if !coding.is_empty() { out = out.with_header("Content-Encoding", coding) }
+    out.with_header("Cache-Control", cache)
         .with_header("Vary", "Accept-Encoding")
 }
 
