@@ -88,7 +88,7 @@ is new on every page load (at least 16 random characters): it starts every `Idem
 | `ForgetCart` | drop them |
 | `ForgetSession` | drop the `Customer-Token` |
 | `Pay(OrderReply)` | keep the order token; open what `payment.action` says |
-| `ShowOrder(id)` | the order is paid, or can no longer be changed: show it |
+| `ShowOrder {order, token}` | the order is paid, or can no longer be changed: show it; `token`, when set, opens it |
 | `Reload(why)` | keep `why`, load the page once more and pass it as `reloaded` |
 | `ShowHosted` | a reload did not help: link to the hosted cart |
 | `Readable` | what could not be read reads now: forget `why` |
@@ -114,6 +114,14 @@ first sent.
 `State.paying` other than `Idle` refuses edits. In `Confirming` show "confirming" and no way to
 pay: the machine reads at 1, 2, 4, 8, 15 and 30 s. It gives `ShowOrder` as soon as the order is
 paid or placed (with `ForgetCart`), and after 60 s in any case, keeping the basket.
+
+### A cart that became an order
+
+A `completed` cart carries `placed {order_id, number, order_token}`. A tab that was paying it, or
+knew its unpaid order, gives `ShowOrder` with the token, then `ForgetCart`. Any other tab forgets
+the cart and says `order_placed` at `Place::Placed`: draw the text `placed.see` as a link to
+`Notice.order`, and open nothing. That notice stays until sign-out. A server that sends no `placed`
+gets `ShowOrder` only when the tab knows the order's id.
 
 ### Waiting and refusals
 

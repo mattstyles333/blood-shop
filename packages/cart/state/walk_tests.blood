@@ -22,6 +22,10 @@ struct Walk {
     said: bool,
     /// A read was refused: the page is shown again before anything is compared.
     unread: bool,
+    /// Carts the page had and did not leave by signing in or out.
+    held: Vec<str>,
+    /// Orders shown, or said to be placed.
+    told: Vec<str>,
     /// The first rule found broken.
     fault: str,
 }
@@ -37,9 +41,14 @@ fn sku_name(i: u64) -> str {
 fn walk_event(mut w: Walk, move event: Event) {
     let paying: bool = w.state.paying is .Order(_) || w.state.paying is .Confirming { .. }
     let out: bool = event is .SwitchCart(.None)
+    if event is .SwitchCart(id) && id != w.state.cart_id {
+        let left: str = w.state.cart_id ?? ""
+        w.held.retain { h => h != left }
+    }
     let (next, effects) = step(w.state.clone(), event)
+    if next.cart_id is .Some(id) && !w.held.contains(id) { w.held.push(id.clone()) }
     // The basket of an order being paid is forgotten only with the order shown.
-    let shows: bool = effects.any({ e => e is .ShowOrder(_) })
+    let shows: bool = effects.any({ e => e is .ShowOrder { .. } })
     let forgets: bool = effects.any({ e => e is .ForgetCart })
     walk_must(mut w, out || !paying || !forgets || shows, "a paid basket forgotten without its order")
     w.state = next
@@ -47,7 +56,11 @@ fn walk_event(mut w: Walk, move event: Event) {
     for effect in effects {
         match effect {
             .Send(request) => { w.requests.push(request.clone()) },
-            .Say(_) => { w.said = true },
+            .Say(notice) => {
+                // News of another tab's order is not an answer to a press.
+                if notice.order is .Some(placed) { w.told.push(placed.order_id.clone()) } else { w.said = true }
+            },
+            .ShowOrder { order, .. } => { w.told.push(order.clone()) },
             .ForgetCart => { walk_forgotten(mut w) },
             .Pay(order) => {
                 let amount: i64 = match order.order.totals.total {
@@ -287,6 +300,7 @@ fn walk_check(mut w: Walk, chaos: bool) {
 
 fn walk_at_rest(mut w: Walk, chaos: bool) {
     walk_event(mut w, .Online(true))
+    walk_event(mut w, .Refresh)
     for _ in 0..400 {
         if w.state.paying is .Order(_) { walk_event(mut w, .PaymentEnded) }
         // The shopper looks again.
@@ -306,6 +320,11 @@ fn walk_at_rest(mut w: Walk, chaos: bool) {
         walk_tick(mut w, 31000)
     }
     walk_must(mut w, saved(w.state), "never came to rest")
+    for cart in w.server.carts {
+        if !cart.paid || !w.held.contains(cart.id) { continue }
+        let .Some(order) = cart.order.clone() else { continue }
+        walk_must(mut w, w.told.contains(order), "a paid order the shopper was never told about")
+    }
     let .Some(id) = w.state.cart_id.clone() else {
         if !chaos { walk_must(mut w, w.wanted[0] + w.wanted[1] + w.wanted[2] == 0, "presses without a cart") }
         return
@@ -349,6 +368,8 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
         pressed: .None,
         said: false,
         unread: false,
+        held: [],
+        told: [],
         fault: "",
     }
     walk_tick(mut w, 1000)

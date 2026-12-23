@@ -26,7 +26,7 @@ fn flow_refuse(mut w: Walk, status: u16, code: str) -> Vec<Effect> {
 }
 
 fn flow_shows(effects: Vec<Effect>, order: str) -> bool {
-    effects.any({ e => match e { .ShowOrder(id) => id == order, _ => false } })
+    effects.any({ e => match e { .ShowOrder { order: id, .. } => id == order, _ => false } })
 }
 
 fn flow_forgets(effects: Vec<Effect>) -> bool {
@@ -399,4 +399,54 @@ test "a number after a removal is shown as being added as soon as the line is go
     rule_answer(mut w)
     let view = shown(w.state)
     assert view.adding.len() == 2 && view.adding.any({ a => a.aliases.contains(id) && a.item.quantity == 3 })
+}
+
+/// Effects of the reads that answer a `Refresh`.
+fn flow_look(mut w: Walk) -> Vec<Effect> {
+    walk_event(mut w, .Refresh)
+    let out: Vec<Effect> = []
+    while w.requests.len() > 0 {
+        walk_serve(mut w, 0)
+        let .Ok(reply) = try w.replies.remove(0) else { break }
+        for effect in flow(mut w, .Reply { ticket: reply.0, reply: reply.1.clone() }) {
+            out.push(effect.clone())
+        }
+    }
+    out
+}
+
+fn flow_token(effects: Vec<Effect>) -> bool {
+    effects.any({ e => match e { .ShowOrder { token, .. } => token == .Some("ot"), _ => false } })
+}
+
+fn flow_told(effects: Vec<Effect>) -> bool {
+    effects.any({ e => match e { .Say(n) => n.code == "order_placed" && n.order.is_some(), _ => false } })
+}
+
+test "the tab that was paying a placed order is shown it with its token" {
+    let w = flow_paid_at_widget()
+    w.server.carts[0].paid = true
+    let effects = flow_look(mut w)
+    assert flow_token(effects) && flow_forgets(effects) && !flow_told(effects)
+}
+
+test "a tab that only knew of the unpaid order is shown it once paid" {
+    let w = flow_paid_at_widget()
+    let _ = flow_look(mut w)
+    w.state.paying = .Idle
+    w.server.carts[0].paid = true
+    let effects = flow_look(mut w)
+    assert flow_token(effects) && flow_forgets(effects) && !flow_told(effects)
+}
+
+test "another tab's paid order is said with a link and no page is opened" {
+    let w = rule_shopper(0)
+    w.server.carts[0].order = .Some("o9")
+    w.server.carts[0].paid = true
+    let effects = flow_look(mut w)
+    assert flow_told(effects) && flow_forgets(effects) && !flow_shows(effects, "o9")
+    let _ = flow(mut w, .SwitchCart(.Some("c77")))
+    assert rule_said(w, "order_placed")
+    let _ = flow(mut w, .SwitchCart(.None))
+    assert !rule_said(w, "order_placed")
 }

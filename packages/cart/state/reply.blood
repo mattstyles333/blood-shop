@@ -243,6 +243,22 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
         s.server = .Some(cart)
         return
     }
+    if cart.status is .Completed && cart.placed is .Some(placed) {
+        // Shown to the tab that was paying it; anyone else is only told, and stays.
+        let paying: bool = s.paying is .Order(_) || s.paying is .Confirming { .. }
+        let waited: bool = match s.server {
+            .Some(held) => held.id == cart.id && held.open_order.is_some(),
+            .None => false,
+        }
+        if paying || waited {
+            out.push(.ShowOrder { order: placed.order_id.clone(), token: .Some(placed.order_token.clone()) })
+            s.paying = .Idle
+        } else {
+            tell(mut s, Notice { place: .Placed, code: "order_placed", order: .Some(placed.clone()) }, mut out)
+        }
+        new_cart(mut s, mut out)
+        return
+    }
     if open is .Some(order) {
         // Unpaid: an edit ends it, which gives the cart back.
         if !s.queue.is_empty() { s.reopen_wanted = .Some(order.clone()) }
@@ -251,7 +267,7 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
     }
     // Paid in another tab or on an earlier visit: the order it waited on is shown.
     if cart.status is .Completed && !(s.paying is .Order(_) || s.paying is .Confirming { .. }) && s.server is .Some(held) && held.open_order is .Some(order) {
-        out.push(.ShowOrder(order.id.clone()))
+        out.push(.ShowOrder { order: order.id.clone(), token: .None })
     }
     new_cart(mut s, mut out)
 }
@@ -260,8 +276,8 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
 priv fn new_cart(mut s: State, mut out: Vec<Effect>) {
     // The basket of an order being paid is forgotten only with the order on screen.
     match s.paying {
-        .Order(order) => { out.push(.ShowOrder(order.clone())) },
-        .Confirming { order, .. } => { out.push(.ShowOrder(order.clone())) },
+        .Order(order) => { out.push(.ShowOrder { order: order.clone(), token: .None }) },
+        .Confirming { order, .. } => { out.push(.ShowOrder { order: order.clone(), token: .None }) },
         _ => {},
     }
     s.server = .None
@@ -351,7 +367,7 @@ priv fn reopened(mut s: State, move flight: Flight, status: cart.types.ReopenSta
             }
         },
         .Paid => {
-            out.push(.ShowOrder(order))
+            out.push(.ShowOrder { order: order, token: .None })
             new_cart(mut s, mut out)
         },
         // The provider is not sure yet: the same reopen again.
@@ -432,7 +448,7 @@ priv fn refused(mut s: State, move flight: Flight, problem: cart.types.Problem, 
             s.reopen_wanted = .None
             if s.paying is .Sent(_) { s.paying = .Idle }
             if code == "order_fixed" {
-                out.push(.ShowOrder(order.clone()))
+                out.push(.ShowOrder { order: order.clone(), token: .None })
                 new_cart(mut s, mut out)
             } else {
                 say_problem(mut s, .Pay, code, problem, mut out)
