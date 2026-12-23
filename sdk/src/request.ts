@@ -151,6 +151,7 @@ function noAnswer(detail: string, key: string | undefined, cause: unknown): Shop
     detail,
     fix: "Check the connection, then repeat the call with the same idempotencyKey.",
     fields: [],
+    price: null,
     request_id: "",
   };
   return new ShopProblem(problem, key, cause);

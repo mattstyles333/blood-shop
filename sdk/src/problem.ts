@@ -47,6 +47,7 @@ export function problemOf(reply: Response, text: string, idempotencyKey?: string
       detail: `HTTP ${reply.status} without a problem body`,
       fix: "Check the URL, and retry shortly.",
       fields: [],
+      price: null,
       request_id: reply.headers.get("X-Request-Id") ?? "",
     },
     idempotencyKey,

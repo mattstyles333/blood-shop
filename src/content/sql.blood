@@ -1,0 +1,411 @@
+/// Every query of the content domain. Each one filters by the store.
+namespace content
+
+priv fn page_kind_text(k: PageKind) -> str {
+    match k {
+        PageKind.Page => "page",
+        PageKind.Guide => "guide",
+        PageKind.Faq => "faq",
+        PageKind.Policy => "policy",
+    }
+}
+
+priv fn page_kind_of(t: str) -> PageKind {
+    match t {
+        "guide" => PageKind.Guide,
+        "faq" => PageKind.Faq,
+        "policy" => PageKind.Policy,
+        _ => PageKind.Page,
+    }
+}
+
+priv fn page_status_of(t: str) -> PageStatus {
+    if t == "published" { PageStatus.Published } else { PageStatus.Draft }
+}
+
+priv fn review_status_of(t: str) -> ReviewStatus {
+    match t {
+        "published" => ReviewStatus.Published,
+        "hidden" => ReviewStatus.Hidden,
+        _ => ReviewStatus.Pending,
+    }
+}
+
+/// The ID of the storefront `code` names; none for no code.
+pub fn storefront_id_of(store: str, code: Option<str>) -> Option<str> needs { sql.Db } fails { sql.Error, http.Answered } {
+    let .Some(c) = code else { return .None }
+    let id = sql"select id from storefront where store_id = $store and code = ${c}".scalar_opt<str>()?
+    let .Some(found) = id else { fail kit.refuse("not_found", "No storefront has this code.") }
+    .Some(found)
+}
+
+// Pages
+
+@derive(sql.Row)
+priv struct PageRow {
+    id: str,
+    handle: str,
+    storefront: Option<str>,
+    kind: str,
+    title: str,
+    summary: Option<str>,
+    body_markdown: str,
+    sections: kit.Json,
+    seo: str,
+    status: str,
+    published_at: Option<str>,
+    updated_at: str,
+}
+
+priv fn seo_of(text: str) -> PageSeo {
+    try { std.json.decode<PageSeo>(text)? } catch { _ => PageSeo {} }
+}
+
+priv fn admin_page_of(r: PageRow) -> AdminPage {
+    AdminPage {
+        handle: r.handle.clone(),
+        storefront: r.storefront.clone(),
+        kind: page_kind_of(r.kind),
+        title: r.title.clone(),
+        summary: r.summary.clone(),
+        body_markdown: r.body_markdown.clone(),
+        sections: r.sections.clone(),
+        seo: seo_of(r.seo),
+        status: page_status_of(r.status),
+        published_at: r.published_at.clone(),
+        updated_at: r.updated_at.clone(),
+    }
+}
+
+/// The published page of `handle` on the storefront, its own before the shared one.
+pub fn published_page(store: str, front: str, handle: str, locale: str, zone: str) -> Option<ContentPage> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select p.id, p.handle, null::text as storefront, p.kind, p.title, p.summary, p.body_markdown, p.sections::text as sections,
+            p.seo::text as seo, p.status, shop_time(p.published_at, $zone) as published_at, shop_time(p.updated_at, $zone) as updated_at
+        from page p where p.store_id = $store and p.handle = $handle and p.status = 'published'
+            and (p.storefront_id is null or p.storefront_id = $front)
+        order by p.storefront_id nulls last limit 1".query_opt<PageRow>()?
+    let .Some(r) = row else { return .None }
+    let texts = text.overlay(store, text.Kind.Page, [r.id.clone()], locale)?
+    let seo = seo_of(r.seo)
+    .Some(ContentPage {
+        handle: r.handle.clone(),
+        kind: page_kind_of(r.kind),
+        title: texts.pick(r.id, "title", r.title),
+        summary: texts.pick_opt(r.id, "summary", r.summary.clone()),
+        body_markdown: texts.pick(r.id, "body_markdown", r.body_markdown),
+        sections: r.sections.clone(),
+        seo: PageSeo {
+            title: texts.pick_opt(r.id, "seo.title", seo.title.clone()),
+            description: texts.pick_opt(r.id, "seo.description", seo.description.clone()),
+        },
+        published_at: r.published_at.clone(),
+        updated_at: r.updated_at.clone(),
+    })
+}
+
+/// Up to `limit` published pages of the storefront, one per handle, after the handle `after`.
+pub fn published_cards(store: str, front: str, kind: str, after: str, limit: u64, locale: str, zone: str) -> Vec<PageCard> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select * from (select distinct on (p.handle) p.id, p.handle, null::text as storefront, p.kind, p.title, p.summary,
+                '' as body_markdown, '[]' as sections, '{}' as seo, p.status, shop_time(p.published_at, $zone) as published_at,
+                shop_time(p.updated_at, $zone) as updated_at
+            from page p where p.store_id = $store and p.status = 'published' and p.handle > $after
+                and (p.storefront_id is null or p.storefront_id = $front)
+            order by p.handle, p.storefront_id nulls last) w
+        where $kind = '' or w.kind = $kind order by w.handle limit $take".query_as<PageRow>()?
+    let ids: Vec<str> = []
+    for r in rows { ids.push(r.id.clone()) }
+    let texts = text.overlay_paths(store, text.Kind.Page, ids, locale, ["title", "summary"])?
+    let out: Vec<PageCard> = []
+    for r in rows {
+        out.push(PageCard {
+            handle: r.handle.clone(),
+            kind: page_kind_of(r.kind),
+            title: texts.pick(r.id, "title", r.title),
+            summary: texts.pick_opt(r.id, "summary", r.summary.clone()),
+            published_at: r.published_at.clone(),
+            updated_at: r.updated_at.clone(),
+        })
+    }
+    out
+}
+
+/// The row of `handle` that belongs to exactly this storefront (none: the shared one).
+pub fn stored_page(store: str, front: Option<str>, handle: str) -> Option<AdminPage> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select p.id, p.handle, f.code as storefront, p.kind, p.title, p.summary, p.body_markdown, p.sections::text as sections,
+            p.seo::text as seo, p.status, to_json(p.published_at) #>> '{}' as published_at, to_json(p.updated_at) #>> '{}' as updated_at
+        from page p left join storefront f on f.store_id = p.store_id and f.id = p.storefront_id
+        where p.store_id = $store and p.handle = $handle and p.storefront_id is not distinct from ${front}::text".query_opt<PageRow>()?
+    match row {
+        .Some(r) => .Some(admin_page_of(r)),
+        .None => .None,
+    }
+}
+
+/// Up to `limit` pages after `(after_handle, after_code)`; all storefronts unless one is given.
+pub fn stored_pages(store: str, front: Option<str>, after_handle: str, after_code: str, limit: u64) -> Vec<AdminPage> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select p.id, p.handle, f.code as storefront, p.kind, p.title, p.summary, p.body_markdown, p.sections::text as sections,
+            p.seo::text as seo, p.status, to_json(p.published_at) #>> '{}' as published_at, to_json(p.updated_at) #>> '{}' as updated_at
+        from page p left join storefront f on f.store_id = p.store_id and f.id = p.storefront_id
+        where p.store_id = $store and (${front}::text is null or p.storefront_id = ${front}::text)
+            and (p.handle, coalesce(f.code, '')) > ($after_handle, $after_code)
+        order by p.handle, coalesce(f.code, '') limit $take".query_as<PageRow>()?
+    let out: Vec<AdminPage> = []
+    for r in rows { out.push(admin_page_of(r)) }
+    out
+}
+
+/// Whether the text reads as a time.
+pub fn is_time(value: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select pg_input_is_valid(${value}, 'timestamptz')".scalar<bool>()?
+}
+
+/// Writes the whole page; the same call twice leaves the same row.
+pub fn upsert_page(store: str, front: Option<str>, handle: str, input: PageInput) needs { sql.Db } fails { sql.Error } {
+    let kind = page_kind_text(input.kind)
+    let status: str = if input.status == PageStatus.Published { "published" } else { "draft" }
+    let sections = input.sections.clone() ?? kit.json("[]")
+    let seo = kit.json(std.json.encode(input.seo))
+    let _ = sql"insert into page (store_id, storefront_id, handle, kind, title, summary, body_markdown, sections, seo, status, published_at)
+        values ($store, ${front}::text, $handle, $kind, ${input.title}, ${input.summary}::text, ${input.body_markdown}, ${sections}::jsonb, ${seo}::jsonb, $status,
+            coalesce(${input.published_at}::text::timestamptz, case when $status = 'published' then now() end))
+        on conflict on constraint page_handle_key do update set kind = excluded.kind, title = excluded.title, summary = excluded.summary,
+            body_markdown = excluded.body_markdown, sections = excluded.sections, seo = excluded.seo, status = excluded.status,
+            published_at = coalesce(${input.published_at}::text::timestamptz, page.published_at, excluded.published_at)".exec()?
+}
+
+/// Whether a page was there to remove; its translations go with it.
+pub fn delete_page(store: str, front: Option<str>, handle: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = sql"delete from page where store_id = $store and handle = $handle and storefront_id is not distinct from ${front}::text returning id".scalar_opt<str>()?
+    let .Some(gone) = id else { return false }
+    let _ = sql"delete from translation where store_id = $store and resource_type = 'page' and resource_id = ${gone}".exec()?
+    true
+}
+
+// Menus
+
+@derive(sql.Row)
+priv struct MenuRow {
+    id: str,
+    handle: str,
+    storefront: Option<str>,
+    items: str,
+}
+
+/// A stored menu.
+pub struct StoredMenu {
+    pub id: str,
+    pub handle: str,
+    pub storefront: Option<str>,
+    pub links: Vec<MenuLink>,
+}
+
+priv fn menu_of(r: MenuRow) -> StoredMenu fails { sql.Error } {
+    let links: Vec<MenuLink> = try { std.json.decode<Vec<MenuLink>>(r.items)? } catch { _ => fail sql.Error.Decode }
+    StoredMenu { id: r.id.clone(), handle: r.handle.clone(), storefront: r.storefront.clone(), links }
+}
+
+/// The menu of `handle` on the storefront, its own before the shared one.
+pub fn shown_menu(store: str, front: str, handle: str) -> Option<StoredMenu> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select id, handle, null::text as storefront, items::text as items from menu
+        where store_id = $store and handle = $handle and (storefront_id is null or storefront_id = $front)
+        order by storefront_id nulls last limit 1".query_opt<MenuRow>()?
+    match row {
+        .Some(r) => .Some(menu_of(r)?),
+        .None => .None,
+    }
+}
+
+/// The row of `handle` that belongs to exactly this storefront.
+pub fn stored_menu(store: str, front: Option<str>, handle: str) -> Option<StoredMenu> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select m.id, m.handle, f.code as storefront, m.items::text as items from menu m
+        left join storefront f on f.store_id = m.store_id and f.id = m.storefront_id
+        where m.store_id = $store and m.handle = $handle and m.storefront_id is not distinct from ${front}::text".query_opt<MenuRow>()?
+    match row {
+        .Some(r) => .Some(menu_of(r)?),
+        .None => .None,
+    }
+}
+
+/// Up to `limit` menus after `(after_handle, after_code)`.
+pub fn stored_menus(store: str, front: Option<str>, after_handle: str, after_code: str, limit: u64) -> Vec<StoredMenu> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select m.id, m.handle, f.code as storefront, m.items::text as items from menu m
+        left join storefront f on f.store_id = m.store_id and f.id = m.storefront_id
+        where m.store_id = $store and (${front}::text is null or m.storefront_id = ${front}::text)
+            and (m.handle, coalesce(f.code, '')) > ($after_handle, $after_code)
+        order by m.handle, coalesce(f.code, '') limit $take".query_as<MenuRow>()?
+    let out: Vec<StoredMenu> = []
+    for r in rows { out.push(menu_of(r)?) }
+    out
+}
+
+/// Writes the whole menu.
+pub fn upsert_menu(store: str, front: Option<str>, handle: str, links: Vec<MenuLink>) needs { sql.Db } fails { sql.Error } {
+    let items = kit.json(std.json.encode(links))
+    let _ = sql"insert into menu (store_id, storefront_id, handle, items) values ($store, ${front}::text, $handle, ${items}::jsonb)
+        on conflict on constraint menu_handle_key do update set items = excluded.items".exec()?
+}
+
+/// Whether a menu was there to remove; its translations go with it.
+pub fn delete_menu(store: str, front: Option<str>, handle: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let id = sql"delete from menu where store_id = $store and handle = $handle and storefront_id is not distinct from ${front}::text returning id".scalar_opt<str>()?
+    let .Some(gone) = id else { return false }
+    let _ = sql"delete from translation where store_id = $store and resource_type = 'menu' and resource_id = ${gone}".exec()?
+    true
+}
+
+/// Which of `handles` name no product, collection or page a menu of this storefront could show.
+pub fn missing_handles(store: str, front: Option<str>, kind: LinkKind, handles: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let none: Vec<str> = []
+    if handles.len() == 0u64 { return none }
+    let list = std.json.encode(handles)
+    let found = match kind {
+        LinkKind.Product => sql"select h from jsonb_array_elements_text(${list}::jsonb) h where not exists (select 1 from product p
+                where p.store_id = $store and p.handle = h and (${front}::text is null or p.all_storefronts
+                    or exists (select 1 from product_storefront s where s.store_id = $store and s.product_id = p.id and s.storefront_id = ${front}::text)))".query_as<Missing>()?,
+        LinkKind.Collection => sql"select h from jsonb_array_elements_text(${list}::jsonb) h where not exists (select 1 from collection c
+                where c.store_id = $store and c.handle = h and (${front}::text is null or c.all_storefronts
+                    or exists (select 1 from collection_storefront s where s.store_id = $store and s.collection_id = c.id and s.storefront_id = ${front}::text)))".query_as<Missing>()?,
+        LinkKind.Page => sql"select h from jsonb_array_elements_text(${list}::jsonb) h where not exists (select 1 from page p
+                where p.store_id = $store and p.handle = h and (${front}::text is null or p.storefront_id is null or p.storefront_id = ${front}::text))".query_as<Missing>()?,
+        _ => return none,
+    }
+    let out: Vec<str> = []
+    for m in found { out.push(m.h.clone()) }
+    out
+}
+
+@derive(sql.Row)
+priv struct Missing {
+    h: str,
+}
+
+// Redirects
+
+/// One step of a redirect chain.
+@derive(sql.Row)
+pub struct Hop {
+    pub rule_id: str,
+    /// The target of this step, the rest of the path already in its place.
+    pub to_path: str,
+    pub code: i64,
+    /// Which step of its chain this is, from 1.
+    pub step: i64,
+    /// Whether the path has grown too long to follow.
+    pub overlong: bool,
+}
+
+/// The chains from the canonical paths `starts` as the storefront sees them (none: shared rows
+/// only). Each step takes the exact row of the path, else the longest pattern over it, the
+/// storefront's own row before a shared one of the same `from_path`. A chain stops after 21 steps
+/// or past 4000 characters, so neither a loop nor a growing path goes on for ever.
+pub fn walk(store: str, front: Option<str>, starts: Vec<str>) -> Vec<Hop> needs { sql.Db } fails { sql.Error } {
+    let list = std.json.encode(starts)
+    sql"with recursive hop(start, n, path, rule_id, to_path, code) as (
+            select s, 0, s, null::text, null::text, null::integer from jsonb_array_elements_text(${list}::jsonb) s
+            union all
+            select h.start, h.n + 1, case when t.bare = '' then '/' else t.bare end, r.id, g.target, r.code
+            from hop h cross join lateral (
+                select id, from_path, to_path, code from redirect
+                where store_id = $store and (storefront_id is null or storefront_id = ${front}::text)
+                    and from_path = any (array_prepend(h.path, array(
+                        select array_to_string((string_to_array(h.path, '/'))[1:k], '/') || '/*'
+                        from generate_series(1, least(cardinality(string_to_array(h.path, '/')) - 1, 50)) k
+                        where h.path <> '/')))
+                order by from_path = h.path desc, length(from_path) desc, storefront_id nulls last limit 1) r
+            cross join lateral (select case when right(r.from_path, 2) = '/*'
+                then replace(r.to_path, '*', ltrim(substr(h.path, length(r.from_path) - 1), '/'))
+                else r.to_path end as target) g
+            cross join lateral (select rtrim(split_part(split_part(g.target, '#', 1), '?', 1), '/') as bare) t
+            where h.n < 21 and h.path like '/%' and length(h.path) <= 4000)
+        select rule_id, to_path, code, n as step, length(path) > 4000 as overlong from hop where n > 0 order by start, n".query_as<Hop>()?
+}
+
+@derive(sql.Row)
+priv struct StartRow {
+    path: str,
+}
+
+/// Where to look for a loop through a new pattern `from_stem/*` that keeps the rest under
+/// `to_stem`: its target with a segment no row names, every stored path under the target, and the
+/// target for every stored target that leads under the pattern. A loop needs another row, not
+/// `id`, that can lead back under the pattern; without one the first of these is enough, which
+/// spares a walk from every row under a broad target such as `/*`.
+pub fn loop_starts(store: str, id: str, from_stem: str, to_stem: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let below_from: str = "$from_stem/"
+    let below_to: str = "$to_stem/"
+    let led_back = sql"select exists (select 1 from redirect r
+            cross join lateral (select split_part(split_part(r.to_path, '#', 1), '?', 1) as bare) b
+            where r.store_id = $store and r.id <> $id and (starts_with(b.bare, ${below_from})
+                or (right(r.from_path, 2) = '/*' and right(b.bare, 2) = '/*' and starts_with(${below_from}, left(b.bare, -1)))))".scalar<bool>()?
+    if !led_back {
+        let probe: Vec<str> = ["${below_to}%2A"]
+        return probe
+    }
+    let rows = sql"select ${below_to} || '%2A' as path
+        union select replace(from_path, '*', '%2A') from redirect where store_id = $store and starts_with(from_path, ${below_to})
+        union select ${to_stem} || substr(b.bare, length(${from_stem}) + 1) from redirect r
+            cross join lateral (select replace(split_part(split_part(r.to_path, '#', 1), '?', 1), '*', '%2A') as bare) b
+            where r.store_id = $store and starts_with(b.bare, ${below_from})".query_as<StartRow>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.path.clone()) }
+    out
+}
+
+/// One redirect write at a time per store, so that two cannot close a loop between them.
+pub fn lock_redirects(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select pg_advisory_xact_lock(hashtextextended('redirect:' || ${store}, 0))::text".scalar_opt<str>()?
+}
+
+/// Writes one redirect and returns its ID.
+pub fn upsert_redirect(store: str, front: Option<str>, from_path: str, to_path: str, code: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into redirect (store_id, storefront_id, from_path, to_path, code) values ($store, ${front}::text, $from_path, $to_path, $code)
+        on conflict on constraint redirect_from_path_key do update set to_path = excluded.to_path, code = excluded.code
+        returning id".scalar<str>()?
+}
+
+@derive(sql.Row)
+priv struct FrontRow {
+    storefront_id: str,
+}
+
+/// The storefronts that have redirects of their own.
+pub fn redirect_fronts(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select id as storefront_id from storefront f where f.store_id = $store
+        and exists (select 1 from redirect r where r.store_id = $store and r.storefront_id = f.id)".query_as<FrontRow>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.storefront_id.clone()) }
+    out
+}
+
+@derive(sql.Row)
+priv struct RedirectRow {
+    from_path: str,
+    to_path: str,
+    code: i64,
+    storefront: Option<str>,
+}
+
+/// Up to `limit` redirects after `(after_path, after_code)`; `from_path` empty means any.
+pub fn stored_redirects(store: str, front: Option<str>, from_path: str, after_path: str, after_code: str, limit: u64) -> Vec<Redirect> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let rows = sql"select r.from_path, r.to_path, r.code, f.code as storefront from redirect r
+        left join storefront f on f.store_id = r.store_id and f.id = r.storefront_id
+        where r.store_id = $store and (${front}::text is null or r.storefront_id = ${front}::text)
+            and ($from_path = '' or r.from_path = $from_path)
+            and (r.from_path, coalesce(f.code, '')) > ($after_path, $after_code)
+        order by r.from_path, coalesce(f.code, '') limit $take".query_as<RedirectRow>()?
+    let out: Vec<Redirect> = []
+    for r in rows {
+        out.push(Redirect { from_path: r.from_path.clone(), to_path: r.to_path.clone(), code: r.code, storefront: r.storefront.clone() })
+    }
+    out
+}
+
+/// Removes a redirect and returns its ID, if there was one. A loop this uncovers (a shared or
+/// parent row that was shadowed) resolves as not found.
+pub fn delete_redirect(store: str, front: Option<str>, from_path: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"delete from redirect where store_id = $store and from_path = $from_path and storefront_id is not distinct from ${front}::text returning id".scalar_opt<str>()?
+}

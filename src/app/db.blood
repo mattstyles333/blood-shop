@@ -92,6 +92,26 @@ priv fn set_timeouts(slots: Slots, mut lease: sql.pg.Lease) -> bool needs { std.
     }
 }
 
+/// A request that moved more than this leaves its connections holding that much.
+pub const BIG: u64 = 1048576u64
+
+/// Closes the slot's connections, which `ready_slot` opens again. A connection keeps its buffers
+/// at the largest they have been, so after a 15 MB file every worker's would hold tens of
+/// megabytes for good.
+pub fn recycle_slot(slots: Slots, slot: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let pool = slots.pools[slot]
+    try {
+        let first = pool.acquire()?
+        match (try pool.acquire()) {
+            .Ok(second) => pool.discard(move second),
+            .Err(_) => (),
+        }
+        pool.discard(move first)
+    } catch {
+        _ => (),
+    }
+}
+
 /// Opens the slot's connections and gives new ones their settings. False when the database is
 /// not to be had.
 pub fn ready_slot(slots: Slots, slot: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {

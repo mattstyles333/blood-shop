@@ -168,6 +168,53 @@ EGRESS_HOSTS=api.stripe.com merchant.revolut.com hooks.example.com
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
 
+## Private data
+
+Shoppers' files and private answers are purged when their time is up (`docs/kit.md`). Nothing runs
+the purge on its own yet: run `bloodshop purge` in the `app` container, for example daily.
+
+## Uploads, downloads and memory
+
+Uploads being received or waiting for a worker hold at most 48 MB together, three full ones, and
+two for one client. All other bodies over 16 KB have 16 MB of their own, 4 MB of it for one client;
+smaller ones are not counted, and 1024 connections of them make 16 MB. One too many gets 503 with
+`Retry-After`. A body without a `Content-Length` counts as the largest its route takes. A request
+must arrive within 3 minutes and pause no longer than 30 seconds; the slowest line that gets 15 MB
+through in that time is about 0.7 Mbit/s; Caddy refuses a body over 16 MiB.
+
+Downloads of files are sent in pieces, under 32 MB for shoppers and 32 MB for staff, two for one
+client and 16 MB of them together. A file is counted, at its size, once the key or session and the
+file are checked. One not taken whole within 5 minutes is cut off. A download takes no body.
+
+A database connection keeps its buffers at the largest they have been, so a worker closes its
+connections after a request that moved more than 1 MB; the next one opens them again.
+
+No key is checked before a body is counted, so someone who holds several addresses
+can fill a budget: other uploads, other bodies over 16 KB (staff writes and large webhooks among
+them) then get 503 until theirs end, a few minutes at most. Requests with small bodies
+or none are not affected, and a download needs a good key or session to count. The server is also not told when a connection
+drops in the middle of a body: its share is freed when the next request takes its place, or after
+3 minutes.
+
+A client is the last address in `X-Forwarded-For`, an IPv6 one as its /64, believed only with
+`BEHIND_PROXY=1`. Set it only when nothing but the proxy can reach the app's port, as in
+`compose.yaml`. Another proxy in front of Caddy needs Caddy's `trusted_proxies`, or all shoppers
+count as one address. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
+from the right and takes the first address that is not a trusted proxy. Without it Caddy reads from
+the left, where a client can write anything. In both cases `compose.yaml`'s Caddyfile
+then sends the one address Caddy believes (`header_up X-Forwarded-For {client_ip}`). Keep that line in a Caddyfile of your own: the app reads
+the first `X-Forwarded-For` line, so a proxy that adds a second one lets the client choose.
+
+The limits on uploads, downloads and other bodies are counted by the proxy's address even for a
+secret key with `Shopper-Address`: they apply before the key is checked. A shop's server that passes
+files through for many shoppers sends or fetches two at a time and retries on 503, or better lets the
+browser upload with the publishable key and the cart's token.
+
+One 15 MB upload costs about 80 MB while it is handled. Measured with the image's
+`MALLOC_MMAP_THRESHOLD_=1048576` and 8 workers under a 512 MB limit: 40 uploads at once peaked at
+267 MB, and with every budget full at once and 960 small bodies held, at 409 MB.
+Without that variable the app passes the limit and is killed.
+
 ## Settings
 
 Put them in `deploy/.env` (not in git), then run `docker compose up -d --wait`.
@@ -191,6 +238,7 @@ The server:
 |---|---|---|
 | `TOKEN_SECRET` | made on first start | signs cart, order and quote tokens; 32 characters or more, or the server does not start |
 | `WORKERS` | `8` | request threads, each with up to 2 database connections; the job threads and webhook senders add up to 6 threads of the same |
+| `BEHIND_PROXY` | `0` | `1` when only the proxy reaches the port: its `X-Forwarded-For` names the client |
 | `STATEMENT_TIMEOUT_MS` | `10000` | longest database statement |
 | `LOCK_TIMEOUT_MS` | `3000` | longest wait for a lock |
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |

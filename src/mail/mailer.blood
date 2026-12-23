@@ -1,0 +1,46 @@
+/// The mail that is sent at once and not stored: the sign-in mail.
+namespace mail
+
+/// What the mail is.
+@derive(std.Eq)
+pub enum Urgent {
+    /// A code and a link that sign in.
+    SignIn,
+    /// The storefront takes no new accounts and knows no account or invite for the address.
+    SignUpClosed,
+    /// A code that proves the new address of an account.
+    ChangeEmail,
+}
+
+/// One such mail. `code` and `link` are secrets: they go into the mail and nowhere else.
+pub struct Letter {
+    pub kind: Urgent,
+    pub store_id: str,
+    pub storefront_id: str,
+    pub to: str,
+    /// BCP 47.
+    pub locale: str,
+    /// Six digits; none for `SignUpClosed`.
+    pub code: Option<str>,
+    /// The page that signs in after one press; only `SignIn`, and only when the request gave a
+    /// return address.
+    pub link: Option<str>,
+}
+
+/// Sends now. It is called after the transaction that made the code has committed, and never
+/// fails the request: what cannot be sent is logged without the address, code or link.
+pub service Mailer {
+    fn send(letter: Letter)
+}
+
+/// `MAIL_MODE=log`: sends nothing and says only that a mail was made.
+pub layer LogMailer: Mailer needs { std.sys.Stdio } {
+    fn send(letter: Letter) {
+        let what: str = match letter.kind {
+            Urgent.SignIn => "sign_in",
+            Urgent.SignUpClosed => "sign_up_closed",
+            Urgent.ChangeEmail => "change_email",
+        }
+        std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"mail\",\"kind\":\"$what\",\"store\":\"${letter.store_id}\"}")
+    }
+}

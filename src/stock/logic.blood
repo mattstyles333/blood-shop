@@ -1,0 +1,99 @@
+/// Rules of stock: values in, values out.
+namespace stock
+
+/// What one location can still give of one variant. Locations come in the order to take from.
+pub struct StockPlace {
+    pub location_id: str,
+    pub available: i64,
+}
+
+/// Units taken from one location.
+pub struct StockShare {
+    pub location_id: str,
+    pub quantity: i64,
+}
+
+/// Splits `wanted` units over `places`, first place first. With `backorder` what no place has goes
+/// to the first one, whose stock then reads below 0. `None` when the units are not there. A place
+/// with nothing left (or less) gives nothing.
+pub fn allocate(places: [StockPlace], wanted: i64, backorder: bool) -> Option<Vec<StockShare>> {
+    let left: i64 = wanted
+    let out: Vec<StockShare> = []
+    for place in places {
+        if left <= 0 { break }
+        let take: i64 = if place.available < left { place.available } else { left }
+        if take <= 0 { continue }
+        left -= take
+        out.push(StockShare { location_id: place.location_id.clone(), quantity: take })
+    }
+    if left <= 0 { return .Some(out) }
+    if !backorder || places.len == 0u64 { return .None }
+    let first = places[0u64].location_id.clone()
+    let added = false
+    for i in 0u64..out.len() {
+        if out[i].location_id == first {
+            out[i].quantity += left
+            added = true
+        }
+    }
+    if !added { out.push(StockShare { location_id: first, quantity: left }) }
+    .Some(out)
+}
+
+/// The ids once each, in the one order every writer locks stock in.
+pub fn lock_order(ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids {
+        if !out.contains(id) { out.push(id.clone()) }
+    }
+    out.sort_by { a, b => a.cmp(b) }
+    out
+}
+
+/// The most units one stock number may hold or move.
+pub const STOCK_MAX: i64 = 1000000000
+
+/// Every refused field of a stock change.
+pub fn change_faults(input: StockChange) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.sku.len() == 0u64 { faults.push(kit.field_error("sku", "required", "Give the SKU.")) }
+    if input.reason.len() == 0u64 || input.reason.len() > 500u64 {
+        faults.push(kit.field_error("reason", "required", "Say why, in up to 500 bytes."))
+    }
+    match input.on_hand {
+        .Some(n) => {
+            if input.change.is_some() { faults.push(kit.field_error("change", "invalid", "Give on_hand or change, not both.")) }
+            if n < 0 || n > STOCK_MAX { faults.push(kit.field_error("on_hand", "invalid", "Use 0 to 1000000000.")) }
+        },
+        .None => match input.change {
+            .Some(n) => {
+                if n == 0 || n > STOCK_MAX || n < -STOCK_MAX {
+                    faults.push(kit.field_error("change", "invalid", "Use a number other than 0, at most 1000000000 either way."))
+                }
+            },
+            .None => faults.push(kit.field_error("on_hand", "required", "Give on_hand or change.")),
+        },
+    }
+    faults
+}
+
+/// A location code: 1 to 32 of a-z, 0-9, - and _.
+pub fn location_code_ok(code: str) -> bool {
+    let bytes: [u8] = code
+    if bytes.len == 0u64 || bytes.len > 32u64 { return false }
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+/// Every refused field of a location.
+pub fn location_faults(code: str, input: StockLocationInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if !location_code_ok(code) { faults.push(kit.field_error("code", "invalid", "Use up to 32 of a-z, 0-9, - and _.")) }
+    if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the location a name.")) }
+    if input.position < -STOCK_MAX || input.position > STOCK_MAX { faults.push(kit.field_error("position", "invalid", "Too large.")) }
+    if input.status != "active" && input.status != "disabled" { faults.push(kit.field_error("status", "invalid", "Use active or disabled.")) }
+    faults
+}
