@@ -215,10 +215,14 @@ was already unhealthy before the upgrade, the only earlier image may be older th
 it changes nothing more and prints the command for you to decide.
 
 While `0022_catalog_speed.sql` runs (only on the upgrade that brings it), **catalogue writes answer
-503**: products, variants, imports. Reads, carts, orders and stock go on. Allow about 15 to 50
+503**: products, variants, imports, and so do new reviews, new members of a collection and changes
+to the store's settings, which refer to these tables. Reads, carts, orders and stock go on. Allow about 15 to 50
 seconds per 10,000 products, by how busy the host is. It gives up when a catalogue write that was
 under way does not finish within 5 seconds; nothing is changed then, and you can simply run the
 upgrade again, at a quieter moment.
+
+If you write the catalogue by SQL, lock the products first, in ID order (`select … for no key
+update`), then write their variants; a bulk update that does not can deadlock with a product `PUT`.
 
 **Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
 migrates. `start.sh` refuses to run while the server is up for this reason.

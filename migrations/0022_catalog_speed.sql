@@ -49,7 +49,8 @@ CREATE UNIQUE INDEX facet_value_code_key ON facet_value (store_id, md5(code), md
 
 -- A product has a value: on itself or an active variant (`attr`), or as an active variant's option.
 CREATE TABLE product_facet (
-    store_id text NOT NULL CONSTRAINT product_facet_store_fkey REFERENCES store (id),
+    -- Its two keys below start with the store, so no key of its own to `store`.
+    store_id text NOT NULL,
     value_n integer NOT NULL,
     product_n integer NOT NULL,
     attr boolean NOT NULL,
@@ -87,13 +88,18 @@ $$;
 -- Writes the values of these products of one store again, and only the rows that changed.
 CREATE FUNCTION catalog_facets(p_store text, p_products text[]) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
+    ids text[] := ARRAY(SELECT DISTINCT i FROM unnest(p_products) i ORDER BY i);
+    part text[];
     -- Worked out once for both statements below.
     found jsonb;
 BEGIN
+    -- A thousand products at a time: what is held of them stays small, whatever the write names.
+    FOR at IN 0 .. (cardinality(ids) - 1) / 1000 LOOP
+    part := ids[at * 1000 + 1 : (at + 1) * 1000];
     -- In one order, so two writers of one product's variants take turns: the second reads what the
     -- first committed.
-    PERFORM 1 FROM product p WHERE p.store_id = p_store AND p.id = ANY (p_products) ORDER BY p.id FOR NO KEY UPDATE;
-    SELECT coalesce(jsonb_agg(to_jsonb(c)), '[]') INTO found FROM catalog_held(p_store, p_products) c;
+    PERFORM 1 FROM product p WHERE p.store_id = p_store AND p.id = ANY (part) ORDER BY p.id FOR NO KEY UPDATE;
+    SELECT coalesce(jsonb_agg(to_jsonb(c)), '[]') INTO found FROM catalog_held(p_store, part) c;
 
     INSERT INTO facet_value (store_id, code, value, number)
     SELECT p_store, h.code, h.value, max(h.number)
@@ -115,14 +121,18 @@ BEGIN
         GROUP BY f.n, r.n
     ), gone AS (
         DELETE FROM product_facet x USING product_row r
-        WHERE r.store_id = p_store AND r.id = ANY (p_products) AND x.store_id = p_store AND x.product_n = r.n
+        WHERE r.store_id = p_store AND r.id = ANY (part) AND x.store_id = p_store AND x.product_n = r.n
             -- `NOT IN` hashes the wanted rows however many they are; a join could loop over them.
             AND (x.value_n, x.product_n) NOT IN (SELECT w.value_n, w.product_n FROM wanted w)
     )
     INSERT INTO product_facet (store_id, value_n, product_n, attr, opt)
     SELECT p_store, w.value_n, w.product_n, w.attr, w.opt FROM wanted w
+    -- Rows that are right already are not offered: `ON CONFLICT` would lock each before leaving it.
+    WHERE NOT EXISTS (SELECT 1 FROM product_facet x WHERE x.store_id = p_store AND x.value_n = w.value_n
+        AND x.product_n = w.product_n AND x.attr = w.attr AND x.opt = w.opt)
     ON CONFLICT (store_id, value_n, product_n) DO UPDATE SET attr = excluded.attr, opt = excluded.opt
         WHERE (product_facet.attr, product_facet.opt) IS DISTINCT FROM (excluded.attr, excluded.opt);
+    END LOOP;
 END
 $$;
 
