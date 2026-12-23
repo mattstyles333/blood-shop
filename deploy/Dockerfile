@@ -20,7 +20,7 @@ COPY packages packages
 COPY src/browser/package.blood src/browser/
 RUN /opt/blood/blood pkg fetch
 COPY src src
-# The browser's engine and cart.js, built here so the server and the file it serves are one build. Only this
+# The browser's engine, cart.js and configure.js, built here so the server and the file it serves are one build. Only this
 # step uses Clang and LLD 23 (Blood's WebAssembly link asks for them).
 RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
     && echo "deb https://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" > /etc/apt/sources.list.d/llvm.list \
@@ -33,7 +33,7 @@ RUN /opt/blood/blood build shop.main -o /out/bloodshop
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 LABEL org.opencontainers.image.title="Blood Shop" org.opencontainers.image.licenses="MIT" \
-    org.opencontainers.image.source="https://github.com/mattstyles333/Bloodshop"
+    org.opencontainers.image.source="https://github.com/mattstyles333/blood-shop"
 COPY LICENSE NOTICE /app/
 COPY licenses /app/licenses
 COPY --from=build /out/bloodshop /app/bloodshop

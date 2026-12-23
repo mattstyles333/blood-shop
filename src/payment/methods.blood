@@ -8,7 +8,9 @@ priv fn entry(code: cart.types.PaymentCode, provider: Option<str>, kind: cart.ty
 
 /// The provider a new payment is made with.
 pub fn online_provider(settings: Settings) -> str {
-    if settings.revolut_key.len() > 0u64 && offered("revolut", settings.mode, true) { "revolut" } else { "test" }
+    if settings.revolut_key.len() > 0u64 && offered("revolut", settings.mode, true) { return "revolut" }
+    if settings.stripe_key.len() > 0u64 && offered("stripe", settings.mode, true) { return "stripe" }
+    "test"
 }
 
 /// What `payment.offered` allows in this mode. `test` sends the shopper to a page of this server
@@ -18,7 +20,33 @@ pub fn online_methods(settings: Settings, locale: str) -> Vec<cart.types.Payment
     // A server with Revolut set up offers it and nothing else: two ways to pay by card would
     // confuse, and `test` takes no money.
     if online_provider(settings) == "revolut" {
-        out.push(entry(cart.types.PaymentCode.Card, .Some("revolut"), cart.types.PaymentKind.Page, cart.words.Key.MethodCard, locale))
+        // Drawing in the page needs the public key; without it there is the provider's page only.
+        if settings.revolut_public_key.len() > 0u64 {
+            for (code, label) in [(cart.types.PaymentCode.ApplePay, cart.words.Key.WApple), (cart.types.PaymentCode.GooglePay, cart.words.Key.WGoogle)] {
+                let wallet = entry(code, .Some("revolut"), cart.types.PaymentKind.Wallet, label, locale)
+                wallet.express = true
+                out.push(move wallet)
+            }
+            out.push(entry(cart.types.PaymentCode.RevolutPay, .Some("revolut"), cart.types.PaymentKind.Button, cart.words.Key.WRevolut, locale))
+            out.push(entry(cart.types.PaymentCode.Card, .Some("revolut"), cart.types.PaymentKind.Fields, cart.words.Key.MethodCard, locale))
+            out.push(entry(cart.types.PaymentCode.Page, .Some("revolut"), cart.types.PaymentKind.Page, cart.words.Key.MethodSecurePage, locale))
+        } else {
+            out.push(entry(cart.types.PaymentCode.Card, .Some("revolut"), cart.types.PaymentKind.Page, cart.words.Key.MethodCard, locale))
+        }
+        return out
+    }
+    if online_provider(settings) == "stripe" {
+        if settings.stripe_publishable_key.len() > 0u64 {
+            for (code, label) in [(cart.types.PaymentCode.ApplePay, cart.words.Key.WApple), (cart.types.PaymentCode.GooglePay, cart.words.Key.WGoogle), (cart.types.PaymentCode.Link, cart.words.Key.WLink)] {
+                let wallet = entry(code, .Some("stripe"), cart.types.PaymentKind.Wallet, label, locale)
+                wallet.express = true
+                out.push(move wallet)
+            }
+            out.push(entry(cart.types.PaymentCode.Card, .Some("stripe"), cart.types.PaymentKind.Fields, cart.words.Key.MethodCard, locale))
+            out.push(entry(cart.types.PaymentCode.Page, .Some("stripe"), cart.types.PaymentKind.Page, cart.words.Key.MethodSecurePage, locale))
+        } else {
+            out.push(entry(cart.types.PaymentCode.Card, .Some("stripe"), cart.types.PaymentKind.Page, cart.words.Key.MethodCard, locale))
+        }
         return out
     }
     if offered("test", settings.mode, real_keys(settings)) {
@@ -38,16 +66,38 @@ pub fn invoice_method(locale: str) -> cart.types.PaymentMethod {
 }
 
 /// `payment_setup[]`: one entry per provider that has something to run in the browser.
-pub fn setups(methods: Vec<cart.types.PaymentMethod>) -> Vec<cart.types.PaymentSetup> {
+pub fn setups(settings: Settings, methods: Vec<cart.types.PaymentMethod>) -> Vec<cart.types.PaymentSetup> {
     let out: Vec<cart.types.PaymentSetup> = []
     for m in methods {
         let .Some(provider) = m.provider else { continue }
         if out.any({ s => s.provider == provider }) { continue }
-        // A hosted page needs nothing in the browser.
-        if provider != "test" { continue }
-        out.push(cart.types.PaymentSetup { provider: provider.clone(), mode: "test" })
+        if provider == "test" {
+            out.push(cart.types.PaymentSetup { provider: provider.clone(), mode: "test" })
+        } else if provider == "revolut" && settings.revolut_public_key.len() > 0u64 {
+            let mode: str = revolut_mode(settings.mode)
+            out.push(cart.types.PaymentSetup {
+                provider: provider.clone(), mode: mode.clone(),
+                public_key: .Some(settings.revolut_public_key.clone()), script: .Some(revolut_script(mode)),
+            })
+        } else if provider == "stripe" && settings.stripe_publishable_key.len() > 0u64 {
+            out.push(cart.types.PaymentSetup {
+                provider: provider.clone(), mode: revolut_mode(settings.mode),
+                public_key: .Some(settings.stripe_publishable_key.clone()), script: .Some("https://js.stripe.com/v3/"),
+            })
+        }
     }
     out
+}
+
+/// The method of an `orders.pay` that names none: the provider's page where card fields are
+/// offered too, so that a caller who draws nothing is still sent somewhere to pay.
+pub fn default_method(settings: Settings) -> cart.types.PaymentCode {
+    let drawn: str = match online_provider(settings) {
+        "revolut" => settings.revolut_public_key.clone(),
+        "stripe" => settings.stripe_publishable_key.clone(),
+        _ => "",
+    }
+    if drawn.len() > 0u64 { .Page } else { .Card }
 }
 
 /// Whether this member's company terms cover `total`.
@@ -68,6 +118,10 @@ pub fn cart_methods(settings: Settings, company: Option<cart.types.Company>, tot
     }
     let out: Vec<cart.types.PaymentMethod> = []
     if terms_cover(company, total, currency) { out.push(invoice_method(locale)) }
-    for m in online_methods(settings, locale) { out.push(m.clone()) }
+    for m in online_methods(settings, locale) {
+        // Stripe is not offered for a sum it cannot be asked for exactly.
+        if m.provider == .Some("stripe") && !stripe_takes(due, currency) { continue }
+        out.push(m.clone())
+    }
     out
 }

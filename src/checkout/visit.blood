@@ -93,9 +93,17 @@ pub fn visit(secret: str, storefront: str, header: str) -> Option<Visit> needs {
         from handoff h where h.id = $id and h.storefront_id = $storefront and h.ends_at > now()".query_opt<Visit>()?
 }
 
-/// The order this checkout placed, so that its page stays when the cart is gone.
+/// The order this checkout placed, so that its page stays when the cart is gone. The cart becomes
+/// the order's own: an order from a quote has another, or none.
 pub fn keep_order(v: Visit, order: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update handoff set order_id = $order where store_id = ${v.store_id} and id = ${v.id}".exec()?
+    let _ = sql"update handoff set order_id = $order,
+            cart_id = (select o.cart_id from orders o where o.store_id = ${v.store_id} and o.id = $order)
+        where store_id = ${v.store_id} and id = ${v.id}".exec()?
+}
+
+/// Goes on with another cart, one that has no order yet.
+pub fn keep_new_cart(v: Visit, cart: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update handoff set cart_id = $cart, order_id = null where store_id = ${v.store_id} and id = ${v.id}".exec()?
 }
 
 /// The session a sign-in at the checkout opened.

@@ -1,0 +1,38 @@
+/// Apple Pay on the web: each site that shows the button serves a file of Revolut's and is
+/// registered with Revolut.
+namespace payment
+
+/// Where Apple looks for the file, on every site that shows the button.
+pub const APPLE_PAY_PATH: str = "/.well-known/apple-developer-merchantid-domain-association"
+
+/// A bare host name: letters, digits, `-` and `.`, with a dot, and nothing else.
+pub fn is_host(text: str) -> bool {
+    let len = text.len()
+    if len < 3u64 || len > 253u64 || !text.contains(".") || text.starts_with(".") || text.ends_with(".") { return false }
+    for i in 0u64..len {
+        let b = text.byte(i)
+        let fine: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+        if !fine { return false }
+    }
+    true
+}
+
+/// Where the file of the site at `url` is: its scheme and host, then `APPLE_PAY_PATH`.
+pub fn apple_pay_at(url: str) -> str {
+    let parts: Vec<str> = url.split("/")
+    let origin: str = if parts.len() < 3u64 { url.clone() } else { "${parts[0u64]}//${parts[2u64]}" }
+    "$origin$APPLE_PAY_PATH"
+}
+
+/// Tells the provider that `host` shows the Apple Pay button. `Err` says why not.
+pub fn register_apple_domain(settings: Settings, host: str) -> Result<(), str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if !is_host(host) { return .Err("give a host name alone, such as shop.example") }
+    if settings.mode == .Off { return .Err("PAYMENTS_MODE is off") }
+    if online_provider(settings) == "stripe" { return stripe_register_domain(settings, host) }
+    if settings.revolut_key.len() == 0u64 { return .Err("no provider key is set") }
+    let body: str = "{\"domain\":\"$host\"}"
+    let call = WireCall { method: "POST", path: "/api/apple-pay/domains/register", body, timeout_ms: DEADLINE_MS }
+    let .Some(reply) = send_wire(settings.clone(), call) else { return .Err("Revolut did not answer; run it again") }
+    if reply.status >= 200u16 && reply.status < 300u16 { return .Ok(()) }
+    .Err("Revolut answered ${reply.status}; is $APPLE_PAY_PATH served on $host?")
+}

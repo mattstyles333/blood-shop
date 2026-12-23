@@ -17,6 +17,17 @@ priv fn served_of(ops: Vec<kit.Operation>) -> Vec<agent.Served> {
     out
 }
 
+/// The ready parts of this build. `/configure.js` is not in it yet: whoever adds it says so here.
+priv fn parts_of(origin: str, key: str) -> agent.Parts {
+    agent.Parts {
+        cart: built.carried(built.script_file()),
+        configure: false,
+        hosted: true,
+        origin: origin.clone(),
+        key: if key.starts_with("pk_") { key.clone() } else { "" },
+    }
+}
+
 priv fn run_op(operation: str, move params: Vec<kit.Arg>, move query: Vec<kit.Arg>, body: str) -> kit.Reply needs { kit.Operations } {
     let call = kit.Call { operation: operation.clone(), params, query, body: std.bytes.of_str(body) }
     kit.Operations.run(call, kit.Txn.Own)
@@ -93,17 +104,17 @@ priv fn json_text(text: str) -> http.Response { json_response(200u16, text.clone
 
 /// One of the agent operations, the caller's key already at hand in `kit.Operations`. `keyed` is
 /// whether a key came with the request.
-priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>) -> http.Response needs { kit.Operations } {
+priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin: str, key: str) -> http.Response needs { kit.Operations } {
     try {
         let served = served_of(kit.Operations.list())
         match operation {
             "store.llms" | "store.guide" => {
                 let facts: Option<agent.Facts> = if keyed { .Some(gather()?) } else { .None }
-                markdown(agent.guide(facts, served))
+                markdown(agent.guide(facts, served, parts_of(origin, key)))
             },
             "store.blueprint" => {
                 let facts = gather()?
-                json_text(std.json.encode(agent.blueprint(facts, served)))
+                json_text(std.json.encode(agent.blueprint(facts, served, parts_of(origin, key))))
             },
             _ => checkup_reply((storefront ?? "main").clone(), served),
         }
@@ -139,7 +150,7 @@ priv fn checkup_reply(front: str, served: Vec<agent.Served>) -> http.Response ne
 
 /// The `doctor` command: the checkup of a shop, run with one of its own secret keys, as lines.
 /// `.None` when no store has the handle or it has no secret key that may read.
-pub fn doctor(config: Config, handle: str, storefront: str) -> Option<Vec<str>> needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
+pub fn doctor(config: Config, money: payment.Settings, handle: str, storefront: str) -> Option<Vec<str>> needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
     let pool = open_pool(config, 2u64)?
     defer pool.close()
     let routes = routes_of(pool)?
@@ -158,7 +169,14 @@ pub fn doctor(config: Config, handle: str, storefront: str) -> Option<Vec<str>> 
                         let body = reply_body(move res)
                         if status >= 300u16 { fail Stop { code: 1u8, message: body } }
                         let checked: agent.FactCheckup = try { std.json.decode<agent.FactCheckup>(body)? } catch { _ => fail Stop { code: 1u8, message: "the checkup could not be read" } }
-                        .Some(agent.doctor_lines(checked))
+                        let urls: Vec<str> = []
+                        let listed: str = sql"select coalesce(json_agg(u), '[]')::text from storefront f
+                            join store s on s.id = f.store_id, unnest(f.urls) u
+                            where s.handle = $handle and f.code = $storefront".scalar<str>()?
+                        if (try std.json.decode<Vec<str>>(listed)).ok() is .Some(found) { for u in found { urls.push(u.clone()) } }
+                        let lines: Vec<str> = agent.doctor_lines(checked)
+                        for line in apple_pay_lines(money.clone(), urls) { lines.push(line.clone()) }
+                        .Some(lines)
                     }
                 },
             }

@@ -59,6 +59,8 @@ pub struct Facts {
     pub with_pricing: bool,
     /// The order a cart that is not open became.
     pub order: Option<Became>,
+    pub approval: Option<cart.types.CartApproval> = .None,
+    pub quote: Option<cart.types.CartQuote> = .None,
 }
 
 /// Every blocker and warning a cart can show: code, the operation that clears it, the field, and
@@ -396,6 +398,12 @@ priv fn net_form(move c: cart.types.Configuration, rate_ppm: i64, quantity: i64,
     c
 }
 
+/// The delivery charge a cart shows. Unknown, never 0, while goods have no way of delivery chosen
+/// (no address yet, or nowhere to send to) or its price is on request: a 0 reads as "free".
+pub fn carriage(ships: bool, chosen: bool, on_request: bool, amount: i64) -> Option<i64> {
+    if ships && (!chosen || on_request) { .None } else { .Some(amount) }
+}
+
 /// The sums [[cart_view]] shows, with what it does not show: each line's tax and the discounts'
 /// IDs. Checkout writes them.
 pub fn totals_of(f: Facts) -> Option<engine.CartTotals> {
@@ -438,6 +446,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let taxed_country: str = match facts.destination { .Some(to) => to.country.clone(), .None => facts.country.clone() }
     let taxed_region: Option<str> = match facts.destination { .Some(to) => to.r#region.clone(), .None => .None }
     let on_request = false
+    let delivery_unpriced = false
     let needs_confirmation = false
     let partial = false
     let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
@@ -549,6 +558,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             configuration,
             availability: good.availability.clone(),
             reference: line.reference.clone(),
+            answers: if line.answers.len() == 0u64 || line.answers == "{}" { .None } else { .Some(cart.types.JsonObject { text: line.answers.clone() }) },
+            check: try { std.json.decode<Vec<str>>(line.check)? } catch { _ => [] },
             max_quantity: most(line.max_quantity, room_for(good.free, of_variant, line.quantity)),
             url: good.url.clone(),
             problems,
@@ -593,7 +604,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             sums = cart.types.Totals {
                 subtotal: ink.of(.Some(t.subtotal)),
                 discount: ink.of(.Some(t.discount)),
-                shipping: ink.of(.Some(t.shipping)),
+                shipping: ink.of(carriage(ships, t.selected_rate is .Some(_), t.shipping_on_request, t.shipping)),
                 tax: ink.of(.Some(t.tax)),
                 total: ink.of(.Some(t.total)),
                 due: ink.of(.Some(t.total)),
@@ -625,7 +636,10 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 .None => .None,
             }
             // Delivery nobody has priced yet: staff confirm the order before anything is paid.
-            if o.selected && o.amount is .None && !f.hidden { on_request = true }
+            if o.selected && o.amount is .None && !f.hidden {
+                on_request = true
+                delivery_unpriced = true
+            }
             options.push(cart.types.ShippingOption {
                 code: o.code.clone(),
                 name,
@@ -735,9 +749,12 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         sums.due = ink.of(.Some(total_minor - spent_of(a, total_minor)))
     }
     if f.hidden { blockers.push(next_of(.SignInRequired, locale, .None)) }
+    // A quote with every amount in it is settled: nothing is left for staff to confirm.
+    let quoted: bool = f.head.status is cart.types.CartStatus.Quoted
+    let unsettled: bool = (needs_confirmation || on_request) && !(quoted && !partial && !delivery_unpriced)
     let methods: Vec<cart.types.PaymentMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
         let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
-        payment.cart_methods(f.money, f.company.clone(), total_minor, due, currency, needs_confirmation || on_request, locale)
+        payment.cart_methods(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
     }
     if totals is .None { blockers.push(next_of(.TooLarge, locale, .None)) }
     let ready = blockers.len() == 0u64
@@ -747,7 +764,9 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     } else {
         .None
     }
-    let setup: Vec<cart.types.PaymentSetup> = payment.setups(methods)
+    let notices: Vec<cart.types.CartNotice> = []
+    if methods.len() > 0u64 && credit_notice(f.company.clone(), total_minor, currency, locale) is .Some(n) { notices.push(n) }
+    let setup: Vec<cart.types.PaymentSetup> = payment.setups(f.money, methods)
     let pricing: Option<cart.types.Pricing> = if f.with_pricing {
         let ladders: Map<str, Vec<cart.types.PricingTier>> = Map.new()
         for line in f.lines {
@@ -792,19 +811,22 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         tax_estimated,
         tax_exempt: match f.company { .Some(c) => c.tax_exempt, .None => false },
         total_is_partial: partial && !f.hidden && f.lines.len() > 0u64,
-        needs_confirmation: needs_confirmation || on_request,
+        needs_confirmation: unsettled,
         duties_unpaid,
         use_credit: head.use_credit,
         credit,
         discounts,
         shipping_options: options,
         payment_methods: methods,
+        notices: move notices,
         payment_setup: setup,
         blockers,
         ready,
         expires_at: head.expires_at.clone(),
         pricing,
         delivery_from,
+        approval: f.approval.clone(),
+        quote: f.quote.clone(),
     }
     with_order(move view, f.order)
 }

@@ -80,8 +80,8 @@ ports 8181, 8443 and 8025 free. Run all blocks from the folder of step 1.
 1. Get the code (use the address you got it from).
 
    ```sh
-   git clone https://github.com/mattstyles333/Bloodshop.git bloodshop
-   cd bloodshop
+   git clone https://github.com/mattstyles333/blood-shop.git
+   cd blood-shop
    ```
 
 2. Turn the developer's mailbox on.
@@ -348,15 +348,45 @@ Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
 
 ## Revolut
 
-Card payments on Revolut's own checkout page. Set `REVOLUT_SECRET_KEY`, `REVOLUT_WEBHOOK_SECRET`
+Cards on Revolut's own checkout page and, with a public key, Apple Pay, Google Pay, Revolut Pay and
+card fields in your page. Set `REVOLUT_SECRET_KEY`, `REVOLUT_WEBHOOK_SECRET`
 and `PAYMENTS_MODE=sandbox`, and add a webhook in the Revolut Business account with the address
 `https://<your address>/v1/webhooks/revolut` and the events `ORDER_COMPLETED`, `ORDER_AUTHORISED`,
-`ORDER_CANCELLED`, `ORDER_FAILED`, `ORDER_PAYMENT_DECLINED` and `ORDER_PAYMENT_FAILED`. New orders
+`ORDER_CANCELLED`, `ORDER_FAILED`, `ORDER_PAYMENT_DECLINED`, `ORDER_PAYMENT_FAILED`, `DISPUTE_ACTION_REQUIRED`,
+`DISPUTE_UNDER_REVIEW`, `DISPUTE_WON` and `DISPUTE_LOST`. New orders
 are then paid with Revolut; the test provider is no longer offered. With `PAYMENTS_MODE=off` no new
 Revolut payment is made, and open ones are still read, cancelled and refunded at the live address.
 
-The adapter has been run only against a stand-in written from Revolut's documentation. Work
-through this list with a sandbox account before going live, and the last three with a live one:
+**Disputes (chargebacks).** The payment on the order is marked (`orders.get` with a secret key:
+`payments[].dispute`) and the event `payment.disputed` is sent at each change. Answer it in Revolut
+Business, within its deadline. Nothing is booked: a lost dispute takes the money back at Revolut
+while the order here still reads paid, so do not also refund it. No dispute has been tried against
+a Revolut account.
+
+**Wallets and card fields.** Also set `REVOLUT_PUBLIC_KEY`. The cart and the order then list
+`apple_pay`, `google_pay`, `revolut_pay`, `card` (fields) and `page`, `payment_setup` says what the
+browser loads, and the browser part is `sdk/src/pay/revolut.ts`. **This server does not serve it at
+`/pay-revolut.js` yet:** until it does, leave the public key unset. A page of your own
+that has a content policy must allow these origins (read from Revolut's script, which documents no
+list: try them with a report-only policy first; in sandbox the first is
+`sandbox-merchant.revolut.com`):
+
+- `script-src`: `https://merchant.revolut.com https://applepay.cdn-apple.com https://pay.google.com`
+- `frame-src`: `https://merchant.revolut.com https://merchant-redirect.revolut.com https://checkout.revolut.com https://pay.google.com`
+- `connect-src`: `https://merchant.revolut.com https://assets.revolut.com https://pay.google.com https://google.com`
+
+**Apple Pay** needs every site that shows the button to serve Revolut's domain file and to be
+registered. Download [the file](https://assets.revolut.com/api-docs/merchant-api/files/apple-developer-merchantid-domain-association),
+set `REVOLUT_APPLE_PAY_FILE` to its text, and this server serves it at
+`/.well-known/apple-developer-merchantid-domain-association`. A shop on another site serves the
+same file at the same path. Then, for each host, `bloodshop payments register-domain <host>`
+(`sh shop.sh payments register-domain <host>` if your `shop.sh` passes commands on). `bloodshop
+doctor <store>` reads the file at each of the storefront's addresses and says which do not serve
+it. Revolut's sandbox has no Apple Pay.
+
+The adapter has been run only against a stand-in written from Revolut's documentation
+(`examples/payment-stand-in`), and nothing at all has run Revolut's script. Work through this list
+with a sandbox account before going live, and the last five with a live one:
 
 - [ ] A card payment is paid: the shopper is sent back and the order reads paid.
 - [ ] A test card that is declined, then a good one on the same page: one paid payment.
@@ -366,10 +396,55 @@ through this list with a sandbox account before going live, and the last three w
 - [ ] A part refund, then the rest: both show as done here and in the account.
 - [ ] A refund that the card refuses shows as failed here.
 - [ ] A cancelled order cannot be paid from an old link.
+- [ ] Card fields: paid; then a declined card keeps what was typed and shows why; then 3-D Secure.
+- [ ] Revolut Pay, on a computer and on a phone that leaves the page and comes back.
+- [ ] Google Pay with a test card: the sheet's total follows the address and delivery chosen, a
+  destination you do not ship to is refused in the sheet, and the paid order has the full address.
+- [ ] No content policy refusals in the browser's console.
+- [ ] Apple Pay on a real iPhone: as for Google Pay, on each registered host.
+- [ ] Google Pay on a real Android phone.
 - [ ] 3-D Secure on a real card, on a real phone.
 - [ ] The shopper's bank statement shows a name they know.
 - [ ] A real payment of a small amount, and its refund, arrive in the bank account.
 
+
+## Stripe
+
+Cards on Stripe's own checkout page and, with a publishable key, Apple Pay, Google Pay, Link and
+card fields in your page. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and
+`PAYMENTS_MODE=sandbox` (test keys) or `live` (live keys). In the Stripe dashboard add a webhook
+with the address `https://<your address>/v1/webhooks/stripe` and the events
+`payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed`,
+`payment_intent.canceled`, `checkout.session.completed`, `checkout.session.expired`,
+`refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated` and
+`charge.dispute.closed`. With `REVOLUT_SECRET_KEY` set as well, new payments go to Revolut.
+
+**Amounts** go as Stripe counts them and are never rounded. Stripe is not offered below its
+smallest charge for the currency (30p, 50 US or euro cents), in BHD, JOD, KWD, OMR or TND for a
+sum whose last decimal is not 0, or in IQD and LYD at all. A charge that Stripe converts must also
+reach the smallest of your account's currency. Store credit is split with a smallest charge of 30
+minor units whatever the currency, so in other currencies a small remainder can be refused.
+
+**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them, but **this server has no browser
+part for Stripe yet:** leave it unset until it does.
+
+**Apple Pay and Google Pay** need each site that shows the button registered with Stripe:
+`bloodshop payments register-domain <host>`. `bloodshop doctor <store>` says which sites Stripe
+does not show as active. No file is needed.
+
+**Disputes** are marked and announced as for Revolut; answer them in the Stripe dashboard.
+
+The adapter has been run only against a stand-in written from Stripe's documentation
+(`examples/payment-stand-in`). Work through this with test keys before going live:
+
+- [ ] A card payment is paid on Stripe's page: the shopper is sent back and the order reads paid.
+- [ ] A declined test card, then a good one on the same page: one paid payment.
+- [ ] The webhook arrives and is answered 204.
+- [ ] An order left unpaid past its due time can no longer be paid on the Stripe page.
+- [ ] A part refund, then the rest; then a test card whose refund fails afterwards.
+- [ ] A test card that opens a dispute marks the payment.
+- [ ] A payment in a zero-decimal currency (JPY) takes the right amount.
+- [ ] With a live key, a real phone: Apple Pay on a registered domain.
 ## Private data
 
 Shoppers' files and private answers are purged when their time is up (`docs/kit.md`). Nothing runs
@@ -458,8 +533,13 @@ The server:
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
-| `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut") |
+| `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut" and "Stripe") |
+| `STRIPE_SECRET_KEY` | | your Stripe secret or restricted key; `sandbox` takes only a test key, `live` only a live one |
+| `STRIPE_PUBLISHABLE_KEY` | | your Stripe publishable key; with it wallets and card fields are offered |
+| `STRIPE_WEBHOOK_SECRET` | | the signing secret of your Stripe webhook; without it every webhook is refused |
 | `REVOLUT_SECRET_KEY` | | your Revolut Merchant API secret key |
+| `REVOLUT_PUBLIC_KEY` | | your Revolut Merchant API public key; with it wallets and card fields are offered |
+| `REVOLUT_APPLE_PAY_FILE` | | the text of Apple Pay's domain file (see "Revolut") |
 | `REVOLUT_WEBHOOK_SECRET` | | the signing secret of your Revolut webhook; without it every webhook is refused |
 | `MAIL_MODE` | `log` | `log` sends nothing; `smtp` or `webhook` send (see Mail) |
 | `MAIL_FROM` | | the address mail comes from; needed to send |

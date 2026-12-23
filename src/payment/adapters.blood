@@ -49,7 +49,8 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
     fn capabilities(provider: str) -> Capabilities {
         match provider {
             "test" => test_capabilities(settings),
-            "revolut" => Capabilities { closes_for_certain: true, honours_key: false, lookup_lag_s: REVOLUT_LAG_S, page: true, widget: false, wallets: [], part_refunds: true },
+            "revolut" => Capabilities { closes_for_certain: true, honours_key: false, lookup_lag_s: REVOLUT_LAG_S, page: true, widget: true, wallets: [.ApplePay, .GooglePay], part_refunds: true },
+            "stripe" => Capabilities { closes_for_certain: true, honours_key: true, lookup_lag_s: STRIPE_LAG_S, page: true, widget: true, wallets: [.ApplePay, .GooglePay, .Link], part_refunds: true },
             _ => Capabilities { closes_for_certain: false, honours_key: false, lookup_lag_s: REFUND_RESEND_S, page: false, widget: false, wallets: [], part_refunds: false },
         }
     }
@@ -59,6 +60,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
             match provider {
                 "test" => id_only(test_create(settings, ask)?)?,
                 "revolut" => id_only(revolut_create(ask)?)?,
+                "stripe" => id_only(stripe_create(ask)?)?,
                 _ => fail absent(),
             }
         } catch {
@@ -70,6 +72,10 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
             match provider {
                 "test" => match test_read(settings, store_id, ref)? {
                     .Some(one) => .Some(id_only(unpaid_there(settings, one))?),
+                    .None => .None,
+                },
+                "stripe" => match stripe_read(ref)? {
+                    .Some(one) => .Some(id_only(one)?),
                     .None => .None,
                 },
                 "revolut" => match revolut_read(ref)? {
@@ -90,6 +96,11 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
                     for one in test_find(settings, store_id, payment_id)? { out.push(id_only(unpaid_there(settings, one))?) }
                     out
                 },
+                "stripe" => {
+                    let out: Vec<Found> = Vec.new()
+                    for one in stripe_find(store_id, payment_id)? { out.push(id_only(one)?) }
+                    out
+                },
                 "revolut" => {
                     let out: Vec<Found> = Vec.new()
                     for one in revolut_find(payment_id)? { out.push(id_only(one)?) }
@@ -106,6 +117,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
             match provider {
                 "test" => id_only(unpaid_there(settings, test_close(settings, store_id, ref)?))?,
                 "revolut" => id_only(revolut_close(ref)?)?,
+                "stripe" => id_only(stripe_close(ref)?)?,
                 _ => fail absent(),
             }
         } catch {
@@ -117,6 +129,7 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
             match provider {
                 "test" => id_only_refund(test_refund(settings, ask)?)?,
                 "revolut" => id_only_refund(revolut_refund(ask)?)?,
+                "stripe" => id_only_refund(stripe_refund(ask)?)?,
                 _ => fail absent(),
             }
         } catch {
@@ -129,6 +142,11 @@ layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, Desk, st
                 "test" => {
                     let out: Vec<RefundFound> = Vec.new()
                     for one in test_read_refund(settings, store_id, payment_ref, refund_id, ref)? { out.push(id_only_refund(one)?) }
+                    out
+                },
+                "stripe" => {
+                    let out: Vec<RefundFound> = Vec.new()
+                    for one in stripe_read_refund(payment_ref, refund_id, ref)? { out.push(id_only_refund(one)?) }
                     out
                 },
                 "revolut" => {

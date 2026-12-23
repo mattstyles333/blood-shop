@@ -344,8 +344,10 @@ priv fn for_agents(plan: Plan, req: http.Request, routes: Vec<kit.Route>, plans:
     if !keyed && !kit.keyless(plan.path) { return refused_key() }
     let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
     let query: str = std.bytes.to_str(req.query()) ?? ""
+    let origin: str = agent.reached_at(sent_header(req, "host") ?? "", behind_proxy, sent_header(req, "x-forwarded-proto") ?? "")
+    let asked_with: str = key.clone()
     let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
-        agent_reply(plan.operation, keyed, query_value(query, "storefront"))
+        agent_reply(plan.operation, keyed, query_value(query, "storefront"), origin, asked_with)
     }
     Done { res, store: "" }
 }
@@ -614,7 +616,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         // An upload, or a file that may have been read, whatever the answer came to.
         let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
         if big_body || read { recycle_slot(slots, slot) }
-        let res = if operation == "orders.private_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
+        let res = if operation == "orders.private_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || at == plans.len() + MCP_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         // A page's refusal is a page: it is not made a problem document.
         if page { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }
@@ -665,7 +667,7 @@ priv fn is_checkout(at: u64, operations: u64) -> bool {
 }
 
 /// Runs on the reactor: routing, and the answers that need no database.
-priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pay_file: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     defer close_bodies(move bodies)
     defer kit.close_sending(move sending)
 
@@ -705,10 +707,16 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         if built.carried(built.script_file()) {
             b.add_with_plan(http.Method.Get, "/cart.js", i + 6u32, http.BodyPlan.Discard)?
         }
+        if built.carried(built.configure_script_file()) {
+            b.add_with_plan(http.Method.Get, "/configure.js", i + 10u32, http.BodyPlan.Discard)?
+        }
         if !built.admin_page().br.is_empty() {
             b.add_with_plan(http.Method.Get, "/admin", i + 7u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.js", i + 8u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.css", i + 9u32, http.BodyPlan.Discard)?
+        }
+        if apple_pay_file.len() > 0u64 {
+            b.add_with_plan(http.Method.Get, payment.APPLE_PAY_PATH, i + 30u32, http.BodyPlan.Discard)?
         }
     }
 
@@ -871,12 +879,19 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             checkout_asset(false)
         } else if meta.route_id == health + 5u32 {
             script_response(built.script_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 29u32 {
+            let file = http.Response.status(200u16)
+            file.content_type = "text/plain; charset=utf-8"
+            file.body = http.Body.Text(apple_pay_file.clone())
+            move file
         } else if meta.route_id == health + 6u32 {
             admin_response(built.admin_page(), req.header("accept-encoding") ?? "", "text/html; charset=utf-8")
         } else if meta.route_id == health + 7u32 {
             admin_response(built.admin_script(), req.header("accept-encoding") ?? "", "text/javascript; charset=utf-8")
         } else if meta.route_id == health + 8u32 {
             admin_response(built.admin_style(), req.header("accept-encoding") ?? "", "text/css; charset=utf-8")
+        } else if meta.route_id == health + 9u32 {
+            script_response(built.configure_script_file(), req.header("accept-encoding") ?? "")
         } else {
             // A route that needs a worker reached the reactor: the worker lane is missing.
             kit.problem_response(kit.problem("internal", "The request was not dispatched."))
@@ -969,6 +984,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let runner_money = money.clone()
     let work_routes = routes.clone()
     let import_money = money.clone()
+    let apple_pay_file: str = money.apple_pay_file.clone()
     provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, spec.clone(), config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
@@ -984,7 +1000,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
                 senders.push_linear(move sender)
             }
             defer workers.close()
-            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, move front_bodies, move front_sending), http.Ticker.None, http.PipeLane.None } {
+            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, apple_pay_file, move front_bodies, move front_sending), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
                     std.sys.IoError { kind, path } => failed = .Some("$path $kind"),
                     e => failed = .Some("$e"),

@@ -1,0 +1,58 @@
+/// The `payments` command and what `doctor` says about taking payment.
+namespace app
+
+/// `payments register-domain <host>`.
+pub fn register_domain(money: payment.Settings, host: str) needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
+    match payment.register_apple_domain(money, host) {
+        .Ok(_) => std.sys.Stdio.eprintln("$host is registered for Apple Pay"),
+        .Err(why) => fail Stop { code: 1u8, message: why },
+    }
+}
+
+priv fn served_at(address: str) -> Option<str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    // Addresses the shop's staff set, which on a developer's machine are local and in the clear.
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        try {
+            let request = http.ClientRequest.get(address)
+                .with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 5000u64, total_ms: 5000u64, idle_ms: 5000u64 })
+                .with_max_response_bytes(65536u64)
+            let reply = http.Client.execute(request)?
+            if reply.status == 200u16 { .Some(std.bytes.to_str(reply.body) ?? "") } else { .None }
+        } catch {
+            _ => .None,
+        }
+    }
+}
+
+/// One line for each of `urls` that does not serve Apple Pay's file, when this server offers the
+/// button.
+fn apple_pay_lines(money: payment.Settings, urls: Vec<str>) -> Vec<str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let lines: Vec<str> = []
+    if payment.online_methods(money, "en").any({ m => m.code is cart.types.PaymentCode.ApplePay && m.provider == .Some("stripe") }) {
+        for url in urls {
+            let parts: Vec<str> = url.split("/")
+            if parts.len() < 3u64 { continue }
+            let host: str = "${parts[2u64]}"
+            if payment.stripe_apple_active(money.clone(), host) != .Some(true) {
+                lines.push("to fix  apple_pay_domain: Stripe does not show Apple Pay as active for $host\n    fix: `bloodshop payments register-domain $host`")
+            }
+        }
+        return lines
+    }
+    if !payment.online_methods(money, "en").any({ m => m.code is cart.types.PaymentCode.ApplePay && m.provider == .Some("revolut") }) { return lines }
+    if money.apple_pay_file.len() == 0u64 {
+        lines.push("to fix  apple_pay_file: the Apple Pay button will not show\n    fix: set REVOLUT_APPLE_PAY_FILE to the file's text (docs/operate.md)")
+        return lines
+    }
+    for url in urls {
+        let at: str = payment.apple_pay_at(url)
+        let same: bool = match served_at(at) {
+            .Some(body) => "${body.trim()}" == "${money.apple_pay_file.trim()}",
+            .None => false,
+        }
+        if !same {
+            lines.push("to fix  apple_pay_file: $url does not serve Apple Pay's file\n    fix: serve this server's copy at $at, then `bloodshop payments register-domain <host>`")
+        }
+    }
+    lines
+}

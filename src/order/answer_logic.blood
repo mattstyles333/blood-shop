@@ -65,7 +65,42 @@ pub fn settled_by(step: str, pairs: Vec<(str, str)>) -> Vec<str> {
     out
 }
 
+/// A value that says nothing: it cannot settle anything, whatever the step allows.
+pub fn no_answer(text: str) -> bool {
+    let bare: str = text.replace(" ", "").replace("\n", "").replace("\t", "").replace("\r", "")
+    bare == "null" || bare == "{}" || bare == "[]" || bare == "\"\"" || bare == "{\"defer\":true}"
+}
+
+/// What keeps the steps in `sent` from being settled: everything still missing from them, one entry
+/// per field. `problems` are the engine's for the line with the answers in.
+pub fn still_missing(sent: Vec<str>, problems: Vec<engine.Next>) -> Vec<engine.ProblemField> {
+    let out: Vec<engine.ProblemField> = []
+    for p in problems {
+        if p.code != "required" && p.code != "too_few" { continue }
+        let field: str = (p.field ?? "").clone()
+        let at: str = if field.starts_with("answers.") { field.clone() } else { "answers.$field" }
+        for name in sent {
+            if at == "answers.$name" || at.starts_with("answers.$name.") {
+                out.push(kit.field_error(at.clone(), p.code.clone(), p.message.clone()))
+                break
+            }
+        }
+    }
+    out
+}
+
 /// Whether an answer holds nothing but a pupillary distance.
 pub fn only_pd(members: Vec<str>) -> bool {
     members.len() > 0u64 && members.all({ m => m == "pd" || m == "right_pd" || m == "left_pd" })
+}
+
+/// The steps among `sent` whose answer is kept but whose need stays open: the form is whole but for
+/// a PD it asks for after ordering. `pd_only` are the needs that already ask for the PD alone, which
+/// are refused instead.
+pub fn waits_for_pd(sent: Vec<str>, confirm_pd: Vec<str>, pd_only: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in sent {
+        if confirm_pd.contains(name.clone()) && !pd_only.contains(name.clone()) { out.push(name.clone()) }
+    }
+    out
 }

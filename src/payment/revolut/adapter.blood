@@ -1,4 +1,4 @@
-/// The `revolut` adapter: the Merchant API, hosted checkout page. Every operation ends within
+/// The `revolut` adapter: the Merchant API, hosted page, wallets and card fields. Every operation ends within
 /// `DEADLINE_MS`, however many requests it takes.
 namespace payment
 
@@ -17,6 +17,7 @@ priv struct NewOrder {
     merchant_order_data: RevolutReference,
     redirect_url: Option<str> = .None,
     expire_pending_after: Option<str> = .None,
+    metadata: Option<RevolutVia> = .None,
 }
 
 @derive(std.Json)
@@ -47,6 +48,11 @@ priv fn order_of(text: str) -> RevolutOrder fails { ProviderError } {
     let order: RevolutOrder = try { std.json.decode<RevolutOrder>(text)? } catch { _ => fail unsure_of(200u16) }
     if !is_ref(order.id) { fail unsure_of(200u16) }
     order
+}
+
+priv fn found_of(order: RevolutOrder) -> Found needs { Desk } {
+    let settings = Desk.settings()
+    revolut_in_page(revolut_found(order), order, revolut_mode(settings.mode), settings.revolut_public_key)
 }
 
 /// `None`: Revolut has no order with this ID.
@@ -91,16 +97,19 @@ fn revolut_create(ask: CreateAsk) -> Found needs { sql.Db, Desk, std.sys.Clock }
         },
         .None => .None,
     }
+    // The provider's page is what an order is for unless the page draws the way of paying.
+    let in_page: bool = Desk.settings().revolut_public_key.len() > 0u64 && ask.method is .Some(code) && !(code is cart.types.PaymentCode.Page)
     let body = std.json.encode(NewOrder {
+        metadata: if in_page { .Some(RevolutVia { via: "sheet" }) } else { .None },
         amount: ask.amount, currency: ask.currency.clone(), redirect_url: ask.return_url.clone(), expire_pending_after: expiry,
         merchant_order_data: RevolutReference { reference: .Some(ask.payment_id.clone()) },
     })
-    revolut_found(order_of(ask_revolut("POST", "/api/orders", body, "", false, started)?)?)
+    found_of(order_of(ask_revolut("POST", "/api/orders", body, "", false, started)?)?)
 }
 
 fn revolut_read(ref: str) -> Option<Found> needs { Desk, std.sys.Clock } fails { ProviderError } {
     match get_order(ref, std.sys.Clock.now())? {
-        .Some(order) => .Some(revolut_found(order)),
+        .Some(order) => .Some(found_of(order)),
         .None => .None,
     }
 }
@@ -108,7 +117,7 @@ fn revolut_read(ref: str) -> Option<Found> needs { Desk, std.sys.Clock } fails {
 fn revolut_find(payment_id: str) -> Vec<Found> needs { Desk, std.sys.Clock } fails { ProviderError } {
     let out: Vec<Found> = Vec.new()
     for order in by_reference(payment_id, std.sys.Clock.now())? {
-        if order.kind != "refund" { out.push(revolut_found(order)) }
+        if order.kind != "refund" { out.push(found_of(order)) }
     }
     out
 }
@@ -125,7 +134,7 @@ fn revolut_close(ref: str) -> Found needs { Desk, std.sys.Clock } fails { Provid
         ProviderError { status: said } => { status = said },
     }
     let .Some(order) = get_order(ref, started)? else { fail unsure_of(404u16) }
-    let found = revolut_found(order)
+    let found = found_of(order)
     if found.said == .NeedsAction { fail unsure_of(status) }
     found
 }
