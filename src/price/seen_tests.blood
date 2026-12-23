@@ -1,0 +1,56 @@
+namespace price.tests
+
+const DAY: i64 = 86400000000
+
+fn p(from: i64, to: i64, amount: i64, reduced: bool) -> price.Past {
+    let until: Option<i64> = if to < 0 { .None } else { .Some(to * DAY) }
+    let held: Option<i64> = if amount < 0 { .None } else { .Some(amount) }
+    price.Past { since: from * DAY, until, amount: held, reduced }
+}
+
+test "periods that touch and a rise before a sale" {
+    let rows: Vec<price.Past> = [p(0, 100, 1000, false), p(100, 101, 1500, false), p(101, -1, 900, true)]
+    assert price.lowest_before(rows, 900, 0, 102 * DAY) == .Some(1000)
+    // One that ended where the window begins is outside it.
+    let old: Vec<price.Past> = [p(0, 70, 500, false), p(70, 100, 1000, false), p(100, -1, 900, true)]
+    assert price.lowest_before(old, 900, 0, 101 * DAY) == .Some(1000)
+}
+
+test "a deeper cut does not start the days again" {
+    let rows: Vec<price.Past> = [p(0, 100, 1000, false), p(100, 140, 800, true), p(140, -1, 600, true)]
+    assert price.lowest_before(rows, 600, 0, 150 * DAY) == .Some(1000)
+}
+
+test "unknown history is never guessed" {
+    // Recording began 10 days before the sale, long after the variant was made.
+    let late: Vec<price.Past> = [p(90, 100, 1000, false), p(100, -1, 800, true)]
+    assert price.lowest_before(late, 800, 0, 101 * DAY) == .None
+    assert price.lowest_before(late, 800, 90 * DAY, 101 * DAY) == .Some(1000)
+    // Launched at a reduced price: nothing was asked before it.
+    let launched: Vec<price.Past> = [p(0, 1, -1, false), p(1, -1, 800, true)]
+    assert price.lowest_before(launched, 800, 0, 2 * DAY) == .None
+    // A price that is not the one on record.
+    assert price.lowest_before(late, 700, 90 * DAY, 101 * DAY) == .None
+}
+
+test "a scheduled sale counts from its start" {
+    let rows: Vec<price.Past> = [p(0, 50, 1000, false), p(50, 60, 800, true), p(60, -1, 1000, false)]
+    assert price.lowest_before(rows, 800, 0, 49 * DAY) == .None
+    assert price.lowest_before(rows, 800, 0, 55 * DAY) == .Some(1000)
+}
+
+test "stretches join only within one variant market and currency" {
+    let held: Vec<price.SeenRow> = []
+    let row = price.SeenRow { market_id: "m", currency: "GBP", variant_id: "v", product_id: "p", starts_us: 0, ends_us: .Some(5), amount: .Some(100), reduced: false }
+    price.add_seen(mut held, row.clone())
+    let euro = row.clone()
+    euro.currency = "EUR"
+    euro.amount = .Some(117)
+    price.add_seen(mut held, euro)
+    let next = row.clone()
+    next.starts_us = 5
+    next.ends_us = .None
+    price.add_seen(mut held, next)
+    assert held.len() == 2u64
+    assert held[0u64].ends_us == .None
+}

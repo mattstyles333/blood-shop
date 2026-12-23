@@ -110,17 +110,20 @@ pub fn write_variants(store: str, id: str, body: str) needs { sql.Db } fails { s
         and not exists (select 1 from cart_line l where l.store_id = $store and l.variant_id = v.id)
         and not exists (select 1 from order_line l where l.store_id = $store and l.variant_id = v.id)
         and not exists (select 1 from stock_movement m where m.store_id = $store and m.variant_id = v.id)".exec()?
-    let _ = sql"insert into variant (store_id, product_id, sku, gtin, title, options, attributes, weight_g, stock_policy, status, position)
+    let _ = sql"insert into variant (store_id, product_id, sku, gtin, title, options, attributes, weight_g, stock_policy, status, position, measure_amount, measure_unit, measure_per)
         select $store, $id, e->>'sku', e->>'gtin', e->>'title', e->'options', e->'attributes', (e->>'weight_g')::int,
-            e->>'stock_policy', e->>'status', coalesce((e->>'position')::int, n::int - 1)
+            e->>'stock_policy', e->>'status', coalesce((e->>'position')::int, n::int - 1),
+            (e->>'measure_amount')::numeric, e->>'measure_unit', (e->>'measure_per')::int
         from jsonb_array_elements(${body}::jsonb->'variants') with ordinality t(e, n)
         on conflict (store_id, sku) do update set gtin = excluded.gtin, title = excluded.title, options = excluded.options,
-            attributes = excluded.attributes, weight_g = excluded.weight_g, stock_policy = excluded.stock_policy,
+            attributes = excluded.attributes, weight_g = excluded.weight_g,
+            measure_amount = excluded.measure_amount, measure_unit = excluded.measure_unit, measure_per = excluded.measure_per,
+            stock_policy = excluded.stock_policy,
             status = excluded.status, position = excluded.position
         where variant.product_id = $id and (variant.gtin, variant.title, variant.options, variant.attributes, variant.weight_g,
-                variant.stock_policy, variant.status, variant.position)
+                variant.stock_policy, variant.status, variant.position, variant.measure_amount, variant.measure_unit, variant.measure_per)
             is distinct from (excluded.gtin, excluded.title, excluded.options, excluded.attributes, excluded.weight_g,
-                excluded.stock_policy, excluded.status, excluded.position)".exec()?
+                excluded.stock_policy, excluded.status, excluded.position, excluded.measure_amount, excluded.measure_unit, excluded.measure_per)".exec()?
 }
 
 /// An image keeps its ID, and so its translated `alt`, while its URL and variant stay.
@@ -143,6 +146,17 @@ pub fn write_media(store: str, id: str, body: str) needs { sql.Db } fails { sql.
         left join variant v on v.store_id = $store and v.product_id = $id and v.sku = e->>'variant'
         where not exists (select 1 from media m where m.store_id = $store and m.product_id = $id and m.url = e->>'url'
             and m.variant_id is not distinct from v.id)".exec()?
+}
+
+/// `body` with the pixel size of the pictures of its `media` that are ours.
+pub fn filled(store: str, body: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select asset_fill($store, ${body}::jsonb)::text".scalar<str>()?
+}
+
+/// Ties a product's pictures that are ours to their asset, which then cannot be deleted.
+pub fn link_media(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update media m set asset_id = a.id from asset a where m.store_id = $store and m.product_id = $id
+        and a.store_id = $store and right(m.url, length(a.path)) = a.path and m.asset_id is distinct from a.id".exec()?
 }
 
 pub fn write_product_storefronts(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {

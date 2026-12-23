@@ -1,0 +1,291 @@
+/// Stripe's API in our words. Pure: what it answers is read here, nothing is called.
+/// Read from docs.stripe.com: `api/payment_intents`, `api/checkout/sessions`, `api/refunds`,
+/// `api/disputes`, `currencies`, `webhooks/signature`.
+namespace payment
+
+/// The API version every request names.
+pub const STRIPE_VERSION: str = "2026-12-16.endive";
+/// How long after a create an object may still be missing from a list, to be safe.
+pub const STRIPE_LAG_S: i64 = 10i64
+
+/// The other way: what Stripe names, in our minor units.
+pub fn stripe_ours(amount: i64, currency: str) -> Option<i64> {
+    match currency {
+        "ISK" | "UGX" => if amount % 100i64 == 0i64 { .Some(amount / 100i64) } else { .None },
+        "MGA" => .Some(amount * 100i64),
+        "IQD" | "LYD" | "UYI" | "CLF" | "UYW" => .None,
+        _ => .Some(amount),
+    }
+}
+
+/// Whether Stripe can be asked for this sum.
+pub fn stripe_takes(minor: i64, currency: str) -> bool {
+    minor >= engine.smallest_charge(currency) && cart.wallet.stripe_units(minor, currency) is .Some(_)
+}
+
+/// Whether a key belongs to the mode: `sk_test_`, `rk_test_` and `pk_test_` only in a sandbox,
+/// the `_live_` ones only live. With payments off either is taken, to finish what is open.
+pub fn stripe_key_fits(key: str, mode: Mode) -> bool {
+    if key.len() == 0u64 { return true }
+    match mode {
+        .Off => true,
+        .Sandbox => key.contains("_test_"),
+        .Live => key.contains("_live_"),
+    }
+}
+
+@derive(std.Json)
+pub struct StripeFailure {
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub code: Option<str> = .None,
+    pub decline_code: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct StripeFailed {
+    pub error: Option<StripeFailure> = .None,
+}
+
+@derive(std.Json)
+pub struct StripeWallet {
+    @std.Json(rename: "type")
+    pub kind: str = "",
+}
+
+@derive(std.Json)
+pub struct StripeCard {
+    pub wallet: Option<StripeWallet> = .None,
+}
+
+@derive(std.Json)
+pub struct StripeUsed {
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub card: Option<StripeCard> = .None,
+}
+
+@derive(std.Json)
+pub struct StripeCharge {
+    pub payment_method_details: Option<StripeUsed> = .None,
+}
+
+/// Our IDs, kept with Stripe's object.
+@derive(std.Json)
+pub struct StripeOurs {
+    pub payment_id: Option<str> = .None,
+    pub refund_id: Option<str> = .None,
+}
+
+/// A PaymentIntent, asked for with its latest charge expanded.
+@derive(std.Json)
+pub struct StripeIntent {
+    pub id: str = "",
+    pub status: str = "",
+    pub amount_received: i64 = 0i64,
+    pub currency: str = "",
+    pub client_secret: Option<str> = .None,
+    pub last_payment_error: Option<StripeFailure> = .None,
+    pub latest_charge: Option<StripeCharge> = .None,
+    pub metadata: Option<StripeOurs> = .None,
+}
+
+/// A Checkout Session: Stripe's own page.
+@derive(std.Json)
+pub struct StripeSession {
+    pub id: str = "",
+    pub status: str = "",
+    pub payment_status: str = "",
+    pub amount_total: i64 = 0i64,
+    pub currency: str = "",
+    pub url: Option<str> = .None,
+    pub payment_intent: Option<str> = .None,
+    pub client_reference_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct StripeRefund {
+    pub id: str = "",
+    pub status: str = "",
+    pub amount: i64 = 0i64,
+    pub currency: str = "",
+    pub payment_intent: Option<str> = .None,
+    pub metadata: Option<StripeOurs> = .None,
+}
+
+@derive(std.Json)
+pub struct StripeDispute {
+    pub status: str = "",
+    pub payment_intent: Option<str> = .None,
+}
+
+pub fn stripe_error(reason: str) -> cart.types.PaymentError {
+    match reason {
+        "insufficient_funds" => .InsufficientFunds,
+        "expired_card" => .CardExpired,
+        "authentication_required" | "payment_intent_authentication_failure" => .AuthenticationFailed,
+        "processing_error" | "issuer_not_available" => .ProviderError,
+        _ => .Declined,
+    }
+}
+
+priv fn stripe_method(used: StripeUsed) -> Option<cart.types.PaymentCode> {
+    if used.kind == "link" { return .Some(.Link) }
+    if used.kind != "card" { return .None }
+    if used.card is .Some(card) && card.wallet is .Some(wallet) {
+        if wallet.kind == "apple_pay" { return .Some(.ApplePay) }
+        if wallet.kind == "google_pay" { return .Some(.GooglePay) }
+        if wallet.kind == "link" { return .Some(.Link) }
+    }
+    .Some(.Card)
+}
+
+priv fn stripe_taken(amount: i64, currency: str) -> Said {
+    let code: str = cart.wallet.capitals(currency)
+    match stripe_ours(amount, code) {
+        .Some(ours) => .Captured { amount: ours, currency: code },
+        .None => .Unknown,
+    }
+}
+
+/// What an intent says. A refused card leaves it open for another, as `NeedsAction` with
+/// `last_error`. The widget is named only when there is a public key to draw it with.
+pub fn stripe_intent_found(intent: StripeIntent, mode: str, public_key: str) -> Found {
+    let said: Said = match intent.status {
+        "requires_payment_method" | "requires_confirmation" | "requires_action" => .NeedsAction,
+        "processing" => .Waits,
+        "requires_capture" => .Authorised,
+        "succeeded" => stripe_taken(intent.amount_received, intent.currency),
+        "canceled" => .Closed,
+        _ => .Unknown,
+    }
+    let out: Found = Found { ref: intent.id.clone(), said: said.clone() }
+    if intent.latest_charge is .Some(charge) && charge.payment_method_details is .Some(used) { out.method = stripe_method(used) }
+    if said == .NeedsAction {
+        if intent.last_payment_error is .Some(error) {
+            let reason: str = match error.decline_code {
+                .Some(one) => one.clone(),
+                .None => match error.code { .Some(one) => one.clone(), .None => "" },
+            }
+            out.last_error = .Some(stripe_error(reason))
+        }
+        if intent.client_secret is .Some(secret) && public_key.len() > 0u64 {
+            out.action = .Some(cart.types.PaymentAction {
+                kind: .Widget, provider: .Some("stripe"), mode: .Some(mode.clone()), public_key: .Some(public_key.clone()), token: .Some(secret.clone()),
+            })
+        }
+    }
+    out
+}
+
+/// What a session says. `complete` and not yet paid is money on its way.
+pub fn stripe_session_found(session: StripeSession) -> Found {
+    let said: Said = match session.status {
+        "open" => .NeedsAction,
+        "complete" => if session.payment_status == "paid" { stripe_taken(session.amount_total, session.currency) } else { .Waits },
+        "expired" => .Expired,
+        _ => .Unknown,
+    }
+    let out: Found = Found { ref: session.id.clone(), said: said.clone() }
+    if said == .NeedsAction && session.url is .Some(url) {
+        out.action = .Some(cart.types.PaymentAction { kind: .Redirect, url: .Some(url.clone()) })
+    }
+    out
+}
+
+/// A refund as we count it; `.None` when the amount cannot be read.
+pub fn stripe_refund_found(refund: StripeRefund) -> Option<RefundFound> {
+    let said: RefundSaid = match refund.status {
+        "succeeded" => .Done,
+        "pending" | "requires_action" => .Pending,
+        "failed" | "canceled" => .Failed,
+        _ => .Unknown,
+    }
+    let .Some(amount) = stripe_ours(refund.amount, cart.wallet.capitals(refund.currency)) else { return .None }
+    .Some(RefundFound { ref: refund.id.clone(), said, amount })
+}
+
+/// Stripe's dispute states in the four we store; `prevented` is not one.
+pub fn stripe_dispute_state(status: str) -> Option<str> {
+    match status {
+        "needs_response" | "warning_needs_response" | "appeal_needs_response" => .Some("needs_response"),
+        "under_review" | "warning_under_review" | "appeal_under_review" => .Some("under_review"),
+        "won" | "warning_closed" => .Some("won"),
+        "lost" => .Some("lost"),
+        _ => .None,
+    }
+}
+
+/// The text Stripe signs, when the time in `Stripe-Signature` (`t=<seconds>,v1=<hex>,…`) is near
+/// enough to `now_s`.
+pub fn stripe_signed(header: str, body: str, now_s: i64) -> Option<str> {
+    for part in header.split(",") {
+        let item: str = "${part.trim()}"
+        if !item.starts_with("t=") { continue }
+        let sent: str = item.replace("t=", "")
+        let len = sent.len()
+        if len == 0u64 || len > 15u64 { return .None }
+        let at: i64 = 0i64
+        for i in 0u64..len {
+            let b = sent.byte(i)
+            if b < 48u8 || b > 57u8 { return .None }
+            at = at * 10i64 + (b - 48u8).to_i64()
+        }
+        let apart: i64 = if now_s > at { now_s - at } else { at - now_s }
+        if apart * 1000i64 > WEBHOOK_TOLERANCE_MS { return .None }
+        return .Some("$sent.$body")
+    }
+    .None
+}
+
+/// Whether one of the `v1` signatures is `expected`. Every one is compared, each in full.
+pub fn stripe_signature_matches(header: str, expected: str) -> bool {
+    let want: str = "v1=$expected"
+    let matched = false
+    for part in header.split(",") {
+        let given: str = "${part.trim()}"
+        if given.len() != want.len() { continue }
+        let differs: u8 = 0u8
+        for i in 0u64..want.len() { differs = differs | (given.byte(i) ^ want.byte(i)) }
+        if differs == 0u8 { matched = true }
+    }
+    matched
+}
+
+@derive(std.Json)
+priv struct StripeSubject {
+    id: Option<str> = .None,
+    object: str = "",
+}
+
+@derive(std.Json)
+priv struct StripeData {
+    object: StripeSubject,
+}
+
+@derive(std.Json)
+priv struct StripeEvent {
+    @std.Json(rename: "type")
+    kind: str = "",
+    data: StripeData,
+}
+
+/// What an event is about: an intent, session or refund, or a dispute.
+pub fn stripe_told(body: str) -> Told {
+    let event: StripeEvent = try { std.json.decode<StripeEvent>(body)? } catch { _ => return .Nothing }
+    let .Some(id) = event.data.object.id else { return .Nothing }
+    if event.kind.starts_with("charge.dispute.") { return .Dispute(id.clone()) }
+    match event.data.object.object {
+        "payment_intent" | "checkout.session" | "refund" => .Order(id.clone()),
+        _ => .Nothing,
+    }
+}
+
+/// `policy`, a content policy naming `script-src` and `connect-src`, opened to the origins Stripe
+/// lists for Stripe.js (docs.stripe.com/security/guide) and Google Pay's, and to nothing else.
+pub fn stripe_policy(policy: str) -> str {
+    let scripts: str = "https://js.stripe.com https://*.js.stripe.com https://pay.google.com"
+    let out: str = policy.replace("script-src 'self'", "script-src 'self' $scripts")
+        .replace("connect-src 'self'", "connect-src 'self' https://api.stripe.com https://pay.google.com https://google.com")
+    "$out; frame-src https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com https://pay.google.com"
+}

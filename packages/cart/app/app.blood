@@ -8,7 +8,7 @@ const PRESS_LIFE: i64 = 120000i64
 /// The machine may want to read again this long after a reply.
 const WATCH: i64 = 70000i64
 const HEAD: str = ".d-head h2"
-const HOST_CSS: str = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}"
+const HOST_CSS: str = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}:host([data-nowallet=gone]) div.express{display:none}:host([data-nowallet=kept]) div.express{visibility:hidden}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}"
 
 /// Codes the machine answers by reading or sending again: no refusal to the page.
 priv fn retried(code: str) -> bool {
@@ -43,6 +43,10 @@ pub struct App {
     /// Rows still being added and the lines they were asked with.
     pub adds: str = "",
     pub order: str = "",
+    /// Calls of `token()` still to be answered, by number.
+    pub asked: str = "",
+    /// The call of a wallet's press that waits for the checkout's reply.
+    pub wallet: str = "",
     pub notice: str = "",
     pub refusal: str = "",
     pub announced: str = "",
@@ -54,6 +58,8 @@ pub struct App {
     pub leaving: bool = false,
     pub unsaid: bool = false,
     pub open: bool = false,
+    /// An empty basket is being made for `token()`.
+    pub making: bool = false,
 }
 
 priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
@@ -63,7 +69,8 @@ pub fn App.write(a: App) -> str {
         a.machine.clone(), a.slim.clone(), a.api.clone(), a.key.clone(), a.locale.clone(), a.market.clone(), a.url.clone(), a.create.clone(),
         a.html.clone(), a.empty.clone(), a.row.clone(), a.texts.clone(), a.cart.clone(), a.names.clone(), a.adds.clone(), a.order.clone(),
         a.notice.clone(), a.refusal.clone(), a.announced.clone(), "${a.pressed}", "${a.heard}", "${a.tries}",
-        "${bit(a.ordered)}${bit(a.broken)}${bit(a.leaving)}${bit(a.unsaid)}${bit(a.open)}",
+        "${bit(a.ordered)}${bit(a.broken)}${bit(a.leaving)}${bit(a.unsaid)}${bit(a.open)}${bit(a.making)}",
+        a.asked.clone(), a.wallet.clone(),
     ]
     std.text.join(parts, "\u{1}")
 }
@@ -72,9 +79,9 @@ priv fn number(s: str) -> i64 { std.num.parse_i64(s) ?? 0i64 }
 
 pub fn App.read(state: str) -> App {
     let p: Vec<str> = state.split("\u{1}")
-    if p.len() != 23u64 { return App {} }
+    if p.len() != 25u64 { return App {} }
     let flags: [u8] = p[22u64]
-    if flags.len != 5u64 { return App {} }
+    if flags.len != 6u64 { return App {} }
     App {
         machine: p[0u64].clone(), slim: p[1u64].clone(), api: p[2u64].clone(), key: p[3u64].clone(), locale: p[4u64].clone(),
         market: p[5u64].clone(), url: p[6u64].clone(), create: p[7u64].clone(), html: p[8u64].clone(), empty: p[9u64].clone(),
@@ -82,7 +89,8 @@ pub fn App.read(state: str) -> App {
         order: p[15u64].clone(), notice: p[16u64].clone(), refusal: p[17u64].clone(), announced: p[18u64].clone(),
         pressed: number(p[19u64]), heard: number(p[20u64]), tries: number(p[21u64]),
         ordered: flags[0u64] == 49u8, broken: flags[1u64] == 49u8, leaving: flags[2u64] == 49u8,
-        unsaid: flags[3u64] == 49u8, open: flags[4u64] == 49u8,
+        unsaid: flags[3u64] == 49u8, open: flags[4u64] == 49u8, making: flags[5u64] == 49u8,
+        asked: p[23u64].clone(), wallet: p[24u64].clone(),
     }
 }
 
@@ -239,7 +247,7 @@ priv fn send(a: App, mut t: Turn, r: cart.state.Request) {
         .Reopen { .. } => ("r", ""),
         .Update { .. } => ("w", ""),
     }
-    let full: str = if r.include_pricing { "$path?include=pricing,drawer" } else { path.clone() }
+    let full: str = cart.wire.asked_at(path, r.include_pricing)
     let sent: str = if kind == "c" && !body.is_empty() { "${a.create}${body[1u64..body.len()]}" } else { body.clone() }
     t.work.push(.Fetch(web.Request {
         id: "m ${r.ticket} $kind $about",
@@ -248,6 +256,22 @@ priv fn send(a: App, mut t: Turn, r: cart.state.Request) {
         headers: headers(a, t, false, r.key ?? "", !sent.is_empty()),
         body: sent,
     }))
+}
+
+/// "Your order is placed", with its link; `paid` to the page.
+priv fn show_order(mut a: App, mut t: Turn, order: str, token: Option<str>) {
+    // The token rides after the `#`, which no server or log is sent.
+    let path: str = "/orders/"
+    std.enc.push_percent(mut path, order, std.enc.PercentSet.Component)
+    let said: str = "null"
+    if token is .Some(secret) {
+        path.push("#token=")
+        std.enc.push_percent(mut path, secret, std.enc.PercentSet.Component)
+        said = std.json.encode(secret)
+    }
+    a.order = path
+    a.ordered = true
+    t.work.push(.Emit { name: "paid", detail: "{\"order_id\":${std.json.encode(order)},\"order_token\":$said}" })
 }
 
 priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
@@ -266,20 +290,7 @@ priv fn carry(mut a: App, mut t: Turn, e: cart.state.Effect) {
             t.work.push(.Forget("customer"))
         },
         .Pay(order) => t.work.push(.Emit { name: "checkout", detail: "{\"order\":${std.json.encode(order.order.id)},\"order_token\":${std.json.encode(order.order_token)}}" }),
-        .ShowOrder { order, token } => {
-            // The token rides after the `#`, which no server or log is sent.
-            let path: str = "/orders/"
-            std.enc.push_percent(mut path, order, std.enc.PercentSet.Component)
-            let said: str = "null"
-            if token is .Some(secret) {
-                path.push("#token=")
-                std.enc.push_percent(mut path, secret, std.enc.PercentSet.Component)
-                said = std.json.encode(secret)
-            }
-            a.order = path
-            a.ordered = true
-            t.work.push(.Emit { name: "paid", detail: "{\"order_id\":${std.json.encode(order)},\"order_token\":$said}" })
-        },
+        .ShowOrder { order, token } => show_order(mut a, mut t, order, token),
         .Reload(why) => {
             let n: i64 = match why { .No => 0i64, .Cart => 1i64, .Checkout => 2i64, .CartUnsaved => 3i64, .CheckoutUnsaved => 4i64 }
             t.work.push(.Reload(n))
@@ -623,6 +634,12 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     }
 
     a.heard = t.now
+    // A wallet's sheet waits for the order, or for why there is none.
+    if kind == "o" && !a.wallet.is_empty() && (good || (status >= 400i64 && status < 500i64)) {
+        let said: str = if v is .Some(_) { text.replace("\n", " ") } else { "{}" }
+        answered(mut t, a.wallet.clone(), "{\"ok\":$good,\"body\":$said}")
+        a.wallet = ""
+    }
     let code: str = if name == "refused" { member_text(body, "code") } else { "" }
     let refused: bool = name == "refused" && !retried(code)
     if refused {
@@ -655,6 +672,10 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     if good && kind != "g" { t.work.push(.Tell("changed")) }
     if refused { t.work.push(.Emit { name: "refused", detail: body.clone() }) }
     // Only the reply to an add says a row was taken: a read after a refusal drops one too.
+    // A page that finds its basket already paid for links to the order too.
+    if got is .Some(c) && !stale && !a.ordered && t.id.is_empty() && c.status is .Completed && c.open_order.is_none() {
+        if c.placed is .Some(order) { show_order(mut a, mut t, order.order_id.clone(), .Some(order.order_token.clone())) }
+    }
     settle(mut a, mut t, good && name != "unreadable" && (kind == "c" || kind == "a"))
     if name != "unreached" { t.work.push(.Emit { name: "change", detail: if a.cart.is_empty() { "null" } else { a.cart.clone() } }) }
 }
@@ -768,6 +789,7 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
                 let text: str = engine.money_display(n, currency, locale)
                 p.sums.push(("shipping", Cell.Is(if nothing_due(text) { word(a, "free") } else { text })))
             }
+            if v.shipping is .None { p.sums.push(("unchosen", Cell.Is(word(a, "deliv_later")))) }
             if s.server is .Some(_) {
                 p.sums.push(("tax", cell(a, v.tax, currency, locale)))
                 p.sums.push(("total", cell(a, v.total, currency, locale)))
@@ -776,6 +798,8 @@ priv fn picture(a: App, t: Turn) -> (str, str) {
             }
         }
         for n in s.notices {
+            // Said below, with the link.
+            if a.ordered && n.code == "order_placed" { continue }
             let (place, id) = match n.place {
                 .Cart => ("cart", ""),
                 .Line(x) => ("line", x.clone()),
@@ -869,6 +893,7 @@ pub fn update(state: str, m: web.Message) -> str {
             let status: i64 = web.whole(m.body, "status")
             let body: str = web.part(m.body, "body")
             if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
+            else if id == "new" { made(mut a, mut t, status, body) }
             else if id.starts_with("link ") { link_reply(mut a, mut t, id, status, body) }
             else if id.starts_with("m ") { machine_reply(mut a, mut t, id, status, body) }
         },
@@ -897,6 +922,7 @@ pub fn update(state: str, m: web.Message) -> str {
         _ => {},
     }
     onward(mut a, mut t)
+    hand_out(mut a, mut t)
     let spoken: str = ""
     let drawn: Option<str> = .None
     if !a.html.is_empty() {
@@ -937,6 +963,80 @@ priv fn again(mut a: App, mut t: Turn) {
     }
 }
 
+priv fn sends_checkout(t: Turn) -> bool {
+    for i in 0u64..t.work.len() {
+        if t.work[i] is .Fetch(r) && r.id.starts_with("m ") && r.id.contains(" o ") { return true }
+    }
+    false
+}
+
+/// The reply to a call that has one.
+priv fn answered(mut t: Turn, n: str, value: str) {
+    t.work.push(.Emit { name: "answered", detail: "{\"n\":$n,\"value\":$value}" })
+}
+
+priv fn has_lines(a: App) -> bool {
+    if !a.adds.is_empty() || !saved(a) { return true }
+    if a.cart.is_empty() { return false }
+    let v: std.json.Value = try { std.json.Value.parse(a.cart)? } catch { std.json.Bad { .. } => return false }
+    match v.get_view("lines") { .Some(lines) => lines.at_view(0u64) is .Some(_), .None => false }
+}
+
+/// A basket the page made becomes this one; other tabs follow.
+priv fn take(mut a: App, mut t: Turn, id: str, token: str) {
+    let other: bool = t.id != id
+    t.id = id.clone()
+    t.token = token.clone()
+    t.work.push(.Keep { key: "id", value: id.clone() })
+    t.work.push(.Keep { key: "token", value: token.clone() })
+    a.ordered = false
+    a.pressed = 0i64
+    if other {
+        a.cart = ""
+        a.html = a.empty.clone()
+        let _ = feed(mut a, mut t, "[\"switch\",${std.json.encode(id)}]")
+    } else {
+        let _ = feed(mut a, mut t, "[\"refresh\"]")
+    }
+    t.work.push(.Tell("changed"))
+}
+
+/// Answers `token()`, making an empty basket when there is none and no add is making one.
+priv fn hand_out(mut a: App, mut t: Turn) {
+    if a.asked.is_empty() { return }
+    if !t.id.is_empty() {
+        let value: str = "{\"id\":${std.json.encode(t.id)},\"token\":${std.json.encode(t.token)}}"
+        for n in a.asked.split(" ") { answered(mut t, n, value) }
+        a.asked = ""
+    } else if !a.making && a.adds.is_empty() {
+        a.making = true
+        t.work.push(.Fetch(web.Request {
+            id: "new",
+            method: "POST",
+            url: "${a.api}/v1/carts",
+            headers: headers(a, t, false, t.seed, true),
+            body: "${a.create}\"lines\":[]}",
+        }))
+    }
+}
+
+priv fn made(mut a: App, mut t: Turn, status: i64, text: str) {
+    a.making = false
+    // An add made one meanwhile: that one is the basket.
+    if !t.id.is_empty() { return }
+    let v: Option<std.json.Value> = try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
+    if status >= 200i64 && status < 300i64 && v is .Some(body) {
+        let id: str = if body.get_view("cart") is .Some(c) { web.part(c, "id") } else { web.part(body, "id") }
+        let token: str = web.part(body, "token")
+        if !id.is_empty() && !token.is_empty() {
+            take(mut a, mut t, id, token)
+            return
+        }
+    }
+    for n in a.asked.split(" ") { answered(mut t, n, "null") }
+    a.asked = ""
+}
+
 /// A method of the page's `shop` object.
 priv fn called(mut a: App, mut t: Turn, m: web.Message) {
     let .Some(args) = m.body.get_view("args") else { return }
@@ -958,6 +1058,61 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             t.work.push(.Emit { name: "paid", detail: order })
         },
         "noreload" => a.broken = true,
+        // What `pay.js`, which draws the wallets, asks of the basket.
+        "sheet" => {
+            let open: bool = if args.at_view(0u64) is .Some(x) { x.as_bool() ?? false } else { false }
+            let _ = feed(mut a, mut t, "[\"sheet\",$open]")
+        },
+        "pay" => {
+            let .Some(details) = args.at_view(0u64) else { return }
+            let n: i64 = if args.at_view(1u64) is .Some(x) { x.as_i64() ?? 0i64 } else { 0i64 }
+            a.wallet = "$n"
+            fresh(mut a)
+            a.unsaid = true
+            let _ = feed(mut a, mut t, "[\"tick\",${t.now}]")
+            let _ = feed(mut a, mut t, "[\"pay\",${details.encode()}]")
+            // Nothing went out: the machine refused the press and said why.
+            if !sends_checkout(t) {
+                answered(mut t, a.wallet.clone(), "{\"ok\":false,\"body\":{}}")
+                a.wallet = ""
+                let _ = feed(mut a, mut t, "[\"cancelpay\"]")
+            }
+        },
+        "ended" => { let _ = feed(mut a, mut t, "[\"ended\"]") },
+        "reopen" => {
+            let .Some(order) = args.at_view(0u64) else { return }
+            press(mut a, mut t, "[\"reopen\",${order.encode()}]", false)
+        },
+        "refresh" => press(mut a, mut t, "[\"refresh\"]", false),
+        // A product's order, paid by a wallet: the basket it replaces is done with.
+        "placed" => {
+            let .Some(order) = args.at_view(0u64) else { return }
+            let id: str = web.part(order, "order_id")
+            if id.is_empty() { return }
+            let secret: str = web.part(order, "order_token")
+            forget(mut a, mut t)
+            begin(mut a, mut t, 0i64)
+            show_order(mut a, mut t, id, if secret.is_empty() { .None } else { .Some(secret) })
+        },
+        "use" => {
+            let .Some(basket) = args.at_view(0u64) else { return }
+            let replace: bool = if args.at_view(1u64) is .Some(x) { x.as_bool() ?? false } else { false }
+            let n: i64 = if args.at_view(2u64) is .Some(x) { x.as_i64() ?? 0i64 } else { 0i64 }
+            let id: str = web.part(basket, "id")
+            let token: str = web.part(basket, "token")
+            if id.is_empty() || token.is_empty() {
+                answered(mut t, "$n", "null")
+            } else if !replace && !t.id.is_empty() && t.id != id && has_lines(a) {
+                answered(mut t, "$n", "{\"shown\":\"present\",\"id\":${std.json.encode(t.id)}}")
+            } else {
+                take(mut a, mut t, id, token)
+                answered(mut t, "$n", "{\"shown\":\"given\",\"id\":${std.json.encode(t.id)}}")
+            }
+        },
+        "token" => {
+            let n: i64 = if args.at_view(0u64) is .Some(x) { x.as_i64() ?? 0i64 } else { 0i64 }
+            if a.asked.is_empty() { a.asked = "$n" } else { a.asked = "${a.asked} $n" }
+        },
         _ => {},
     }
 }

@@ -12,17 +12,52 @@ priv struct OrderRef {
 
 @derive(sql.Row)
 priv struct ItemRow {
+    about: Option<str>,
     title: str,
     variant_title: Option<str>,
     picture: Option<str>,
     quantity: i64,
 }
 
+/// What a line's `about` column holds.
+@derive(std.Json)
+priv struct About {
+    summary: Option<Vec<engine.SummaryRow>> = .None,
+    lead: Option<engine.LeadRange> = .None,
+    locale: Option<str> = .None,
+}
+
+/// The lines under a title, as the basket shows them: the variant, the choices without the private
+/// ones, and the lead time.
+fn line_details(variant_title: Option<str>, about: Option<str>) -> Vec<str> {
+    let details: Vec<str> = []
+    if variant_title is .Some(v) { details.push(v.clone()) }
+    let .Some(held) = about else { return details }
+    let found: Option<About> = try { .Some(std.json.decode<About>(held)?) } catch { _ => .None }
+    let .Some(about) = found else { return details }
+    if about.summary is .Some(rows) {
+        for row in rows {
+            if row.private { continue }
+            if row.value is .Some(value) {
+                if value.len() > 0u64 { details.push("${row.label}: $value") }
+            }
+        }
+    }
+    if about.lead is .Some(lead) {
+        if lead.max > 0u32 {
+            let key: str = if lead.min == lead.max { "mail.lead_one" } else { "mail.lead" }
+            if text.say(about.locale ?? "en", key) is .Some(words) {
+                details.push(words.replace("{a}", "${lead.min}").replace("{b}", "${lead.max}"))
+            }
+        }
+    }
+    details
+}
+
 priv fn items(rows: Vec<ItemRow>) -> Vec<Item> {
     let out: Vec<Item> = []
     for r in rows {
-        let details: Vec<str> = []
-        if r.variant_title is .Some(v) { details.push(v.clone()) }
+        let details = line_details(r.variant_title.clone(), r.about.clone())
         // Neither list of a parcel shows a price.
         out.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: 0i64, picture: r.picture.clone() })
     }
@@ -56,6 +91,7 @@ priv struct Placed {
 
 @derive(sql.Row)
 priv struct SoldRow {
+    about: Option<str>,
     title: str,
     variant_title: Option<str>,
     picture: Option<str>,
@@ -81,12 +117,13 @@ pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded
                 from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency) as due
         from orders o where o.store_id = $store and o.id = $order and o.status <> 'cancelled'".query_opt<Placed>()?
     let .Some(o) = found else { return Loaded.Stale }
-    let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity, total
+    let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity, total,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+            'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order order by position, id".query_as<SoldRow>()?
     let lines: Vec<Item> = []
     for r in sold {
-        let details: Vec<str> = []
-        if r.variant_title is .Some(v) { details.push(v.clone()) }
+        let details = line_details(r.variant_title.clone(), r.about.clone())
         lines.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone() })
     }
     let to = sql"select v.part as text from orders o cross join lateral (values
@@ -119,10 +156,14 @@ pub fn shipped_facts(store: str, shipment: str, address: str, secret: str) -> Lo
         where s.store_id = $store and s.id = $shipment".query_opt<OrderRef>()?
     let .Some(r) = found else { return Loaded.Stale }
     let order: str = r.order_id.clone()
-    let sent = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity
+    let sent = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days',
+            'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
         where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
-    let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity
+    let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+            'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
         order by position, id".query_as<ItemRow>()?
     Loaded.Ready(Facts.Shipped {
@@ -137,7 +178,8 @@ pub fn answer_needed_facts(store: str, order: str, address: str, secret: str) ->
     let .Some(number) = number else { return Loaded.Stale }
     // `variant_title` holds the order's language, on the needs that ask for the PD alone.
     let rows = sql"select n.label as title, case when n.kind = 'confirm_pd' then o.locale end as variant_title,
-            null::text as picture, 1::bigint as quantity
+            null::text as picture, 1::bigint as quantity,
+            null::text as about
         from order_need n join orders o on o.store_id = n.store_id and o.id = n.order_id
         where n.store_id = $store and n.order_id = $order and n.status = 'open' order by n.created_at, n.field".query_as<ItemRow>()?
     let asked: Vec<str> = []
@@ -150,6 +192,60 @@ pub fn answer_needed_facts(store: str, order: str, address: str, secret: str) ->
     }
     if asked.len() == 0u64 { return Loaded.Stale }
     Loaded.Ready(Facts.AnswerNeeded { number, page: page_of(store, order, secret)?, asked }, address.clone())
+}
+
+@derive(sql.Row)
+priv struct ApprovalRow {
+    cart_id: str,
+    company: str,
+    note: Option<str>,
+    message: Option<str>,
+    total: i64,
+    currency: str,
+    asked_by: str,
+    decided_by: str,
+    order_id: str,
+    number: str,
+}
+
+priv fn approval_row(store: str, id: str) -> Option<ApprovalRow> needs { sql.Db } fails { sql.Error } {
+    sql"select a.cart_id, co.name as company, a.note, a.message, a.total, a.currency,
+            coalesce(nullif(btrim(concat_ws(' ', r.first_name, r.last_name)), ''), r.email::text, '') as asked_by,
+            coalesce(nullif(btrim(concat_ws(' ', d.first_name, d.last_name)), ''), d.email::text, '') as decided_by,
+            coalesce(a.order_id, '') as order_id, coalesce(o.number::text, '') as number
+        from cart_approval a
+        join company co on co.store_id = a.store_id and co.id = a.company_id
+        join customer r on r.store_id = a.store_id and r.id = a.requested_by
+        left join customer d on d.store_id = a.store_id and d.id = a.decided_by
+        left join orders o on o.store_id = a.store_id and o.id = a.order_id
+        where a.store_id = $store and a.id = $id".query_opt<ApprovalRow>()?
+}
+
+/// The cart waiting for an admin, with what is in it.
+pub fn asked_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
+    let cart: str = r.cart_id.clone()
+    let rows = sql"select coalesce(p.title, l.custom->>'title', '') as title, v.title as variant_title, null::text as picture,
+            l.quantity::bigint as quantity
+        from cart_line l
+        left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        left join product p on p.store_id = v.store_id and p.id = v.product_id
+        where l.store_id = $store and l.cart_id = $cart order by l.position, l.id".query_as<ItemRow>()?
+    Loaded.Ready(Facts.ApprovalAsked {
+        by: r.asked_by.clone(), company: r.company.clone(), note: r.note.clone(), page: "/cart?cart=$cart",
+        items: items(rows), total: r.total, currency: r.currency.clone(),
+    }, address.clone())
+}
+
+pub fn declined_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
+    let cart: str = r.cart_id.clone()
+    Loaded.Ready(Facts.ApprovalDeclined { company: r.company.clone(), message: r.message.clone(), page: "/cart?cart=$cart" }, address.clone())
+}
+
+pub fn approved_facts(store: str, id: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
+    Loaded.Ready(Facts.ApprovalPlaced { by: r.decided_by.clone(), number: r.number.clone(), page: page_of(store, r.order_id, secret)? }, address.clone())
 }
 
 /// An order paid after it was placed: the same facts, told as payment received.
@@ -173,15 +269,18 @@ pub fn units_off_facts(store: str, order: str, address: str, secret: str) -> Loa
         where store_id = $store and id = $order and status <> 'cancelled'".query_opt<OrderHead>()?
     let .Some(o) = found else { return Loaded.Stale }
     let gone = sql"select title, variant_title, image_url as picture, cancelled_quantity::bigint as quantity,
-            (total * cancelled_quantity / quantity)::bigint as total
+            (total * cancelled_quantity / quantity)::bigint as total,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+            'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and cancelled_quantity > 0 order by position, id".query_as<SoldRow>()?
     let taken: Vec<Item> = []
     for r in gone {
-        let details: Vec<str> = []
-        if r.variant_title is .Some(v) { details.push(v.clone()) }
+        let details = line_details(r.variant_title.clone(), r.about.clone())
         taken.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone() })
     }
-    let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity
+    let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+            'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
         order by position, id".query_as<ItemRow>()?
     Loaded.Ready(Facts.Refunded { refund: RefundFacts {

@@ -1,0 +1,323 @@
+/// The `stripe` adapter. A shop's own page pays a PaymentIntent (`pi_…`), Stripe's page is a
+/// Checkout Session (`cs_…`). Lists are used to find ours by our ID, not Stripe's search, which
+/// lags. Every operation ends within `DEADLINE_MS`.
+namespace payment
+
+/// The most pages of 100 one lookup reads before it says that it does not know.
+priv const STRIPE_PAGES: u64 = 10u64
+
+@derive(std.Json)
+priv struct StripeIntents {
+    data: Vec<StripeIntent> = [],
+    has_more: bool = false,
+}
+
+@derive(std.Json)
+priv struct StripeSessions {
+    data: Vec<StripeSession> = [],
+    has_more: bool = false,
+}
+
+@derive(std.Json)
+priv struct StripeRefunds {
+    data: Vec<StripeRefund> = [],
+    has_more: bool = false,
+}
+
+@derive(std.Json)
+priv struct StripeDomainState {
+    status: str = "",
+}
+
+@derive(std.Json)
+priv struct StripeDomain {
+    apple_pay: Option<StripeDomainState> = .None,
+}
+
+@derive(std.Json)
+priv struct StripeDomains {
+    data: Vec<StripeDomain> = [],
+}
+
+/// A form body or a query from names and values.
+priv fn stripe_form(pairs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for (name, value) in pairs {
+        let joint: str = if out.len() > 0u64 { "&" } else { "" }
+        out = "$out$joint${kit.url_encoded(name)}=${kit.url_encoded(value)}"
+    }
+    out
+}
+
+priv fn stripe_unsure(status: u16) -> ProviderError { ProviderError { refused: false, status } }
+
+/// One request. A refusal is one only in Stripe's own format, and only for a bad request: an
+/// `idempotency_error` says that an earlier one exists.
+priv fn ask_stripe(method: str, path: str, body: str, key: str, started_ns: u64) -> str needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let spent: u64 = elapsed_ms(started_ns)
+    if spent + 500u64 >= DEADLINE_MS { fail stripe_unsure(0u16) }
+    let call = WireCall { method: method.clone(), path: path.clone(), body: body.clone(), key: key.clone(), timeout_ms: DEADLINE_MS - spent, stripe: true }
+    let .Some(reply) = Desk.send(call) else { fail stripe_unsure(0u16) }
+    if reply.status >= 200u16 && reply.status < 300u16 { return reply.body.clone() }
+    let kind: str = try { match std.json.decode<StripeFailed>(reply.body)?.error { .Some(e) => e.kind.clone(), .None => "" } } catch { _ => "" }
+    fail ProviderError { refused: refusal(reply.status, kind.len() > 0u64, kind == "invalid_request_error"), status: reply.status }
+}
+
+/// `.None`: Stripe has no such object.
+priv fn stripe_get(path: str, started_ns: u64) -> Option<str> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    try {
+        .Some(ask_stripe("GET", path, "", "", started_ns)?)
+    } catch {
+        ProviderError { refused, status } => {
+            if status == 404u16 { return .None }
+            fail ProviderError { refused, status }
+        },
+    }
+}
+
+priv fn stripe_intent_of(text: str) -> StripeIntent fails { ProviderError } {
+    let one: StripeIntent = try { std.json.decode<StripeIntent>(text)? } catch { _ => fail stripe_unsure(200u16) }
+    if !is_ref(one.id) { fail stripe_unsure(200u16) }
+    one
+}
+
+priv fn stripe_session_of(text: str) -> StripeSession fails { ProviderError } {
+    let one: StripeSession = try { std.json.decode<StripeSession>(text)? } catch { _ => fail stripe_unsure(200u16) }
+    if !is_ref(one.id) { fail stripe_unsure(200u16) }
+    one
+}
+
+priv fn stripe_intent_here(intent: StripeIntent) -> Found needs { Desk } {
+    let settings = Desk.settings()
+    stripe_intent_found(intent, revolut_mode(settings.mode), settings.stripe_publishable_key)
+}
+
+priv fn stripe_get_intent(ref: str, started_ns: u64) -> Option<StripeIntent> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    // Ours are ID characters; anything else would change the path.
+    if !is_ref(ref) { return .None }
+    let .Some(text) = stripe_get("/v1/payment_intents/$ref?expand%5B%5D=latest_charge", started_ns)? else { return .None }
+    .Some(stripe_intent_of(text)?)
+}
+
+priv fn stripe_get_session(ref: str, started_ns: u64) -> Option<StripeSession> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(ref) { return .None }
+    let .Some(text) = stripe_get("/v1/checkout/sessions/$ref", started_ns)? else { return .None }
+    .Some(stripe_session_of(text)?)
+}
+
+fn stripe_read(ref: str) -> Option<Found> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    if ref.starts_with("cs_") {
+        return match stripe_get_session(ref, started)? {
+            .Some(one) => .Some(stripe_session_found(one)),
+            .None => .None,
+        }
+    }
+    match stripe_get_intent(ref, started)? {
+        .Some(one) => .Some(stripe_intent_here(one)),
+        .None => .None,
+    }
+}
+
+/// The order's end as Unix seconds, where a session can have it: 30 minutes to 24 hours from now.
+priv fn stripe_ends(due: str) -> Option<i64> needs { sql.Db } {
+    try {
+        .Some(sql"select floor(extract(epoch from ${due}::timestamptz))::bigint where ${due}::timestamptz - now() between interval '31 minutes' and interval '23 hours'".scalar<i64>()?)
+    } catch { _ => .None }
+}
+
+fn stripe_create(ask: CreateAsk) -> Found needs { sql.Db, Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    let settings = Desk.settings()
+    // Refused here: nothing was sent.
+    let .Some(amount) = cart.wallet.stripe_units(ask.amount, ask.currency) else { fail ProviderError { refused: true } }
+    if ask.amount < engine.smallest_charge(ask.currency) { fail ProviderError { refused: true } }
+    let in_page: bool = settings.stripe_publishable_key.len() > 0u64 && ask.method is .Some(code) && !(code is cart.types.PaymentCode.Page)
+    if in_page {
+        let pairs: Vec<(str, str)> = [
+            ("amount", "$amount"), ("currency", ask.currency.clone()), ("capture_method", "automatic"),
+            ("metadata[payment_id]", ask.payment_id.clone()), ("expand[]", "latest_charge"), ("payment_method_types[]", "card"),
+        ]
+        // The wallet buttons draw elements for card and Link, and Stripe wants the intent to match.
+        if ask.method is .Some(code) && !(code is cart.types.PaymentCode.Card) { pairs.push(("payment_method_types[]", "link")) }
+        let text = ask_stripe("POST", "/v1/payment_intents", stripe_form(pairs), ask.payment_id, started)?
+        return stripe_intent_here(stripe_intent_of(text)?)
+    }
+    let back: str = (ask.return_url ?? settings.public_url.clone()).clone()
+    if back.len() == 0u64 { fail ProviderError { refused: true } }
+    let pairs: Vec<(str, str)> = [
+        ("mode", "payment"), ("client_reference_id", ask.payment_id.clone()), ("success_url", back.clone()), ("cancel_url", back),
+        ("payment_method_types[]", "card"), ("line_items[0][quantity]", "1"), ("line_items[0][price_data][currency]", ask.currency.clone()),
+        ("line_items[0][price_data][unit_amount]", "$amount"), ("line_items[0][price_data][product_data][name]", "Order"),
+    ]
+    if ask.due_at is .Some(due) && stripe_ends(due) is .Some(at) { pairs.push(("expires_at", "$at")) }
+    let text = ask_stripe("POST", "/v1/checkout/sessions", stripe_form(pairs), ask.payment_id, started)?
+    stripe_session_found(stripe_session_of(text)?)
+}
+
+@derive(sql.Row)
+priv struct StripeWindow {
+    from_s: i64,
+    to_s: i64,
+}
+
+/// Every order under our ID was made between the payment's row and its last send, so only that
+/// stretch of Stripe's lists is read, with room for two clocks that differ.
+fn stripe_find(store_id: str, payment_id: str) -> Vec<Found> needs { sql.Db, Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    let window: StripeWindow = try {
+        sql"select floor(extract(epoch from created_at))::bigint - 300 as from_s, floor(extract(epoch from coalesce(sent_at, now())))::bigint + 600 as to_s
+            from payment where store_id = $store_id and id = $payment_id".query_one<StripeWindow>()?
+    } catch { _ => fail stripe_unsure(0u16) }
+    let range: str = "limit=100&created%5Bgte%5D=${window.from_s}&created%5Blte%5D=${window.to_s}"
+    let out: Vec<Found> = Vec.new()
+    let after: str = ""
+    let more = true
+    let pages: u64 = 0u64
+    while more {
+        if pages >= STRIPE_PAGES { fail stripe_unsure(200u16) }
+        pages += 1u64
+        let text = ask_stripe("GET", "/v1/payment_intents?$range&expand%5B%5D=data.latest_charge$after", "", "", started)?
+        let list: StripeIntents = try { std.json.decode<StripeIntents>(text)? } catch { _ => fail stripe_unsure(200u16) }
+        more = list.has_more
+        for one in list.data {
+            if !is_ref(one.id) { fail stripe_unsure(200u16) }
+            after = "&starting_after=${one.id}"
+            if one.metadata is .Some(ours) && ours.payment_id == .Some(payment_id.clone()) { out.push(stripe_intent_here(one.clone())) }
+        }
+    }
+    after = ""
+    more = true
+    pages = 0u64
+    while more {
+        if pages >= STRIPE_PAGES { fail stripe_unsure(200u16) }
+        pages += 1u64
+        let text = ask_stripe("GET", "/v1/checkout/sessions?$range$after", "", "", started)?
+        let list: StripeSessions = try { std.json.decode<StripeSessions>(text)? } catch { _ => fail stripe_unsure(200u16) }
+        more = list.has_more
+        for one in list.data {
+            if !is_ref(one.id) { fail stripe_unsure(200u16) }
+            after = "&starting_after=${one.id}"
+            if one.client_reference_id == .Some(payment_id.clone()) { out.push(stripe_session_found(one)) }
+        }
+    }
+    out
+}
+
+/// Cancels or expires, then answers with the order as it is: a paid one answers `Captured`; one
+/// left open is an error.
+fn stripe_close(ref: str) -> Found needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(ref) { fail stripe_unsure(0u16) }
+    let path: str = if ref.starts_with("cs_") { "/v1/checkout/sessions/$ref/expire" } else { "/v1/payment_intents/$ref/cancel" }
+    let status: u16 = 0u16
+    try {
+        let _ = ask_stripe("POST", path, "", "", std.sys.Clock.now())?
+    } catch {
+        ProviderError { status: said } => { status = said },
+    }
+    let .Some(found) = stripe_read(ref)? else { fail stripe_unsure(404u16) }
+    if found.said == .NeedsAction { fail stripe_unsure(status) }
+    found
+}
+
+/// The intent behind a payment's reference: the reference itself, or the one its session made.
+priv fn stripe_behind(ref: str, started_ns: u64) -> str needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(ref) { fail stripe_unsure(0u16) }
+    if !ref.starts_with("cs_") { return ref.clone() }
+    let .Some(session) = stripe_get_session(ref, started_ns)? else { fail stripe_unsure(404u16) }
+    let .Some(intent) = session.payment_intent else { fail stripe_unsure(200u16) }
+    if !is_ref(intent) { fail stripe_unsure(200u16) }
+    intent.clone()
+}
+
+fn stripe_refund(ask: RefundAsk) -> RefundFound needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    let .Some(amount) = cart.wallet.stripe_units(ask.amount, ask.currency) else { fail ProviderError { refused: true } }
+    let intent = stripe_behind(ask.payment_ref, started)?
+    let body = stripe_form([("payment_intent", intent), ("amount", "$amount"), ("metadata[refund_id]", ask.refund_id.clone())])
+    let text = ask_stripe("POST", "/v1/refunds", body, ask.refund_id, started)?
+    let one: StripeRefund = try { std.json.decode<StripeRefund>(text)? } catch { _ => fail stripe_unsure(200u16) }
+    let .Some(found) = stripe_refund_found(one) else { fail stripe_unsure(200u16) }
+    found
+}
+
+fn stripe_read_refund(payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    let intent = stripe_behind(payment_ref, started)?
+    let out: Vec<RefundFound> = Vec.new()
+    let after: str = ""
+    let more = true
+    let pages: u64 = 0u64
+    while more {
+        if pages >= STRIPE_PAGES { fail stripe_unsure(200u16) }
+        pages += 1u64
+        let text = ask_stripe("GET", "/v1/refunds?payment_intent=$intent&limit=100$after", "", "", started)?
+        let list: StripeRefunds = try { std.json.decode<StripeRefunds>(text)? } catch { _ => fail stripe_unsure(200u16) }
+        more = list.has_more
+        for one in list.data {
+            if !is_ref(one.id) { fail stripe_unsure(200u16) }
+            after = "&starting_after=${one.id}"
+            let ours: bool = if one.metadata is .Some(m) { m.refund_id == .Some(refund_id.clone()) } else { false }
+            if !ours && one.id != ref { continue }
+            let .Some(found) = stripe_refund_found(one.clone()) else { fail stripe_unsure(200u16) }
+            out.push(found)
+        }
+    }
+    out
+}
+
+/// Tells Stripe that `host` shows the wallet buttons. Stripe needs no file.
+fn stripe_register_domain(settings: Settings, host: str) -> Result<(), str> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let call = WireCall { method: "POST", path: "/v1/payment_method_domains", body: stripe_form([("domain_name", host.clone())]), timeout_ms: DEADLINE_MS, stripe: true }
+    let .Some(reply) = send_wire(settings.clone(), call) else { return .Err("Stripe did not answer; run it again") }
+    if reply.status >= 200u16 && reply.status < 300u16 { return .Ok(()) }
+    .Err("Stripe answered ${reply.status}")
+}
+
+/// Whether Stripe shows Apple Pay as active for `host`; `.None` when it cannot be asked.
+pub fn stripe_apple_active(settings: Settings, host: str) -> Option<bool> needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let call = WireCall { method: "GET", path: "/v1/payment_method_domains?${stripe_form([("domain_name", host.clone())])}", timeout_ms: DEADLINE_MS, stripe: true }
+    let .Some(reply) = send_wire(settings.clone(), call) else { return .None }
+    if reply.status != 200u16 { return .None }
+    let list: StripeDomains = try { std.json.decode<StripeDomains>(reply.body)? } catch { _ => return .None }
+    for one in list.data {
+        if one.apple_pay is .Some(state) && state.status == "active" { return .Some(true) }
+    }
+    .Some(false)
+}
+
+/// What says whose `ref` is: our ID on it, or the session that made this intent.
+fn stripe_owner(ref: str, started_ns: u64) -> Option<str> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if ref.starts_with("cs_") {
+        let .Some(session) = stripe_get_session(ref, started_ns)? else { return .None }
+        return session.client_reference_id.clone()
+    }
+    if ref.starts_with("pi_") {
+        let .Some(intent) = stripe_get_intent(ref, started_ns)? else { return .None }
+        if intent.metadata is .Some(ours) && ours.payment_id is .Some(id) { return .Some(id.clone()) }
+        let text = ask_stripe("GET", "/v1/checkout/sessions?payment_intent=$ref&limit=1", "", "", started_ns)?
+        let list: StripeSessions = try { std.json.decode<StripeSessions>(text)? } catch { _ => fail stripe_unsure(200u16) }
+        for one in list.data { return .Some(one.id.clone()) }
+        return .None
+    }
+    if !ref.starts_with("re_") && !ref.starts_with("pyr_") { return .None }
+    let .Some(text) = stripe_get("/v1/refunds/$ref", started_ns)? else { return .None }
+    let one: StripeRefund = try { std.json.decode<StripeRefund>(text)? } catch { _ => fail stripe_unsure(200u16) }
+    match one.metadata {
+        .Some(ours) => ours.refund_id.clone(),
+        .None => .None,
+    }
+}
+
+/// The intent a dispute is on and its state, read from Stripe. `.None`: no such dispute, or one in
+/// a state we do not store.
+pub fn stripe_disputed(dispute: str) -> Option<(str, str)> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(dispute) { return .None }
+    if !Desk.enter() { fail ProviderError { refused: false } }
+    defer Desk.leave()
+    let .Some(text) = stripe_get("/v1/disputes/$dispute", std.sys.Clock.now())? else { return .None }
+    let read: StripeDispute = try { std.json.decode<StripeDispute>(text)? } catch { _ => fail stripe_unsure(200u16) }
+    let .Some(intent) = read.payment_intent else { return .None }
+    let .Some(state) = stripe_dispute_state(read.status) else { return .None }
+    .Some((intent.clone(), state))
+}

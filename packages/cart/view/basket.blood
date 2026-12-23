@@ -19,6 +19,8 @@ pub struct BasketView {
     /// A code that was typed and refused, and why.
     pub typed: str = "",
     pub code_error: Option<str> = .None,
+    /// Requests that wait for this admin.
+    pub waiting: Vec<Waiting> = [],
 }
 
 /// The sums of a cart.
@@ -188,10 +190,13 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     let c: cart.types.Cart = v.cart.clone()
     let title: str = cart.words.word(lang, .CartH)
     if c.lines.is_empty() {
-        return page(lang, site, PageView { title: title, body: [
+        let none: Vec<cart.html.Html> = []
+        if !v.waiting.is_empty() { none.push(waiting_list(lang, site, v.waiting.clone())) }
+        for part in [
             para(cart.words.word(lang, .EmptyMsg)),
             cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.shop_url)], [cart.html.text(cart.words.word(lang, .EmptyGo))])]),
-        ] })
+        ] { none.push(part.clone()) }
+        return page(lang, site, PageView { title: title, body: none })
     }
     if c.open_order is .Some(open) {
         let body: Vec<cart.html.Html> = unpaid(lang, site, open.clone(), c)
@@ -201,6 +206,7 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
     if c.prices_hidden { body.push(gate(lang, site)) }
     body.push(sync_note(lang, v.sync.clone()))
+    if !v.waiting.is_empty() { body.push(waiting_list(lang, site, v.waiting.clone())) }
     body.push(blocked(lang, c))
     if !v.closed { body.push(express(lang, site.post(site.checkout_url, "carts.checkout"), express_slot(c))) }
     body.push(lines(lang, site, c, !v.closed))
@@ -285,12 +291,28 @@ pub fn adding_line(lang: cart.words.Lang) -> cart.html.Html {
 
 /// The place in the drawer for wallet buttons. The shop's page holds them, as providers' scripts
 /// do not work inside a shadow root, and they show through the `express` slot.
-priv fn wallet_slot(lang: cart.words.Lang, slot: Slot) -> Option<cart.html.Html> {
+priv fn wallet_slot(lang: cart.words.Lang, c: cart.types.Cart) -> Option<cart.html.Html> {
+    let slot: Slot = express_slot(c)
+    // What the buttons stand for: `pay.js` draws them again only when this changes.
+    let key: str = c.id.clone()
+    let due: str = ""
+    if c.totals.due is .Some(money) {
+        key = "$key:${money.amount}"
+        due = money.display.clone()
+    }
+    if slot is .Ready(codes) {
+        for code in codes {
+            if wallet_of(lang, code) is .Some(w) {
+                let (value, _) = w.clone()
+                key = "$key:$value"
+            }
+        }
+    }
     match slot {
         .Absent => .None,
         .Blocked => .Some(drawer_part("pay", [cart.html.el("p", [cart.html.attr("class", "nowallet express")], [cart.html.text(cart.words.word(lang, .XBlocked))])])),
         _ => .Some(drawer_part("pay", [cart.html.el("div", [cart.html.attr("class", "express")], [
-            cart.html.el("div", [cart.html.attr("class", "wallets")], [cart.html.el("slot", [cart.html.attr("name", "express")], [])]),
+            cart.html.el("div", [cart.html.attr("class", "wallets")], [cart.html.el("slot", [cart.html.attr("name", "express"), cart.html.attr("data-key", key), cart.html.attr("data-due", due), cart.html.attr("data-declined", cart.words.word(lang, .PayEDeclined))], [])]),
             cart.html.el("p", [cart.html.attr("class", "or")], [cart.html.text(cart.words.word(lang, .XOr))]),
         ])])),
     }
@@ -309,7 +331,7 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
         for part in unpaid(lang, site, open_order.clone(), c) { body.push(part.clone()) }
     } else {
         if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
-        if !v.closed && wallet_slot(lang, express_slot(c)) is .Some(pay) { parts.push(pay.clone()) }
+        if !v.closed && wallet_slot(lang, c) is .Some(pay) { parts.push(pay.clone()) }
         body.push(sync_note(lang, v.sync.clone()))
         body.push(blocked(lang, c))
         body.push(lines(lang, site, c, !v.closed))

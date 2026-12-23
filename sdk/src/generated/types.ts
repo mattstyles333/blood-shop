@@ -233,6 +233,8 @@ export interface StoreMarket {
   tax_inclusive: boolean;
   /** Who sees prices. */
   price_access: PriceAccess;
+  /** Whether to show `price.price_label` beside a `compare_at`, as the law there asks. */
+  show_lowest_price: boolean;
   /**
    * The market of a call that names none.
    * @example true
@@ -740,6 +742,12 @@ export interface Market {
   /** Who sees prices. */
   price_access: PriceAccess;
   /**
+   * Whether a storefront must show `price_label`, the lowest price of the 30 days before a
+   * reduction.
+   * @example true
+   */
+  show_lowest_price: boolean;
+  /**
    * The market used when a request names none.
    * @example true
    */
@@ -787,6 +795,11 @@ export interface MarketInput {
   tax_inclusive: boolean;
   /** Who sees prices. */
   price_access?: PriceAccess;
+  /**
+   * Whether a storefront must show the lowest price of the 30 days before a reduction. Left
+   * out: yes when `countries` has a country of the EU.
+   */
+  show_lowest_price?: boolean | null;
   /**
    * The market used when a request names none.
    * @example true
@@ -1064,6 +1077,8 @@ export interface ShownMedia {
    * @example "var_01mag26dnhas5wt37rgh3wd9qv"
    */
   variant_id: string | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 /** Whether there is an amount, and if not why. */
@@ -1071,6 +1086,23 @@ export type PriceStatus = "priced" | "from" | "sign_in" | "on_request" | "unpric
 
 /** Whether the amounts of this market already hold tax. */
 export type PriceTax = "included" | "excluded";
+
+/** The price per unit of measure, which the law asks to be shown beside the price. */
+export interface PerUnit {
+  price: Money;
+  /**
+   * The amount of `unit` this is the price of.
+   * @example 100
+   */
+  per: number;
+  /** @example "ml" */
+  unit: string;
+  /**
+   * Ready to show: `£5.33 / 100 ml`.
+   * @example "£5.33 / 100 ml"
+   */
+  display: string;
+}
 
 /** A quantity at which the price changes. */
 export interface PriceStep {
@@ -1082,6 +1114,8 @@ export interface PriceStep {
   status: PriceStatus;
   /** Price of one unit from that quantity; `null` unless `status` is `priced`. */
   unit: Money | null;
+  /** `unit` per unit of measure; `null` for a variant without a measure. */
+  per_unit: PerUnit | null;
 }
 
 /** The price of a product or variant, for this caller, market and currency. */
@@ -1099,6 +1133,18 @@ export interface Price {
   min_quantity: number;
   /** Where the price changes with quantity, smallest first; empty on a product's `from`. */
   breaks: PriceStep[];
+  /** `unit` per unit of measure; show it beside the price. `null` for a variant without a measure. */
+  per_unit: PerUnit | null;
+  /**
+   * Only beside a `compare_at`: the lowest price of the 30 days before the reduction began.
+   * `null` when that is not known, and always for a company.
+   */
+  lowest_30_days: Money | null;
+  /**
+   * `lowest_30_days` as a sentence in the shopper's language. Show it where the market's
+   * `show_lowest_price` is true.
+   */
+  price_label: string | null;
 }
 
 export interface LeadDays {
@@ -1134,6 +1180,22 @@ export interface ShownOption {
   values: ShownOptionValue[];
 }
 
+/** One attribute of a product or variant, ready to show. */
+export interface ShownAttribute {
+  /** @example "frame_width" */
+  code: string;
+  /** @example "Frame width" */
+  label: string;
+  /** @example "mm" */
+  unit: string | null;
+  /**
+   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
+   * value. Show `label`, filter by `value`.
+   * @example {"value":"round","label":"Round"}
+   */
+  value: JsonValue;
+}
+
 /** A product in a list. */
 export interface ProductCard {
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
@@ -1153,6 +1215,8 @@ export interface ProductCard {
   options: ShownOption[];
   configurable: boolean;
   requires_configuration: boolean;
+  /** Only with `include=attributes`. */
+  attributes: ShownAttribute[];
 }
 
 export interface FacetValue {
@@ -1185,22 +1249,6 @@ export interface ProductList {
    * @example "swimming goggles"
    */
   searched_for: string | null;
-}
-
-/** One attribute of a product or variant, ready to show. */
-export interface ShownAttribute {
-  /** @example "frame_width" */
-  code: string;
-  /** @example "Frame width" */
-  label: string;
-  /** @example "mm" */
-  unit: string | null;
-  /**
-   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
-   * value. Show `label`, filter by `value`.
-   * @example {"value":"round","label":"Round"}
-   */
-  value: JsonValue;
 }
 
 export interface ShownVariant {
@@ -1283,6 +1331,8 @@ export interface CollectionMedia {
   width: number | null;
   height: number | null;
   position: number | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 export interface CollectionMediaInput {
@@ -1296,6 +1346,8 @@ export interface CollectionMediaInput {
   width?: number | null;
   height?: number | null;
   position?: number | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset?: string | null;
 }
 
 /** A collection as a shopper sees it. Its products: `products.list?collection=<handle>`. */
@@ -1406,6 +1458,9 @@ export interface AdminVariant {
   /** @example {"frame_shape":"round","lens_width":52} */
   attributes: JsonValue;
   weight_g: number | null;
+  measure_amount: number | null;
+  measure_unit: string | null;
+  measure_per: number | null;
   stock_policy: StockPolicy;
   status: ProductStatus;
   position: number;
@@ -1426,6 +1481,8 @@ export interface AdminMedia {
   width: number | null;
   height: number | null;
   position: number;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 /** A product as staff see it: the body of its `PUT`, with its IDs. */
@@ -1521,6 +1578,21 @@ export interface VariantInput {
    */
   attributes?: JsonValue;
   weight_g?: number | null;
+  /**
+   * How much it holds, for the price per unit the law asks for: 75 with `measure_unit` `ml`.
+   * @example 75
+   */
+  measure_amount?: number | null;
+  /**
+   * `ml`, `l`, `g`, `kg`, `cm`, `m`, `m2` or `piece`. Given with `measure_amount`.
+   * @example "ml"
+   */
+  measure_unit?: string | null;
+  /**
+   * The amount the price is shown per. Left out: 100 for `ml`, `g` and `cm`, else 1.
+   * @example 100
+   */
+  measure_per?: number | null;
   stock_policy?: StockPolicy;
   status?: ProductStatus;
   /** Left out: the order in the list. */
@@ -3868,6 +3940,12 @@ export interface PriceLine {
   included: boolean;
 }
 
+/** Why something has no price yet. */
+export interface PriceReason {
+  /** A sentence for the shopper, in the reply's language. */
+  reason: string;
+}
+
 /** The answers on a line and their price; never holds a private answer (contract section 6). */
 export interface Configuration {
   /** `products.configure` only: the market's code the answers were priced for. */
@@ -3905,6 +3983,8 @@ export interface Configuration {
    * shown. Send these to the cart.
    */
   answers: JsonValue;
+  /** Only while `status` is `on_request`: why there is no price. */
+  price: PriceReason | null;
 }
 
 /** A configurator in a list. */
@@ -5036,9 +5116,10 @@ export interface ExpressQuoteInput {
   link_code?: string | null;
   /**
    * ISO 3166 alpha-2.
+   * Empty: the market's first.
    * @example "GB"
    */
-  country: string;
+  country?: string;
   region?: string | null;
   city?: string | null;
   /** The part the wallet gives is enough. */
@@ -5080,6 +5161,16 @@ export interface ShippingOption {
   selected: boolean;
 }
 
+/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
+export interface PaymentSetup {
+  provider: string;
+  /** `sandbox` or `live`; `test` for the test provider. */
+  mode: string;
+  public_key: string | null;
+  /** Address of the provider's script. */
+  script: string | null;
+}
+
 /** The reply of `carts.express_quote`, which stores nothing (contract section 18). */
 export interface ExpressQuote {
   status: QuoteStatus;
@@ -5097,6 +5188,9 @@ export interface ExpressQuote {
   /** The only figure a wallet sheet shows. */
   due: Money | null;
   currency: string;
+  /** What the page draws its buttons from, also before there is a cart (`lines`). */
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
 }
 
 export interface CartCreate {
@@ -5144,6 +5238,8 @@ export interface Media {
   height: number | null;
   kind: MediaKind;
   role: string | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture. */
+  srcset: string | null;
 }
 
 /** What a line cost before its price moved (contract section 19). */
@@ -5190,6 +5286,12 @@ export interface Line {
 } | null;
   /** The shopper's own note. */
   reference: string | null;
+  /** A cart line's answers by step, private ones left out (`carts.line_answers` has all). */
+  answers: JsonValue;
+  /** Steps of a repeated line to ask about again: "still the same?". Set on a cart only. */
+  check: string[];
+  /** The lead time the line was sold with. Set on an order only. */
+  lead_days: LeadRange | null;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
   max_quantity: number | null;
   /** A custom line's page. */
@@ -5268,16 +5370,6 @@ export interface OpenOrder {
   express: boolean;
   /** For the holder of the cart, who can pay it with this and nothing else (`orders.pay`). */
   order_token: string | null;
-}
-
-/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
-export interface PaymentSetup {
-  provider: string;
-  /** `sandbox` or `live`; `test` for the test provider. */
-  mode: string;
-  public_key: string | null;
-  /** Address of the provider's script. */
-  script: string | null;
 }
 
 /** Where goods are going. */
@@ -5401,6 +5493,34 @@ export interface CartPlaced {
   order_token: string;
 }
 
+/** A company cart sent to an admin. */
+export interface CartApproval {
+  /** `requested`, `placed`, `declined` or `withdrawn`. */
+  status: string;
+  note: string | null;
+  /** What the admin said when declining. */
+  message: string | null;
+  /** Who asked: their name, else their email address. */
+  requested_by: string;
+  /** The cart changed since it was asked. */
+  changed: boolean;
+}
+
+/** Where a quote is (contract section 4). */
+export type QuoteState = "requested" | "offered" | "accepted" | "declined" | "expired";
+
+/** The last quote asked from the cart (contract section 20). */
+export interface CartQuote {
+  id: string;
+  status: QuoteState;
+}
+
+/** Something the shopper should be told: `credit_limit` or `address_dropped`. */
+export interface CartNotice {
+  code: string;
+  message: string;
+}
+
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */
 export interface Cart {
   id: string;
@@ -5463,6 +5583,10 @@ export interface Cart {
   pricing: Pricing | null;
   /** Set on a completed cart. */
   placed: CartPlaced | null;
+  /** The last request to have an admin order it. */
+  approval: CartApproval | null;
+  quote: CartQuote | null;
+  notices: CartNotice[];
   /**
    * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
    * puts it in its shadow root.
@@ -5515,6 +5639,84 @@ export interface CartLinePatch {
   reference?: string | null;
   /** The version the cart was read at. */
   version?: number | null;
+}
+
+/**
+ * Everything entered for one line, private values included (`carts.line_answers`,
+ * `orders.line_answers`).
+ */
+export interface LineAnswers {
+  /** @example "line_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  line_id: string;
+  /**
+   * By step.
+   * @example {"rx":{"right":{"sphere":-125}}}
+   */
+  answers: JsonValue;
+  /**
+   * Steps whose private answer has been purged.
+   * @example "rx"
+   */
+  purged: string[];
+}
+
+/** What `carts.request_approval` takes. */
+export interface ApprovalRequest {
+  /**
+   * A sentence for the admin.
+   * @example "Needed by Friday"
+   */
+  note?: string | null;
+}
+
+/** What `carts.decline_approval` takes. */
+export interface ApprovalDecline {
+  /**
+   * A sentence for the person who asked.
+   * @example "Over this month's budget"
+   */
+  message?: string | null;
+}
+
+/** A request in `me.approvals`. */
+export interface ApprovalSummary {
+  /** @example "apr_06c3w8kqjz0000000000000000" */
+  id: string;
+  /**
+   * Open it with `carts.get` while acting for the company.
+   * @example "cart_06c3w8kqjz0000000000000000"
+   */
+  cart_id: string;
+  /**
+   * `requested`, `placed`, `declined` or `withdrawn`.
+   * @example "requested"
+   */
+  status: string;
+  /**
+   * Who asked.
+   * @example "Sam Buyer"
+   */
+  requested_by: string;
+  note: string | null;
+  /** What the admin said when declining. */
+  message: string | null;
+  /** Whether the cart changed since it was asked. */
+  changed: boolean;
+  /** Units in the cart when asked. */
+  items: number;
+  /** The cart's total when asked, in minor units. */
+  total: number;
+  /** @example "GBP" */
+  currency: string;
+  order_id: string | null;
+  /** @example "2027-01-15T09:30:00+00:00" */
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface ApprovalSummaryList {
+  data: ApprovalSummary[];
+  page: PageInfo;
 }
 
 /** Where an order is (contract section 4). */
@@ -5594,7 +5796,7 @@ export interface Return {
 }
 
 /** Where the customer's own item is (contract section 4). */
-export type IntakeStatus = "awaiting_item" | "received" | "in_work" | "ready" | "returned";
+export type IntakeStatus = "awaiting_item" | "on_its_way" | "received" | "in_work" | "ready" | "returned";
 
 /** The customer's own item sent in for work (contract section 19). */
 export interface Intake {
@@ -5705,6 +5907,9 @@ export interface Order {
   email: string;
   phone: string | null;
   company: CompanyRef | null;
+  /** On an order that was approved, who asked and who placed it: names, else email addresses. */
+  requested_by: string | null;
+  placed_by: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;
@@ -5735,6 +5940,8 @@ export interface Order {
   payment: Payment | null;
   payment_methods: PaymentMethod[];
   payment_setup: PaymentSetup[];
+  /** The date it should leave the shop; absent while something is awaited. */
+  expected_dispatch: string | null;
 }
 
 export interface OrderList {
@@ -5848,9 +6055,6 @@ export interface QuoteRequest {
   /** The version the cart was read at. */
   version?: number | null;
 }
-
-/** Where a quote is (contract section 4). */
-export type QuoteState = "requested" | "offered" | "accepted" | "declined" | "expired";
 
 /** The quote view (contract section 19). It has no discounts. */
 export interface Quote {
@@ -6028,6 +6232,9 @@ export interface SkippedLine {
   code: string;
   /** @example "Nothing with this can be bought here." */
   message: string;
+  /** To buy it anew: its variant and the choices it had, private ones left out. */
+  variant: string | null;
+  answers: JsonValue;
 }
 
 /** The new cart and what did not go into it. */
@@ -6461,6 +6668,25 @@ export interface ImportResultList {
   page: PageInfo;
 }
 
+/** A part a page gets ready-made. */
+export interface BlueprintPart {
+  /**
+   * What it is.
+   * @example "<shop-cart>"
+   */
+  name: string;
+  /**
+   * What to put on the page, or the call to make.
+   * @example "<shop-cart></shop-cart>"
+   */
+  html: string;
+  /**
+   * What it takes off your hands.
+   * @example "The basket button and drawer."
+   */
+  does: string;
+}
+
 /** One page to build. */
 export interface BlueprintPage {
   /** @example "product" */
@@ -6520,6 +6746,8 @@ export interface Blueprint {
    * @example "shop"
    */
   kind: string;
+  /** Ready-made parts, the first choice for what they cover. */
+  parts: BlueprintPart[];
   /**
    * What this shop can do.
    * @example ["configurators"]
@@ -6621,6 +6849,59 @@ export interface SalesReport {
   totals: SalesRow[];
 }
 
+/** One smaller width of a picture. */
+export interface AssetSize {
+  /**
+   * Pixels.
+   * @example 320
+   */
+  width: number;
+  /** @example "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg/320" */
+  url: string;
+}
+
+/** An uploaded picture. */
+export interface Asset {
+  /** @example "ast_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  id: string;
+  /**
+   * Its address: it needs no key and its content never changes.
+   * @example "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg"
+   */
+  url: string;
+  /**
+   * The safe name, with the extension of the content.
+   * @example "frame.jpg"
+   */
+  name: string;
+  /**
+   * Of the picture as it is kept.
+   * @example "image/jpeg"
+   */
+  content_type: string;
+  /** Pixels, upright. */
+  width: number;
+  /** Pixels, upright. */
+  height: number;
+  /** Bytes. */
+  size: number;
+  /** The smaller widths and their addresses. */
+  sizes: AssetSize[];
+  /** Ready for the `srcset` attribute of an image. */
+  srcset: string | null;
+  /**
+   * When it was uploaded.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface AssetList {
+  data: Asset[];
+  page: PageInfo;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
@@ -6698,4 +6979,6 @@ export type ProblemCode =
   /** 409 Email in use. Use another address. */
   | "email_in_use"
   /** 409 Credit left. Spend the credit, or send forfeit_credit. */
-  | "credit_left";
+  | "credit_left"
+  /** 409 In use. Take it off everything that names it, then delete it. */
+  | "in_use";

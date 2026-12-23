@@ -56,6 +56,13 @@ test "every call that answers with a cart asks for pricing" {
     assert !w.requests[0].include_pricing
 }
 
+test "a reopen asks for nothing: the server takes no query on it" {
+    let w = flow_other_total(true)
+    rule_answer(mut w)
+    walk_event(mut w, .Reopen("o4"))
+    assert w.requests[0].op is .Reopen { .. } && !w.requests[0].include_pricing
+}
+
 test "a cart without pricing is read once for it" {
     let w = rule_shopper(0)
     walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
@@ -225,6 +232,9 @@ test "a wallet press on an unpaid order reopens first" {
     let express = Express { email: "a@b.test", shipping_address: walk_address(), shipping_option: "post" }
     walk_event(mut w, .Pay(PayPress { shown_total: 2800, express: .Some(express) }))
     assert w.requests[0].op is .Reopen { .. }
+    rule_answer(mut w)
+    // The reopen brings no pricing, so the cart is read for it, then paid.
+    assert w.requests[0].op is .Read { .. } && w.state.paying is .Sent(_)
     rule_answer(mut w)
     assert w.requests[0].op is .Checkout { .. } && w.state.paying is .Sent(_)
 }

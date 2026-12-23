@@ -40,7 +40,8 @@ pub fn http(op: cart.state.Op) -> (str, str, str) {
         .Create { lines } => ("POST", "/v1/carts", "{\"lines\":${lines_body(lines)}}"),
         .AddLines { cart, version, lines } => ("POST", "/v1/carts/$cart/lines", "{\"version\":$version,\"lines\":${lines_body(lines)}}"),
         .SetLine { cart, version, line, quantity } => ("PATCH", "/v1/carts/$cart/lines/$line", "{\"version\":$version,\"quantity\":$quantity}"),
-        .RemoveLine { cart, version, line } => ("DELETE", "/v1/carts/$cart/lines/$line", "{\"version\":$version}"),
+        // A `DELETE` takes no body: the server answers one with 413.
+        .RemoveLine { cart, version, line } => ("DELETE", "/v1/carts/$cart/lines/$line?version=$version", ""),
         .Update { cart, version, field, codes } => {
             let (name, value) = field_of(field)
             let member: str = match field {
@@ -63,12 +64,19 @@ fn typed(codes: Option<Vec<str>>) -> str {
     array(out)
 }
 
+/// `path` as it is asked for: with what the browser needs to total and draw the cart.
+pub fn asked_at(path: str, include_pricing: bool) -> str {
+    if !include_pricing { return path.clone() }
+    let joint: str = if path.contains("?") { "&" } else { "?" }
+    "$path${joint}include=pricing,drawer"
+}
+
 /// `["send",ticket,key,method,path,body]` and the other work, each its name first.
 fn effect(e: cart.state.Effect) -> str {
     match e {
         .Send(r) => {
             let (verb, path, body) = http(r.op)
-            let full: str = if r.include_pricing { "$path?include=pricing,drawer" } else { path }
+            let full: str = asked_at(path, r.include_pricing)
             "[\"send\",${r.ticket},${q_opt(r.key)},\"$verb\",${q(full)},${q(body)}]"
         },
         .Say(n) => "[\"say\",${q(n.code)}]",

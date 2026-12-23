@@ -76,6 +76,8 @@ export interface PayPage {
   locale: string;
   /** What is owed, as shown to the shopper. */
   shown: string;
+  /** The same as a figure: some providers want it before their button exists. */
+  due?: { amount: number; currency: string } | undefined;
   /** Where the provider sends the shopper back to: the order's page. */
   returnUrl: string;
   /** What the order already says, for the provider's own checks. */

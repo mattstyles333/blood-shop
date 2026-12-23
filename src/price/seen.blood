@@ -1,0 +1,75 @@
+/// What everyone could buy a variant for, over time, and the lowest price before a reduction.
+namespace price
+
+/// One stretch of one variant's price; times in microseconds since 1970.
+@derive(std.Json)
+pub struct SeenRow {
+    pub market_id: str,
+    pub currency: str,
+    pub variant_id: str,
+    pub product_id: str,
+    pub starts_us: i64,
+    pub ends_us: Option<i64>,
+    /// None while it cannot be bought.
+    pub amount: Option<i64>,
+    /// A former price stood beside it.
+    pub reduced: bool,
+}
+
+/// Adds a stretch, or lengthens the last one of the same variant when it only goes on. Stretches
+/// of one variant come in the order of time.
+pub fn add_seen(mut held: Vec<SeenRow>, row: SeenRow) {
+    let i = held.len()
+    while i > 0u64 {
+        i -= 1u64
+        if held[i].variant_id != row.variant_id || held[i].currency != row.currency || held[i].market_id != row.market_id { continue }
+        if held[i].amount == row.amount && held[i].reduced == row.reduced && held[i].ends_us == .Some(row.starts_us) {
+            held[i].ends_us = row.ends_us
+            return
+        }
+        break
+    }
+    held.push(row.clone())
+}
+
+/// One stretch of history as it is read.
+pub struct Past {
+    pub since: i64,
+    pub until: Option<i64>,
+    pub amount: Option<i64>,
+    pub reduced: bool,
+}
+
+priv const THIRTY_DAYS: i64 = 2592000000000
+/// A history that begins this soon after its variant was made misses nothing.
+priv const FROM_THE_START: i64 = 3600000000
+
+/// The lowest price of the 30 days before the present reduction began. The reduction began when a
+/// former price first stood beside a price and has not stopped since, so a deeper cut does not
+/// start the 30 days again. None, never a guess, when `shown` is not the reduced price on record,
+/// when the history does not reach back over the 30 days, or when nothing was for sale in them.
+/// `rows` are one variant's, oldest first; `born` is when the variant was made.
+pub fn lowest_before(rows: Vec<Past>, shown: i64, born: i64, now: i64) -> Option<i64> {
+    let at: u64 = 0u64
+    let found = false
+    for i in 0u64..rows.len() {
+        if rows[i].since > now { break }
+        if rows[i].until is .Some(until) && until <= now { continue }
+        at = i
+        found = true
+    }
+    if !found || !rows[at].reduced || rows[at].amount != .Some(shown) { return .None }
+    while at > 0u64 && rows[at - 1u64].reduced && rows[at - 1u64].amount.is_some() && rows[at - 1u64].until == .Some(rows[at].since) {
+        at -= 1u64
+    }
+    let floor = rows[at].since - THIRTY_DAYS
+    if rows[0u64].since > floor && rows[0u64].since > born + FROM_THE_START { return .None }
+    let best: Option<i64> = .None
+    for i in 0u64..at {
+        if rows[i].until is .Some(until) && until <= floor { continue }
+        let .Some(amount) = rows[i].amount else { continue }
+        if best is .Some(b) && b <= amount { continue }
+        best = .Some(amount)
+    }
+    best
+}

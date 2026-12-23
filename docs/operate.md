@@ -385,7 +385,7 @@ doctor <store>` reads the file at each of the storefront's addresses and says wh
 it. Revolut's sandbox has no Apple Pay.
 
 The adapter has been run only against a stand-in written from Revolut's documentation
-(`examples/revolut-stand-in`), and nothing at all has run Revolut's script. Work through this list
+(`examples/payment-stand-in`), and nothing at all has run Revolut's script. Work through this list
 with a sandbox account before going live, and the last five with a live one:
 
 - [ ] A card payment is paid: the shopper is sent back and the order reads paid.
@@ -407,6 +407,45 @@ with a sandbox account before going live, and the last five with a live one:
 - [ ] The shopper's bank statement shows a name they know.
 - [ ] A real payment of a small amount, and its refund, arrive in the bank account.
 
+
+## Stripe
+
+Cards on Stripe's own checkout page and, with a publishable key, Apple Pay, Google Pay, Link and
+card fields in your page. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and
+`PAYMENTS_MODE=sandbox` (test keys) or `live` (live keys). In the Stripe dashboard add a webhook
+with the address `https://<your address>/v1/webhooks/stripe` and the events
+`payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed`,
+`payment_intent.canceled`, `checkout.session.completed`, `checkout.session.expired`,
+`refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated` and
+`charge.dispute.closed`. With `REVOLUT_SECRET_KEY` set as well, new payments go to Revolut.
+
+**Amounts** go as Stripe counts them and are never rounded. Stripe is not offered below its
+smallest charge for the currency (30p, 50 US or euro cents), in BHD, JOD, KWD, OMR or TND for a
+sum whose last decimal is not 0, or in IQD and LYD at all. A charge that Stripe converts must also
+reach the smallest of your account's currency. Store credit leaves either nothing to pay or at least
+the same smallest charge of the currency, whoever takes the card.
+
+**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them. The server has Stripe's adapter
+at `/pay-stripe.js`, but **neither `cart.js` nor the hosted checkout loads it yet:** leave the key
+unset until they do.
+
+**Apple Pay and Google Pay** need each site that shows the button registered with Stripe:
+`bloodshop payments register-domain <host>`. `bloodshop doctor <store>` says which sites Stripe
+does not show as active. No file is needed.
+
+**Disputes** are marked and announced as for Revolut; answer them in the Stripe dashboard.
+
+The adapter has been run only against a stand-in written from Stripe's documentation
+(`examples/payment-stand-in`). Work through this with test keys before going live:
+
+- [ ] A card payment is paid on Stripe's page: the shopper is sent back and the order reads paid.
+- [ ] A declined test card, then a good one on the same page: one paid payment.
+- [ ] The webhook arrives and is answered 204.
+- [ ] An order left unpaid past its due time can no longer be paid on the Stripe page.
+- [ ] A part refund, then the rest; then a test card whose refund fails afterwards.
+- [ ] A test card that opens a dispute marks the payment.
+- [ ] A payment in a zero-decimal currency (JPY) takes the right amount.
+- [ ] With a live key, a real phone: Apple Pay on a registered domain.
 ## Private data
 
 Shoppers' files and private answers are purged when their time is up (`docs/kit.md`). Nothing runs
@@ -495,7 +534,10 @@ The server:
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
-| `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut") |
+| `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut" and "Stripe") |
+| `STRIPE_SECRET_KEY` | | your Stripe secret or restricted key; `sandbox` takes only a test key, `live` only a live one |
+| `STRIPE_PUBLISHABLE_KEY` | | your Stripe publishable key; with it wallets and card fields are offered |
+| `STRIPE_WEBHOOK_SECRET` | | the signing secret of your Stripe webhook; without it every webhook is refused |
 | `REVOLUT_SECRET_KEY` | | your Revolut Merchant API secret key |
 | `REVOLUT_PUBLIC_KEY` | | your Revolut Merchant API public key; with it wallets and card fields are offered |
 | `REVOLUT_APPLE_PAY_FILE` | | the text of Apple Pay's domain file (see "Revolut") |

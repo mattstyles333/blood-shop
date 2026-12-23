@@ -202,6 +202,13 @@ fn listed(values: Vec<str>) -> str { "[${std.text.join(values.clone(), ",")}]" }
 fn answer(d: Desk, form: Vec<(str, str)>, files: Vec<Upload>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let line: str = value(form, "line")
     let .Some(o) = order_now(d) else { return gone() }
+    // The shopper's own parcel is told on its own, not with answers.
+    if sent(form, "tracking.tracking_number") {
+        let body: str = object([("line", text(line)), ("tracking", object(members_of(form, "tracking")))])
+        let reply = call(d, "orders.answer", [("id", d.v.order_id.clone())], body, .None)
+        if ok(reply) { return to_order(d) }
+        return order(d, refused_with(reply, form), reply.status)?
+    }
     let answers: Vec<(str, str)> = []
     for (step, members, values) in answers_of(form) {
         let raw: str = if !members.is_empty() {
@@ -289,9 +296,60 @@ fn ask_quote(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operat
     if !note.is_empty() { body.push(("note", text(note))) }
     let reply = call(d, "carts.request_quote", on_cart(d), object(body), .None)
     let .Some(made) = read<cart.types.QuoteCreated>(reply) else { return checkout(d, "pay", form, refusal(reply), reply.status)? }
-    let .Some(at) = site(d)? else { return gone() }
-    let view = cart.view.QuoteView { quote: made.quote.clone(), quote_url: base_path(d.v.storefront_id) }
-    Reply { html: cart.view.quote_page(cart.words.Lang.of(made.quote.locale), at, view) }
+    redirect("${base_path(d.v.storefront_id)}/order?quote=${made.quote.id}")
+}
+
+@derive(std.Json)
+priv struct Again {
+    cart: cart.types.Cart,
+}
+
+/// Puts an earlier order's goods into a new cart and goes on with that one.
+fn reorder(d: Desk) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, "orders.reorder", [("id", d.v.order_id.clone())], "", .None)
+    let .Some(made) = read<Again>(reply) else { return order(d, refusal(reply), reply.status)? }
+    keep_new_cart(d.v, made.cart.id)?
+    redirect("${base_path(d.v.storefront_id)}/cart")
+}
+
+/// An operation on the approval of this cart, then the pay step again.
+fn approval(d: Desk, operation: str, body: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, operation, on_cart(d), body, .None)
+    if ok(reply) { return here(d, "pay") }
+    checkout(d, "pay", [], refusal(reply), reply.status)?
+}
+
+fn said(form: Vec<(str, str)>, name: str, member: str) -> str {
+    let v: str = value(form, name).trim().clone()
+    if v.is_empty() { "{}" } else { object([(member.clone(), text(v))]) }
+}
+
+/// Goes on with a cart that was sent for approval: only one `me.approvals` lists for this shopper.
+fn open_approval(d: Desk, cart_id: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    for r in requests(d) {
+        if r.cart_id != cart_id { continue }
+        keep_new_cart(d.v, cart_id)?
+        return here(d, "pay")
+    }
+    redirect(base_path(d.v.storefront_id))
+}
+
+/// Accepts the quote the form names: the order is placed at the offered prices.
+fn accept_quote(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let id: str = value(form, "quote")
+    let body: Vec<(str, str)> = []
+    if number(value(form, "expected_total")) is .Some(n) { body.push(("expected_total", "$n")) }
+    let method: str = value(form, "payment_method")
+    if !method.is_empty() { body.push(("payment_method", text(method))) }
+    let reply = call(for_quote(d, id)?, "quotes.accept", [("id", id.clone())], object(body), .None)
+    if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
+    quote(d, id, refusal(reply), reply.status)?
+}
+
+fn decline_quote(d: Desk, id: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(for_quote(d, id)?, "quotes.decline", [("id", id.clone())], "", .None)
+    if ok(reply) { return redirect("${base_path(d.v.storefront_id)}/order?quote=$id") }
+    quote(d, id, refusal(reply), reply.status)?
 }
 
 /// Back to the basket from an order that waits for payment.
@@ -303,6 +361,40 @@ fn reopen(d: Desk, step: str) -> Reply needs { sql.Db, kit.Operations } fails { 
     }
     if step == "cart" || step.is_empty() { return redirect("${base_path(d.v.storefront_id)}/cart") }
     here(d, step)
+}
+
+/// What `pay.js` posts: the members of its JSON `body` after `members`, which it cannot know.
+priv fn joined(members: Vec<(str, str)>, body: str) -> str {
+    let head: str = object(members)
+    let bytes: [u8] = body
+    if bytes.len < 3u64 || !body.starts_with("{") { return head }
+    let open: [u8] = head
+    let kept: str = (std.bytes.to_str(open[0u64..open.len - 1u64]) ?? "").clone()
+    let rest: str = (std.bytes.to_str(bytes[1u64..bytes.len]) ?? "").clone()
+    "$kept,$rest"
+}
+
+priv fn json_of(reply: kit.Reply) -> Reply {
+    Reply { status: reply.status, html: (std.bytes.to_str(reply.body) ?? "{}").clone() }
+}
+
+/// A wallet's sheet asks what delivery and total are.
+priv fn express_quote(d: Desk, form: Vec<(str, str)>) -> Reply needs { kit.Operations } {
+    let body: str = value(form, "body")
+    let members: Vec<(str, str)> = [("cart", text(d.v.cart_id))]
+    if !body.contains("\"country\"") {
+        if cart_now(d) is .Some(c) { members.push(("country", text(address_view(d, c, [], cart.view.Refusal {}).country))) }
+    }
+    json_of(call(d, "carts.express_quote", [], joined(members, body), .None))
+}
+
+/// The shopper authorised in the sheet: `carts.checkout` with `express`.
+priv fn express_pay(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let version: i64 = match cart_now(d) { .Some(c) => c.version, .None => 0i64 }
+    let sent_body: str = joined([("version", "$version"), ("return_url", return_to(d, public_url))], value(form, "body"))
+    let reply = call(d, "carts.checkout", on_cart(d), sent_body, .Some(once(d.secret, d.v, sent_body)?))
+    if read<cart.types.OrderReply>(reply) is .Some(done) { keep_order(d.v, done.order.id)? }
+    json_of(reply)
 }
 
 /// Runs a posted form of `page`.
@@ -317,12 +409,21 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "carts.update_line" => line(d, form)?,
         "carts.reopen" => reopen(d, step)?,
         "carts.checkout" => pay_cart(d, form, public_url)?,
+        "carts.express_quote" => express_quote(d, form),
+        "express.checkout" => express_pay(d, form, public_url)?,
         "auth.request_code" => send_code(d, value(form, "email").trim().clone())?,
         "auth.sign_in" => sign_in(d, form)?,
         "orders.pay" => pay_order(d, form, public_url)?,
         "orders.answer" => answer(d, form, files)?,
         "carts.request_quote" => ask_quote(d, form)?,
         "orders.get" => to_order(d),
+        "orders.reorder" => reorder(d)?,
+        "carts.request_approval" => approval(d, "carts.request_approval", said(form, "approval_note", "note"))?,
+        "carts.withdraw_approval" => approval(d, "carts.withdraw_approval", "")?,
+        "carts.decline_approval" => approval(d, "carts.decline_approval", said(form, "message", "message"))?,
+        "me.approvals" => open_approval(d, value(form, "cart"))?,
+        "quotes.accept" => accept_quote(d, form)?,
+        "quotes.decline" => decline_quote(d, value(form, "quote"))?,
         _ => redirect(base),
     }
 }

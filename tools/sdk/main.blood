@@ -1,0 +1,41 @@
+/// Writes the TypeScript SDK from the OpenAPI document of the server:
+///   blood run tools.sdk.main -- <openapi.json> [--check]
+/// Nothing here knows any domain: everything comes from the document.
+namespace tools.sdk
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        tools.Fault { message } => {
+            std.sys.Stdio.eprintln(message)
+            1u8
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("the OpenAPI document is not JSON")
+            1u8
+        },
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { tools.Fault, std.json.Bad } {
+    let args = tools.args()
+    if args.is_empty() { fail tools.Fault { message: "usage: blood run tools.sdk.main -- <openapi.json> [--check]" } }
+    let check: bool = args.contains("--check")
+    let doc = tools.json.parse(tools.read(args[0u64])?)?
+    let problems = check_document(doc, tools.read("src/kit/problem.blood")?)
+    let written = tools.json.write(doc, 1u64)
+    let files: Vec<(str, str)> = [
+        ("sdk/openapi.json", "$written\n"),
+        ("sdk/src/generated/types.ts", types_file(doc)?),
+        ("sdk/src/generated/operations.ts", operations_file(doc)?),
+    ]
+    for (name, text) in files {
+        if !tools.keep(name, text, check)? { problems.push("$name does not match the code: run tools/generate.sh and commit it") }
+    }
+    if !problems.is_empty() {
+        std.sys.Stdio.eprintln(std.text.join(problems, "\n"))
+        return 1u8
+    }
+    0u8
+}

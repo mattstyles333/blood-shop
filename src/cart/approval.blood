@@ -1,0 +1,283 @@
+/// A company cart sent to an admin who may order it (contract section 20). The admin orders the
+/// buyer's cart with `carts.checkout` under their own limit.
+namespace cart
+
+/// What `carts.request_approval` takes.
+@derive(std.Json, kit.Shape)
+pub struct ApprovalRequest {
+    /// A sentence for the admin.
+    @kit.Shape(example: "Needed by Friday")
+    pub note: Option<str> = .None,
+}
+
+/// What `carts.decline_approval` takes.
+@derive(std.Json, kit.Shape)
+pub struct ApprovalDecline {
+    /// A sentence for the person who asked.
+    @kit.Shape(example: "Over this month's budget")
+    pub message: Option<str> = .None,
+}
+
+/// A request in `me.approvals`.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct ApprovalSummary {
+    @kit.Shape(example: "apr_06c3w8kqjz0000000000000000")
+    pub id: str,
+    /// Open it with `carts.get` while acting for the company.
+    @kit.Shape(example: "cart_06c3w8kqjz0000000000000000")
+    pub cart_id: str,
+    /// `requested`, `placed`, `declined` or `withdrawn`.
+    @kit.Shape(example: "requested")
+    pub status: str,
+    /// Who asked.
+    @kit.Shape(example: "Sam Buyer")
+    pub requested_by: str,
+    pub note: Option<str>,
+    /// What the admin said when declining.
+    pub message: Option<str>,
+    /// Whether the cart changed since it was asked.
+    pub changed: bool,
+    /// Units in the cart when asked.
+    pub items: i64,
+    /// The cart's total when asked, in minor units.
+    pub total: i64,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub order_id: Option<str>,
+    @kit.Shape(example: "2027-01-15T09:30:00+00:00")
+    pub created_at: str,
+    pub decided_at: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct Asked {
+    id: str,
+    requested_by: str,
+    cart_version: i64,
+    note: Option<str>,
+}
+
+priv fn pending(store: str, cart: str) -> Option<Asked> needs { sql.Db } fails { sql.Error } {
+    sql"select id, requested_by, cart_version, note from cart_approval
+        where store_id = $store and cart_id = $cart and status = 'requested'".query_opt<Asked>()?
+}
+
+priv fn sentence(sent: Option<str>, field: str) -> Option<str> fails { http.Answered } {
+    let .Some(t) = sent else { return .None }
+    let text: str = t.trim().clone()
+    if text.len() > 1000u64 { fail kit.invalid([kit.field_error(field, "too_long", "Use at most 1000 characters.")]) }
+    if text.len() == 0u64 { return .None }
+    .Some(text)
+}
+
+/// An order of the cart that waits for its payment settles the request when it is paid: nothing
+/// about the request changes meanwhile.
+priv fn not_being_paid(store: str, cart: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let waiting = try {
+        sql"select id from orders where store_id = $store and cart_id = $cart and status = 'pending_payment' limit 1".scalar_opt<str>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    if waiting is .Some(_) { fail kit.refuse("conflict", "An order of this cart is waiting for its payment.") }
+}
+
+/// The signed-in member acting for the cart's company, who may order for it.
+priv fn member_of(head: HeadRow) -> (str, str, kit.Role) needs { kit.Ctx } fails { http.Answered } {
+    let who = kit.need_customer()?
+    let .Some(company) = head.company_id else { fail kit.refuse("conflict", "Only a company's cart is sent for approval.") }
+    let .Some(m) = kit.Ctx.caller().company else { fail kit.refuse("forbidden", "Choose the company with me.select_company first.") }
+    if m.company_id != company { fail kit.refuse("forbidden", "Act for the cart's company first.") }
+    if m.role is kit.Role.Viewer { fail kit.refuse("forbidden", "A viewer of the company cannot change this.") }
+    (who, company.clone(), m.role)
+}
+
+priv fn mail_about(store: str, kind: mail.Kind, approval: str, to: str, head: HeadRow) needs { sql.Db } fails { sql.Error } {
+    let _ = mail.queue(store, mail.Notice {
+        kind: kind.clone(), to: to.clone(), locale: head.locale.clone(), storefront_id: .Some(head.storefront_id.clone()),
+        subject_id: approval.clone(),
+    })?
+}
+
+pub fn request_approval(id: str, head: HeadRow, input: ApprovalRequest) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    need_writable(head, .None)?
+    let (who, company_id, _) = member_of(head)?
+    not_being_paid(store, id)?
+    let note = sentence(input.note, "note")?
+    let view = cart_view(load(id, head, false)?)
+    if view.lines.len() == 0u64 { fail kit.refuse("conflict", "The cart is empty.") }
+    let .Some(total) = view.totals.total else { fail kit.refuse("conflict", "This cart has no total yet.") }
+    try {
+        let before: str = match pending(store, id)? {
+            .Some(found) => {
+                if found.requested_by != who { fail kit.refuse("conflict", "Another member has already sent this cart for approval.") }
+                if found.cart_version == head.version && found.note == note { return }
+                found.id.clone()
+            },
+            .None => "",
+        }
+        let admins = company.approvers(store, company_id, total.amount, head.currency, who)?
+        if admins.len() == 0u64 {
+            fail kit.refuse("conflict", "No admin of the company has room in their own limit for this order.")
+        }
+        let _ = sql"update cart_approval set status = 'withdrawn', decided_at = now() where store_id = $store and id = $before".exec()?
+        let made = sql"insert into cart_approval (store_id, cart_id, company_id, requested_by, note, cart_version, total, currency, items)
+            values ($store, $id, $company_id, $who, $note, ${head.version}, ${total.amount}, ${head.currency},
+                (select coalesce(sum(quantity), 0)::bigint from cart_line where store_id = $store and cart_id = $id)) returning id".scalar<str>()?
+        for admin in admins { mail_about(store, mail.Kind.ApprovalAsked, made, admin.email, head)? }
+        let _ = sql"update cart set expires_at = now() + interval '30 days' where store_id = $store and id = $id".exec()?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub fn withdraw_approval(id: str, head: HeadRow) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let (who, _, _) = member_of(head)?
+    not_being_paid(store, id)?
+    try {
+        let .Some(found) = pending(store, id)? else { return }
+        if found.requested_by != who { fail kit.refuse("forbidden", "Only the person who asked takes a request back.") }
+        let _ = sql"update cart_approval set status = 'withdrawn', decided_at = now() where store_id = $store and id = ${found.id}".exec()?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub fn decline_approval(id: str, head: HeadRow, input: ApprovalDecline) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let (who, company_id, role) = member_of(head)?
+    not_being_paid(store, id)?
+    if !(role is kit.Role.Admin) { fail kit.refuse("forbidden", "Only an admin of the company declines a request.") }
+    let message = sentence(input.message, "message")?
+    try {
+        let .Some(found) = pending(store, id)? else { fail kit.refuse("conflict", "Nobody is waiting for an answer about this cart.") }
+        let _ = sql"update cart_approval set status = 'declined', decided_by = $who, message = $message, decided_at = now()
+            where store_id = $store and id = ${found.id}".exec()?
+        let to = sql"select c.email::text from customer c join company_member m on m.store_id = c.store_id and m.customer_id = c.id
+                and m.company_id = $company_id and m.role <> 'viewer'
+            where c.store_id = $store and c.id = ${found.requested_by} and c.status = 'active'".scalar_opt<str>()?
+        if to is .Some(email) { mail_about(store, mail.Kind.ApprovalDeclined, found.id, email, head)? }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Checkout calls it with the order it has just written: who is ordering the cart that waits.
+pub fn note_approver(store: str, cart_id: str, order: str, who: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_approval set order_id = $order, decided_by = $who
+        where store_id = $store and cart_id = $cart_id and status = 'requested'".exec()?
+}
+
+@derive(sql.Row)
+priv struct Done {
+    id: str,
+    status: str,
+    requested_by: str,
+}
+
+/// The order is placed: its request is answered. A requester who ordered it themself, or an order
+/// nobody signed in placed, only closes the request.
+pub fn close_approval(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let done = sql"update cart_approval set decided_at = now(),
+            -- Only another who is an admin of the company approves.
+            status = case when decided_by <> requested_by and exists (select 1 from company_member m
+                    where m.store_id = cart_approval.store_id and m.company_id = cart_approval.company_id
+                        and m.customer_id = cart_approval.decided_by and m.role = 'admin')
+                then 'placed' else 'withdrawn' end
+        where store_id = $store and order_id = $order and status = 'requested'
+        returning id, status, requested_by".query_opt<Done>()?
+    let .Some(d) = done else { return }
+    if d.status != "placed" { return }
+    let _ = sql"insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
+        select o.store_id, o.storefront_id, ${mail.kind_name(mail.Kind.ApprovalPlaced)}, c.email, o.locale,
+            ${mail.subject_name(mail.Subject.CartApproval)}, ${d.id}
+        from orders o join customer c on c.store_id = o.store_id and c.id = ${d.requested_by} and c.status = 'active'
+            join company_member m on m.store_id = o.store_id and m.company_id = o.company_id and m.customer_id = c.id
+                and m.role <> 'viewer'
+        where o.store_id = $store and o.id = $order".exec()?
+}
+
+@derive(sql.Row)
+priv struct BothRow {
+    asked: str,
+    placed: str,
+}
+
+/// Who asked for and who placed an order that was approved.
+pub fn approval_people(store: str, order: str) -> Option<(str, str)> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select coalesce(nullif(btrim(concat_ws(' ', r.first_name, r.last_name)), ''), r.email::text, '') as asked,
+            coalesce(nullif(btrim(concat_ws(' ', p.first_name, p.last_name)), ''), p.email::text, '') as placed
+        from cart_approval a
+        join customer r on r.store_id = a.store_id and r.id = a.requested_by
+        join customer p on p.store_id = a.store_id and p.id = a.decided_by
+        where a.store_id = $store and a.order_id = $order and a.status = 'placed'".query_opt<BothRow>()?
+    let .Some(b) = found else { return .None }
+    .Some((b.asked.clone(), b.placed.clone()))
+}
+
+@derive(sql.Row)
+priv struct LatestRow {
+    status: str,
+    note: Option<str>,
+    message: Option<str>,
+    cart_version: i64,
+    person: str,
+}
+
+/// `cart.approval`: the last request of this cart.
+pub fn approval_of(store: str, cart_id: str, version: i64) -> Option<cart.types.CartApproval> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select a.status, a.note, a.message, a.cart_version, 
+            coalesce(nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email::text, '') as person
+        from cart_approval a join customer c on c.store_id = a.store_id and c.id = a.requested_by
+        where a.store_id = $store and a.cart_id = $cart_id order by a.id desc limit 1".query_opt<LatestRow>()?
+    let .Some(r) = found else { return .None }
+    .Some(cart.types.CartApproval {
+        status: r.status.clone(),
+        note: r.note.clone(),
+        message: r.message.clone(),
+        requested_by: r.person.clone(),
+        changed: r.status == "requested" && r.cart_version != version,
+    })
+}
+
+/// `me.approvals`: an admin acting for a company sees its requests, anyone else their own.
+pub fn my_approvals(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ApprovalSummary> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let who = kit.need_customer()?
+    let size = kit.page_limit(limit)
+    let after = kit.cursor_key(cursor)?
+    let wanted: str = (status ?? "").clone()
+    if wanted != "" && wanted != "requested" && wanted != "placed" && wanted != "declined" && wanted != "withdrawn" {
+        fail kit.invalid([kit.field_error("status", "invalid", "requested, placed, declined or withdrawn.")])
+    }
+    let acting: str = ""
+    let admin = false
+    if kit.Ctx.caller().company is .Some(m) {
+        acting = m.company_id.clone()
+        admin = m.role is kit.Role.Admin
+    }
+    let zone = kit.Ctx.zone()
+    let take: i64 = (size + 1u64).to_i64()
+    try {
+        let rows = sql"select a.id, a.cart_id, a.status,
+                coalesce(nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email::text, '') as requested_by,
+                a.note, a.message, (a.status = 'requested' and k.version <> a.cart_version) as changed,
+                a.items,
+                a.total, a.currency, a.order_id, shop_time(a.created_at, ${zone}) as created_at, shop_time(a.decided_at, ${zone}) as decided_at
+            from cart_approval a
+            join cart k on k.store_id = a.store_id and k.id = a.cart_id
+            join customer c on c.store_id = a.store_id and c.id = a.requested_by
+            join company_member me on me.store_id = a.store_id and me.company_id = a.company_id and me.customer_id = $who
+            where a.store_id = $store and ($acting = '' or a.company_id = $acting)
+                and (($admin and a.company_id = $acting) or a.requested_by = $who)
+                and ($wanted = '' or a.status = $wanted) and ($after = '' or a.id < $after)
+            order by a.id desc limit $take".query_as<ApprovalSummary>()?
+        kit.page(move rows, size, |a: ApprovalSummary| a.id.clone())
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}

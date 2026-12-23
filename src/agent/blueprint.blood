@@ -39,7 +39,7 @@ priv fn step(mut steps: Vec<BlueprintStep>, served: Vec<Served>, operation: str,
     }
 }
 
-pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
+pub fn blueprint(facts: Facts, served: Vec<Served>, parts: Parts) -> Blueprint {
     let can = capabilities(facts, served)
     let kind = shop_kind(facts)
     let pages: Vec<BlueprintPage> = []
@@ -61,6 +61,9 @@ pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
     let trades: bool = facts.store.storefront.kind != "retail"
     if trades && can.contains("companies") {
         page(mut pages, served, "company", "/account/company", "A business account, its people and terms", ["me.company", "companies.apply", "me.select_company", "me.add_member", "", ""], ["waiting for approval", "more than one company", "", ""], ["", "", "", ""])
+    }
+    if trades && can.contains("companies") {
+        page(mut pages, served, "trade-orders", "/account/orders", "Find orders, see what waits for approval and repeat an order", ["me.orders", "me.approvals", "me.quotes", "orders.reorder", "", ""], ["nothing found", "nothing waiting", "", ""], ["Orders show the job reference and PO number", "A repeated basket asks again about lines with check", "", ""])
     }
     if trades && can.contains("quotes") {
         page(mut pages, served, "quote", "/quotes/{id}", "Read and accept a quote", ["quotes.get", "quotes.accept", "quotes.decline", "", "", ""], ["waiting", "offered", "expired", ""], ["", "", "", ""])
@@ -91,5 +94,9 @@ pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
     for must in every_page(served) { checks.push(must.clone()) }
     if facts.store.locales.len() > 1u64 { checks.push("A language switch on every page: the shop has more than one language") }
     if facts.store.markets.len() > 1u64 { checks.push("The first market comes from the region of the browser's language, else the default, with a visible switch") }
-    Blueprint { store: facts.store.name.clone(), kind, capabilities: can, pages, flows, checks }
+    checks.push("`price.per_unit.display` beside every price that has it")
+    let law = false
+    for market in facts.store.markets { if market.show_lowest_price { law = true } }
+    if law { checks.push("`price.price_label` beside every struck-through price, where the market's `show_lowest_price` is true") }
+    Blueprint { store: facts.store.name.clone(), kind, parts: ready_parts(parts, served), capabilities: can, pages, flows, checks }
 }

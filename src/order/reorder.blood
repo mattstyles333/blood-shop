@@ -1,5 +1,6 @@
 /// Ordering an earlier order again: a new cart with what can still be bought. Private answers are
-/// not copied; a step that may be answered later is left to be.
+/// copied only for the person or company the order belongs to, signed in; each is then marked to
+/// be asked about again. For anyone else a step that may be answered later is left to be.
 namespace order
 
 /// A line of the order that is not in the new cart.
@@ -13,6 +14,9 @@ pub struct SkippedLine {
     pub code: str,
     @kit.Shape(example: "Nothing with this can be bought here.")
     pub message: str,
+    /// To buy it anew: its variant and the choices it had, private ones left out.
+    pub variant: Option<str> = .None,
+    pub answers: Option<kit.Json> = .None,
 }
 
 /// The new cart and what did not go into it.
@@ -41,50 +45,64 @@ priv fn old_lines(store: str, order: str) -> Vec<OldLine> needs { sql.Db } fails
         where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<OldLine>()?
 }
 
-/// The public answers, with `defer` for each private one the order holds.
-priv fn answers_again(line: str, public: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+/// The public answers, then each private one the order holds: itself for its owner (`mine`),
+/// else `defer`. File IDs are those of the new cart's copies.
+priv fn answers_again(line: str, public: str, mine: bool, copied: Vec<(str, str)>) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let members: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(public)? } catch { _ => fail sql.Error.Decode }
     let out: Vec<str> = []
-    members.for_each { key, value => out.push("${std.json.encode(key)}:${value.text}") }
+    members.for_each { key, value => out.push("${std.json.encode(key)}:${files.swap_ids(value.text, copied)}") }
     for held in files.read_answers(files.Line.Order(line.clone()))? {
-        if !members.contains_str(held.field) { out.push("${std.json.encode(held.field)}:{\"defer\":true}") }
+        if members.contains_str(held.field) { continue }
+        let value: str = if mine && held.value.text != "null" { files.swap_ids(held.value.text, copied) } else { "{\"defer\":true}" }
+        out.push("${std.json.encode(held.field)}:$value")
     }
     if out.len() == 0u64 { return "" }
     let joined: str = std.text.join(out, ",")
     "{$joined}"
 }
 
-/// The body of `orders.reorder`. `made` is the cart of the first call, when this is a repeat.
-pub fn reorder_into_cart(order: str, market: str, locale: str, made: Option<str>) -> (str, Vec<SkippedLine>) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+/// The body of `orders.reorder`. `made` is the cart of the first call, when this is a repeat;
+/// `mine` says the caller is whom the order belongs to, and the new cart theirs.
+pub fn reorder_into_cart(order: str, market: str, locale: str, made: Option<str>, mine: bool) -> (str, Vec<SkippedLine>) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
+    let id: str = match made {
+        .Some(id) => id.clone(),
+        .None => cart.create(cart.CartCreate { market: .Some(market.clone()), locale: .Some(locale.clone()) })?,
+    }
+    let copied: Vec<(str, str)> = []
+    if mine { copied = files.copy_from_order(order, id)? }
     let skipped: Vec<SkippedLine> = []
     let inputs: Vec<cart.CartLineInput> = []
-    let ids: Vec<str> = []
-    let titles: Vec<str> = []
+    let again: Vec<SkippedLine> = []
     try {
         for l in old_lines(store, order)? {
             let .Some(variant) = l.variant_id else {
                 skipped.push(SkippedLine { line_id: l.id.clone(), title: l.title.clone(), code: "custom_line", message: "Only the shop can add this line again." })
                 continue
             }
-            let answers: str = answers_again(l.id.clone(), l.public.clone())?
+            let answers: str = answers_again(l.id.clone(), l.public.clone(), mine, copied)?
             inputs.push(cart.CartLineInput {
                 variant: .Some(variant.clone()), quantity: l.quantity,
                 answers: if answers.len() == 0u64 { .None } else { .Some(kit.json(answers)) },
             })
-            ids.push(l.id.clone())
-            titles.push(l.title.clone())
+            again.push(SkippedLine {
+                line_id: l.id.clone(), title: l.title.clone(), code: "", message: "", variant: .Some(variant.clone()),
+                answers: if l.public == "{}" { .None } else { .Some(kit.json(files.swap_ids(l.public, copied))) },
+            })
         }
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
     }
-    let id: str = match made {
-        .Some(id) => id.clone(),
-        .None => cart.create(cart.CartCreate { market: .Some(market.clone()), locale: .Some(locale.clone()) })?,
-    }
     for u in cart.refill(id, inputs, made is .None)? {
-        skipped.push(SkippedLine { line_id: ids[u.at].clone(), title: titles[u.at].clone(), code: u.code.clone(), message: u.message.clone() })
+        let was = again[u.at].clone()
+        skipped.push(SkippedLine {
+            line_id: was.line_id.clone(), title: was.title.clone(), code: u.code.clone(), message: u.message.clone(),
+            variant: was.variant.clone(), answers: was.answers.clone(),
+        })
+    }
+    if mine && made is .None {
+        try { cart.mark_check(store, id)? } catch { e => fail kit.db_error(e) }
     }
     (id, skipped)
 }
