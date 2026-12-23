@@ -624,6 +624,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 },
                 .None => .None,
             }
+            // Delivery nobody has priced yet: staff confirm the order before anything is paid.
+            if o.selected && o.amount is .None && !f.hidden { on_request = true }
             options.push(cart.types.ShippingOption {
                 code: o.code.clone(),
                 name,
@@ -668,7 +670,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 },
                 .None => .None,
             }
-            discounts.push(cart.types.Discount {
+            let said = cart.types.Discount {
                 code: d.code.clone(),
                 title: (d.title ?? (d.code ?? "")).clone(),
                 source: source_of(f.codes, d.code),
@@ -677,7 +679,11 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 min_subtotal: ink.of(least),
                 missing: ink.of(d.missing),
                 kept,
-            })
+            }
+            let name: str = said.code.clone() ?? said.title.clone()
+            let why: str = cart.view.reason(cart.words.Lang.of(locale), said.clone(), reason_of(d.reason))
+            said.message = .Some("$name $why")
+            discounts.push(said)
         }
 
         if !f.hidden {
@@ -741,6 +747,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     } else {
         .None
     }
+    let setup: Vec<cart.types.PaymentSetup> = payment.setups(methods)
     let pricing: Option<cart.types.Pricing> = if f.with_pricing {
         let ladders: Map<str, Vec<cart.types.PricingTier>> = Map.new()
         for line in f.lines {
@@ -792,6 +799,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         discounts,
         shipping_options: options,
         payment_methods: methods,
+        payment_setup: setup,
         blockers,
         ready,
         expires_at: head.expires_at.clone(),

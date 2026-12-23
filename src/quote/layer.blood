@@ -207,18 +207,14 @@ priv fn offer(row: QuoteRow, input: QuoteOffer) needs { sql.Db, sql.pg.Pg, kit.C
             if held.id == line.id { known = true }
         }
         if !known { faults.push(kit.field_error("lines[$i].id", "unknown", "The quote has no line with this ID.")) }
-        if line.unit_amount < 0 || line.unit_amount > 1000000000000 { faults.push(kit.field_error("lines[$i].unit_amount", "invalid", "Give minor units, 0 or more.")) }
-        if line.line_charge_amount < 0 || line.line_charge_amount > 1000000000000 { faults.push(kit.field_error("lines[$i].line_charge_amount", "invalid", "Give minor units, 0 or more.")) }
+        if (line.unit_amount ?? 0) < 0 || (line.unit_amount ?? 0) > 1000000000000 { faults.push(kit.field_error("lines[$i].unit_amount", "invalid", "Give minor units, 0 or more.")) }
+        if (line.line_charge_amount ?? 0) < 0 || (line.line_charge_amount ?? 0) > 1000000000000 { faults.push(kit.field_error("lines[$i].line_charge_amount", "invalid", "Give minor units, 0 or more.")) }
     }
     let chosen: Vec<(str, i64, i64, Option<str>)> = []
     for held in facts.lines {
-        let given: Option<(i64, i64, Option<str>)> = .None
+        let given: Option<OfferLine> = .None
         for line in input.lines {
-            if line.id == held.id { given = .Some((line.unit_amount, line.line_charge_amount, line.note.clone())) }
-        }
-        if given is .Some((unit, charge, note)) {
-            chosen.push((held.id.clone(), unit, charge, note.clone()))
-            continue
+            if line.id == held.id { given = .Some(line.clone()) }
         }
         // The price of now: what was offered before, a fixed one, or the list's.
         let unit: Option<i64> = held.fixed_unit
@@ -228,8 +224,14 @@ priv fn offer(row: QuoteRow, input: QuoteOffer) needs { sql.Db, sql.pg.Pg, kit.C
             if unit is .None && !good.unpriced { unit = good.unit }
             if charge is .None { charge = good.line_charge }
         }
+        let note: Option<str> = .None
+        if given is .Some(g) {
+            if g.unit_amount is .Some(u) { unit = .Some(u) }
+            if g.line_charge_amount is .Some(c) { charge = .Some(c) }
+            note = g.note.clone()
+        }
         match unit {
-            .Some(u) => chosen.push((held.id.clone(), u, charge ?? 0, .None)),
+            .Some(u) => chosen.push((held.id.clone(), u, charge ?? 0, note.clone())),
             .None => faults.push(kit.field_error("lines", "required", "Line ${held.id} has no price: give its unit_amount.")),
         }
     }

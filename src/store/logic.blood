@@ -67,6 +67,22 @@ pub fn market_faults(code: str, input: MarketInput) -> Vec<engine.ProblemField> 
     faults
 }
 
+priv fn same_words_faults(mut faults: Vec<engine.ProblemField>, path: str, lists: Vec<Vec<str>>) {
+    for i in 0u64..lists.len() {
+        // Only the first faults are of use to whoever reads them.
+        if faults.len() >= 20u64 { return }
+        if lists[i].len() < 2u64 || lists[i].len() > 10u64 {
+            faults.push(kit.field_error("$path[$i]", "invalid", "A list holds 2 to 10 words."))
+        }
+        for w in lists[i] {
+            if w.len() == 0u64 || w.len() > 60u64 {
+                faults.push(kit.field_error("$path[$i]", "invalid", "A word or phrase holds 1 to 60 bytes."))
+                break
+            }
+        }
+    }
+}
+
 /// Every refused field of the store's settings.
 pub fn settings_faults(input: SettingsInput) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
@@ -92,5 +108,16 @@ pub fn settings_faults(input: SettingsInput) -> Vec<engine.ProblemField> {
     if input.private_on_delete != "keep" && input.private_on_delete != "erase" {
         faults.push(kit.field_error("private_on_delete", "invalid", "Use keep or erase."))
     }
+    same_words_faults(mut faults, "search.same_words", input.search.same_words)
+    let lists = input.search.same_words.len()
+    for i in 0u64..input.search.other_languages.len() {
+        let other = input.search.other_languages[i]
+        lists += other.same_words.len()
+        if text.canonical_locale(other.locale) is .None {
+            faults.push(kit.field_error("search.other_languages[$i].locale", "invalid", "Use a language tag such as fr."))
+        }
+        same_words_faults(mut faults, "search.other_languages[$i].same_words", other.same_words)
+    }
+    if lists > 200u64 { faults.push(kit.field_error("search.same_words", "too_many", "At most 200 lists, over all languages.")) }
     faults
 }

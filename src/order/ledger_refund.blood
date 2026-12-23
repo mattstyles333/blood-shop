@@ -58,8 +58,9 @@ priv fn unmarked_left(store: str, order: str, currency: str) -> i64 needs { sql.
 }
 
 /// Why goods never come from a late payment, and what to do instead.
-priv fn not_for_goods(late: str) -> str {
-    "Late payment $late is not for goods: keep it or send it back first, or `to: account` without `payment_id`."
+priv fn not_for_goods(late: str, to: str = "") -> str {
+    let instead: str = if to == "store_credit" || to == "account" { "leave `payment_id` out" } else { "`to: account` without `payment_id`" }
+    "Late payment $late is not for goods: keep it or send it back first, or $instead."
 }
 
 /// The late payments that still hold money, as a refusal names them, in one currency or with "" in
@@ -181,7 +182,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         let named = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
             and id = ${ask.payment_id} and late)".scalar<bool>()?
         if named {
-            let text = not_for_goods(ask.payment_id)
+            let text = not_for_goods(ask.payment_id, ask.to)
             fail kit.refuse("invalid_state", text)
         }
     }
@@ -286,7 +287,6 @@ pub fn flow_settle(store: str, order: str, refund: str) -> str needs { sql.Db } 
     let n = sql"update refund set status = 'done', leased_until = null
         where store_id = $store and order_id = $order and id = $refund and status = 'pending'".exec()?
     if n == 0 {
-        // d9a raises `refund.reversed` for "contradicts".
         return if refund_is(store, order, refund, "failed")? { "contradicts failed" } else { "already settled" }
     }
     let rows = sql"select r.amount, p.captured_currency as currency from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
@@ -307,7 +307,6 @@ pub fn flow_fail(store: str, order: str, refund: str) -> str needs { sql.Db, kit
     let n = sql"update refund set status = 'failed', leased_until = null
         where store_id = $store and order_id = $order and id = $refund and status = 'pending'".exec()?
     if n == 0 {
-        // d9a raises `refund.reversed` for this answer.
         return if refund_is(store, order, refund, "done")? { "contradicts done" } else { "already settled" }
     }
     // Not for a late payment's money: there the hold speaks.
