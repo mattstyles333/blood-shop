@@ -127,7 +127,7 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
                 for f in Provider.find(provider, store, go.id)? { seen = saw(seen, f) }
                 // A refused resend says nothing about the send before it, which may not be visible yet.
                 let otherwise: Said = if refused && claim.sent_age is .None { .Declined { error: .ProviderError } } else { .Unknown }
-                Asked { seen, otherwise }
+                Asked { seen, otherwise, by_id: .Some(true) }
             } catch {
                 _ => Asked { whole: false, by_id: .Some(false) },
             }
@@ -175,7 +175,9 @@ priv fn settle(store: str, payment_id: str, want: Want, claim: PaymentClaim, ask
     let took: str = ""
     let until: str = claim.until.clone()
     if targets.len() > 0u64 && until.len() == 0u64 {
-        match claim_payment(store, payment_id)? {
+        // A database that fails here must not throw away what was heard.
+        let claimed: Option<PaymentClaim> = try { claim_payment(store, payment_id)? } catch { _ => .None }
+        match claimed {
             .Some(fresh) => {
                 took = fresh.until.clone()
                 until = fresh.until.clone()
@@ -194,7 +196,8 @@ priv fn settle(store: str, payment_id: str, want: Want, claim: PaymentClaim, ask
     // With nothing stored and nothing captured, which one is ours is written down first.
     if want != .Close && targets.len() > 0u64 && ref.len() == 0u64 {
         if sort_out(ref, paid, seen).ours is .Some(i) && !(seen[i].said is Said.Captured { .. }) {
-            if keep_ref_claimed(store, payment_id, seen[i].ref, until)? {
+            let kept: bool = try { keep_ref_claimed(store, payment_id, seen[i].ref, until)? } catch { _ => false }
+            if kept {
                 ref = seen[i].ref.clone()
             } else {
                 targets = Vec.new()
@@ -260,7 +263,8 @@ priv fn tell(store: str, want: Want, payment_id: str, claim: PaymentClaim, store
         },
     }
     let ended: bool = report.said is Said.Closed || report.said is Said.Declined { .. } || report.said is Said.Expired
-    let told: Report = if want == .Close && ended && !asked.whole { unsure(payment_id, report.ref) } else { report }
+    // Not over while another order may still be paid, whoever hears it.
+    let told: Report = if ended && !asked.whole { unsure(payment_id, report.ref) } else { report }
     Report { others: sorted.others.clone(), ..told }
 }
 
