@@ -1,0 +1,43 @@
+/// What the shopper's page should do about a payment, and the sentence to show with it.
+namespace order
+
+pub fn next_step(p: cart.types.Payment) -> cart.types.PaymentNext {
+    match p.status {
+        cart.types.PaymentStatus.Paid => .Done,
+        cart.types.PaymentStatus.Authorised => .Done,
+        cart.types.PaymentStatus.Failed => .PayAgain,
+        cart.types.PaymentStatus.Cancelled => .PayAgain,
+        cart.types.PaymentStatus.Created => .Wait,
+        cart.types.PaymentStatus.RequiresAction => {
+            let polled: bool = match p.action {
+                .Some(a) => a.kind == cart.types.ActionKind.Poll,
+                .None => false,
+            }
+            if polled && p.error_code.is_none() { .Wait } else { .PayAgain }
+        },
+    }
+}
+
+/// `p` with `next` and `message`, in `locale`. A failure says its own reason.
+pub fn told(move p: cart.types.Payment, locale: str) -> cart.types.Payment {
+    let next = next_step(p)
+    let (en, fr, de) = match next {
+        cart.types.PaymentNext.Done => ("Payment received.", "Paiement reçu.", "Zahlung erhalten."),
+        cart.types.PaymentNext.Wait => ("We are confirming your payment. This can take a moment.",
+            "Nous confirmons votre paiement. Cela peut prendre un instant.",
+            "Wir bestätigen Ihre Zahlung. Das kann einen Moment dauern."),
+        cart.types.PaymentNext.PayAgain => ("The payment is not finished. Complete it to place your order.",
+            "Le paiement n'est pas terminé. Finalisez-le pour passer votre commande.",
+            "Die Zahlung ist nicht abgeschlossen. Schließen Sie sie ab, um zu bestellen."),
+    }
+    let out = if next == cart.types.PaymentNext.Done { p } else { said_payment(p, locale) }
+    out.next = .Some(next)
+    if out.message is .None {
+        out.message = .Some(match cart.words.Lang.of(locale) {
+            cart.words.Lang.Fr => fr,
+            cart.words.Lang.De => de,
+            cart.words.Lang.En => en,
+        })
+    }
+    out
+}
