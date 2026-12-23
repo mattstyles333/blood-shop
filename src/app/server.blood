@@ -840,6 +840,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let front_sending = std.sync.Shared.share(sending)
     // At most half the workers may wait for the mail receiver at once.
     let work_routes = routes.clone()
+    let import_money = money.clone()
     provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
@@ -847,7 +848,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
             let database = fork { run_lane(config, handle, events.Lane.Database) }
             let calls = fork { run_lane(config, handle, events.Lane.Calls) }
             let mailer = fork { run_mailer(config, handle) }
-            let importer = fork { run_importer(config, job_routes, handle) }
+            let importer = fork { run_importer(config, import_money, job_routes, handle) }
             let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0u64..SENDERS {
                 let sender: std.tasks.Task<(), std.tasks.NoError> = fork { run_sender(config, handle) }

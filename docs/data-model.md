@@ -539,7 +539,8 @@ priv fn after_ledger(store: str, order: str) needs { sql.Db } fails { sql.Error 
                     and m.kind in ('payment', 'refund') group by m.currency
                     having sum(case when m.kind = 'payment' then m.amount else -m.amount end) > 0) as kept,
                 exists (select 1 from refund r where r.store_id = o.store_id and r.order_id = o.id and r.status <> 'pending' and r.note > 0) as noted_refund,
-                exists (select 1 from refund r where r.store_id = o.store_id and r.order_id = o.id and r.status = 'done') as done_refund,
+                exists (select 1 from refund r where r.store_id = o.store_id and r.order_id = o.id and r.status = 'done'
+                    and (o.status = 'cancelled' or r.idempotency_key <> 'expiry')) as done_refund,
                 exists (select 1 from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.kind = 'payment') as had_money,
                 exists (select 1 from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.kind = 'credit_note') as noted
             from orders o where o.store_id = $store and o.id = $order".query_as<FlowFacts>()?
@@ -559,7 +560,8 @@ priv fn after_ledger(store: str, order: str) needs { sql.Db } fails { sql.Error 
 ```
 
 `part_refunded` needs a `done` refund and a noted one that is `done` or `failed`: the money of a
-noted refund that failed goes back by a second refund, which carries no note.
+noted refund that failed goes back by a second refund, which carries no note. What an expiry or a
+reopen gave back counts as such a `done` refund only while the order is cancelled, not after a revival.
 
 #### 1. Checkout and `quotes.accept`: credit in full or in part
 
@@ -702,8 +704,9 @@ blocks nothing in the order's.
 **On terms, late money moves only when named.** A call without `payment_id` passes over a payment
 marked late; `for: goods` or `lines` naming one is 409 (keep it, send it back first, or `to:
 account`), and so is a call that finds no other money: the refusal names the `payment_id`, as d8's
-need for the hold does. So `refund_unsent` is never above what is left of the payments not marked
-late. A cancel with `refund: full` sends all of it.
+need for the hold does. `for: payment` without `payment_id` is 409 too when nothing is due and a late payment still holds
+money: staff say which of the two they mean. So `refund_unsent` is never above what is left of the
+payments not marked late. A cancel with `refund: full` sends all of it.
 
 ```blood
 /// The payments of an order in one currency, in the order money goes back: card and wallet, then
@@ -737,10 +740,16 @@ priv fn unmarked_left(store: str, order: str, currency: str) -> i64 needs { sql.
     left
 }
 
-/// The late payments in one currency that still hold money, as a refusal names them; "" when none.
+/// Why goods never come from a late payment, and what to do instead.
+priv fn not_for_goods(late: str) -> str {
+    "Late payment $late is not for goods: keep it or send it back first, or `to: account` without `payment_id`."
+}
+
+/// The late payments that still hold money, as a refusal names them, in one currency or with "" in
+/// any; "" when none.
 priv fn late_held(store: str, order: str, currency: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(string_agg(p.id, ', ' order by p.id), '') from payment p
-        where p.store_id = $store and p.order_id = $order and p.status = 'paid' and p.late and p.captured_currency = $currency
+        where p.store_id = $store and p.order_id = $order and p.status = 'paid' and p.late and ($currency = '' or p.captured_currency = $currency)
             and p.captured_amount > coalesce((select sum(r.amount) from refund r
                 where r.store_id = p.store_id and r.payment_id = p.id and r.status <> 'failed'), 0)".scalar<str>()?
 }
@@ -832,7 +841,10 @@ priv fn flow_refund(store: str, order: str, ask: FlowInput) -> str needs { sql.D
     if terms && ask.payment_id != "" && (lines || purpose == "goods") {
         let named = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
             and id = ${ask.payment_id} and late)".scalar<bool>()?
-        if named { fail kit.refuse("invalid_state", "Late payment ${ask.payment_id} is not for goods: keep it or send it back first, or `to: account`.") }
+        if named {
+            let text = not_for_goods(ask.payment_id)
+            fail kit.refuse("invalid_state", text)
+        }
     }
     if lines {
         if ask.amount != 0 || ask.purpose == "payment" { fail kit.refuse("invalid_input", "`lines` are goods.") }
@@ -898,9 +910,21 @@ priv fn flow_refund(store: str, order: str, ask: FlowInput) -> str needs { sql.D
         }
     }
     if ask.cur != "" && ask.cur != currency { fail kit.refuse("invalid_input", "That is not the payment's currency.") }
-    if terms && ask.payment_id == "" && unmarked_left(store, order, currency)? <= 0 {
-        let late = late_held(store, order, currency)?
-        if late != "" { fail kit.refuse("invalid_state", "Only late money is here, which moves only when named: payment_id $late.") }
+    if terms && ask.payment_id == "" {
+        // With no currency named either, late money in any currency counts.
+        let late = late_held(store, order, ask.cur)?
+        if late != "" {
+            let only_late: bool = unmarked_left(store, order, currency)? <= 0
+            if only_late && purpose == "goods" {
+                let text = not_for_goods(late)
+                fail kit.refuse("invalid_state", text)
+            }
+            if only_late { fail kit.refuse("invalid_state", "Only late money is here, which moves only when named: payment_id $late.") }
+            // With a need open, the need decides. With none, staff say which money they mean.
+            if purpose == "payment" && refund_due(store, order, currency)? == 0 {
+                fail kit.refuse("invalid_state", "Nothing is due: say which money, by payment_id. Late: $late.")
+            }
+        }
     }
     // Without `for`: what is due when something is, and no more than that; else goods.
     let meant = refund_purpose(purpose, amount, open_need, currency == o.currency)
