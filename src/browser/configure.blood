@@ -1,5 +1,5 @@
 /// `configure`: the document and the product's limits as the server stores them, and a request
-/// `{currency,quantity,base,attributes,files,prices,answers}`. A price is minor units,
+/// `{currency,quantity,base,attributes,files,prices,answers,locale}`. A price is minor units,
 /// `"on_request"` or `"hidden"`; `base` null means the product has no price. The answer is an
 /// `engine.Configuration`, the same bytes the server sends.
 namespace browser
@@ -61,6 +61,12 @@ priv fn prices(v: std.json.Value) -> engine.PriceMap fails { Refused } {
     out
 }
 
+/// The one place the engine's messages take the shopper's language. `engine.words` takes over
+/// here when it lands; until then they are the engine's English, as the server's are.
+priv fn localised(move made: engine.Configuration, _locale: str) -> engine.Configuration {
+    made
+}
+
 /// The configuration for one set of answers, or `invalid_document`, `invalid_limits` or
 /// `bad_input`.
 pub fn configure_json(doc: [u8], limits: [u8], request: [u8]) -> str {
@@ -83,5 +89,9 @@ pub fn configure_json(doc: [u8], limits: [u8], request: [u8]) -> str {
             engine.configure.DocFault { .. } => return refusal("invalid_limits", ""),
         }
     }
-    std.json.encode(engine.configure.configure(parsed, narrowed, product, priced, given.to_owned()))
+    let locale: str = try { opt_text(v, "locale")? } catch {
+        Refused { at } => return refusal("bad_input", at),
+    } ?? "en"
+    let made = engine.configure.configure(parsed, narrowed, product, priced, given.to_owned())
+    std.json.encode(localised(move made, locale))
 }

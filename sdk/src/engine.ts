@@ -36,6 +36,8 @@ export interface ConfigureInput {
   doc: string;
   limits?: string;
   currency: string;
+  /** The shopper's language, for the engine's messages. */
+  locale?: string;
   /** The variant's price in minor units; null when it has none. */
   base: number | "on_request" | "hidden" | null;
   attributes: Record<string, string[]>;
@@ -79,6 +81,8 @@ export interface Engine {
   /** An `engine.Configuration`, as `products.configure` answers it. */
   configure(input: ConfigureInput): Promise<unknown>;
   totals(cart: PricedCart): Promise<Preview>;
+  /** An amount of `Preview` written for a shopper, as `Money.display` is. */
+  money(amount: number, currency: string, locale: string): Promise<string>;
 }
 
 /** Room for one input and one answer. A larger one goes to the server. */
@@ -90,6 +94,7 @@ interface Exports {
   blood_alloc(length: number, align: number): number;
   bs_configure(input: number, length: number, doc: number, limits: number, out: number, room: number): number;
   bs_totals(input: number, length: number, out: number, room: number): number;
+  bs_money(input: number, length: number, out: number, room: number): number;
 }
 
 interface Machine {
@@ -160,14 +165,24 @@ export function createEngine(options: EngineOptions): Engine {
     ready: async () => (await machine()) !== null && !broken,
 
     async configure(input) {
-      const { handle, market, variant, quantity, answers, doc, limits, currency, base, attributes, files, prices } = input;
-      const request = JSON.stringify({ currency, quantity, base, attributes, files, prices, answers });
+      const { handle, market, variant, quantity, answers, doc, limits, currency, base, attributes, files, prices, locale } = input;
+      const request = JSON.stringify({ currency, quantity, base, attributes, files, prices, answers, locale });
       const local = await run([doc, limits ?? "", request], (m, lengths) =>
         m.exports.bs_configure(m.input, total(lengths), lengths[0] ?? 0, lengths[1] ?? 0, m.output, ROOM),
       );
       if (local) return local;
       const operation = { method: "POST", path: "/v1/products/{handle}/configure", body: "json" as const, tokens: ["customer" as const] };
       return call(options, storage, "products", operation, [handle, { market, variant, quantity, answers }]);
+    },
+
+    async money(amount, currency, locale) {
+      const local = (await run([JSON.stringify({ amount, currency, locale })], (m, lengths) =>
+        m.exports.bs_money(m.input, total(lengths), m.output, ROOM),
+      )) as { display: string } | null;
+      if (local) return local.display;
+      // The server has no call for this; the browser's own formatting reads much the same.
+      const format = new Intl.NumberFormat(locale, { style: "currency", currency });
+      return format.format(amount / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2));
     },
 
     async totals(cart) {
