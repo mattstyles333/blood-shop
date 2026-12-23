@@ -1,0 +1,169 @@
+/// Answers the operations for agents. Everything about a shop is read by running the operations
+/// with the caller's own key, so these can show nothing that key may not see.
+namespace app
+
+/// What a call from inside needs beside the key.
+struct Inside {
+    ops: Vec<kit.Operation>,
+}
+
+priv fn is_agent_operation(operation: str) -> bool {
+    operation == "store.llms" || operation == "store.guide" || operation == "store.blueprint" || operation == "store.checkup"
+}
+
+priv fn served_of(ops: Vec<kit.Operation>) -> Vec<agent.Served> {
+    let out: Vec<agent.Served> = []
+    for op in ops { out.push(agent.Served { id: op.id.clone(), method: op.method.clone(), path: op.path.clone() }) }
+    out
+}
+
+priv fn run_op(operation: str, move params: Vec<kit.Arg>, move query: Vec<kit.Arg>, body: str) -> kit.Reply needs { kit.Operations } {
+    let call = kit.Call { operation: operation.clone(), params, query, body: std.bytes.of_str(body) }
+    kit.Operations.run(call, kit.Txn.Own)
+}
+
+/// The reply's value, or nothing when the call was refused or the operation is not served.
+priv fn read<T: std.Json>(operation: str, move params: Vec<kit.Arg>, move query: Vec<kit.Arg>, body: str) -> Option<T> needs { kit.Operations } {
+    let reply = run_op(operation, move params, move query, body)
+    if reply.status >= 300u16 { return .None }
+    try { .Some(std.json.decode<T>(reply.body)?) } catch { _ => .None }
+}
+
+priv fn arg(name: str, value: str) -> kit.Arg { kit.Arg { name: name.clone(), value: value.clone() } }
+
+/// The first configurable product whose guessed answers the server can price, else the last tried.
+priv fn configured(cards: Vec<agent.FactCard>) -> Option<agent.FactConfigured> needs { kit.Operations } {
+    let found: Option<agent.FactConfigured> = .None
+    let tried: u64 = 0u64
+    for card in cards {
+        if !card.configurable { continue }
+        if tried >= 4u64 { break }
+        tried += 1u64
+        let params: Vec<kit.Arg> = [arg("handle", card.handle)]
+        let .Some(product) = read<agent.FactProduct>("products.get", params, [], "") else { continue }
+        if product.variants.len() == 0u64 { continue }
+        let sku: str = product.variants[0u64].sku.clone()
+        let .Some(doc) = read<agent.FactDoc>("products.configurator", [arg("handle", card.handle)], [arg("variant", sku)], "") else { continue }
+        let visible: Vec<str> = []
+        // Twice more, as an answer may bring further steps with it.
+        for _ in 0u64..3u64 {
+            let answers = agent.answers_for(doc, visible)
+            let body: str = "{\"variant\":${std.json.encode(sku)},\"answers\":$answers}"
+            let .Some(result) = read<agent.FactConfiguration>("products.configure", [arg("handle", card.handle)], [], body) else { break }
+            let done = result.complete && result.valid && result.status == "priced"
+            visible = result.visible_steps.clone()
+            found = .Some(agent.FactConfigured { handle: card.handle.clone(), sku: sku.clone(), answers, result: move result })
+            if done { return found }
+        }
+    }
+    found
+}
+
+/// What the guide and the blueprint say about the shop, or the refusal of its first read.
+priv fn gather() -> agent.Facts needs { kit.Operations } fails { http.Answered } {
+    let first = run_op("store.get", [], [], "")
+    if first.status >= 300u16 {
+        fail http.Answered { answer: http.Response { status: first.status, content_type: "application/problem+json", headers: "", body: http.Body.Text(first.body.clone()) } }
+    }
+    let store: agent.FactStore = try { std.json.decode<agent.FactStore>(first.body)? } catch { _ => fail kit.refuse("internal", "The store could not be read.") }
+    let facts = agent.Facts { store: move store }
+    if read<agent.FactProducts>("products.list", [], [arg("limit", "100")], "") is .Some(list) {
+        facts.total = list.page.total
+        facts.products = list.data.clone()
+    }
+    if read<agent.FactCollections>("collections.list", [], [], "") is .Some(list) { facts.collections = list.data.clone() }
+    // A product that can be put in a basket as it is: priced, and nothing must be chosen.
+    for card in facts.products {
+        if card.configurable || card.requires_configuration || card.price.status != "priced" { continue }
+        facts.plain = read<agent.FactProduct>("products.get", [arg("handle", card.handle)], [], "")
+        break
+    }
+    facts.configured = configured(facts.products)
+    if read<agent.FactCollections>("pages.list", [], [arg("limit", "20")], "") is .Some(list) {
+        for one in list.data { facts.pages.push(one.handle.clone()) }
+    }
+    facts
+}
+
+priv fn markdown(text: str) -> http.Response {
+    http.Response { status: 200u16, content_type: "text/markdown; charset=utf-8", headers: "", body: http.Body.Text(text.clone()) }
+}
+
+priv fn json_text(text: str) -> http.Response { json_response(200u16, text.clone()) }
+
+/// One of the agent operations, the caller's key already at hand in `kit.Operations`. `keyed` is
+/// whether a key came with the request.
+priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>) -> http.Response needs { kit.Operations } {
+    try {
+        let served = served_of(kit.Operations.list())
+        match operation {
+            "store.llms" | "store.guide" => {
+                let facts: Option<agent.Facts> = if keyed { .Some(gather()?) } else { .None }
+                markdown(agent.guide(facts, served))
+            },
+            "store.blueprint" => {
+                let facts = gather()?
+                json_text(std.json.encode(agent.blueprint(facts, served)))
+            },
+            _ => checkup_reply((storefront ?? "main").clone(), served),
+        }
+    } catch {
+        http.Answered { answer } => move answer,
+    }
+}
+
+/// Asked first with an admin read, so that its refusal is the checkup's.
+priv fn checkup_reply(front: str, served: Vec<agent.Served>) -> http.Response needs { kit.Operations } {
+    let first = run_op("storefronts.get", [arg("code", front)], [], "")
+    if first.status >= 300u16 {
+        return http.Response { status: first.status, content_type: "application/problem+json", headers: "", body: http.Body.Text(first.body.clone()) }
+    }
+    let facts = agent.FactCheck {}
+    facts.storefront = front.clone()
+    if (try std.json.decode<agent.FactStorefront>(first.body)).ok() is .Some(found) { facts.front = found }
+    if read<agent.FactMarkets>("markets.list", [], [arg("limit", "100")], "") is .Some(list) { facts.markets = list.data.clone() }
+    if read<agent.FactZones>("shipping.zones_list", [], [arg("limit", "100")], "") is .Some(list) { facts.zones = list.data.clone() }
+    if read<agent.FactTaxRates>("tax.rates_list", [], [arg("limit", "100")], "") is .Some(list) { facts.taxed = list.data.clone() }
+    if read<agent.FactAdminProducts>("products.admin_list", [], [arg("limit", "100")], "") is .Some(list) { facts.products = list.data.clone() }
+    if read<agent.FactAdminProducts>("price.problems_list", [], [arg("limit", "100")], "") is .Some(list) { facts.price_problems = list.data.len() }
+    if read<agent.FactSettings>("settings.get", [], [], "") is .Some(settings) { facts.settings = settings }
+    for locale in facts.front.locales {
+        if facts.front.locales.len() > 0u64 && locale == facts.front.locales[0u64] { continue }
+        if read<agent.FactAdminProducts>("translations.list", [], [arg("locale", locale), arg("limit", "100")], "") is .Some(list) {
+            if list.data.len() > 0u64 { facts.untranslated.push((locale.clone(), list.data.len())) }
+        }
+    }
+    json_text(std.json.encode(agent.checkup(facts, served)))
+}
+
+/// The `doctor` command: the checkup of a shop, run with one of its own secret keys, as lines.
+/// `.None` when no store has the handle or it has no secret key that may read.
+pub fn doctor(config: Config, handle: str, storefront: str) -> Option<Vec<str>> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
+    let pool = open_pool(config, 2u64)?
+    defer pool.close()
+    let routes = routes_of(pool)?
+    provide { sql.pg.Pooled(pool), payment.Counter(payment.Settings {}, payment.new_waiting(), 1u64), mail.LogMailer(false) } {
+        try {
+            let key_id: Option<str> = sql"select k.id from api_key k join store s on s.id = k.store_id
+                where s.handle = $handle and k.kind = 'secret' and k.revoked_at is null and 'read' = any(k.scopes)
+                order by k.created_at limit 1".scalar_opt<str>()?
+            match key_id {
+                .None => .None,
+                .Some(id) => {
+                    provide { Operations.Live(routes.clone(), plans_of(routes), Acting.KeyId { id }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
+                        let served = served_of(kit.Operations.list())
+                        let res = checkup_reply(storefront.clone(), served)
+                        let status: u16 = res.status
+                        let body = reply_body(move res)
+                        if status >= 300u16 { fail Stop { code: 1u8, message: body } }
+                        let checked: agent.FactCheckup = try { std.json.decode<agent.FactCheckup>(body)? } catch { _ => fail Stop { code: 1u8, message: "the checkup could not be read" } }
+                        .Some(agent.doctor_lines(checked))
+                    }
+                },
+            }
+        } catch {
+            Stop { code, message } => fail Stop { code, message },
+            e => fail Stop { code: 1u8, message: "database: $e" },
+        }
+    }
+}

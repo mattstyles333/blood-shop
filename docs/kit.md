@@ -1495,3 +1495,10 @@ Lines are worked in file order (after the order of `ORDER`); where nothing else 
 that is the order shown. A `stock` line is `POST /stock` under the level's lock, `unchanged` when
 `on_hand` already is that. Other resources without a `PUT` fail with the call to use. The
 `warnings` of a written line's reply are kept on its result; an `unchanged` line has none.
+
+## What an agent reads: the guide, the blueprint, the checkup and MCP
+
+- `GET /llms.txt` and `/v1/guide` (Markdown), `/v1/blueprint`, `/v1/admin/checkup` and `bloodshop doctor <store>`. Pure text in `src/agent`; `src/app/agent.blood` gathers the facts by running operations with the caller's key.
+- A guide names only operations in `Operations.list()`, so a new operation appears when it is served.
+- `POST /mcp` (`src/app/mcp.blood`, `src/agent/mcp.blood`): stateless Streamable HTTP, 2026-07-28 and the `initialize` handshake. Tool names are operation IDs with underscores; schemas come from the OpenAPI document. A `pk_` key sees storefront tools, an `sk_` key the admin tools its scopes allow, and every call has HTTP's own scope check.
+- Operations with raw bytes (files, imports) and webhooks are not tools.
