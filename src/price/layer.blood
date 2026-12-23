@@ -117,6 +117,11 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
     }
 
+    fn price_status_get() -> PriceStatusNow fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { PriceStatusNow { waiting: waiting(store)? } } catch { e => fail kit.db_error(e) }
+    }
+
     fn price_lists_get(code: str) -> PriceListDetail fails { http.Answered } {
         let store = kit.need_scope("read")?
         let found = try { find_list(store, code)? } catch { e => fail kit.db_error(e) }
@@ -129,7 +134,6 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let faults = list_faults(code, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         try {
-            lock_prices(store)?
             let unknown = unknown_names(store, input)?
             if unknown.len() > 0u64 {
                 let fields: Vec<engine.ProblemField> = []
@@ -150,12 +154,16 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 for w in unknown_keys(d.code, d.doc, body.configurator_prices) { warnings.push(PriceWarning { path: w.path.clone(), code: w.code.clone(), message: w.message.clone() }) }
             }
             if refused.len() > 0u64 { fail kit.invalid(refused) }
+            // Held from here on only: the checks above need no lock.
+            lock_prices(store)?
             if write_list(store, code, body)? > 0i64 {
                 settle(store)?
                 kit.emit("price_list.updated", "price_list", code, kit.empty_object())?
             }
             let .Some(list) = find_list(store, code)? else { fail kit.refuse("internal", "The list was not saved.") }
             list.warnings = warnings
+            let left = waiting(store)?
+            if left > 0i64 { list.waiting = .Some(left) }
             list
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

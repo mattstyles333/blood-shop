@@ -1,0 +1,177 @@
+SET LOCAL lock_timeout = '5s';
+-- Big price writes no longer work everything out before they answer.
+--
+-- A stored "from" stays listed while its product waits to be worked out. Each row names the lists
+-- it was worked out from, and gives no amount once one of them no longer counts for the reader. A
+-- company book keeps only the stretches that differ from the public price.
+--
+-- Marking tens of thousands of products costs seconds, so a big write marks what changed (a list,
+-- or the whole store) and the server marks the products in chunks afterwards.
+
+-- price_from is worked out from other tables: empty it and do all again.
+TRUNCATE price_from;
+ALTER TABLE price_from ADD COLUMN lists text[] NOT NULL DEFAULT '{}';
+
+-- `what` is a price list's ID, or '' for every product. `after` is the last product ID done.
+CREATE TABLE price_stale_list (
+    store_id text NOT NULL CONSTRAINT price_stale_list_store_fkey REFERENCES store (id),
+    what text NOT NULL,
+    after text NOT NULL DEFAULT '',
+    CONSTRAINT price_stale_list_pkey PRIMARY KEY (store_id, what)
+);
+INSERT INTO price_stale_list (store_id, what) SELECT id, '' FROM store;
+
+-- Marking again starts over; the row lock makes the server wait for the writer.
+CREATE FUNCTION price_mark_later(p_store text, p_what text[]) RETURNS void LANGUAGE sql AS $$
+    INSERT INTO price_stale_list (store_id, what)
+    SELECT DISTINCT p_store, w FROM unnest(p_what) w ORDER BY 1, 2
+    ON CONFLICT (store_id, what) DO UPDATE SET after = ''
+$$;
+
+-- More products than this and a write marks the list or the store instead of each product.
+CREATE FUNCTION price_marks_at_once() RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT 2000 $$;
+
+CREATE OR REPLACE FUNCTION price_mark_lists(p_store text, p_lists text[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    products text[];
+BEGIN
+    SELECT coalesce(array_agg(t.p), '{}') INTO products FROM (
+        SELECT v.product_id AS p FROM price x
+            JOIN variant v ON v.store_id = x.store_id AND v.id = x.variant_id
+            WHERE x.store_id = p_store AND x.price_list_id = ANY (p_lists)
+        UNION
+        SELECT pr.id FROM config_price x
+            JOIN product pr ON pr.store_id = x.store_id AND pr.configurator_id = x.configurator_id
+            WHERE x.store_id = p_store AND x.price_list_id = ANY (p_lists)
+        LIMIT price_marks_at_once() + 1
+    ) t;
+    IF cardinality(products) > price_marks_at_once() THEN
+        PERFORM price_mark_later(p_store, p_lists);
+    ELSE
+        PERFORM price_mark(array_fill(p_store, ARRAY[cardinality(products)]), products);
+    END IF;
+END
+$$;
+
+-- Price rows. Taking many away marks the store: a product that lost its price in a list can no
+-- longer be found through that list.
+CREATE OR REPLACE FUNCTION price_rows_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    one record;
+BEGIN
+    FOR one IN SELECT store_id, count(*) AS n, array_agg(DISTINCT price_list_id) AS lists FROM changed_rows GROUP BY store_id LOOP
+        IF one.n <= price_marks_at_once() THEN
+            PERFORM price_mark(array_agg(v.store_id), array_agg(v.product_id))
+            FROM (SELECT DISTINCT variant_id FROM changed_rows WHERE store_id = one.store_id) c
+            JOIN variant v ON v.store_id = one.store_id AND v.id = c.variant_id;
+        ELSIF TG_OP = 'DELETE' THEN
+            PERFORM price_mark_later(one.store_id, ARRAY['']);
+        ELSE
+            PERFORM price_mark_later(one.store_id, one.lists);
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION config_price_rows_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    one record;
+    products text[];
+BEGIN
+    FOR one IN SELECT store_id, array_agg(DISTINCT price_list_id) AS lists, array_agg(DISTINCT configurator_id) AS configurators
+            FROM changed_rows GROUP BY store_id LOOP
+        SELECT coalesce(array_agg(t.id), '{}') INTO products FROM (SELECT id FROM product
+            WHERE store_id = one.store_id AND configurator_id = ANY (one.configurators)
+            LIMIT price_marks_at_once() + 1) t;
+        IF cardinality(products) <= price_marks_at_once() THEN
+            PERFORM price_mark(array_fill(one.store_id, ARRAY[cardinality(products)]), products);
+        ELSIF TG_OP = 'DELETE' THEN
+            PERFORM price_mark_later(one.store_id, ARRAY['']);
+        ELSE
+            PERFORM price_mark_later(one.store_id, one.lists);
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END
+$$;
+
+-- Every product of the store, or of one of its configurators.
+CREATE FUNCTION price_mark_all(p_store text, p_configurator text) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    products text[];
+BEGIN
+    SELECT coalesce(array_agg(t.id), '{}') INTO products FROM (SELECT id FROM product
+        WHERE store_id = p_store AND (p_configurator IS NULL OR configurator_id = p_configurator)
+        LIMIT price_marks_at_once() + 1) t;
+    IF cardinality(products) > price_marks_at_once() THEN
+        PERFORM price_mark_later(p_store, ARRAY['']);
+    ELSE
+        PERFORM price_mark(array_fill(p_store, ARRAY[cardinality(products)]), products);
+    END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION price_currency_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        PERFORM price_mark_all(OLD.store_id, NULL);
+    ELSE
+        PERFORM price_mark_all(NEW.store_id, NULL);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION price_configurator_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM price_mark_all(NEW.store_id, NEW.id);
+    RETURN NULL;
+END
+$$;
+
+-- How many products are still to be worked out; at most, while a list or the store is marked.
+CREATE FUNCTION price_waiting(p_store text) RETURNS bigint LANGUAGE sql STABLE AS $$
+    SELECT least(
+        (SELECT count(*) FROM price_stale WHERE store_id = p_store AND cause IS NULL)
+            + coalesce((SELECT max((SELECT count(*) FROM product p WHERE p.store_id = l.store_id AND p.id > l.after))
+                FROM price_stale_list l WHERE l.store_id = p_store), 0),
+        (SELECT count(*) FROM product WHERE store_id = p_store))
+$$;
+
+-- The same signature and columns as before. The lists that count now for this market and buyer
+-- are found once per call; a row worked out from any other gives no amount. The public row stands
+-- in only where the buyer's book has no row at all for this moment.
+CREATE OR REPLACE FUNCTION price_listed(p_store text, p_market text, p_currency text, p_company text, p_see boolean, p_now timestamptz)
+RETURNS TABLE (product_id text, status text, amount bigint, compare_at bigint, min_quantity integer)
+LANGUAGE sql STABLE AS $$
+    WITH buyer AS MATERIALIZED (SELECT price_book(p_store, p_market, p_company) AS book),
+    counting AS MATERIALIZED (
+        SELECT coalesce(array_agg(l.id), '{}') AS ids FROM price_list l
+        WHERE l.store_id = p_store AND l.market_id = p_market AND l.status = 'active'
+            AND (l.starts_at IS NULL OR l.starts_at <= p_now) AND (l.ends_at IS NULL OR p_now < l.ends_at)
+            AND (l.audience = 'everyone' OR l.id = ANY (string_to_array((SELECT book FROM buyer), ',')))
+    )
+    SELECT f.product_id,
+        CASE WHEN NOT p_see THEN 'sign_in' WHEN f.lists <@ (SELECT ids FROM counting) THEN f.status ELSE 'unpriced' END,
+        CASE WHEN p_see AND f.lists <@ (SELECT ids FROM counting) THEN f.amount END,
+        CASE WHEN p_see AND f.lists <@ (SELECT ids FROM counting) THEN f.compare_at END,
+        CASE WHEN p_see AND f.lists <@ (SELECT ids FROM counting) THEN f.min_quantity ELSE 1 END
+    FROM price_from f
+    WHERE f.store_id = p_store AND f.market_id = p_market AND f.currency = p_currency AND f.book = ''
+        AND f.starts_at <= p_now AND p_now < f.ends_at
+        AND NOT EXISTS (SELECT 1 FROM price_from g
+            WHERE g.store_id = p_store AND g.market_id = p_market AND g.currency = p_currency
+                AND g.book = (SELECT nullif(book, '') FROM buyer) AND g.product_id = f.product_id
+                AND g.starts_at <= p_now AND p_now < g.ends_at)
+    UNION ALL
+    SELECT f.product_id,
+        CASE WHEN NOT p_see THEN 'sign_in' WHEN f.lists <@ (SELECT ids FROM counting) THEN f.status ELSE 'unpriced' END,
+        CASE WHEN p_see AND f.lists <@ (SELECT ids FROM counting) THEN f.amount END,
+        CASE WHEN p_see AND f.lists <@ (SELECT ids FROM counting) THEN f.compare_at END,
+        CASE WHEN p_see AND f.lists <@ (SELECT ids FROM counting) THEN f.min_quantity ELSE 1 END
+    FROM price_from f
+    WHERE f.store_id = p_store AND f.market_id = p_market AND f.currency = p_currency
+        AND f.book = (SELECT nullif(book, '') FROM buyer)
+        AND f.starts_at <= p_now AND p_now < f.ends_at
+$$;

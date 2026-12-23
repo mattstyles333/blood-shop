@@ -1671,6 +1671,12 @@ export interface PriceListSummaryList {
   page: PageInfo;
 }
 
+/** How far the server is with working prices out. */
+export interface PriceStatusNow {
+  /** Products still to be worked out, at most. Their lists show the price from before. */
+  waiting: number;
+}
+
 /** A product whose `from` price could not be worked out. */
 export interface PriceProblem {
   /** @example "prod_01j9z8x7w6v5u4t3s2r1q0p9n8" */
@@ -1839,6 +1845,11 @@ export interface PriceListDetail {
   configurator_prices: ConfiguratorPrice[];
   /** Only in the reply of `PUT`, and only when there are some: rows that are kept but never used. */
   warnings: PriceWarning[];
+  /**
+   * Only in the reply of `PUT`, and only when not everything is worked out yet: how many
+   * products, at most, still list their price from before.
+   */
+  waiting: number | null;
 }
 
 /**
