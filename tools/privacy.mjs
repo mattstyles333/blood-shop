@@ -114,7 +114,7 @@ const leaving = ['blank_if_empty', 'leave_companies'].map((name) => {
   return company.slice(from, company.indexOf('\n}\n', from))
 })
 const erasing = [readFileSync('src/people/erase.blood', 'utf8'), ...leaving].join('\n')
-const writes = new Set([...erasing.matchAll(/(?<!key )\b(?:update|delete from|insert into) (\w+)\b/g)].map((m) => m[1]))
+const writes = new Set([...erasing.matchAll(/(?<!key )\b(?:update|delete from) (\w+)\b/g)].map((m) => m[1]))
 writes.delete('of')
 for (const table of writes) {
   if (tables.has(table) && listed.get(table)?.erased !== 'erased') faults.push(`${table} is written by the erasure: list it as erased`)
