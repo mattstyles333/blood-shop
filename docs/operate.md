@@ -457,7 +457,7 @@ The server:
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
-| `PAYMENTS_LIVE` | `false` | not read; `PAYMENTS_MODE` decides |
+| `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
 | `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut") |
 | `REVOLUT_SECRET_KEY` | | your Revolut Merchant API secret key |
 | `REVOLUT_WEBHOOK_SECRET` | | the signing secret of your Revolut webhook; without it every webhook is refused |
