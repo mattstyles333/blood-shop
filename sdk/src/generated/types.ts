@@ -4723,6 +4723,40 @@ export interface Erasure {
   forfeit_credit?: boolean;
 }
 
+/** One value of an address field's list (contract section 19, Addresses). */
+export interface CountryChoice {
+  value: string;
+  label: string;
+}
+
+/** One field of a country's address form (contract section 19, Addresses). */
+export interface CountryField {
+  /** The `Address` field it fills. */
+  name: string;
+  label: string;
+  required: boolean;
+  autocomplete: string;
+  inputmode: string | null;
+  options: CountryChoice[] | null;
+}
+
+/** What a postcode looks like in a country (contract section 19, Addresses). */
+export interface Postcode {
+  /** A regular expression. */
+  pattern: string;
+  example: string;
+}
+
+/** One country of `countries.list` (contract section 19, Addresses). */
+export interface Country {
+  /** ISO 3166 alpha-2. */
+  code: string;
+  name: string;
+  /** In the order to show. */
+  fields: CountryField[];
+  postcode: Postcode | null;
+}
+
 /** One line to add. */
 export interface CartLineInput {
   /**

@@ -324,3 +324,20 @@ pub fn sold_lines(store: str, order_id: str) -> Vec<SoldRow> needs { sql.Db } fa
             discount_amount as discount, total
         from order_line where store_id = $store and order_id = $order_id order by position, id".query_as<SoldRow>()?
 }
+
+@derive(sql.Row)
+priv struct ServedRow {
+    code: str,
+}
+
+/// The countries of the markets a storefront sells to; `front` and `market` empty mean all.
+pub fn countries_served(store: str, front: str, market: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select distinct c as code from market m, unnest(m.countries) c
+        where m.store_id = $store and (${market} = '' or m.id = ${market})
+            and (${front} = '' or exists (select 1 from storefront_market sm
+                where sm.store_id = m.store_id and sm.storefront_id = ${front} and sm.market_id = m.id))
+        order by 1".query_as<ServedRow>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.code.clone()) }
+    out
+}

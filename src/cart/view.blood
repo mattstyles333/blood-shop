@@ -275,6 +275,20 @@ priv fn unpriced_form(move c: cart.types.Configuration) -> cart.types.Configurat
 }
 
 /// The whole cart as a reply carries it.
+priv fn cheapest_delivery(move facts: engine.CartFacts, country: str, currency: str, locale: str) -> Option<cart.types.DeliveryFrom> {
+    facts.destination = .Some(engine.Destination { country: country.clone(), r#region: .None, postcode: .None })
+    facts.selected_rate = .None
+    let (totals, _) = totalled(move facts)
+    let .Some(t) = totals else { return .None }
+    let least: Option<i64> = .None
+    for o in t.delivery_options {
+        if o.amount is .Some(a) && a < (least ?? 9223372036854775807) { least = .Some(a) }
+    }
+    let .Some(amount) = least else { return .None }
+    .Some(cart.types.DeliveryFrom { amount: .Some(kit.money(amount, currency, locale)), country: country.clone() })
+}
+
+/// The whole view of a cart.
 pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let currency: str = f.head.currency.clone()
     let locale: str = f.head.locale.clone()
@@ -561,6 +575,12 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         .None => .None,
     }
     let ready = blockers.len() == 0u64 && !f.hidden
+    // Shown as "from" while there is no address, and never part of a total.
+    let delivery_from: Option<cart.types.DeliveryFrom> = if ships && f.head.shipping_address is .None && !f.hidden && f.country.len() > 0u64 {
+        cheapest_delivery(facts.clone(), f.country.clone(), ink.currency.clone(), ink.locale.clone())
+    } else {
+        .None
+    }
     let pricing: Option<cart.types.Pricing> = if f.with_pricing {
         let ladders: Map<str, Vec<cart.types.PricingTier>> = Map.new()
         for line in f.lines {
@@ -616,6 +636,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         ready,
         expires_at: head.expires_at.clone(),
         pricing,
+        delivery_from,
     }
     with_order(move view, f.order)
 }
