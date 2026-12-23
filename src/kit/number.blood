@@ -1,0 +1,52 @@
+/// JSON writes numbers of any size. One beyond 64-bit floating point, such as `1e400`, is infinity
+/// to a browser and an error to a cast in Postgres, so a body that holds one anywhere is refused.
+namespace kit
+
+/// Whether some number of `body` could be that large: only one with an exponent, or with more
+/// than 300 digits, can. It reads bytes, so most bodies are never walked.
+fn may_overflow(body: [u8]) -> bool {
+    let digits: u64 = 0u64
+    for i in 0u64..body.len {
+        let c = body[i]
+        if c >= '0' && c <= '9' {
+            digits += 1u64
+            if digits > 300u64 { return true }
+        } else {
+            if (c == 'e' || c == 'E') && digits > 0u64 { return true }
+            if c != '.' { digits = 0u64 }
+        }
+    }
+    false
+}
+
+fn finite_number(text: str) -> bool {
+    try { std.num.parse_f64(text)?.is_finite() } catch { _ => false }
+}
+
+/// Where the first number too large for `value` is: `attributes.width`.
+priv fn large_path(value: std.json.Value, at: str) -> Option<str> {
+    match value {
+        std.json.Value.Number { value: number } => if !finite_number(number.text) { return .Some(at.clone()) },
+        std.json.Value.List { items } => {
+            for i in 0u64..items.len() {
+                if large_path(items[i], "$at[$i]") is .Some(found) { return .Some(found) }
+            }
+        },
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                let next: str = if at.len() == 0u64 { keys[i].clone() } else { "$at.${keys[i]}" }
+                if large_path(values[i], next) is .Some(found) { return .Some(found) }
+            }
+        },
+        _ => (),
+    }
+    .None
+}
+
+/// The answer to a JSON body with such a number; `value` is the same body parsed.
+fn refused_json_number(body: [u8], value: std.json.Value) -> Option<http.Response> {
+    if !may_overflow(body) { return .None }
+    let .Some(path) = large_path(value, "") else { return .None }
+    let at: str = if path.len() == 0u64 { "body" } else { path.clone() }
+    .Some(invalid([field_error(at, "invalid", "This number is too large.")]).answer)
+}
