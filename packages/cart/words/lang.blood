@@ -1,0 +1,86 @@
+/// The languages of `cart.words`, and filling a text's {placeholders}.
+namespace cart.words
+
+/// A language the words are written in.
+@derive(Copy, Eq)
+pub enum Lang {
+    En
+    Fr
+    De
+}
+
+/// The language of a BCP 47 locale, `fr-BE` being French. Any other is English.
+pub fn Lang.of(locale: str) -> Lang {
+    let tag: str = std.text.lower(locale)
+    let primary = if tag.len() > 2u64 && (tag.byte(2) == 45u8 || tag.byte(2) == 95u8) { tag[0u64..2u64] } else { tag[0u64..tag.len()] }
+    match primary {
+        "fr" => Lang.Fr,
+        "de" => Lang.De,
+        _ => Lang.En,
+    }
+}
+
+/// `key` with each `{name}` replaced by its value, as plain text for `cart.html.text` or an
+/// attribute. A value is put in as it is and never read for further placeholders.
+///
+/// Example: `filled(lang, .DeliveryFrom, [("x", price.display)])`.
+pub fn filled(lang: Lang, key: Key, values: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for piece in pieces(word(lang, key)) {
+        match piece {
+            .Words(w) => out.push(w),
+            .Hole(name) => out.push(value_of(values, name)),
+        }
+    }
+    out
+}
+
+/// As `filled`, where a value is markup, such as a link inside a sentence. The words around it
+/// are escaped.
+pub fn filled_html(lang: Lang, key: Key, values: Vec<(str, cart.html.Html)>) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for piece in pieces(word(lang, key)) {
+        match piece {
+            .Words(w) => out.push(cart.html.text(w)),
+            .Hole(name) => {
+                let found = false
+                for (n, v) in values {
+                    if n == name && !found {
+                        out.push(v.clone())
+                        found = true
+                    }
+                }
+                if !found { out.push(cart.html.text("{$name}")) }
+            },
+        }
+    }
+    cart.html.join(out)
+}
+
+priv enum Piece {
+    Words(str)
+    Hole(str)
+}
+
+/// A hole with no value stays as written, so it is seen.
+priv fn value_of(values: Vec<(str, str)>, name: str) -> str {
+    for (n, v) in values {
+        if n == name { return v.clone() }
+    }
+    "{$name}"
+}
+
+priv fn pieces(template: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let parts = std.text.split(template, "{")
+    for i in 0u64..parts.len() {
+        if i == 0u64 {
+            out.push(Piece.Words(parts[i].clone()))
+            continue
+        }
+        let halves = std.text.split(parts[i].clone(), "}")
+        out.push(Piece.Hole(halves[0].clone()))
+        for j in 1u64..halves.len() { out.push(Piece.Words(halves[j].clone())) }
+    }
+    out
+}

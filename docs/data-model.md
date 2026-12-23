@@ -142,6 +142,8 @@ and its spend written before the commit; so is the return of a done refund of it
 `orders.completed_at` is set by the statement that completes an order, `quote.ended_at` by the one
 that declines or expires a quote; `cancelled_at` goes with `cancelled`. A revival clears
 `cancelled_at`, or `ended_at` of an expired quote. The private data clock counts from them.
+`cancel_reason` (`expired`, `shopper`, `staff`, `reopened`) is set with `cancelled_at`; a revival drops
+it by trigger (`orders_revived`). `shop_time(at, zone)` writes a time for a storefront reply.
 `file.content` is stored uncompressed (`EXTERNAL`): uploads are compressed formats.
 
 `provider_domain`, `handoff`
@@ -249,6 +251,7 @@ erDiagram
 | An offered quote has a total and an expiry; one quote per quote cart | `quote_offered_check`, `quote_cart_key` |
 | `created_at` and `placed_at` of an order, `completed_at`, never change | `refuse_fixed` triggers |
 | Completed orders have `completed_at`; cancelled orders, and only they, `cancelled_at` | `orders_completed_at_check`, `orders_cancelled_at_check` |
+| Only a cancelled order has a `cancel_reason`, one of four | `orders_cancel_reason_check`, trigger `orders_revived` |
 | Declined and expired quotes, and only they, have `ended_at` | `quote_ended_at_check`, trigger `quote_ended_at_fixed`; a declined quote keeps its status |
 | A handoff is for a cart or an order, and with both the order is that cart's | `handoff_target_check`, `handoff_order_cart_fkey` |
 | A storefront's default market is one of its markets | `storefront_default_market_fkey` |
@@ -325,6 +328,8 @@ payment for the rest after it.
 **Credit notes.** Each refund part has its own: the part less any overpayment, where the
 overpayment is `-owed` (never below 0) read **before** that part's `refund` entry. Charge 100,
 captured 120: owed -20, refunding 120 writes a note of 100 and ends at 0.
+
+**Being corrected in feat/s1b; do not copy yet.**
 
 The blocks below are the script that was run, call for call. **This is the full late-payment
 script**; the stock and discount notes elsewhere point here. One-statement stand-ins not shown:
@@ -666,10 +671,10 @@ guest's order 500, the card captured 500   charge 500; confirmed, owed 0, no cre
 
 ### A customer who leaves (`me.delete`, admin erase)
 
-In the deleting transaction, in this order: `credit.left(store, customer)`, which locks the
+In the deleting transaction, in this order: `credit.left(store, customer, locale)`, which locks the
 customer row; **then check `open_orders` again**, as a checkout that held the row may just have
 committed; then, when `left` gave something and `forfeit_credit` is not true, 409 `credit_left`;
-else `credit.forfeit(store, customer)` (a `remove` per currency); then mark the customer
+else `credit.forfeit(store, customer, locale)` (a `remove` per currency); then mark the customer
 `deleted`. Both hold the customer row `FOR NO KEY UPDATE`, which every `lock` waits for (`FOR
 SHARE`), so no credit arrives in between.
 

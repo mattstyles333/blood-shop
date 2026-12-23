@@ -11,8 +11,8 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
     kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, ["events_list", "webhooks_delete"]) { mut at => answer(mut at) }
 }
 
-priv fn input_faults(id: str, input: WebhookInput, allow_private: bool) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+priv fn input_faults(id: str, input: WebhookInput, allow_private: bool) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if !usable_id(id) { faults.push(kit.field_error("id", "invalid", "Use whk_ and 8 to 60 of a-z, 0-9, _ and -.")) }
     if address_fault(input.url, allow_private) is .Some(why) {
         faults.push(kit.field_error("url", "invalid", why))
@@ -73,6 +73,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 last_response_code: h.last_response_code,
                 waiting: h.waiting,
                 failed: h.failed,
+                expired: h.expired,
             }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -99,7 +100,11 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         try {
             // Each statement commits on its own, so no emit and no request waits for the whole.
             if !start_deleting(store, id)? { fail kit.not_found() }
-            while drop_deliveries(store, id)? > 0i64 {}
+            // Until none is left: a second DELETE at the same time deletes some of a batch's rows
+            // first, and the last statement must not cascade over the rest.
+            while has_deliveries(store, id)? {
+                let _ = drop_deliveries(store, id)?
+            }
             delete_webhook(store, id)?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

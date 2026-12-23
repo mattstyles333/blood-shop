@@ -11,12 +11,13 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 }
 
 priv fn changed(store: str, id: str) -> StoreCreditChanged needs { sql.Db } fails { sql.Error, http.Answered } {
-    let found = find_entry(store, id)?
+    let locale = store_locale(store)?
+    let found = find_entry(store, id, locale)?
     let .Some(entry) = found else { fail kit.not_found() }
     let balance = sql"select a.balance from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
         where e.store_id = $store and e.id = $id".scalar<i64>()?
     let currency = entry.amount.currency.clone()
-    StoreCreditChanged { entry, balance: kit.money(balance, currency) }
+    StoreCreditChanged { entry, balance: kit.money(balance, currency, locale) }
 }
 
 pub layer CreditApi.Live: CreditApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
@@ -26,8 +27,9 @@ pub layer CreditApi.Live: CreditApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.
         let after = kit.cursor_key(cursor)?
         try {
             if !has_customer(store, id)? { fail kit.not_found() }
-            let rows = entries_of(store, id, after, size + 1u64)?
-            StoreCreditHistory { balances: balances_of(store, id)?, entries: kit.page(move rows, size, |e: StoreCreditEntry| e.id.clone()) }
+            let locale = store_locale(store)?
+            let rows = entries_of(store, id, after, size + 1u64, locale, "")?
+            StoreCreditHistory { balances: balances_of(store, id, locale)?, entries: kit.page(move rows, size, |e: StoreCreditEntry| e.id.clone()) }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -53,17 +55,19 @@ pub layer CreditApi.Live: CreditApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.
         }
     }
 
-    fn me_credit(limit: Option<u64>, cursor: Option<str>) -> MyStoreCredit fails { http.Answered } {
+    fn me_credit(market: Option<str>, limit: Option<u64>, cursor: Option<str>) -> MyStoreCredit fails { http.Answered } {
         let store = kit.need_store()?
         let customer = kit.need_customer()?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
+        let locale = kit.need_market(market, .None)?.locale
+        let zone = kit.Ctx.zone()
         try {
             let rows: Vec<MyStoreCreditEntry> = []
-            for e in entries_of(store, customer, after, size + 1u64)? {
+            for e in entries_of(store, customer, after, size + 1u64, locale, zone)? {
                 rows.push(MyStoreCreditEntry { id: e.id.clone(), kind: e.kind.clone(), amount: e.amount.clone(), created_at: e.created_at.clone() })
             }
-            MyStoreCredit { balances: balances_of(store, customer)?, entries: kit.page(move rows, size, |e: MyStoreCreditEntry| e.id.clone()) }
+            MyStoreCredit { balances: balances_of(store, customer, locale)?, entries: kit.page(move rows, size, |e: MyStoreCreditEntry| e.id.clone()) }
         } catch {
             e => fail kit.db_error(e),
         }

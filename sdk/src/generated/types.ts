@@ -7,26 +7,66 @@ export type DateTime = string;
 /** A calendar day, `2026-01-31`. */
 export type IsoDate = string;
 
-/** One field that was refused. */
-export interface FieldError {
-  /**
-   * Where, for example `lines[0].answers.sphere`.
-   * @example "currency"
-   */
+/** One refused input: an item of the `fields` list in an error reply. */
+export interface ProblemField {
+  /** Path of the input, for example `lines[0].answers.width`. */
   path: string;
-  /**
-   * A stable machine-readable value, for example `required`.
-   * @example "invalid_input"
-   */
+  /** Stable machine code, for example `out_of_range`. */
   code: string;
-  /**
-   * Why, in words for a person.
-   * @example "Use an ISO 4217 code."
-   */
+  /** Plain sentence for a person. Never repeats a private answer. */
   message: string;
 }
 
-/** `application/problem+json`. */
+/** An amount with the text a shopper reads (contract section 2). */
+export interface Money {
+  /**
+   * Minor units: 1999 is 19.99 in GBP, 1999 yen in JPY.
+   * @example 1999
+   */
+  amount: number;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * The amount written for a shopper; show it as it is.
+   * @example "£19.99"
+   */
+  display: string;
+}
+
+/** The sums of a cart, order or quote (contract sections 7 and 15). */
+export interface Totals {
+  subtotal: Money | null;
+  discount: Money | null;
+  shipping: Money | null;
+  tax: Money | null;
+  /** What the goods cost. */
+  total: Money | null;
+  /** What is left to pay; on an order, what is owed now. */
+  due: Money | null;
+}
+
+/** One line of a `price_changed` refusal: unit amounts (contract section 19). */
+export interface LinePriceChange {
+  line_id: string;
+  /** What the shopper last saw. */
+  was: Money | null;
+  now: Money | null;
+}
+
+/** The `price` member of a `price_changed` problem (contract section 19). */
+export interface PriceChange {
+  /** What the caller sent. */
+  expected_total: Money | null;
+  expected_due: Money | null;
+  totals: Totals;
+  currency: string;
+  lines: LinePriceChange[];
+}
+
+/** The one refusal object, `application/problem+json` (contract sections 2 and 19). */
 export interface Problem {
   /** The HTTP status. */
   status: number;
@@ -39,65 +79,51 @@ export interface Problem {
   /** What the caller can do about it. */
   fix: string;
   /** The refused fields; empty when the refusal is not about a field. */
-  fields: FieldError[];
+  fields: ProblemField[];
   /** Quote it when asking for help; also the `X-Request-Id` header. */
   request_id: string;
+  /** With `price_changed` only. */
+  price: PriceChange | null;
 }
 
+/** How to reach the store (contract section 19, Store). */
 export interface Contact {
   /**
    * Where shoppers write.
    * Format: email.
-   * @example "hello@example.com"
    */
   email: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** When someone answers, as it should be shown. */
+  hours: string | null;
+  /** Postal address as one line. */
   address: string | null;
 }
 
+/** How to reach the store (contract section 19, Store). */
 export interface ContactInput {
   /**
    * Where shoppers write.
    * Format: email.
-   * @example "hello@example.com"
    */
   email?: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone?: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** When someone answers, as it should be shown. */
+  hours?: string | null;
+  /** Postal address as one line. */
   address?: string | null;
 }
 
+/** Which policy (contract section 19, Store). */
+export type PolicyCode = "returns" | "delivery" | "privacy" | "terms" | "other";
+
+/** A link to one of the shop's policies (contract section 19, Store). */
 export interface Policy {
-  /**
-   * For example `returns`.
-   * @example "returns"
-   */
-  code: string;
-  /**
-   * Heading of the policy.
-   * @example "Returns"
-   */
+  code: PolicyCode;
   title: string;
-  /**
-   * The text, in Markdown.
-   * @example "Return unused goods within 30 days."
-   */
-  body_markdown: string;
+  url: string;
 }
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
@@ -159,9 +185,15 @@ export interface Store {
    * @example {"accent":"#0a6c5b"}
    */
   brand: JsonValue;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact: Contact;
-  /** Terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies: Policy[];
   /** The active markets. */
   markets: Market[];
@@ -239,9 +271,15 @@ export interface Settings {
    * @example "Example Shop"
    */
   name: string;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact: Contact;
-  /** Terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies: Policy[];
   /**
    * Free-form brand values the storefront reads.
@@ -262,9 +300,15 @@ export interface SettingsInput {
    * @example "Example Shop"
    */
   name: string;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact?: ContactInput;
-  /** Terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies?: Policy[];
   /**
    * Free-form brand values the storefront reads.
@@ -276,25 +320,6 @@ export interface SettingsInput {
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
-}
-
-/** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */
-export interface Money {
-  /**
-   * Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
-   * @example 1999
-   */
-  amount: number;
-  /**
-   * ISO 4217.
-   * @example "GBP"
-   */
-  currency: string;
-  /**
-   * The amount written for a shopper; show it as it is.
-   * @example "£19.99"
-   */
-  display: string;
 }
 
 /** What is left in one currency. */
@@ -538,6 +563,12 @@ export interface WebhookDetail {
    * @example 0
    */
   failed: number;
+  /**
+   * Of those, how many were given up because they waited three days, not after six attempts.
+   * Catch up on them through `GET /v1/admin/events`.
+   * @example 0
+   */
+  expired: number;
 }
 
 /** The body of `PUT /v1/admin/webhooks/{id}`. */

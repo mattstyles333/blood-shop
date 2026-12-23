@@ -108,8 +108,12 @@ export interface Shop {
      *
      * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     credit(query?: {
+      /** the market whose locale the amounts are written in; the store's default without it. */
+      market?: string;
       /** entries per page, 1 to 100, default 20. */
       limit?: number;
       /** `entries.page.next_cursor` of the page before. */

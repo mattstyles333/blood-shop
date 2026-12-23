@@ -197,6 +197,11 @@ The server:
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | allow real payment providers |
 
+A webhook delivery that has waited three days is given up (`failed`); `GET
+/v1/admin/webhooks/{id}` counts these as `expired`. The events themselves stay: the receiver
+reads what it missed from `GET /v1/admin/events`. After repairing a receiver, `PUT` its endpoint
+again to send at once.
+
 `PUBLIC_URL` and `PAYMENTS_LIVE` are passed on, but the server does not read them yet: it has no
 live payments.
 
@@ -209,3 +214,5 @@ password is made once and is not a setting.
 - Copy backups and the secrets off the machine.
 - Watch that the services are healthy and the disk is not full.
 - Update the base images (their digests are pinned in `deploy/`) and the machine.
+
+`configure::cheapest`, release build on the dev host (2026-12-22): 0.6 ms on the largest frame shop seed document (23.7 KB) and 0.1 ms on the largest example (`prescription-eyewear.json`). The largest seed document of all, FSD surfaced single vision (41 KB), takes 35-39 ms.

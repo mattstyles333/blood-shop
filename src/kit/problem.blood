@@ -1,39 +1,6 @@
 /// The one error object (contract section 2) and the one table of codes.
 namespace kit
 
-/// One field that was refused.
-@derive(std.Json, kit.Shape)
-pub struct FieldError {
-    /// Where, for example `lines[0].answers.sphere`.
-    @kit.Shape(example: "currency")
-    pub path: str,
-    /// A stable machine-readable value, for example `required`.
-    @kit.Shape(example: "invalid_input")
-    pub code: str,
-    /// Why, in words for a person.
-    @kit.Shape(example: "Use an ISO 4217 code.")
-    pub message: str,
-}
-
-/// `application/problem+json`.
-@derive(std.Json, kit.Shape)
-pub struct Problem {
-    /// The HTTP status.
-    pub status: u16,
-    /// A stable machine-readable value from the kit's code table: switch on this.
-    pub code: str,
-    /// A short name of the refusal.
-    pub title: str,
-    /// What happened this time.
-    pub detail: str,
-    /// What the caller can do about it.
-    pub fix: str,
-    /// The refused fields; empty when the refusal is not about a field.
-    pub fields: Vec<FieldError> = [],
-    /// Quote it when asking for help; also the `X-Request-Id` header.
-    pub request_id: str = "",
-}
-
 /// One row of the code table.
 pub struct CodeRow {
     pub status: u16,
@@ -92,13 +59,13 @@ pub fn code_for_status(status: u16) -> str {
     }
 }
 
-pub fn problem(code: str, detail: str) -> Problem {
+pub fn problem(code: str, detail: str) -> cart.types.Problem {
     let r = codes(code)
-    Problem { status: r.status, code: code.clone(), title: r.title.clone(), detail: detail.clone(), fix: r.fix.clone() }
+    cart.types.Problem { status: r.status, code: code.clone(), title: r.title.clone(), detail: detail.clone(), fix: r.fix.clone() }
 }
 
 /// The response that carries `p`. The kit fills in `request_id` on the way out.
-pub fn problem_response(p: Problem) -> http.Response {
+pub fn problem_response(p: cart.types.Problem) -> http.Response {
     http.Response {
         status: p.status,
         content_type: "application/problem+json",
@@ -113,14 +80,14 @@ pub fn refuse(code: str, detail: str) -> http.Answered {
 }
 
 /// Stop the request with 422 and a list of refused fields.
-pub fn invalid(fields: Vec<FieldError>) -> http.Answered {
+pub fn invalid(fields: Vec<engine.ProblemField>) -> http.Answered {
     let p = problem("invalid_input", "Some fields were refused.")
     for f in fields { p.fields.push(f.clone()) }
     http.Answered { answer: problem_response(p) }
 }
 
-pub fn field_error(path: str, code: str, message: str) -> FieldError {
-    FieldError { path: path.clone(), code: code.clone(), message: message.clone() }
+pub fn field_error(path: str, code: str, message: str) -> engine.ProblemField {
+    engine.ProblemField { path: path.clone(), code: code.clone(), message: message.clone() }
 }
 
 /// THE map from a database constraint to a code. A constraint that is not listed maps by its
@@ -182,8 +149,8 @@ pub fn finish_problem(move res: http.Response, request_id: str) -> http.Response
         _ => "",
     }
     let fallback: str = code_for_status(res.status)
-    let p: Problem = if res.content_type.starts_with("application/problem+json") {
-        try { std.json.decode<Problem>(text)? } catch { _ => foreign_problem(res.status, fallback, text) }
+    let p: cart.types.Problem = if res.content_type.starts_with("application/problem+json") {
+        try { std.json.decode<cart.types.Problem>(text)? } catch { _ => foreign_problem(res.status, fallback, text) }
     } else {
         foreign_problem(res.status, fallback, "")
     }
@@ -199,7 +166,7 @@ priv struct ForeignProblem {
     detail: str = "",
 }
 
-priv fn foreign_problem(status: u16, code: str, text: str) -> Problem {
+priv fn foreign_problem(status: u16, code: str, text: str) -> cart.types.Problem {
     let detail: str = try { std.json.decode<ForeignProblem>(text)?.detail } catch { _ => "" }
     let p = problem(code, detail)
     p.status = status

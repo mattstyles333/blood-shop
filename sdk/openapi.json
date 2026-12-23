@@ -191,13 +191,14 @@
          "contact": {
           "email": "hello@example.com",
           "phone": "+44 20 7946 0000",
+          "hours": "Mon to Fri, 9 to 5",
           "address": "1 Example Street, London"
          },
          "policies": [
           {
            "code": "returns",
            "title": "Returns",
-           "body_markdown": "Return unused goods within 30 days."
+           "url": "/pages/returns"
           }
          ],
          "markets": [
@@ -574,13 +575,14 @@
          "contact": {
           "email": "hello@example.com",
           "phone": "+44 20 7946 0000",
+          "hours": "Mon to Fri, 9 to 5",
           "address": "1 Example Street, London"
          },
          "policies": [
           {
            "code": "returns",
            "title": "Returns",
-           "body_markdown": "Return unused goods within 30 days."
+           "url": "/pages/returns"
           }
          ],
          "brand": {
@@ -637,6 +639,19 @@
        },
        "example": {
         "name": "Example Shop",
+        "contact": {
+         "email": "hello@example.com",
+         "phone": "+44 20 7946 0000",
+         "hours": "Mon to Fri, 9 to 5",
+         "address": "1 Example Street, London"
+        },
+        "policies": [
+         {
+          "code": "returns",
+          "title": "Returns",
+          "url": "/pages/returns"
+         }
+        ],
         "brand": {
          "accent": "#0a6c5b"
         },
@@ -660,13 +675,14 @@
          "contact": {
           "email": "hello@example.com",
           "phone": "+44 20 7946 0000",
+          "hours": "Mon to Fri, 9 to 5",
           "address": "1 Example Street, London"
          },
          "policies": [
           {
            "code": "returns",
            "title": "Returns",
-           "body_markdown": "Return unused goods within 30 days."
+           "url": "/pages/returns"
           }
          ],
          "brand": {
@@ -929,7 +945,9 @@
   "/v1/me/credit": {
    "get": {
     "x-problem-codes": [
-     "sign_in_required"
+     "sign_in_required",
+     "invalid_input",
+     "conflict"
     ],
     "security": [
      {
@@ -948,6 +966,15 @@
      "me"
     ],
     "parameters": [
+     {
+      "name": "market",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "the market whose locale the amounts are written in; the store's default without it."
+     },
      {
       "name": "limit",
       "in": "query",
@@ -1256,7 +1283,8 @@
          "failing_since": "2026-01-31T09:30:00Z",
          "last_response_code": 500,
          "waiting": 3,
-         "failed": 0
+         "failed": 0,
+         "expired": 0
         }
        }
       }
@@ -1791,25 +1819,22 @@
    }
   },
   "schemas": {
-   "FieldError": {
+   "ProblemField": {
     "type": "object",
-    "description": "One field that was refused.",
+    "description": "One refused input: an item of the `fields` list in an error reply.",
     "additionalProperties": false,
     "properties": {
      "path": {
       "type": "string",
-      "example": "currency",
-      "description": "Where, for example `lines[0].answers.sphere`."
+      "description": "Path of the input, for example `lines[0].answers.width`."
      },
      "code": {
       "type": "string",
-      "example": "invalid_input",
-      "description": "A stable machine-readable value, for example `required`."
+      "description": "Stable machine code, for example `out_of_range`."
      },
      "message": {
       "type": "string",
-      "example": "Use an ISO 4217 code.",
-      "description": "Why, in words for a person."
+      "description": "Plain sentence for a person. Never repeats a private answer."
      }
     },
     "required": [
@@ -1818,9 +1843,197 @@
      "message"
     ]
    },
+   "Money": {
+    "type": "object",
+    "description": "An amount with the text a shopper reads (contract section 2).",
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "type": "integer",
+      "format": "int64",
+      "example": 1999,
+      "description": "Minor units: 1999 is 19.99 in GBP, 1999 yen in JPY."
+     },
+     "currency": {
+      "type": "string",
+      "example": "GBP",
+      "description": "ISO 4217."
+     },
+     "display": {
+      "type": "string",
+      "example": "£19.99",
+      "description": "The amount written for a shopper; show it as it is."
+     }
+    },
+    "required": [
+     "amount",
+     "currency",
+     "display"
+    ]
+   },
+   "Totals": {
+    "type": "object",
+    "description": "The sums of a cart, order or quote (contract sections 7 and 15).",
+    "additionalProperties": false,
+    "properties": {
+     "subtotal": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "discount": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "shipping": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "tax": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "total": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "What the goods cost."
+     },
+     "due": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "What is left to pay; on an order, what is owed now."
+     }
+    },
+    "required": [
+     "subtotal",
+     "discount",
+     "shipping",
+     "tax",
+     "total",
+     "due"
+    ]
+   },
+   "LinePriceChange": {
+    "type": "object",
+    "description": "One line of a `price_changed` refusal: unit amounts (contract section 19).",
+    "additionalProperties": false,
+    "properties": {
+     "line_id": {
+      "type": "string"
+     },
+     "was": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "What the shopper last saw."
+     },
+     "now": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "line_id",
+     "was",
+     "now"
+    ]
+   },
+   "PriceChange": {
+    "type": "object",
+    "description": "The `price` member of a `price_changed` problem (contract section 19).",
+    "additionalProperties": false,
+    "properties": {
+     "expected_total": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "What the caller sent."
+     },
+     "expected_due": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Money"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "totals": {
+      "$ref": "#/components/schemas/Totals"
+     },
+     "currency": {
+      "type": "string"
+     },
+     "lines": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/LinePriceChange"
+      }
+     }
+    },
+    "required": [
+     "expected_total",
+     "expected_due",
+     "totals",
+     "currency",
+     "lines"
+    ]
+   },
    "Problem": {
     "type": "object",
-    "description": "`application/problem+json`.",
+    "description": "The one refusal object, `application/problem+json` (contract sections 2 and 19).",
     "additionalProperties": false,
     "properties": {
      "status": {
@@ -1848,13 +2061,24 @@
      "fields": {
       "type": "array",
       "items": {
-       "$ref": "#/components/schemas/FieldError"
+       "$ref": "#/components/schemas/ProblemField"
       },
       "description": "The refused fields; empty when the refusal is not about a field."
      },
      "request_id": {
       "type": "string",
       "description": "Quote it when asking for help; also the `X-Request-Id` header."
+     },
+     "price": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PriceChange"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "With `price_changed` only."
      }
     },
     "required": [
@@ -1864,11 +2088,13 @@
      "detail",
      "fix",
      "fields",
-     "request_id"
+     "request_id",
+     "price"
     ]
    },
    "Contact": {
     "type": "object",
+    "description": "How to reach the store (contract section 19, Store).",
     "additionalProperties": false,
     "properties": {
      "email": {
@@ -1881,7 +2107,6 @@
        }
       ],
       "format": "email",
-      "example": "hello@example.com",
       "description": "Where shoppers write."
      },
      "phone": {
@@ -1893,8 +2118,18 @@
         "type": "null"
        }
       ],
-      "example": "+44 20 7946 0000",
       "description": "As it should be shown."
+     },
+     "hours": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "When someone answers, as it should be shown."
      },
      "address": {
       "anyOf": [
@@ -1905,18 +2140,19 @@
         "type": "null"
        }
       ],
-      "example": "1 Example Street, London",
       "description": "Postal address as one line."
      }
     },
     "required": [
      "email",
      "phone",
+     "hours",
      "address"
     ]
    },
    "ContactInput": {
     "type": "object",
+    "description": "How to reach the store (contract section 19, Store).",
     "additionalProperties": false,
     "properties": {
      "email": {
@@ -1929,7 +2165,6 @@
        }
       ],
       "format": "email",
-      "example": "hello@example.com",
       "description": "Where shoppers write."
      },
      "phone": {
@@ -1941,8 +2176,18 @@
         "type": "null"
        }
       ],
-      "example": "+44 20 7946 0000",
       "description": "As it should be shown."
+     },
+     "hours": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "When someone answers, as it should be shown."
      },
      "address": {
       "anyOf": [
@@ -1953,35 +2198,40 @@
         "type": "null"
        }
       ],
-      "example": "1 Example Street, London",
       "description": "Postal address as one line."
      }
     }
    },
+   "PolicyCode": {
+    "type": "string",
+    "description": "Which policy (contract section 19, Store).",
+    "enum": [
+     "returns",
+     "delivery",
+     "privacy",
+     "terms",
+     "other"
+    ]
+   },
    "Policy": {
     "type": "object",
+    "description": "A link to one of the shop's policies (contract section 19, Store).",
     "additionalProperties": false,
     "properties": {
      "code": {
-      "type": "string",
-      "example": "returns",
-      "description": "For example `returns`."
+      "$ref": "#/components/schemas/PolicyCode"
      },
      "title": {
-      "type": "string",
-      "example": "Returns",
-      "description": "Heading of the policy."
+      "type": "string"
      },
-     "body_markdown": {
-      "type": "string",
-      "example": "Return unused goods within 30 days.",
-      "description": "The text, in Markdown."
+     "url": {
+      "type": "string"
      }
     },
     "required": [
      "code",
      "title",
-     "body_markdown"
+     "url"
     ]
    },
    "PriceAccess": {
@@ -2095,6 +2345,12 @@
         "$ref": "#/components/schemas/Contact"
        }
       ],
+      "example": {
+       "email": "hello@example.com",
+       "phone": "+44 20 7946 0000",
+       "hours": "Mon to Fri, 9 to 5",
+       "address": "1 Example Street, London"
+      },
       "description": "How to reach the store."
      },
      "policies": {
@@ -2102,6 +2358,13 @@
       "items": {
        "$ref": "#/components/schemas/Policy"
       },
+      "example": [
+       {
+        "code": "returns",
+        "title": "Returns",
+        "url": "/pages/returns"
+       }
+      ],
       "description": "Terms, returns, privacy and the like."
      },
      "markets": {
@@ -2280,6 +2543,12 @@
         "$ref": "#/components/schemas/Contact"
        }
       ],
+      "example": {
+       "email": "hello@example.com",
+       "phone": "+44 20 7946 0000",
+       "hours": "Mon to Fri, 9 to 5",
+       "address": "1 Example Street, London"
+      },
       "description": "How to reach the store."
      },
      "policies": {
@@ -2287,6 +2556,13 @@
       "items": {
        "$ref": "#/components/schemas/Policy"
       },
+      "example": [
+       {
+        "code": "returns",
+        "title": "Returns",
+        "url": "/pages/returns"
+       }
+      ],
       "description": "Terms, returns, privacy and the like."
      },
      "brand": {
@@ -2326,6 +2602,12 @@
         "$ref": "#/components/schemas/ContactInput"
        }
       ],
+      "example": {
+       "email": "hello@example.com",
+       "phone": "+44 20 7946 0000",
+       "hours": "Mon to Fri, 9 to 5",
+       "address": "1 Example Street, London"
+      },
       "description": "How to reach the store."
      },
      "policies": {
@@ -2333,6 +2615,13 @@
       "items": {
        "$ref": "#/components/schemas/Policy"
       },
+      "example": [
+       {
+        "code": "returns",
+        "title": "Returns",
+        "url": "/pages/returns"
+       }
+      ],
       "description": "Terms, returns, privacy and the like."
      },
      "brand": {
@@ -2350,34 +2639,6 @@
     },
     "required": [
      "name"
-    ]
-   },
-   "Money": {
-    "type": "object",
-    "description": "`{\"amount\":1999,\"currency\":\"GBP\",\"display\":\"£19.99\"}`. `amount` is always minor units.",
-    "additionalProperties": false,
-    "properties": {
-     "amount": {
-      "type": "integer",
-      "format": "int64",
-      "example": 1999,
-      "description": "Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY."
-     },
-     "currency": {
-      "type": "string",
-      "example": "GBP",
-      "description": "ISO 4217."
-     },
-     "display": {
-      "type": "string",
-      "example": "£19.99",
-      "description": "The amount written for a shopper; show it as it is."
-     }
-    },
-    "required": [
-     "amount",
-     "currency",
-     "display"
     ]
    },
    "StoreCreditBalance": {
@@ -2877,6 +3138,12 @@
       "format": "int64",
       "example": 0,
       "description": "Deliveries given up in the last 30 days."
+     },
+     "expired": {
+      "type": "integer",
+      "format": "int64",
+      "example": 0,
+      "description": "Of those, how many were given up because they waited three days, not after six attempts.\nCatch up on them through `GET /v1/admin/events`."
      }
     },
     "required": [
@@ -2887,7 +3154,8 @@
      "failing_since",
      "last_response_code",
      "waiting",
-     "failed"
+     "failed",
+     "expired"
     ]
    },
    "WebhookInput": {
