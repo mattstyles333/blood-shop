@@ -1861,7 +1861,7 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     test_submit(id: string, query: {
-      /** `approve` or `decline`. */
+      /** `approve`, `decline` or `other_amount` (takes a penny less than asked). */
       outcome: string;
     }, options?: CallOptions): Promise<Response>;
     /**
