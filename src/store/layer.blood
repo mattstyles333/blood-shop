@@ -11,24 +11,86 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 }
 
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn store_get() -> Store fails { http.Answered } {
+    fn store_get(country: Option<str>, locale: Option<str>) -> Store fails { http.Answered } {
         let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        // The server has already chosen the language from `locale` and `Accept-Language`.
+        let _ = locale
+        let chosen = kit.Ctx.locale()
         try {
-            let settings = find_settings(store)?
-            let .Some(s) = settings else { fail kit.refuse("not_found", "This store does not exist.") }
-            let markets: Vec<Market> = []
-            for m in markets_after(store, "", 100u64)? {
-                if m.status == MarketStatus.Active { markets.push(m.clone()) }
+            let found = find_front(store, front.id)?
+            let .Some(shown) = found else { fail kit.refuse("not_found", "This store does not exist.") }
+            let markets = front_markets(store, front.id)?
+            let locales: Vec<StoreLocale> = []
+            for tag in front.locales { locales.push(store_locale(tag)) }
+            if locales.len() == 0u64 { locales.push(store_locale(shown.locale)) }
+            let suggested: Option<Suggested> = match country {
+                .Some(c) => suggest(markets, c, chosen),
+                .None => .None,
             }
             Store {
-                name: s.name.clone(),
-                brand: s.brand.clone(),
-                contact: s.contact.clone(),
-                policies: s.policies.clone(),
+                name: shown.name.clone(),
+                storefront: StorefrontRef { code: front.code.clone(), kind: kind_of_text(shown.kind) },
+                timezone: shown.timezone.clone(),
+                brand: resolved(fitted(shown.brand, front.urls)),
+                contact: shown.contact.clone(),
+                policies: shown.policies.clone(),
                 markets,
+                locales,
+                suggested,
+                engine: .None,
                 payment_methods: [],
                 capabilities: [],
             }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn storefronts_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Storefront> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let look = store_brand(store)?
+            let rows = storefronts_after(store, after, size + 1u64)?
+            for i in 0u64..rows.len() { rows[i].warnings = font_warnings(rows[i], look) }
+            kit.page(move rows, size, |f: Storefront| f.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn storefronts_get(code: str) -> Storefront fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { find_storefront(store, code)? } catch { e => fail kit.db_error(e) }
+        let .Some(f) = found else { fail kit.refuse("not_found", "No storefront has this code.") }
+        let look = try { store_brand(store)? } catch { e => fail kit.db_error(e) }
+        f.warnings = font_warnings(f, look)
+        f
+    }
+
+    fn storefronts_put(code: str, input: StorefrontInput) -> Storefront fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            lock_store(store)?
+            let faults = storefront_faults(code, input, store_brand(store)?)
+            let codes = market_codes(store)?
+            let i: u64 = 0u64
+            for market in input.markets {
+                if !codes.contains(market) { faults.push(kit.field_error("markets[$i]", "unknown", "No market has this code.")) }
+                i += 1u64
+            }
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            upsert_storefront(store, code, input)?
+            if input.status == StorefrontStatus.Active && !open_storefronts(store)?.contains(code.clone()) {
+                fail kit.refuse("conflict", storefronts_in_the_way([code.clone()]))
+            }
+            kit.emit("storefront.updated", "storefront", code, kit.empty_object())?
+            let .Some(f) = find_storefront(store, code)? else { fail kit.refuse("internal", "The storefront was not saved.") }
+            f.warnings = font_warnings(f, store_brand(store)?)
+            f
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -59,7 +121,11 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let faults = market_faults(code, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         try {
+            lock_store(store)?
+            let open = open_storefronts(store)?
             upsert_market(store, code, input)?
+            let closed = lost(open, open_storefronts(store)?)
+            if closed.len() > 0u64 { fail kit.refuse("conflict", storefronts_in_the_way(closed)) }
             kit.emit("market.updated", "market", code, kit.empty_object())?
             let .Some(m) = find_market(store, code)? else { fail kit.refuse("internal", "The market was not saved.") }
             m
@@ -72,7 +138,13 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn markets_delete(code: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         try {
+            lock_store(store)?
+            let needing = storefronts_needing(store, code)?
+            if needing.len() > 0u64 { fail kit.refuse("conflict", storefronts_in_the_way(needing)) }
+            let open = open_storefronts(store)?
             if !delete_market(store, code)? { fail kit.refuse("not_found", "No market has this code.") }
+            let closed = lost(open, open_storefronts(store)?)
+            if closed.len() > 0u64 { fail kit.refuse("conflict", storefronts_in_the_way(closed)) }
             kit.emit("market.deleted", "market", code, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -89,9 +161,24 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn settings_put(input: SettingsInput) -> Settings fails { http.Answered } {
         let store = kit.need_scope("write")?
-        let faults = settings_faults(input)
-        if faults.len() > 0u64 { fail kit.invalid(faults) }
         try {
+            lock_store(store)?
+            let faults = section19_faults(input, store_origins(store)?)
+            for fault in settings_faults(input) {
+                let said = false
+                for f in faults {
+                    if f.path == fault.path { said = true }
+                }
+                if !said { faults.push(fault.clone()) }
+            }
+            // The store's colours lie under every storefront's own, so each pair is checked too.
+            if faults.len() == 0u64 {
+                for fault in override_faults(input.brand.clone() ?? BrandSettings {}, storefronts_after(store, "", 1000u64)?) { faults.push(fault.clone()) }
+            }
+            if input.timezone is .Some(zone) {
+                if !known_timezone(zone)? { faults.push(kit.field_error("timezone", "unknown", "Use an IANA name such as Europe/London.")) }
+            }
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
             save_settings(store, input)?
             kit.emit("settings.updated", "store", store, kit.empty_object())?
             let .Some(s) = find_settings(store)? else { fail kit.refuse("not_found", "This store does not exist.") }

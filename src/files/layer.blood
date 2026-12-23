@@ -102,7 +102,7 @@ priv fn read_order(tx: u64, store: str, key: str, named: str) -> Result<OrderPri
             record(store, key, order, "orders.private_answers")?
             try {
                 let answers = order_answers(store, order)?
-                let files = files_of(store, order)?
+                let files = files_of(store, order, "")?
                 .Ok(OrderPrivateData { order_id: order.clone(), answers, files })
             } catch {
                 e => .Err(kit.db_error(e)),
@@ -125,7 +125,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let row = need_parent(mine, parent, false, true)?
         // A repeat under the same `Idempotency-Key`: the file made the first time, as it is now.
         if kit.replay() is .Some(made) {
-            let held = try { files_of(mine, row.id)? } catch { e => fail kit.db_error(e) }
+            let held = try { files_of(mine, row.id, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
             for f in held {
                 if f.id == made { return f.clone() }
             }
@@ -147,7 +147,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let made: FileInfo = try {
             let into_cart: Option<str> = if parent is Parent.Cart(_) { .Some(row.id.clone()) } else { .None }
             let into_order: Option<str> = if parent is Parent.Order(_) { .Some(row.id.clone()) } else { .None }
-            let made = insert_file(mine, into_cart, into_order, purpose, name, content_type, body)?
+            let made = insert_file(mine, into_cart, into_order, purpose, name, content_type, body, kit.Ctx.zone())?
             lock_uploads(mine)?
             made
         } catch {

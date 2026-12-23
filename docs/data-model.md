@@ -1,7 +1,7 @@
 # Data model
 
 Postgres 17. The SQL is in `migrations/`, applied in file-name order by `bloodshop
-migrate`, all pending files in one transaction. An applied file is never edited: only its version is recorded, so an edit would never run. Add a new one.
+migrate`, each pending file in its own transaction with its row of `schema_migrations`. An applied file is never edited: only its version is recorded, so an edit would never run. Add a new one.
 
 ## Rules everywhere
 

@@ -1,0 +1,62 @@
+/// Whether two mounted routes can stand side by side. `kit.serve` asks for every pair, so that
+/// `openapi` refuses what `serve` could not route.
+namespace kit
+
+/// What two routes are compared by.
+pub struct RouteName {
+    /// For example `store.get`.
+    pub operation: str,
+    /// `Get`, `Post` and so on.
+    pub method: str,
+    /// The route's pattern.
+    pub path: str,
+}
+
+priv fn segments(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path.split("/") { out.push(part.clone()) }
+    out
+}
+
+/// A segment without its parameter's name, as the router matches it: `{id}.json` is `{}.json`.
+priv fn unnamed(segment: str) -> str {
+    if segment.starts_with("*") { return "*" }
+    if !segment.contains("{") { return segment.clone() }
+    let before = ""
+    let after = ""
+    let i: u64 = 0u64
+    for part in segment.split("{") {
+        if i == 0u64 { before = part.clone() }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    for part in segment.split("}") {
+        if j == 1u64 { after = part.clone() }
+        j += 1u64
+    }
+    "$before{}$after"
+}
+
+/// Why `b` cannot be mounted beside `a`, naming both.
+pub fn route_clash(a: RouteName, b: RouteName) -> Option<str> {
+    let first: str = "${a.method} ${a.path} (${a.operation})"
+    let second: str = "${b.method} ${b.path} (${b.operation})"
+    if a.operation == b.operation { return .Some("two operations have one ID: $first and $second") }
+    let left = segments(a.path)
+    let right = segments(b.path)
+    // Set when the two differ only in what a parameter is called.
+    let renamed = false
+    let i: u64 = 0u64
+    while i < left.len() && i < right.len() {
+        if left[i] != right[i] {
+            // Different paths from here on; what came before still has to agree.
+            if unnamed(left[i]) != unnamed(right[i]) { break }
+            renamed = true
+        }
+        i += 1u64
+    }
+    let same_path = i == left.len() && i == right.len()
+    if same_path && a.method == b.method { return .Some("two routes are one to the router: $first and $second") }
+    if renamed { return .Some("one place in the path has two parameter names: $first and $second") }
+    .None
+}
