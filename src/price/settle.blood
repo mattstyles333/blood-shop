@@ -205,7 +205,11 @@ priv fn expand(store: str) -> u64 needs { sql.Db } fails { sql.Error } {
     }
     let looked: u64 = 0u64
     provide { sql.InTx(tx) } {
-        if try_lock_prices(store)? { looked = mark_chunk(store)? }
+        if try_lock_prices(store)? {
+            // A writer without the price lock may hold a mark: give up soon, others wait for us.
+            let _ = sql"select set_config('lock_timeout', '500ms', true)".scalar<str>()?
+            looked = mark_chunk(store)?
+        }
     }
     sql.Db.commit(tx)?
     done = true
