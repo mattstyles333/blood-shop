@@ -346,3 +346,104 @@ pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loa
         number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)], po: r.po.clone(), credit_note: r.credit_note,
     } }, address.clone())
 }
+
+@derive(sql.Row)
+priv struct NewsRow {
+    order_id: str,
+    number: str,
+    po: Option<str>,
+    status: str,
+    amount: i64,
+    currency: str,
+    credit_note: bool,
+    refunding: bool,
+}
+
+priv fn news(store: str, r: NewsRow, what: News, rows: Vec<ItemRow>, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let order: str = r.order_id.clone()
+    let amount: Option<(i64, str)> = if what == .Credited { .Some((r.amount, r.currency.clone())) } else { .None }
+    Loaded.Ready(Facts.Order { told: NewsFacts {
+        news: what, number: r.number.clone(), page: page_of(store, order, secret)?, items: items(rows),
+        amount, po: r.po.clone(), credit_note: r.credit_note, refunding: r.refunding,
+    } }, address.clone())
+}
+
+/// The line whose item reached the lab.
+pub fn item_received_facts(store: str, intake: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, i.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from intake i join orders o on o.store_id = i.store_id and o.id = i.order_id
+        where i.store_id = $store and i.id = $intake and i.status <> 'awaiting_item' and o.status <> 'cancelled'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, l.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from intake i join order_line l on l.store_id = i.store_id and l.id = i.line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where i.store_id = $store and i.id = $intake".query_as<ItemRow>()?
+    news(store, r.clone(), .ItemReceived, rows, address, secret)?
+}
+
+/// A credit note that pays nothing out: less to pay on the invoice.
+pub fn account_credited_facts(store: str, entry: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, o.status, e.amount, e.currency,
+            exists (select 1 from invoice i where i.store_id = e.store_id and i.order_id = e.order_id and i.kind = 'credit_note'
+                and i.refund_id is null and i.issued_at >= e.created_at) as credit_note, false as refunding
+        from money_entry e join orders o on o.store_id = e.store_id and o.id = e.order_id
+        where e.store_id = $store and e.id = $entry and e.kind = 'credit_note'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    news(store, r.clone(), .Credited, [], address, secret)?
+}
+
+/// A return as staff answered it, or once its goods are back (`back`).
+pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po,
+            r.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
+        where r.store_id = $store and r.id = $id".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let what: News = if back {
+        if r.status != "received" && r.status != "closed" { return Loaded.Stale }
+        News.ReturnReceived
+    } else if r.status == "approved" {
+        News.ReturnApproved
+    } else if r.status == "rejected" {
+        News.ReturnRejected
+    } else {
+        return Loaded.Stale
+    }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, q.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from return_line q join order_line l on l.store_id = q.store_id and l.id = q.order_line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where q.store_id = $store and q.return_id = $id order by l.position, l.id".query_as<ItemRow>()?
+    news(store, r.clone(), what, rows, address, secret)?
+}
+
+pub fn cancelled_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, o.status, 0::bigint as amount, o.currency,
+            exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'credit_note') as credit_note,
+            exists (select 1 from refund r where r.store_id = o.store_id and r.order_id = o.id and r.status in ('pending', 'done')) as refunding
+        from orders o where o.store_id = $store and o.id = $order and o.status = 'cancelled'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, l.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<ItemRow>()?
+    news(store, r.clone(), .Cancelled, rows, address, secret)?
+}
+
+pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, s.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+        where s.store_id = $store and s.id = $shipment and s.status = 'delivered'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
+    news(store, r.clone(), .Delivered, rows, address, secret)?
+}
