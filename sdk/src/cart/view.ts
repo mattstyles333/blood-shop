@@ -246,7 +246,7 @@ export function drawerIn(host: Element): Drawer {
           link.href = to;
           link.textContent = words;
           if (code === "hosted") link.dataset["checkout"] = "";
-          note.append(link);
+          note.append(" ", link);
         }
         if (line) (line.querySelector(".more") ?? line).prepend(note);
         else body?.prepend(note);
