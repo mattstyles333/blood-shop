@@ -167,7 +167,7 @@ priv fn quoted_head(store: str, quote: str, cart_id: str) -> cart.HeadRow needs 
 }
 
 /// What the order is priced from: the cart, or the quote's cart at its offered amounts.
-priv fn priced(store: str, ask: Checkout, head: cart.HeadRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+priv fn priced(store: str, ask: Checkout, head: cart.HeadRow) -> cart.Facts needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let .Some(quote) = ask.quote_id else { return cart.load(ask.cart_id, head, true)? }
     cart.frozen(cart.load_shown(ask.cart_id, head, true, true)?, cart.offered_prices(store, quote)?)
 }
@@ -195,12 +195,13 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
     if !view.ready {
         let p = kit.problem("cart_not_ready", "The cart cannot be ordered yet.")
         for b in view.blockers {
-            let at: str = match b.field {
-                .Some(f) => f.clone(),
-                .None => match b.line_id {
-                    .Some(line) => line.clone(),
-                    .None => "cart",
+            // A line's blocker names the line as well as the field: `lines.{id}.quantity`.
+            let at: str = match b.line_id {
+                .Some(line) => match b.field {
+                    .Some(f) => "lines.$line.$f",
+                    .None => "lines.$line",
                 },
+                .None => (b.field ?? "cart").clone(),
             }
             p.fields.push(kit.field_error(at, b.code, b.message))
         }
@@ -226,7 +227,7 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
     }
     let settings = payment.Desk.settings()
     let offered: Vec<cart.types.PaymentCode> = []
-    if payment.offered("test", settings.mode, payment.real_keys(settings)) { offered.push(cart.types.PaymentCode.Card) }
+    for m in payment.online_methods(settings, "en") { offered.push(m.code) }
     let has_terms: bool = match view.company {
         .Some(c) => c.terms_days is .Some(_),
         .None => false,
@@ -280,7 +281,8 @@ priv fn price_changed(total: i64, due: i64, currency: str) -> http.Answered need
 /// Lines' stock and the discounts' uses, taken or refused.
 priv fn take_or_refuse(store: str, order: str, uses: Vec<rules.RuleUse>) needs { sql.Db } fails { sql.Error, http.Answered } {
     keep_uses(store, order, uses)?
-    if !take_uses_and_stock(store, order)? { fail kit.refuse("conflict", "Not enough stock, or a discount is used up.") }
+    let short = take_uses_and_stock(store, order)?
+    if short.len() > 0u64 { fail short_refusal(short) }
     let cart_id = sql"select cart_id from orders where store_id = $store and id = $order".scalar<str>()?
     move_to_order(store, cart_id, order)?
 }

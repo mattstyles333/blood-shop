@@ -50,7 +50,7 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
                 || to_char(greatest((c.expires_at at time zone ${zone}) - (c.expires_at at time zone 'UTC'),
                     (c.expires_at at time zone 'UTC') - (c.expires_at at time zone ${zone})), 'HH24:MI') as expires_at,
             m.currency as base_currency,
-            coalesce(s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
+            coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
             (s.settings->'dispatch')::text as dispatch,
             to_char(${now}::timestamptz at time zone ${zone}, 'YYYY-MM-DD') as today,
             to_char(${now}::timestamptz at time zone ${zone}, 'HH24:MI') as time
@@ -163,6 +163,16 @@ pub fn insert_cart(store: str, c: NewCart, now: str) -> str needs { sql.Db } fai
     sql"insert into cart (store_id, storefront_id, market_id, currency, locale, customer_id, company_id, attribution, express, expires_at)
         values ($store, ${c.storefront_id}, ${c.market_id}, ${c.currency}, ${c.locale}, ${c.customer_id}, ${c.company_id},
             ${c.attribution}::jsonb, ${c.express}, ${now}::timestamptz + interval '30 days') returning id".scalar<str>()?
+}
+
+/// A cart that belongs to a customer takes their email, name and phone, never over what was typed.
+/// The name is taken whole or not at all.
+pub fn take_contact(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart c set email = coalesce(c.email, cu.email),
+            phone = coalesce(c.phone, nullif(cu.phone, '')),
+            first_name = case when c.first_name is null and c.last_name is null then nullif(cu.first_name, '') else c.first_name end,
+            last_name = case when c.first_name is null and c.last_name is null then nullif(cu.last_name, '') else c.last_name end
+        from customer cu where c.store_id = $store and c.id = $id and cu.store_id = c.store_id and cu.id = c.customer_id".exec()?
 }
 
 /// Every write of a shopper: the version goes up and the cart's 30 days start again.

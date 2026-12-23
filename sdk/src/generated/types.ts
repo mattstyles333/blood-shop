@@ -292,6 +292,25 @@ export interface Engines {
   configure: EngineRef;
 }
 
+/** A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now. */
+export type PaymentCode = "apple_pay" | "google_pay" | "revolut_pay" | "link" | "card" | "page" | "invoice" | "none";
+
+/** How a way of paying is drawn (contract section 18). */
+export type PaymentKind = "wallet" | "button" | "fields" | "page" | "none";
+
+/** One entry of `payment_methods[]` (contract section 18). Its label comes from `cart.words`. */
+export interface PaymentMethod {
+  code: PaymentCode;
+  /** Null where none takes part (`invoice`, `none`). */
+  provider: string | null;
+  kind: PaymentKind;
+  express: boolean;
+  /** The provider's smallest charge. */
+  smallest: Money | null;
+  /** What the shopper reads, in the language of the cart or the request. */
+  label: string;
+}
+
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -330,10 +349,10 @@ export interface Store {
   /** The engine files for the page; null while the server serves none. */
   engine: Engines | null;
   /**
-   * Payment methods the checkout offers.
-   * @example ["test"]
+   * The ways of paying this storefront offers, in the order to show. A cart says which apply to it.
+   * @example [{"code":"card","provider":"test","kind":"page","express":false,"smallest":null,"label":"Test payment"}]
    */
-  payment_methods: string[];
+  payment_methods: PaymentMethod[];
   /**
    * What this store can do.
    * @example ["configurators"]
@@ -5085,23 +5104,6 @@ export interface OpenOrder {
   express: boolean;
 }
 
-/** A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now. */
-export type PaymentCode = "apple_pay" | "google_pay" | "revolut_pay" | "link" | "card" | "page" | "invoice" | "none";
-
-/** How a way of paying is drawn (contract section 18). */
-export type PaymentKind = "wallet" | "button" | "fields" | "page" | "none";
-
-/** One entry of `payment_methods[]` (contract section 18). Its label comes from `cart.words`. */
-export interface PaymentMethod {
-  code: PaymentCode;
-  /** Null where none takes part (`invoice`, `none`). */
-  provider: string | null;
-  kind: PaymentKind;
-  express: boolean;
-  /** The provider's smallest charge. */
-  smallest: Money | null;
-}
-
 /** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
 export interface PaymentSetup {
   provider: string;
@@ -5564,7 +5566,11 @@ export interface CheckoutInput {
   use_credit?: boolean | null;
   /** What the button showed as left to pay; needed with `use_credit`. */
   expected_due?: number | null;
-  /** Where the provider sends the shopper back to; a page of this storefront. */
+  /**
+   * Where the provider sends the shopper back to, with `order_id` and `payment_id` added to its
+   * query (no token). A page of this storefront; while payments are not live, a loopback
+   * address too.
+   */
   return_url?: string | null;
   /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
   test_outcome?: string | null;
@@ -5582,7 +5588,11 @@ export interface OrderReply {
 export interface PayInput {
   /** Left out: the first online method. */
   payment_method?: PaymentCode | null;
-  /** Where the provider sends the shopper back to; a page of this storefront. */
+  /**
+   * Where the provider sends the shopper back to, with `order_id` and `payment_id` added to its
+   * query (no token). A page of this storefront; while payments are not live, a loopback
+   * address too.
+   */
   return_url?: string | null;
   /** Pay with store credit first. */
   use_credit?: boolean;

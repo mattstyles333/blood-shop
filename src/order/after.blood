@@ -67,7 +67,8 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
     let way: cart.types.PaymentCode = ask.payment_method ?? cart.types.PaymentCode.Card
     let settings = payment.Desk.settings()
     let on_account = way is cart.types.PaymentCode.Invoice
-    if !on_account && !(way is cart.types.PaymentCode.Card && payment.offered("test", settings.mode, payment.real_keys(settings))) {
+    let offered: bool = payment.online_methods(settings, "en").len() > 0u64
+    if !on_account && !(way is cart.types.PaymentCode.Card && offered) {
         fail kit.invalid([kit.field_error("payment_method", "not_offered", "This way of paying is not offered for this order.")])
     }
     if on_account && o.company_id is .None {
@@ -297,7 +298,7 @@ priv fn reopen_step(tx: u64, store: str, order: str, closed: str) -> Result<(), 
 }
 
 /// The reply, from what is stored now.
-priv fn reopened(store: str, cart_id: str, order: str) -> cart.types.Reopened needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn reopened(store: str, cart_id: str, order: str) -> cart.types.Reopened needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let status = try {
         sql"select status from orders where store_id = $store and id = $order and cart_id = $cart_id".scalar_opt<str>()?
     } catch {
