@@ -24,7 +24,7 @@ pub service Api {
     fn storefronts_get(code: str) -> Storefront fails { http.Answered }
 
     /// Creates or replaces a storefront. Idempotent. 409 when an active one would have no open
-    /// market.
+    /// default market.
     /// - `code`: the storefront's code.
     @http.put(path: "/admin/storefronts/{code}")
     fn storefronts_put(code: str, input: StorefrontInput) -> Storefront fails { http.Answered }
@@ -40,8 +40,8 @@ pub service Api {
     @http.get(path: "/admin/markets/{code}")
     fn markets_get(code: str) -> Market fails { http.Answered }
 
-    /// Creates or replaces a market. Idempotent. 409 when switching it off would leave an active
-    /// storefront with no open market.
+    /// Creates or replaces a market. Idempotent. 409 when it is an active storefront's default and
+    /// would be switched off.
     /// - `code`: the market's code.
     @http.put(path: "/admin/markets/{code}")
     fn markets_put(code: str, input: MarketInput) -> Market fails { http.Answered }
@@ -164,11 +164,13 @@ pub struct Settings {
     @kit.Shape(example: "Europe/London")
     pub timezone: str,
     /// How to reach the store.
-    pub contact: Contact,
-    /// Links to terms, returns, privacy and the like.
-    pub policies: Vec<Policy> = [],
-    /// The look of the pages.
-    pub brand: Brand,
+    @kit.Shape(example: "{\"email\":\"hello@example.com\",\"phone\":\"+44 20 7946 0000\",\"hours\":\"Mon to Fri, 9 to 5\",\"address\":\"1 Example Street, London\"}")
+    pub contact: cart.types.Contact,
+    /// Terms, returns, privacy and the like.
+    @kit.Shape(example: "[{\"code\":\"returns\",\"title\":\"Returns\",\"url\":\"/pages/returns\"}]")
+    pub policies: Vec<cart.types.Policy> = [],
+    /// The look as it was set; what is left out takes its default in `store.get`.
+    pub brand: BrandSettings,
     /// Free-form checkout switches.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: kit.Json,
@@ -186,11 +188,13 @@ pub struct SettingsInput {
     @kit.Shape(example: "Europe/London")
     pub timezone: Option<str> = .None,
     /// How to reach the store.
-    pub contact: Contact = Contact {},
-    /// Links to terms, returns, privacy and the like.
-    pub policies: Vec<Policy> = [],
+    @kit.Shape(example: "{\"email\":\"hello@example.com\",\"phone\":\"+44 20 7946 0000\",\"hours\":\"Mon to Fri, 9 to 5\",\"address\":\"1 Example Street, London\"}")
+    pub contact: cart.types.Contact = cart.types.Contact {},
+    /// Terms, returns, privacy and the like.
+    @kit.Shape(example: "[{\"code\":\"returns\",\"title\":\"Returns\",\"url\":\"/pages/returns\"}]")
+    pub policies: Vec<cart.types.Policy> = [],
     /// The look of the pages.
-    pub brand: Option<Brand> = .None,
+    pub brand: Option<BrandSettings> = .None,
     /// Free-form checkout switches.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: Option<kit.Json> = .None,
@@ -209,12 +213,15 @@ pub struct Store {
     /// The time zone dates are shown in.
     @kit.Shape(example: "Europe/London")
     pub timezone: str,
-    /// The look of the pages.
-    pub brand: Brand,
+    /// The look of the pages, every value filled in.
+    @kit.Shape(example: "{\"accent\":\"#0f5c63\",\"on_accent\":\"#ffffff\",\"ink\":\"#1c2430\",\"muted\":\"#535c6b\",\"paper\":\"#ffffff\",\"wash\":\"#f4f2ee\",\"line\":\"#d5d1c9\",\"edge\":\"#767d89\",\"head_bg\":\"#ffffff\",\"head_ink\":\"#1c2430\",\"radius_px\":4,\"font\":{\"family\":\"Inter, system-ui\"},\"font_head\":{\"family\":\"Inter, system-ui\"},\"weight_head\":700,\"case_head\":\"none\"}")
+    pub brand: cart.types.Brand,
     /// How to reach the store.
-    pub contact: Contact,
+    @kit.Shape(example: "{\"email\":\"hello@example.com\",\"phone\":\"+44 20 7946 0000\",\"hours\":\"Mon to Fri, 9 to 5\",\"address\":\"1 Example Street, London\"}")
+    pub contact: cart.types.Contact,
     /// Links to terms, returns, privacy and the like.
-    pub policies: Vec<Policy>,
+    @kit.Shape(example: "[{\"code\":\"returns\",\"title\":\"Returns\",\"url\":\"/pages/returns\"}]")
+    pub policies: Vec<cart.types.Policy>,
     /// The storefront's open markets, in its order.
     pub markets: Vec<StoreMarket>,
     /// The languages it offers, its own first.
@@ -332,10 +339,12 @@ pub enum SignUp {
 /// What a storefront says differently from the store's settings, field by field.
 @derive(std.Json, kit.Shape)
 pub struct StorefrontSettings {
-    pub contact: Option<Contact> = .None,
+    @kit.Shape(example: "{\"email\":\"hello@example.com\",\"phone\":\"+44 20 7946 0000\",\"hours\":\"Mon to Fri, 9 to 5\",\"address\":\"1 Example Street, London\"}")
+    pub contact: Option<cart.types.Contact> = .None,
     /// Replaces the store's links when not empty.
-    pub policies: Vec<Policy> = [],
-    pub brand: Option<Brand> = .None,
+    @kit.Shape(example: "[{\"code\":\"returns\",\"title\":\"Returns\",\"url\":\"/pages/returns\"}]")
+    pub policies: Vec<cart.types.Policy> = [],
+    pub brand: Option<BrandSettings> = .None,
     /// Free-form checkout switches.
     @kit.Shape(example: "{\"enabled\":true}")
     pub checkout: Option<kit.Json> = .None,
@@ -368,6 +377,10 @@ pub struct Storefront {
     /// Whether anybody may sign up.
     pub sign_up: SignUp,
     pub settings: StorefrontSettings,
+    /// What the pages do otherwise than asked, such as a store-wide web font that is not on this
+    /// storefront's `urls`.
+    @kit.Shape(example: "[{\"path\":\"settings.brand.font\",\"code\":\"font_fallback\",\"message\":\"The pages use the device font of that family.\"}]")
+    pub warnings: Vec<engine.ProblemField> = [],
 }
 
 /// The body of `PUT /v1/admin/storefronts/{code}`. The whole storefront.
@@ -377,7 +390,7 @@ pub struct StorefrontInput {
     @kit.Shape(example: "Example Trade")
     pub name: str,
     pub kind: StorefrontKind = StorefrontKind.Both,
-    pub status: StorefrontStatus = StorefrontStatus.Active,
+    pub status: StorefrontStatus,
     /// The origins it is served from, the main one first.
     @kit.Shape(example: "[\"https://trade.example.com\"]")
     pub urls: Vec<str> = [],
@@ -390,7 +403,7 @@ pub struct StorefrontInput {
     /// One of `markets`; the first of them when left out.
     @kit.Shape(example: "uk")
     pub default_market: Option<str> = .None,
-    pub sign_up: SignUp = SignUp.Open,
+    pub sign_up: SignUp,
     pub settings: StorefrontSettings = StorefrontSettings {},
 }
 

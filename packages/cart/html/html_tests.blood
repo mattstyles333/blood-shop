@@ -1,0 +1,77 @@
+/// Hostile text through the builder, in text, attribute and address position.
+namespace cart.html
+
+test "text is escaped" {
+    assert text("<script>alert('x')</script> & \"y\"").render() == "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;y&quot;"
+}
+
+test "a value cannot leave its attribute" {
+    let h = el("input", [attr("value", "\"><img src=x onerror=alert(1)>")], [])
+    assert h.render() == "<input value=\"&quot;&gt;&lt;img src=x onerror=alert(1)&gt;\">"
+}
+
+test "an address that could run code is written as #" {
+    for url in ["javascript:alert(1)", " JavaScript:alert(1)", "java\tscript:alert(1)", "data:text/html,x", "vbscript:x", "\njavascript:x"] {
+        assert el("a", [attr("href", url)], []).render() == "<a href=\"#\"></a>"
+    }
+}
+
+test "ordinary addresses pass, escaped" {
+    for url in ["/cart?a=1", "cart.html#line1", "https://shop.example/a", "http://shop.example/a", "?at=10:00", "#top", ""] {
+        assert safe_url(url) == url
+        assert safe_link(url) == url
+    }
+    assert el("a", [attr("href", "/s?a=1&b=\"2")], [text("go")]).render() == "<a href=\"/s?a=1&amp;b=&quot;2\">go</a>"
+}
+
+test "mail and telephone addresses pass in a link only" {
+    for url in ["mailto:help@shop.example", "tel:+442079460000"] {
+        assert safe_url(url) == "#"
+        assert safe_link(url) == url
+        assert el("a", [attr("href", url)], []).render() == "<a href=\"$url\"></a>"
+        assert el("img", [attr("src", url)], []).render() == "<img src=\"#\">"
+    }
+}
+
+test "an address cannot name a host without a scheme" {
+    for url in ["//evil.example/a", " //evil.example", "\\\\evil.example", "/\\evil.example"] {
+        assert safe_url(url) == "#"
+        assert safe_link(url) == "#"
+    }
+}
+
+test "a brand value cannot fetch, comment or leave a quote or bracket open" {
+    for value in ["url(x)", "URL (x)x url(y)", "/* a", "//evil", "\"Inter", "'a\"", "calc(1px", "1px)", "[a", "([)]"] {
+        assert css_variables([("ink", value.clone())]).render() == "<style>:root{}</style>"
+    }
+    for value in ["rgb(1 2 3 / 50%)", "\"Inter\", system-ui", "calc(1px + (2px))", "\"a)b\""] {
+        assert css_variables([("ink", value.clone())]).render() == "<style>:root{--ink:$value;}</style>"
+    }
+}
+
+test "a font file becomes a font face, its name and address unable to leave the rule" {
+    let fonts = font_faces([cart.types.Font { family: "\"Inter\", system-ui", url: .Some("https://shop.example/i.woff2") }])
+    assert fonts.render() == "<style>@font-face{font-family:\"Inter\";src:url(\"https://shop.example/i.woff2\") format(\"woff2\");font-display:swap}</style>"
+    let hostile = font_faces([cart.types.Font { family: "a\"}</style>", url: .Some("/f\"</style>.woff2") }])
+    assert hostile.render() == "<style>@font-face{font-family:\"a\\22 }\\3C /style>\";src:url(\"/f%22%3C/style%3E.woff2\") format(\"woff2\");font-display:swap}</style>"
+    let none_of_these: Vec<cart.types.Font> = [cart.types.Font { family: "system-ui" }, cart.types.Font { family: "A", url: .Some("//evil.example/a.woff2") }, cart.types.Font { family: "", url: .Some("/a.woff2") }]
+    assert font_faces(none_of_these).render() == ""
+}
+
+test "a brand value cannot close the style element or the rule" {
+    let css = css_variables([("accent", "#0a6c5b"), ("ink", "red}</style><script>"), ("Bad", "1px")])
+    assert css.render() == "<style>:root{--accent:#0a6c5b;}</style>"
+}
+
+test "a page is a doctype and its root" {
+    assert document(el("html", [attr("lang", "en"), flag("hidden")], [join([none(), text("a")])])) == "<!doctype html>\n<html lang=\"en\" hidden>a</html>"
+}
+
+test "a script comes from this shop or over https" {
+    for src in ["/cart.js", "https://pay.example/s.js"] {
+        assert script_src(src.clone()).render() == "<script src=\"$src\" defer></script>"
+    }
+    for src in ["http://pay.example/s.js", "HTTP://pay.example/s.js", "//pay.example/s.js"] {
+        assert script_src(src).render() == "<script src=\"#\" defer></script>"
+    }
+}

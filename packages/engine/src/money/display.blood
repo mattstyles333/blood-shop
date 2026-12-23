@@ -1,0 +1,62 @@
+/// Amounts as a shopper reads them (contract section 2). The words of each language are in
+/// display_data.blood.
+namespace engine
+
+/// Which of the languages of display_data.blood the tag `locale` reads as; `en` for any other.
+priv fn money_language(locale: str) -> str {
+    if locale.len() < 2 || (locale.len() > 2 && !tag_break(locale.byte(2))) { return "en" }
+    let language: str = locale[0..2]
+    let country: str = if locale.len() >= 5 && (locale.len() == 5 || tag_break(locale.byte(5))) { locale[3..5] } else { "" }
+    match language {
+        "pt" => if country == "PT" || country == "pt" { "pt_pt" } else { "pt" },
+        "fr" => if country == "CH" || country == "ch" { "fr_ch" } else { "fr" },
+        "it" => if country == "CH" || country == "ch" { "it_ch" } else { "it" },
+        "es" => if country == "MX" || country == "mx" { "es_mx" } else { "es" },
+        "de" => match country {
+            "AT" | "at" => "de_at",
+            "CH" | "ch" => "de_ch",
+            _ => "de",
+        },
+        "en" => if country == "IE" || country == "ie" { "en_ie" } else { "en" },
+        "no" => "nb",
+        "nl" | "pl" | "sv" | "da" | "nb" | "fi" | "ja" => language,
+        _ => "en",
+    }
+}
+
+priv fn tag_break(c: u8) -> bool { c == '-' || c == '_' }
+
+/// `n` in groups of three digits.
+priv fn grouped(n: u64, mark: str) -> str {
+    if n < 1000 { return "$n" }
+    let tail = "${n % 1000}"
+    let zeros: str = ""
+    for _ in tail.len()..3 { zeros.push("0") }
+    "${grouped(n / 1000, mark)}$mark$zeros$tail"
+}
+
+/// The decimal mark of the language of `locale`, `,` in `fr`.
+pub fn decimal_mark(locale: str) -> str { number_marks(money_language(locale)).decimal }
+
+/// `amount` minor units of `currency` written for the language of `locale`, as CLDR writes it:
+/// `£1,234.50` in `en`, `1.234,50 €` in `de`. A language this does not know reads as English. The
+/// minor digits are `currency_decimals`; a malformed code has 2.
+pub fn money_display(amount: i64, currency: str, locale: str) -> str {
+    let digits: i64 = try { currency_decimals(currency)? } catch { _ => 2 }
+    let language = money_language(locale)
+    let marks = number_marks(language)
+    let negative = amount < 0
+    // The magnitude of the smallest i64 does not fit an i64.
+    let size: u64 = if negative { (-(amount + 1)).to_u64() + 1u64 } else { amount.to_u64() }
+    let scale: u64 = 1
+    for _ in 0..digits { scale *= 10 }
+    let whole: u64 = size / scale
+    let number: str = if whole >= marks.grouped_from { grouped(whole, marks.group) } else { "$whole" }
+    if digits > 0 {
+        number.push(marks.decimal)
+        let part = "${size % scale}"
+        for _ in part.len()..digits.to_u64() { number.push("0") }
+        number.push(part)
+    }
+    placed(language, currency_symbol(language, currency), negative, number)
+}
