@@ -1,0 +1,75 @@
+/// What a browser sends: a query, a posted form or a cookie; and the JSON made of it.
+namespace checkout
+
+/// The fields of a query or an `application/x-www-form-urlencoded` body. A bad escape ends the
+/// list where it is.
+pub fn fields(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0u64
+    loop {
+        try {
+            let p = std.url.next_param(text, mut at)?
+            out.push((p.key.clone(), p.value.clone()))
+        } catch {
+            _ => break,
+        }
+    }
+    out
+}
+
+/// The first value of `name`, empty when it was not sent.
+pub fn value(list: Vec<(str, str)>, name: str) -> str {
+    for (key, v) in list {
+        if key == name { return v.clone() }
+    }
+    ""
+}
+
+/// Whether `name` was sent at all.
+pub fn sent(list: Vec<(str, str)>, name: str) -> bool {
+    for (key, _) in list {
+        if key == name { return true }
+    }
+    false
+}
+
+/// The value of one cookie of a `Cookie` header.
+pub fn cookie(header: str, name: str) -> str {
+    for part in header.split(";") {
+        let pair: str = part.trim().clone()
+        let head = "$name="
+        if pair.starts_with(head) { return pair.replace(head, "") }
+    }
+    ""
+}
+
+/// A JSON text value.
+pub fn text(v: str) -> str { std.json.encode(v.clone()) }
+
+/// An object of members that are already JSON.
+pub fn object(members: Vec<(str, str)>) -> str {
+    let out: str = "{"
+    let comma: str = ""
+    for (name, raw) in members {
+        out.push("$comma${std.json.encode(name.clone())}:$raw")
+        comma = ","
+    }
+    out.push("}")
+    out
+}
+
+/// The JSON object of the fields named `prefix.<member>`, empty ones left out.
+pub fn members_of(list: Vec<(str, str)>, prefix: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let head = "$prefix."
+    for (key, v) in list {
+        if !key.starts_with(head) || v.trim().len() == 0u64 { continue }
+        out.push((key.replace(head, ""), text(v.trim().clone())))
+    }
+    out
+}
+
+/// A whole number typed into a form.
+pub fn number(v: str) -> Option<i64> {
+    try { .Some(std.text.parse_i64(v.trim())?) } catch { _ => .None }
+}

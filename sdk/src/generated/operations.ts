@@ -2090,9 +2090,10 @@ export interface Shop {
      */
     reopen(id: string, body: ReopenInput, options?: CallOptions): Promise<Reopened>;
     /**
-     * Where to send the shopper to check out: the storefront's `/checkout` page, on the origin of
-     * `return_url` when given, with the cart's ID in `cart`. The page finds the cart's token where
-     * `cart.js` keeps it.
+     * Where to send the shopper to check out: the hosted checkout, by a link that works once, for
+     * ten minutes; `return_url` is where its way back to the shop leads. A storefront with a
+     * checkout of its own (`settings.checkout.own` true), or a server without `PUBLIC_URL`, gets
+     * the storefront's `/checkout` page on the origin of `return_url`, with the cart's ID in `cart`.
      *
      * `POST /v1/carts/{id}/checkout_link`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
