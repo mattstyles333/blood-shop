@@ -1,0 +1,98 @@
+/// The query of a request against what its operation takes.
+namespace kit
+
+/// One query parameter of a route. `filter` stands for every `filter[code]`.
+pub struct QueryName {
+    pub name: str,
+    /// Its JSON Schema.
+    pub schema: str,
+    pub required: bool,
+}
+
+/// The parameters of a route, as `/openapi.json` lists them.
+pub fn query_names(route: Route) -> Vec<QueryName> {
+    let out: Vec<QueryName> = []
+    for p in route.ep.params {
+        if !(p.location is http.ParamIn.Query) { continue }
+        let schema: str = "{}"
+        for d in route.doc.params {
+            if d.name == p.name { schema = d.node.json.clone() }
+        }
+        out.push(QueryName { name: p.wire_name.clone(), schema, required: p.required })
+    }
+    if route.doc.doc.contains("Filters:") {
+        out.push(QueryName { name: "filter", schema: "{}", required: false })
+    }
+    out
+}
+
+/// What any operation may carry: the language, a tracker's marks and a cache buster.
+priv fn anywhere(name: str) -> bool { name == "locale" || name == "_" || name.starts_with("utm_") }
+
+priv fn pairs_of(query: str) -> Vec<(str, str)> {
+    if query.len() == 0u64 { return [] }
+    try { http.parse_query_pairs(query)? } catch { _ => [] }
+}
+
+/// The refusal of a query with names the operation does not take.
+pub fn refused_query(query: str, names: Vec<QueryName>, see: str) -> Option<http.Response> {
+    if query.len() == 0u64 { return .None }
+    let known: Vec<str> = []
+    for n in names { known.push(n.name.clone()) }
+    let lesson = Lesson {}
+    for (name, _) in pairs_of(query) {
+        if name.len() == 0u64 || anywhere(name) || known.contains(name) { continue }
+        if name.starts_with("filter[") && name.ends_with("]") && known.contains("filter") { continue }
+        unknown_name(mut lesson, short_name(name), name, "query parameter", known, see)
+        if lesson.faults.len() >= MOST_FAULTS { break }
+    }
+    if lesson.faults.len() == 0u64 { return .None }
+    .Some(lesson_response(move lesson, "The query has a parameter this operation does not take."))
+}
+
+priv fn kind_of(schema: str) -> str {
+    if schema.contains("\"type\":\"integer\"") { "a whole number" } else if schema.contains("\"type\":\"boolean\"") { "true or false" } else { "text" }
+}
+
+priv fn reads_as(value: str, schema: str) -> bool {
+    let kind = kind_of(schema)
+    if kind == "true or false" { return value == "true" || value == "false" }
+    if kind != "a whole number" { return true }
+    let n: i64 = try { std.text.parse_i64(value)? } catch { _ => return false }
+    n >= 0i64 || !schema.contains("\"minimum\":0")
+}
+
+/// Missing and unreadable query parameters, for a request the router has refused.
+pub fn query_lesson(query: str, names: Vec<QueryName>) -> Lesson {
+    let lesson = Lesson {}
+    let pairs = pairs_of(query)
+    for n in names {
+        let given = false
+        for (name, value) in pairs {
+            if name != n.name { continue }
+            given = true
+            if !reads_as(value, n.schema) && lesson.faults.len() < MOST_FAULTS {
+                lesson.faults.push(field_error(n.name, "invalid", "Expected ${kind_of(n.schema)}."))
+            }
+        }
+        if n.required && !given && lesson.faults.len() < MOST_FAULTS {
+            lesson.faults.push(field_error(n.name, "required", "Required: ${kind_of(n.schema)}."))
+        }
+    }
+    lesson
+}
+
+/// The answer in place of a decoder's refusal. Its own text can name types of our code, so it is
+/// never passed on.
+pub fn taught(status: u16, body: [u8], query: str, check: Option<BodyCheck>, names: Vec<QueryName>, see: str) -> http.Response {
+    let lesson = query_lesson(query, names)
+    if lesson.faults.len() > 0u64 { return lesson_response(move lesson, "The query does not fit what this operation takes.") }
+    if check is .Some(held) {
+        let value: std.json.Value = try { std.json.decode_value_bytes(body, std.json.MAX_DEPTH)? } catch { _ => std.json.Value.Null }
+        let found = body_lesson(value, held, see)
+        if found.faults.len() > 0u64 { return lesson_response(move found, "Some fields were refused.") }
+    }
+    let p = problem(if status == 422u16 { "invalid_input" } else { "bad_request" }, "The request does not fit what this operation takes: see $see.")
+    p.fix = "Compare the request with that description."
+    problem_response(p)
+}
