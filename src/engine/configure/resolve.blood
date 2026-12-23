@@ -13,6 +13,8 @@ pub enum PriceState {
     SignIn
     /// No price in this currency: it cannot be chosen.
     Unpriced
+    /// Staff approve it before it is sold.
+    NeedsConfirmation
 }
 
 /// The price of one option, step, fee or table row.
@@ -45,8 +47,15 @@ pub struct ResolvedOption {
     pub price: Option<ResolvedPrice>,
     /// False when this product or caller cannot choose it.
     pub available: bool,
-    /// `step_unavailable`, `removed_for_product` or `unpriced` when not available.
+    /// `step_unavailable`, `removed_for_product`, `unavailable` or `unpriced` when not available.
     pub unavailable_reason: Option<str>,
+    /// What to tell the shopper when it is not available or `when` rules it out; `null` leaves the
+    /// wording to the storefront.
+    pub unavailable_message: Option<str>,
+    /// Other prices of this option, tried in order; `price` applies when none holds.
+    pub price_when: Vec<ResolvedPriceWhen>,
+    /// `true` or a condition: preselect it, the first that holds in a choice step. `null` if not.
+    pub default: std.json.Value,
     /// Extra days this choice needs.
     pub lead_days: Option<engine.LeadDays>,
 }
@@ -78,8 +87,8 @@ pub struct ResolvedField {
     pub max_length: u64,
     /// The field applies only when this side is in the job.
     pub side: Option<Side>,
-    /// Field whose value plus this one must be within that field's `min` and `max`.
-    pub sum_with: Option<str>,
+    /// True when conditions read a blank as 0; else a blank is unknown to them.
+    pub blank_zero: bool,
 }
 
 /// A check across answers, for the browser to run as the server will.
@@ -95,6 +104,22 @@ pub struct ResolvedRule {
     pub message: str,
     /// A warning does not stop the purchase.
     pub warning: bool,
+}
+
+/// The range each eye's sphere plus cylinder must be within, as exact decimals or `null`.
+@derive(std.Json)
+pub struct ResolvedRange {
+    pub min: std.json.Value,
+    pub max: std.json.Value,
+}
+
+/// A price an option has under a condition.
+@derive(std.Json)
+pub struct ResolvedPriceWhen {
+    /// Condition for this price.
+    pub when: std.json.Value,
+    /// The price; `null` when free.
+    pub price: Option<ResolvedPrice>,
 }
 
 /// One step.
@@ -138,6 +163,8 @@ pub struct ResolvedStep {
     pub accept: Vec<str>,
     /// Extra days answering needs.
     pub lead_days: Option<engine.LeadDays>,
+    /// Combined range of an `optical_rx` form, a blank CYL counting as 0; `null` when unchecked.
+    pub sph_cyl: Option<ResolvedRange>,
 }
 
 /// One combination of a price table.
@@ -147,6 +174,9 @@ pub struct ResolvedRow {
     pub at: Vec<str>,
     /// Its price.
     pub price: ResolvedPrice,
+    /// Rows of one combination are tried in order and the first that holds counts; `null` always
+    /// holds.
+    pub when: std.json.Value,
 }
 
 /// A price looked up by several choices.
@@ -175,6 +205,8 @@ pub struct ResolvedFee {
     pub when: std.json.Value,
     /// Its price; `null` when free.
     pub price: Option<ResolvedPrice>,
+    /// Tested and charged for each eye, `side.field` in `when` naming that eye's field.
+    pub per_side: bool,
 }
 
 /// Which step says how many sides the job has; without it a job has two.
@@ -223,12 +255,15 @@ priv fn number(x: Option<i64>) -> std.json.Value {
 
 /// The price of `key` for this caller, or `.None` when nothing prices it.
 priv fn price_of(
-    key: str, price: Option<DocPrice>, on_request: bool, charge: engine.Charge,
+    key: str, price: Option<DocPrice>, status: Option<Ask>, charge: engine.Charge,
     facts: engine.ProductFacts, prices: engine.PriceMap,
 ) -> Option<ResolvedPrice> {
     let value: engine.KeyPrice = match prices.keys.get_view(key) {
         .Some(p) => p.to_owned(),
-        .None => if on_request {
+        .None => if status is .Some(ask) {
+            if ask == .NeedsConfirmation {
+                return .Some(ResolvedPrice { status: .NeedsConfirmation, amount: .None, charge: charge })
+            }
             .OnRequest
         } else {
             let .Some(p) = price else { return .None }
@@ -253,17 +288,33 @@ priv fn option_of(
     step: Step, o: Choice, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts,
     prices: engine.PriceMap,
 ) -> ResolvedOption {
-    let price: Option<ResolvedPrice> = price_of("${step.id}.${o.id}", o.price, false, o.charge, facts, prices)
+    let price: Option<ResolvedPrice> = price_of("${step.id}.${o.id}", o.price, o.status, o.charge, facts, prices)
     let reason: Option<str> = if limits.unavailable_steps.contains(step.id) {
         .Some("step_unavailable")
     } else if is_removed(limits, step.id, o.id) {
         .Some("removed_for_product")
-    } else if price is .Some(p) && p.status == .Unpriced {
+    } else if greyed_out(step.id, o, limits).is_some() {
+        .Some("unavailable")
+    } else if o.price_when.is_empty() && price is .Some(p) && p.status == .Unpriced {
         .Some("unpriced")
     } else {
         .None
     }
+    let message: Option<str> = match greyed_out(step.id, o, limits) {
+        .Some(text) => .Some(text),
+        .None => o.unavailable_message.clone(),
+    }
+    let price_when: Vec<ResolvedPriceWhen> = []
+    for w in o.price_when {
+        price_when.push(ResolvedPriceWhen {
+            when: w.when.source.clone(),
+            price: price_of("${step.id}.${o.id}.${w.id}", w.price, w.status, o.charge, facts, prices),
+        })
+    }
     ResolvedOption {
+        price_when: price_when,
+        unavailable_message: message,
+        default: if reason.is_none() { o.preselect.clone() } else { std.json.Value.Null },
         id: o.id.clone(),
         label: o.label.clone(),
         help: o.help.clone(),
@@ -286,15 +337,15 @@ priv fn field_of(step: Step, field: Field, limits: engine.ConfiguratorLimits) ->
         label: field.label.clone(),
         help: field.help.clone(),
         kind: field.kind,
-        required: field.required,
+        required: field_required(step, field, limits),
         min: number(min),
         max: number(max),
-        step: number(field.step),
-        step_from: number(if field.step.is_some() { .Some(field.min ?? 0) } else { .None }),
+        step: number(match limit_step(field, step.id, limits) { .Some(n) => .Some(n), .None => field.step }),
+        step_from: number(if field.step.is_some() || limit_step(field, step.id, limits).is_some() { .Some(field.min ?? 0) } else { .None }),
         options: options,
         max_length: field.max_length,
         side: field.side,
-        sum_with: field.sum_with.clone(),
+        blank_zero: field.blank_zero && !field_required(step, field, limits),
     }
 }
 
@@ -307,6 +358,17 @@ priv fn step_of(
     let fields: Vec<ResolvedField> = []
     for field in step.fields { fields.push(field_of(step, field, limits)) }
     let rules: Vec<ResolvedRule> = []
+    if pd_required(step, limits) {
+        if step.pd_needed is .Some(r) {
+            rules.push(ResolvedRule {
+                id: r.id.clone(),
+                when: source(r.when),
+                require: r.require.source.clone(),
+                message: r.message.clone(),
+                warning: r.warning,
+            })
+        }
+    }
     for r in step.rules {
         rules.push(ResolvedRule {
             id: r.id.clone(),
@@ -319,7 +381,7 @@ priv fn step_of(
     let price: Option<ResolvedPrice> = if step.kind == .Choice || step.kind == .MultiChoice {
         .None
     } else {
-        price_of(step.id, step.price, false, step.charge, facts, prices)
+        price_of(step.id, step.price, step.status, step.charge, facts, prices)
     }
     let reason: Option<str> = match limits.unavailable_steps.get_view(step.id) {
         .Some(text) => .Some(text.to_owned()),
@@ -332,7 +394,7 @@ priv fn step_of(
         label: step.label.clone(),
         help: step.help.clone(),
         kind: step.kind,
-        required: always_needed(step, sided, facts),
+        required: always_needed(step, sided, limits, facts),
         private: step.private,
         may_defer: step.may_defer,
         available: reason.is_none(),
@@ -347,6 +409,10 @@ priv fn step_of(
         rules: rules,
         accept: accept,
         lead_days: step.lead_days,
+        sph_cyl: match sph_cyl_range(step, limits) {
+            .Some(r) => .Some(ResolvedRange { min: number(r.min), max: number(r.max) }),
+            .None => .None,
+        },
     }
 }
 
@@ -376,9 +442,14 @@ priv fn split_key(ids: Vec<Map<str, bool>>, at: u64, rest: str, chosen: Vec<str>
 }
 
 /// True when the product offers every option of the combination.
-priv fn offered(t: Table, at: Vec<str>, limits: engine.ConfiguratorLimits) -> bool {
+priv fn offered(doc: Doc, t: Table, at: Vec<str>, limits: engine.ConfiguratorLimits) -> bool {
     for i in 0..at.len() {
         if is_removed(limits, t.keys[i], at[i]) { return false }
+        if find_step(doc.steps, t.keys[i]) is .Some(s) {
+            if find_choice(doc.steps[s].options, at[i]) is .Some(o) {
+                if greyed_out(t.keys[i], doc.steps[s].options[o], limits).is_some() { return false }
+            }
+        }
     }
     true
 }
@@ -392,12 +463,19 @@ priv fn rows_of(
     let rows: Vec<ResolvedRow> = []
     let seen: Map<str, bool> = Map.new()
     let prefix: str = "tables.${t.id}."
+    let priced: Map<str, bool> = Map.new()
     for r in t.rows {
         seen.insert(std.text.join(r.at.clone(), " "), true)
-        if !offered(t, r.at, limits) { continue }
+        if !offered(doc, t, r.at, limits) { continue }
         let key: str = "$prefix${std.text.join(r.at.clone(), ".")}"
-        if price_of(key, r.price, r.on_request, t.charge, facts, prices) is .Some(price) {
-            rows.push(ResolvedRow { at: r.at.clone(), price: move price })
+        let status: Option<Ask> = if r.on_request { .Some(.OnRequest) } else { .None }
+        // A catalogue price replaces every conditional row of the combination with one.
+        let listed_here: bool = prices.keys.contains(key)
+        if listed_here && priced.contains(key) { continue }
+        priced.insert(key.clone(), true)
+        if price_of(key, r.price, status, t.charge, facts, prices) is .Some(price) {
+            let when: std.json.Value = if listed_here { std.json.Value.Null } else { source(r.when) }
+            rows.push(ResolvedRow { at: r.at.clone(), price: move price, when: when })
         }
     }
     let ids: Vec<Map<str, bool>> = []
@@ -411,9 +489,9 @@ priv fn rows_of(
         let chosen: Vec<str> = []
         split_key(ids, 0, key[prefix.len()..].clone(), chosen, mut found)
         for at in found {
-            if seen.contains(std.text.join(at.clone(), " ")) || !offered(t, at, limits) { continue }
-            if price_of(key, .None, false, t.charge, facts, prices) is .Some(price) {
-                rows.push(ResolvedRow { at: at.clone(), price: move price })
+            if seen.contains(std.text.join(at.clone(), " ")) || !offered(doc, t, at, limits) { continue }
+            if price_of(key, .None, .None, t.charge, facts, prices) is .Some(price) {
+                rows.push(ResolvedRow { at: at.clone(), price: move price, when: std.json.Value.Null })
             }
         }
     }
@@ -452,7 +530,8 @@ pub fn resolve(
             id: fee.id.clone(),
             label: fee.label.clone(),
             when: source(fee.when),
-            price: price_of("fees.${fee.id}", fee.price, false, fee.charge, facts, prices),
+            per_side: fee.each.is_some(),
+            price: price_of("fees.${fee.id}", fee.price, fee.status, fee.charge, facts, prices),
         })
     }
     ResolvedDoc {
