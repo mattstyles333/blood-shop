@@ -5635,13 +5635,14 @@ export interface Payment {
   /** As the provider reports it. */
   method: PaymentCode | null;
   error_code: PaymentError | null;
-  /** `error_code` as a sentence for the shopper; show it as it is. */
+  /**
+   * A sentence to show the shopper as it is, in the order's language: why it failed, or what
+   * happens now.
+   */
   message: string | null;
   action: PaymentAction | null;
   /** What the page should do now. */
   next: PaymentNext | null;
-  /** A sentence to show with `next`, in the order's language. */
-  message: string | null;
   /**
    * While the payment is not settled: read it, or its order, again after this many
    * milliseconds. Null: nothing to wait for.
