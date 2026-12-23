@@ -42,29 +42,44 @@ pub fn base_of(url: str) -> Option<Base> {
     .Some(Base { host, ip, port: port.to_u16() })
 }
 
-/// The body of a chunked answer.
-pub fn dechunked(body: str) -> str {
-    let out: str = ""
-    let at: u64 = 0u64
-    while at < body.len() {
+/// The body of a chunked answer. Sizes count bytes and a chunk may end inside a character, so
+/// this works before the bytes are decoded.
+pub fn dechunked(raw: Vec<u8>, from: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = from
+    while at < raw.len() {
         let size: u64 = 0u64
-        while at < body.len() && std.text.is_ascii_hexdigit(body.byte(at)) {
-            let c = std.text.ascii_lower(body.byte(at))
+        while at < raw.len() && std.text.is_ascii_hexdigit(raw[at]) {
+            let c = std.text.ascii_lower(raw[at])
             size = size * 16u64 + (if c >= 'a' { c - 'a' + 10u8 } else { c - '0' }).to_u64()
             at += 1u64
         }
         at += 2u64
-        if size == 0u64 || at + size > body.len() { break }
-        out.push(body[at..at + size])
+        if size == 0u64 || at + size > raw.len() { break }
+        for i in at..at + size { out.push(raw[i]) }
         at += size + 2u64
     }
     out
 }
 
+/// Where the blank line that ends the headers starts, or the length.
+priv fn head_end(raw: Vec<u8>) -> u64 {
+    let at: u64 = 0u64
+    while at + 4u64 <= raw.len() {
+        if raw[at] == '\r' && raw[at + 1u64] == '\n' && raw[at + 2u64] == '\r' && raw[at + 3u64] == '\n' { return at }
+        at += 1u64
+    }
+    raw.len()
+}
+
 /// The status and body of an answer as received.
-pub fn reply_of(text: str) -> Reply {
-    let line: u64 = text.find("\r\n") ?? text.len()
-    let words = text[0u64..line].clone().split(" ")
+pub fn reply_of(raw: Vec<u8>) -> Reply {
+    let split = head_end(raw)
+    let front: Vec<u8> = []
+    for i in 0u64..split { front.push(raw[i]) }
+    let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(front))
+    let line: str = head.split("\r\n")[0u64].clone()
+    let words = line.split(" ")
     let status: u64 = 0u64
     if words.len() > 1u64 {
         let code: str = words[1u64].clone()
@@ -72,11 +87,14 @@ pub fn reply_of(text: str) -> Reply {
             if std.text.is_ascii_digit(code.byte(i)) { status = status * 10u64 + (code.byte(i) - '0').to_u64() }
         }
     }
-    let split: u64 = text.find("\r\n\r\n") ?? text.len()
-    if split == text.len() { return Reply { status, text: "" } }
-    let head = std.text.ascii_lower_str(text[0u64..split].clone())
-    let body: str = text[split + 4u64..text.len()].clone()
-    Reply { status, text: if head.contains("transfer-encoding: chunked") { dechunked(body) } else { body } }
+    if split == raw.len() { return Reply { status, text: "" } }
+    let body: Vec<u8> = []
+    if head.contains("transfer-encoding: chunked") {
+        body = dechunked(raw, split + 4u64)
+    } else {
+        for i in split + 4u64..raw.len() { body.push(raw[i]) }
+    }
+    Reply { status, text: std.text.from_utf8_lossy(body) }
 }
 
 /// Sends one request and reads until the server closes.
@@ -118,5 +136,5 @@ pub fn send(base: Base, method: str, target: str, headers: Vec<Header>, body: Ve
     } catch {
         _ => {},
     }
-    reply_of(std.text.from_utf8_lossy(got.view_of()))
+    reply_of(std.bytes.Bytes.into_vec(move got))
 }

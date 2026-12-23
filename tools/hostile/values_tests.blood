@@ -26,10 +26,18 @@ test "a request line carries no space and no bad byte" {
 }
 
 test "an answer is read with its status, chunked or not" {
-    let got = reply_of("HTTP/1.1 422 No\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n")
+    let got = reply_of(std.bytes.of_str("HTTP/1.1 422 No\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n"))
     assert got.status == 422u64
     assert got.text == "abc0123456789"
-    assert reply_of("").status == 0u64
+    assert reply_of([]).status == 0u64
     assert base_of("http://localhost:8080").is_some()
     assert base_of("https://x").is_none()
+}
+
+test "a chunk may end inside a character" {
+    let raw: Vec<u8> = std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n@\r\n1\r\n#\r\n0\r\n\r\n")
+    for i in 0u64..raw.len() {
+        if raw[i] == '@' { raw[i] = 195u8 } else if raw[i] == '#' { raw[i] = 169u8 }
+    }
+    assert reply_of(raw).text == "é"
 }
