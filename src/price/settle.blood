@@ -51,11 +51,22 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
         let ids = take_own_marks(store, WRITE_BATCH)?
         if ids.len() == 0u64 { break }
         taken += ids.len()
-        let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false })?
+        // Should the process end here, the write is undone but the note is not: the job takes
+        // these from then on, and the same write sent again goes through.
+        beside(store, ids, true)?
+        let mine: Vec<str> = []
+        for id in ids { mine.push(id.clone()) }
+        let outcome = work_out(store, mine, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false })?
+        beside(store, ids, false)?
         replace_rows(store, outcome.done, outcome.rows)?
         if outcome.failed.len() > 0u64 { set_aside(store, outcome.failed)? }
         for id in outcome.unfinished { later.push(id.clone()) }
         if clock_us()? >= until { break }
+    }
+    // A product a server may have ended on is the job's; a price write lists no old amount for it.
+    if prices && taken < WRITE_BATCH.to_u64() {
+        let none: Vec<FromRow> = []
+        replace_rows(store, own_suspects(store)?, none)?
     }
     // Marked again at the end, or the loop would take them again.
     if later.len() > 0u64 {
@@ -66,6 +77,20 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
         }
         mark(store, later)?
     }
+}
+
+/// Notes or forgets products in hand in a transaction of its own, beside the caller's.
+priv fn beside(store: str, product_ids: Vec<str>, note: bool) needs { sql.Db } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    provide { sql.InTx(tx) } {
+        if note { note_tried(store, product_ids)? } else { forget_tried(store, product_ids)? }
+    }
+    sql.Db.commit(tx)?
+    done = true
 }
 
 /// The background job: one round for one store. Works out a batch of its marked products, or marks
@@ -161,6 +186,10 @@ priv fn keep(store: str, claims: Vec<Claim>, outcome: Outcome) needs { sql.Db } 
     for id in outcome.unfinished {
         if held.contains(id) { back.push(id.clone()) }
     }
+    let looked: Vec<str> = []
+    for id in written { looked.push(id.clone()) }
+    for id in back { looked.push(id.clone()) }
+    forget_tried(store, looked)?
     replace_rows(store, written, outcome.rows)?
     unmark(store, finished)?
     if faults.len() > 0u64 { set_aside(store, faults)? }

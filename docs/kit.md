@@ -738,6 +738,15 @@ marks the product again. Any number of servers may run it, and a killed one lose
 configurable product with more than 1,000 different calculations per currency, or one that cannot
 be worked out, is listed in `GET /v1/admin/price_problems` and tried again ten minutes later.
 
+**A product that ends the server.** A panic is not caught in Blood, so a product whose working out
+panics would take the process with it. None is known. So that one could not loop: the job's claim
+commits the attempt before the work (`price_stale.tries`, pauses of 2 then 10 minutes), products of
+an attempt without a result are taken one at a time, and after three the product has no listed
+price, is in `GET /v1/admin/price_problems`, and is left alone until it is marked again. A write
+notes what it is working out on its second connection (`price_try`); after a crash the same write
+sent again leaves those products to the job. A product page, `configure` or a cart that reaches such
+a product still ends the process for that request.
+
 `price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
 
 **Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`

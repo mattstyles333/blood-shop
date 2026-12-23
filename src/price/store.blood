@@ -25,8 +25,9 @@ pub fn try_lock_prices(store: str) -> bool needs { sql.Db } fails { sql.Error } 
 /// Up to `limit` products this transaction itself marked, their marks removed.
 pub fn take_own_marks(store: str, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let text = sql"with taken as (delete from price_stale where store_id = $store and product_id = any(array(
-            select product_id from price_stale where store_id = $store and xmin = pg_current_xact_id()::xid
-                order by product_id limit $limit))
+            select s.product_id from price_stale s where s.store_id = $store and s.xmin = pg_current_xact_id()::xid
+                and not exists (select 1 from price_try t where t.store_id = s.store_id and t.product_id = s.product_id)
+                order by s.product_id limit $limit))
             returning product_id)
         select coalesce(json_agg(product_id), '[]')::text from taken".scalar<str>()?
     decoded<Vec<str>>(text)?
@@ -40,16 +41,56 @@ pub struct Claim {
     pub until: str,
 }
 
-/// Claims up to `limit` marked products that are due, for two minutes. Its own statement: committed
-/// before anything is read.
+/// Claims up to `limit` marked products that are due. Its own statement, committed before anything
+/// is read, and it counts the attempt: a server that ends on a product leaves it claimed, does the
+/// others first and comes back after a pause that grows. Products of an attempt without a result
+/// are then taken one at a time, so the one at fault is found; after three it is left alone.
 pub fn claim(store: str, limit: i64) -> Vec<Claim> needs { sql.Db } fails { sql.Error } {
-    let text = sql"with taken as (update price_stale set retry_at = clock_timestamp() + interval '2 minutes'
+    let text = sql"with taken as (update price_stale set tries = tries + 1,
+                retry_at = clock_timestamp() + case when tries = 1 then interval '10 minutes' else interval '2 minutes' end
             where store_id = $store and product_id = any(array(
-                select product_id from price_stale where store_id = $store and retry_at <= now()
-                    order by retry_at, product_id limit $limit for update skip locked))
+                select s.product_id from price_stale s where s.store_id = $store and s.retry_at <= now() and s.tries = 0
+                    and not exists (select 1 from price_try t where t.store_id = s.store_id and t.product_id = s.product_id)
+                    order by s.retry_at, s.product_id limit $limit for update skip locked))
             returning product_id, retry_at::text as until)
         select coalesce(json_agg(taken), '[]')::text from taken".scalar<str>()?
-    decoded<Vec<Claim>>(text)?
+    let claims = decoded<Vec<Claim>>(text)?
+    if claims.len() > 0u64 { return claims }
+    // One suspect, noted so that it stays one however often it is marked again. From its third
+    // attempt it has no listed price.
+    let one = sql"with taken as (update price_stale set tries = tries + 1,
+                retry_at = clock_timestamp() + case when tries = 1 then interval '10 minutes' else interval '2 minutes' end
+            where store_id = $store and product_id = any(array(
+                select product_id from price_stale where store_id = $store and retry_at <= now() and tries < 3
+                    order by tries, retry_at, product_id limit 1 for update skip locked))
+            returning store_id, product_id, tries, retry_at::text as until),
+        noted as (insert into price_try (store_id, product_id) select store_id, product_id from taken
+            on conflict do nothing),
+        blanked as (delete from price_from f using taken
+            where taken.tries >= 3 and f.store_id = taken.store_id and f.product_id = taken.product_id)
+        select coalesce(json_agg(json_build_object('product_id', product_id, 'until', until)), '[]')::text from taken".scalar<str>()?
+    decoded<Vec<Claim>>(one)?
+}
+
+/// Notes, on a connection of its own, that these are about to be worked out inside a transaction.
+pub fn note_tried(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let _ = sql"insert into price_try (store_id, product_id) select $store, x from jsonb_array_elements_text(${ids}::jsonb) x
+        order by x on conflict do nothing".exec()?
+}
+
+pub fn forget_tried(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let ids = std.json.encode(product_ids)
+    let _ = sql"delete from price_try where store_id = $store
+        and product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))".exec()?
+}
+
+/// Those of the marks this transaction made that are left to the job.
+pub fn own_suspects(store: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let text = sql"select coalesce(json_agg(s.product_id), '[]')::text from price_stale s
+        join price_try t on t.store_id = s.store_id and t.product_id = s.product_id
+        where s.store_id = $store and s.xmin = pg_current_xact_id()::xid".scalar<str>()?
+    decoded<Vec<str>>(text)?
 }
 
 /// The claimed products whose marks are still ours, locked to the end of the transaction. One a
@@ -80,7 +121,7 @@ pub fn unmark(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Er
 /// Gives claims back: another round takes them at once.
 pub fn release(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
     let ids = std.json.encode(product_ids)
-    let _ = sql"update price_stale set retry_at = '-infinity' where store_id = $store
+    let _ = sql"update price_stale set retry_at = '-infinity', tries = 0 where store_id = $store
         and product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))".exec()?
 }
 
@@ -148,7 +189,7 @@ pub fn mark_chunk(store: str) -> u64 needs { sql.Db } fails { sql.Error } {
 
 /// A store with something to work out.
 pub fn marked_store() -> Option<str> needs { sql.Db } fails { sql.Error } {
-    sql"select store_id from (select store_id from price_stale where retry_at <= now()
+    sql"select store_id from (select store_id from price_stale where retry_at <= now() and tries < 3
             union select store_id from price_stale_list) x order by random() limit 1".scalar_opt<str>()?
 }
 
@@ -171,7 +212,7 @@ pub fn set_aside(store: str, failed: Vec<Failed>) needs { sql.Db } fails { sql.E
         select $store, x.product_id, x.cause, now(), now() + interval '10 minutes'
         from jsonb_to_recordset(${rows}::jsonb) as x(product_id text, cause text)
         on conflict (store_id, product_id) do update
-            set cause = excluded.cause, failed_at = excluded.failed_at, retry_at = excluded.retry_at".exec()?
+            set cause = excluded.cause, failed_at = excluded.failed_at, retry_at = excluded.retry_at, tries = 0".exec()?
 }
 
 fn decoded<T: std.Json>(text: str) -> T fails { sql.Error } {

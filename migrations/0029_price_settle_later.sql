@@ -14,6 +14,25 @@ ALTER TABLE price_from ADD COLUMN lists text[] NOT NULL DEFAULT '{}';
 -- The product's key already names the store, and checking both for every row is slow.
 ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;
 
+-- A server can end while working a product out (a fault is not caught). `tries` counts the claims
+-- that brought no result since the product last changed; at 3 it is left alone and reported.
+ALTER TABLE price_stale ADD COLUMN tries integer NOT NULL DEFAULT 0;
+
+-- Products a server was working out and may not have come back from: written outside the
+-- transaction doing the work, so it stays when the process ends. A write leaves these to the job,
+-- and the job takes them one at a time. No foreign keys: the product may not be committed yet.
+CREATE TABLE price_try (
+    store_id text NOT NULL,
+    product_id text NOT NULL,
+    CONSTRAINT price_try_pkey PRIMARY KEY (store_id, product_id)
+);
+
+CREATE OR REPLACE FUNCTION price_mark(p_stores text[], p_products text[]) RETURNS void LANGUAGE sql AS $$
+    INSERT INTO price_stale (store_id, product_id)
+    SELECT DISTINCT t.s, t.p FROM unnest(p_stores, p_products) AS t(s, p) ORDER BY 1, 2
+    ON CONFLICT (store_id, product_id) DO UPDATE SET cause = NULL, failed_at = NULL, retry_at = '-infinity', tries = 0
+$$;
+
 -- `what` is a price list's ID, or '' for every product. `after` is the last product ID done;
 -- `again` says it was marked once more on the way, so one more pass follows this one.
 CREATE TABLE price_stale_list (
@@ -138,7 +157,7 @@ $$;
 -- How many products are still to be worked out; at most, while a list or the store is marked.
 CREATE FUNCTION price_waiting(p_store text) RETURNS bigint LANGUAGE sql STABLE AS $$
     SELECT least(
-        (SELECT count(*) FROM price_stale WHERE store_id = p_store AND cause IS NULL)
+        (SELECT count(*) FROM price_stale WHERE store_id = p_store AND cause IS NULL AND tries < 3)
             + coalesce((SELECT max((SELECT count(*) FROM product p WHERE p.store_id = l.store_id AND (l.again OR p.id > l.after)))
                 FROM price_stale_list l WHERE l.store_id = p_store), 0),
         (SELECT count(*) FROM product WHERE store_id = p_store))
