@@ -70,6 +70,24 @@ pub fn page_field(methods: Vec<cart.types.PaymentMethod>) -> Option<str> {
     page_way(methods).map({ move c => code_of(c) })
 }
 
+/// Whether the total is more than this buyer may order on account.
+priv fn over_limit(c: cart.types.Cart) -> bool {
+    let .Some(company) = c.company else { return false }
+    let .Some(limit) = company.order_limit else { return false }
+    let .Some(total) = c.totals.total else { return false }
+    total.currency == limit.currency && total.amount > limit.amount
+}
+
+/// Beside paying now: have the basket quoted.
+priv fn quote_offer(lang: cart.words.Lang, site: Site, c: cart.types.Cart) -> cart.html.Html {
+    let post = site.post(site.checkout_url, "carts.request_quote")
+    post.hidden.push(("version", "${c.version}"))
+    form(post, "", [
+        para(cart.words.word(lang, .QuoteLimit)),
+        button(Button { label: cart.words.word(lang, .QuoteAsk), look: .Quiet }),
+    ])
+}
+
 priv fn hidden(name: str, value: str) -> cart.html.Html {
     cart.html.el("input", [cart.html.attr("type", "hidden"), cart.html.attr("name", name), cart.html.attr("value", value)], [])
 }
@@ -185,6 +203,7 @@ pub fn pay_page(lang: cart.words.Lang, site: Site, v: PayView) -> str {
         for part in methods(lang, site, v) { inside.push(part.clone()) }
         inside.push(agree(lang, site))
         body.push(form(post, "", inside))
+        if over_limit(c) { body.push(quote_offer(lang, site, c)) }
     }
     checkout_page(lang, site, c, title, 4u64, body, v.refusal.any() || v.failed is .Some(_))
 }

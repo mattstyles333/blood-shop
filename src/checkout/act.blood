@@ -281,6 +281,19 @@ priv struct Made {
     id: str,
 }
 
+/// Asks for the basket to be quoted, and shows the quote that waits.
+fn ask_quote(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let version: i64 = number(value(form, "version")) ?? 0i64
+    let note: str = value(form, "note").trim().clone()
+    let body: Vec<(str, str)> = [("version", "$version")]
+    if !note.is_empty() { body.push(("note", text(note))) }
+    let reply = call(d, "carts.request_quote", on_cart(d), object(body), .None)
+    let .Some(made) = read<cart.types.QuoteCreated>(reply) else { return checkout(d, "pay", form, refusal(reply), reply.status)? }
+    let .Some(at) = site(d)? else { return gone() }
+    let view = cart.view.QuoteView { quote: made.quote.clone(), quote_url: base_path(d.v.storefront_id) }
+    Reply { html: cart.view.quote_page(cart.words.Lang.of(made.quote.locale), at, view) }
+}
+
 /// Back to the basket from an order that waits for payment.
 fn reopen(d: Desk, step: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let .Some(c) = cart_now(d) else { return to_order(d) }
@@ -308,6 +321,7 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "auth.sign_in" => sign_in(d, form)?,
         "orders.pay" => pay_order(d, form, public_url)?,
         "orders.answer" => answer(d, form, files)?,
+        "carts.request_quote" => ask_quote(d, form)?,
         "orders.get" => to_order(d),
         _ => redirect(base),
     }
