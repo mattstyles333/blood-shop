@@ -5162,6 +5162,10 @@ export interface Line {
 } | null;
   /** The shopper's own note. */
   reference: string | null;
+  /** A cart line's answers by step, private ones left out (`carts.line_answers` has all). */
+  answers: JsonValue;
+  /** The lead time the line was sold with. Set on an order only. */
+  lead_days: LeadRange | null;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
   max_quantity: number | null;
   /** A custom line's page. */
@@ -5566,7 +5570,7 @@ export interface Return {
 }
 
 /** Where the customer's own item is (contract section 4). */
-export type IntakeStatus = "awaiting_item" | "received" | "in_work" | "ready" | "returned";
+export type IntakeStatus = "awaiting_item" | "on_its_way" | "received" | "in_work" | "ready" | "returned";
 
 /** The customer's own item sent in for work (contract section 19). */
 export interface Intake {
@@ -5707,6 +5711,8 @@ export interface Order {
   payment: Payment | null;
   payment_methods: PaymentMethod[];
   payment_setup: PaymentSetup[];
+  /** The date it should leave the shop; absent while something is awaited. */
+  expected_dispatch: string | null;
 }
 
 export interface OrderList {
@@ -5988,6 +5994,25 @@ export interface ReturnInput {
   lines: LineUnits[];
   /** @example "Does not fit." */
   reason: string;
+}
+
+/**
+ * Everything entered for one line, private values included (`carts.line_answers`,
+ * `orders.line_answers`).
+ */
+export interface LineAnswers {
+  /** @example "line_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  line_id: string;
+  /**
+   * By step.
+   * @example {"rx":{"right":{"sphere":-125}}}
+   */
+  answers: JsonValue;
+  /**
+   * Steps whose private answer has been purged.
+   * @example ["rx"]
+   */
+  purged: string[];
 }
 
 /** A line of the order that is not in the new cart. */
