@@ -534,3 +534,29 @@ pub fn cart_line_answers(store: str, cart: str) -> Vec<CartAnswerRow> needs { sq
         where a.store_id = $store and c.cart_id = $cart and a.value is not null
         order by c.id, a.field".query_as<CartAnswerRow>()?
 }
+
+priv fn purged_fields(store: str, line: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select field as id from private_answer where store_id = $store and owner_type = 'cart_line' and owner_id = $line
+        and value is null order by field".query_as<IdRow>()?
+    ids_of(rows)
+}
+
+/// The files of an order's lines that answer a step and still have their content.
+priv fn answering_files(store: str, order: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select f.id from file f where f.store_id = $store and f.order_id = $order and f.content is not null and (
+            exists (select 1 from order_line l join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+                where l.store_id = $store and l.order_id = $order
+                and jsonb_path_exists(c.answers, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id)))
+            or exists (select 1 from order_line l join private_answer a on a.store_id = l.store_id and a.order_line_id = l.id
+                where l.store_id = $store and l.order_id = $order
+                and jsonb_path_exists(a.value, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id))))
+        order by f.id".query_as<IdRow>()?
+    ids_of(rows)
+}
+
+/// The cart's copy of a file, when it was made already.
+priv fn copy_on(store: str, id: str, cart: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select n.id from file n join file o on o.store_id = n.store_id and o.id = $id
+        where n.store_id = $store and n.cart_id = $cart and n.sha256 = o.sha256 and n.filename is not distinct from o.filename
+            and n.content is not null limit 1".scalar_opt<str>()?
+}

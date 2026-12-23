@@ -381,9 +381,23 @@ export function drawerIn(host: Element): Drawer {
           if (cells.length === 1 && amount !== null) set(cells[0]!, amount && `−${amount}`);
           return;
         }
-        if (name === "shipping" && typeof amount !== "string") return;
-        const free = name === "shipping" && /^\D*0([.,]0+)?\D*$/.test(amount as string);
-        cells.forEach((cell) => set(cell, free ? (texts.get("free") ?? amount) : amount));
+        if (name === "shipping") {
+          // While it is checked the last one stays.
+          if (amount === false) return;
+          const free = amount !== null && /^\D*0([.,]0+)?\D*$/.test(amount);
+          cells.forEach((cell) => {
+            if (amount !== null) {
+              cell.setAttribute("data-chosen", "");
+              set(cell, free ? (texts.get("free") ?? amount) : amount);
+            } else if (cell.hasAttribute("data-chosen")) {
+              // A price that no longer holds goes; what the server wrote instead of one stays.
+              cell.removeAttribute("data-chosen");
+              set(cell, texts.get("deliv_later") ?? "");
+            }
+          });
+          return;
+        }
+        cells.forEach((cell) => set(cell, amount));
       });
       set($('[data-amount="recap"]'), screen.sums[box.querySelector('[data-amount="due"]') ? 5 : 4]!);
       say(said, names);

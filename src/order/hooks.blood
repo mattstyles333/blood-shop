@@ -32,17 +32,73 @@ priv fn look_at_refund(store: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, 
     }
 }
 
+@derive(sql.Row)
+priv struct Disputed {
+    order_id: str,
+}
+
+/// The mark for staff and `payment.disputed`, once for each change. No money moves here.
+priv fn mark_dispute(store: str, id: str, state: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    kit.tx { _ => {
+        try {
+            let changed = sql"update payment set dispute = $state where store_id = $store and id = $id
+                and dispute is distinct from $state returning order_id".query_opt<Disputed>()?
+            if changed is .Some(row) { kit.emit("payment.disputed", "order", row.order_id, kit.empty_object())? }
+        } catch {
+            e => return .Err(kit.db_error(e)),
+        }
+        .Ok(())
+    } }?
+}
+
+/// Which row `ref` of this provider is about.
+priv fn heard_from(provider: str, ref: str) -> payment.Heard needs { sql.Db, payment.Desk, std.sys.Clock } fails { sql.Error, payment.ProviderError } {
+    if provider == "stripe" { payment.stripe_heard(ref)? } else { payment.revolut_heard(ref)? }
+}
+
+/// A dispute: read at the provider, then the payment it is on is marked.
+priv fn hear_dispute(provider: str, dispute: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let found: Option<(payment.Heard, str)> = try {
+        let read: Option<(str, str)> = if provider == "stripe" { payment.stripe_disputed(dispute)? } else { payment.revolut_disputed(dispute)? }
+        match read {
+            .Some((ref, state)) => .Some((heard_from(provider, ref)?, state)),
+            .None => .None,
+        }
+    } catch {
+        payment.ProviderError {} => fail again_later(),
+        e => fail kit.db_error(e),
+    }
+    match found {
+        .Some((.Payment(store, id), state)) => {
+            adopt(store)?
+            mark_dispute(store, id, state)?
+        },
+        _ => std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_dispute\",\"provider\":\"$provider\"}"),
+    }
+}
+
 /// Answers 204 once what it says is taken care of; anything else makes the provider send it again.
-pub fn hear_webhook(provider: str, signature: str, sent_at: str, body: [u8]) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
-    if provider != "revolut" { fail kit.not_found() }
-    let heard: payment.Heard = try {
-        let .Some(named) = payment.revolut_webhook(sent_at, signature, body)? else {
+pub fn hear_webhook(provider: str, signature: str, sent_at: str, stripe_signature: str, body: [u8]) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if provider != "revolut" && provider != "stripe" { fail kit.not_found() }
+    let told: payment.Told = try {
+        let said: Option<payment.Told> = if provider == "stripe" { payment.stripe_webhook(stripe_signature, body)? } else { payment.revolut_webhook(sent_at, signature, body)? }
+        let .Some(named) = said else {
             fail kit.refuse("invalid_key", "The signature of this webhook is not good.")
         }
-        let .Some(ref) = named else { return taken() }
-        payment.revolut_heard(ref)?
+        named
     } catch {
         http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+    let ref: str = match told {
+        .Order(ref) => ref.clone(),
+        .Dispute(dispute) => {
+            hear_dispute(provider, dispute)?
+            return taken()
+        },
+        .Nothing => return taken(),
+    }
+    let heard: payment.Heard = try { heard_from(provider, ref)? } catch {
         payment.ProviderError {} => fail again_later(),
         e => fail kit.db_error(e),
     }
@@ -55,7 +111,7 @@ pub fn hear_webhook(provider: str, signature: str, sent_at: str, body: [u8]) -> 
             adopt(store)?
             look_at_refund(store, id)?
         },
-        .Nothing => std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_reference\",\"provider\":\"revolut\"}"),
+        .Nothing => std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"webhook_unknown_reference\",\"provider\":\"$provider\"}"),
     }
     taken()
 }

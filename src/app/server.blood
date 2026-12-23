@@ -344,8 +344,10 @@ priv fn for_agents(plan: Plan, req: http.Request, routes: Vec<kit.Route>, plans:
     if !keyed && !kit.keyless(plan.path) { return refused_key() }
     let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
     let query: str = std.bytes.to_str(req.query()) ?? ""
+    let origin: str = agent.reached_at(sent_header(req, "host") ?? "", behind_proxy, sent_header(req, "x-forwarded-proto") ?? "")
+    let asked_with: str = key.clone()
     let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
-        agent_reply(plan.operation, keyed, query_value(query, "storefront"))
+        agent_reply(plan.operation, keyed, query_value(query, "storefront"), origin, asked_with)
     }
     Done { res, store: "" }
 }
@@ -614,7 +616,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         // An upload, or a file that may have been read, whatever the answer came to.
         let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
         if big_body || read { recycle_slot(slots, slot) }
-        let res = if operation == "orders.private_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
+        let res = if operation == "orders.private_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || at == plans.len() + MCP_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         // A page's refusal is a page: it is not made a problem document.
         if page { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }

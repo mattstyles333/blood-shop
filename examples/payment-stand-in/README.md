@@ -1,4 +1,4 @@
-# A stand-in for Revolut
+# A stand-in for Revolut and Stripe
 
 `node server.mjs` answers the Merchant API requests this server makes, on port 8282, with invented
 data. To point a server at it, start it with `PAYMENTS_MODE=sandbox`,
@@ -8,3 +8,8 @@ fields) and `REVOLUT_API_BASE=http://127.0.0.1:8282`; `POST /_/pay/<order id>
 from the same documentation as the adapter, so it cannot show what Revolut really does, and it has
 nothing for the browser: Revolut's script, its buttons, sheets and card fields need a sandbox
 account, and Apple Pay a live one and a real phone.
+
+It answers Stripe's paths (`/v1/…`) too: `PAYMENTS_MODE=sandbox`,
+`STRIPE_SECRET_KEY=sk_test_standin`, `STRIPE_PUBLISHABLE_KEY=pk_test_standin` (only for wallets
+and card fields), `STRIPE_API_BASE=http://127.0.0.1:8282` and no Revolut key, which would come
+first.

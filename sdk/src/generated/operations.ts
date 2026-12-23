@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -741,6 +741,19 @@ export interface Shop {
      */
     confirm_email(body: EmailConfirm, options?: CallOptions): Promise<Me>;
     /**
+     * Requests for approval, newest first: an admin's company's, anyone else's own.
+     *
+     * `GET /v1/me/approvals`. Any key of the store. Needs the customer token.
+     */
+    approvals(query?: {
+      /** `requested`, `placed`, `declined` or `withdrawn`. */
+      status?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ApprovalSummaryList>;
+    /**
      * The signed-in shopper's own orders, and those they placed for the company they act for,
      * newest first.
      *
@@ -754,6 +767,21 @@ export interface Shop {
       /** `page.next_cursor` of the page before. */
       cursor?: string;
     }, options?: CallOptions): Promise<OrderList>;
+    /**
+     * The signed-in shopper's quotes, and those of the company they act for, newest first.
+     *
+     * `GET /v1/me/quotes`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    quotes(query?: {
+      /** `requested`, `offered`, `accepted`, `declined` or `expired`. */
+      status?: string;
+      /** 1 to 100, 20 when left out. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<QuoteSummaryList>;
   };
   orders: {
     /**
@@ -1888,7 +1916,7 @@ export interface Shop {
      * believed: the provider is asked. 204 when done; on anything else the provider sends again.
      *
      * `POST /v1/webhooks/{provider}`. No key needed.
-     * @param provider `revolut`.
+     * @param provider `revolut` or `stripe`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
@@ -2056,6 +2084,51 @@ export interface Shop {
       /** the version the cart was read at. */
       version?: number;
       /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Everything entered for a line, private values included, for the holder of the cart and members
+     * of its company who may order. Not for a secret key: staff read an order's with `orders.private_answers`, which is recorded.
+     *
+     * `GET /v1/carts/{id}/lines/{line_id}/answers`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    line_answers(id: string, line_id: string, options?: CallOptions): Promise<LineAnswers>;
+    /**
+     * Sends a company's cart to the admins who may order it at its total; each gets a mail. Send
+     * it again after a change. An admin orders it with `carts.checkout`.
+     *
+     * `POST /v1/carts/{id}/approval`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    request_approval(id: string, body: ApprovalRequest, query?: {
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Takes the request back.
+     *
+     * `DELETE /v1/carts/{id}/approval`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    withdraw_approval(id: string, query?: {
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * An admin says no; the person who asked gets a mail and keeps the cart.
+     *
+     * `POST /v1/carts/{id}/approval/decline`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    decline_approval(id: string, body: ApprovalDecline, query?: {
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
@@ -2462,7 +2535,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     carts: {"method":"GET","path":"/v1/me/carts","tokens":["customer"],"needs":[["customer"]]},
     change_email: {"method":"POST","path":"/v1/me/email","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     confirm_email: {"method":"POST","path":"/v1/me/email/confirm","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    approvals: {"method":"GET","path":"/v1/me/approvals","query":true,"tokens":["customer"],"needs":[["customer"]]},
     orders: {"method":"GET","path":"/v1/me/orders","query":true,"tokens":["customer"],"needs":[["customer"]]},
+    quotes: {"method":"GET","path":"/v1/me/quotes","query":true,"tokens":["customer"],"needs":[["customer"]]},
   },
   orders: {
     private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
@@ -2620,6 +2695,10 @@ export const operations: Record<string, Record<string, Operation>> = {
     add_lines: {"method":"POST","path":"/v1/carts/{id}/lines","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     update_line: {"method":"PATCH","path":"/v1/carts/{id}/lines/{line_id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     remove_line: {"method":"DELETE","path":"/v1/carts/{id}/lines/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    line_answers: {"method":"GET","path":"/v1/carts/{id}/lines/{line_id}/answers","tokens":["cart","customer"],"needs":[["cart"]]},
+    request_approval: {"method":"POST","path":"/v1/carts/{id}/approval","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    withdraw_approval: {"method":"DELETE","path":"/v1/carts/{id}/approval","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    decline_approval: {"method":"POST","path":"/v1/carts/{id}/approval/decline","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout: {"method":"POST","path":"/v1/carts/{id}/checkout","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     reopen: {"method":"POST","path":"/v1/carts/{id}/reopen","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout_link: {"method":"POST","path":"/v1/carts/{id}/checkout_link","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},

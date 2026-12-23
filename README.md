@@ -7,6 +7,10 @@ with or endorsed by it).
 
 **Beta.** Payments are test payments only. Do not take real orders with it.
 
+**Languages:** the server, the basket engine and the configurator engine are Blood, which GitHub
+does not know and so leaves out of its language bar. The browser code is moving from TypeScript to
+Blood.
+
 ## What it does today
 
 The API is described in [sdk/openapi.json](sdk/openapi.json), and every running server serves it at
@@ -22,14 +26,13 @@ The API is described in [sdk/openapi.json](sdk/openapi.json), and every running 
 - **Customers and companies:** sign-in by emailed code, addresses, data export and erasure,
   business accounts with terms, quotes.
 - **Content:** pages, menus, redirects, reviews.
-- **For the people who run it:** an admin API, imports, events, webhooks and mail.
+- **For the people who run it:** an admin API and console, imports, events, webhooks and mail.
 - **For agents:** `/llms.txt`, `/v1/guide`, `/v1/blueprint`, a checkup, and MCP at `POST /mcp`.
-- **For pages:** a one-tag cart (`/cart.js`) and a [TypeScript client](sdk/README.md).
+- **For pages:** a hosted checkout, a one-tag cart (`/cart.js`) and a [TypeScript client](sdk/README.md).
 
 ## Not there yet
 
-- Real payment providers.
-- Hosted checkout pages and an admin console (both in progress).
+- Real payment providers: they are being built and are off.
 - A published npm package or container image: you build it yourself.
 
 ## Start
@@ -37,12 +40,13 @@ The API is described in [sdk/openapi.json](sdk/openapi.json), and every running 
 On x86-64 Linux with Docker (Engine 25 or newer) and Compose 2.27.2 or newer:
 
 ```sh
-git clone https://github.com/mattstyles333/Bloodshop.git bloodshop
-cd bloodshop && deploy/start.sh
+git clone https://github.com/mattstyles333/blood-shop.git
+cd blood-shop && deploy/start.sh --demo
 ```
 
 This builds the image, starts the server, Postgres, TLS and backups on `https://localhost:8443`,
-and on the first start prints a publishable key for an empty store, `demo`. On `localhost` the
+and on the first start prints a publishable key for a store, `demo`. `--demo` fills it with twelve
+invented products and prints the address of a page that shows them; leave it out for an empty store. On `localhost` the
 certificate is self-signed; fetch its root to call the server:
 
 ```sh
