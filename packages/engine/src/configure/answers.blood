@@ -588,6 +588,43 @@ priv fn check_value(
     }
 }
 
+/// Whether the file a form is read from has come: a file of a type it takes.
+priv fn photo_there(doc: Doc, form: Step, answers: std.json.Value, facts: engine.ProductFacts) -> bool {
+    let .Some(found) = answers.get_view(form.read_from) else { return false }
+    let sent: std.json.Value = found.to_owned()
+    let .Some(id) = sent.as_str_view() else { return false }
+    let .Some(kind) = facts.files.get_view(id.to_owned()) else { return false }
+    for step in doc.steps {
+        if step.id != form.read_from { continue }
+        for taken in step.accept {
+            if taken == kind { return true }
+        }
+    }
+    false
+}
+
+/// Whether a form its own condition hides is asked all the same, through the file it is read from:
+/// that file step shows for its own condition, and was answered or left for later, or need not be
+/// while the form must be. A file step with no condition says nothing of the form.
+priv fn asked_by_file(doc: Doc, form: Step, known: Known, answers: std.json.Value, facts: engine.ProductFacts) -> bool {
+    if form.kind != .Form || form.read_from.is_empty() { return false }
+    let .Some(at) = find_step(doc.steps, form.read_from) else { return false }
+    let file: Step = doc.steps[at].clone()
+    if file.when.is_none() || guard(file.when, known, facts) != .True { return false }
+    if photo_there(doc, form, answers, facts) || (form.required && !file.required) { return true }
+    let .Some(sent) = answers.get_view(file.id) else { return false }
+    file.may_defer && is_deferral(sent.to_owned())
+}
+
+/// The form asked under these answers that is read from `file`.
+priv fn reader(doc: Doc, file: Step, known: Known, facts: engine.ProductFacts) -> Option<u64> {
+    if file.kind != .File { return .None }
+    for i in 0u64..doc.steps.len() {
+        if doc.steps[i].read_from == file.id && guard(doc.steps[i].when, known, facts) == .True { return .Some(i) }
+    }
+    .None
+}
+
 /// Checks the answers step by step, in document order.
 pub fn check(
     doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
@@ -679,6 +716,27 @@ pub fn check(
             continue
         }
         let shown: Truth = guard(step.when, c.known, facts)
+        // A form and the file it is read from: the file alone answers the form, wherever it is
+        // shown, and is taken wherever its form is asked.
+        let read: Option<u64> = reader(doc, step, c.known, facts)
+        let photo: bool = step.kind == .Form && !step.read_from.is_empty()
+            && (!given || untouched(doc, step, c.known, written)) && photo_there(doc, step, answers, facts)
+        if shown == .False && asked_by_file(doc, step, c.known, answers, facts) {
+            // Nothing typed: left for later. Values typed, by staff or the shopper, are taken.
+            let sent: Answer = if !given || untouched(doc, step, c.known, written) { .Deferred }
+            else { check_value(mut c, doc, step, written, path, limits, facts, prices) }
+            let filled: bool = sent is .Filled(_)
+            // What the answers rule out stays ruled out in the form asked after ordering.
+            for at in hidden { c.hidden_fields.push(at.clone()) }
+            c.known.answers.insert(step.id.clone(), move sent)
+            if filled { check_rules(mut c, step, path, limits, facts) }
+            continue
+        }
+        if shown != .True && given && read.is_some() {
+            let sent: Answer = check_value(mut c, doc, step, written, path, limits, facts, prices)
+            c.known.answers.insert(step.id.clone(), move sent)
+            continue
+        }
         if shown != .True {
             // A storefront that preselects sends the default of a step it does not show.
             let chosen: bool = given && !is_preselection(step, written)
@@ -706,6 +764,21 @@ pub fn check(
         let deferred: bool = given && step.may_defer && is_deferral(written)
         if step.confirm_pd && given && !deferred && written.is_object() && !pd_given(written) && !pd_required(step, limits) {
             c.confirm_pd.push(step.id.clone())
+        }
+        // The file is there and nothing is typed: staff type the values in.
+        if photo {
+            c.known.answers.insert(step.id.clone(), .Deferred)
+            check_rules(mut c, step, path, limits, facts)
+            continue
+        }
+        // Values typed, or left for later, ask for no file: either is enough.
+        if !given && read is .Some(at) && answers.get_view(doc.steps[at].id) is .Some(typed) {
+            let form: Step = doc.steps[at].clone()
+            let sent: std.json.Value = typed.to_owned()
+            if sent.is_object() && !untouched(doc, form, c.known, sent) {
+                c.known.answers.insert(step.id.clone(), .Absent)
+                continue
+            }
         }
         if !given {
             let needed: Truth = still_needed(mut c, step, limits, facts)

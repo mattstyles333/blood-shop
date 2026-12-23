@@ -1,0 +1,911 @@
+/// The rest of the shop: one list and one form for every resource, taken from `/openapi.json`.
+/// A new resource is one line of `RESOURCES`.
+namespace admin
+
+/// `slug|title|key|keep`. The slug is its path under `/v1/admin`; `key` is the field of a row that
+/// names it there, `!` for one thing that is not a list, empty when a row is written to the list;
+/// `keep` is a query the item's own calls need.
+const RESOURCES: str = "customers|Customers|id|;returns|Returns||;reviews|Reviews||;products|Products|handle|;collections|Collections|handle|;price_lists|Prices|code|;stock|Stock||;configurators|Configurators|code|;attributes|Attributes|code|;discounts|Discounts|key|;shipping_zones|Shipping|name|;tax_rates|Tax||;locations|Stock locations|code|;storefronts|Storefronts|code|;markets|Markets|code|;pages|Pages|handle|storefront;menus|Menus|handle|storefront;redirects|Redirects||storefront;translations|Translations||;webhooks|Webhooks|id|;messages|Messages||;settings|Settings|!|"
+
+pub struct Resource {
+    pub slug: str,
+    pub title: str,
+    pub key: str,
+    pub keep: str,
+}
+
+pub fn resource(slug: str) -> Option<Resource> {
+    for line in RESOURCES.split(";") {
+        let p = line.split("|")
+        if p[0u64] == slug { return .Some(Resource { slug: p[0u64].clone(), title: p[1u64].clone(), key: p[2u64].clone(), keep: p[3u64].clone() }) }
+    }
+    .None
+}
+
+pub fn resource_title(slug: str) -> str {
+    match resource(slug) { .Some(r) => r.title.clone(), .None => words(slug) }
+}
+
+fn base(r: Resource) -> str { "/v1/admin/${r.slug}" }
+
+/// The path of one item, as the description writes it.
+fn template(spec: std.json.Value, r: Resource) -> str {
+    for p in keys_of(member_of(spec, "paths")) {
+        if p.starts_with("${base(r)}/{") && p.ends_with("}") && p.split("/").len() == 5u64 { return p.clone() }
+    }
+    ""
+}
+
+fn operation(spec: std.json.Value, path: str, method: str) -> Option<std.json.Value> {
+    get(member_of(member_of(spec, "paths"), path), method)
+}
+
+fn body_schema(spec: std.json.Value, path: str, method: str) -> Option<std.json.Value> {
+    let .Some(op) = operation(spec, path, method) else { return .None }
+    let content = member_of(member_of(op, "requestBody"), "content")
+    get(member_of(content, "application/json"), "schema")
+}
+
+pub struct Param {
+    pub name: str,
+    pub required: bool,
+    pub hint: str,
+}
+
+fn query_names(spec: std.json.Value, path: str, method: str) -> Vec<Param> {
+    let out: Vec<Param> = []
+    let .Some(op) = operation(spec, path, method) else { return out }
+    for p in list_of(member_of(op, "parameters")) {
+        let name = text_of(p, "name")
+        if text_of(p, "in") == "query" && name != "limit" && name != "cursor" {
+            out.push(Param { name: name, required: web.yes(p, "required"), hint: plain(text_of(p, "description")) })
+        }
+    }
+    out
+}
+
+pub struct Rows {
+    pub rows: Vec<std.json.Value>,
+    pub more: bool,
+}
+
+pub enum Listed {
+    Wait
+    Ok(Rows)
+    Refused(cart.html.Html)
+}
+
+/// Every page of a list, up to `most` rows.
+pub fn read_rows(mut a: App, mut turn: Turn, path: str, query: Vec<(str, str)>, most: u64) -> Listed {
+    let rows: Vec<std.json.Value> = []
+    let cursor: str = ""
+    loop {
+        let asked: Vec<(str, str)> = []
+        for i in 0u64..query.len() { asked.push(query[i].clone()) }
+        asked.push(("limit", "100"))
+        asked.push(("cursor", cursor.clone()))
+        let body: str = match read(mut a, mut turn, with_query(path, asked)) {
+            .Refused(p) => return .Refused(p.clone()),
+            .Wait => return .Wait,
+            .Ok(b) => b.clone(),
+        }
+        let page = parsed(body)
+        for x in list_of(member_of(page, "data")) { rows.push(x.clone()) }
+        cursor = text_of(member_of(page, "page"), "next_cursor")
+        if cursor.is_empty() || rows.len() >= most { break }
+    }
+    let more: bool = !cursor.is_empty()
+    .Ok(Rows { rows: rows, more: more })
+}
+
+/// Storefronts and markets, or `None` while they are on their way.
+pub fn shop_lists(mut a: App, mut turn: Turn) -> Option<Lists> {
+    let shops = read(mut a, mut turn, "/v1/admin/storefronts?limit=100")
+    let markets = read(mut a, mut turn, "/v1/admin/markets?limit=100")
+    let (s, m): (str, str) = match (shops, markets) {
+        (.Wait, _) => return .None,
+        (_, .Wait) => return .None,
+        (.Ok(s), .Ok(m)) => (s.clone(), m.clone()),
+        _ => return .Some(Lists {}),
+    }
+    let out = Lists {}
+    for x in list_of(member_of(parsed(s), "data")) {
+        let one: Option<Storefront> = try { .Some(std.json.decode(x.encode())?) } catch { std.json.Bad { .. } => .None }
+        if one is .Some(v) { out.storefronts.push(move v) }
+    }
+    for x in list_of(member_of(parsed(m), "data")) {
+        let one: Option<Market> = try { .Some(std.json.decode(x.encode())?) } catch { std.json.Bad { .. } => .None }
+        if one is .Some(v) { out.markets.push(move v) }
+    }
+    .Some(move out)
+}
+
+/// The description of one resource, or `None` while it is on its way.
+fn spec_of(mut a: App, mut turn: Turn, slug: str) -> Option<std.json.Value> {
+    match read(mut a, mut turn, "/openapi.json#$slug") {
+        .Ok(b) => .Some(parsed(b)),
+        _ => .None,
+    }
+}
+
+fn shown_value(l: Lists, name: str, value: std.json.Value, row: std.json.Value) -> cart.html.Html {
+    if value.is_null() { return none() }
+    if value.as_bool() is .Some(b) { return t(if b { "Yes" } else { "No" }) }
+    if value.is_array() {
+        let list = list_of(value)
+        let all_text: bool = true
+        let out: Vec<str> = []
+        for i in 0u64..list.len() {
+            if list[i].as_str() is .Some(s) { out.push(if name == "countries" { country(s) } else { s.clone() }) } else { all_text = false }
+        }
+        if name == "countries" { return t(if list.len() < 4u64 { std.text.join(out, ", ") } else { "${list.len()} countries" }) }
+        return t(if all_text && list.len() < 5u64 { std.text.join(out, ", ") } else { "${list.len()}" })
+    }
+    if value.is_object() { return t(text_of(value, "display")) }
+    let text: str = plain_text(value)
+    if name.ends_with("_at") { return t(when(text)) }
+    if name == "status" || name == "kind" { return state(text) }
+    let kind = text_of(row, "kind")
+    if name == "rate_ppm" || (name == "value" && kind == "percent") {
+        if value.as_i64() is .Some(n) { return t("${scale_down(n, if name == "rate_ppm" { 4u64 } else { 2u64 }, false)}%") }
+    }
+    if name == "country" { return t(country(text)) }
+    if name == "market" { return t(market_name(l, text)) }
+    let currency = text_of(row, "currency")
+    if (name.ends_with("amount") || name.ends_with("total") || (name == "value" && kind == "amount")) && !currency.is_empty() {
+        if value.as_i64() is .Some(n) { return t(money(n, currency)) }
+    }
+    t(if text.len() > 90u64 { "${clip(text, 90u64)}…" } else { text })
+}
+
+const FIRST: str = "number,title,name,handle,code,key,sku,email,from_path,country,resource,url"
+
+fn has_value(v: std.json.Value) -> bool {
+    if v.is_null() { return false }
+    if v.is_object() { return get(v, "display").is_some() }
+    if v.as_str() is .Some(s) { return !s.is_empty() }
+    true
+}
+
+/// The columns a list shows: the naming fields first, at most seven, the key always.
+pub fn column_names(rows: Vec<std.json.Value>, key: str) -> Vec<str> {
+    if rows.is_empty() { return [] }
+    let names: Vec<str> = []
+    for n in keys_of(rows[0u64]) {
+        if n == "id" || n.ends_with("_id") || n.ends_with("description") || n.ends_with("markdown") { continue }
+        for i in 0u64..rows.len() {
+            if has_value(member_of(rows[i], n)) {
+                names.push(n.clone())
+                break
+            }
+        }
+    }
+    let chosen: Vec<str> = []
+    for first in FIRST.split(",") {
+        if names.contains(first.clone()) && chosen.len() < 7u64 { chosen.push(first.clone()) }
+    }
+    for n in names {
+        if !chosen.contains(n.clone()) && chosen.len() < 7u64 { chosen.push(n.clone()) }
+    }
+    if !key.is_empty() && key != "id" && !chosen.contains(key.clone()) {
+        let with: Vec<str> = [key.clone()]
+        for n in chosen { with.push(n.clone()) }
+        return with
+    }
+    chosen
+}
+
+fn choices(l: Lists, slug: str, name: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if name == "storefront" {
+        for i in 0u64..l.storefronts.len() { out.push((l.storefronts[i].code.clone(), l.storefronts[i].name.clone())) }
+        return out
+    }
+    if name == "locale" {
+        for i in 0u64..l.storefronts.len() {
+            for j in 0u64..l.storefronts[i].locales.len() {
+                let x = l.storefronts[i].locales[j].clone()
+                if !has_code(out, x) { out.push((x.clone(), x)) }
+            }
+        }
+        return out
+    }
+    if name == "currency" {
+        for c in currencies(l) { out.push((c.clone(), c.clone())) }
+        return out
+    }
+    // List filters whose values are known: the API names them only in prose.
+    let values: str = match "$slug.$name" {
+        "reviews.status" => "pending,published,hidden",
+        "returns.status" => "requested,approved,received,closed,rejected",
+        "messages.status" => "queued,sent,failed,skipped",
+        "translations.status" => "missing,stale,translated",
+        "translations.resource" => "product,collection,attribute,configurator,page,menu,discount,shipping_rate,storefront",
+        "stock.shortfall" => "true",
+        _ => "",
+    }
+    if !values.is_empty() {
+        for v in values.split(",") { out.push((v.clone(), if v == "true" { "Yes" } else { words(v) })) }
+    }
+    out
+}
+
+fn has_code(list: Vec<(str, str)>, code_: str) -> bool {
+    for i in 0u64..list.len() {
+        let (c, _) = list[i].clone()
+        if c == code_ { return true }
+    }
+    false
+}
+
+/// A storefront's first language is the one its texts are written in.
+fn first_locale(l: Lists) -> str {
+    for i in 0u64..l.storefronts.len() {
+        if l.storefronts[i].locales.len() > 1u64 { return l.storefronts[i].locales[1u64].clone() }
+    }
+    if l.storefronts.is_empty() || l.storefronts[0u64].locales.is_empty() { "" } else { l.storefronts[0u64].locales[0u64].clone() }
+}
+
+pub fn resource_screen(mut a: App, mut turn: Turn, name: str, rest: Vec<str>, query: Vec<(str, str)>) -> Screen {
+    let .Some(r) = resource(name) else {
+        return Screen { title: "There is no such page.", body: [heading("There is no such page.")] }
+    }
+    let spec = spec_of(mut a, mut turn, r.slug)
+    let lists = shop_lists(mut a, mut turn)
+    let .Some(s) = spec else { return loading(r.title) }
+    let .Some(l) = lists else { return loading(r.title) }
+    let f = Forms { spec: s.clone(), lists: l }
+    if r.key == "!" { return item_screen(mut a, mut turn, f, r, "", query) }
+    if r.slug == "translations" && rest.len() == 3u64 { return translation_screen(mut a, mut turn, rest, query) }
+    if !rest.is_empty() { return item_screen(mut a, mut turn, f, r, rest[0u64].clone(), query) }
+    list_screen(mut a, mut turn, f, r, query)
+}
+
+struct Asked {
+    pairs: Vec<(str, str)>,
+    missing: bool,
+}
+
+fn asked_of(f: Forms, r: Resource, params: Vec<Param>, query: Vec<(str, str)>) -> Asked {
+    let pairs: Vec<(str, str)> = []
+    let missing: bool = false
+    for i in 0u64..params.len() {
+        let value = param(query, params[i].name)
+        if value.is_empty() && r.slug == "translations" && params[i].name == "locale" { value = first_locale(f.lists) }
+        if value.is_empty() && params[i].required { missing = true }
+        pairs.push((params[i].name.clone(), value))
+    }
+    Asked { pairs: pairs, missing: missing }
+}
+
+/// Where a row's first cell leads; empty when nowhere.
+fn row_link(r: Resource, row: std.json.Value, asked: Vec<(str, str)>) -> str {
+    if !r.key.is_empty() {
+        let keep: Vec<(str, str)> = []
+        if !r.keep.is_empty() { keep.push((r.keep.clone(), text_of(row, r.keep))) }
+        return with_query("/${r.slug}/${seg(plain_text(member_of(row, r.key)))}", keep)
+    }
+    if r.slug == "translations" {
+        return with_query("/translations/${seg(text_of(row, "resource"))}/${seg(text_of(row, "key"))}/${seg(param(asked, "locale"))}", [("storefront", text_of(row, "storefront"))])
+    }
+    if r.slug == "returns" && !text_of(row, "order_id").is_empty() { return "/orders/${seg(text_of(row, "order_id"))}" }
+    ""
+}
+
+fn row_button(label: str, dialog_: str) -> cart.html.Html { action(label, dialog_, "") }
+
+fn list_screen(mut a: App, mut turn: Turn, f: Forms, r: Resource, query: Vec<(str, str)>) -> Screen {
+    let path = base(r)
+    let params = query_names(f.spec, path, "get")
+    let asked = asked_of(f, r, params, query)
+    let rows: Vec<std.json.Value> = []
+    let more: bool = false
+    if !asked.missing {
+        match read_rows(mut a, mut turn, path, asked.pairs, 1000u64) {
+            .Refused(p) => return failed(p),
+            .Wait => return loading(r.title),
+            .Ok(got) => {
+                for i in 0u64..got.rows.len() { rows.push(got.rows[i].clone()) }
+                more = got.more
+            },
+        }
+    }
+    let item = template(f.spec, r)
+    let collection: bool = r.key.is_empty() && operation(f.spec, path, "put").is_some()
+    let needle: str = std.text.lower(a.search.trim())
+    let found: Vec<u64> = []
+    for i in 0u64..rows.len() {
+        if needle.is_empty() || std.text.lower(rows[i].encode()).contains(needle) { found.push(i) }
+    }
+    let names = column_names(rows, r.key)
+    let columns: Vec<Column> = []
+    for i in 0u64..names.len() {
+        let numeric: bool = !rows.is_empty() && member_of(rows[0u64], names[i]).is_number() && names[i] != "number"
+        columns.push(Column { head: words(names[i]), num: numeric })
+    }
+    let acts: bool = collection || r.slug == "stock" || r.slug == "reviews"
+    if acts { columns.push(Column { head: "Action" }) }
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for n in 0u64..found.len() {
+        if n >= 200u64 { break }
+        let at = found[n]
+        let cells: Vec<cart.html.Html> = []
+        for c in 0u64..names.len() {
+            let value = shown_value(f.lists, names[c], member_of(rows[at], names[c]), rows[at])
+            let to: str = if c == 0u64 { row_link(r, rows[at], asked.pairs) } else { "" }
+            if to.is_empty() { cells.push(value) } else {
+                let empty: bool = !has_value(member_of(rows[at], names[c]))
+                cells.push(link(to, [], [if empty { t("Open") } else { value }]))
+            }
+        }
+        if collection { cells.push(row_button("Edit", "row:$at")) }
+        if r.slug == "stock" { cells.push(row_button("Change", "stock:$at")) }
+        if r.slug == "reviews" {
+            let id = text_of(rows[at], "id")
+            cells.push(el("span", [cls("row")], [row_button("Publish", "publish:$id"), row_button("Hide", "hide:$id")]))
+        }
+        lines.push(cells)
+    }
+    let buttons: Vec<cart.html.Html> = []
+    if !item.is_empty() && operation(f.spec, item, "put").is_some() { buttons.push(action("New", "new", "primary")) }
+    if collection { buttons.push(action("New", "row:new", "primary")) }
+    if r.slug == "stock" { buttons.push(action("Change stock", "stock:new", "primary")) }
+    let body: Vec<cart.html.Html> = [heading(r.title), el("div", [cls("actions")], buttons)]
+    if !params.is_empty() { body.push(filter_form(f, r, params, asked.pairs)) }
+    body.push(el("div", [cls("search")], [control("search", Field { name: "search", label: "Search these ${std.text.lower(r.title)}", value: a.search.clone() }, "").clone()]))
+    let plus: str = if more { "+" } else { "" }
+    let cut: str = if found.len() > 200u64 { "; the first 200 are shown" } else { "" }
+    let only: str = if more { ". Only the first 1000 are searched." } else { "" }
+    body.push(el("p", [cls("hint"), a_("role", "status")], [t("${found.len()}$plus ${if needle.is_empty() { "listed" } else { "found" }}$cut$only")]))
+    body.push(table(r.title, columns, lines, if asked.missing { "Choose what to list above." } else { "Nothing here yet." }))
+    body.push(list_dialog(a, f, r, rows, item))
+    Screen { title: r.title.clone(), body: body }
+}
+
+fn filter_form(f: Forms, r: Resource, params: Vec<Param>, asked: Vec<(str, str)>) -> cart.html.Html {
+    let kids: Vec<cart.html.Html> = []
+    for i in 0u64..params.len() {
+        let name: str = params[i].name.clone()
+        let options = choices(f.lists, r.slug, name)
+        let kind: str = "text"
+        if !options.is_empty() {
+            kind = "select"
+            if !params[i].required {
+                let with: Vec<(str, str)> = [("", "Any")]
+                for j in 0u64..options.len() { with.push(options[j].clone()) }
+                options = move with
+            }
+        }
+        kids.push(control("q-$name", Field { name: name.clone(), label: words(name), kind: kind, value: param(asked, name), options: options }, ""))
+    }
+    kids.push(el("button", [a_("type", "submit")], [t("Filter")]))
+    el("form", [cls("filters"), a_("data-form", "list")], kids)
+}
+
+/// The value a schema form holds: the draft once something in it was changed.
+fn held(a: App, form_: str, initial: str) -> str {
+    if a.draft_form == form_ { a.draft.clone() } else { initial.clone() }
+}
+
+fn root_of(f: Forms, schema: std.json.Value, value: str) -> Node {
+    let given: Option<std.json.Value> = if value.is_empty() { .None } else { .Some(parsed(value)) }
+    build(f, schema, given, "", "", true, 0u64, top_env(f.lists))
+}
+
+/// The complaints of the console and of the server for the form named `form_`.
+fn complaints(a: App, form_: str) -> Vec<Complaint> {
+    let out: Vec<Complaint> = []
+    if a.refused_at != form_ { return out }
+    let p = problem_of(a.refused_status, a.refused)
+    for i in 0u64..p.fields.len() { out.push(Complaint { path: p.fields[i].path.clone(), message: plain(p.fields[i].message) }) }
+    out
+}
+
+/// A form drawn from a schema, with `lead` above its own fields.
+fn schema_form(a: App, f: Forms, form_: str, schema: std.json.Value, initial: str, submit: str, lead: Vec<cart.html.Html>, lead_names: Vec<str>) -> cart.html.Html {
+    let root = root_of(f, schema, held(a, form_, initial))
+    let wrong = complaints(a, form_)
+    let kids: Vec<cart.html.Html> = []
+    for i in 0u64..lead.len() { kids.push(lead[i].clone()) }
+    kids.push(draw_node(form_, root, wrong))
+    if a.refused_at == form_ {
+        let names: Vec<str> = []
+        paths_of(root, mut names)
+        for n in lead_names { names.push(n.clone()) }
+        kids.push(refusal(problem_of(a.refused_status, a.refused), names))
+    }
+    let attrs: Vec<cart.html.Attr> = [a_("type", "submit"), cls("primary")]
+    if a.busy(form_) { attrs.push(flag_("disabled")) }
+    kids.push(el("button", attrs, [t(submit)]))
+    el("form", [a_("novalidate", ""), a_("data-form", form_), a_("data-schema", form_), a_("data-key", form_)], kids)
+}
+
+fn row_query(spec: std.json.Value, path: str, method: str, row: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in query_names(spec, path, method) { out.push((p.name.clone(), text_of(row, p.name))) }
+    out
+}
+
+fn new_fields(f: Forms, r: Resource, item: str) -> Vec<Field> {
+    let label: str = words(if r.key == "id" { "identifier" } else { r.key.clone() })
+    let out: Vec<Field> = [Field { name: "key", label: label, hint: "Its name in addresses and in the API. It cannot be changed afterwards.", required: true }]
+    for p in query_names(f.spec, item, "put") {
+        let options = choices(f.lists, r.slug, p.name)
+        let kind: str = if options.is_empty() { "text" } else { "select" }
+        if !options.is_empty() {
+            let with: Vec<(str, str)> = [("", "Not set")]
+            for j in 0u64..options.len() { with.push(options[j].clone()) }
+            options = move with
+        }
+        out.push(Field { name: p.name.clone(), label: words(p.name), kind: kind, options: options, hint: p.hint.clone() })
+    }
+    out
+}
+
+fn row_at(rows: Vec<std.json.Value>, index: str) -> std.json.Value {
+    for i in 0u64..rows.len() {
+        if "$i" == index { return rows[i].clone() }
+    }
+    std.json.Value.Null
+}
+
+fn list_dialog(a: App, f: Forms, r: Resource, rows: Vec<std.json.Value>, item: str) -> cart.html.Html {
+    if a.dialog.is_empty() { return none() }
+    if a.dialog == "secret" { return secret_dialog(a) }
+    let path = base(r)
+    let parts = a.dialog.split(":")
+    let what: str = parts[0u64].clone()
+    let at: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
+    let title: str = std.text.lower(r.title)
+    match what {
+        "new" => {
+            let .Some(schema) = body_schema(f.spec, item, "put") else { return none() }
+            let lead: Vec<cart.html.Html> = []
+            let names: Vec<str> = []
+            for field_ in new_fields(f, r, item) {
+                names.push(field_.name.clone())
+                let error: str = if a.refused_at == "s:new" { at_field(problem_of(a.refused_status, a.refused), field_.name) } else { "" }
+                lead.push(control("s:new-${field_.name}", field_of_typed(a, "s:new", field_), error))
+            }
+            dialog("New: $title", [schema_form(a, f, "s:new", schema, "{}", "Create", lead, names)])
+        },
+        "row" => {
+            let .Some(schema) = body_schema(f.spec, path, "put") else { return none() }
+            let fresh: bool = at == "new"
+            let row = row_at(rows, at)
+            let initial: str = if fresh { "{}" } else { project(f.spec, schema, .Some(row.clone())) ?? "{}" }
+            let kids: Vec<cart.html.Html> = [schema_form(a, f, "s:row", schema, initial, "Save", [], [])]
+            if !fresh && operation(f.spec, path, "delete").is_some() { kids.push(action("Delete", "delrow:$at", "danger")) }
+            dialog("${if fresh { "New" } else { "Change" }}: $title", kids)
+        },
+        "delrow" => dialog("Delete this", [form(a, "delrow:$at", [], "Delete", true, [])]),
+        "stock" => {
+            let .Some(schema) = body_schema(f.spec, path, "post") else { return none() }
+            let row = row_at(rows, at)
+            let initial: str = if at == "new" { "{}" } else { "{\"sku\":${member_of(row, "sku").encode()},\"location\":${member_of(row, "location").encode()}}" }
+            let head: str = if at == "new" { "Change stock" } else { "Change stock of ${text_of(row, "sku")}" }
+            dialog(head, [schema_form(a, f, "s:post", schema, initial, "Save", [], [])])
+        },
+        "publish" | "hide" => dialog("${words(what)} this review", [form(a, a.dialog, [], words(what), false, [])]),
+        _ => none(),
+    }
+}
+
+/// A field of its own beside a schema form keeps what was last sent from it.
+fn field_of_typed(a: App, form_: str, x: Field) -> Field {
+    let value: str = x.value.clone()
+    if a.typed_form == form_ {
+        for i in 0u64..a.typed.len() {
+            if a.typed[i].name == x.name { value = a.typed[i].value.clone() }
+        }
+    }
+    Field { name: x.name.clone(), label: x.label.clone(), kind: x.kind.clone(), value: value, options: x.options.clone(), hint: x.hint.clone(), required: x.required }
+}
+
+fn secret_dialog(a: App) -> cart.html.Html {
+    dialog("Signing secret", [tag("p", "Copy it now. It is not shown again."), el("p", [], [tag("code", a.secret.clone())])])
+}
+
+fn item_path(r: Resource, key: str) -> str {
+    if r.key == "!" { base(r) } else { "${base(r)}/${seg(key)}" }
+}
+
+fn kept_of(r: Resource, query: Vec<(str, str)>) -> Vec<(str, str)> {
+    if r.keep.is_empty() { [] } else { [(r.keep.clone(), param(query, r.keep))] }
+}
+
+struct Item {
+    item: str,
+    path: str,
+    current: std.json.Value,
+    method: str,
+}
+
+fn review_dialog(a: App, before: str, form_: str) -> cart.html.Html {
+    let changes = diff(before, a.draft)
+    if changes.is_empty() { return dialog("What will change", [tag("p", "Nothing has changed.")]) }
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..changes.len() {
+        rows.push([tag("code", changes[i].path.clone()), t(changes[i].was), if changes[i].now.is_empty() { tag("em", "removed") } else { t(changes[i].now) }])
+    }
+    dialog("What will change", [el("div", [cls("diff")], [
+        table("Changes", [Column { head: "Field" }, Column { head: "Was" }, Column { head: "Will be" }], rows, ""),
+        form(a, form_, [], "Save", false, []),
+    ])])
+}
+
+fn item_screen(mut a: App, mut turn: Turn, f: Forms, r: Resource, key: str, query: Vec<(str, str)>) -> Screen {
+    let item: str = if r.key == "!" { base(r) } else { template(f.spec, r) }
+    let path = item_path(r, key)
+    let body: str = match read(mut a, mut turn, with_query(path, kept_of(r, query))) {
+        .Refused(p) => return failed(p),
+        .Wait => return loading(r.title),
+        .Ok(b) => b.clone(),
+    }
+    let current = parsed(body)
+    let title: str = r.title.clone()
+    if r.key != "!" {
+        title = key.clone()
+        for name in ["title", "name", "email"] {
+            if !text_of(current, name).is_empty() {
+                title = text_of(current, name)
+                break
+            }
+        }
+    }
+    let schema: Option<std.json.Value> = match body_schema(f.spec, item, "put") {
+        .Some(x) => .Some(x.clone()),
+        .None => body_schema(f.spec, item, "patch"),
+    }
+    let kids: Vec<cart.html.Html> = []
+    if r.key != "!" { kids.push(el("p", [cls("crumbs")], [link("/${r.slug}", [], [t(r.title)])])) }
+    kids.push(heading(title))
+    // What is read but not written here.
+    let written: Vec<str> = match schema { .Some(x) => keys_of(member_of(resolve(f.spec, x).schema, "properties")), .None => [] }
+    let facts_: Vec<cart.html.Html> = []
+    for name in keys_of(current) {
+        let value = member_of(current, name)
+        if written.contains(name.clone()) || value.is_null() || value.is_array() || (value.is_object() && get(value, "display").is_none()) { continue }
+        facts_.push(el("div", [], [tag("dt", words(name)), el("dd", [], [shown_value(f.lists, name, value, current)])]))
+    }
+    if !facts_.is_empty() { kids.push(el("dl", [], facts_)) }
+    let buttons: Vec<cart.html.Html> = []
+    if r.slug == "customers" { buttons.push(action("Give store credit", "credit", "")) }
+    if r.slug == "discounts" { buttons.push(action("Make codes", "codes", "")) }
+    if r.key != "!" && operation(f.spec, item, "delete").is_some() { buttons.push(action("Delete", "delete", "danger")) }
+    kids.push(el("div", [cls("actions")], buttons))
+    if r.slug == "discounts" {
+        if read(mut a, mut turn, "$path/codes?limit=20") is .Ok(b) {
+            let page = parsed(b)
+            let codes: Vec<cart.html.Html> = []
+            for c in list_of(member_of(page, "data")) { codes.push(el("li", [], [tag("code", text_of(c, "code"))])) }
+            if !codes.is_empty() {
+                let shown_ = codes.len().to_i64()
+                kids.push(tag("h2", "Codes"))
+                kids.push(el("ul", [cls("codes")], codes))
+                if web.yes(member_of(page, "page"), "has_more") {
+                    let count = web.whole(current, "code_count")
+                    kids.push(el("p", [cls("hint")], [t(if count > shown_ { "And ${count - shown_} more." } else { "And more." })]))
+                }
+            }
+        }
+    }
+    let before: str = ""
+    if schema is .Some(x) {
+        before = project(f.spec, x, .Some(current.clone())) ?? "{}"
+        kids.push(schema_form(a, f, "s:edit", x, before, "Review changes", [], []))
+    }
+    if a.dialog == "review" { kids.push(review_dialog(a, before, "s:save")) }
+    if a.dialog == "secret" { kids.push(secret_dialog(a)) }
+    if a.dialog == "made" {
+        kids.push(dialog("Codes made", [tag("pre", a.secret.clone())]))
+    }
+    if a.dialog == "delete" { kids.push(dialog("Delete $title", [form(a, "delete", [], "Delete", true, [tag("p", "This cannot be undone.")])])) }
+    if a.dialog == "credit" {
+        if body_schema(f.spec, "$item/credit", "post") is .Some(x) { kids.push(dialog("Give store credit", [schema_form(a, f, "s:post", x, "{}", "Save", [], [])])) }
+    }
+    if a.dialog == "codes" {
+        if body_schema(f.spec, "$item/codes", "post") is .Some(x) { kids.push(dialog("Make discount codes", [schema_form(a, f, "s:post", x, "{}", "Make codes", [], [])])) }
+    }
+    Screen { title: title, body: kids }
+}
+
+fn translation_path(rest: Vec<str>) -> str { "/v1/admin/translations/${seg(rest[0u64])}/${seg(rest[1u64])}/${seg(rest[2u64])}" }
+
+/// The texts that are translated now, as the write takes them.
+fn translated(current: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for x in list_of(member_of(current, "texts")) {
+        if get(x, "text") is .Some(v) {
+            if !v.is_null() { out.push("${q(text_of(x, "path"))}:${v.encode()}") }
+        }
+    }
+    object(out)
+}
+
+fn translation_screen(mut a: App, mut turn: Turn, rest: Vec<str>, query: Vec<(str, str)>) -> Screen {
+    let body: str = match read(mut a, mut turn, with_query(translation_path(rest), [("storefront", param(query, "storefront"))])) {
+        .Refused(p) => return failed(p),
+        .Wait => return loading("Translations"),
+        .Ok(b) => b.clone(),
+    }
+    let current = parsed(body)
+    let fields: Vec<Field> = []
+    for x in list_of(member_of(current, "texts")) {
+        let path = text_of(x, "path")
+        fields.push(Field { name: path.clone(), label: "${words(path)} (${std.text.lower(words(text_of(x, "status")))})", kind: "textarea", value: text_of(x, "text"), hint: "Original: ${text_of(x, "source")}" })
+    }
+    let title: str = "${words(rest[0u64])} ${rest[1u64]} in ${rest[2u64]}"
+    let kids: Vec<cart.html.Html> = [
+        el("p", [cls("crumbs")], [link("/translations?locale=${seg(rest[2u64])}", [], [t("Translations")])]),
+        heading(title),
+        form(a, "translate", fields, "Review changes", false, []),
+    ]
+    if a.dialog == "review" { kids.push(review_dialog(a, translated(current), "s:save")) }
+    Screen { title: title, body: kids }
+}
+
+// ---- what a press, a change and a submit do on these pages ----
+
+/// What the open page needs to build its forms again from what was already read.
+struct Page {
+    r: Resource,
+    f: Forms,
+    rest: Vec<str>,
+    query: Vec<(str, str)>,
+}
+
+fn page_of(mut a: App, mut turn: Turn) -> Option<Page> {
+    let parts = parts_of(a.route)
+    if parts.is_empty() { return .None }
+    let .Some(r) = resource(parts[0u64].clone()) else { return .None }
+    let .Some(s) = spec_of(mut a, mut turn, r.slug) else { return .None }
+    let .Some(l) = shop_lists(mut a, mut turn) else { return .None }
+    let rest: Vec<str> = []
+    for i in 1u64..parts.len() { rest.push(parts[i].clone()) }
+    .Some(Page { r: r.clone_resource(), f: Forms { spec: s.clone(), lists: l }, rest: rest, query: query_of(a.route) })
+}
+
+fn Resource.clone_resource(r: Resource) -> Resource {
+    Resource { slug: r.slug.clone(), title: r.title.clone(), key: r.key.clone(), keep: r.keep.clone() }
+}
+
+fn read_again(a: App, path: str) -> std.json.Value {
+    match a.reply(path) { .Some(x) => parsed(x.body), .None => std.json.Value.Null }
+}
+
+/// The rows a list page has read.
+fn rows_again(mut a: App, mut turn: Turn, p: Page) -> Vec<std.json.Value> {
+    let asked = asked_of(p.f, p.r, query_names(p.f.spec, base(p.r), "get"), p.query)
+    let out: Vec<std.json.Value> = []
+    if read_rows(mut a, mut turn, base(p.r), asked.pairs, 1000u64) is .Ok(got) {
+        for i in 0u64..got.rows.len() { out.push(got.rows[i].clone()) }
+    }
+    out
+}
+
+/// What the schema form `form_` of the open page is made of: its schema and first value.
+fn form_parts(mut a: App, mut turn: Turn, p: Page, form_: str) -> Option<(std.json.Value, str)> {
+    let path = base(p.r)
+    let parts = a.dialog.split(":")
+    let at: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
+    let item: str = if p.r.key == "!" { path.clone() } else { template(p.f.spec, p.r) }
+    let listed_: bool = p.rest.is_empty() && p.r.key != "!"
+    match form_ {
+        "s:new" => match body_schema(p.f.spec, item, "put") { .Some(s) => .Some((s.clone(), "{}")), .None => .None },
+        "s:row" => {
+            let .Some(s) = body_schema(p.f.spec, path, "put") else { return .None }
+            let initial: str = if at == "new" { "{}" } else { project(p.f.spec, s, .Some(row_at(rows_again(mut a, mut turn, p), at))) ?? "{}" }
+            .Some((s.clone(), initial))
+        },
+        "s:post" => {
+            let under: str = if a.dialog == "credit" { "$item/credit" } else if a.dialog == "codes" { "$item/codes" } else { path.clone() }
+            let .Some(s) = body_schema(p.f.spec, under, "post") else { return .None }
+            let initial: str = "{}"
+            if listed_ && at != "new" {
+                let row = row_at(rows_again(mut a, mut turn, p), at)
+                initial = "{\"sku\":${member_of(row, "sku").encode()},\"location\":${member_of(row, "location").encode()}}"
+            }
+            .Some((s.clone(), initial))
+        },
+        "s:edit" => {
+            let key: str = if p.rest.is_empty() { "" } else { p.rest[0u64].clone() }
+            let s: std.json.Value = match body_schema(p.f.spec, item, "put") {
+                .Some(x) => x.clone(),
+                .None => body_schema(p.f.spec, item, "patch") ?? std.json.Value.Null,
+            }
+            let current = read_again(a, with_query(item_path(p.r, key), kept_of(p.r, p.query)))
+            let initial: str = project(p.f.spec, s, .Some(current)) ?? "{}"
+            .Some((s, initial))
+        },
+        _ => .None,
+    }
+}
+
+/// Reads the schema form `form_`: its value and what is wrong in it.
+fn read_form(mut a: App, mut turn: Turn, p: Page, form_: str, m: web.Message, mut wrong: Vec<Complaint>) -> Option<str> {
+    let .Some(made) = form_parts(mut a, mut turn, p, form_) else { return .None }
+    let (schema, initial) = made
+    let root = root_of(p.f, schema, held(a, form_, initial))
+    read_node(p.f, root, fields_of(m), mut wrong)
+}
+
+fn refuse(mut a: App, form_: str, wrong: Vec<Complaint>) {
+    let fields: Vec<str> = []
+    for i in 0u64..wrong.len() { fields.push("{\"path\":${q(wrong[i].path)},\"code\":\"invalid\",\"message\":${q(wrong[i].message)}}") }
+    a.refused_at = form_.clone()
+    a.refused_status = 422i64
+    a.refused = "{\"detail\":${q(wrong[0u64].message)},\"fields\":${array(fields)}}"
+}
+
+/// A change in a schema form is kept, so that labels and choices follow it.
+pub fn resource_change(mut a: App, mut turn: Turn, m: web.Message) {
+    let form_ = web.of(m.body, "data", "schema")
+    if form_.is_empty() { return }
+    let .Some(p) = page_of(mut a, mut turn) else { return }
+    let wrong: Vec<Complaint> = []
+    if read_form(mut a, mut turn, p, form_, m, mut wrong) is .Some(v) {
+        if wrong.is_empty() {
+            a.draft = v.clone()
+            a.draft_form = form_.clone()
+        }
+    }
+}
+
+/// Add to a list, remove from it, or open a part that was not set.
+pub fn resource_press(mut a: App, mut turn: Turn, m: web.Message) {
+    let what = web.of(m.body, "data", "do")
+    let form_ = web.of(m.body, "data", "schema")
+    if !what.starts_with("schema-") || form_.is_empty() { return }
+    let .Some(p) = page_of(mut a, mut turn) else { return }
+    let wrong: Vec<Complaint> = []
+    let .Some(value) = read_form(mut a, mut turn, p, form_, m, mut wrong) else { return }
+    if !wrong.is_empty() {
+        refuse(mut a, form_, wrong)
+        return
+    }
+    let index: u64 = try { std.num.parse_u64(web.of(m.body, "data", "index"))? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+    a.draft = changed(parsed(value), steps(web.of(m.body, "data", "at")), 0u64, what[7u64..what.len()].clone(), index)
+    a.draft_form = form_.clone()
+}
+
+/// The first of the two calls that make something: only "not found" leaves the name free.
+pub fn probed(mut a: App, mut turn: Turn, status: i64, body: str) {
+    let path: str = a.probe.clone()
+    a.probe = ""
+    if status == 404i64 {
+        write(mut a, mut turn, "s:new", "PUT", path, a.draft, "")
+    } else if status >= 200i64 && status < 300i64 {
+        let name: str = a.probe_name.clone()
+        refuse(mut a, "s:new", [Complaint { path: "key", message: "$name exists already. Open it to change it." }])
+    } else {
+        a.refused_at = "s:new"
+        a.refused_status = status
+        a.refused = body.clone()
+    }
+}
+
+/// A submit on one of these pages.
+pub fn resource_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) {
+    if name == "list" {
+        let parts = parts_of(a.route)
+        let pairs: Vec<(str, str)> = []
+        for x in fields_of(m) { pairs.push((x.name.clone(), x.value.clone())) }
+        go(mut turn, with_query("/${parts[0u64]}", pairs))
+        return
+    }
+    let .Some(p) = page_of(mut a, mut turn) else { return }
+    let path = base(p.r)
+    let at = name.split(":")
+    let id: str = if at.len() > 1u64 { at[1u64].clone() } else { "" }
+    let key: str = if p.rest.is_empty() { "" } else { p.rest[0u64].clone() }
+    let kept = kept_of(p.r, p.query)
+    match at[0u64].clone() {
+        "publish" | "hide" => write(mut a, mut turn, name, "POST", "$path/${seg(id)}/${at[0u64]}", "", "Review updated."),
+        "delrow" => {
+            let row = row_at(rows_again(mut a, mut turn, p), id)
+            write(mut a, mut turn, name, "DELETE", with_query(path, row_query(p.f.spec, path, "delete", row)), "", "Deleted.")
+        },
+        "delete" => write(mut a, mut turn, name, "DELETE", with_query(item_path(p.r, key), kept), "", "Deleted."),
+        "translate" => {
+            let out: Vec<str> = []
+            for x in fields_of(m) {
+                if !x.value.is_empty() { out.push("${q(x.name)}:${q(x.value)}") }
+            }
+            // The write replaces every field, so all of them are sent.
+            a.draft = object(out)
+            a.draft_form = "translate"
+            a.dialog = "review"
+            turn.work.push(.Show { at: "dialog", open: true })
+        },
+        "s" => schema_submit(mut a, mut turn, p, name, m),
+        _ => {},
+    }
+}
+
+fn schema_submit(mut a: App, mut turn: Turn, p: Page, name: str, m: web.Message) {
+    let path = base(p.r)
+    let key: str = if p.rest.is_empty() { "" } else { p.rest[0u64].clone() }
+    let kept = kept_of(p.r, p.query)
+    let item: str = if p.r.key == "!" { path.clone() } else { template(p.f.spec, p.r) }
+    if name == "s:save" {
+        if p.r.slug == "translations" {
+            let to = with_query(translation_path(p.rest), [("storefront", param(p.query, "storefront"))])
+            write(mut a, mut turn, name, "PUT", to, "{\"fields\":${a.draft}}", "Saved.")
+        } else {
+            let method: str = if body_schema(p.f.spec, item, "put").is_some() { "PUT" } else { "PATCH" }
+            write(mut a, mut turn, name, method, with_query(item_path(p.r, key), kept), a.draft, "Saved.")
+        }
+        return
+    }
+    let wrong: Vec<Complaint> = []
+    let value = read_form(mut a, mut turn, p, name, m, mut wrong) ?? "{}"
+    if !wrong.is_empty() {
+        refuse(mut a, name, wrong)
+        return
+    }
+    a.draft = value.clone()
+    a.draft_form = name.clone()
+    a.refused_at = ""
+    match name.clone() {
+        "s:edit" => {
+            a.dialog = "review"
+            turn.work.push(.Show { at: "dialog", open: true })
+        },
+        "s:new" => {
+            let called = field(m, "key")
+            if called.is_empty() {
+                refuse(mut a, name, [Complaint { path: "key", message: "Give it a name." }])
+                return
+            }
+            let extras: Vec<(str, str)> = []
+            for x in query_names(p.f.spec, item, "put") { extras.push((x.name.clone(), field(m, x.name))) }
+            let to = with_query("$path/${seg(called)}", extras)
+            a.probe = to.clone()
+            a.probe_name = called.clone()
+            a.probe_then = with_query("/${p.r.slug}/${seg(called)}", extras)
+            a.forget(to)
+            need(mut a, mut turn, to)
+        },
+        "s:row" => {
+            let parts = a.dialog.split(":")
+            let row = row_at(rows_again(mut a, mut turn, p), if parts.len() > 1u64 { parts[1u64].clone() } else { "" })
+            write(mut a, mut turn, name, "PUT", with_query(path, row_query(p.f.spec, path, "put", row)), value, "Saved.")
+        },
+        "s:post" => {
+            if a.dialog == "credit" {
+                write(mut a, mut turn, name, "POST", "${item_path(p.r, key)}/credit", value, "Credit recorded.")
+            } else if a.dialog == "codes" {
+                write(mut a, mut turn, name, "POST", "${item_path(p.r, key)}/codes", value, "Codes made.")
+            } else {
+                write(mut a, mut turn, name, "POST", path, value, "Stock changed.")
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Where to go, or what to show, after a write of one of these pages.
+pub fn resource_written(mut a: App, mut turn: Turn, form_: str, body: str) {
+    let answer = parsed(body)
+    let secret = text_of(answer, "secret")
+    if form_ == "s:new" {
+        go(mut turn, a.probe_then)
+    } else if form_ == "delete" {
+        let parts = parts_of(a.route)
+        go(mut turn, "/${parts[0u64]}")
+    }
+    let made: Vec<str> = []
+    for c in list_of(member_of(answer, "codes")) {
+        made.push(match c.as_str() { .Some(s) => s.clone(), .None => text_of(c, "code") })
+    }
+    if !made.is_empty() {
+        a.secret = std.text.join(made, "\n")
+        a.dialog = "made"
+        turn.work.push(.Show { at: "dialog", open: true })
+    } else if !secret.is_empty() {
+        a.secret = secret
+        a.dialog = "secret"
+        turn.work.push(.Show { at: "dialog", open: true })
+    }
+}
