@@ -4332,6 +4332,9 @@ export interface MenuInput {
   items: MenuLink[];
 }
 
+/** What becomes of the visitor's query. */
+export type RedirectQuery = "keep" | "drop";
+
 /** An old path and where it goes. */
 export interface Redirect {
   /**
@@ -4349,6 +4352,8 @@ export interface Redirect {
    * @example 301
    */
   code: number;
+  /** Whether the visitor's query goes on to the target. */
+  query: RedirectQuery;
   /**
    * The storefront it belongs to; none for every storefront.
    * @example "main"
@@ -4380,6 +4385,8 @@ export interface RedirectInput {
    * @example 301
    */
   code?: number;
+  /** `keep` adds the visitor's query to the target; `drop` leaves it behind. */
+  query?: RedirectQuery;
 }
 
 /** A review as staff see it. */
