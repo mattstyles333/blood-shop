@@ -1,0 +1,250 @@
+/// The implementation of [[FulfilApi]].
+namespace order
+
+/// Adds what happens after checkout to the server. `src/app/wiring.blood` calls it.
+pub fn mount_fulfil(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<FulfilApi.Routes>(mut w, { () -> http.ApiContract => FulfilApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilApi.docs() }, []) { mut at => fulfil_answer(mut at) }
+    kit.serve<FulfilAdminApi.Routes>(mut w, { () -> http.ApiContract => FulfilAdminApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilAdminApi.docs() }, []) { mut at => fulfil_staff(mut at) }
+    kit.serve<ReturnsApi.Routes>(mut w, { () -> http.ApiContract => ReturnsApi.contract() }, { () -> Vec<kit.OpDoc> => ReturnsApi.docs() }, []) { mut at => fulfil_returns(mut at) }
+}
+
+priv fn fulfil_answer(mut at: http.At<FulfilApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { FulfilApi.Live } { FulfilApi.handle(mut at) }
+}
+
+priv fn fulfil_returns(mut at: http.At<ReturnsApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { ReturnsApi.Live } { ReturnsApi.handle(mut at) }
+}
+
+/// The order, locked, once the holder of its token, its customer or a company member asks.
+priv fn own_order(id: str) -> LockedOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    try {
+        let order = lock_order_row(store, id)?
+        kit.need_open(kit.Holder.Order, .Some(order.id.clone()), order.customer_id.clone(), order.company_id.clone())?
+        if order.company_id is .Some(_) && kit.signed_in() is .Some(_) { let _ = kit.need_company(kit.Role.Buyer)? }
+        order
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let refused = kit.invalid([kit.field_error("answers", "invalid", "Without a line, send only answers.phone.")])
+    let .Some(sent) = answers else { fail refused }
+    let members: Map<str, str> = try { std.json.decode<Map<str, str>>(sent.text)? } catch { _ => fail refused }
+    let .Some(phone) = members.get_view_str("phone") else { fail refused }
+    if members.len() != 1u64 { fail refused }
+    let typed: str = phone.to_owned()
+    if !phone_ok(typed) { fail kit.invalid([kit.field_error("answers.phone", "invalid", "Use a phone number.")]) }
+    let _ = sql"update orders set phone = $typed, updated_at = now() where store_id = $store and id = $order".exec()?
+}
+
+pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn orders_reorder(id: str) -> Reordered fails { http.Answered } {
+        let order = own_order(id)?
+        let repeat = kit.replay()
+        if repeat is .None && (order.held || (order.status != "completed" && order.status != "cancelled" && order.payment_status != "refunded")) {
+            fail kit.refuse("conflict", "Order again once this order is finished or cancelled.")
+        }
+        let market = try { market_of(kit.need_store()?, id)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        let (made, skipped) = reorder_into_cart(id, market, order.locale.clone(), repeat)?
+        kit.Ctx.made(made)
+        Reordered { cart: cart.view_of(made, .None)?, token: kit.holder_token(kit.Holder.Cart, made)?, skipped }
+    }
+
+    fn orders_request_return(id: str, input: ReturnInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = own_order(id)?
+        if kit.replay() is .None {
+            if order.status != "confirmed" && order.status != "completed" { fail kit.refuse("conflict", "Nothing of this order can be returned.") }
+            let wanted: Vec<(str, i64)> = []
+            for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
+            try {
+                ask_return(store, id, wanted, input.reason.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        kit.Ctx.made(id)
+        read_order(id)?
+    }
+
+    fn orders_answer(id: str, input: OrderAnswerInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = own_order(id)?
+        if kit.replay() is .None {
+            if order.status == "cancelled" { fail kit.refuse("conflict", "A cancelled order takes no answers.") }
+            if input.answers is .None && input.tracking is .None {
+                fail kit.invalid([kit.field_error("answers", "required", "Send answers or tracking.")])
+            }
+            try {
+                match input.line {
+                    .None => {
+                        if input.tracking is .Some(_) { fail kit.invalid([kit.field_error("line", "required", "Say which line's item the parcel holds.")]) }
+                        take_phone(store, id, input.answers.clone())?
+                    },
+                    .Some(line) => {
+                        if input.tracking is .Some(t) { set_parcel(store, id, line, t.carrier.clone(), t.tracking_number.clone())? }
+                        if input.answers is .Some(sent) { answer_line(id, line, sent.text, Answerer.Shopper)? }
+                    },
+                }
+                after_change(store, id)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        kit.Ctx.made(id)
+        read_order(id)?
+    }
+}
+
+priv fn fulfil_staff(mut at: http.At<FulfilAdminApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { FulfilAdminApi.Live } { FulfilAdminApi.handle(mut at) }
+}
+
+/// The order of a staff write, locked; `.None` when this call was already done.
+priv fn staff_order(store: str, id: str) -> Option<LockedOrder> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    kit.need_scope("write")?
+    if kit.replay() is .Some(_) { return .None }
+    try {
+        let order = lock_order_row(store, id)?
+        if order.status == "cancelled" { fail kit.refuse("conflict", "The order is cancelled.") }
+        .Some(order)
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Ends a staff write and reads the order.
+priv fn staff_done(store: str, id: str, changed: bool) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if changed {
+        try { after_change(store, id)? } catch { e => fail kit.db_error(e) }
+    }
+    kit.Ctx.made(id)
+    read_for_staff(id)?
+}
+
+pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn orders_ship(id: str, input: ShipInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                let wanted: Vec<(str, i64)> = []
+                for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
+                let _ = send_parcel(store, order, wanted, input.carrier.clone(), input.tracking_number.clone(), input.tracking_url.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_intake(id: str, input: IntakeInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                move_intake(store, id, input.line.clone(), input.status.clone(), input.note.clone(), input.carrier.clone(), input.tracking_number.clone(), input.tracking_url.clone(), input.label_url.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_answer_need(id: str, need: str, input: NeedAnswerInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                answer_line(id, input.line.clone(), "{${std.json.encode(need)}:${input.answer.text}}", Answerer.Staff)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_waive_need(id: str, need: str, input: NeedWaiveInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                waive_step(id, input.line.clone(), need)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+}
+
+/// Locks the order of a return and runs one step on it.
+priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option<str>) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    kit.need_scope("write")?
+    try {
+        let order = order_of_return(store, id)?
+        let changed = kit.replay() is .None
+        if changed {
+            let _ = lock_order_row(store, order)?
+            if to == "received" { receive_return(store, order, id, restock, note)? } else { move_return(store, order, id, from, to, note)? }
+        }
+        staff_done(store, order, changed)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub layer ReturnsApi.Live: ReturnsApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn returns_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ReturnSummary> fails { http.Answered } {
+        let store = kit.need_store()?
+        kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = return_page(store, status ?? "", after, (size + 1u64).to_i64())?
+            kit.page(move rows, size, |r: ReturnSummary| r.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn returns_approve(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "requested", "approved", [], input.note.clone())?
+    }
+
+    fn returns_reject(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "requested", "rejected", [], input.note.clone())?
+    }
+
+    fn returns_receive(id: str, input: ReturnReceiveInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "approved", "received", input.restock.clone(), input.note.clone())?
+    }
+
+    fn returns_close(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "approved,received", "closed", [], input.note.clone())?
+    }
+}
+
+priv fn market_of(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select market_code from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
+}
