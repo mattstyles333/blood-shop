@@ -26,15 +26,15 @@ priv fn exposure_of(store: str, company: str) -> i64 needs { sql.Db } fails { sq
             and (o.terms_due_at is not null or o.payment_status = 'on_account')".scalar<i64>()?
 }
 
-priv fn view_of(store: str, row: MembershipRow) -> Company needs { sql.Db } fails { sql.Error } {
+priv fn view_of(store: str, row: MembershipRow) -> Company needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let currency = row.currency.clone()
-    let order_limit: Option<kit.Money> = match (row.order_limit, currency.clone()) {
-        (.Some(amount), .Some(c)) => .Some(kit.money(amount, c)),
+    let order_limit: Option<cart.types.Money> = match (row.order_limit, currency.clone()) {
+        (.Some(amount), .Some(c)) => .Some(kit.money(amount, c, kit.Ctx.locale())),
         _ => .None,
     }
     let owed = if row.credit_limit is .Some(_) { exposure_of(store, row.id)? } else { 0 }
-    let credit_available: Option<kit.Money> = match (credit_left(row.credit_limit, owed), currency.clone()) {
-        (.Some(amount), .Some(c)) => .Some(kit.money(amount, c)),
+    let credit_available: Option<cart.types.Money> = match (credit_left(row.credit_limit, owed), currency.clone()) {
+        (.Some(amount), .Some(c)) => .Some(kit.money(amount, c, kit.Ctx.locale())),
         _ => .None,
     }
     Company {
@@ -51,7 +51,7 @@ priv fn view_of(store: str, row: MembershipRow) -> Company needs { sql.Db } fail
 }
 
 /// The customer's memberships, or the one of `only`, by company name.
-priv fn memberships_of(store: str, customer: str, only: str) -> Vec<Company> needs { sql.Db } fails { sql.Error } {
+priv fn memberships_of(store: str, customer: str, only: str) -> Vec<Company> needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let rows = sql"select co.id, co.name, co.status, cm.role, co.currency, co.terms_days::bigint as terms_days, cm.order_limit, co.credit_limit, co.tax_exempt
         from company_member cm
         join company co on co.store_id = cm.store_id and co.id = cm.company_id

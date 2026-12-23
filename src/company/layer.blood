@@ -97,6 +97,7 @@ priv struct Accepted {
 @derive(sql.Row)
 priv struct CartFound {
     id: str,
+    company_id: Option<str>,
 }
 
 pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
@@ -170,13 +171,19 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                 ""
             } else {
                 let row = try {
-                    sql"select id from cart where store_id = $store and id = $in_hand for no key update".query_opt<CartFound>()?
+                    sql"select id, company_id from cart where store_id = $store and id = $in_hand for no key update".query_opt<CartFound>()?
                 } catch {
                     e => fail kit.db_error(e),
                 }
                 let .Some(row) = row else { fail kit.not_found() }
-                kit.need_holder(kit.Holder.Cart, row.id)?
-                row.id.clone()
+                // A company's cart stays with its company, so it is left alone, not refused. For a
+                // secret key `need_holder` also takes the cart's storefront.
+                if row.company_id is .Some(_) {
+                    ""
+                } else {
+                    kit.need_holder(kit.Holder.Cart, row.id)?
+                    row.id.clone()
+                }
             }
             try {
                 // Holds off a suspension until the session and cart are written.
@@ -198,7 +205,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             .Some(in_hand.clone())
         } else {
             let found = try {
-                sql"select id from cart where store_id = $store and customer_id = $customer and storefront_id = $front and status = 'open' and not express
+                sql"select id, company_id from cart where store_id = $store and customer_id = $customer and storefront_id = $front and status = 'open' and not express
                     and company_id is not distinct from nullif($target, '') order by updated_at desc, id desc limit 1".query_opt<CartFound>()?
             } catch {
                 e => fail kit.db_error(e),

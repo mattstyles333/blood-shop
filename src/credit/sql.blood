@@ -285,10 +285,12 @@ priv fn hold_customer(store: str, customer: str) -> str needs { sql.Db } fails {
 /// between this read and the deletion: call it in the transaction that deletes.
 ///
 /// Refuses: `not_found` for a customer the store does not have.
-pub fn left(store: str, customer: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error, http.Answered } {
+/// `locale` writes the amounts: the request's (`kit.Ctx.locale()`) for the shopper's own `me.delete`, the
+/// store's (`store_locale`) for staff. The same for `forfeit`.
+pub fn left(store: str, customer: str, locale: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error, http.Answered } {
     let _ = hold_customer(store, customer)?
     let out: Vec<StoreCreditBalance> = []
-    for b in balances_of(store, customer)? {
+    for b in balances_of(store, customer, locale)? {
         if b.balance.amount > 0 { out.push(b.clone()) }
     }
     out
@@ -301,19 +303,19 @@ pub fn left(store: str, customer: str) -> Vec<StoreCreditBalance> needs { sql.Db
 ///
 /// Refuses: `not_found` for an unknown customer; `conflict` for one already deleted; `internal`
 /// outside a transaction.
-pub fn forfeit(store: str, customer: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error, http.Answered } {
+pub fn forfeit(store: str, customer: str, locale: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error, http.Answered } {
     // Before any account, and stronger than `lock`'s: a change that is waiting reads the customer
     // again afterwards and sees the deletion.
     if hold_customer(store, customer)? == "deleted" { fail refuse("conflict", "This customer was deleted: no credit moves.") }
     let out: Vec<StoreCreditBalance> = []
-    for b in balances_of(store, customer)? {
+    for b in balances_of(store, customer, locale)? {
         let currency = b.currency.clone()
         let held = lock(store, customer, currency)?
         let balance = balance_of(held)?
         if balance == 0 { continue }
         let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
             values (${held.store}, ${held.account}, 'remove', $balance, 'system', 'Given up when the customer was deleted')".exec()?
-        out.push(StoreCreditBalance { currency: currency.clone(), balance: kit.money(balance, currency) })
+        out.push(StoreCreditBalance { currency: currency.clone(), balance: kit.money(balance, currency, locale) })
     }
     out
 }
@@ -331,11 +333,11 @@ priv struct EntryRow {
     created_at: str,
 }
 
-priv fn entry_of(row: EntryRow) -> StoreCreditEntry {
+priv fn entry_of(row: EntryRow, locale: str) -> StoreCreditEntry {
     StoreCreditEntry {
         id: row.id.clone(),
         kind: row.kind.clone(),
-        amount: kit.money(row.amount, row.currency),
+        amount: kit.money(row.amount, row.currency, locale),
         actor: row.actor.clone(),
         reason: row.reason.clone(),
         payment_id: row.payment_id.clone(),
@@ -344,26 +346,26 @@ priv fn entry_of(row: EntryRow) -> StoreCreditEntry {
     }
 }
 
-pub fn find_entry(store: str, id: str) -> Option<StoreCreditEntry> needs { sql.Db } fails { sql.Error } {
+pub fn find_entry(store: str, id: str, locale: str) -> Option<StoreCreditEntry> needs { sql.Db } fails { sql.Error } {
     let row = sql"select e.id, e.kind, e.amount, a.currency, e.actor, e.reason, e.payment_id, e.refund_id, to_json(e.created_at) #>> '{}' as created_at
         from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
         where e.store_id = $store and e.id = $id".query_opt<EntryRow>()?
     match row {
-        .Some(r) => .Some(entry_of(r)),
+        .Some(r) => .Some(entry_of(r, locale)),
         .None => .None,
     }
 }
 
 /// Up to `limit` of a customer's entries older than the entry `after`; empty for the newest.
-pub fn entries_of(store: str, customer: str, after: str, limit: u64) -> Vec<StoreCreditEntry> needs { sql.Db } fails { sql.Error } {
+pub fn entries_of(store: str, customer: str, after: str, limit: u64, locale: str, zone: str) -> Vec<StoreCreditEntry> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select e.id, e.kind, e.amount, a.currency, e.actor, e.reason, e.payment_id, e.refund_id, to_json(e.created_at) #>> '{}' as created_at
+    let rows = sql"select e.id, e.kind, e.amount, a.currency, e.actor, e.reason, e.payment_id, e.refund_id, case when $zone = '' then to_json(e.created_at) #>> '{}' else shop_time(e.created_at, $zone) end as created_at
         from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
         where e.store_id = $store and a.customer_id = $customer and ($after = '' or (e.created_at, e.id) <
             (select created_at, id from credit_entry where store_id = $store and id = $after))
         order by e.created_at desc, e.id desc limit $take".query_as<EntryRow>()?
     let out: Vec<StoreCreditEntry> = []
-    for row in rows { out.push(entry_of(row)) }
+    for row in rows { out.push(entry_of(row, locale)) }
     out
 }
 
@@ -373,11 +375,16 @@ priv struct BalanceRow {
     balance: i64,
 }
 
-pub fn balances_of(store: str, customer: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error } {
+pub fn balances_of(store: str, customer: str, locale: str) -> Vec<StoreCreditBalance> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select currency, balance from credit_account where store_id = $store and customer_id = $customer order by currency".query_as<BalanceRow>()?
     let out: Vec<StoreCreditBalance> = []
-    for row in rows { out.push(StoreCreditBalance { currency: row.currency.clone(), balance: kit.money(row.balance, row.currency) }) }
+    for row in rows { out.push(StoreCreditBalance { currency: row.currency.clone(), balance: kit.money(row.balance, row.currency, locale) }) }
     out
+}
+
+/// The store's own locale: what staff amounts are written in.
+pub fn store_locale(store: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select locale from store where id = $store".scalar<str>()?
 }
 
 pub fn has_customer(store: str, customer: str) -> bool needs { sql.Db } fails { sql.Error } {

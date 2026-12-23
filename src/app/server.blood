@@ -269,7 +269,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
         }
         let .Some(who) = who else { return refused_key() }
         let store: str = (who.store_id ?? "").clone()
-        speak(mut who, req)
+        speak(mut who, req, plan.path)
         let reads = req.head.method is http.Method.Get || req.head.method is http.Method.Head
         if kit.route_refusal(plan.path, reads, who.kind, who.scopes) is .Some(code) {
             let why: str = if code != "forbidden" {
@@ -519,6 +519,14 @@ pub fn open_pool(config: Config, size: u64) -> sql.pg.Pool fails { Stop } {
     try { sql.pg.Pool.open(pool_config)? } catch { e => fail Stop { code: 2u8, message: "database: $e" } }
 }
 
+/// Logs `listening` once the router is built and connections are served; never, if it ends first.
+priv fn announce(port: u16, operations: u64, server: http.ServerHandle) needs { std.sys.Stdio, std.sys.Clock } {
+    while !server.is_ready() {
+        if server.wait_timeout(10000000u64) { return }
+    }
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"listening\",\"port\":$port,\"operations\":$operations}")
+}
+
 /// Serves until SIGTERM or SIGINT, then drains.
 pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     if config.token_secret.len() < 32u64 {
@@ -563,10 +571,14 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
         },
     }
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"listening\",\"port\":${config.port},\"operations\":${routes.len()}}")
+    let count = routes.len()
+    // Why the server ended, when no signal asked it to.
+    let failed: Option<str> = .None
     let bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>> = std.sync.Shared.new_mutex(Vec.new())
     let front_bodies = std.sync.Shared.share(bodies)
     provide { mail.LogMailer(config.echo_codes), http.SseHub.None, Work(move slots, move plans, config.token_secret, move bodies) } {
         scope {
+            let announced = fork { announce(config.port, count, handle) }
             let running = fork { workers.run() }
             let database = fork { run_lane(config, handle, events.Lane.Database) }
             let calls = fork { run_lane(config, handle, events.Lane.Calls) }
@@ -578,17 +590,22 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
             defer workers.close()
             provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, move front_bodies), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
-                    _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"server\"}"),
+                    std.sys.IoError { kind, path } => failed = .Some("$path $kind"),
+                    e => failed = .Some("$e"),
                 }
             }
             // Also when the server ended without a signal: the runner stops on this.
             handle.shutdown()
             workers.close()
+            announced.join_ok()
             running.join_ok()
             database.join_ok()
             calls.join_ok()
             for sender in move senders { std.tasks.Task.join_ok<()>(move sender) }
         }
+    }
+    if failed is .Some(why) {
+        fail Stop { code: 1u8, message: "{\"level\":\"error\",\"event\":\"server\",\"error\":${std.json.encode(why)}}" }
     }
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"stopped\"}")
 }

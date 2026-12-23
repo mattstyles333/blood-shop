@@ -1,8 +1,9 @@
 /// `bloodshop migrate`: applies `*.sql` from a folder, in name order, once each.
 ///
-/// The folder is read at run time (`MIGRATIONS_DIR`); Blood cannot embed files. Everything
-/// pending runs in one transaction that holds an advisory lock, so two starts are safe and a
-/// failing file leaves the database as it was.
+/// The folder is read at run time (`MIGRATIONS_DIR`); Blood cannot embed files. Each file runs
+/// in its own transaction with its row of `schema_migrations`, so a shop with data is locked for
+/// one file at a time. An advisory lock is held over all of them, so two starts are safe. A
+/// failing file leaves those before it applied.
 namespace app
 
 /// The advisory lock every migrator takes.
@@ -47,21 +48,29 @@ pub fn migrate(config: Config) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, s
         e => fail Stop { code: 1u8, message: "database: $e" },
     }
     defer conn.close()
-    // Closing the connection rolls back whatever a failure leaves open.
-    let _ = run_sql(mut conn, "begin", "begin")?
-    let _ = run_sql(mut conn, "lock", "select pg_advisory_xact_lock($LOCK)")?
+    // Closing the connection gives up the lock and rolls back whatever a failure leaves open.
+    let _ = run_sql(mut conn, "lock", "select pg_advisory_lock($LOCK)")?
     let _ = run_sql(mut conn, "schema_migrations", "create table if not exists schema_migrations (version bigint primary key, name text not null, applied_at timestamptz not null default now())")?
     let applied: u64 = 0u64
     for (version, name) in pending {
+        let _ = run_sql(mut conn, name, "begin")?
         let seen = run_sql(mut conn, name, "insert into schema_migrations (version, name) values ($version, '') on conflict (version) do nothing returning version")?
-        if seen.len() == 0u64 || seen[0u64].rows.len() == 0u64 { continue }
+        if seen.len() == 0u64 || seen[0u64].rows.len() == 0u64 {
+            let _ = run_sql(mut conn, name, "commit")?
+            continue
+        }
         let path = "${config.migrations_dir}/$name"
         let text: str = try {
             std.bytes.to_str(std.sys.Fs.read(path)?)?.clone()
         } catch {
             _ => fail Stop { code: 1u8, message: "cannot read $path as UTF-8" },
         }
-        let _ = run_sql(mut conn, name, text)?
+        try {
+            let _ = run_sql(mut conn, name, text)?
+            let _ = run_sql(mut conn, name, "commit")?
+        } catch {
+            Stop { code, message } => fail Stop { code, message: "$message\nmigration $name failed and was not applied; $applied before it in this run stay applied" },
+        }
         std.sys.Stdio.eprintln("applied $name")
         applied += 1u64
     }

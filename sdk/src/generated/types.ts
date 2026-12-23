@@ -7,26 +7,66 @@ export type DateTime = string;
 /** A calendar day, `2026-01-31`. */
 export type IsoDate = string;
 
-/** One field that was refused. */
-export interface FieldError {
-  /**
-   * Where, for example `lines[0].answers.sphere`.
-   * @example "currency"
-   */
+/** One refused input: an item of the `fields` list in an error reply. */
+export interface ProblemField {
+  /** Path of the input, for example `lines[0].answers.width`. */
   path: string;
-  /**
-   * A stable machine-readable value, for example `required`.
-   * @example "invalid_input"
-   */
+  /** Stable machine code, for example `out_of_range`. */
   code: string;
-  /**
-   * Why, in words for a person.
-   * @example "Use an ISO 4217 code."
-   */
+  /** Plain sentence for a person. Never repeats a private answer. */
   message: string;
 }
 
-/** `application/problem+json`. */
+/** An amount with the text a shopper reads (contract section 2). */
+export interface Money {
+  /**
+   * Minor units: 1999 is 19.99 in GBP, 1999 yen in JPY.
+   * @example 1999
+   */
+  amount: number;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * The amount written for a shopper; show it as it is.
+   * @example "£19.99"
+   */
+  display: string;
+}
+
+/** The sums of a cart, order or quote (contract sections 7 and 15). */
+export interface Totals {
+  subtotal: Money | null;
+  discount: Money | null;
+  shipping: Money | null;
+  tax: Money | null;
+  /** What the goods cost. */
+  total: Money | null;
+  /** What is left to pay; on an order, what is owed now. */
+  due: Money | null;
+}
+
+/** One line of a `price_changed` refusal: unit amounts (contract section 19). */
+export interface LinePriceChange {
+  line_id: string;
+  /** What the shopper last saw. */
+  was: Money | null;
+  now: Money | null;
+}
+
+/** The `price` member of a `price_changed` problem (contract section 19). */
+export interface PriceChange {
+  /** What the caller sent. */
+  expected_total: Money | null;
+  expected_due: Money | null;
+  totals: Totals;
+  currency: string;
+  lines: LinePriceChange[];
+}
+
+/** The one refusal object, `application/problem+json` (contract sections 2 and 19). */
 export interface Problem {
   /** The HTTP status. */
   status: number;
@@ -39,70 +79,587 @@ export interface Problem {
   /** What the caller can do about it. */
   fix: string;
   /** The refused fields; empty when the refusal is not about a field. */
-  fields: FieldError[];
+  fields: ProblemField[];
   /** Quote it when asking for help; also the `X-Request-Id` header. */
   request_id: string;
+  /** With `price_changed` only. */
+  price: PriceChange | null;
 }
 
+export type StorefrontKind = "retail" | "trade" | "both";
+
+export interface StorefrontRef {
+  /**
+   * The storefront's code.
+   * @example "main"
+   */
+  code: string;
+  /** What it offers. */
+  kind: StorefrontKind;
+}
+
+/** The shop's logo (contract section 19, Brand). */
+export interface Logo {
+  url: string;
+  alt: string;
+  /** Pixels. */
+  width: number;
+  /** Pixels. */
+  height: number;
+}
+
+/** A WOFF2 of the shop's own, or a font the device has (contract section 19, Brand). */
+export interface Font {
+  family: string;
+  url: string | null;
+}
+
+/** A WOFF2 of the shop's own, or a font the device has (contract section 19, Brand). */
+export interface FontInput {
+  family: string;
+  url?: string | null;
+}
+
+/** How headings are cased (contract section 19, Brand). */
+export type HeadCase = "none" | "uppercase";
+
+/** How the pages look; the field names are the CSS variables (contract section 19, Brand). */
+export interface Brand {
+  logo: Logo | null;
+  /** A CSS colour, as each colour here. */
+  accent: string;
+  on_accent: string;
+  ink: string;
+  muted: string;
+  paper: string;
+  wash: string;
+  line: string;
+  edge: string;
+  head_bg: string;
+  head_ink: string;
+  radius_px: number;
+  font: Font;
+  font_head: Font;
+  weight_head: number;
+  case_head: HeadCase;
+}
+
+/** How to reach the store (contract section 19, Store). */
 export interface Contact {
   /**
    * Where shoppers write.
    * Format: email.
-   * @example "hello@example.com"
    */
   email: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** When someone answers, as it should be shown. */
+  hours: string | null;
+  /** Postal address as one line. */
   address: string | null;
 }
 
+/** How to reach the store (contract section 19, Store). */
 export interface ContactInput {
   /**
    * Where shoppers write.
    * Format: email.
-   * @example "hello@example.com"
    */
   email?: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone?: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** When someone answers, as it should be shown. */
+  hours?: string | null;
+  /** Postal address as one line. */
   address?: string | null;
 }
 
+/** Which policy (contract section 19, Store). */
+export type PolicyCode = "returns" | "delivery" | "privacy" | "terms" | "other";
+
+/** A link to one of the shop's policies (contract section 19, Store). */
 export interface Policy {
-  /**
-   * For example `returns`.
-   * @example "returns"
-   */
-  code: string;
-  /**
-   * Heading of the policy.
-   * @example "Returns"
-   */
+  code: PolicyCode;
   title: string;
-  /**
-   * The text, in Markdown.
-   * @example "Return unused goods within 30 days."
-   */
-  body_markdown: string;
+  url: string;
 }
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
 
+/** A market as a shopper sees it. */
+export interface StoreMarket {
+  /**
+   * The code to send as `market`.
+   * @example "uk"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "United Kingdom"
+   */
+  name: string;
+  /**
+   * The currency of the market's own prices.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Every currency a shopper may choose, the market's own first.
+   * @example ["GBP","EUR"]
+   */
+  currencies: string[];
+  /**
+   * BCP 47 locale for dates and numbers.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Whether shown prices include tax.
+   * @example true
+   */
+  tax_inclusive: boolean;
+  /** Who sees prices. */
+  price_access: PriceAccess;
+  /**
+   * The market of a call that names none.
+   * @example true
+   */
+  is_default: boolean;
+}
+
+export interface StoreLocale {
+  /**
+   * The tag to send as `locale`.
+   * @example "fr"
+   */
+  locale: string;
+  /**
+   * The language's name in itself.
+   * @example "Français"
+   */
+  name: string;
+  /**
+   * `ltr` or `rtl`.
+   * @example "ltr"
+   */
+  direction: string;
+}
+
+export interface Suggested {
+  /**
+   * A market's code.
+   * @example "fr"
+   */
+  market: string;
+  /**
+   * Its currency.
+   * @example "EUR"
+   */
+  currency: string;
+  /**
+   * The language of this reply.
+   * @example "fr"
+   */
+  locale: string;
+}
+
+export interface EngineRef {
+  /**
+   * Where to load it from.
+   * @example "/engine/0a1b.wasm"
+   */
+  url: string;
+  /**
+   * Its content hash.
+   * @example "0a1b"
+   */
+  hash: string;
+}
+
+/** What the storefront reads first: its own name, look and offer. */
+export interface Store {
+  /**
+   * The storefront's name.
+   * @example "Example Shop"
+   */
+  name: string;
+  /** Which storefront the key is of. */
+  storefront: StorefrontRef;
+  /**
+   * The time zone dates are shown in.
+   * @example "Europe/London"
+   */
+  timezone: string;
+  /**
+   * The look of the pages, every value filled in.
+   * @example {"accent":"#0f5c63","on_accent":"#ffffff","ink":"#1c2430","muted":"#535c6b","paper":"#ffffff","wash":"#f4f2ee","line":"#d5d1c9","edge":"#767d89","head_bg":"#ffffff","head_ink":"#1c2430","radius_px":4,"font":{"family":"Inter, system-ui"},"font_head":{"family":"Inter, system-ui"},"weight_head":700,"case_head":"none"}
+   */
+  brand: Brand;
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
+  contact: Contact;
+  /**
+   * Links to terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
+  policies: Policy[];
+  /** The storefront's open markets, in its order. */
+  markets: StoreMarket[];
+  /** The languages it offers, its own first. */
+  locales: StoreLocale[];
+  /** What to offer this visitor; only when `country` was sent. */
+  suggested: Suggested | null;
+  /** The cart engine for the page; null while the server serves none. */
+  engine: EngineRef | null;
+  /**
+   * Payment methods the checkout offers.
+   * @example ["test"]
+   */
+  payment_methods: string[];
+  /**
+   * What this store can do.
+   * @example ["configurators"]
+   */
+  capabilities: string[];
+}
+
+export type StorefrontStatus = "active" | "disabled";
+
+export type SignUp = "open" | "invite_only";
+
+/**
+ * The look of the pages. The names are the CSS variables; what is left out takes the page's
+ * default. Colours are `#rgb` or `#rrggbb`.
+ */
+export interface BrandSettings {
+  /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
+  logo: Logo | null;
+  /**
+   * Links and buttons.
+   * @example "#0f5c63"
+   */
+  accent: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#ffffff"
+   */
+  on_accent: string | null;
+  /**
+   * Text.
+   * @example "#1c2430"
+   */
+  ink: string | null;
+  /**
+   * Quieter text.
+   * @example "#535c6b"
+   */
+  muted: string | null;
+  /**
+   * The page.
+   * @example "#ffffff"
+   */
+  paper: string | null;
+  /**
+   * Panels on the page.
+   * @example "#f4f2ee"
+   */
+  wash: string | null;
+  /**
+   * Dividing lines.
+   * @example "#d5d1c9"
+   */
+  line: string | null;
+  /**
+   * Edges of fields.
+   * @example "#767d89"
+   */
+  edge: string | null;
+  /**
+   * The header.
+   * @example "#ffffff"
+   */
+  head_bg: string | null;
+  /**
+   * Text of the header.
+   * @example "#1c2430"
+   */
+  head_ink: string | null;
+  /**
+   * Corner radius.
+   * @example 4
+   */
+  radius_px: number | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font: Font | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font_head: Font | null;
+  /**
+   * CSS weight of headings.
+   * @example 700
+   */
+  weight_head: number | null;
+  case_head: HeadCase | null;
+}
+
+/**
+ * The look of the pages. The names are the CSS variables; what is left out takes the page's
+ * default. Colours are `#rgb` or `#rrggbb`.
+ */
+export interface BrandSettingsInput {
+  /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
+  logo?: Logo | null;
+  /**
+   * Links and buttons.
+   * @example "#0f5c63"
+   */
+  accent?: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#ffffff"
+   */
+  on_accent?: string | null;
+  /**
+   * Text.
+   * @example "#1c2430"
+   */
+  ink?: string | null;
+  /**
+   * Quieter text.
+   * @example "#535c6b"
+   */
+  muted?: string | null;
+  /**
+   * The page.
+   * @example "#ffffff"
+   */
+  paper?: string | null;
+  /**
+   * Panels on the page.
+   * @example "#f4f2ee"
+   */
+  wash?: string | null;
+  /**
+   * Dividing lines.
+   * @example "#d5d1c9"
+   */
+  line?: string | null;
+  /**
+   * Edges of fields.
+   * @example "#767d89"
+   */
+  edge?: string | null;
+  /**
+   * The header.
+   * @example "#ffffff"
+   */
+  head_bg?: string | null;
+  /**
+   * Text of the header.
+   * @example "#1c2430"
+   */
+  head_ink?: string | null;
+  /**
+   * Corner radius.
+   * @example 4
+   */
+  radius_px?: number | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font?: FontInput | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font_head?: FontInput | null;
+  /**
+   * CSS weight of headings.
+   * @example 700
+   */
+  weight_head?: number | null;
+  case_head?: HeadCase | null;
+}
+
+/** What a storefront says differently from the store's settings, field by field. */
+export interface StorefrontSettings {
+  /** @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"} */
+  contact: Contact | null;
+  /**
+   * Replaces the store's links when not empty.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
+  policies: Policy[];
+  brand: BrandSettings | null;
+  /**
+   * Free-form checkout switches.
+   * @example {"enabled":true}
+   */
+  checkout: JsonValue;
+}
+
+/** What a storefront says differently from the store's settings, field by field. */
+export interface StorefrontSettingsInput {
+  /** @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"} */
+  contact?: ContactInput | null;
+  /**
+   * Replaces the store's links when not empty.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
+  policies?: Policy[];
+  brand?: BrandSettingsInput | null;
+  /**
+   * Free-form checkout switches.
+   * @example {"enabled":true}
+   */
+  checkout?: JsonValue;
+}
+
+/** One site or channel of the store. */
+export interface Storefront {
+  /**
+   * The store's own name for it.
+   * @example "trade"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "Example Trade"
+   */
+  name: string;
+  kind: StorefrontKind;
+  /** A disabled one refuses its publishable keys. */
+  status: StorefrontStatus;
+  /**
+   * The origins it is served from, the main one first.
+   * @example ["https://trade.example.com"]
+   */
+  urls: string[];
+  /**
+   * BCP 47, its own language first.
+   * @example ["en-GB","fr"]
+   */
+  locales: string[];
+  /**
+   * Market codes, in the order shown.
+   * @example ["uk"]
+   */
+  markets: string[];
+  /**
+   * The market of a call that names none.
+   * @example "uk"
+   */
+  default_market: string | null;
+  /** Whether anybody may sign up. */
+  sign_up: SignUp;
+  settings: StorefrontSettings;
+  /**
+   * What the pages do otherwise than asked, such as a store-wide web font that is not on this
+   * storefront's `urls`.
+   * @example [{"path":"settings.brand.font","code":"font_fallback","message":"The pages use the device font of that family."}]
+   */
+  warnings: ProblemField[];
+}
+
+export interface PageInfo {
+  /** Pass as `cursor` for the next page. */
+  next_cursor: string | null;
+  /** Whether there is a next page. */
+  has_more: boolean;
+  /** How many rows match in all; `null` where the list does not count them. */
+  total: number | null;
+}
+
+export interface StorefrontList {
+  data: Storefront[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/storefronts/{code}`. The whole storefront. */
+export interface StorefrontInput {
+  /**
+   * The name a shopper sees.
+   * @example "Example Trade"
+   */
+  name: string;
+  kind?: StorefrontKind;
+  status: StorefrontStatus;
+  /**
+   * The origins it is served from, the main one first.
+   * @example ["https://trade.example.com"]
+   */
+  urls?: string[];
+  /**
+   * BCP 47, its own language first.
+   * @example ["en-GB","fr"]
+   */
+  locales?: string[];
+  /**
+   * Market codes, in the order shown.
+   * @example ["uk"]
+   */
+  markets: string[];
+  /**
+   * One of `markets`; the first of them when left out.
+   * @example "uk"
+   */
+  default_market?: string | null;
+  sign_up: SignUp;
+  settings?: StorefrontSettingsInput;
+}
+
 export type MarketStatus = "active" | "disabled";
+
+/** A further currency of a market, converted from the market's own prices. */
+export interface MarketCurrency {
+  /**
+   * ISO 4217.
+   * @example "EUR"
+   */
+  currency: string;
+  /**
+   * Units of this currency for one of the market's, up to ten decimals.
+   * @example "1.17"
+   */
+  rate: string;
+  /**
+   * Converted prices go to the nearest multiple of this many minor units...
+   * @example 100
+   */
+  round_to: number;
+  /**
+   * ...less this many.
+   * @example 1
+   */
+  ending: number;
+  status: MarketStatus;
+}
+
+/** A further currency of a market, converted from the market's own prices. */
+export interface MarketCurrencyInput {
+  /**
+   * ISO 4217.
+   * @example "EUR"
+   */
+  currency: string;
+  /**
+   * Units of this currency for one of the market's, up to ten decimals.
+   * @example "1.17"
+   */
+  rate: string;
+  /**
+   * Converted prices go to the nearest multiple of this many minor units...
+   * @example 100
+   */
+  round_to?: number;
+  /**
+   * ...less this many.
+   * @example 1
+   */
+  ending?: number;
+  status?: MarketStatus;
+}
 
 /** A market: a currency, its countries and how prices are shown there. */
 export interface Market {
@@ -145,45 +702,8 @@ export interface Market {
   is_default: boolean;
   /** A disabled market is not offered. */
   status: MarketStatus;
-}
-
-/** What the storefront reads first. */
-export interface Store {
-  /**
-   * The store's name.
-   * @example "Example Shop"
-   */
-  name: string;
-  /**
-   * Free-form brand values.
-   * @example {"accent":"#0a6c5b"}
-   */
-  brand: JsonValue;
-  /** How to reach the store. */
-  contact: Contact;
-  /** Terms, returns, privacy and the like. */
-  policies: Policy[];
-  /** The active markets. */
-  markets: Market[];
-  /**
-   * Payment methods the checkout offers.
-   * @example ["test"]
-   */
-  payment_methods: string[];
-  /**
-   * What this store can do.
-   * @example ["configurators"]
-   */
-  capabilities: string[];
-}
-
-export interface PageInfo {
-  /** Pass as `cursor` for the next page. */
-  next_cursor: string | null;
-  /** Whether there is a next page. */
-  has_more: boolean;
-  /** How many rows match in all; `null` where the list does not count them. */
-  total: number | null;
+  /** Further currencies. */
+  currencies: MarketCurrency[];
 }
 
 export interface MarketList {
@@ -230,6 +750,8 @@ export interface MarketInput {
   is_default?: boolean;
   /** A disabled market is not offered. */
   status?: MarketStatus;
+  /** Further currencies; one left out is removed. */
+  currencies?: MarketCurrencyInput[];
 }
 
 /** What shoppers may upload in an hour. A megabyte is 1048576 bytes. */
@@ -282,6 +804,54 @@ export interface UploadsInput {
   mb_per_cart?: number;
 }
 
+/** The store's working week, from which arrival dates are promised. Days are 1 (Monday) to 7. */
+export interface DispatchSettings {
+  /**
+   * Local `HH:MM`: from this time on, today's parcels have left.
+   * @example "15:00"
+   */
+  cutoff: string;
+  /**
+   * The days parcels leave.
+   * @example [1,2,3,4,5]
+   */
+  days: number[];
+  /**
+   * The days carriers deliver.
+   * @example [1,2,3,4,5]
+   */
+  delivery_days: number[];
+  /**
+   * Dates with neither dispatch nor delivery.
+   * @example ["2027-12-25"]
+   */
+  closed: string[];
+}
+
+/** The store's working week, from which arrival dates are promised. Days are 1 (Monday) to 7. */
+export interface DispatchSettingsInput {
+  /**
+   * Local `HH:MM`: from this time on, today's parcels have left.
+   * @example "15:00"
+   */
+  cutoff: string;
+  /**
+   * The days parcels leave.
+   * @example [1,2,3,4,5]
+   */
+  days: number[];
+  /**
+   * The days carriers deliver.
+   * @example [1,2,3,4,5]
+   */
+  delivery_days: number[];
+  /**
+   * Dates with neither dispatch nor delivery.
+   * @example ["2027-12-25"]
+   */
+  closed?: string[];
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -289,15 +859,23 @@ export interface Settings {
    * @example "Example Shop"
    */
   name: string;
-  /** How to reach the store. */
-  contact: Contact;
-  /** Terms, returns, privacy and the like. */
-  policies: Policy[];
   /**
-   * Free-form brand values the storefront reads.
-   * @example {"accent":"#0a6c5b"}
+   * The time zone dates are shown in, an IANA name.
+   * @example "Europe/London"
    */
-  brand: JsonValue;
+  timezone: string;
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
+  contact: Contact;
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
+  policies: Policy[];
+  /** The look as it was set; what is left out takes its default in `store.get`. */
+  brand: BrandSettings;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}
@@ -315,6 +893,8 @@ export interface Settings {
    * @example "keep"
    */
   private_on_delete: string;
+  /** The working week; null when no arrival dates are promised. */
+  dispatch: DispatchSettings | null;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -324,15 +904,23 @@ export interface SettingsInput {
    * @example "Example Shop"
    */
   name: string;
-  /** How to reach the store. */
-  contact?: ContactInput;
-  /** Terms, returns, privacy and the like. */
-  policies?: Policy[];
   /**
-   * Free-form brand values the storefront reads.
-   * @example {"accent":"#0a6c5b"}
+   * An IANA time zone name; left out, it stays as it is.
+   * @example "Europe/London"
    */
-  brand?: JsonValue;
+  timezone?: string | null;
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
+  contact?: ContactInput;
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
+  policies?: Policy[];
+  /** The look of the pages. */
+  brand?: BrandSettingsInput | null;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}
@@ -351,6 +939,8 @@ export interface SettingsInput {
    * @example "keep"
    */
   private_on_delete?: string;
+  /** The working week; leave out to promise no arrival dates. */
+  dispatch?: DispatchSettingsInput | null;
 }
 
 /** A file, without its content. */
@@ -428,171 +1018,6 @@ export interface OrderPrivateData {
   answers: PrivateAnswer[];
   /** The order's files; download each with `files.get`. */
   files: FileInfo[];
-}
-
-/** Something that happened. `data` holds IDs and statuses only. */
-export interface Event {
-  /**
-   * The event's own number; a webhook body carries the same one.
-   * @example 41
-   */
-  id: number;
-  /**
-   * Its place in the log. Page and resume by this.
-   * @example 57
-   */
-  seq: number;
-  /**
-   * For example `market.updated`.
-   * @example "market.updated"
-   */
-  kind: string;
-  /**
-   * What it is about.
-   * @example "market"
-   */
-  subject_type: string;
-  /**
-   * The ID of what it is about.
-   * @example "uk"
-   */
-  subject_id: string;
-  /**
-   * IDs and statuses.
-   * @example {}
-   */
-  data: JsonValue;
-  /**
-   * When it was recorded.
-   * Format: date-time.
-   * @example "2026-01-31T09:30:00Z"
-   */
-  created_at: DateTime;
-}
-
-export interface EventList {
-  data: Event[];
-  page: PageInfo;
-}
-
-export type WebhookStatus = "active" | "disabled";
-
-/** A webhook endpoint. */
-export interface Webhook {
-  /**
-   * The endpoint's ID.
-   * @example "whk_orders_sync"
-   */
-  id: string;
-  /**
-   * Where deliveries are sent.
-   * @example "https://example.com/hooks/shop"
-   */
-  url: string;
-  /**
-   * The event types it receives; empty means all.
-   * @example ["market.updated"]
-   */
-  types: string[];
-  /** A disabled endpoint is sent nothing; what is waiting stays until it is enabled. */
-  status: WebhookStatus;
-}
-
-export interface WebhookList {
-  data: Webhook[];
-  page: PageInfo;
-}
-
-/** A webhook endpoint and how it is doing. */
-export interface WebhookDetail {
-  /**
-   * The endpoint's ID.
-   * @example "whk_orders_sync"
-   */
-  id: string;
-  /**
-   * Where deliveries are sent.
-   * @example "https://example.com/hooks/shop"
-   */
-  url: string;
-  /**
-   * The event types it receives; empty means all.
-   * @example ["market.updated"]
-   */
-  types: string[];
-  /** Whether it is sent anything. */
-  status: WebhookStatus;
-  /**
-   * The first of the unanswered sends it is in now; `null` while it answers.
-   * Format: date-time.
-   * @example "2026-01-31T09:30:00Z"
-   */
-  failing_since: string | null;
-  /**
-   * The status it last answered with; `null` when nothing answered or nothing was sent.
-   * @example 500
-   */
-  last_response_code: number | null;
-  /**
-   * Deliveries still to be sent.
-   * @example 3
-   */
-  waiting: number;
-  /**
-   * Deliveries given up in the last 30 days.
-   * @example 0
-   */
-  failed: number;
-  /**
-   * Of those, how many were given up because they waited three days, not after six attempts.
-   * Catch up on them through `GET /v1/admin/events`.
-   * @example 0
-   */
-  expired: number;
-}
-
-/** The body of `PUT /v1/admin/webhooks/{id}`. */
-export interface WebhookInput {
-  /**
-   * An `https` address on a public host, port 443.
-   * @example "https://example.com/hooks/shop"
-   */
-  url: string;
-  /**
-   * The event types to send; empty means all.
-   * @example ["market.updated"]
-   */
-  types?: string[];
-  /** Whether it is sent anything. */
-  status?: WebhookStatus;
-  /** Make a new signing secret; what waits is signed with it. */
-  rotate_secret?: boolean;
-}
-
-/** The answer of `PUT`: the endpoint and the secret that signs its deliveries. */
-export interface WebhookWithSecret {
-  /**
-   * The endpoint's ID.
-   * @example "whk_orders_sync"
-   */
-  id: string;
-  /**
-   * Where deliveries are sent.
-   * @example "https://example.com/hooks/shop"
-   */
-  url: string;
-  /**
-   * The event types it receives; empty means all.
-   * @example ["market.updated"]
-   */
-  types: string[];
-  /** Whether it is sent anything. */
-  status: WebhookStatus;
-  /**
-   * Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it.
-   * @example "whsec_0123456789abcdef"
-   */
-  secret: string;
 }
 
 /** A postal address. */
@@ -692,25 +1117,6 @@ export type CompanyStatus = "applied" | "approved" | "suspended" | "rejected";
 
 /** What a member may do. Each one may do what those before it may. */
 export type CompanyRole = "viewer" | "buyer" | "admin";
-
-/** `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units. */
-export interface Money {
-  /**
-   * Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
-   * @example 1999
-   */
-  amount: number;
-  /**
-   * ISO 4217.
-   * @example "GBP"
-   */
-  currency: string;
-  /**
-   * The amount written for a shopper; show it as it is.
-   * @example "£19.99"
-   */
-  display: string;
-}
 
 /** A company as one of its members sees it, with that member's own role and limit. */
 export interface Company {
@@ -940,91 +1346,756 @@ export interface CompanyTermsInput {
   note?: string | null;
 }
 
-/** Where a text stands. */
-export type TextStatus = "missing" | "stale" | "translated";
-
-/** One text of one resource in a listed language. */
-export interface TranslationEntry {
+/** A place stock is held. */
+export interface StockLocation {
   /**
-   * The kind of resource, for example `product`.
-   * @example "product"
+   * The store's own name for it.
+   * @example "main"
    */
-  resource: string;
+  code: string;
   /**
-   * The key to put it under.
-   * @example "oak-chair"
+   * Its name for staff.
+   * @example "Main"
    */
-  key: string;
+  name: string;
   /**
-   * The storefront's code when the page or menu is its own.
-   * @example "trade"
+   * Order of reserving, lowest first; equal ones go by code.
+   * @example 0
    */
-  storefront: string | null;
+  position: number;
   /**
-   * Which text of the resource, for example `options.colour.label`.
-   * @example "title"
+   * `active` or `disabled`.
+   * @example "active"
    */
-  path: string;
+  status: string;
   /**
-   * The text in the store's language.
-   * @example "Oak chair"
+   * Changes that name no location land here. Always an active one.
+   * @example true
    */
-  source: string;
-  /**
-   * The translation; `null` when missing.
-   * @example "Chaise en chêne"
-   */
-  text: string | null;
-  status: TextStatus;
+  is_default: boolean;
 }
 
-export interface TranslationEntryList {
-  data: TranslationEntry[];
+export interface StockLocationList {
+  data: StockLocation[];
   page: PageInfo;
 }
 
-/** One translatable text of a resource. */
-export interface TranslationText {
+/** The body of `PUT /v1/admin/locations/{code}`. */
+export interface StockLocationInput {
   /**
-   * Which text, for example `seo.title`.
-   * @example "title"
+   * Its name for staff.
+   * @example "Main"
    */
-  path: string;
+  name: string;
   /**
-   * The text in the store's language.
-   * @example "Oak chair"
+   * Order of reserving, lowest first.
+   * @example 0
    */
-  source: string;
+  position?: number;
   /**
-   * The translation; `null` when missing.
-   * @example "Chaise en chêne"
+   * `active` or `disabled`.
+   * @example "active"
    */
-  text: string | null;
-  status: TextStatus;
+  status?: string;
 }
 
-/** A resource's texts in one language. */
-export interface Translation {
-  /** @example "product" */
-  resource: string;
-  /** @example "oak-chair" */
+/** The stock of one SKU at one location. */
+export interface StockLevel {
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Location code.
+   * @example "main"
+   */
+  location: string;
+  /**
+   * On the shelf.
+   * @example 50
+   */
+  on_hand: number;
+  /**
+   * Held for orders.
+   * @example 2
+   */
+  reserved: number;
+  /**
+   * What can still be sold, never below 0; 0 at a disabled location.
+   * @example 48
+   */
+  available: number;
+  /**
+   * Reserved but not on the shelf.
+   * @example 0
+   */
+  shortfall: number;
+}
+
+export interface StockLevelList {
+  data: StockLevel[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/stock`: exactly one of `on_hand` and `change`. */
+export interface StockChange {
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Location code; the default location when left out.
+   * @example "main"
+   */
+  location?: string | null;
+  /**
+   * The new count on the shelf.
+   * @example 50
+   */
+  on_hand?: number | null;
+  /**
+   * Units added (or removed, below 0).
+   * @example 5
+   */
+  change?: number | null;
+  /**
+   * Why.
+   * @example "Delivery from supplier"
+   */
+  reason: string;
+}
+
+/** One entry of the stock history. */
+export interface StockMovement {
+  /**
+   * Its ID.
+   * @example "smov_01hzy3v7q8x9"
+   */
+  id: string;
+  /**
+   * The variant's SKU.
+   * @example "FRAME-52-BLK"
+   */
+  sku: string;
+  /**
+   * Location code.
+   * @example "main"
+   */
+  location: string;
+  /**
+   * `receive`, `adjust`, `reserve`, `release`, `ship` or `return`.
+   * @example "receive"
+   */
+  kind: string;
+  /**
+   * Units; below 0 only for `adjust`.
+   * @example 5
+   */
+  quantity: number;
+  /**
+   * Why, for a change by staff.
+   * @example "Delivery from supplier"
+   */
+  reason: string | null;
+  /**
+   * The order it belongs to.
+   * @example "ord_01hzy3v7q8x9"
+   */
+  order_id: string | null;
+  /**
+   * When.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface StockMovementList {
+  data: StockMovement[];
+  page: PageInfo;
+}
+
+/** What a banner shows for a code. */
+export interface RuleCodeState {
+  /**
+   * The code asked for.
+   * @example "SAVE10"
+   */
+  code: string;
+  /**
+   * The discount's name; null when there is none.
+   * @example "10% off"
+   */
+  title: string | null;
+  /**
+   * `available`, `not_active`, `used_up` or `not_found`.
+   * @example "available"
+   */
+  status: string;
+  /**
+   * Least value of goods, in the shopper's currency; null when there is none or they see no
+   * prices.
+   */
+  min_subtotal: Money | null;
+  /**
+   * When it stops.
+   * Format: date-time.
+   * @example "2027-01-31T00:00:00Z"
+   */
+  ends_at: string | null;
+}
+
+/** One way of delivering within a zone. */
+export interface RuleZoneRate {
+  /**
+   * What a cart's `shipping_option` names; one row per currency.
+   * @example "standard"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "Tracked delivery"
+   */
+  name: string;
+  /**
+   * A line under the name.
+   * @example "Royal Mail Tracked 48"
+   */
+  description: string;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Price in minor units, as the market shows prices; null, and only null, with `on_request`.
+   * @example 495
+   */
+  amount: number | null;
+  /**
+   * Staff price it after the order: unknown to the shopper, never free. Takes no `amount` and
+   * no `free_from`.
+   * @example false
+   */
+  on_request: boolean;
+  /**
+   * Discounted goods from which it is free.
+   * @example 5000
+   */
+  free_from: number | null;
+  /**
+   * Lightest parcel it takes, in grams.
+   * @example 0
+   */
+  min_weight_g: number | null;
+  /**
+   * Heaviest parcel it takes, in grams.
+   * @example 2000
+   */
+  max_weight_g: number | null;
+  /**
+   * Fewest delivery days.
+   * @example 2
+   */
+  min_days: number | null;
+  /**
+   * Most delivery days.
+   * @example 4
+   */
+  max_days: number | null;
+  /**
+   * Order among the zone's rates, lowest first.
+   * @example 0
+   */
+  position: number;
+}
+
+/** One way of delivering within a zone. */
+export interface RuleZoneRateInput {
+  /**
+   * What a cart's `shipping_option` names; one row per currency.
+   * @example "standard"
+   */
+  code: string;
+  /**
+   * The name a shopper sees.
+   * @example "Tracked delivery"
+   */
+  name: string;
+  /**
+   * A line under the name.
+   * @example "Royal Mail Tracked 48"
+   */
+  description?: string;
+  /**
+   * ISO 4217.
+   * @example "GBP"
+   */
+  currency: string;
+  /**
+   * Price in minor units, as the market shows prices; null, and only null, with `on_request`.
+   * @example 495
+   */
+  amount?: number | null;
+  /**
+   * Staff price it after the order: unknown to the shopper, never free. Takes no `amount` and
+   * no `free_from`.
+   * @example false
+   */
+  on_request?: boolean;
+  /**
+   * Discounted goods from which it is free.
+   * @example 5000
+   */
+  free_from?: number | null;
+  /**
+   * Lightest parcel it takes, in grams.
+   * @example 0
+   */
+  min_weight_g?: number | null;
+  /**
+   * Heaviest parcel it takes, in grams.
+   * @example 2000
+   */
+  max_weight_g?: number | null;
+  /**
+   * Fewest delivery days.
+   * @example 2
+   */
+  min_days?: number | null;
+  /**
+   * Most delivery days.
+   * @example 4
+   */
+  max_days?: number | null;
+  /**
+   * Order among the zone's rates, lowest first.
+   * @example 0
+   */
+  position?: number;
+}
+
+/** A group of destinations and the rates that serve it. */
+export interface RuleZone {
+  /**
+   * Unique in the store.
+   * @example "Mainland"
+   */
+  name: string;
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Postcode prefixes served; empty means every postcode.
+   * @example ["IV"]
+   */
+  postcode_include: string[];
+  /**
+   * Postcode prefixes never served by this zone.
+   * @example ["JE"]
+   */
+  postcode_exclude: string[];
+  /**
+   * Order among equally specific zones, lowest first.
+   * @example 0
+   */
+  position: number;
+  /**
+   * Import charges fall on the receiver.
+   * @example false
+   */
+  duties_unpaid: boolean;
+  /** The zone's rates. */
+  rates: RuleZoneRate[];
+}
+
+export interface RuleZoneList {
+  data: RuleZone[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/shipping_zones/{name}`. */
+export interface RuleZoneInput {
+  /**
+   * ISO-3166 alpha-2 codes.
+   * @example ["GB"]
+   */
+  countries: string[];
+  /**
+   * Postcode prefixes served; empty means every postcode.
+   * @example ["IV"]
+   */
+  postcode_include?: string[];
+  /**
+   * Postcode prefixes never served by this zone.
+   * @example ["JE"]
+   */
+  postcode_exclude?: string[];
+  /**
+   * Order among equally specific zones, lowest first.
+   * @example 0
+   */
+  position?: number;
+  /**
+   * Import charges fall on the receiver.
+   * @example false
+   */
+  duties_unpaid?: boolean;
+  /** The zone's rates. */
+  rates?: RuleZoneRateInput[];
+}
+
+/** The tax rate of one country or region for one tax class. */
+export interface RuleTaxRate {
+  /**
+   * ISO-3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+  /**
+   * Region inside the country; null for the whole country.
+   * @example "CA"
+   */
+  region: string | null;
+  /**
+   * The products' tax class.
+   * @example "standard"
+   */
+  tax_class: string;
+  /**
+   * Parts per million: 200000 is 20%.
+   * @example 200000
+   */
+  rate_ppm: number;
+  /**
+   * What the shopper reads.
+   * @example "VAT"
+   */
+  name: string;
+}
+
+/** The tax rate of one country or region for one tax class. */
+export interface RuleTaxRateInput {
+  /**
+   * ISO-3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+  /**
+   * Region inside the country; null for the whole country.
+   * @example "CA"
+   */
+  region?: string | null;
+  /**
+   * The products' tax class.
+   * @example "standard"
+   */
+  tax_class: string;
+  /**
+   * Parts per million: 200000 is 20%.
+   * @example 200000
+   */
+  rate_ppm: number;
+  /**
+   * What the shopper reads.
+   * @example "VAT"
+   */
+  name: string;
+}
+
+export interface RuleTaxRateList {
+  data: RuleTaxRate[];
+  page: PageInfo;
+}
+
+/** What a discount is limited to. All empty means the whole order. */
+export interface RuleTargets {
+  /**
+   * Product handles.
+   * @example ["round-frame"]
+   */
+  products: string[];
+  /**
+   * SKUs.
+   * @example ["FRAME-52-BLK"]
+   */
+  variants: string[];
+  /**
+   * Collection handles.
+   * @example ["sale"]
+   */
+  collections: string[];
+  /**
+   * `groups` of custom cart lines.
+   * @example ["service"]
+   */
+  groups: string[];
+}
+
+/** What a discount is limited to. All empty means the whole order. */
+export interface RuleTargetsInput {
+  /**
+   * Product handles.
+   * @example ["round-frame"]
+   */
+  products?: string[];
+  /**
+   * SKUs.
+   * @example ["FRAME-52-BLK"]
+   */
+  variants?: string[];
+  /**
+   * Collection handles.
+   * @example ["sale"]
+   */
+  collections?: string[];
+  /**
+   * `groups` of custom cart lines.
+   * @example ["service"]
+   */
+  groups?: string[];
+}
+
+/** A discount. */
+export interface RuleDiscount {
+  /**
+   * Its name in the admin API.
+   * @example "spring"
+   */
   key: string;
   /**
-   * BCP 47, as stored.
-   * @example "fr"
+   * The only storefront it is for; null for all.
+   * @example "main"
    */
-  locale: string;
-  /** Every translatable path of the resource, translated or not, by path. */
-  texts: TranslationText[];
+  storefront: string | null;
+  /**
+   * The name a shopper sees.
+   * @example "10% off"
+   */
+  title: string;
+  /**
+   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * @example "percent"
+   */
+  kind: string;
+  /**
+   * Basis points, minor units or free units, by `kind`.
+   * @example 1000
+   */
+  value: number;
+  /**
+   * Currency of the amounts.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /** What it is limited to. */
+  applies_to: RuleTargets;
+  /**
+   * Least value of the covered goods.
+   * @example 5000
+   */
+  min_subtotal: number | null;
+  /**
+   * Least units; the group size for `quantity_free`.
+   * @example 3
+   */
+  min_quantity: number | null;
+  /**
+   * From when.
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Until when.
+   * Format: date-time.
+   * @example "2027-01-31T00:00:00Z"
+   */
+  ends_at: string | null;
+  /**
+   * Times it may be used in all.
+   * @example 100
+   */
+  usage_limit: number | null;
+  /**
+   * Times one email address may use it.
+   * @example 1
+   */
+  per_customer_limit: number | null;
+  /**
+   * Times it has been used.
+   * @example 0
+   */
+  used: number;
+  /**
+   * May be added to others that also combine.
+   * @example false
+   */
+  combines: boolean;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Applies by itself, with no code.
+   * @example false
+   */
+  automatic: boolean;
+  /**
+   * How many codes it has, switched off ones included.
+   * @example 1
+   */
+  code_count: number;
 }
 
-/** The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`. */
-export interface TranslationInput {
+export interface RuleDiscountList {
+  data: RuleDiscount[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/discounts/{key}`. */
+export interface RuleDiscountInput {
   /**
-   * Path to translated text, for example `title`.
-   * @example {"title":"Chaise en chêne","options.colour.label":"Couleur"}
+   * Applies by itself, with no code. A discount with codes cannot.
+   * @example false
    */
-  fields: Record<string, string>;
+  automatic?: boolean;
+  /**
+   * The only storefront it is for; left out for all.
+   * @example "main"
+   */
+  storefront?: string | null;
+  /**
+   * The name a shopper sees.
+   * @example "10% off"
+   */
+  title: string;
+  /**
+   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * @example "percent"
+   */
+  kind: string;
+  /**
+   * Basis points, minor units or free units, by `kind`.
+   * @example 1000
+   */
+  value?: number;
+  /**
+   * Needed with any amount of money.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /** What it is limited to. */
+  applies_to?: RuleTargetsInput;
+  /**
+   * Least value of the covered goods.
+   * @example 5000
+   */
+  min_subtotal?: number | null;
+  /**
+   * Least units; the group size for `quantity_free`.
+   * @example 3
+   */
+  min_quantity?: number | null;
+  /**
+   * From when, RFC 3339.
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at?: string | null;
+  /**
+   * Until when, RFC 3339.
+   * Format: date-time.
+   * @example "2027-01-31T00:00:00Z"
+   */
+  ends_at?: string | null;
+  /**
+   * Times it may be used in all.
+   * @example 100
+   */
+  usage_limit?: number | null;
+  /**
+   * Times one email address may use it.
+   * @example 1
+   */
+  per_customer_limit?: number | null;
+  /**
+   * May be added to others that also combine.
+   * @example false
+   */
+  combines?: boolean;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status?: string;
+  /**
+   * Named codes to add; ones it already has stay as they are.
+   * @example ["SPRING10"]
+   */
+  codes?: string[];
+}
+
+/** One code of a discount. */
+export interface RuleCode {
+  /**
+   * What a shopper types; case does not matter.
+   * @example "SPRING10"
+   */
+  code: string;
+  /**
+   * Times it may be used; null for any number.
+   * @example 1
+   */
+  usage_limit: number | null;
+  /**
+   * Times it has been used.
+   * @example 0
+   */
+  used: number;
+  /**
+   * `active` or `disabled`.
+   * @example "active"
+   */
+  status: string;
+}
+
+export interface RuleCodeList {
+  data: RuleCode[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/discounts/{key}/codes`. */
+export interface RuleCodeBatch {
+  /**
+   * How many, 1 to 10000.
+   * @example 100
+   */
+  count: number;
+  /**
+   * Put before each code's 10 random characters.
+   * @example "SPRING-"
+   */
+  prefix?: string;
+  /**
+   * Uses of each code.
+   * @example 1
+   */
+  usage_limit?: number;
+}
+
+/** The codes one call made. */
+export interface RuleCodesMade {
+  /**
+   * The new codes.
+   * @example ["SPRING-7KQ2MZP4XH"]
+   */
+  data: string[];
 }
 
 /** What is left in one currency. */
@@ -1155,11 +2226,788 @@ export interface MyStoreCredit {
   entries: MyStoreCreditEntryList;
 }
 
+/** Something that happened. `data` holds IDs and statuses only. */
+export interface Event {
+  /**
+   * The event's own number; a webhook body carries the same one.
+   * @example 41
+   */
+  id: number;
+  /**
+   * Its place in the log. Page and resume by this.
+   * @example 57
+   */
+  seq: number;
+  /**
+   * For example `market.updated`.
+   * @example "market.updated"
+   */
+  kind: string;
+  /**
+   * What it is about.
+   * @example "market"
+   */
+  subject_type: string;
+  /**
+   * The ID of what it is about.
+   * @example "uk"
+   */
+  subject_id: string;
+  /**
+   * IDs and statuses.
+   * @example {}
+   */
+  data: JsonValue;
+  /**
+   * When it was recorded.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface EventList {
+  data: Event[];
+  page: PageInfo;
+}
+
+export type WebhookStatus = "active" | "disabled";
+
+/** A webhook endpoint. */
+export interface Webhook {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** A disabled endpoint is sent nothing; what is waiting stays until it is enabled. */
+  status: WebhookStatus;
+}
+
+export interface WebhookList {
+  data: Webhook[];
+  page: PageInfo;
+}
+
+/** A webhook endpoint and how it is doing. */
+export interface WebhookDetail {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * The first of the unanswered sends it is in now; `null` while it answers.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  failing_since: string | null;
+  /**
+   * The status it last answered with; `null` when nothing answered or nothing was sent.
+   * @example 500
+   */
+  last_response_code: number | null;
+  /**
+   * Deliveries still to be sent.
+   * @example 3
+   */
+  waiting: number;
+  /**
+   * Deliveries given up in the last 30 days.
+   * @example 0
+   */
+  failed: number;
+  /**
+   * Of those, how many were given up because they waited three days, not after six attempts.
+   * Catch up on them through `GET /v1/admin/events`.
+   * @example 0
+   */
+  expired: number;
+}
+
+/** The body of `PUT /v1/admin/webhooks/{id}`. */
+export interface WebhookInput {
+  /**
+   * An `https` address on a public host, port 443.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types to send; empty means all.
+   * @example ["market.updated"]
+   */
+  types?: string[];
+  /** Whether it is sent anything. */
+  status?: WebhookStatus;
+  /** Make a new signing secret; what waits is signed with it. */
+  rotate_secret?: boolean;
+}
+
+/** The answer of `PUT`: the endpoint and the secret that signs its deliveries. */
+export interface WebhookWithSecret {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it.
+   * @example "whsec_0123456789abcdef"
+   */
+  secret: string;
+}
+
+/** Where a text stands. */
+export type TextStatus = "missing" | "stale" | "translated";
+
+/** One text of one resource in a listed language. */
+export interface TranslationEntry {
+  /**
+   * The kind of resource, for example `product`.
+   * @example "product"
+   */
+  resource: string;
+  /**
+   * The key to put it under.
+   * @example "oak-chair"
+   */
+  key: string;
+  /**
+   * The storefront's code when the page or menu is its own.
+   * @example "trade"
+   */
+  storefront: string | null;
+  /**
+   * Which text of the resource, for example `options.colour.label`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+export interface TranslationEntryList {
+  data: TranslationEntry[];
+  page: PageInfo;
+}
+
+/** One translatable text of a resource. */
+export interface TranslationText {
+  /**
+   * Which text, for example `seo.title`.
+   * @example "title"
+   */
+  path: string;
+  /**
+   * The text in the store's language.
+   * @example "Oak chair"
+   */
+  source: string;
+  /**
+   * The translation; `null` when missing.
+   * @example "Chaise en chêne"
+   */
+  text: string | null;
+  status: TextStatus;
+}
+
+/** A resource's texts in one language. */
+export interface Translation {
+  /** @example "product" */
+  resource: string;
+  /** @example "oak-chair" */
+  key: string;
+  /**
+   * BCP 47, as stored.
+   * @example "fr"
+   */
+  locale: string;
+  /** Every translatable path of the resource, translated or not, by path. */
+  texts: TranslationText[];
+}
+
+/** The body of `PUT /v1/admin/translations/{resource}/{key}/{locale}`. */
+export interface TranslationInput {
+  /**
+   * Path to translated text, for example `title`.
+   * @example {"title":"Chaise en chêne","options.colour.label":"Couleur"}
+   */
+  fields: Record<string, string>;
+}
+
+/** What a page is for. */
+export type PageKind = "page" | "guide" | "faq" | "policy";
+
+/** A page in a list, without its body. */
+export interface PageCard {
+  /**
+   * The last part of its address.
+   * @example "delivery"
+   */
+  handle: string;
+  /** What the page is for. */
+  kind: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary: string | null;
+  /**
+   * When it was published.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at: string | null;
+  /**
+   * When it last changed.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+export interface PageCardList {
+  data: PageCard[];
+  page: PageInfo;
+}
+
+/** What search engines are told. */
+export interface PageSeo {
+  /**
+   * The title of the browser tab and the search result.
+   * @example "Delivery times and costs"
+   */
+  title: string | null;
+  /**
+   * The text under the search result.
+   * @example "When your order arrives."
+   */
+  description: string | null;
+}
+
+/** What search engines are told. */
+export interface PageSeoInput {
+  /**
+   * The title of the browser tab and the search result.
+   * @example "Delivery times and costs"
+   */
+  title?: string | null;
+  /**
+   * The text under the search result.
+   * @example "When your order arrives."
+   */
+  description?: string | null;
+}
+
+/** A page as a storefront shows it. */
+export interface ContentPage {
+  /**
+   * The last part of its address.
+   * @example "delivery"
+   */
+  handle: string;
+  /** What the page is for. */
+  kind: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary: string | null;
+  /**
+   * Markdown, as stored.
+   * @example "We post **every weekday**."
+   */
+  body_markdown: string;
+  /**
+   * The page's own blocks, as stored.
+   * @example []
+   */
+  sections: JsonValue;
+  /** What search engines are told. */
+  seo: PageSeo;
+  /**
+   * When it was published.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at: string | null;
+  /**
+   * When it last changed.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+/** What a menu entry points at. */
+export type LinkKind = "product" | "collection" | "page" | "path" | "external";
+
+/** One entry of a menu as it is read. */
+export interface MenuEntry {
+  /**
+   * The words of the link.
+   * @example "Delivery"
+   */
+  label: string;
+  /**
+   * Where it goes.
+   * @example "/pages/delivery"
+   */
+  url: string;
+  /** What `url` points at. */
+  kind: LinkKind;
+  /**
+   * The handle of that product, collection or page.
+   * @example "delivery"
+   */
+  handle: string | null;
+  /** Entries under this one. */
+  items: MenuEntry[];
+}
+
+/** A menu as a storefront shows it. */
+export interface Menu {
+  /**
+   * The menu's name in code.
+   * @example "main"
+   */
+  handle: string;
+  /** The top level, in order. */
+  items: MenuEntry[];
+}
+
+/** Where the visitor goes. */
+export interface RedirectTarget {
+  /**
+   * The address to send the visitor to, with the query.
+   * @example "/pages/delivery?utm_source=mail"
+   */
+  to_path: string;
+  /**
+   * The status to answer with: 302 when any step is temporary.
+   * @example 301
+   */
+  code: number;
+}
+
+/** The score of a product over its published reviews. */
+export interface Rating {
+  /**
+   * How many published reviews.
+   * @example 12
+   */
+  count: number;
+  /**
+   * Their average with two decimals; none without reviews.
+   * @example "4.50"
+   */
+  average: string | null;
+}
+
+/** A review waits as `pending` until staff publish or hide it. */
+export type ReviewStatus = "pending" | "published" | "hidden";
+
+/** A customer's review. It carries no email and no surname. */
+export interface Review {
+  /**
+   * The review.
+   * @example "rev_0a1b"
+   */
+  id: string;
+  /**
+   * The name shown with it.
+   * @example "Sam"
+   */
+  author: string;
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body: string;
+  /**
+   * Whether an order shows that the reviewer bought the product.
+   * @example true
+   */
+  verified: boolean;
+  /** Where it is in moderation. */
+  status: ReviewStatus;
+  /**
+   * When it was written.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+/** The list envelope with the product's score. */
+export interface ReviewList {
+  /** Count and average of all published reviews, not only this page. */
+  rating: Rating;
+  /** Newest first. */
+  data: Review[];
+  /** Where the next page starts. */
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/products/{handle}/reviews`. */
+export interface ReviewInput {
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title?: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body?: string;
+  /**
+   * The name to show; left out, the customer's first name. No email address, no surname.
+   * @example "Sam"
+   */
+  author?: string | null;
+}
+
+/** A draft is seen by staff only. */
+export type PageStatus = "draft" | "published";
+
+/** A page as stored. */
+export interface AdminPage {
+  /**
+   * The last part of its address.
+   * @example "delivery"
+   */
+  handle: string;
+  /**
+   * The storefront it belongs to; none for every storefront.
+   * @example "main"
+   */
+  storefront: string | null;
+  /** What the page is for. */
+  kind: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary: string | null;
+  /**
+   * Markdown, as stored.
+   * @example "We post **every weekday**."
+   */
+  body_markdown: string;
+  /**
+   * The page's own blocks, as stored.
+   * @example []
+   */
+  sections: JsonValue;
+  /** What search engines are told. */
+  seo: PageSeo;
+  /** Draft or published. */
+  status: PageStatus;
+  /**
+   * When it was published.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at: string | null;
+  /**
+   * When it last changed.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+export interface AdminPageList {
+  data: AdminPage[];
+  page: PageInfo;
+}
+
+/** The whole page: what is left out takes its default. */
+export interface PageInput {
+  /** What the page is for. */
+  kind?: PageKind;
+  /**
+   * The heading.
+   * @example "Delivery"
+   */
+  title: string;
+  /**
+   * A short lead.
+   * @example "When your order arrives."
+   */
+  summary?: string | null;
+  /**
+   * Markdown.
+   * @example "We post **every weekday**."
+   */
+  body_markdown?: string;
+  /**
+   * A list of the page's own blocks, kept as written.
+   * @example []
+   */
+  sections?: JsonValue;
+  /** What search engines are told. */
+  seo?: PageSeoInput;
+  /** Draft or published. */
+  status?: PageStatus;
+  /**
+   * When it was published; left out, the first publication's time is kept.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  published_at?: string | null;
+}
+
+/** A link to something that does not exist (yet). */
+export interface LinkWarning {
+  /**
+   * Which entry.
+   * @example "items[0].url"
+   */
+  path: string;
+  /**
+   * Its address.
+   * @example "/pages/delivery"
+   */
+  url: string;
+  /**
+   * What is missing.
+   * @example "No page has this handle."
+   */
+  message: string;
+}
+
+/** A menu as stored. */
+export interface AdminMenu {
+  /**
+   * The menu's name in code.
+   * @example "main"
+   */
+  handle: string;
+  /**
+   * The storefront it belongs to; none for every storefront.
+   * @example "main"
+   */
+  storefront: string | null;
+  /** The top level, in order. */
+  items: MenuEntry[];
+  /** Links that lead nowhere now. */
+  warnings: LinkWarning[];
+}
+
+export interface AdminMenuList {
+  data: AdminMenu[];
+  page: PageInfo;
+}
+
+/** One entry of a menu as it is written. */
+export interface MenuLink {
+  /**
+   * The words of the link.
+   * @example "Delivery"
+   */
+  label: string;
+  /**
+   * A path of the shop, such as `/pages/delivery`, or an `https://` address.
+   * @example "/pages/delivery"
+   */
+  url: string;
+  /** Entries under this one, three levels at most. */
+  items?: MenuLink[];
+}
+
+/** The body of `PUT /v1/admin/menus/{handle}`. */
+export interface MenuInput {
+  /** The top level, in order. */
+  items: MenuLink[];
+}
+
+/** An old path and where it goes. */
+export interface Redirect {
+  /**
+   * The old path, without query or trailing slash.
+   * @example "/help/delivery"
+   */
+  from_path: string;
+  /**
+   * Where it goes.
+   * @example "/pages/delivery"
+   */
+  to_path: string;
+  /**
+   * 301 (moved for good) or 302 (for now).
+   * @example 301
+   */
+  code: number;
+  /**
+   * The storefront it belongs to; none for every storefront.
+   * @example "main"
+   */
+  storefront: string | null;
+}
+
+export interface RedirectList {
+  data: Redirect[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/redirects`. */
+export interface RedirectInput {
+  /**
+   * The old path, matched exactly. Ending in `/*` it catches every path below it instead, not the
+   * path itself.
+   * @example "/help/delivery"
+   */
+  from_path: string;
+  /**
+   * A path of the shop or an `https://` address. Where `from_path` ends in `/*`, ending this in
+   * `/*` puts the rest of the visitor's path there.
+   * @example "/pages/delivery"
+   */
+  to_path: string;
+  /**
+   * 301 or 302.
+   * @example 301
+   */
+  code?: number;
+}
+
+/** A review as staff see it. */
+export interface AdminReview {
+  /**
+   * The review.
+   * @example "rev_0a1b"
+   */
+  id: string;
+  /**
+   * The product's handle.
+   * @example "aviator"
+   */
+  product: string;
+  /**
+   * Who wrote it.
+   * @example "cus_0a1b"
+   */
+  customer_id: string | null;
+  /**
+   * The name shown with it.
+   * @example "Sam"
+   */
+  author: string;
+  /**
+   * 1 to 5.
+   * @example 5
+   */
+  rating: number;
+  /**
+   * A heading.
+   * @example "Very happy"
+   */
+  title: string | null;
+  /**
+   * The text.
+   * @example "Arrived quickly and fits well."
+   */
+  body: string;
+  /**
+   * Whether an order shows that the reviewer bought the product.
+   * @example true
+   */
+  verified: boolean;
+  /** Where it is in moderation. */
+  status: ReviewStatus;
+  /**
+   * When it was written.
+   * Format: date-time.
+   * @example "2026-01-05T09:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface AdminReviewList {
+  data: AdminReview[];
+  page: PageInfo;
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.
  */
-export interface SignUp {
+export interface SignUpForm {
   /** @example "Sam" */
   first_name: string;
   /** @example "Reed" */
@@ -1185,7 +3033,7 @@ export interface CodeRequest {
    * @example "sam@example.com"
    */
   email: string;
-  sign_up?: SignUp | null;
+  sign_up?: SignUpForm | null;
   /**
    * The page of this storefront that the mailed link opens; its `/sign-in` when left out.
    * @example "https://shop.example.com/signin"
@@ -1537,12 +3385,12 @@ export type ProblemCode =
   | "credit_limit"
   /** 409 Over your order limit. Pay now instead, or ask a company admin. */
   | "order_limit"
-  /** 409 Not offered. This shop or account does not offer it. */
+  /** 409 Not offered. This is not available here; choose another way. */
   | "not_offered"
-  /** 409 Price changed. Show the new amount, then send again with it. */
-  | "price_changed"
   /** 409 Last admin of a company. Make another member an admin first. */
   | "last_admin"
+  /** 409 Price changed. Show the new amount, then send again with it. */
+  | "price_changed"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
@@ -1553,6 +3401,8 @@ export type ProblemCode =
   | "unknown_field"
   /** 422 Invalid input. Correct the listed fields and send again. */
   | "invalid_input"
+  /** 422 Codes or automatic. Give the discount codes or automatic: true, not both. */
+  | "codes_or_automatic"
   /** 429 Too many requests. Wait, then retry. */
   | "rate_limited"
   /** 503 Unavailable. Retry shortly. */

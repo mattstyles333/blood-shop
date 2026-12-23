@@ -21,8 +21,8 @@ priv fn code_text(text: str) -> bool {
 }
 
 /// Every refused field of a market, not only the first.
-pub fn market_faults(code: str, input: MarketInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn market_faults(code: str, input: MarketInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if !code_text(code) {
         faults.push(kit.field_error("code", "invalid", "Use up to 32 of a-z, 0-9, - and _."))
     }
@@ -32,7 +32,7 @@ pub fn market_faults(code: str, input: MarketInput) -> Vec<kit.FieldError> {
     if !upper_letters(input.currency, 3u64) {
         faults.push(kit.field_error("currency", "invalid", "Use a three letter ISO 4217 code."))
     }
-    if input.locale.len() == 0u64 {
+    if text.canonical_locale(input.locale) == .None {
         faults.push(kit.field_error("locale", "required", "Give a locale such as en-GB."))
     }
     if input.countries.len() == 0u64 {
@@ -45,12 +45,31 @@ pub fn market_faults(code: str, input: MarketInput) -> Vec<kit.FieldError> {
         }
         i += 1u64
     }
+    let seen: Vec<str> = []
+    let n: u64 = 0u64
+    for further in input.currencies {
+        let path = "currencies[$n]"
+        if !upper_letters(further.currency, 3u64) || further.currency == input.currency || seen.contains(further.currency) {
+            faults.push(kit.field_error("$path.currency", "invalid", "Name each further currency once, by its ISO 4217 code."))
+        }
+        seen.push(further.currency.clone())
+        let readable: bool = try {
+            let _ = engine.ExchangeRate.parse(further.rate)?
+            true
+        } catch {
+            _ => false,
+        }
+        if !readable { faults.push(kit.field_error("$path.rate", "invalid", "Write a number above 0, such as 1.17.")) }
+        if further.round_to < 1u32 || further.round_to > 1000000000u32 { faults.push(kit.field_error("$path.round_to", "invalid", "Use 1 or more.")) }
+        if further.ending >= further.round_to { faults.push(kit.field_error("$path.ending", "invalid", "Use less than round_to.")) }
+        n += 1u64
+    }
     faults
 }
 
 /// Every refused field of the store's settings.
-pub fn settings_faults(input: SettingsInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn settings_faults(input: SettingsInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if input.name.len() == 0u64 {
         faults.push(kit.field_error("name", "required", "Give the store a name."))
     }

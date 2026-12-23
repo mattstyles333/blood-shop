@@ -1,0 +1,98 @@
+/// The checkout and order pages, by what they must and must not hold.
+namespace cart.view
+
+priv fn page_named(name: str) -> str {
+    for (n, html) in checkout_pages(.En) {
+        if n == name { return html.clone() }
+    }
+    ""
+}
+
+test "the pay button names its amount and the form carries what was seen" {
+    let h: str = page_named("pay")
+    assert h.contains(">Pay £201.95</button>")
+    assert h.contains("name=\"expected_total\" value=\"20195\"")
+    assert h.contains("<noscript>")
+}
+
+test "an expired or reopened order offers one action" {
+    let here: str = page_named("order-expired")
+    assert here.contains("Go to your basket") && !here.contains("orders.reorder")
+    let away: str = page_named("order-expired-away")
+    assert away.contains("orders.reorder") && !away.contains("Go to your basket")
+}
+
+test "only a finished order is ordered again" {
+    assert page_named("order-completed").contains("orders.reorder")
+    assert !page_named("order").contains("orders.reorder")
+    assert !page_named("order-checking").contains("orders.reorder")
+    assert !page_named("order-checking").contains("data-widget")
+}
+
+test "a closed order that was only shipped is not called delivered" {
+    let h: str = page_named("order-completed")
+    assert h.contains("<li class=\"past\">Sent</li><li>Delivered</li>")
+}
+
+test "the shopper's own tracking number is text and changeable" {
+    let h: str = page_named("order-item-tracked")
+    assert h.contains("AB123456789GB")
+    assert h.contains("name=\"tracking.tracking_number\"")
+    assert !h.contains("href=\"AB")
+    assert !page_named("order-item-label").contains("tracking.tracking_number")
+}
+
+test "errors are listed and tied to their fields" {
+    let h: str = page_named("address-errors")
+    assert h.contains("<a href=\"#postcode\">")
+    assert h.contains("id=\"postcode-e\"")
+    assert h.contains("<title>Error: ")
+}
+
+test "a shop's text on a checkout or order page is never markup" {
+    let bad: str = "<img src=x onerror=a()>\"'"
+    let c = checkout_cart(.En)
+    c.email = .Some(bad.clone())
+    for l in mut c.lines { l.title = bad.clone() }
+    for o in mut c.shipping_options { o.name = bad.clone() }
+    let site = sample_site()
+    site.name = bad.clone()
+    let o = sample_order(.En)
+    o.number = .Some(bad.clone())
+    o.email = bad.clone()
+    for n in mut o.needs { n.message = bad.clone() }
+    let pages: Vec<str> = [
+        delivery_page(.En, sample_site(), DeliveryView { cart: c }),
+        order_page(.En, site, OrderView { order: o, order_url: bad.clone() }),
+    ]
+    for h in pages { assert !h.contains("<img src=x") }
+}
+
+test "no way to pay while a payment is pending or the price is hidden" {
+    for name in ["order-pending", "order-creating"] {
+        let h: str = page_named(name)
+        assert !h.contains("orders.pay") && h.contains("orders.get")
+    }
+    let gated: str = page_named("order-gated")
+    assert !gated.contains("orders.pay") && gated.contains("auth.request_code")
+}
+
+test "a payment the shopper left can be finished" {
+    assert page_named("order-left-widget").contains("data-op=\"orders.pay\"")
+    let away: str = page_named("order-left-page")
+    assert away.contains("href=\"https://example.com/pay\"") && !away.contains("orders.pay")
+}
+
+test "a quote is accepted with a way of paying it offers" {
+    let q = checkout_cart(.En)
+    let quote = cart.types.Quote { id: "q", number: "Q-1", status: .Offered, created_at: "2026-12-22T09:00:00+00:00", email: "jo@example.com", market: "gb", currency: "GBP", locale: "en-GB", lines: q.lines, totals: q.totals, tax_included: true, prices_hidden: false, tax_estimated: false, tax_exempt: false, total_is_partial: false, duties_unpaid: false, ready: true, payment_methods: [cart.types.PaymentMethod { code: .Card, kind: .Fields, express: false }, cart.types.PaymentMethod { code: .Page, kind: .Page, express: false }] }
+    let h: str = quote_page(.En, sample_site(), QuoteView { quote: quote, quote_url: "#q" })
+    assert h.contains("value=\"page\"") && !h.contains("value=\"invoice\"")
+}
+
+test "inputs carry the API's names and errors link to them" {
+    assert page_named("contact-code").contains("name=\"code\"")
+    assert page_named("address").contains("name=\"shipping_address.line1\"")
+    let h: str = page_named("order-errors")
+    assert h.contains("<a href=\"#need-1-sphere_r\">") && h.contains("id=\"need-1-sphere_r\"")
+}

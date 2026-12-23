@@ -6,10 +6,10 @@ priv fn refused_code() -> http.Answered { kit.refuse("code_refused", "The code o
 priv fn front_id() -> str needs { kit.Ctx } fails { http.Answered } { kit.need_storefront()?.id.clone() }
 
 /// What the request is checked for before anything is read or written.
-priv fn request_faults(input: CodeRequest) -> Vec<kit.FieldError> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn request_faults(input: CodeRequest) -> Vec<engine.ProblemField> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let front = kit.need_storefront()?
-    let faults: Vec<kit.FieldError> = []
+    let faults: Vec<engine.ProblemField> = []
     if !usable_email(input.email) { faults.push(kit.field_error("email", "invalid", "Give an email address.")) }
     if input.return_url is .Some(url) {
         if !return_url_ok(url, front.urls) { faults.push(kit.field_error("return_url", "not_allowed", "Use a page of this storefront: at most 500 characters, no spaces, no signin parameter.")) }
@@ -162,7 +162,7 @@ priv fn prove(store: str, front: str, input: SignInInput) -> (Option<CodeRow>, b
 
 /// Makes the customer from the sign-up form, or finds the one who has the address. Names and
 /// consent of a known address are never taken from the form.
-priv fn customer_for(store: str, front: str, email: str, form: Option<SignUp>) -> Option<(str, bool)> needs { sql.Db } fails { sql.Error } {
+priv fn customer_for(store: str, front: str, email: str, form: Option<SignUpForm>) -> Option<(str, bool)> needs { sql.Db } fails { sql.Error } {
     if customer_by_email(store, email)? is .Some(id) { return .Some((id.clone(), false)) }
     let closed = sql"select sign_up = 'invite_only' from storefront where store_id = $store and id = $front".scalar<bool>()?
     if closed && company.invites_for(store, email)?.len() == 0u64 { return .None }
@@ -250,9 +250,9 @@ pub fn join_guest_records(store: str, email: str, customer: str) needs { sql.Db 
 priv fn open_session(store: str, front: str, row: CodeRow, cart_id: Option<str>, request_id: str) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
         let _ = sql"update sign_in_code set used_at = now(), sign_up = null where store_id = $store and id = ${row.id}".exec()?
-        let form: Option<SignUp> = .None
+        let form: Option<SignUpForm> = .None
         if row.sign_up is .Some(text) && form_counts(row.request_id, request_id) {
-            form = try { .Some(std.json.decode<SignUp>(text)?) } catch { _ => fail kit.refuse("internal", "The sign-up form cannot be read.") }
+            form = try { .Some(std.json.decode<SignUpForm>(text)?) } catch { _ => fail kit.refuse("internal", "The sign-up form cannot be read.") }
         }
         hold_for_sign_in(store, front, row.email, cart_id)?
         // Company before customer (contract section 7): the cart may move to one of these below.

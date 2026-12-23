@@ -1,0 +1,75 @@
+/// What the caller knows about a cart, joined with what `load_rules` read. Nothing here has a
+/// default: a fact left out does not compile.
+namespace rules
+
+/// One cart line.
+pub struct RuleLine {
+    pub id: str,
+    pub product_id: str,
+    /// None for a custom line.
+    pub variant_id: Option<str>,
+    /// Every collection the product is in.
+    pub collection_ids: Vec<str>,
+    /// The configured groups of the line, without the `custom:` prefix.
+    pub custom_groups: Vec<str>,
+    pub tax_class: str,
+    /// None when on request or hidden.
+    pub unit_amount: Option<i64>,
+    pub line_charge: Option<i64>,
+    pub quantity: i64,
+    pub weight_g: i64,
+    pub ships: bool,
+}
+
+pub struct RuleCart {
+    /// The cart's currency.
+    pub currency: str,
+    pub tax_inclusive: bool,
+    /// The shopper's company is tax-exempt.
+    pub tax_exempt: bool,
+    /// The market hides its prices from this shopper.
+    pub hidden: bool,
+    /// The market's first country.
+    pub country: str,
+    pub destination: Option<engine.Destination>,
+    pub lines: Vec<RuleLine>,
+    pub codes: Vec<str>,
+    pub selected_rate: Option<str>,
+}
+
+/// The engine's facts for one cart.
+pub fn cart_facts(facts: RuleFacts, cart: RuleCart) -> engine.CartFacts {
+    let lines: Vec<engine.CartItem> = []
+    for line in cart.lines {
+        let groups: Vec<str> = [line.product_id.clone()]
+        if line.variant_id is .Some(id) { groups.push(id.clone()) }
+        for id in line.collection_ids { groups.push(id.clone()) }
+        for name in line.custom_groups { groups.push("custom:$name") }
+        lines.push(engine.CartItem {
+            id: line.id.clone(),
+            groups,
+            tax_class: line.tax_class.clone(),
+            unit_amount: line.unit_amount,
+            line_charge: line.line_charge,
+            quantity: line.quantity,
+            weight_g: line.weight_g,
+            ships: line.ships,
+        })
+    }
+    engine.CartFacts {
+        currency: cart.currency.clone(),
+        tax_inclusive: cart.tax_inclusive,
+        tax_exempt: cart.tax_exempt,
+        hidden: cart.hidden,
+        country: cart.country.clone(),
+        destination: cart.destination.clone(),
+        tax_rules: facts.tax_rules.clone(),
+        delivery_tax_class: facts.delivery_tax_class.clone(),
+        lines,
+        discounts: facts.discounts.clone(),
+        codes: cart.codes.clone(),
+        now: facts.now,
+        zones: facts.zones.clone(),
+        selected_rate: cart.selected_rate.clone(),
+    }
+}

@@ -15,7 +15,8 @@ ARG BLOOD_CPU=x86-64-v2
 ENV BLOOD_CPU=$BLOOD_CPU
 
 WORKDIR /src
-COPY package.blood package.lock ./
+COPY workspace.blood package.blood package.lock ./
+COPY packages packages
 RUN /opt/blood/blood pkg fetch
 COPY src src
 RUN /opt/blood/blood build shop.main -o /out/bloodshop

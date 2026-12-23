@@ -52,9 +52,11 @@ pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Erased needs { 
         lock_email(store, email)?
         let theirs = hold_records(store, customer, email)?
         refuse_open_orders(store, customer, email)?
+        // Amounts read in the shopper's language; staff get the store's.
+        let locale: str = if kit.Ctx.caller().kind == kit.Kind.Secret { credit.store_locale(store)? } else { kit.Ctx.locale() }
         // Before the address is emptied: the invites to it are found by it.
         company.leave_companies(store, customer)?
-        if credit.left(store, customer)?.len() > 0u64 && !forfeit_credit {
+        if credit.left(store, customer, locale)?.len() > 0u64 && !forfeit_credit {
             fail kit.refuse("credit_left", "Store credit is left: send forfeit_credit to give it up.")
         }
         // Again, with the customer's row held by `credit.left`: a cart checked out since the first
@@ -63,7 +65,7 @@ pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Erased needs { 
         // Read again under the row lock `credit.left` holds, so that two erases tell of one.
         let was = sql"select status from customer where store_id = $store and id = $customer".scalar<str>()?
         // Nothing moves on a deleted account.
-        let given_up = if was == "deleted" { [] } else { credit.forfeit(store, customer)? }
+        let given_up = if was == "deleted" { [] } else { credit.forfeit(store, customer, locale)? }
         take_guest_records(store, customer, theirs)?
         let kept = files.erase_customer(customer)?
         erase_records(store, customer, email, theirs)?

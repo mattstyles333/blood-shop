@@ -1,0 +1,243 @@
+/// Discounts: which ones may apply, and what each takes off.
+namespace engine
+
+/// What a discount does.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum DiscountKind {
+    /// Takes `value` basis points off.
+    Percent
+    /// Takes `value` minor units off.
+    Amount
+    /// Delivery costs nothing.
+    FreeShipping
+    /// Gives `value` units free for each `min_quantity` units in the cart.
+    QuantityFree
+}
+
+/// A discount and the facts about its use. A discount with several codes is given once for each
+/// of its codes that was entered, with the same id and terms; it applies at most once.
+pub struct Discount {
+    /// Id of the discount, which orders discounts that stack.
+    pub id: str,
+    /// Code a shopper types, `None` for one that applies by itself. Compared exactly, so give it
+    /// and the cart's codes in the same letter case. When the code itself is switched off or used
+    /// up, say so in this entry's `active`, or `used` and `usage_limit`.
+    pub code: Option<str>,
+    /// Name to show.
+    pub title: str,
+    /// What it does.
+    pub kind: DiscountKind,
+    /// Basis points for `Percent` (1000 is 10%), minor units for `Amount`, free units for
+    /// `QuantityFree`, unused for `FreeShipping`.
+    pub value: i64,
+    /// Currency of `value` and `min_subtotal`. Needed when either is an amount of money
+    /// (`Amount`, or a `min_subtotal`); `None` otherwise means any.
+    pub currency: Option<str>,
+    /// Product, variant or collection ids it is limited to. Empty means the whole order.
+    pub applies_to: Vec<str>,
+    /// Least value, before any discount, of the lines it applies to, as the market shows prices.
+    pub min_subtotal: Option<i64>,
+    /// Least units of the lines it applies to. For `QuantityFree`, the size of one group.
+    pub min_quantity: Option<i64>,
+    /// First moment it applies, in Unix seconds.
+    pub starts_at: Option<i64>,
+    /// Moment it stops applying, in Unix seconds, itself excluded.
+    pub ends_at: Option<i64>,
+    /// Times it may be used in all.
+    pub usage_limit: Option<i64>,
+    /// Times one customer may use it.
+    pub per_customer_limit: Option<i64>,
+    /// Times it has been used.
+    pub used: i64,
+    /// Times this shopper has used it.
+    pub used_by_customer: i64,
+    /// True when the shopper has given no email, so `used_by_customer` cannot be counted.
+    pub email_unknown: bool = false,
+    /// True when it may be added to other discounts that also combine.
+    pub combines: bool,
+    /// True when the discount's status lets it be used.
+    pub active: bool,
+}
+
+/// A discount that took something off.
+@derive(Eq)
+pub struct AppliedDiscount {
+    /// Id of the discount.
+    pub id: str,
+    /// Its code, if it has one.
+    pub code: Option<str>,
+    /// Name to show.
+    pub title: str,
+    /// What it saved, in minor units: off the goods, so that these add up to the cart's
+    /// `discount`; for free delivery, off `shipping`.
+    pub amount: i64,
+}
+
+/// Why a discount did nothing.
+@derive(Copy, Eq)
+pub enum DiscountRefusal {
+    /// A code was entered that no discount has.
+    NotFound
+    /// Switched off, not started or ended.
+    NotActive
+    /// Used as often as it may be.
+    UsedUp
+    /// Limited per customer, and no email says who this is.
+    EmailNeeded
+    /// It is for another currency.
+    WrongCurrency
+    /// No line it applies to.
+    NoMatchingLines
+    /// Not enough value or units in the lines it applies to.
+    BelowMinimum
+    /// A better discount applies instead.
+    NotCombinable
+    /// It would make the total higher, against no discount or the discounts chosen: by losing free
+    /// delivery, or by moving a rounded penny off a taxed line.
+    WouldCostMore
+    /// It applies, but would not lower the total.
+    NoSaving
+}
+
+/// A discount that was looked at for this cart and did nothing.
+@derive(Eq)
+pub struct RefusedDiscount {
+    /// Id of the discount, `None` for an unknown code.
+    pub id: Option<str>,
+    /// Its code, if it has one.
+    pub code: Option<str>,
+    /// Name to show, `None` for an unknown code.
+    pub title: Option<str>,
+    /// Why.
+    pub reason: DiscountRefusal,
+}
+
+/// What the discount rules need to know about one line whose price is known.
+priv struct Goods {
+    /// Index of the cart line.
+    line: u64,
+    unit: i64,
+    charge: i64,
+    quantity: i64,
+    amount: i64,
+    groups: Vec<str>,
+}
+
+priv fn covers(d: Discount, item: Goods) -> bool {
+    if d.applies_to.is_empty() { return true }
+    for g in item.groups {
+        if d.applies_to.contains(g) { return true }
+    }
+    false
+}
+
+/// Why `d` cannot apply to this cart at all, or `None` when it can.
+priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<DiscountRefusal> fails { std.Overflow, BadMoneyInput } {
+    // A discount that is off or out of date is never validated, so it cannot fail a cart.
+    if !d.active { return .Some(.NotActive) }
+    if d.starts_at is .Some(from) && now < from { return .Some(.NotActive) }
+    if d.ends_at is .Some(until) && now >= until { return .Some(.NotActive) }
+    if d.value < 0 { fail BadMoneyInput { what: "negative discount" } }
+    if d.kind is .Percent && d.value > 10_000 { fail BadMoneyInput { what: "discount above 100%" } }
+    if d.kind is .QuantityFree && (d.min_quantity ?? 0) < 1 { fail BadMoneyInput { what: "free units need a group size" } }
+    if d.usage_limit is .Some(limit) && d.used >= limit { return .Some(.UsedUp) }
+    if d.per_customer_limit is .Some(limit) && d.used_by_customer >= limit { return .Some(.UsedUp) }
+    match d.currency {
+        .Some(c) => { if c != currency { return .Some(.WrongCurrency) } },
+        .None => { if d.kind is .Amount || d.min_subtotal.is_some() { return .Some(.WrongCurrency) } },
+    }
+    let lines: u64 = 0
+    let value: i64 = 0
+    let units: i64 = 0
+    for item in goods {
+        if !covers(d, item) { continue }
+        lines += 1
+        value = value.checked_add(item.amount)?
+        units = units.checked_add(item.quantity)?
+    }
+    if lines == 0 { return .Some(.NoMatchingLines) }
+    if d.min_subtotal is .Some(least) && value < least { return .Some(.BelowMinimum) }
+    if d.min_quantity is .Some(least) && units < least { return .Some(.BelowMinimum) }
+    if d.per_customer_limit.is_some() && d.email_unknown { return .Some(.EmailNeeded) }
+    .None
+}
+
+/// Where a discount comes in a stack: free units, other product discounts, order, delivery. So a
+/// free unit is worth its full price. Example: 3 units at 1000, 50% off the product and 1 free per
+/// 3 come to 1000, whichever id is lower.
+priv fn phase(d: Discount) -> u8 {
+    match d.kind {
+        .QuantityFree => 0,
+        .FreeShipping => 3,
+        _ => if d.applies_to.is_empty() { 2 } else { 1 },
+    }
+}
+
+/// What a goods discount takes off each entry of `goods`, given what is `left` of each after the
+/// discounts before it. No share is more than what is left.
+///
+/// * `Percent` limited to some products: each line's share is its own `left * value / 10,000`,
+///   rounded half up. 15% of a line of 999 is 149.85, so 150.
+/// * `Percent` on the whole order: the percentage of the whole remaining sum, rounded half up
+///   once, then split by largest remainder. 10% of 333 + 333 + 333 is 100, split 34, 33, 33.
+/// * `Amount`: `value` once per cart and not per unit, no more than is left, split over the lines it covers by
+///   largest remainder. 100 over 333, 333, 333 is 34, 33, 33.
+/// * `QuantityFree`: free units = units in the covered lines / `min_quantity` (rounded down) *
+///   `value`, taken from the cheapest `unit` first, the earlier line first on a tie. A free unit
+///   takes off `unit`, never the once-only line charge. "2 free units for each 6" is `value` 2,
+///   `min_quantity` 6, and counts the free ones among the 6.
+priv fn discount_shares(d: Discount, goods: [Goods], left: [i64]) -> Vec<i64> fails { std.Overflow, BadMoneyInput } {
+    let weights: Vec<i64> = []
+    for i in 0..goods.len() {
+        weights.push(if covers(d, goods[i]) { left[i] } else { 0 })
+    }
+    match d.kind {
+        .FreeShipping => {
+            for i in 0..weights.len() {
+                weights[i] = 0
+            }
+            weights
+        },
+        .Percent => {
+            if d.applies_to.is_empty() {
+                let pool = half_up(total_of(weights)?, d.value, 10_000)?
+                split(pool, weights)?
+            } else {
+                for i in 0..weights.len() {
+                    weights[i] = half_up(weights[i], d.value, 10_000)?
+                }
+                weights
+            }
+        },
+        .Amount => {
+            let pool = std.num.min(total_of(weights)?, d.value)
+            split(pool, weights)?
+        },
+        .QuantityFree => {
+            let units: i64 = 0
+            let order: Vec<u64> = []
+            let shares: Vec<i64> = []
+            for i in 0..goods.len() {
+                shares.push(0)
+                if covers(d, goods[i]) {
+                    units = units.checked_add(goods[i].quantity)?
+                    order.push(i)
+                }
+            }
+            let free: i64 = (units / (d.min_quantity ?? 1)).checked_mul(d.value)?
+            order.sort_by { a, b =>
+                match goods[a].unit.cmp(goods[b].unit) {
+                    .Equal => a.cmp(b),
+                    other => other,
+                }
+            }
+            for i in order {
+                let taken = std.num.min(free, goods[i].quantity)
+                free -= taken
+                shares[i] = std.num.min(goods[i].unit.checked_mul(taken)?, left[i])
+            }
+            shares
+        },
+    }
+}

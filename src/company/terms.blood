@@ -77,13 +77,16 @@ priv struct MemberTerms {
 /// twice; then write both in the same transaction, with `status` `confirmed` and `payment_status`
 /// `on_account`.
 ///
-/// Refuses: forbidden (not approved, or not a buyer of it), not_offered (no terms, or another
+/// `Orderer.Buyer` is the signed-in customer (`kit.need_customer()`), never a cart's, quote's or
+/// order's.
+///
+/// Refuses: sign_in_required, forbidden (not approved, or not a buyer of it), not_offered (no terms, or another
 /// currency), order_limit, credit_limit. Nothing is written by it.
 pub fn check_terms(locked: LockedCompany, orderer: Orderer, amount: i64, currency: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let owed = company_exposure(locked)?
     let confirming = orderer is Orderer.Confirming(_)
     let customer: str = match orderer {
-        Orderer.Buyer(id) => id.clone(),
+        Orderer.Buyer => kit.need_customer()?,
         Orderer.Confirming(id) => (id ?? "").clone(),
     }
     let member: Option<MemberTerms> = try {
@@ -130,18 +133,20 @@ priv struct Charged {
 /// order link, cannot put an order on account in the buyer's name.
 ///
 /// In this order (contract section 12):
-/// 1. Close a live payment first (section 7, second attempt); in the next transaction lock the
-///    order and check it again.
-/// 2. This check.
-/// 3. Set `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, then run
-///    `place_order()`. NO charge entry (the order has its one), no stock, no new payment row.
+/// 1. In the transaction that takes the lease, lock the order and run this check: a refusal then
+///    closes nothing.
+/// 2. Close a live payment (section 7, second attempt).
+/// 3. In the next transaction, lock and check the order and run this check again.
+/// 4. In one statement give the number and set `status = 'confirmed'`, `payment_status =
+///    'on_account'` and `terms_due_at` (the database refuses `confirmed` without a number).
+/// 5. The rest of `place_order()`: `placed_at`, `order.placed`. NO charge entry (the order has its
+///    one), no stock, no new payment row.
 ///
 /// An order left `pending_payment` would be cancelled by expiry.
 ///
 /// Refuses: sign_in_required, not_found (no such order of this company), conflict (not waiting for payment, held,
 /// already on account, or not charged yet), and what `check_terms` refuses.
 pub fn check_terms_to_pay(locked: LockedCompany, order_id: str) -> Terms needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
-    let buyer = kit.need_customer()?
     still_held(locked)?
     let found = try {
         sql"select o.status, o.payment_status, o.hold is not null as held, o.terms_due_at is not null as on_terms, o.currency,
@@ -159,5 +164,5 @@ pub fn check_terms_to_pay(locked: LockedCompany, order_id: str) -> Terms needs {
         fail kit.refuse("conflict", "This order cannot be put on account.")
     }
     let owed = if order.owed < 0 { 0 } else { order.owed }
-    check_terms(locked, Orderer.Buyer(buyer.clone()), owed, order.currency)?
+    check_terms(locked, Orderer.Buyer, owed, order.currency)?
 }

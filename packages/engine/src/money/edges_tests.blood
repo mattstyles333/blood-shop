@@ -1,0 +1,217 @@
+/// Refusals, ties and limits: the cases where a small slip changes who gets what.
+namespace engine
+
+/// `money_cart` with lines taxed at 0% and nothing to deliver.
+fn money_bare(lines: Vec<CartItem>) -> CartFacts {
+    let c = money_cart(false, lines)
+    for i in 0..c.lines.len() { c.lines[i].ships = false }
+    c
+}
+
+/// 2100 of goods, delivery 500 free from 2000, no tax.
+fn money_near_free() -> CartFacts {
+    let c = money_cart(false, [money_item("a", 2100, 1, "zero")])
+    c.delivery_tax_class = "zero"
+    c.zones = money_delivery(500, .Some(2000))
+    c
+}
+
+test "a coded discount applies only when its code is entered" {
+    let d = money_off("d", .Percent, 1000)
+    d.code = .Some("SAVE")
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    c.discounts = [d]
+    assert money_shown(c)? == "1000 0 0 0 1000 | 1000"
+    assert money_outcome(c)? == ""
+}
+
+test "of more than eight combining discounts losing free delivery, the eight saving most are tried" {
+    let c = money_near_free()
+    c.discounts = [money_stacking("a", .Amount, 1)]
+    let ids: Vec<str> = ["b", "c", "d", "e", "f", "g", "h", "i"]
+    for id in ids { c.discounts.push(money_stacking(id, .Amount, 20)) }
+    // five of 20 reach exactly 2000; a saves least, so it is not among the eight
+    assert money_shown(c)? == "2100 100 0 0 2000 | 2000"
+    assert money_outcome(c)? == "+b +c +d +e +f -a:not_combinable -g:would_cost_more -h:would_cost_more -i:would_cost_more "
+}
+
+test "more than eight combining discounts all apply while delivery is not lost" {
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    let ids: Vec<str> = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+    for id in ids { c.discounts.push(money_stacking(id, .Amount, 1)) }
+    assert money_shown(c)? == "1000 9 0 0 991 | 991"
+}
+
+test "no discount wins a tie" {
+    // 1% of 10 rounds to nothing
+    let c = money_bare([money_item("a", 10, 1, "zero")])
+    c.discounts = [money_stacking("a", .Percent, 100), money_off("s", .Percent, 100)]
+    assert total_cart(c)?.discounts.is_empty()
+    assert money_outcome(c)? == "-a:no_saving -s:no_saving "
+}
+
+test "at the same total the combining discounts beat a single one, then the lowest id wins" {
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    c.discounts = [money_off("a", .Percent, 1000), money_stacking("z", .Percent, 1000)]
+    assert money_outcome(c)? == "+z -a:not_combinable "
+    c.discounts = [money_off("b", .Percent, 1000), money_off("a", .Percent, 1000)]
+    assert money_outcome(c)? == "+a -b:not_combinable "
+    // either of A and B keeps free delivery, both lose it
+    let near = money_near_free()
+    near.discounts = [money_stacking("B", .Amount, 60), money_stacking("A", .Amount, 60)]
+    assert money_outcome(near)? == "+A -B:would_cost_more "
+}
+
+test "a combining discount with nothing left to take says no saving" {
+    let c = money_bare([money_item("a", 600, 1, "zero")])
+    c.discounts = [money_stacking("a", .Amount, 1000), money_stacking("b", .Amount, 10)]
+    assert money_outcome(c)? == "+a -b:no_saving "
+}
+
+test "a percentage on named products rounds each line and not their sum" {
+    // 1.5 -> 2 on each line; 50% of the sum would be 3
+    let c = money_bare([money_item("a", 3, 1, "zero"), money_item("b", 3, 1, "zero")])
+    let d = money_off("d", .Percent, 5000)
+    d.applies_to = ["a", "b"]
+    c.discounts = [d]
+    assert money_shown(c)? == "6 4 0 0 2 | 1/1"
+}
+
+test "two free units in six, and at equal price the earlier line is freed" {
+    let c = money_bare([money_item("a", 100, 6, "zero")])
+    c.discounts = [money_free_units("d", 2, 6)]
+    assert money_shown(c)? == "600 200 0 0 400 | 400"
+    let tie = money_bare([money_item("a", 100, 1, "zero"), money_item("b", 100, 2, "zero")])
+    tie.discounts = [money_free_units("d", 1, 3)]
+    assert money_shown(tie)? == "300 100 0 0 200 | 0/200"
+}
+
+test "company prices need an approved company, and closed lists price nothing" {
+    let unapproved = PriceShopper { market: "uk", signed_in: true, company: .None, now: 100 }
+    assert money_price([money_flat("a", 1000)], .ApprovedCompany, unapproved, 1)? == "sign_in -1 1 0"
+    let off = money_flat("a", 1000)
+    off.active = false
+    assert money_price([off], .Public, money_guest(), 1)? == "unpriced -1 1 0"
+    let abroad = money_flat("a", 1000)
+    abroad.market = "de"
+    assert money_price([abroad], .Public, money_guest(), 1)? == "unpriced -1 1 0"
+}
+
+/// 3 units of 100 less 100, part of it returned already.
+fn money_discounted(returned: i64, refunded: i64) -> ChargedOrder {
+    let line = ChargedLine { id: "a", quantity: 3, returned: returned, refunded: refunded, discount: 100, tax: 0, total: 200 }
+    ChargedOrder { tax_inclusive: true, lines: [line], shipping: 0, shipping_tax: 0, shipping_refunded: false }
+}
+
+test "a part return gives back its part of the discount" {
+    // 3 x 100 less 100: running totals 67, 133, 200 and running discount 33, 67, 100
+    assert money_refund(money_discounted(0, 0), 1, false)? == "100,33,0,67 ship 0,0 = 67"
+    assert money_refund(money_discounted(1, 67), 1, false)? == "100,34,0,66 ship 0,0 = 66"
+    assert money_refund(money_discounted(2, 133), 1, false)? == "100,33,0,67 ship 0,0 = 67"
+}
+
+test "a line listed twice or not on the order is refused" {
+    let order = money_order(false, money_charged(2, 0, 0, 500, 3000), 0, 0)
+    let twice: bool = try { refund_for(order, [ReturnQuantity { line: "a", quantity: 1 }, ReturnQuantity { line: "a", quantity: 1 }], false)?; false } catch { BadMoneyInput { .. } => true, _ => false }
+    assert twice
+    let unknown: bool = try { refund_for(order, [ReturnQuantity { line: "x", quantity: 1 }], false)?; false } catch { BadMoneyInput { .. } => true, _ => false }
+    assert unknown
+}
+
+test "only rates in the cart's currency are offered, from the zone of lowest position then name" {
+    let euro = money_rate("euro", 100, .None)
+    euro.currency = "EUR"
+    let c = money_cart(false, [money_item("a", 1000, 1, "zero")])
+    c.delivery_tax_class = "zero"
+    let b = money_zone("b", [], [], [euro, money_rate("b", 700, .None)])
+    let a = money_zone("a", [], [], [money_rate("a", 600, .None)])
+    c.zones = [b.clone(), a.clone()]
+    assert money_shown(c)? == "1000 0 600 0 1600 | 1000"
+    a.position = 1
+    c.zones = [a, b]
+    assert money_shown(c)? == "1000 0 700 0 1700 | 1000"
+    assert total_cart(c)?.delivery_options.len() == 1
+}
+
+test "a region's tax row beats the country's, whichever comes first" {
+    let c = money_bare([money_item("a", 1000, 1, "std")])
+    let nir = TaxRule { country: "GB", r#region: .Some("NIR"), tax_class: "std", rate_ppm: 100000 }
+    c.destination = .Some(Destination { country: "GB", r#region: .Some("NIR"), postcode: .None })
+    c.tax_rules.push(nir.clone())
+    assert money_shown(c)? == "1000 0 0 100 1100 | 1100"
+    c.tax_rules = [nir, TaxRule { country: "GB", r#region: .None, tax_class: "std", rate_ppm: 200000 }]
+    assert money_shown(c)? == "1000 0 0 100 1100 | 1100"
+}
+
+test "an amount in another currency takes nothing off" {
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    let d = money_off("d", .Amount, 500)
+    d.currency = .Some("EUR")
+    c.discounts = [d]
+    assert money_shown(c)? == "1000 0 0 0 1000 | 1000"
+    assert money_outcome(c)? == "-d:wrong_currency "
+}
+
+test "min_subtotal counts the covered goods only" {
+    // a alone is 600; counting b too would give 1540
+    let c = money_bare([money_item("a", 600, 1, "zero"), money_item("b", 1000, 1, "zero")])
+    let d = money_off("d", .Percent, 1000)
+    d.applies_to = ["a"]
+    d.min_subtotal = .Some(1000)
+    c.discounts = [d]
+    assert money_shown(c)? == "1600 0 0 0 1600 | 600/1000"
+    assert money_outcome(c)? == "-d:below_minimum "
+}
+
+test "a discount starts at its start time and not before" {
+    // now is 1000
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    let d = money_off("d", .Percent, 1000)
+    d.starts_at = .Some(1001)
+    c.discounts = [d.clone()]
+    assert money_shown(c)? == "1000 0 0 0 1000 | 1000"
+    assert money_outcome(c)? == "-d:not_active "
+    d.starts_at = .Some(1000)
+    c.discounts = [d]
+    assert money_shown(c)? == "1000 100 0 0 900 | 900"
+}
+
+test "a discount stops at its end time, itself excluded" {
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    let d = money_off("d", .Percent, 1000)
+    d.ends_at = .Some(1000)
+    c.discounts = [d]
+    assert money_outcome(c)? == "-d:not_active "
+}
+
+test "a customer at their limit cannot use a discount again" {
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    let d = money_off("d", .Percent, 1000)
+    d.per_customer_limit = .Some(1)
+    d.used_by_customer = 1
+    c.discounts = [d]
+    assert money_shown(c)? == "1000 0 0 0 1000 | 1000"
+    assert money_outcome(c)? == "-d:used_up "
+}
+
+test "a tenth code beyond eight can cost free delivery, and only eight are then tried" {
+    let c = money_near_free()
+    let ids: Vec<str> = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+    for id in ids { c.discounts.push(money_stacking(id, .Amount, 11)) }
+    // nine of 11 leave 2001, still free
+    assert money_shown(c)? == "2100 99 0 0 2001 | 2001"
+    // 5 more would leave 1996 and pay delivery: the eight of 11 with the lowest ids give 2012
+    c.discounts.push(money_stacking("j", .Amount, 5))
+    assert money_shown(c)? == "2100 88 0 0 2012 | 2012"
+    assert money_outcome(c)? == "+a +b +c +d +e +f +g +h -i:not_combinable -j:not_combinable "
+}
+
+test "a discount limited per customer waits for an email, so no price is shown and then lost" {
+    let c = money_bare([money_item("a", 1000, 1, "zero")])
+    let d = money_off("d", .Percent, 1000)
+    d.per_customer_limit = .Some(1)
+    d.email_unknown = true
+    c.discounts = [d]
+    assert money_shown(c)? == "1000 0 0 0 1000 | 1000"
+    assert money_outcome(c)? == "-d:email_needed "
+}

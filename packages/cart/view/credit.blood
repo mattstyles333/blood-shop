@@ -1,0 +1,63 @@
+/// Store credit: payment, never a discount.
+namespace cart.view
+
+/// What the row says.
+pub struct CreditView {
+    pub post: Post,
+    pub credit: cart.types.CartCredit,
+    pub use_credit: bool,
+    /// What the order costs, to tell "all of it" from "part".
+    pub total: Option<cart.types.Money> = .None,
+    /// The provider's smallest charge, when it held some credit back.
+    pub minimum: Option<cart.types.Money> = .None,
+    /// The cart's locale, to write what is left over.
+    pub locale: str = "en-GB",
+}
+
+/// Draws the row; nothing when the shopper has no credit to use.
+pub fn credit(lang: cart.words.Lang, v: CreditView) -> cart.html.Html {
+    let .Some(available) = v.credit.available else { return cart.html.none() }
+    if available.amount <= 0i64 { return cart.html.none() }
+    let said: str = if !v.use_credit {
+        cart.words.filled(lang, .CreditHave, [("x", available.display.clone())])
+    } else {
+        match v.credit.applied {
+            .None => cart.words.filled(lang, .CreditHave, [("x", available.display.clone())]),
+            .Some(used) => credit_said(lang, v, available, used),
+        }
+    }
+    let label: cart.words.Key = if v.use_credit { .CreditStop } else { .CreditUse }
+    let value: str = if v.use_credit { "false" } else { "true" }
+    cart.html.el("div", [cart.html.attr("role", "group"), cart.html.attr("aria-label", cart.words.word(lang, .Credit)), cart.html.attr("data-part", "credit")], [
+        form(v.post.clone(), "credit", [
+            para(said),
+            button(Button { label: cart.words.word(lang, label), look: .Text, sends: .Some(("use_credit", value)) }),
+        ]),
+    ])
+}
+
+priv fn credit_said(lang: cart.words.Lang, v: CreditView, available: cart.types.Money, used: cart.types.Money) -> str {
+    if v.minimum is .Some(least) {
+        return cart.words.filled(lang, .CreditMin, [("x", used.display.clone()), ("min", least.display.clone())])
+    }
+    if v.total is .Some(t) {
+        if used.amount >= t.amount {
+            let left: str = engine.money_display(available.amount - used.amount, available.currency, v.locale)
+            return cart.words.filled(lang, .CreditAll, [("x", used.display.clone()), ("left", left)])
+        }
+    }
+    cart.words.filled(lang, .CreditPart, [("x", used.display.clone())])
+}
+
+/// Every state of the credit row, named.
+pub fn credit_states(lang: cart.words.Lang) -> Vec<(str, cart.html.Html)> {
+    let post = Post { action: "#", operation: "carts.update" }
+    let have = cart.types.CartCredit { available: .Some(gbp(lang, 1500)) }
+    let used = cart.types.CartCredit { available: .Some(gbp(lang, 1500)), applied: .Some(gbp(lang, 1500)) }
+    [
+        ("off", credit(lang, CreditView { post: post.clone(), credit: have.clone(), use_credit: false })),
+        ("part", credit(lang, CreditView { post: post.clone(), credit: used.clone(), use_credit: true, total: .Some(gbp(lang, 20195)) })),
+        ("card minimum", credit(lang, CreditView { post: post.clone(), credit: used, use_credit: true, minimum: .Some(gbp(lang, 30)) })),
+        ("none", credit(lang, CreditView { post: post, credit: cart.types.CartCredit {}, use_credit: false })),
+    ]
+}
