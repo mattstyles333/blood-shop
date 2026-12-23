@@ -78,6 +78,8 @@ export interface Shop {
     /**
      * Uploads a file for a cart or an order; it is ready when the call returns.
      * The body is the file: JPEG, PNG, WebP, HEIC or PDF, up to 15 MB, typed by its content.
+     * One address may have two uploads under way: send more photos two at a time, and on
+     * `unavailable` wait and try again.
      *
      * `POST /v1/files`. Any key of the store. Also reads the cart or order or customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
@@ -87,6 +89,7 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
      * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query: {
       /** the cart's ID, with its `Cart-Token`; or send `order`. */
@@ -117,22 +120,26 @@ export interface Shop {
       order?: string;
     }, options?: CallOptions): Promise<FileInfo>;
     /**
-     * Downloads a file. Needs the `private` scope; the read is recorded first.
+     * Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
+     * one address.
      *
      * `GET /v1/admin/files/{id}`. Needs the secret key.
      * @param id the file's ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     get(id: string, options?: CallOptions): Promise<Response>;
   };
   me: {
     /**
      * Downloads one of the signed-in customer's own files, from their cart, order or quote.
+     * Two at a time from one address.
      *
      * `GET /v1/me/files/{id}`. Any key of the store. Needs the customer token.
      * @param id the file's ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     file(id: string, options?: CallOptions): Promise<Response>;
     /**

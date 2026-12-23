@@ -85,7 +85,8 @@ priv fn read_file(tx: u64, store: str, key: str, id: str) -> Result<Fetched, htt
             let found = try { find_download(store, id)? } catch { e => fail kit.db_error(e) }
             let .Some(meta) = found else { fail kit.not_found() }
             record(store, key, id, "files.get")?
-            let content = try { content_of(store, id)? } catch { e => fail kit.db_error(e) }
+            let found_content = try { content_of(store, id)? } catch { e => fail kit.db_error(e) }
+            let .Some(content) = found_content else { fail kit.not_found() }
             .Ok(Fetched { filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: move content })
         } catch {
             http.Answered { answer } => .Err(http.Answered { answer }),
@@ -179,7 +180,9 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let file: Fetched = try {
             let found = own_download(store, customer, id)?
             let .Some(meta) = found else { fail kit.not_found() }
-            Fetched { filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: content_of(store, id)? }
+            // A purge can come between the two reads.
+            let .Some(content) = content_of(store, id)? else { fail kit.not_found() }
+            Fetched { filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: move content }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

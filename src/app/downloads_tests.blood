@@ -1,0 +1,34 @@
+/// The budgets of downloads.
+namespace app
+
+priv fn get(request: u64, client: str, staff: bool) -> Sending {
+    Sending { request, staff, client: client.clone(), bytes: DOWNLOAD_BUDGET / 3u64, until_ms: 100u64 }
+}
+
+test "two downloads for an address, a budget for shoppers and apart from them for staff" {
+    let held: Vec<Sending> = []
+    assert reserve(mut held, get(1u64, "a", false), 0u64)
+    assert reserve(mut held, get(2u64, "a", false), 0u64)
+    assert !reserve(mut held, get(3u64, "a", false), 0u64)
+    assert reserve(mut held, get(4u64, "b", false), 0u64)
+    assert !reserve(mut held, get(5u64, "c", false), 0u64)
+    assert reserve(mut held, get(6u64, "c", true), 0u64)
+    finish(mut held, 1u64)
+    assert reserve(mut held, get(7u64, "c", false), 0u64)
+    assert reserve(mut held, get(8u64, "d", false), 100u64)
+}
+
+test "a file goes out in pieces, whole and once, and one that is over its time is cut" {
+    let held: Vec<Sending> = []
+    assert reserve(mut held, get(1u64, "", false), 0u64)
+    let data: Vec<u8> = []
+    for _ in 0u64..(PIECE + 3u64) { data.push(7u8) }
+    assert load(mut held, 1u64, move data)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert next_piece(mut held, 1u64, 0u64, mut out) is Piece.More
+    assert next_piece(mut held, 1u64, 0u64, mut out) is Piece.Done
+    assert out.len() == PIECE + 3u64
+    assert next_piece(mut held, 1u64, 100u64, mut out) is Piece.Gone
+    assert next_piece(mut held, 1u64, 0u64, mut out) is Piece.Gone
+    assert !load(mut held, 1u64, [])
+}

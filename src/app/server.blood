@@ -25,6 +25,9 @@ priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response 
 }
 
 /// A request is received whole within this long, however slowly it drips.
+/// The largest a download can be: the largest upload.
+priv const MAX_DOWNLOAD: u64 = kit.MAX_UPLOAD_BYTES
+
 priv const REQUEST_MS: u64 = 180000u64
 /// And never pauses longer than this.
 priv const SILENCE_MS: u64 = 30000u64
@@ -357,10 +360,35 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
     }
 }
 
+priv fn is_download(operation: str) -> bool { operation == "files.get" || operation == "me.file" }
+
+/// The head of a reply that is sent in pieces.
+priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead {
+    let headers: http.ClientHeaders = http.ClientHeaders.new()
+    let bytes: [u8] = lines
+    let from: u64 = 0u64
+    let colon: u64 = 0u64
+    for i in 0u64..bytes.len {
+        if bytes[i] == 58u8 && colon == 0u64 { colon = i }
+        if bytes[i] == 10u8 {
+            if colon > from && i > colon + 2u64 {
+                let name: str = std.bytes.to_str(bytes[from..colon]) ?? ""
+                let value: str = std.bytes.to_str(bytes[(colon + 2u64)..(i - 1u64)]) ?? ""
+                try { headers.set(name, value)? } catch { _ => () }
+            }
+            from = i + 1u64
+            colon = 0u64
+        }
+    }
+    try { headers.set("Content-Type", content_type)? } catch { _ => () }
+    http.ResponseHead { status, headers }
+}
+
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<Sending>>>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     defer close_slots(move slots)
     defer close_bodies(move bodies)
+    defer close_sending(move sending)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let started = std.sys.Clock.now()
@@ -389,13 +417,26 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, move bodi
         let Done { res, store } = move done
         let res = if operation == "orders.private_answers" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
+        if !is_download(operation) { return answer(move res, id, cors) }
+        if res.status == 200u16 && res.body is http.Body.Bytes(_) {
+            let http.Response { status, content_type, headers, body } = finished(move res, id, cors)
+            let data: Vec<u8> = match move body {
+                http.Body.Bytes(data) => move data,
+                _ => [],
+            }
+            let held: bool = std.sync.Shared.with_mutex(sending, |mut list: Vec<Sending>| -> bool { load(mut list, meta.request_id, move data) })
+            if !held { return http.Outcome.Abort }
+            return http.Outcome.Pull { head: head_of(status, content_type, headers), flight: http.FlightId.new() }
+        }
+        std.sync.Shared.with_mutex(sending, |mut list: Vec<Sending>| { finish(mut list, meta.request_id) })
         answer(move res, id, cors)
     }
 }
 
 /// Runs on the reactor: routing, and the answers that need no database.
-priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     defer close_bodies(move bodies)
+    defer close_sending(move sending)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let i: u32 = 0u32
@@ -414,13 +455,25 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
         // First, for every request: its slot's last request is over, whole or not.
         std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| { forget_slot(mut held, meta.conn_id.slot) })
+        let at = meta.route_id.to_u64()
+        let client: str = if behind_proxy { client_address(req.header("x-forwarded-for") ?? "") } else { "" }
+        if meta.match_status == 200u16 && at < routes.len() && is_download(routes[at].operation) {
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let staff = routes[at].operation == "files.get"
+            let new = Sending { request: meta.request_id, staff, client: client.clone(), bytes: MAX_DOWNLOAD, until_ms: now + DOWNLOAD_MS }
+            let fits: bool = std.sync.Shared.with_mutex(sending, |mut list: Vec<Sending>| -> bool { reserve(mut list, move new, now) })
+            if !fits {
+                let res = kit.problem_response(kit.problem("unavailable", "Too many downloads at once: two at a time, then try again.")).with_header("Retry-After", "2")
+                let path: str = std.bytes.to_str(req.path()) ?? ""
+                return http.ExchangeHeadVerdict.Reply(finished(move res, request_id(meta), !kit.admin_path(path)))
+            }
+        }
         let chunked = req.head.chunked
         let declared: u64 = req.head.content_length
         if !chunked && declared == 0u64 { return http.ExchangeHeadVerdict.Proceed }
         let id = request_id(meta)
         let path: str = std.bytes.to_str(req.path()) ?? ""
         let cors = !kit.admin_path(path)
-        let at = meta.route_id.to_u64()
         if meta.match_status == 405u16 {
             let res = http.Response.status(405u16).with_header("Allow", req.allow)
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
@@ -442,18 +495,18 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         let bytes: u64 = if chunked { transport_cap(limit) } else { declared }
         if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
         let now: u64 = std.sys.Clock.now() / 1000000u64
-        let client: str = if behind_proxy { client_address(req.header("x-forwarded-for") ?? "") } else { "" }
         let upload = routes[at].operation == "files.create"
         let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload, client }
         let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
         if fits { return http.ExchangeHeadVerdict.Proceed }
-        let res = kit.problem_response(kit.problem("unavailable", "Too many uploads at once. Try again.")).with_header("Retry-After", "2")
+        let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
         http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
     }
 
     /// Turned away by the worker queue, or the connection closed while the request waits for a
     /// worker (nothing is said about one that drops while its body arrives).
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        std.sync.Shared.with_mutex(sending, |mut list: Vec<Sending>| { finish(mut list, meta.request_id) })
         std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| {
             if reason is http.StreamCloseReason.Overflow { let_go(mut held, meta.request_id) } else { mark_queued(mut held, meta.request_id) }
         })
@@ -471,6 +524,16 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             } catch {
                 _ => (),
             }
+        }
+    }
+
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let now: u64 = std.sys.Clock.now() / 1000000u64
+        let piece: Piece = std.sync.Shared.with_mutex(sending, |mut list: Vec<Sending>| -> Piece { next_piece(mut list, meta.request_id, now, mut out) })
+        match piece {
+            .More => http.PullStep.More,
+            .Done => http.PullStep.Done,
+            .Gone => http.PullStep.Abort,
         }
     }
 
@@ -560,7 +623,9 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"listening\",\"port\":${config.port},\"operations\":${routes.len()}}")
     let bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>> = std.sync.Shared.new_mutex(Vec.new())
     let front_bodies = std.sync.Shared.share(bodies)
-    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret, move bodies) } {
+    let sending: std.sync.Shared<std.sync.Mutex<Vec<Sending>>> = std.sync.Shared.new_mutex(Vec.new())
+    let front_sending = std.sync.Shared.share(sending)
+    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret, move bodies, move sending) } {
         scope {
             let running = fork { workers.run() }
             let database = fork { run_lane(config, handle, events.Lane.Database) }
@@ -571,7 +636,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
                 senders.push_linear(move sender)
             }
             defer workers.close()
-            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, move front_bodies), http.Ticker.None, http.PipeLane.None } {
+            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, move front_bodies, move front_sending), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
                     _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"server\"}"),
                 }
