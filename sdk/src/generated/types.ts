@@ -5318,6 +5318,12 @@ export interface CartCreate {
   attribution?: JsonValue;
   /** A cart of its own for one product bought with a wallet. */
   express?: boolean;
+  /**
+   * Where this shopper's pages are, for a storefront with addresses per market or language:
+   * up to three parts of `a-z0-9-`, e.g. `/eu/fr`. Links to the cart and order pages start with it.
+   * @example "/eu/fr"
+   */
+  page_base?: string | null;
 }
 
 /** Where a cart is (contract section 4). */
@@ -5733,6 +5739,8 @@ export interface CartPatch {
   market?: string | null;
   currency?: string | null;
   locale?: string | null;
+  /** As in `carts.create`. */
+  page_base?: string | null;
   po_number?: string | null;
   note?: string | null;
   marketing_consent?: boolean | null;

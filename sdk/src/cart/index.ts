@@ -75,7 +75,8 @@ function make_(options: CartOptions) {
   if (new TextEncoder().encode(JSON.stringify(came.attribution ?? {})).length > 3500) delete came.attribution;
   if (discount || tagged) kept.set("campaign", JSON.stringify((came = { ...came, at: Date.now() })));
   const { at: _, ...campaign } = came;
-  const create = (lines: unknown[]) => ({ market: options.market, locale: locale || undefined, ...campaign, lines });
+  const pageBase = () => document.querySelector("shop-cart")?.getAttribute("base") ?? undefined;
+  const create = (lines: unknown[]) => ({ market: options.market, locale: locale || undefined, page_base: pageBase(), ...campaign, lines });
 
   const listeners = new Map<Event, Set<(detail: any) => void>>();
   // What a shop's listener throws is reported, and nothing of ours depends on its return.
@@ -448,6 +449,9 @@ function make_(options: CartOptions) {
   async function leave() {
     leaving = true;
     const asked = id;
+    // The language or market may have changed since the cart was made.
+    const base = pageBase();
+    if (base !== undefined) await ask("PATCH", `/v1/carts/${asked}`, JSON.stringify({ page_base: base }), random());
     const reply = await ask("POST", `/v1/carts/${asked}/checkout_link`, JSON.stringify({ return_url: location.href.split("#")[0] }), random());
     // Refused meanwhile: the press is over. Changed meanwhile: asked for again once that is saved.
     if (!pressed || (!broken && (id !== asked || !settled()))) {

@@ -405,7 +405,7 @@ export function drawerIn(host: Element): Drawer {
     ordered(placed) {
       const id = placed?.order_id;
       // The token rides after the `#`, which no server or log is sent.
-      order = id ? `/orders/${encodeURIComponent(id)}${placed.order_token ? `#token=${encodeURIComponent(placed.order_token)}` : ""}` : "";
+      order = id ? `${document.querySelector("shop-cart")?.getAttribute("base") ?? ""}/orders/${encodeURIComponent(id)}${placed.order_token ? `#token=${encodeURIComponent(placed.order_token)}` : ""}` : "";
     },
     say,
     vat(show) {
