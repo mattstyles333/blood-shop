@@ -727,9 +727,15 @@ checkout or by `confirm`, so there are two checks:
 
 | Operation | Check | Then, in the same transaction |
 |---|---|---|
-| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer(customer), total, currency)` | the order with `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
-| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | `payment_status`, `terms_due_at`, **its charge entry** |
-| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id, customer)` | `payment_status = 'on_account'` and `terms_due_at` **only: no charge entry, no stock** |
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer(customer), total, currency)` | the order with `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, then `place_order()`; **no charge entry, no stock, no new payment row** |
+
+`orders.pay` with `invoice` **closes a live payment first** (section 7, second attempt) and, in the
+next transaction, locks the order and checks it again before the company. `check_terms_to_pay` takes
+no buyer: it runs for `kit.need_customer()`, never for `order.customer_id`, so a viewer or somebody
+with only the order link cannot put an order on account in the buyer's name. An order left
+`pending_payment` would be cancelled by expiry although the buyer was told it is on account.
 
 ```blood
     // 1. the quote / cart / order / payment locks, then:
@@ -737,11 +743,12 @@ checkout or by `confirm`, so there are two checks:
     // 2. BEFORE writing anything about the charge or the terms:
     let terms = company.check_terms(locked, company.Orderer.Buyer(customer), total, currency)?
     // 3. `terms_due_at = now() + terms.days`, and the rest of the row's "Then".
+    //    (`orders.pay`: `company.check_terms_to_pay(locked, order_id)?` in step 2.)
 ```
 
 - `total` is the order total, in minor units of the order's currency.
 - `check_terms_to_pay` reads what the order owes itself. It answers 409 `conflict` for an order
-  already on account, not waiting for payment, or not charged yet.
+  already on account, not waiting for payment, held, or not charged yet.
 - `confirm` chooses between `on_account` and `pending_payment` without provoking a refusal: after
   `lock_company`, `company.account` and `company.on_terms(account, order.currency)`. A company on
   terms over its limit is still refused by `check_terms`.

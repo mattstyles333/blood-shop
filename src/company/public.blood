@@ -59,18 +59,14 @@ priv fn known_company(store: str, customer: str, name: str, vat: str, registrati
         limit 1".query_opt<Known>()?
 }
 
-/// What `company.applied` carries: the storefront, which later mail about the company names.
-priv fn applied_data() -> kit.Json needs { kit.Ctx } {
-    match kit.Ctx.storefront() {
-        .Some(f) => kit.json("{\"storefront_id\":\"${f.id}\"}"),
-        .None => kit.empty_object(),
-    }
-}
-
 priv fn apply_company(store: str, customer: str, input: CompanyApplication) -> Applied needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let name: str = input.name.trim().clone()
     let vat: str = (input.vat_number ?? "").clone()
     let registration: str = (input.registration_number ?? "").clone()
+    let front: str = match kit.Ctx.storefront() {
+        .Some(f) => f.id.clone(),
+        .None => "",
+    }
     try {
         // Lock order: a company that may be reopened, then the customer.
         let held: str = match known_company(store, customer, name, vat, registration)? {
@@ -88,18 +84,18 @@ priv fn apply_company(store: str, customer: str, input: CompanyApplication) -> A
             if found.status != "rejected" { return Applied.Already(found.id.clone()) }
             if found.id != held { fail kit.refuse("conflict", "The application changed meanwhile: send it again.") }
             let reopened = sql"update company set name = $name, vat_number = ${input.vat_number}, registration_number = ${input.registration_number},
-                    website = ${input.website}, status = 'applied', updated_at = now()
+                    website = ${input.website}, storefront_id = nullif($front, ''), status = 'applied', updated_at = now()
                 where store_id = $store and id = ${found.id} and status = 'rejected'".exec()?
             if reopened == 0i64 { return Applied.Already(found.id.clone()) }
             if input.address is .Some(address) { save_address(store, found.id, address)? }
-            kit.emit("company.applied", "company", found.id, applied_data())?
+            kit.emit("company.applied", "company", found.id, kit.empty_object())?
             return Applied.Reopened(found.id.clone())
         }
-        let id = sql"insert into company (store_id, name, vat_number, registration_number, website)
-            values ($store, $name, ${input.vat_number}, ${input.registration_number}, ${input.website}) returning id".scalar<str>()?
+        let id = sql"insert into company (store_id, name, vat_number, registration_number, website, storefront_id)
+            values ($store, $name, ${input.vat_number}, ${input.registration_number}, ${input.website}, nullif($front, '')) returning id".scalar<str>()?
         let _ = sql"insert into company_member (store_id, company_id, customer_id, role) values ($store, $id, $customer, 'admin')".exec()?
         if input.address is .Some(address) { save_address(store, id, address)? }
-        kit.emit("company.applied", "company", id, applied_data())?
+        kit.emit("company.applied", "company", id, kit.empty_object())?
         Applied.New(id)
     } catch {
         http.Answered { answer } => fail http.Answered { answer },

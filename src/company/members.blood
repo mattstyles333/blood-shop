@@ -136,6 +136,10 @@ priv fn drop_member(store: str, company: str, customer: str) needs { sql.Db, sql
         if role_in(store, company, customer)? == .None { fail kit.not_found() }
         if must_hand_over(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
         revoke_sent(store, company, customer)?
+        // An invite to the leaver's own address would let them straight back in.
+        let _ = sql"update company_invite set revoked_at = now()
+            where store_id = $store and company_id = $company and accepted_at is null and revoked_at is null
+                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
         // The session's company is cleared by the foreign key.
         let _ = sql"delete from company_member where store_id = $store and company_id = $company and customer_id = $customer".exec()?
         blank_if_empty(store, company)?
@@ -149,9 +153,7 @@ priv fn drop_member(store: str, company: str, customer: str) needs { sql.Db, sql
 /// The storefront mail about a company names: the one it applied on, else `main`.
 priv fn mail_front(store: str, company: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(
-        (select f.id from event e join storefront f on f.store_id = e.store_id and f.id = e.data ->> 'storefront_id'
-            where e.store_id = $store and e.type = 'company.applied' and e.subject_type = 'company' and e.subject_id = $company
-            order by e.id desc limit 1),
+        (select storefront_id from company where store_id = $store and id = $company),
         (select id from storefront where store_id = $store and code = 'main'))".scalar<Option<str>>()?
 }
 
@@ -173,9 +175,10 @@ priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, 
         let open = sql"select exists (select 1 from company_invite where store_id = $store and company_id = $company and email = $email::citext
             and accepted_at is null and revoked_at is null)".scalar<bool>()?
         if open { fail kit.refuse("conflict", "This address is already invited: withdraw that invite first.") }
-        // Each invite is a mail to an address its owner did not ask for. The limit is for people: a
-        // secret key is the shop's own.
-        if !(kit.Ctx.caller().kind is kit.Kind.Secret) {
+        // Each invite is a mail to an address its owner did not ask for. The limit is for people,
+        // whichever key their request came with: a shop's server acting for one is that person.
+        // Only the shop's own invites, on the admin route, are free of it.
+        if invited_by != "staff" {
             let lately = sql"select count(*) from company_invite where store_id = $store and company_id = $company
                 and invited_by <> 'staff' and created_at > now() - interval '24 hours'".scalar<i64>()?
             if lately >= 50 { fail kit.refuse("rate_limited", "This company has sent 50 invites in a day.") }
@@ -196,13 +199,6 @@ priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, 
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
-    }
-}
-
-priv fn storefront_id() -> Option<str> needs { kit.Ctx } {
-    match kit.Ctx.storefront() {
-        .Some(f) => .Some(f.id.clone()),
-        .None => .None,
     }
 }
 
