@@ -306,7 +306,6 @@ export interface Shop {
   collections: {
     /**
      * Every collection of this storefront with its number of products. `parent` makes the tree.
-     * Not paged.
      *
      * `GET /v1/collections`. Any key of the store. Also reads the customer token.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
