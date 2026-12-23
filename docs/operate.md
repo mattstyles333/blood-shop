@@ -352,9 +352,16 @@ Cards on Revolut's own checkout page and, with a public key, Apple Pay, Google P
 card fields in your page. Set `REVOLUT_SECRET_KEY`, `REVOLUT_WEBHOOK_SECRET`
 and `PAYMENTS_MODE=sandbox`, and add a webhook in the Revolut Business account with the address
 `https://<your address>/v1/webhooks/revolut` and the events `ORDER_COMPLETED`, `ORDER_AUTHORISED`,
-`ORDER_CANCELLED`, `ORDER_FAILED`, `ORDER_PAYMENT_DECLINED` and `ORDER_PAYMENT_FAILED`. New orders
+`ORDER_CANCELLED`, `ORDER_FAILED`, `ORDER_PAYMENT_DECLINED`, `ORDER_PAYMENT_FAILED`, `DISPUTE_ACTION_REQUIRED`,
+`DISPUTE_UNDER_REVIEW`, `DISPUTE_WON` and `DISPUTE_LOST`. New orders
 are then paid with Revolut; the test provider is no longer offered. With `PAYMENTS_MODE=off` no new
 Revolut payment is made, and open ones are still read, cancelled and refunded at the live address.
+
+**Disputes (chargebacks).** The payment on the order is marked (`orders.get` with a secret key:
+`payments[].dispute`) and the event `payment.disputed` is sent at each change. Answer it in Revolut
+Business, within its deadline. Nothing is booked: a lost dispute takes the money back at Revolut
+while the order here still reads paid, so do not also refund it. No dispute has been tried against
+a Revolut account.
 
 **Wallets and card fields.** Also set `REVOLUT_PUBLIC_KEY`. The cart and the order then list
 `apple_pay`, `google_pay`, `revolut_pay`, `card` (fields) and `page`, `payment_setup` says what the

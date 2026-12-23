@@ -2,12 +2,6 @@
 /// body is believed: it names an order, and the order is then read from Revolut.
 namespace payment
 
-@derive(std.Json)
-priv struct Notice {
-    event: str = "",
-    order_id: Option<str> = .None,
-}
-
 /// The row a webhook is about.
 pub enum Heard {
     Payment(str, str),
@@ -23,7 +17,7 @@ priv struct Named {
 }
 
 /// `.None`: not signed with our secret, or too old.
-pub fn revolut_webhook(sent_at: str, signature: str, body: [u8]) -> Option<Option<str>> needs { sql.Db, Desk, std.sys.Clock } fails { sql.Error } {
+pub fn revolut_webhook(sent_at: str, signature: str, body: [u8]) -> Option<Told> needs { sql.Db, Desk, std.sys.Clock } fails { sql.Error } {
     let secret: str = Desk.settings().revolut_webhook_secret
     if secret.len() == 0u64 { return .None }
     let text: str = std.bytes.to_str(body) ?? ""
@@ -31,8 +25,7 @@ pub fn revolut_webhook(sent_at: str, signature: str, body: [u8]) -> Option<Optio
     let now_ms: i64 = std.time.wall_ns() / 1000000i64
     let .Some(signed) = revolut_signed(sent_at, text, now_ms) else { return .None }
     if !revolut_signature_matches(signature, kit.hmac(secret, signed)?) { return .None }
-    let order: Option<str> = try { std.json.decode<Notice>(text)?.order_id } catch { _ => .None }
-    .Some(order)
+    .Some(revolut_told(text))
 }
 
 priv fn payment_of(ref: str) -> Option<Heard> needs { sql.Db } fails { sql.Error } {
@@ -61,6 +54,26 @@ priv fn reference_at_revolut(ref: str) -> Option<str> needs { Desk, std.sys.Cloc
         .Some(data) => data.reference.clone(),
         .None => .None,
     }
+}
+
+/// The provider order a dispute is on and its state, read from Revolut. `.None`: no such dispute, or
+/// one in a state we do not know. Fails when Revolut does not answer.
+pub fn revolut_disputed(dispute: str) -> Option<(str, str)> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(dispute) { return .None }
+    if !Desk.enter() { fail ProviderError { refused: false } }
+    defer Desk.leave()
+    let text: str = try {
+        ask_revolut("GET", "/api/disputes/$dispute", "", "", false, std.sys.Clock.now())?
+    } catch {
+        ProviderError { refused, status } => {
+            if status == 404u16 { return .None }
+            fail ProviderError { refused, status }
+        },
+    }
+    let read: RevolutDispute = try { std.json.decode<RevolutDispute>(text)? } catch { _ => fail unsure_of(200u16) }
+    let .Some(paid) = read.payment else { return .None }
+    let .Some(state) = revolut_dispute_state(read.state) else { return .None }
+    .Some((paid.order_id.clone(), state))
 }
 
 /// Which row the order `ref` is about. Fails when Revolut must be asked and does not answer, so
