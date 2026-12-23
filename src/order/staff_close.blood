@@ -1,0 +1,123 @@
+/// Staff's writes on an order that may have a payment live at its provider: cancel and
+/// `mark_paid` close it there first, then run the ledger's flow on what came back.
+namespace order
+
+priv fn live_of(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    let found = sql"select id from payment where store_id = $store and order_id = $order and provider <> 'store_credit'
+        and status in ('created', 'requires_action', 'authorised') limit 1".scalar_opt<str>()?
+    found ?? ""
+}
+
+/// The provider payments that are `paid` when staff ask: money after this stops the cancel.
+priv fn seen_of(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(string_agg(id, ','), '') from payment where store_id = $store and order_id = $order
+        and provider <> 'store_credit' and status = 'paid'".scalar<str>()?
+}
+
+/// Money a close found goes through the ledger like any capture.
+priv fn heard(store: str, order: str, verdict: payment.Verdict) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let id: str = verdict.report.payment_id.clone()
+    match verdict.decision {
+        .Record { amount, currency } => { let _ = flow_capture(store, order, id, amount, currency)? },
+        .Confirm { amount, currency } => { let _ = flow_capture(store, order, id, amount, currency)? },
+        .Late { amount, currency } => { let _ = flow_capture(store, order, id, amount, currency)? },
+        .WrongAmount { amount, currency } => { let _ = flow_capture(store, order, id, amount, currency)? },
+        .WrongCurrency { amount, currency } => { let _ = flow_capture(store, order, id, amount, currency)? },
+        _ => {},
+    }
+}
+
+priv fn busy() -> http.Answered {
+    kit.refuse("payment_in_progress", "A payment is still being checked: read the order again in a few seconds.")
+}
+
+/// What one transaction of a close answers: "" when done, else why not.
+priv fn cancel_first(tx: u64, store: str, order: str, choice: str, seen: str, key: str) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            kit.Ctx.made(order)
+            let _ = lock_rows(store, order)?
+            let live = live_of(store, order)?
+            if live == "" {
+                .Ok(.Stop(flow_cancel(store, order, "", choice, "staff", seen, key)?))
+            } else {
+                let _ = before_close_cancel(store, order, choice, "staff")?
+                .Ok(.Call(payment.Go { id: live }))
+            }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            engine.BadMoneyInput {} => .Err(kit.refuse("invalid_input", "The sums of this order cannot be worked out.")),
+            engine.RefundTooLarge {} => .Err(kit.refuse("invalid_input", "Above what was received.")),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+priv fn cancel_after(tx: u64, store: str, order: str, choice: str, seen: str, key: str, verdict: payment.Verdict) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let closed: str = verdict.report.payment_id.clone()
+            heard(store, order, verdict)?
+            .Ok(flow_cancel(store, order, closed, choice, "staff", seen, key)?)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            engine.BadMoneyInput {} => .Err(kit.refuse("invalid_input", "The sums of this order cannot be worked out.")),
+            engine.RefundTooLarge {} => .Err(kit.refuse("invalid_input", "Above what was received.")),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// `orders.cancel` by staff.
+pub fn cancel_order(store: str, order: str, choice: str, key: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let seen = try { seen_of(store, order)? } catch { e => fail kit.db_error(e) }
+    let done = payment.with_payment(store, payment.Want.Close, { tx => cancel_first(tx, store, order, choice, seen, key) },
+        { tx, verdict => cancel_after(tx, store, order, choice, seen, key, verdict) })?
+    let .Done(said) = done else { fail busy() }
+    if said == "unchanged" { fail kit.refuse("conflict", "Money or a payment moved meanwhile: read the order again.") }
+}
+
+priv fn paid_first(tx: u64, store: str, order: str, amount: i64) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            kit.Ctx.made(order)
+            let o = lock_rows(store, order)?
+            let live = live_of(store, order)?
+            if o.status == "pending_payment" && live != "" {
+                .Ok(.Call(payment.Go { id: live }))
+            } else {
+                let _ = flow_mark_paid(store, order, amount)?
+                .Ok(.Stop(""))
+            }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+priv fn paid_after(tx: u64, store: str, order: str, amount: i64, verdict: payment.Verdict) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            heard(store, order, verdict)?
+            let o = lock_rows(store, order)?
+            // The close found money: keep it and record nothing beside it.
+            if o.status != "pending_payment" { return .Ok("moved") }
+            if !payment.settled(store, order)? { return .Ok("unsettled") }
+            let _ = flow_mark_paid(store, order, amount)?
+            .Ok("")
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// `orders.mark_paid`: `payment.settled` first, a live payment closed at its provider.
+pub fn mark_paid_order(store: str, order: str, amount: i64) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let done = payment.with_payment(store, payment.Want.Close, { tx => paid_first(tx, store, order, amount) },
+        { tx, verdict => paid_after(tx, store, order, amount, verdict) })?
+    let .Done(said) = done else { fail busy() }
+    if said == "unsettled" { fail busy() }
+    if said == "moved" { fail kit.refuse("conflict", "Money arrived meanwhile: read the order again.") }
+}

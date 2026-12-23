@@ -1,0 +1,67 @@
+/// Staff's writes that need no provider: refund and units off, hold, release, note, waive.
+namespace order
+
+/// `orders.refund`: an amount, or units taken off line by line.
+pub fn refund_order(store: str, order: str, input: RefundInput, key: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+    let lines: Vec<RefundLine> = input.lines ?? []
+    if lines.len() > 1u64 && input.amount is .Some(_) { fail kit.refuse("invalid_input", "`amount` beside `lines` takes one line.") }
+    if lines.len() == 0u64 {
+        let _ = flow_refund(store, order, asked(input, key, lines.len() == 0u64, "", 0))?
+        return
+    }
+    for l in lines {
+        let _ = flow_refund(store, order, asked(input, key, false, l.line_id, l.quantity))?
+        stock.release_line(store, l.line_id, l.quantity)?
+        close_emptied(store, order, l.line_id)?
+    }
+    kit.emit("order.lines_cancelled", "order", order, kit.empty_object())?
+    after_ledger(store, order)?
+}
+
+/// One call of the flow: an amount, or `units` of one line.
+priv fn asked(input: RefundInput, key: str, by_amount: bool, line: str, units: i64) -> RefundAsk {
+    RefundAsk {
+        amount: if by_amount { input.amount ?? 0 } else { 0 },
+        purpose: (input.r#for ?? "").clone(),
+        line: line.clone(),
+        units,
+        less: if by_amount { .None } else { input.amount },
+        money: input.money ?? true,
+        to: (input.to ?? "").clone(),
+        payment_id: (input.payment_id ?? "").clone(),
+        cur: (input.currency ?? "").clone(),
+        reference: (input.reference ?? "").clone(),
+        key: key.clone(),
+    }
+}
+
+/// A line with nothing left waits for no answer and no item.
+priv fn close_emptied(store: str, order: str, line: str) needs { sql.Db } fails { sql.Error } {
+    let empty = sql"select quantity = cancelled_quantity from order_line where store_id = $store and order_id = $order and id = $line".scalar<bool>()?
+    if !empty { return }
+    let _ = sql"delete from order_need where store_id = $store and order_id = $order and line_id = $line and status = 'open'".exec()?
+    let _ = sql"delete from intake where store_id = $store and order_id = $order and line_id = $line and status = 'awaiting_item'".exec()?
+}
+
+/// `orders.hold`: only `stock_short`, on a confirmed order with units to ship and no other hold.
+pub fn hold_order(store: str, order: str, input: HoldInput) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if input.reason != "stock_short" { fail kit.refuse("invalid_input", "`reason` is stock_short.") }
+    let o = lock_rows(store, order)?
+    if o.status != "confirmed" || o.hold is .Some(_) || units_left(store, order)? == 0 {
+        fail kit.refuse("invalid_state", "Only a confirmed order with units to ship and no hold takes one.")
+    }
+    let _ = sql"update orders set hold = 'stock_short' where store_id = $store and id = $order".exec()?
+    if input.note is .Some(text) { add_note(store, order, text)? }
+}
+
+/// `orders.release_hold`.
+pub fn release_order(store: str, order: str, input: ReleaseInput) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let _ = flow_release(store, order, input.captured ?? 0)?
+}
+
+/// `orders.note`, on an order already locked or just looked up.
+pub fn add_note(store: str, order: str, note: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if note.len() == 0u64 || note.len() > 2000u64 { fail kit.refuse("invalid_input", "A note is 1 to 2000 characters.") }
+    let _ = lock_rows(store, order)?
+    let _ = sql"insert into order_staff_note (store_id, order_id, note) values ($store, $order, $note)".exec()?
+}
