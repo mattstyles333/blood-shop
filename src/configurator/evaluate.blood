@@ -45,7 +45,7 @@ priv fn attributes_of(text: str) -> Map<str, Vec<str>> fails { sql.Error } {
 /// it names has nothing published. That the caller may see the product is the caller's to check.
 pub fn product_setup(store: str, product_id: str, variant_id: str) -> Option<Setup> needs { sql.Db } fails { sql.Error } {
     let row = sql"select coalesce(c.id, '') as configurator_id, coalesce(v.version, 0)::bigint as version,
-            coalesce(v.doc, jsonb_build_object('steps', jsonb_build_array()))::text as doc,
+            coalesce(v.doc::text, '') as doc,
             p.configurator_limits::text as limits, price_attributes(p.attributes, x.attributes)::text as attributes
         from product p
         join variant x on x.store_id = p.store_id and x.product_id = p.id and x.id = $variant_id and x.status = 'active'
@@ -83,7 +83,12 @@ pub struct Ready {
 pub fn ready(
     ctx: price.Context, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
 ) -> Option<Ready> needs { sql.Db } fails { sql.Error } {
-    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    // The engine refuses a written document without steps, so the unconfigured one is made here.
+    let doc: Option<engine.configure.Doc> = if setup.configurator_id.len() == 0u64 {
+        .Some(engine.configure.Doc { steps: [], tables: [], fees: [], sides: .None })
+    } else {
+        try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    }
     let .Some(doc) = doc else { return .None }
     let limits: Option<engine.ConfiguratorLimits> = match setup.limits {
         .Some(json) => try { .Some(engine.configure.parse_limits(json)?) } catch { _ => .None },
