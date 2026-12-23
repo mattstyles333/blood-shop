@@ -172,6 +172,7 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.need_store()` | the store every query filters by | 401 |
 | `kit.need_scope("read"\|"write"\|"private")` | the store | 403 |
 | `kit.need_customer()` | customer ID | 401 `sign_in_required` |
+| `kit.signed_in()` | `Option<kit.SignedIn>`: proof of a signed-in customer (`who.id()`), for what a cart or order token must not do, such as spending credit | |
 | `kit.need_company(kit.Role.Buyer)` | `kit.Membership { company_id, role }` | 401, 403 |
 | `kit.need_open(kit.Holder.Order, holder_id, customer_id, company_id)` | nothing: THE check for carts, orders, quotes, payments and files | 404 |
 | `kit.open_to(..)`, the same arguments | the same as a `bool` | |
@@ -585,6 +586,12 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
 
+The configurator engine speaks English, and it also runs in the shopper's browser, so its own
+messages are translated inside it: pass every `problems[].message` and `summary[].value` of a
+`Configuration` through `engine.words.say(locale, message)`, on the server after laying the overlay
+over the document. Its messages come back translated (numbers with the language's decimal mark),
+everything staff wrote comes back as it is.
+
 ## Names that changed with the `engine` and `cart` packages
 
 For a branch written before them. After merging `main`, run
@@ -605,6 +612,7 @@ then `blood check`, which finds the rest.
 | `kit.adopt_store(id)` | the same call; it now `needs { sql.Db }` and may fail `sql.Error` |
 | `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
 | `src/engine/…` | `packages/engine/src/…` |
+
 
 ## Traps
 
