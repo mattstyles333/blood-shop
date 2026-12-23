@@ -24,6 +24,8 @@ pub struct LineView {
     /// Set in a basket, where the quantity can change.
     pub edit: Option<Post> = .None,
     pub why: Unpriced = Unpriced.OnRequest,
+    /// What was entered for any line, per line ID.
+    pub entered: Vec<(str, Vec<(str, str)>)> = [],
 }
 
 /// Draws the line.
@@ -52,6 +54,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
     if line_off(lang, l) is .Some(said) { more.push(cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("data-off", "")], [cart.html.text(said)])) }
     for p in l.problems { more.push(flag_line(p.message)) }
     for part in details(lang, l) { more.push(part.clone()) }
+    more.push(entered(lang, v.entered.clone(), l.id))
     if l.reference is .Some(r) { more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(r)])) }
     match v.edit {
         .Some(post) => more.push(quantity(lang, post, l.id, l.title, l.quantity, l.max_quantity)),
@@ -67,13 +70,13 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
 }
 
 /// The summary's lines: a small picture with everything about the line beside it.
-pub fn mini_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
+pub fn mini_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced, typed: Vec<(str, Vec<(str, str)>)>) -> cart.html.Html {
     let out: Vec<cart.html.Html> = []
-    for each in list { out.push(mini(lang, each.clone(), why)) }
+    for each in list { out.push(mini(lang, each.clone(), why, typed.clone())) }
     cart.html.el("ul", [cart.html.attr("class", "mini")], out)
 }
 
-priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced) -> cart.html.Html {
+priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced, typed: Vec<(str, Vec<(str, str)>)>) -> cart.html.Html {
     let said: Vec<cart.html.Html> = [cart.html.text(l.title)]
     if moved(lang, l) is .Some(m) { said.push(small_line("flag", m)) }
     for p in l.problems { said.push(small_line("flag", p.message.clone())) }
@@ -84,11 +87,23 @@ priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced) -> cart.h
     for (label, value) in chosen(lang, l) { said.push(small_line("", "$label: $value")) }
     if l.reference is .Some(r) { said.push(small_line("", r)) }
     said.push(small_line("", cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")])))
+    said.push(entered(lang, typed, l.id))
     cart.html.el("li", [cart.html.attr("data-line", l.id)], [
         picture(l.image),
-        cart.html.el("span", [], said),
+        cart.html.el("div", [], said),
         cart.html.el("b", [cart.html.attr("data-amount", "line")], [cart.html.text(written(lang, priced(l), why))]),
     ])
+}
+
+/// "Show what you entered", closed at first; nothing for a line without private answers.
+priv fn entered(lang: cart.words.Lang, typed: Vec<(str, Vec<(str, str)>)>, id: str) -> cart.html.Html {
+    for (line_id, rows) in typed {
+        if line_id != id { continue }
+        let said: Vec<cart.html.Html> = [cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .AnswersShow))])]
+        for (label, value) in rows { said.push(cart.html.el("small", [], [cart.html.text("$label: $value")])) }
+        return cart.html.el("details", [], said)
+    }
+    cart.html.none()
 }
 
 priv fn priced(l: cart.types.Line) -> Option<cart.types.Money> {

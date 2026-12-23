@@ -154,6 +154,21 @@ priv fn discount_rows(lang: cart.words.Lang, s: Sums) -> Vec<cart.html.Html> {
 }
 
 /// Draws the sums.
+/// What a delivery costs, in words: "Free" when it costs nothing. A price not known yet is not
+/// this function's to say.
+pub fn delivery_price(lang: cart.words.Lang, m: cart.types.Money) -> str {
+    if m.amount == 0i64 { cart.words.word(lang, .Free) } else { m.display.clone() }
+}
+
+/// "from £3.95, 3 to 5 working days", or "Free, …"; without days, the price alone.
+pub fn from_said(lang: cart.words.Lang, price: cart.types.Money, min_days: Option<i64>, max_days: Option<i64>) -> str {
+    let said: str = if price.amount == 0i64 { delivery_price(lang, price.clone()) } else { cart.words.filled(lang, .DeliveryFrom, [("x", price.display.clone())]) }
+    match arrival(lang, .None, min_days, max_days, .None) {
+        .Some(days) => "$said, $days",
+        .None => said,
+    }
+}
+
 pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     let rows: Vec<cart.html.Html> = []
     let subtotal: cart.words.Key = if s.tax_included { .Subtotal } else { .SubtotalEx }
@@ -162,10 +177,10 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     for part in discount_rows(lang, s) { rows.push(part.clone()) }
     let delivery: cart.words.Key = if s.tax_included { .Delivery } else { .DeliveryEx }
     let carriage: str = match s.totals.shipping {
-        .Some(m) => if m.amount == 0i64 { cart.words.word(lang, .Free) } else { m.display.clone() },
+        .Some(m) => delivery_price(lang, m),
         .None => match s.delivery_from {
             .Some(f) => match f.amount {
-                .Some(m) => cart.words.filled(lang, .DeliveryFrom, [("x", m.display.clone())]),
+                .Some(m) => from_said(lang, m, f.min_days, f.max_days),
                 .None => unpriced(lang, s.why),
             },
             .None => cart.words.word(lang, .DelivLater),

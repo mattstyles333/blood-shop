@@ -200,6 +200,10 @@ staff also change the shop's things; a manager and an owner also change settings
 webhooks, storefronts and markets. A session ends after 12 hours without use, after 30 days, on
 sign-out, or at once when the person is disabled. `staff add` also lets a locked-out owner back in.
 
+`GET /v1/admin/audit` answers who changed what: every admin write that succeeded, by the person or
+key, with the names of the fields sent and never their values. Filter by `actor`, `subject`, `since`
+and `until`.
+
 ## Stores and keys
 
 A secret key made with `--scopes` holds only those: add `manage` for one that changes settings,
