@@ -981,7 +981,9 @@ files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
   forms are emptied (`orders.note`, `cart_line.answers`, `order_line.configuration` and other order text are
   the caller's to blank; `unread` marks an order whose answer stayed whole because its configurator
   could not be read); `erase` empties
-  them and returns nothing. Call it before anything else in `me.delete` that a refusal should stop.
+  them and returns nothing. What a company's carts, quotes and orders hold is neither emptied nor
+  exported: it stays with the company. An `unread` order also raises the event
+  `order.private_data_unread`. Call it before anything else in `me.delete` that a refusal should stop.
 - `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
   `bloodshop purge` calls it.
 

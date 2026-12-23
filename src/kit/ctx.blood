@@ -105,6 +105,11 @@ pub service Ctx {
     fn room(bytes: u64) -> bool
     /// For `kit.within`.
     fn count(name: str, who: str, limit: u64, seconds: u64) -> bool
+    /// For `kit.spent`.
+    fn used(name: str, who: str) -> u64
+    /// How far this run of the handler has counted; `kit.tx` goes back there to run again.
+    fn place() -> u64
+    fn back_to(place: u64)
     /// `TOKEN_SECRET`, for `src/kit` only (a push hook refuses a call elsewhere). Never log it.
     fn token_secret() -> str
     /// For `kit.replay()`.
@@ -195,7 +200,6 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
         out
     }
     fn clear_busy() {
-        std.sync.Mutex.with<u64, ()>(cursor, |mut next: u64| { next = 0u64 })
         std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = false })
     }
     fn reset() {
@@ -317,6 +321,17 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
             log.push(kit.Counted { name: name.clone(), who: who.clone(), within })
         })
         within
+    }
+    fn used(name: str, who: str) -> u64 {
+        std.sync.Shared.with_mutex(counts, |mut table: Vec<kit.Window>| -> u64 { kit.used_in(mut table, name, who, now_ms) })
+    }
+    fn place() -> u64 {
+        let out: u64 = 0u64
+        std.sync.Mutex.with<u64, ()>(cursor, |mut next: u64| { out = next })
+        out
+    }
+    fn back_to(place: u64) {
+        std.sync.Mutex.with<u64, ()>(cursor, |mut next: u64| { next = place })
     }
     fn made(resource_id: str) {
         std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = resource_id.clone() })

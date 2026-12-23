@@ -244,14 +244,15 @@ priv fn answers_to_cart(store: str, order: str) needs { sql.Db } fails { sql.Err
         and a.owner_type = 'order_line' and a.owner_id = l.id and l.cart_line_id is not null".exec()?
 }
 
-/// Answers on the person's carts and quotes, and with `orders` those on their orders too.
+/// Answers on the person's own carts and quotes, and with `orders` those on their own orders too.
+/// A company's stay with the company.
 priv fn erase_answers(store: str, customer: str, orders: bool) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update private_answer a set value = null, purge_at = null where a.store_id = $store and (
             a.cart_line_id in (select l.id from cart_line l where l.store_id = $store and l.cart_id in (
-                select id from cart where store_id = $store and customer_id = $customer
-                union select cart_id from quote where store_id = $store and customer_id = $customer))
+                select id from cart where store_id = $store and customer_id = $customer and company_id is null
+                union select cart_id from quote where store_id = $store and customer_id = $customer and company_id is null))
             or ($orders and a.order_line_id in (select l.id from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
-                where l.store_id = $store and o.customer_id = $customer)))".exec()?
+                where l.store_id = $store and o.customer_id = $customer and o.company_id is null)))".exec()?
 }
 
 /// Takes the name the shopper gave a file, and its label, off the row, purged or not.
@@ -273,7 +274,7 @@ priv fn held_answers(store: str, customer: str) -> Vec<OnOrder> needs { sql.Db }
         join order_line l on l.store_id = a.store_id and l.id = a.order_line_id
         join orders o on o.store_id = l.store_id and o.id = l.order_id
         left join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
-        where a.store_id = $store and o.customer_id = $customer and a.value is not null".query_as<OnOrder>()?
+        where a.store_id = $store and o.customer_id = $customer and o.company_id is null and a.value is not null".query_as<OnOrder>()?
 }
 
 priv fn empty_answer(id: str) needs { sql.Db } fails { sql.Error } {
@@ -312,7 +313,7 @@ priv fn order_of_file(store: str, id: str) -> Option<str> needs { sql.Db } fails
 priv fn kept_orders(store: str, customer: str, days: i64) -> Vec<KeptOrder> needs { sql.Db } fails { sql.Error } {
     sql"select o.id as \"order\", to_char((coalesce(o.cancelled_at, o.completed_at) + make_interval(days => ${days}::int))
             at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as until, false as unread
-        from orders o where o.store_id = $store and o.customer_id = $customer and (
+        from orders o where o.store_id = $store and o.customer_id = $customer and o.company_id is null and (
             exists (select 1 from file f where f.store_id = $store and f.order_id = o.id and f.content is not null)
             or exists (select 1 from order_line l join private_answer a on a.store_id = l.store_id and a.order_line_id = l.id
                 where l.store_id = $store and l.order_id = o.id and a.value is not null))
@@ -477,14 +478,14 @@ priv fn owned_file(store: str, parent: str, id: str, zone: str) -> Option<FileIn
         for no key update".query_opt<FileInfo>()?
 }
 
-/// Every file of a customer, whichever cart, order or quote holds it.
+/// Every file of a customer's own carts, orders and quotes. What a company holds is the company's.
 priv fn customer_files(store: str, customer: str, zone: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
     sql"select f.id, f.purpose, f.filename, f.content_type, f.size, f.content is null as purged,
             case when $zone = '' then to_char(f.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(f.created_at, $zone) end as created_at
         from file f where f.store_id = $store and (
-            f.cart_id in (select id from cart where store_id = $store and customer_id = $customer
-                union select cart_id from quote where store_id = $store and customer_id = $customer)
-            or f.order_id in (select id from orders where store_id = $store and customer_id = $customer))
+            f.cart_id in (select id from cart where store_id = $store and customer_id = $customer and company_id is null
+                union select cart_id from quote where store_id = $store and customer_id = $customer and company_id is null)
+            or f.order_id in (select id from orders where store_id = $store and customer_id = $customer and company_id is null))
         order by f.id".query_as<FileInfo>()?
 }
 
@@ -492,10 +493,10 @@ priv fn customer_answers(store: str, customer: str) -> Vec<PrivateAnswer> needs 
     sql"select a.owner_id as line_id, a.field, coalesce(a.value, 'null'::jsonb)::text as value, a.value is null as purged
         from private_answer a where a.store_id = $store and (
             a.cart_line_id in (select l.id from cart_line l where l.store_id = $store and l.cart_id in (
-                select id from cart where store_id = $store and customer_id = $customer
-                union select cart_id from quote where store_id = $store and customer_id = $customer))
+                select id from cart where store_id = $store and customer_id = $customer and company_id is null
+                union select cart_id from quote where store_id = $store and customer_id = $customer and company_id is null))
             or a.order_line_id in (select l.id from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
-                where l.store_id = $store and o.customer_id = $customer))
+                where l.store_id = $store and o.customer_id = $customer and o.company_id is null))
         order by a.owner_id, a.field".query_as<PrivateAnswer>()?
 }
 
