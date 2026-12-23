@@ -132,6 +132,19 @@ The table needs a `store_id` column, and its constraints names.
   with the first `_` turned into `.` (`notes_list` is `notes.list`). The first doc line is the
   summary; a line ``- `name`: text`` describes that parameter.
 - A body over 1 MiB (or the operation's `max_body:`) answers 413.
+- A JSON number too large for 64-bit floating point (`1e400`) is refused anywhere in a body
+  (`src/kit/number.blood`).
+- A moment a client sends goes through `kit.moment_fault` (`src/kit/moment.blood`): RFC 3339 with
+  seconds and an offset, years 1900 to 9999, no leap second. Never `::timestamptz` a client's text
+  that has not passed it. `tools/hostile.mjs … --deep` puts odd values into every field of the
+  staff writes and reads the shop after each; give a new write and a new public page a line in
+  `tools/hostile_deep.mjs`.
+- A NUL (U+0000), which Postgres cannot store, is refused before your code runs
+  (`src/kit/nul.blood`): 404 in a path, 422 with the field's path in a query, form or JSON body.
+  Do not check for it in what a request says. Text you decode a second time (a cursor) is still
+  yours to check, and so are a multipart route's names and values: none exists yet, so nothing
+  reads them. `PK=… SK=… node tools/hostile.mjs <base URL>` sends one to every field of every
+  operation; run it on a throwaway database after adding routes.
 
 ## Tests
 
