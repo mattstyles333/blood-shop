@@ -18,6 +18,9 @@ pub enum Effect {
     Fetch(Request)
     /// Keep a value under the app's own prefix.
     Keep { key: str, value: str }
+    /// As `Keep`, for this tab and until it closes; it wins over a kept value of the same key.
+    Stash { key: str, value: str }
+    /// Drops the key from both.
     Forget(str)
     /// A `timer` message named `name` after `ms`. The same name again replaces the wait.
     Wait { name: str, ms: i64 }
@@ -30,7 +33,7 @@ pub enum Effect {
     Go(str)
     /// Focus the first element matching a selector in the app's root.
     Focus(str)
-    /// Open (or close) the popover matching a selector.
+    /// Open (or close) the popover or dialog matching a selector.
     Show { at: str, open: bool }
     /// Say a sentence aloud.
     Say(str)
@@ -40,22 +43,20 @@ pub enum Effect {
     Style(str)
     /// Call a payment adapter now, within the shopper's press; `data` is JSON.
     Pay { adapter: str, data: str }
+    /// The page's title.
+    Title(str)
+    /// GET with `headers` and save the answer as `name`. A `reply` follows with this `id`: `body`
+    /// is empty when saved, the reply's text when the status was not 2xx; status 0 when nothing came.
+    Download { id: str, url: str, headers: Vec<(str, str)> = [], name: str }
 }
 
 fn q(s: str) -> str { std.json.encode(s) }
 
 fn Effect.write(e: Effect) -> str {
     match e {
-        .Fetch(r) => {
-            let heads: str = ""
-            for i in 0u64..r.headers.len() {
-                let (name, value) = r.headers[i].clone()
-                if i > 0u64 { heads.push(",") }
-                heads.push("${q(name)}:${q(value)}")
-            }
-            "[\"fetch\",${q(r.id)},${q(r.method)},${q(r.url)},{$heads},${q(r.body)},${r.limit_ms}]"
-        },
+        .Fetch(r) => "[\"fetch\",${q(r.id)},${q(r.method)},${q(r.url)},${object(r.headers.clone())},${q(r.body)},${r.limit_ms}]",
         .Keep { key, value } => "[\"keep\",${q(key)},${q(value)}]",
+        .Stash { key, value } => "[\"stash\",${q(key)},${q(value)}]",
         .Forget(key) => "[\"keep\",${q(key)},null]",
         .Wait { name, ms } => "[\"wait\",${q(name)},$ms]",
         .Emit { name, detail } => "[\"emit\",${q(name)},${json_or_null(detail)}]",
@@ -68,7 +69,19 @@ fn Effect.write(e: Effect) -> str {
         .Tell(text) => "[\"tell\",${q(text)}]",
         .Style(css) => "[\"style\",${q(css)}]",
         .Pay { adapter, data } => "[\"pay\",${q(adapter)},${json_or_null(data)}]",
+        .Title(text) => "[\"title\",${q(text)}]",
+        .Download { id, url, headers, name } => "[\"download\",${q(id)},${q(url)},${object(headers.clone())},${q(name)}]",
     }
+}
+
+fn object(pairs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for i in 0u64..pairs.len() {
+        let (name, value) = pairs[i].clone()
+        if i > 0u64 { out.push(",") }
+        out.push("${q(name)}:${q(value)}")
+    }
+    "{$out}"
 }
 
 fn json_or_null(text: str) -> str { if text.is_empty() { "null" } else { text.clone() } }

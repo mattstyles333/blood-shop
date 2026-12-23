@@ -50,8 +50,11 @@ as it is now.
 | `start` | first | `start` (the config's), `url`, `lang`, `reloaded` (what `Reload` was given, else 0) |
 | `press` | a button, `[data-on]` or `#` link; with `outside`, a press on the page | `data`, `fields`, `name`, `value`, `href`, `key` (by keyboard) |
 | `submit` | a form in the root | the same, of the button that sent it |
+| `input` | each change to a field marked `data-live` (a search box); no `leave` follows | the same |
+| `change` | a select, checkbox or radio; no `leave` follows | the same and `checked` |
 | `leave` | a field that was typed in is left | the same |
-| `toggle` | a popover opened or closed | the same and `open` |
+| `toggle` | a popover opened or closed; a dialog closed (Escape, a `method="dialog"` form or `Show`) | the same and `open` |
+| `url` | the address's `#` changed (Back, a typed address, `Go("#…")`) | `url` |
 | `reply` | the answer to a `Fetch` | `id`, `status` (0: none), `body` |
 | `timer` | a `Wait` is over | `name` |
 | `online`, `offline`, `back` | the network; back from the back/forward cache | |
@@ -59,19 +62,42 @@ as it is now.
 | `call` | a public method | `name`, `args` |
 | `pay` | an adapter's answer | `name`, `result` |
 
+A `#` link is a `press`: answer `Go("#…")` and a `url` message follows.
+
 `data` holds every `data-*` of the element and of those around it, the nearest winning.
 
 ## Effects
 
-`web.Effect`: `Fetch`, `Keep`, `Forget`, `Wait`, `Emit`, `Expose`, `Reload`, `Go`, `Focus`, `Show`,
-`Say`, `Tell`, `Style`, `Pay`. They run in order after the new HTML is in place (`Style` before).
+They run in order after the new HTML is in place (`Style` before).
+
+| effect | does |
+|---|---|
+| `Fetch(Request)` | a request; answered by `reply` |
+| `Download { id, url, headers, name }` | GET, saved as `name`; answered by `reply`: `body` empty when saved, the text when the status is not 2xx, status 0 when nothing came |
+| `Keep { key, value }` | `localStorage` under the prefix; comes back in `kept` |
+| `Stash { key, value }` | the same in `sessionStorage`; wins over a kept value. For what must not outlive the tab, such as a secret key |
+| `Forget(key)` | drops it from both |
+| `Wait { name, ms }` | `timer` after `ms`; the same name replaces the wait |
+| `Emit { name, detail }` | an event to the page |
+| `Expose { name, value }` | a value the page reads with `get` |
+| `Reload(why)`, `Go(url)` | load again, or go |
+| `Title(text)` | `document.title` |
+| `Focus(selector)` | focus in the root |
+| `Show { at, open }` | a popover, a `<dialog>` (modal) or else `hidden` |
+| `Say(text)` | read aloud |
+| `Tell(text)` | `tabs` in the other tabs |
+| `Style(css)` | the app's stylesheet |
+| `Pay { adapter, data }` | a payment adapter, at once |
+
+Storage the browser refuses is held in memory for the page's life.
 
 ## Drawing
 
 Answer with `.Some(html)` to draw, `.None` to leave the page alone. Nodes are matched by `data-key`
 or `id`, else by tag, type and name: give a key to siblings that come and go. Focus, scroll, typed
 text and an open `<details>` stay. A field takes a new value when you draw another one than before;
-with `data-follow` it takes the drawn value whenever it is not focused (a number you may refuse);
+A select takes the drawn
+option, and a checkbox the drawn tick, at every draw. With `data-follow` a field takes the drawn value whenever it is not focused (a number you may refuse);
 to clear a field, change its `data-key`. Mark the element to focus when the focused one goes with
 `data-home`.
 
@@ -89,4 +115,4 @@ the app before the button is shown (`api.ready()`), or the first press comes too
 
 ## Limits
 
-`host.js` is at most 5,000 bytes brotli (`tools/budget.sh`).
+`host.js` is at most 5,000 bytes brotli, minified.
