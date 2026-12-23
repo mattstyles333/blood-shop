@@ -33,6 +33,9 @@ FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a63
 COPY --from=build /out/bloodshop /app/bloodshop
 COPY migrations /app/migrations
 COPY --chmod=755 deploy/shop.sh /app/shop
+# Big blocks go back to the system when freed. Without this glibc keeps an upload's buffers in
+# each worker's arena and the app passes its memory limit.
+ENV MALLOC_MMAP_THRESHOLD_=1048576
 ENV MIGRATIONS_DIR=/app/migrations
 # The server does not start without both engine files, each matching its hash.
 ENV ENGINE_REQUIRED=true

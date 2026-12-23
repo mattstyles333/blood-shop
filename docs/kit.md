@@ -190,6 +190,8 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.Ctx.currency()` | `Option<str>`: none until `need_market` or `need_currency` | |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, storefront, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
+| `kit.Ctx.client()` | `str`: whose request it is, for limits (below); may be empty | |
+| `kit.within(name, who, limit, seconds)` | `bool`: false once `who` did `name` `limit` times in the window; true for an empty `who` | |
 | `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
@@ -224,6 +226,26 @@ alone. A handler never reads it, or a token, from the request.
 Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
 a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
 ID, method, operation, status, time and store, never a path, header or body.
+
+### Limits per person or client
+
+`kit.Ctx.client()` is the address our own proxy names (an IPv6 one as its /64, only with
+`BEHIND_PROXY=1`; `unknown`, one shared client, when the proxy names no readable address). With a secret key it is instead the `Shopper-Address` the shop's server sends, and
+empty without one. With a publishable key that header is ignored. Never log or store it.
+
+```blood
+if !kit.within("auth.login", kit.Ctx.client(), 10u64, 600u64) {
+    fail kit.refuse("rate_limited", "Too many attempts. Try again later.")
+}
+```
+
+Every call counts. The window is fixed and opens with the first call. Counts are in one server's
+memory (two servers count apart); at most 8192 are kept, and the oldest is forgotten for a new one.
+`who` is a person or a client, never a store. A handler run again after a deadlock counts once.
+
+A limit counts per server: a restart empties it, and someone with many addresses (a /48 is 65536
+of them) can push counts out. So a limit that guards the guessing of codes is also kept in the
+database.
 
 ## Storefront, language, currency
 
@@ -652,6 +674,69 @@ validate, so check the value in `logic`.
   `size + 1` rows ordered by the cursor's key.
 - Tokens: `kit.new_token("sk")`, stored only as `kit.hash(token)`; signatures: `kit.hmac`.
 
+## Prices
+
+Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_market`,
+`kit.need_locale` and `kit.need_currency` first, then:
+
+```blood
+let ctx = price.context()?                       // this request: market, currency, company, time
+// A cart or order: its own company's lists and its own currency, both required.
+let ctx = price.cart_context(ctx, cart_company, kit.need_cart_currency(asked, cart.currency)?.code)
+let found: Vec<kit.Price> = price.rows(ctx, wanted)          // [price.Wanted { variant_id, quantity }], one query
+let cards: Vec<kit.Price> = price.products(ctx, product_ids) // each product's `from`, one query
+let none: kit.Price = price.hidden(ctx)                      // what a caller who may not see prices gets
+```
+
+`need_market` already sets the market's own currency, so a missing `need_currency` is not noticed:
+the caller's choice is then ignored. Call it in every operation that shows a price.
+
+Answers come in the order asked. `ctx.sees` false (the market's `price_access`) gives `sign_in`
+with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
+
+**Sort and filter a product list** by the same stored value `price.products` returns, through
+`price_listed(store, market, currency, company, sees, now)`. A product without a row is unpriced
+(or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
+order and filters cannot leak one. Never read `price_from` itself.
+
+Join it only to sort or filter a whole list (20,000 products: 70-100 ms here). For the prices of
+products you already have, call `price.products`; in your own SQL restrict with
+`product_id = any(array(...))`, which uses the index, not `in (select ...)`, which does not.
+
+```sql
+select p.id, f.status, f.amount from product p
+left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
+    on f.product_id = p.id
+where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
+order by f.amount nulls last, p.id
+```
+
+**Writing a product** (variants, limits or configurator): `price.lock(store_id)` first in the
+transaction, then write, then `price.changed(store_id, product_ids)`. The lock keeps two writers
+from deadlocking on each other's marks. After publishing a configurator or changing a market's
+currencies or rates: `price.settle(store_id)`.
+
+`changed` works out only the products it is given; `settle` every marked one. A product marked but
+not yet settled has no row, so it lists as unpriced. A price list `PUT` settles everything it moved
+before it answers, holding the store's price lock: a `PUT` of 20,000 prices took 20 s here (2 s for
+the same body again), and other price writes of that store answer 503 after `LOCK_TIMEOUT_MS`
+meanwhile. What nobody settled (a currency rate, rows written outside `price`) the `settle_prices`
+job does, 100 products to a transaction; with 50 company lists that each price 20,000
+products (4 million rows) the job needed 12 minutes.
+A product that cannot be worked out keeps no row, is logged, listed in
+`GET /v1/admin/price_problems` and tried again ten minutes later.
+
+`price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
+
+**Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
+before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The
+product's own price is `price.key_price(found)`, and the `attributes` of its facts are
+`price_attributes(product.attributes, variant.attributes)` (SQL), which the stored `from` of a
+configurable product also uses.
+
+**No rate, no conversion:** an amount written in the market's currency is never shown in another
+one without that currency's rate; it is left unpriced.
+
 ## Texts in other languages
 
 Every text a shopper reads goes through one overlay (contract section 14). Read the rows in the
@@ -824,6 +909,91 @@ webhook's retries would fail the same way for ever. What these functions do in i
 - A body over eight times the limit is refused by the transport, in plain text.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
+
+## Files and private answers
+
+Prescriptions and photos of faces are medical data. Never put a private answer or a file's content
+in a reply, a log, an error, an event or a list. Call `src/files/`; do not query its tables.
+
+All of these work inside the caller's transaction (a POST already has one).
+
+Those a shopper or staff reach through you check the caller themselves: a secret key with `write`,
+or whoever `kit.need_open` lets in; for a company's cart a member of that company, and a `viewer`
+changes nothing. They need `{ sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio }` and fail
+`{ http.Answered }`.
+
+```blood
+files.put_answers(line: files.Line, answers: Vec<files.Answer>)   // upsert by field
+files.clear_answers(line: files.Line)                             // before a new set
+files.read_answers(line: files.Line) -> Vec<files.Answer>         // to evaluate, never to return
+files.attached(parent: files.Parent) -> Vec<files.FileInfo>       // for engine `facts.files`
+files.copy_to_quote(from_cart: str, to_cart_id: str, lines: Vec<(str, str)>) -> Vec<(str, str)>
+files.erase_customer(customer: str) -> Vec<files.KeptOrder>      // `me.delete`: {order, until, unread}
+files.export_customer(customer: str, staff_key: str) -> files.CustomerData   // `me.export`
+```
+
+These do not check the caller, and need `{ sql.Db }`:
+
+```blood
+files.to_order(store: str, cart_id: str, order_id: str)   // fails { sql.Error, files.MoveRefused }
+files.to_cart(store: str, order_id: str) -> bool          // fails { sql.Error }
+files.purge_due(limit: u64) -> files.Purged               // fails { sql.Error }
+files.swap_ids(json: str, pairs: Vec<(str, str)>) -> str  // pure
+files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
+```
+
+`Line` is `Cart(line_id)` or `Order(line_id)`; `Parent` is `Cart(id)` or `Order(id)`;
+`Answer { field: str, value: kit.Json }`.
+
+- `put_answers` does not check that a file ID in a value is one of `attached`; the engine does.
+  `put_answers` and `clear_answers` answer 409 for a cart that is not open and for a cancelled
+  order.
+- `attached` leaves purged files out: a purged answer is no answer, so the cart shows the question
+  open again.
+- Deleting a cart line or cart deletes its private rows.
+- `to_order`: checkout, quote accept, late payment. Call it **after** the order lines are
+  inserted, **each with its `cart_line_id`**. Private answers follow that ID; only files that an
+  answer on those lines names go to the order, the rest stay with the cart and its clock. It fails
+  with `MoveRefused { reason }`, having moved nothing: `NotThisCart`; `Purged` (a file or answer it
+  would take has expired: the shopper gives it again); `LeftBehind` (a line with a private answer, or
+  that names a file, has no order line). Turn it into the reply with `catch { files.MoveRefused { reason } => fail
+  files.move_answer(files.MoveRefused { reason }), ... }` so the transaction rolls back.
+  Take the cart out of `open` in the same transaction, or a waiting write lands on the cart line.
+- `to_cart`: reopen and expiry. Set the order `cancelled` **first**: false, with nothing moved,
+  otherwise. Gives answers and files back and restarts the cart's clock. Restart `expires_at` in
+  the same transaction.
+- A move replaces what the target line already holds for the same field.
+- `copy_to_quote`: the quote cart must be `quoted`, of the same customer and company, and its
+  `quote` row must already name `from_cart` as `source_cart_id`. `lines` pairs old and new cart
+  line IDs, inserted before the call. It copies the files those lines' answers name, returns old
+  and new file IDs (rewrite the new lines' `cart_line.answers` with `swap_ids`), answers 409 when
+  one has expired or the quotes of this cart would hold more than `uploads.mb_per_cart`, and 429
+  over the store's hourly bytes.
+- `erase_customer` and `export_customer` cover the person's carts, orders and quotes. The customer
+  themself, or a secret key (`write` to erase, `private` to export). For a staff export pass the
+  request's API key text: the read is recorded first, in the same transaction. Each exported file
+  has `url` (`/v1/me/files/{id}`, or the admin address in a staff export), `null` once purged.
+- `erase_customer` refuses with 409 `open_orders` while an order of theirs is neither completed nor
+  cancelled, staff too. It empties what is on carts and quotes and every file never given as an
+  answer. On finished orders it follows the store setting `private_on_delete`: `keep` (default)
+  leaves the answers and the files given, and returns each such order with `until`. What stays is
+  anonymous: a file is renamed `file.<ext>` with purpose `file`, and text steps and text fields of
+  forms are emptied (`orders.note`, `cart_line.answers`, `order_line.configuration` and other order text are
+  the caller's to blank; `unread` marks an order whose answer stayed whole because its configurator
+  could not be read); `erase` empties
+  them and returns nothing. Call it before anything else in `me.delete` that a refusal should stop.
+- `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
+  `bloodshop purge` calls it.
+
+A repeated copy of bytes: each quote request stores its files again. Sharing them would need the
+bytes in their own table, counted by the rows that point at them, and a purge that empties them
+only when the last of those is due.
+
+The purge clock: a cart's data 30 days after the cart's or the row's last write (`cart.updated_at`:
+touch the cart when you change its lines), or as soon as the cart expires; a quote cart's, 30 days
+after the later of `quote.ended_at` and the cart's last write, never while `requested` or
+`offered`; an order's `private_retention_days` (store setting, 730) after `cancelled_at` or
+`completed_at`.
 
 ## Companies
 

@@ -1,0 +1,171 @@
+/// The files being sent. A reply is held whole until its reader has taken it, so downloads have
+/// budgets of their own, and are sent in pieces so that the server knows when each one is over.
+namespace kit
+
+/// Downloads under way by shoppers, and apart from them by staff. Two full files each.
+pub const DOWNLOAD_BUDGET: u64 = 33554432u64
+
+/// Downloads one client address, or one signed-in shopper, may have under way.
+pub const DOWNLOADS_PER_CLIENT: u64 = 2u64
+
+/// And their bytes: half of a budget, so that one client never fills it.
+pub const DOWNLOAD_PER_CLIENT: u64 = 16777216u64
+
+/// A reader that has not taken the whole file by now is cut off.
+pub const DOWNLOAD_MS: u64 = 300000u64
+
+/// What one piece holds.
+pub const PIECE: u64 = 65536u64
+
+/// One download, from its request head to the last byte. Until `loaded` it belongs to the worker
+/// that reads the file, which alone lets go of it; after that to the front, which sends it.
+pub struct Sending {
+    pub request: u64,
+    /// The connection's slot.
+    pub slot: u32,
+    pub staff: bool,
+    pub client: str,
+    /// The signed-in shopper, known once their session is checked.
+    pub person: str = "",
+    pub until_ms: u64,
+    /// The file's size, 0 until its reader is checked.
+    pub bytes: u64 = 0u64,
+    pub loaded: bool = false,
+    /// The connection closed.
+    pub gone: bool = false,
+    pub data: Vec<u8> = [],
+    pub sent: u64 = 0u64,
+}
+
+/// Forgets what no worker holds and `over` says is over.
+priv fn drop_free(mut held: Vec<Sending>, over: |Sending| -> bool from { over }) {
+    let i: u64 = 0u64
+    while i < held.len() {
+        if (held[i].loaded || held[i].bytes == 0u64) && over(held[i]) {
+            try { let _ = held.remove(i)? } catch { _ => () }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// A request for a file has arrived. Nothing is counted yet: no key has been checked.
+pub fn expect_download(mut held: Vec<Sending>, move new: Sending, now_ms: u64) {
+    drop_free(mut held, |s: Sending| -> bool { s.until_ms <= now_ms })
+    held.push(move new)
+}
+
+/// Counts a file of `bytes` for this request, or refuses: its connection is gone, its address or
+/// its `person` (a signed-in shopper, else empty) has enough under way, or the budget of its kind
+/// is full.
+pub fn reserve(mut held: Vec<Sending>, request: u64, bytes: u64, person: str, now_ms: u64) -> bool {
+    drop_free(mut held, |s: Sending| -> bool { s.until_ms <= now_ms })
+    let at: Option<u64> = .None
+    for i in 0u64..held.len() {
+        if held[i].request == request { at = .Some(i) }
+    }
+    let .Some(mine) = at else { return false }
+    if held[mine].gone { return false }
+    let sum: u64 = 0u64
+    let theirs: u64 = 0u64
+    let their_bytes: u64 = 0u64
+    let own: u64 = 0u64
+    let own_bytes: u64 = 0u64
+    for i in 0u64..held.len() {
+        if i == mine || held[i].bytes == 0u64 { continue }
+        if held[i].staff == held[mine].staff { sum += held[i].bytes }
+        if held[i].client == held[mine].client {
+            theirs += 1u64
+            their_bytes += held[i].bytes
+        }
+        if held[i].person == person {
+            own += 1u64
+            own_bytes += held[i].bytes
+        }
+    }
+    let crowded = held[mine].client.len() > 0u64 && (theirs >= DOWNLOADS_PER_CLIENT || their_bytes + bytes > DOWNLOAD_PER_CLIENT)
+    let greedy = person.len() > 0u64 && (own >= DOWNLOADS_PER_CLIENT || own_bytes + bytes > DOWNLOAD_PER_CLIENT)
+    if crowded || greedy || sum + bytes > DOWNLOAD_BUDGET { return false }
+    held[mine].person = person.clone()
+    held[mine].bytes = bytes
+    true
+}
+
+/// Holds the loaded file for sending. False when nobody is there to take it.
+pub fn load(mut held: Vec<Sending>, request: u64, move data: Vec<u8>) -> bool {
+    for i in 0u64..held.len() {
+        if held[i].request == request && !held[i].gone {
+            held[i].bytes = data.len()
+            held[i].data = move data
+            held[i].loaded = true
+            return true
+        }
+    }
+    false
+}
+
+/// The connection closed: what the front holds goes, what a worker holds stays until it is done.
+pub fn hang_up(mut held: Vec<Sending>, request: u64) {
+    for i in 0u64..held.len() {
+        if held[i].request == request { held[i].gone = true }
+    }
+    drop_free(mut held, |s: Sending| -> bool { s.gone && (s.loaded || s.bytes == 0u64) })
+}
+
+/// A new request on `slot`: whatever that slot had before is over.
+pub fn forget_download(mut held: Vec<Sending>, slot: u32) {
+    drop_free(mut held, |s: Sending| -> bool { s.slot == slot })
+}
+
+/// What to do after a piece.
+pub enum Piece {
+    More
+    Done
+    /// Over its time, or never held: cut the connection.
+    Gone
+}
+
+/// Appends the next piece of a download to `out`.
+pub fn next_piece(mut held: Vec<Sending>, request: u64, now_ms: u64, mut out: std.bytes.Bytes) -> Piece {
+    for i in 0u64..held.len() {
+        if held[i].request != request { continue }
+        if held[i].until_ms <= now_ms {
+            finish(mut held, request)
+            return Piece.Gone
+        }
+        let from: u64 = held[i].sent
+        let size: u64 = held[i].data.len()
+        let to: u64 = if size - from > PIECE { from + PIECE } else { size }
+        out.push_bytes(held[i].data.view_of()[from..to])
+        held[i].sent = to
+        return if to == size { Piece.Done } else { Piece.More }
+    }
+    Piece.Gone
+}
+
+/// Whether this request was given room, so its file may have been read.
+pub fn had_room(held: Vec<Sending>, request: u64) -> bool {
+    for i in 0u64..held.len() {
+        if held[i].request == request { return held[i].bytes > 0u64 }
+    }
+    false
+}
+
+/// The download is over: the last piece went, or its worker answered without a file.
+pub fn finish(mut held: Vec<Sending>, request: u64) {
+    let i: u64 = 0u64
+    while i < held.len() {
+        if held[i].request == request {
+            try { let _ = held.remove(i)? } catch { _ => () }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// The server's downloads, shared by the front and the workers.
+pub fn new_sending() -> std.sync.Shared<std.sync.Mutex<Vec<Sending>>> { std.sync.Shared.new_mutex(Vec.new()) }
+
+pub fn close_sending(move sending: std.sync.Shared<std.sync.Mutex<Vec<Sending>>>) {
+    std.sync.Shared.release_mutex(move sending)
+}

@@ -715,10 +715,8 @@ them being changed where no foreign key names them.
 A discount limited to one storefront can still be recorded in `discount_use` for an order of
 another: the server refuses that.
 
-Search: ranking reads every match, so a word in half of 50,000 products takes tens of
-milliseconds. The server ranks up to 10,000 matches; above that it
-takes those with the highest `product.rank` first. With half of 50,000 products matching, ranking
-all 25,000 took 38 ms; picking 10,000 by `product.rank` through a join first took 112 ms.
+Search: `products.list` ranks every match, with no cap, so an exact title is always first. The cost
+grows with the number of matches: a word in half of 50,000 products takes tens of milliseconds.
 
 A `store_credit` payment of 0 can never commit (its spend would have no amount), so the server
 skips it.

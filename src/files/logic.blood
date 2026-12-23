@@ -1,0 +1,271 @@
+/// Rules of files and private answers: values in, values out.
+namespace files
+
+/// The largest upload, and `max_body` of `files.create`.
+pub const MAX_FILE: u64 = 15728640u64
+
+priv const MIB: i64 = 1048576
+
+pub fn mb_bytes(mb: i64) -> i64 { mb * MIB }
+priv const DAY: i64 = 86400
+/// Days cart answers and files stay after the last cart write, and a quote's after it ends.
+priv const CART_DAYS: i64 = 30
+
+priv fn at_is(bytes: [u8], at: u64, want: str) -> bool {
+    let w: [u8] = want
+    if at + w.len > bytes.len { return false }
+    for i in 0u64..w.len {
+        if bytes[at + i] != w[i] { return false }
+    }
+    true
+}
+
+priv fn heic_brand(bytes: [u8], at: u64) -> bool {
+    at_is(bytes, at, "heic") || at_is(bytes, at, "heix") || at_is(bytes, at, "hevc") || at_is(bytes, at, "hevx")
+        || at_is(bytes, at, "heim") || at_is(bytes, at, "heis")
+}
+
+/// The `ftyp` box of a HEIF file: a HEVC brand as the major one, or among the compatible ones of
+/// the generic `mif1` and `msf1` (which AVIF also uses).
+priv fn is_heic(bytes: [u8]) -> bool {
+    if bytes.len < 12u64 || !at_is(bytes, 4u64, "ftyp") { return false }
+    if heic_brand(bytes, 8u64) { return true }
+    if !at_is(bytes, 8u64, "mif1") && !at_is(bytes, 8u64, "msf1") { return false }
+    let size: u64 = (bytes[0u64].to_u64() << 24u64) | (bytes[1u64].to_u64() << 16u64) | (bytes[2u64].to_u64() << 8u64) | bytes[3u64].to_u64()
+    let end: u64 = if size < bytes.len { size } else { bytes.len }
+    let end: u64 = if end < 256u64 { end } else { 256u64 }
+    let at: u64 = 16u64
+    while at + 4u64 <= end {
+        if heic_brand(bytes, at) { return true }
+        at += 4u64
+    }
+    false
+}
+
+/// The type of a file from its first bytes, never from its name: only these are taken.
+pub fn sniff(bytes: [u8]) -> Option<str> {
+    if bytes.len >= 4u64 && bytes[0u64] == 0xFFu8 && bytes[1u64] == 0xD8u8 && bytes[2u64] == 0xFFu8 { return .Some("image/jpeg") }
+    if bytes.len >= 8u64 && bytes[0u64] == 0x89u8 && at_is(bytes, 1u64, "PNG\r\n") && bytes[6u64] == 0x1Au8 && bytes[7u64] == 0x0Au8 {
+        return .Some("image/png")
+    }
+    if at_is(bytes, 0u64, "RIFF") && at_is(bytes, 8u64, "WEBP") { return .Some("image/webp") }
+    if at_is(bytes, 0u64, "%PDF-") { return .Some("application/pdf") }
+    if is_heic(bytes) { return .Some("image/heic") }
+    .None
+}
+
+priv fn extension(content_type: str) -> str {
+    match content_type {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/heic" => "heic",
+        "application/pdf" => "pdf",
+        _ => "bin",
+    }
+}
+
+priv fn name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+}
+
+/// The name a file kept after its person was erased goes by: only its type is left.
+pub fn neutral_name(content_type: str) -> str {
+    let ext: str = extension(content_type)
+    "file.$ext"
+}
+
+/// What of a private answer on a finished order stays once its person is erased.
+pub enum Stays {
+    All
+    /// Kept whole because the configurator version or the step cannot be read: a person looks.
+    Unread
+    Nothing
+    /// Of a form, these fields.
+    Fields(Vec<str>)
+}
+
+/// The prescription's own values stay: choices, numbers and file ids. Free text can hold a name,
+/// so a text step and the text fields of a form are emptied. A step the document does not have is
+/// kept whole: emptying cannot be undone.
+pub fn stays(doc: Option<engine.configure.Doc>, step: str) -> Stays {
+    let .Some(d) = doc else { return Stays.Unread }
+    for s in d.steps {
+        if s.id != step { continue }
+        if s.kind == .Text { return Stays.Nothing }
+        if s.kind != .Form { return Stays.All }
+        let fields: Vec<str> = ["defer"]
+        for f in s.fields {
+            if f.kind != .Text { fields.push(f.id.clone()) }
+        }
+        return Stays.Fields(move fields)
+    }
+    Stays.Unread
+}
+
+/// A name safe in a header and on any disk: the last part of what was sent, up to 80 of
+/// A-Z a-z 0-9 - _ (others become `_`), with the extension of the sniffed type.
+pub fn safe_name(sent: str, content_type: str) -> str {
+    let bytes: [u8] = sent
+    let start: u64 = 0u64
+    for i in 0u64..bytes.len {
+        if bytes[i] == '/' || bytes[i] == '\\' { start = i + 1u64 }
+    }
+    let end: u64 = bytes.len
+    let i: u64 = bytes.len
+    while i > start + 1u64 {
+        i -= 1u64
+        if bytes[i] == '.' {
+            end = i
+            break
+        }
+    }
+    let out: Vec<u8> = []
+    for at in start..end {
+        if out.len() >= 80u64 { break }
+        out.push(if name_byte(bytes[at]) { bytes[at] } else { '_' })
+    }
+    let stem: str = std.bytes.to_str(out.view_of()) ?? ""
+    let stem: str = if stem.len() == 0u64 { "file" } else { stem }
+    "$stem.${extension(content_type)}"
+}
+
+/// Whether `text` could be a row ID with this prefix. Anything else is not looked up.
+pub fn id_like(text: str, prefix: str) -> bool {
+    let bytes: [u8] = text
+    if !text.starts_with(prefix) || bytes.len > 64u64 || bytes.len <= prefix.len() { return false }
+    for i in 0u64..bytes.len {
+        if !name_byte(bytes[i]) { return false }
+    }
+    true
+}
+
+/// `purpose` names what the file is for, usually a configurator step.
+priv fn purpose_ok(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len == 0u64 || bytes.len > 64u64 { return false }
+    for i in 0u64..bytes.len {
+        if !name_byte(bytes[i]) && bytes[i] != '.' { return false }
+    }
+    true
+}
+
+/// Every refused part of an upload, before its bytes are kept.
+pub fn upload_faults(cart: Option<str>, order: Option<str>, purpose: str, bytes: [u8]) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    match (cart, order) {
+        (.None, .None) => faults.push(kit.field_error("cart", "required", "Send cart or order.")),
+        (.Some(_), .Some(_)) => faults.push(kit.field_error("order", "invalid", "Send cart or order, not both.")),
+        _ => (),
+    }
+    if !purpose_ok(purpose) {
+        faults.push(kit.field_error("purpose", "invalid", "Use up to 64 of A-Z, a-z, 0-9, -, _ and ."))
+    }
+    if bytes.len == 0u64 {
+        faults.push(kit.field_error("body", "required", "Send the file as the body."))
+    } else if sniff(bytes) == .None {
+        faults.push(kit.field_error("body", "file_type", "Send a JPEG, PNG, WebP, HEIC or PDF file."))
+    }
+    faults
+}
+
+/// What one upload is counted against. The counts are of the last hour, without this file.
+pub struct Usage {
+    pub owner_files: i64,
+    pub owner_bytes: i64,
+    pub store_bytes: i64,
+    /// Bytes the cart or order holds now.
+    pub held_bytes: i64,
+}
+
+/// Which limit an upload of `size` bytes would pass.
+@derive(std.Eq)
+pub enum Limit {
+    Within,
+    /// The cart's or order's own.
+    Owner,
+    /// The whole store's.
+    Store,
+    /// All the bytes the cart or order holds, however old.
+    Total,
+}
+
+pub fn over_limit(used: Usage, size: i64, files_per_owner: i64, mb_per_owner: i64, mb_per_store: i64, mb_held: i64) -> Limit {
+    if used.held_bytes + size > mb_held * MIB { return Limit.Total }
+    if used.owner_files >= files_per_owner || used.owner_bytes + size > mb_per_owner * MIB { return Limit.Owner }
+    if used.store_bytes + size > mb_per_store * MIB { return Limit.Store }
+    Limit.Within
+}
+
+/// What the clock of a cart's answers and files reads. Times are seconds since 1970.
+pub struct CartClock {
+    pub status: str,
+    pub updated: i64,
+    pub expires: i64,
+    /// The quote this cart is the locked copy of: its status, and when it was declined or expired.
+    pub quote: Option<(str, i64)> = .None,
+}
+
+/// When a cart's row, made at `created`, is due. None: not while things stand as they are.
+pub fn cart_due(cart: CartClock, created: i64, now: i64) -> Option<i64> {
+    if cart.quote is .Some((status, ended)) {
+        if status == "requested" || status == "offered" { return .None }
+        // A reopened quote writes the cart again: the later of the two counts.
+        let last: i64 = if cart.updated > ended { cart.updated } else { ended }
+        return .Some(last + CART_DAYS * DAY)
+    }
+    if cart.status == "expired" || (cart.status == "open" && cart.expires <= now) { return .Some(now) }
+    let written: i64 = if cart.updated > created { cart.updated } else { created }
+    let due: i64 = written + CART_DAYS * DAY
+    if cart.status == "open" && cart.expires < due { return .Some(cart.expires) }
+    .Some(due)
+}
+
+/// When an order's row is due: `retention_days` after it was completed or cancelled.
+pub fn order_due(status: str, ended: i64, retention_days: i64) -> Option<i64> {
+    if status != "completed" && status != "cancelled" { return .None }
+    .Some(ended + retention_days * DAY)
+}
+
+/// What to do with a row the runner claimed.
+@derive(std.Eq)
+pub enum Verdict {
+    Purge,
+    /// Look again at this time: never more than a day away, as carts and orders move on.
+    Later(i64),
+}
+
+pub fn verdict(due: Option<i64>, now: i64) -> Verdict {
+    let tomorrow: i64 = now + DAY
+    let .Some(at) = due else { return Verdict.Later(tomorrow) }
+    if at <= now { return Verdict.Purge }
+    Verdict.Later(if at < tomorrow { at } else { tomorrow })
+}
+
+/// Why `files.to_order` moved nothing.
+@derive(std.Eq)
+pub enum Refusal {
+    /// The order is not this store's order of this cart.
+    NotThisCart,
+    /// A file or answer the order would take has been purged or taken back.
+    Purged,
+    /// An answer would stay on the cart: its line has no order line made from it (yet).
+    LeftBehind,
+}
+
+/// `strangers` are cart lines holding an answer that no order line was made from.
+pub fn move_refusal(of_this_cart: bool, purged: i64, strangers: i64) -> Option<Refusal> {
+    if !of_this_cart { return .Some(Refusal.NotThisCart) }
+    if purged > 0 { return .Some(Refusal.Purged) }
+    if strangers > 0 { return .Some(Refusal.LeftBehind) }
+    .None
+}
+
+/// Stored JSON with each old file ID, as a whole string, replaced by its copy's.
+pub fn swap_ids(json: str, pairs: Vec<(str, str)>) -> str {
+    let out: str = json.clone()
+    for (old, new) in pairs {
+        out = out.replace("\"$old\"", "\"$new\"")
+    }
+    out
+}

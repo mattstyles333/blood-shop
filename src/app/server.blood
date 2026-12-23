@@ -15,9 +15,36 @@ priv fn request_id(meta: http.RequestMeta) -> str { "req_${meta.start_ns}_${meta
 /// Finishes a response. `cors` is set on storefront routes only: a browser on any origin may
 /// call them, and never an admin route.
 priv fn answer(move res: http.Response, id: str, cors: bool) -> http.Outcome {
+    http.Outcome.Reply(finished(move res, id, cors))
+}
+
+priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response {
     let out = kit.finish_problem(move res, id).with_header("X-Request-Id", id)
-    if !cors { return http.Outcome.Reply(move out) }
-    http.Outcome.Reply(out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After"))
+    if !cors { return move out }
+    out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After")
+}
+
+/// A request is received whole within this long, however slowly it drips.
+priv const REQUEST_MS: u64 = 180000u64
+/// And never pauses longer than this.
+priv const SILENCE_MS: u64 = 30000u64
+priv const CONNECTIONS: u64 = 1024u64
+/// What the transport reads over a large route's limit, so the refusal is still JSON.
+priv const BODY_SLACK: u64 = 65536u64
+
+/// The most the transport reads of a route's body. A declared length over `limit` is refused from
+/// the head; this bounds what has no length.
+priv fn transport_cap(limit: u64) -> u64 {
+    if limit > 4194304u64 { limit + BODY_SLACK } else { limit * 2u64 }
+}
+
+/// The value of one query parameter. IDs need no decoding.
+priv fn query_value(query: str, name: str) -> Option<str> {
+    let head = "$name="
+    for pair in query.split("&") {
+        if pair.starts_with(head) { return .Some(pair.replace(head, "")) }
+    }
+    .None
 }
 
 priv fn method_name(method: http.Method) -> str {
@@ -47,7 +74,7 @@ priv fn json_response(status: u16, move text: str) -> http.Response {
 /// Collects the routes of every domain. Opens no database connection.
 pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
     let w = kit.Walk {}
-    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, "") } { domains(mut w) }
+    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } { domains(mut w) }
     if w.faults.len() > 0u64 { fail Stop { code: 1u8, message: w.faults[0u64].clone() } }
     w.routes
 }
@@ -226,7 +253,7 @@ priv fn sent_header(req: http.Request, name: str) -> Option<str> {
 
 /// One request against its own database connections: who is calling, whether they may, whether
 /// the body fits, then the handler.
-priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     try {
         let session: str = sent_header(req, "customer-token") ?? ""
         let api_key: str = ""
@@ -265,6 +292,8 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
                 return Done { res: move refused, store }
             }
         }
+        let client = kit.client_of(who.kind == kit.Kind.Secret, req.header("shopper-address") ?? "", req.header("x-forwarded-for") ?? "", behind_proxy)
+        let now_ms: u64 = std.sys.Clock.now() / 1000000u64
         let held = kit.Held {
             cart: req.header("cart-token") ?? "",
             order: req.header("order-token") ?? "",
@@ -276,6 +305,20 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
                 let p = kit.problem("invalid_input", "The Idempotency-Key cannot be used.")
                 p.fields.push(kit.field_error("Idempotency-Key", "invalid", why))
                 return Done { res: kit.problem_response(p), store }
+            }
+            // The key's hash covers the whole body: not before the token of an upload is checked.
+            if plan.operation == "files.create" {
+                let query: str = std.bytes.to_str(req.query()) ?? ""
+                let seen = kit.Held { cart: held.cart.clone(), order: held.order.clone() }
+                let refused: Option<http.Response> = provide { kit.Request(who.clone(), seen, secret.clone(), client.clone(), now_ms, std.sync.Shared.share(counts), 0u64, kit.new_sending()) } {
+                    try {
+                        files.may_upload(query_value(query, "cart"), query_value(query, "order"))?
+                        .None
+                    } catch {
+                        http.Answered { answer } => .Some(move answer),
+                    }
+                }
+                if refused is .Some(res) { return Done { res: move res, store } }
             }
             held.key = kit.hash(key)?
             let path: str = std.bytes.to_str(req.path()) ?? ""
@@ -301,7 +344,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let w = kit.Walk { req: .Some(move owned), service: plan.service, base: plan.base }
-        provide { kit.Request(who, held, secret.clone()) } {
+        provide { kit.Request(who, held, secret.clone(), client, now_ms, std.sync.Shared.share(counts), request, std.sync.Shared.share(sending)) } {
             if plan.wrapped {
                 in_transaction(mut w, plan.read_only)
             } else {
@@ -317,16 +360,50 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str) -> Don
         }
         Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store }
     } catch {
-        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "") } { kit.db_error(e).answer }, store: "" },
+        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } { kit.db_error(e).answer }, store: "" },
     }
 }
 
+priv fn is_download(operation: str) -> bool { operation == "files.get" || operation == "me.file" }
+
+/// The head of a reply that is sent in pieces.
+priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead {
+    let headers: http.ClientHeaders = http.ClientHeaders.new()
+    let bytes: [u8] = lines
+    let from: u64 = 0u64
+    let colon: u64 = 0u64
+    for i in 0u64..bytes.len {
+        if bytes[i] == 58u8 && colon == 0u64 { colon = i }
+        if bytes[i] == 10u8 {
+            if colon > from && i > colon + 2u64 {
+                let name: str = std.bytes.to_str(bytes[from..colon]) ?? ""
+                let value: str = std.bytes.to_str(bytes[(colon + 2u64)..(i - 1u64)]) ?? ""
+                try { headers.set(name, value)? } catch { _ => () }
+            }
+            from = i + 1u64
+            colon = 0u64
+        }
+    }
+    try { headers.set("Content-Type", content_type)? } catch { _ => () }
+    http.ResponseHead { status, headers }
+}
+
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     defer close_slots(move slots)
+    defer kit.close_counts(move counts)
+    defer close_bodies(move bodies)
+    defer kit.close_sending(move sending)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let started = std.sys.Clock.now()
+        // Let go once the handler and its copies of the body are done.
+        defer std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| { let_go(mut held, meta.request_id) })
+        // A download this worker does not hand to the front is given back, however it ends.
+        let handed = false
+        defer {
+            if !handed { std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.finish(mut list, meta.request_id) }) }
+        }
         let id = request_id(meta)
         let method = method_name(req.head.method)
         // The route after the last operation is `/readyz`.
@@ -340,27 +417,48 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str): http.Wor
         }
         let slot = take_slot(slots)
         defer give_slot(slots, slot)
+        // Asked before the handler takes the body.
+        let big_body = req.body_bytes().len > BIG
         let done: Done = if !ready_slot(slots, slot) {
             Done { res: unavailable(), store: "" }
         } else {
             provide { sql.pg.Pooled(slots.pools[slot]) } {
-                if at < plans.len() { dispatch(plans[at], mut req, secret, id) } else { Done { res: ready(), store: "" } }
+                if at < plans.len() { dispatch(plans[at], mut req, secret, id, behind_proxy, counts, meta.request_id, sending) } else { Done { res: ready(), store: "" } }
             }
         }
         let Done { res, store } = move done
+        // An upload, or a file that may have been read, whatever the answer came to.
+        let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
+        if big_body || read { recycle_slot(slots, slot) }
+        let res = if operation == "orders.private_answers" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
+        if !is_download(operation) { return answer(move res, id, cors) }
+        if res.status == 200u16 && res.body is http.Body.Bytes(_) {
+            let http.Response { status, content_type, headers, body } = finished(move res, id, cors)
+            let data: Vec<u8> = match move body {
+                http.Body.Bytes(data) => move data,
+                _ => [],
+            }
+            let held: bool = std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.load(mut list, meta.request_id, move data) })
+            if !held { return http.Outcome.Abort }
+            handed = true
+            return http.Outcome.Pull { head: head_of(status, content_type, headers), flight: http.FlightId.new() }
+        }
         answer(move res, id, cors)
     }
 }
 
 /// Runs on the reactor: routing, and the answers that need no database.
-priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+    defer close_bodies(move bodies)
+    defer kit.close_sending(move sending)
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let i: u32 = 0u32
         for route in routes {
-            // The transport's own refusal is plain text, so the real limit is checked in the
-            // worker and the transport only stops what is far past it.
-            b.add_with_plan(route.ep.method, route.ep.path, i, http.BodyPlan.Worker { max_bytes: .Some((route.ep.max_body ?? kit.MAX_BODY) * 8u64) })?
+            // The transport's own refusal is plain text, so the real limit is checked from the
+            // head and the transport only stops what is past it.
+            b.add_with_plan(route.ep.method, route.ep.path, i, http.BodyPlan.Worker { max_bytes: .Some(transport_cap(route.ep.max_body ?? kit.MAX_BODY)) })?
             i += 1u32
         }
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
@@ -375,6 +473,72 @@ priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.s
         }
     }
 
+    /// Everything that can be refused is refused here, before a byte of the body is kept.
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        // First, for every request: its slot's last request is over, whole or not.
+        std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| { forget_slot(mut held, meta.conn_id.slot) })
+        let at = meta.route_id.to_u64()
+        std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.forget_download(mut list, meta.conn_id.slot) })
+        let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
+        if meta.match_status == 200u16 && at < routes.len() && is_download(routes[at].operation) {
+            // A download takes no body, so it goes to a worker at once: none hangs on the way.
+            if req.head.chunked || req.head.content_length > 0u64 {
+                let res = kit.problem_response(kit.problem("payload_too_large", "A download takes no body."))
+                let path: str = std.bytes.to_str(req.path()) ?? ""
+                return http.ExchangeHeadVerdict.Reply(finished(move res, request_id(meta), !kit.admin_path(path)))
+            }
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let staff = routes[at].operation == "files.get"
+            let new = kit.Sending { request: meta.request_id, slot: meta.conn_id.slot, staff, client: client.clone(), until_ms: now + kit.DOWNLOAD_MS }
+            std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move new, now) })
+        }
+        let chunked = req.head.chunked
+        let declared: u64 = req.head.content_length
+        if !chunked && declared == 0u64 { return http.ExchangeHeadVerdict.Proceed }
+        let id = request_id(meta)
+        let path: str = std.bytes.to_str(req.path()) ?? ""
+        let cors = !kit.admin_path(path)
+        if meta.match_status == 405u16 {
+            let res = http.Response.status(405u16).with_header("Allow", req.allow)
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
+        if meta.match_status != 200u16 || at >= routes.len() {
+            let code = kit.problem("not_found", "Nothing is served here.")
+            return http.ExchangeHeadVerdict.Reply(finished(kit.problem_response(code), id, cors))
+        }
+        let limit: u64 = routes[at].ep.max_body ?? kit.MAX_BODY
+        if !chunked && declared > limit {
+            let res = kit.problem_response(kit.problem("payload_too_large", "The body is over $limit bytes."))
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
+        if routes[at].operation == "files.create" && req.header("authorization") == .None {
+            let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
+        // Without a length it counts as the most it could be.
+        let bytes: u64 = if chunked { transport_cap(limit) } else { declared }
+        if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
+        let now: u64 = std.sys.Clock.now() / 1000000u64
+        let upload = routes[at].operation == "files.create"
+        let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload, client }
+        let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
+        if fits { return http.ExchangeHeadVerdict.Proceed }
+        let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
+        http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+    }
+
+    /// Turned away by the worker queue, or the connection closed while the request waits for a
+    /// worker (nothing is said about one that drops while its body arrives).
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| {
+            // Turned away by the queue, no worker will see it.
+            if reason is http.StreamCloseReason.Overflow { kit.finish(mut list, meta.request_id) } else { kit.hang_up(mut list, meta.request_id) }
+        })
+        std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| {
+            if reason is http.StreamCloseReason.Overflow { let_go(mut held, meta.request_id) } else { mark_queued(mut held, meta.request_id) }
+        })
+    }
+
     /// The transport refuses a request itself when too many wait for a worker; a browser must be
     /// able to read that too.
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
@@ -387,6 +551,16 @@ priv layer Front(routes: Vec<kit.Route>, spec: str): http.Exchange needs { std.s
             } catch {
                 _ => (),
             }
+        }
+    }
+
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let now: u64 = std.sys.Clock.now() / 1000000u64
+        let piece: kit.Piece = std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> kit.Piece { kit.next_piece(mut list, meta.request_id, now, mut out) })
+        match piece {
+            .More => http.PullStep.More,
+            .Done => http.PullStep.Done,
+            .Gone => http.PullStep.Abort,
         }
     }
 
@@ -455,10 +629,12 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     let routes = routes_of(pool)?
     let spec = try { openapi(routes)? } catch { BadRoutes { why } => fail Stop { code: 1u8, message: why } }
     let plans = plans_of(routes)
-    // The transport's cap, as far past the largest operation's as the route plans are.
-    let most = kit.MAX_BODY
-    for plan in plans {
-        if plan.limit > most { most = plan.limit }
+    // A route's own cap only narrows the server's, so the server's is the largest route's. A
+    // path with no route is refused from its head (`check_head`), whatever it declares.
+    let most: u64 = kit.MAX_BODY
+    for route in routes {
+        let limit: u64 = route.ep.max_body ?? kit.MAX_BODY
+        if limit > most { most = limit }
     }
     let workers = try {
         http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 256u64 }, workers: config.workers })?
@@ -466,7 +642,10 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
         http.WorkerLimitExceeded { requested, limit } => fail Stop { code: 2u8, message: "WORKERS: $requested is over $limit" },
     }
     defer workers.release()
-    let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr: 0u32, port: config.port, config: http.Config { max_body: most * 8u64 } })? } catch {
+    if !config.behind_proxy {
+        std.sys.Stdio.eprintln("{\"level\":\"warn\",\"event\":\"no_client_address\",\"message\":\"BEHIND_PROXY is 0: no limit per client address works\"}")
+    }
+    let (server, handle) = try { http.BoundServer.bind(http.ServerConfig { addr: 0u32, port: config.port, max_conns: CONNECTIONS, config: http.Config { max_body: transport_cap(most), idle_ms: REQUEST_MS, read_progress_ms: SILENCE_MS } })? } catch {
         e => fail Stop { code: 1u8, message: "cannot listen on port ${config.port}: $e" },
     }
     defer handle.release()
@@ -489,7 +668,11 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     let count = routes.len()
     // Why the server ended, when no signal asked it to.
     let failed: Option<str> = .None
-    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret) } {
+    let bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>> = std.sync.Shared.new_mutex(Vec.new())
+    let front_bodies = std.sync.Shared.share(bodies)
+    let sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>> = kit.new_sending()
+    let front_sending = std.sync.Shared.share(sending)
+    provide { http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
             let running = fork { workers.run() }
@@ -501,7 +684,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
                 senders.push_linear(move sender)
             }
             defer workers.close()
-            provide { http.WorkerLane.FromPool(workers), Front(routes, spec), http.Ticker.None, http.PipeLane.None } {
+            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, move front_bodies, move front_sending), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
                     std.sys.IoError { kind, path } => failed = .Some("$path $kind"),
                     e => failed = .Some("$e"),
