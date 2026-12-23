@@ -1566,6 +1566,15 @@ export interface ShopNote {
   tone: NoteTone;
 }
 
+/** How a product goes with another. */
+export type ProductLinkKind = "related" | "goes_with" | "replaces";
+
+/** A linked product as a shopper sees it. */
+export interface ProductLink {
+  kind: ProductLinkKind;
+  product: ProductCard;
+}
+
 /** One product, with all a product page shows. */
 export interface Product {
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
@@ -1608,6 +1617,8 @@ export interface Product {
    * @example [{"key":"post_in","place":"product","title":null,"text":"Pack it well.","html":"<p>Pack it well.</p>","tone":"plain"}]
    */
   notes: ShopNote[];
+  /** Linked products this storefront sells (`products.get` only). */
+  links: ProductLink[];
 }
 
 export interface CollectionMedia {
@@ -1775,6 +1786,16 @@ export interface AdminMedia {
   srcset: string | null;
 }
 
+/** A link from a product to another one. */
+export interface ProductLinkInput {
+  /**
+   * The other product's handle.
+   * @example "cleaning-cloth"
+   */
+  product: string;
+  kind: ProductLinkKind;
+}
+
 /** A product as staff see it: the body of its `PUT`, with its IDs. */
 export interface AdminProduct {
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
@@ -1814,6 +1835,8 @@ export interface AdminProduct {
   options: AdminOption[];
   variants: AdminVariant[];
   media: AdminMedia[];
+  /** Other products this one goes with, in the order shown. The whole list. */
+  links: ProductLinkInput[];
 }
 
 export interface AdminProductList {
@@ -1974,6 +1997,8 @@ export interface ProductInput {
   /** At most 2000. */
   variants?: VariantInput[];
   media?: MediaInput[];
+  /** Other products this one goes with, in the order shown. The whole list. */
+  links?: ProductLinkInput[];
 }
 
 /** One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`. */
@@ -6016,6 +6041,17 @@ export interface CartNotice {
   message: string;
 }
 
+/** A product that goes with something in the cart. */
+export interface Suggestion {
+  handle: string;
+  title: string;
+  /** Its first picture. */
+  image: string | null;
+  /** Price of one, or the lowest one when `from`; `null` when it may not be seen or is on request. */
+  price: Money | null;
+  from: boolean;
+}
+
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */
 export interface Cart {
   id: string;
@@ -6092,6 +6128,8 @@ export interface Cart {
    * puts it in its shadow root.
    */
   drawer: string | null;
+  /** Products that go with what is in the cart; only with `include=goes_with`. */
+  goes_with: Suggestion[];
 }
 
 /** The reply of `carts.create`. */

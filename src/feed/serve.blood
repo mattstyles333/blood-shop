@@ -1,0 +1,243 @@
+/// The product feed and the sitemap of a storefront (contract section 23h): public, no key. The
+/// catalogue is read in batches.
+namespace feed
+
+/// What is answered: XML, or a status with a sentence.
+pub struct Reply {
+    pub status: u16,
+    pub body: str,
+}
+
+/// Products read at a time.
+priv const BATCH: i64 = 250i64
+
+/// Delivery is listed per item and country, so a market wider than this lists none: the merchant
+/// sets it in the channel's own account. (Some 200 countries on every item is more than a reply holds.)
+priv const MOST_DELIVERY_COUNTRIES: u64 = 10u64
+
+/// Under what the server sends in one reply (16 MiB), with room for one more batch.
+priv const MOST_BYTES: u64 = 13000000u64
+
+/// A sitemap holds 50,000 addresses at most; the rest is left for collections and pages.
+priv const MOST_PRODUCT_ADDRESSES: u64 = 45000u64
+
+priv fn refused(status: u16, why: str) -> Reply { Reply { status, body: why.clone() } }
+
+priv fn given(pairs: Vec<(str, str)>, name: str) -> str {
+    for (key, value) in pairs {
+        if key == name { return value.clone() }
+    }
+    ""
+}
+
+/// `/feeds/{store}/{storefront}/{file}`; `pairs` are the query's `page_base` and `locale`.
+pub fn serve(store_handle: str, storefront: str, name: str, pairs: Vec<(str, str)>) -> Reply needs { sql.Db } fails { sql.Error } {
+    let .Some(file) = file_of(name) else { return refused(404u16, "There is no such feed.") }
+    let .Some(front) = front_row(store_handle, storefront)? else { return refused(404u16, "There is no such storefront.") }
+    if front.url.len() == 0u64 { return refused(404u16, "The storefront has no address: set its urls.") }
+    let base: str = given(pairs, "page_base")
+    if !cart.page_base_ok(base) { return refused(400u16, "page_base is up to three parts of a-z, 0-9 and -, like /eu/fr.") }
+    let asked: str = given(pairs, "locale")
+    let offered: Vec<str> = front.locales.split(",")
+    if asked.len() > 0u64 && !offered.contains(asked) { return refused(400u16, "The storefront does not offer this locale.") }
+    match file {
+        File.Sitemap => sitemap(front, base)?,
+        File.Products(market) => products(front, market, base, asked)?,
+    }
+}
+
+priv fn sitemap(front: FrontRow, base: str) -> Reply needs { sql.Db } fails { sql.Error } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    let store: str = front.store_id.clone()
+    let after: str = ""
+    let held: u64 = 0u64
+    while held < MOST_PRODUCT_ADDRESSES {
+        let rows = product_rows(store, front.front_id, after, BATCH)?
+        if rows.len() == 0u64 { break }
+        after = rows[rows.len() - 1u64].id.clone()
+        for p in rows {
+            url(mut out, page_url(front.url, base, "/products/${p.handle}"), p.changed)
+        }
+        held += rows.len()
+    }
+    for c in collection_rows(store, front.front_id)? {
+        url(mut out, page_url(front.url, base, "/collections/${c.handle}"), c.changed)
+    }
+    for p in page_rows(store)? {
+        url(mut out, page_url(front.url, base, "/pages/${p.handle}"), p.changed)
+    }
+    out.push_str("</urlset>\n")
+    Reply { status: 200u16, body: (move out).into_str_lossy() }
+}
+
+priv fn context_of(front: FrontRow, market: MarketRow, locale: str) -> price.Context {
+    price.Context {
+        store_id: front.store_id.clone(), market_id: market.id.clone(), currency: market.currency.clone(),
+        base_currency: market.currency.clone(), tax_inclusive: market.tax_inclusive, company: .None,
+        // Nobody is signed in: a market that hides its prices has none to list.
+        sees: market.price_access == "public",
+        locale: locale.clone(), now: market.now.clone(),
+    }
+}
+
+priv fn products(front: FrontRow, code: str, base: str, asked: str) -> Reply needs { sql.Db } fails { sql.Error } {
+    let store: str = front.store_id.clone()
+    let .Some(market) = market_row(store, front.front_id, code)? else { return refused(404u16, "The storefront has no such market.") }
+    let locale: str = if asked.len() > 0u64 { asked.clone() } else if front.locale.len() > 0u64 { front.locale.clone() } else { market.locale.clone() }
+    let delivery: Vec<Delivery> = []
+    let priced = delivery_rows(store, market.countries, market.currency)?
+    if priced.len() <= MOST_DELIVERY_COUNTRIES {
+        for d in priced { delivery.push(Delivery { country: d.country.clone(), amount: d.amount }) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:g=\"http://base.google.com/ns/1.0\"><channel>\n")
+    tag(mut out, "title", front.name)
+    tag(mut out, "link", page_url(front.url, base, "/"))
+    tag(mut out, "description", front.name)
+    let after: str = ""
+    while market.price_access == "public" {
+        let rows = product_rows(store, front.front_id, after, BATCH)?
+        if rows.len() == 0u64 { break }
+        after = rows[rows.len() - 1u64].id.clone()
+        batch(mut out, front, market, locale, base, rows, delivery)?
+        // Never a feed with products silently missing: a channel would delist them.
+        if out.len() > MOST_BYTES { return refused(500u16, "The catalogue is too large for one feed.") }
+    }
+    out.push_str("</channel></rss>\n")
+    Reply { status: 200u16, body: (move out).into_str_lossy() }
+}
+
+priv fn batch(
+    mut out: std.bytes.Bytes, front: FrontRow, market: MarketRow, locale: str, base: str, rows: Vec<ProductRow>, delivery: Vec<Delivery>,
+) needs { sql.Db } fails { sql.Error } {
+    let store: str = front.store_id.clone()
+    let ids: Vec<str> = []
+    for p in rows { ids.push(p.id.clone()) }
+    let id_list: str = std.json.encode(ids)
+
+    let variants = variant_rows(store, id_list)?
+    let owners: Vec<str> = []
+    for v in variants { owners.push(v.product_id.clone()) }
+    let of = runs(owners)
+    let wanted: Vec<price.Wanted> = []
+    for v in variants { wanted.push(price.Wanted { variant_id: v.id.clone(), quantity: 1 }) }
+    let own = price.rows(context_of(front, market, locale), wanted)?
+    let configured: Vec<str> = []
+    for p in rows { if p.requires_configuration { configured.push(p.id.clone()) } }
+    let from: Map<str, kit.Price> = Map.new()
+    if configured.len() > 0u64 {
+        let found = price.products(context_of(front, market, locale), configured)?
+        for i in 0u64..configured.len() { from.insert(configured[i].clone(), found[i].clone()) }
+    }
+
+    let stock: Map<str, i64> = Map.new()
+    for row in catalog.stock_of(store, id_list)? { stock.insert(row.variant_id.clone(), row.available) }
+    let pictures = picture_rows(store, id_list)?
+    let types = type_rows(store, front.front_id, id_list)?
+    let type_ids: Vec<str> = []
+    for t in types { if !type_ids.contains(t.collection_id) { type_ids.push(t.collection_id.clone()) } }
+    let words = text.overlay(store, text.Kind.Product, ids, locale)?
+    let shelf = text.overlay(store, text.Kind.Collection, type_ids, locale)?
+    let type_of: Map<str, str> = Map.new()
+    for t in types { type_of.insert(t.product_id.clone(), shelf.pick(t.collection_id, "title", t.title)) }
+    let pictured: Vec<str> = []
+    for x in pictures { pictured.push(x.product_id.clone()) }
+    let shots = runs(pictured)
+
+    for p in rows {
+        let .Some((first, end)) = of.lookup(p.id) else { continue }
+        let kind: catalog.ProductKind = match p.kind {
+            "made_to_order" => catalog.ProductKind.MadeToOrder,
+            "service" => catalog.ProductKind.Service,
+            _ => catalog.ProductKind.Goods,
+        }
+        let title: str = words.pick(p.id, "title", p.title)
+        let description: str = words.pick(p.id, "description", p.description)
+        let link: str = page_url(front.url, base, "/products/${p.handle}")
+        let product_type: str = type_of.lookup(p.id) ?? ""
+        let (shot, shots_end) = shots.lookup(p.id) ?? (0u64, 0u64)
+
+        // What is listed: each variant at its own price, or the product at its `from` price.
+        let listed: Vec<(u64, kit.Price, str)> = []
+        if p.requires_configuration {
+            let .Some(price_from) = from.lookup(p.id) else { continue }
+            if price_from.min_quantity != 1 { continue }
+            // The `from` is that of the variants cheapest before any choice: one of those has to be
+            // for sale.
+            let lowest: Option<i64> = .None
+            for i in first..end {
+                if own[i].unit is .Some(money) && money.amount < (lowest ?? std.i64.MAX) { lowest = .Some(money.amount) }
+            }
+            let .Some(low) = lowest else { continue }
+            for i in first..end {
+                if !(own[i].unit is .Some(money) && money.amount == low) { continue }
+                let status: str = status_of(kind, variants[i], stock)
+                if status != "out_of_stock" {
+                    listed.push((i, price_from.clone(), status))
+                    break
+                }
+            }
+        } else {
+            for i in first..end {
+                if own[i].min_quantity != 1 { continue }
+                listed.push((i, own[i].clone(), status_of(kind, variants[i], stock)))
+            }
+        }
+
+        let several: bool = !p.requires_configuration && end - first > 1u64
+        for (i, shown, status) in listed {
+            let .Some(money) = shown.unit else { continue }
+            let v = variants[i].clone()
+            let images: Vec<str> = []
+            for s in shot..shots_end { if pictures[s].variant_id == v.id { images.push(pictures[s].url.clone()) } }
+            for s in shot..shots_end { if pictures[s].variant_id.len() == 0u64 { images.push(pictures[s].url.clone()) } }
+            let compare: Option<i64> = match shown.compare_at {
+                .Some(was) => .Some(was.amount),
+                .None => .None,
+            }
+            item(mut out, Item {
+                id: if p.requires_configuration { short_or(p.handle, p.id) } else { short_or(v.sku, v.id) },
+                group: if several { short_or(p.handle, p.id) } else { "" },
+                title: if several { "$title - ${words.pick(p.id, "variants.${v.sku}.title", v.title)}" } else { title.clone() },
+                description: if description.len() > 0u64 { description.clone() } else { title.clone() },
+                link: link.clone(),
+                images,
+                availability: feed_availability(status),
+                amount: money.amount,
+                compare_at: compare,
+                currency: market.currency.clone(),
+                brand: p.brand.clone(),
+                gtin: if p.requires_configuration { "" } else { v.gtin.clone() },
+                product_type: product_type.clone(),
+            }, delivery)
+        }
+    }
+}
+
+priv fn status_of(kind: catalog.ProductKind, v: VariantRow, stock: Map<str, i64>) -> str {
+    let policy: catalog.StockPolicy = match v.stock_policy {
+        "untracked" => catalog.StockPolicy.Untracked,
+        "backorder" => catalog.StockPolicy.Backorder,
+        _ => catalog.StockPolicy.Tracked,
+    }
+    let free: i64 = stock.lookup(v.id) ?? 0i64
+    catalog.availability(kind, policy, free, .None).status
+}
+
+/// Where each owner's rows start and end, in a list sorted by owner.
+priv fn runs(owners: Vec<str>) -> Map<str, (u64, u64)> {
+    let out: Map<str, (u64, u64)> = Map.new()
+    let start: u64 = 0u64
+    for i in 0u64..owners.len() {
+        if i + 1u64 == owners.len() || owners[i + 1u64] != owners[i] {
+            out.insert(owners[i].clone(), (start, i + 1u64))
+            start = i + 1u64
+        }
+    }
+    out
+}
+
+/// The shop's own name for a thing when the feed's 50 bytes hold it, else its ID: a cut name
+/// could stand for two things.
+priv fn short_or(name: str, id: str) -> str { if name.len() <= 50u64 { name.clone() } else { id.clone() } }

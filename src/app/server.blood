@@ -605,7 +605,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         // The route after the last operation is `/readyz`.
         let at = meta.route_id.to_u64()
         let page = is_checkout(at, plans.len())
-        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else if page { "checkout" } else if is_mail_page(at, plans.len()) { "mail_page" } else { "readyz" }
+        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else if page { "checkout" } else if is_mail_page(at, plans.len()) { "mail_page" } else if at == plans.len() + FEED_ROUTE { "feed" } else { "readyz" }
         let cors = !page && (at >= plans.len() || !kit.admin_path(plans[at].path))
         if at < plans.len() && req.body_bytes().len > plans[at].limit {
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${plans[at].limit} bytes."))
@@ -631,6 +631,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
                     for_checkout(req, routes, plans, secret, behind_proxy, counts, sending)
                 } else if is_mail_page(at, plans.len()) {
                     for_mail_page(req, secret)
+                } else if at == plans.len() + FEED_ROUTE {
+                    for_feed(req)
                 } else if at >= plans.len() {
                     Done { res: ready(), store: "" }
                 } else if is_agent_operation(plans[at].operation) {
@@ -648,9 +650,10 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             http.Body.Bytes(data) => data.len() > BIG,
             _ => false,
         }
+        if operation == "feed" { if res.body is http.Body.Text(sent) && sent.len() > BIG { recycle_slot(slots, slot) } }
         if big_body || read || heavy { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" || operation == "orders.line_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
-        if at < plans.len() || at == plans.len() + MCP_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
+        if at < plans.len() || at == plans.len() + MCP_ROUTE || at == plans.len() + FEED_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         // A page's refusal is a page: it is not made a problem document.
         if page || is_mail_page(at, plans.len()) { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }
         if !is_download(operation) { return answer(move res, id, cors) }
@@ -696,6 +699,9 @@ priv const MCP_ROUTE: u64 = 5u64
 /// The checkout's routes, counted the same way: its pages, then `/checkout.css` and `/checkout.js`.
 priv const CHECKOUT_ROUTE: u64 = 11u64
 priv const CHECKOUT_PATHS: [str; 3] = ["/checkout/{storefront_id}", "/checkout/{storefront_id}/cart", "/checkout/{storefront_id}/order"]
+
+/// The product feed and the sitemap, counted the same way; numbered for migration 0057.
+priv const FEED_ROUTE: u64 = 5700u64
 
 /// The pages a mail links to on this server, counted the same way: GET, then POST.
 priv const MAIL_ROUTE: u64 = 31u64
@@ -766,6 +772,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             b.add_with_plan(http.Method.Get, "/admin/app.wasm", i + 24u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/sign-in", i + 25u32, http.BodyPlan.Discard)?
         }
+        b.add_with_plan(http.Method.Get, "/feeds/{store}/{storefront}/{file}", i + FEED_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         if apple_pay_file.len() > 0u64 {
             b.add_with_plan(http.Method.Get, payment.APPLE_PAY_PATH, i + 30u32, http.BodyPlan.Discard)?
         }

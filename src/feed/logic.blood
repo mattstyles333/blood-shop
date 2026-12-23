@@ -1,0 +1,134 @@
+/// The words of the feed and the sitemap: values in, XML out.
+namespace feed
+
+/// Where a storefront's own page is, as the mails link to it: its address, the shopper's
+/// `page_base`, then the path. `front` is the storefront's main URL, `path` starts with `/`.
+pub fn page_url(front: str, page_base: str, path: str) -> str {
+    let bytes: [u8] = front
+    let end: u64 = bytes.len
+    while end > 0u64 && bytes[end - 1u64] == '/' { end -= 1u64 }
+    let origin: str = (std.bytes.to_str(bytes[0u64..end]) ?? "").clone()
+    "$origin$page_base$path"
+}
+
+/// `amount` minor units of `currency` as the feed writes a price: `19.99 GBP`, `1999 JPY`.
+pub fn feed_money(amount: i64, currency: str) -> str {
+    let digits: i64 = try { engine.currency_decimals(currency)? } catch { _ => 2 }
+    let scale: i64 = 1
+    for _ in 0..digits { scale *= 10 }
+    let text: str = "${amount / scale}"
+    if digits > 0 {
+        let part: str = "${amount % scale}"
+        text.push(".")
+        for _ in part.len()..digits.to_u64() { text.push("0") }
+        text.push(part)
+    }
+    "$text $currency"
+}
+
+/// The feed's word for an availability of the catalogue.
+pub fn feed_availability(status: str) -> str {
+    match status {
+        "in_stock" | "low_stock" | "made_to_order" => "in_stock",
+        "backorder" => "backorder",
+        _ => "out_of_stock",
+    }
+}
+
+/// At most `most` bytes of `text`, cut between two characters.
+pub fn clip(text: str, most: u64) -> str {
+    let bytes: [u8] = text
+    if bytes.len <= most { return text.clone() }
+    let end = most
+    while end > 0u64 && bytes[end] >= 128u8 && bytes[end] < 192u8 { end -= 1u64 }
+    (std.bytes.to_str(bytes[0u64..end]) ?? "").clone()
+}
+
+/// `<name>text</name>`; nothing for an empty text.
+pub fn tag(mut out: std.bytes.Bytes, name: str, text: str) {
+    if text.len() == 0u64 { return }
+    out.push_str("<$name>")
+    xml.escape_text(mut out, text)
+    out.push_str("</$name>")
+}
+
+/// One thing that can be bought, as the feed lists it.
+pub struct Item {
+    pub id: str,
+    /// The product's handle when it is listed as several items, else "".
+    pub group: str,
+    pub title: str,
+    pub description: str,
+    pub link: str,
+    /// The main picture first.
+    pub images: Vec<str>,
+    pub availability: str,
+    pub amount: i64,
+    /// The former price, when there is a reduction.
+    pub compare_at: Option<i64>,
+    pub currency: str,
+    pub brand: str,
+    pub gtin: str,
+    pub product_type: str,
+}
+
+/// A delivery price to one country.
+pub struct Delivery {
+    pub country: str,
+    pub amount: i64,
+}
+
+pub fn item(mut out: std.bytes.Bytes, it: Item, delivery: Vec<Delivery>) {
+    out.push_str("<item>")
+    tag(mut out, "g:id", clip(it.id, 50u64))
+    tag(mut out, "g:item_group_id", clip(it.group, 50u64))
+    tag(mut out, "g:title", clip(it.title, 150u64))
+    tag(mut out, "g:description", clip(it.description, 5000u64))
+    tag(mut out, "g:link", it.link)
+    for i in 0u64..it.images.len() {
+        if i > 10u64 { break }
+        tag(mut out, if i == 0u64 { "g:image_link" } else { "g:additional_image_link" }, it.images[i])
+    }
+    tag(mut out, "g:availability", it.availability)
+    let was: i64 = it.compare_at ?? 0i64
+    if was > it.amount {
+        tag(mut out, "g:price", feed_money(was, it.currency))
+        tag(mut out, "g:sale_price", feed_money(it.amount, it.currency))
+    } else {
+        tag(mut out, "g:price", feed_money(it.amount, it.currency))
+    }
+    tag(mut out, "g:condition", "new")
+    tag(mut out, "g:brand", it.brand)
+    tag(mut out, "g:gtin", it.gtin)
+    if it.brand.len() == 0u64 && it.gtin.len() == 0u64 { tag(mut out, "g:identifier_exists", "no") }
+    tag(mut out, "g:product_type", it.product_type)
+    for d in delivery {
+        out.push_str("<g:shipping>")
+        tag(mut out, "g:country", d.country)
+        tag(mut out, "g:price", feed_money(d.amount, it.currency))
+        out.push_str("</g:shipping>")
+    }
+    out.push_str("</item>\n")
+}
+
+/// One address of the sitemap; `changed` is RFC 3339.
+pub fn url(mut out: std.bytes.Bytes, address: str, changed: str) {
+    out.push_str("<url>")
+    tag(mut out, "loc", address)
+    tag(mut out, "lastmod", changed)
+    out.push_str("</url>\n")
+}
+
+/// The two files a market or storefront is asked for.
+pub enum File {
+    Sitemap,
+    /// The market's code.
+    Products(str),
+}
+
+pub fn file_of(name: str) -> Option<File> {
+    if name == "sitemap.xml" { return .Some(File.Sitemap) }
+    let bytes: [u8] = name
+    if !name.ends_with(".xml") || bytes.len == 4u64 { return .None }
+    .Some(File.Products((std.bytes.to_str(bytes[0u64..(bytes.len - 4u64)]) ?? "").clone()))
+}

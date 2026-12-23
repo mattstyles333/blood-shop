@@ -136,6 +136,8 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
         let unknown = unknown_storefronts(store, std.json.encode(codes))?
         if unknown != "[]" { fail kit.invalid([kit.field_error("storefronts", "unknown_value", "No storefront has these codes: $unknown.")]) }
     }
+    let unknown = unknown_links(store, handle, body)?
+    if unknown != "[]" { fail kit.invalid([kit.field_error("links", "unknown_value", "No other product has these handles: $unknown.")]) }
     let before_id = lock_product(store, handle)?
     let taken = taken_skus(store, handle, body)?
     if taken != "[]" { fail kit.invalid([kit.field_error("variants", "duplicate", "Another product has these SKUs: $taken.")]) }
@@ -150,6 +152,7 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     write_media(store, id, body)?
     link_media(store, id)?
     write_product_storefronts(store, id, body)?
+    write_links(store, id, body)?
     let ids: Vec<str> = [id.clone()]
     let after = product_docs(store, std.json.encode(ids))?
     if after.len() != 1u64 { fail kit.refuse("internal", "The product was not saved.") }
@@ -193,6 +196,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         cursor: Option<str>,
         facets: Option<bool>,
         include: Option<str>,
+        updated_since: Option<str>,
         req: http.Request,
     ) -> ProductList fails { http.Answered } {
         let store = kit.need_store()?
@@ -204,6 +208,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             let short = shortened(text)
             if short.len() > 0u64 { asked = .Some(short) }
         }
+        if kit.moment_fault("updated_since", updated_since) is .Some(f) { fail kit.invalid([f]) }
         let order = sort_of(sort, asked is .Some(_), collection is .Some(_))?
         if !at.sees && (price_min is .Some(_) || price_max is .Some(_) || order.starts_with("price")) {
             fail kit.refuse("sign_in_required", "Sign in to filter or sort by price.")
@@ -250,6 +255,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
                 attributes: (include ?? "") == "attributes",
                 after_key: after.0.clone(),
                 after_id: after.1.clone(),
+                updated_since: updated_since.clone(),
                 take: size.to_i64() + 1i64,
             }
             let found = product_page(store, front.id, at, locale, ask, size)?
@@ -268,7 +274,11 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
         try {
-            let .Some(id) = shown_product_id(store, front.id, handle)? else { fail missing("product") }
+            let shown: Option<str> = match shown_product_id(store, front.id, handle)? {
+                .Some(found) => .Some(found),
+                .None => successor_id(store, front.id, handle)?,
+            }
+            let .Some(id) = shown else { fail missing("product") }
             let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
             noted_product(store, front.id, locale, move p)?
         } catch {
@@ -358,12 +368,13 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         }
     }
 
-    fn products_admin_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminProduct> fails { http.Answered } {
+    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, updated_since: Option<str>) -> kit.List<AdminProduct> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
+        if kit.moment_fault("updated_since", updated_since) is .Some(f) { fail kit.invalid([f]) }
         try {
-            let rows = product_ids_after(store, after, size + 1u64)?
+            let rows = product_ids_after(store, after, updated_since, size + 1u64)?
             let more = rows.len() > size
             let ids: Vec<str> = []
             for i in 0u64..rows.len() {

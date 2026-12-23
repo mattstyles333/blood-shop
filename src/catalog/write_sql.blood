@@ -168,6 +168,22 @@ pub fn write_product_storefronts(store: str, id: str, body: str) needs { sql.Db 
         on conflict do nothing".exec()?
 }
 
+/// The handles of `links` that name no other product of the store, as a JSON list.
+pub fn unknown_links(store: str, handle: str, body: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(json_agg(l->>'product'), '[]')::text from jsonb_array_elements(coalesce(${body}::jsonb->'links', '[]')) l
+        where not exists (select 1 from product p where p.store_id = $store and p.handle = l->>'product' and p.handle <> $handle)".scalar<str>()?
+}
+
+/// Puts the links of the body in place of the product's.
+pub fn write_links(store: str, id: str, body: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from product_link where store_id = $store and product_id = $id".exec()?
+    let _ = sql"insert into product_link (store_id, product_id, to_product_id, kind, position)
+        select $store, $id, p.id, l->>'kind', n::int - 1
+        from jsonb_array_elements(coalesce(${body}::jsonb->'links', '[]')) with ordinality t(l, n)
+        join product p on p.store_id = $store and p.handle = l->>'product' and p.id <> $id
+        on conflict do nothing".exec()?
+}
+
 pub fn bump_revision(store: str, id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update product set revision = revision + 1 where store_id = $store and id = $id".exec()?
 }
