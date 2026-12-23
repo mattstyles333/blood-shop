@@ -1,0 +1,176 @@
+/// `carts.express_quote` (contract section 18, path 1): the cart view's own sums for a part of an
+/// address, stored nowhere.
+namespace cart
+
+priv fn refused(reason: str, view: cart.types.Cart) -> cart.types.ExpressQuote {
+    quoted_as(cart.types.QuoteStatus.Refused, .Some(reason.clone()), view)
+}
+
+priv fn quoted_as(status: cart.types.QuoteStatus, reason: Option<str>, view: cart.types.Cart) -> cart.types.ExpressQuote {
+    let chosen: Option<str> = .None
+    for o in view.shipping_options {
+        if o.selected { chosen = .Some(o.code.clone()) }
+    }
+    cart.types.ExpressQuote {
+        status,
+        reason: reason.clone(),
+        shipping_options: view.shipping_options.clone(),
+        shipping_option: chosen,
+        totals: view.totals.clone(),
+        prices_hidden: view.prices_hidden,
+        due: view.totals.due.clone(),
+        currency: view.currency.clone(),
+    }
+}
+
+/// What the wallet's sheet or the order step supplies itself.
+priv fn sheet_supplies(code: str) -> bool {
+    code == "email_missing" || code == "shipping_address_missing" || code == "shipping_address_invalid"
+        || code == "shipping_option_missing"
+}
+
+priv fn partial_address(input: ExpressQuoteInput) -> cart.types.Address fails { http.Answered } {
+    let country: str = input.country.upper()
+    if country.len() != 2u64 { fail kit.invalid([kit.field_error("country", "invalid", "Use a two-letter country code.")]) }
+    if (input.r#region ?? "").len() > 100u64 || (input.city ?? "").len() > 100u64 || (input.postcode ?? "").len() > 20u64 {
+        fail kit.invalid([kit.field_error("postcode", "too_long", "This part of the address is too long.")])
+    }
+    let r#region: Option<str> = match input.r#region {
+        .Some(named) if named.len() > 0u64 => .Some(cart.address.region_code(country, named)),
+        _ => .None,
+    }
+    let postcode: Option<str> = match input.postcode {
+        .Some(typed) if typed.len() > 0u64 => .Some(cart.address.written(country, typed)),
+        _ => .None,
+    }
+    cart.types.Address { first_name: "", last_name: "", line1: "", city: (input.city ?? "").clone(), r#region, postcode, country }
+}
+
+/// The codes the quote counts: the cart's, with what was sent in their place.
+priv fn quote_codes(held: Vec<CodeRow>, typed: Option<Vec<str>>, link: Option<str>) -> Vec<CodeRow> fails { http.Answered } {
+    let faults = code_faults(typed)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let out: Vec<CodeRow> = []
+    for row in held {
+        let replaced: bool = if row.source == "link" { link is .Some(_) } else { typed is .Some(_) }
+        if !replaced { out.push(row.clone()) }
+    }
+    if typed is .Some(list) {
+        for code in list { out.push(CodeRow { code: code.clone(), source: "typed" }) }
+    }
+    if link is .Some(code) && rules.discount_code_ok(code) { out.push(CodeRow { code: code.clone(), source: "link" }) }
+    out
+}
+
+/// Lines that are in no cart, checked as `carts.add_lines` checks them.
+priv fn loose_lines(head: HeadRow, inputs: Vec<CartLineInput>) -> Vec<LineRow> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let faults = line_faults(inputs)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let wishes: Vec<Wish> = []
+    for i in 0u64..inputs.len() {
+        let line = inputs[i].clone()
+        wishes.push(Wish { variant_id: line.variant.clone(), sku: line.sku.clone(), quantity: line.quantity, answers: sent_answers(line.answers), path: "lines[$i]" })
+    }
+    let out: Vec<LineRow> = []
+    try {
+        let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), "", wishes)?
+        if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
+        for i in 0u64..inputs.len() {
+            // Every answer as sent: nothing is kept, so none is set apart as private.
+            let answers: str = sent_answers(inputs[i].answers)
+            out.push(LineRow {
+                id: "line_$i", source: "catalog", variant_id: .Some(picks.lines[i].variant_id.clone()), quantity: inputs[i].quantity,
+                answers: if answers == "{}" || answers == "null" { "" } else { answers }, reference: .None, seen_unit: .None,
+                seen_charge: .None, fixed_unit: .None, fixed_charge: .None, custom: .None, custom_unit: .None,
+                custom_compare_at: .None, max_quantity: .None, lapsed: false,
+            })
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    out
+}
+
+/// A head for `lines` on their own: the market, currency and language asked for.
+priv fn loose_head(input: ExpressQuoteInput) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let front: str = match kit.Ctx.storefront() {
+        .Some(f) => f.id.clone(),
+        .None => {
+            let main = try { main_storefront(store)? } catch { e => fail kit.db_error(e) }
+            let .Some(found) = main else { fail kit.refuse("invalid_key", "The request names no storefront.") }
+            found
+        },
+    }
+    let market = kit.need_market(input.market.clone(), .None)?
+    let locale = kit.need_locale(input.locale.clone(), .None)
+    let currency = kit.need_currency(input.currency.clone(), .None)?
+    let who = kit.Ctx.caller()
+    let zone = kit.Ctx.zone()
+    let found = try { head_without_cart(store, market.id, front, currency, locale, who.now, zone)? } catch { e => fail kit.db_error(e) }
+    let .Some(head) = found else { fail kit.not_found() }
+    if who.company is .Some(m) { head.company_id = .Some(m.company_id.clone()) }
+    head
+}
+
+pub fn express_quote(input: ExpressQuoteInput) -> cart.types.ExpressQuote needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let address = partial_address(input)?
+    let id: str = (input.cart ?? "").clone()
+    if (input.cart is .Some(_)) == (input.lines.len() > 0u64) {
+        fail kit.invalid([kit.field_error("cart", "required", "Send `cart` or `lines`, one of them.")])
+    }
+    let head: HeadRow = if input.cart is .Some(_) {
+        let held = open_cart(id, false)?
+        need_writable(held, .None)?
+        held
+    } else {
+        loose_head(input)?
+    }
+    let lines: Vec<LineRow> = []
+    let held: Vec<CodeRow> = []
+    if input.cart is .Some(_) {
+        let now = kit.Ctx.caller().now.clone()
+        try {
+            lines = lines_of(store, id, now)?
+            held = codes_of(store, id)?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    } else {
+        lines = loose_lines(head, input.lines)?
+    }
+    let codes = quote_codes(held, input.discount_codes.clone(), input.link_code.clone())?
+    head.shipping_address = .Some(std.json.encode(address))
+    head.shipping_rate_code = input.shipping_option.clone()
+    let facts = gather(id, head, lines, codes, false, false)?
+    let undecided: bool = match address.postcode {
+        .Some(part) => rules.zone_undecided(facts.rules.zones.view_of(), address.country, part),
+        .None => false,
+    }
+    // A sheet always has a delivery chosen: the one asked for, else the first that has a price.
+    if totals_of(facts) is .Some(t) {
+        let offered = false
+        let first: Option<str> = .None
+        for o in t.delivery_options {
+            if o.amount is .None { continue }
+            if input.shipping_option == .Some(o.code.clone()) { offered = true }
+            if first is .None { first = .Some(o.code.clone()) }
+        }
+        if !offered { facts.head.shipping_rate_code = first }
+    }
+    let view = cart_view(move facts)
+    if undecided {
+        // No price that the full address could overturn.
+        view.totals = cart.types.Totals {}
+        view.shipping_options = []
+        return refused("postcode_incomplete", view)
+    }
+    for blocker in view.blockers {
+        if !sheet_supplies(blocker.code) { return refused(blocker.code, view) }
+    }
+    if view.needs_confirmation { return refused("needs_confirmation", view) }
+    if view.total_is_partial { return refused("total_incomplete", view) }
+    quoted_as(cart.types.QuoteStatus.Ok, .None, view)
+}
