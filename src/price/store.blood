@@ -22,10 +22,11 @@ pub fn try_lock_prices(store: str) -> bool needs { sql.Db } fails { sql.Error } 
     sql"select pg_try_advisory_xact_lock(hashtextextended('price:' || $store, 0))".scalar<bool>()?
 }
 
-/// Up to `limit` products this transaction itself marked, their marks removed.
+/// Up to `limit` products this transaction itself marked, their marks removed. Not those it has
+/// since set aside: that writes the mark again, and they would be taken for ever.
 pub fn take_own_marks(store: str, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let text = sql"with taken as (delete from price_stale where store_id = $store and product_id = any(array(
-            select s.product_id from price_stale s where s.store_id = $store and s.xmin = pg_current_xact_id()::xid
+            select s.product_id from price_stale s where s.store_id = $store and s.xmin = pg_current_xact_id()::xid and s.cause is null
                 and not exists (select 1 from price_try t where t.store_id = s.store_id and t.product_id = s.product_id)
                 order by s.product_id limit $limit))
             returning product_id)
