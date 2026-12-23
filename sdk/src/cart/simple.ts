@@ -96,7 +96,16 @@ export function simple(carrier: Carrier): Simple {
         const { status, code, cart, order } = reply.body ?? {};
         if (status === "paid" || code === "order_fixed") carrier.placed(cart?.placed ?? { order_id: order?.id ?? open.id });
         else if (status === "open" && cart) carrier.took(reply.body.cart, { kind: "read" });
-        else await pause();
+        // Not sure yet, no reply, or a fault that passes: the same again, later.
+        else if (status === "pending" || reply.status < 200 || reply.status >= 500 || WAITS.includes(code)) await pause();
+        else if (reply.status === 404) carrier.forget();
+        else if (reply.status < 300) {
+          jobs.length = 0;
+          return carrier.unreadable();
+        } else {
+          answered = job;
+          return carrier.refused(reply.body ?? { status: reply.status }, job);
+        }
         made = undefined;
         continue;
       }

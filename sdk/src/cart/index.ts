@@ -241,9 +241,21 @@ export function createCart(options: CartOptions) {
     const frame = step(event);
     if (!frame) return;
     last = frame;
+    // A row the machine gave up without a reply was not added.
+    settleAdds(frame, false);
     for (const effect of frame.effects) carry(effect);
     paint();
     if (frame.saved && checkout) void leave();
+  }
+
+  /** Says `added` for a row that went because the server took it, and forgets any other. */
+  function settleAdds(frame: Frame, taken: boolean) {
+    const waiting = new Set(frame.screen.adding.flatMap(([row, earlier]) => [row, ...earlier]));
+    for (const [row, line] of adds) {
+      if (waiting.has(row)) continue;
+      adds.delete(row);
+      if (taken) emit("added", line);
+    }
   }
 
   function paint() {
@@ -310,12 +322,8 @@ export function createCart(options: CartOptions) {
     const failed = reply[0] === "refused" || reply[0] === "unreached" || reply[0] === "unreadable";
     // What the machine sends again by itself is no refusal.
     if (reply[0] === "refused" && !RETRIED.includes((reply[1] as any)?.code)) emit("refused", reply[1]);
-    const waiting = new Set(frame.screen.adding.flatMap(([row, earlier]) => [row, ...earlier]));
-    for (const [row, line] of adds) {
-      if (waiting.has(row)) continue;
-      adds.delete(row);
-      if (!failed) emit("added", line);
-    }
+    // Only the reply to an add says a row was taken: a read after a refusal drops one too.
+    settleAdds(frame, !failed && method === "POST" && (path.startsWith("/v1/carts?") || /\/lines(\?|$)/.test(path)));
     if (reply[0] !== "unreached") changed();
     if (frame.saved && checkout) void leave();
   }
