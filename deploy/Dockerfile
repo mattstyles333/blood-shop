@@ -33,7 +33,7 @@ RUN /opt/blood/blood build shop.main -o /out/bloodshop
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 LABEL org.opencontainers.image.title="Blood Shop" org.opencontainers.image.licenses="MIT" \
-    org.opencontainers.image.source="https://github.com/mattstyles333/Bloodshop"
+    org.opencontainers.image.source="https://github.com/mattstyles333/blood-shop"
 COPY LICENSE NOTICE /app/
 COPY licenses /app/licenses
 COPY --from=build /out/bloodshop /app/bloodshop
