@@ -63,6 +63,8 @@ fn sku_name(i: u64) -> str {
 }
 
 fn walk_event(mut w: Walk, move event: Event) {
+    // An order that waits for no money is a press that succeeded.
+    let done: bool = event is .Reply { reply: .Ordered(made), .. } && (made.order.status is .AwaitingConfirmation || made.order.status is .Confirmed)
     let paying: bool = w.state.paying is .Order(_) || w.state.paying is .Confirming { .. }
     let sent: bool = w.state.paying is .Sent(_)
     let ticket: i64 = w.state.next
@@ -81,10 +83,11 @@ fn walk_event(mut w: Walk, move event: Event) {
     walk_must(mut w, !paying || !forgets || shows, "a paid basket forgotten without its order")
     walk_must(mut w, !paying || !switched || shows, "an order being paid dropped without a word")
     if forgets && !switched && w.state.cart_id is .Some(id) && model_find(w.server, id) is .Some(at) {
-        let finished: bool = w.server.carts[at].paid || !w.server.carts[at].gone.is_empty()
+        let finished: bool = w.server.carts[at].paid || w.server.carts[at].was_placed || !w.server.carts[at].gone.is_empty()
         walk_must(mut w, finished, "an open basket forgotten")
     }
     if sent && next.paying is .Idle && !effects.any({ e => e is .Pay(_) }) { w.pressed = .None }
+    walk_must(mut w, !done || !effects.any({ e => e is .Say(n) && n.code == "total_changed" }), "a placed order answered with another total")
     w.state = next
     w.said = false
     // Every press on "pay" ends in an order shown, a payment step or a sentence.
@@ -124,9 +127,11 @@ fn walk_event(mut w: Walk, move event: Event) {
                     .Some(money) => money.amount,
                     .None => amount,
                 }
-                walk_must(mut w, w.pressed == .Some((amount, due)), "an order no press asked for")
+                // Only an order that waits for money opens a payment, at the button's sums.
+                let pays: bool = order.order.status is .PendingPayment
+                walk_must(mut w, if pays { w.pressed == .Some((amount, due)) } else { w.pressed.is_some() }, "an order no press asked for")
                 w.pressed = .None
-                w.widgets.push(order.order.id.clone())
+                if pays { w.widgets.push(order.order.id.clone()) }
             },
             .Reload(why) => { w.reload = .Some(why) },
             _ => {},
@@ -403,8 +408,10 @@ fn walk_waiting(w: Walk) -> u64 {
 /// The money arrives for the order the cart waits on.
 fn walk_paid(mut w: Walk, at: u64) {
     let .Some(order) = w.server.carts[at].order.clone() else { return }
+    let .Some(i) = model_record(w.server, order) else { return }
+    if w.server.orders[i].status != "pending_payment" { return }
     w.server.carts[at].paid = true
-    if model_record(w.server, order) is .Some(i) { w.server.orders[i].status = "confirmed" }
+    w.server.orders[i].status = "confirmed"
 }
 
 fn walk_other_checkout(mut w: Walk, at: u64) {
@@ -525,6 +532,47 @@ fn walk_elsewhere(mut w: Walk, mut t: std.Tape) {
     walk_event(mut w, .Refresh)
 }
 
+/// Staff and the odd states, from a tape of their own.
+fn walk_staff(mut w: Walk, mut t: std.Tape) {
+    let .Some(id) = w.state.cart_id.clone() else { return }
+    let .Some(at) = model_find(w.server, id) else { return }
+    let open: bool = w.server.carts[at].order.is_none() && !w.server.carts[at].paid
+    match t.pick(8) {
+        0 => {
+            if !open { return }
+            w.server.carts[at].ask = t.pick(4).to_i64()
+            w.server.carts[at].version += 1
+            walk_event(mut w, .Refresh)
+        },
+        1 => {
+            // Another tab orders; this page hears of it or not.
+            if w.server.carts[at].lines.len() == 0 { return }
+            walk_other_checkout(mut w, at)
+            w.orphan = true
+            if t.pick(2) == 0 { walk_event(mut w, .Refresh) }
+        },
+        2 => {
+            walk_expire(mut w)
+            model_confirm(mut w.server, at)
+            w.orphan = true
+            if t.pick(2) == 0 { walk_event(mut w, .Refresh) }
+        },
+        3 => {
+            // An order ended before is paid late.
+            if w.server.orders.len() == 0 { return }
+            let i: u64 = t.pick(w.server.orders.len())
+            if w.server.orders[i].status == "cancelled" { w.server.orders[i].late = true }
+        },
+        4 => {
+            if w.server.carts[at].order.is_none() { return }
+            w.server.carts[at].unnamed = !w.server.carts[at].unnamed
+            w.orphan = true
+            if t.pick(2) == 0 { walk_event(mut w, .Refresh) }
+        },
+        _ => { if w.button is .Some(sums) { walk_pay(mut w, sums.0, .Some(sums.1)) } },
+    }
+}
+
 fn walk_deliver(mut w: Walk, i: u64) {
     let .Ok(reply) = try w.replies.remove(i) else { return }
     let brings: bool = match reply.1 {
@@ -563,7 +611,7 @@ test "no press is lost or done twice and no total is invented, on a bad network"
 
 test "the page holds to the button's sum also when the server does not compare" {
     for seed in 1u64..WALKS + 1 {
-        let fault: str = walk(seed, true, 60, true)
+        let fault: str = walk(seed, true, 60, true, true)
         assert fault == ""
     }
 }
@@ -578,7 +626,7 @@ test "a paid reopen shows the order that was paid, on the walks that found other
 
 test "the state comes to the server's with others at the cart too" {
     for seed in 1u64..WALKS + 1 {
-        let fault: str = walk(seed, true, 60)
+        let fault: str = walk(seed, true, 60, false, true)
         assert fault == ""
     }
 }

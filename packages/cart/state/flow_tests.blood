@@ -471,10 +471,123 @@ test "a paid order that cannot be read is being looked up and the cart is kept" 
     assert !flow_forgets(effects) && !effects.any({ e => e is .ShowOrder { .. } }) && rule_said(w, "order_lookup")
     // Nothing is pressed on a paid basket; it is read again later.
     let pressed = flow(mut w, .Add(NewLine { sku: .Some("c"), quantity: 1 }))
-    assert w.requests.len() == 0 && !flow_forgets(pressed)
+    assert w.requests.len() == 1 && w.requests[0].op is .Read { .. } && !flow_forgets(pressed)
+    let ticket: i64 = w.requests[0].ticket
+    let _ = try w.requests.remove(0)
+    let again = model_view(w.server, 0)
+    again.placed = .None
+    let _ = flow(mut w, .Reply { ticket: ticket, reply: .Cart(again) })
     walk_tick(mut w, 61000)
     assert w.requests.len() == 1 && w.requests[0].op is .Read { .. }
     assert flow_forgets(flow_answer(mut w))
+}
+
+/// "Send for confirmation" on a cart staff must confirm.
+fn flow_asked(ask: i64) -> Walk {
+    let w = rule_shopper(0)
+    w.server.carts[0].ask = ask
+    w.server.carts[0].version += 1
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    rule_pay(mut w, 2800)
+    w
+}
+
+test "an order that staff must confirm is shown, not called another total" {
+    for ask in [1i64, 2] {
+        let w = flow_asked(ask)
+        let effects = flow_answer(mut w)
+        assert w.fault == "" && !rule_said(w, "total_changed") && flow_shows(effects, w.server.carts[0].order ?? "")
+        assert flow_forgets(effects) && w.widgets.len() == 0
+    }
+}
+
+test "a repeat that brings an order already paid shows it" {
+    let w = rule_shopper(0)
+    w.server.lax = true
+    rule_pay(mut w, 2800)
+    walk_other_checkout(mut w, 0)
+    walk_paid(mut w, 0)
+    w.server.orders[0].total += 100
+    let effects = flow_answer(mut w)
+    assert w.fault == "" && !rule_said(w, "total_changed") && flow_shows(effects, w.server.carts[0].order ?? "")
+}
+
+test "an order confirmed by staff is paid by \"Continue to payment\"" {
+    let w = rule_shopper(0)
+    w.server.carts[0].ask = 2
+    walk_other_checkout(mut w, 0)
+    model_confirm(mut w.server, 0)
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    assert w.state.server is .Some(cart) && cart.open_order.is_some()
+    rule_pay(mut w, 2900)
+    rule_answer(mut w)
+    assert w.fault == "" && w.widgets.len() == 1
+}
+
+test "a press while a paid order is looked up reads again after a refused read" {
+    let w = flow_paid_elsewhere()
+    let _ = flow_answer(mut w)
+    let ticket: i64 = w.requests[0].ticket
+    let _ = try w.requests.remove(0)
+    let _ = flow(mut w, .Reply { ticket: ticket, reply: model_problem(403u16, "forbidden") })
+    assert w.requests.len() == 0
+    let _ = flow(mut w, .Pay(PayPress { shown_total: 2800 }))
+    assert w.requests.len() == 1 && w.requests[0].op is .Read { .. }
+    let w2 = flow_paid_elsewhere()
+    let _ = flow_answer(mut w2)
+    let ticket: i64 = w2.requests[0].ticket
+    let _ = try w2.requests.remove(0)
+    let _ = flow(mut w2, .Reply { ticket: ticket, reply: model_problem(403u16, "forbidden") })
+    let _ = flow(mut w2, .Add(NewLine { sku: .Some("c"), quantity: 1 }))
+    assert w2.requests.len() == 1 && w2.requests[0].op is .Read { .. }
+}
+
+test "a newer unpaid order ends the look for a paid older one" {
+    let w = rule_shopper(0)
+    walk_other_checkout(mut w, 0)
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    rule_answer(mut w)
+    rule_answer(mut w)
+    let old: str = w.server.carts[0].order ?? ""
+    let ended: str = old.clone()
+    model_cancel(mut w.server, ended)
+    w.server.orders[0].late = true
+    walk_other_checkout(mut w, 0)
+    rule_answer(mut w)
+    rule_answer(mut w)
+    assert !w.state.lookup && !rule_said(w, "order_lookup") && w.state.server is .Some(cart) && cart.open_order.is_some()
+}
+
+test "a completed cart that names no order is kept until it does" {
+    let w = rule_shopper(0)
+    walk_other_checkout(mut w, 0)
+    walk_paid(mut w, 0)
+    w.server.carts[0].unnamed = true
+    walk_event(mut w, .Refresh)
+    let first = flow_answer(mut w)
+    assert !flow_forgets(first) && rule_said(w, "order_lookup")
+    w.server.carts[0].unnamed = false
+    walk_tick(mut w, 61000)
+    let second = flow_answer(mut w)
+    assert flow_forgets(second) && !rule_said(w, "order_lookup")
+}
+
+test "a wallet press whose reopen finds it paid is ended at the sheet" {
+    let w = rule_shopper(0)
+    walk_other_checkout(mut w, 0)
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    walk_event(mut w, .Sheet(true))
+    let express = Express { email: "a@b.test", shipping_address: walk_address(), shipping_option: "post" }
+    walk_event(mut w, .Pay(PayPress { shown_total: 2800, express: .Some(express) }))
+    walk_paid(mut w, 0)
+    assert w.requests[0].op is .Reopen { .. }
+    let _ = flow_answer(mut w)
+    assert w.state.paying is .Idle && w.state.notices.any({ n => n.place == .Pay && n.code == "order_lookup" })
 }
 
 test "a read that is always slower than our patience still lands" {
