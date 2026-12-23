@@ -66,6 +66,14 @@ pub fn copy_line(store: str, line: str, to_cart: str) -> str needs { sql.Db } fa
         from cart_line where store_id = $store and id = $line returning id".scalar<str>()?
 }
 
+/// What each line of a cart holds, as `{line id: md5}`: a line still the same when the quote is
+/// accepted leaves the cart.
+pub fn mark_source(store: str, quote: str, cart: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update quote set source_lines = (select coalesce(jsonb_object_agg(l.id, cart_line_mark(l.store_id, l.id)), '{}')
+            from cart_line l where l.store_id = $store and l.cart_id = $cart)
+        where store_id = $store and id = $quote".exec()?
+}
+
 /// The public answers of a cart's lines that hold any.
 @derive(sql.Row)
 pub struct AnswerRow {
@@ -151,6 +159,21 @@ pub struct QuoteSummary {
     /// UTC.
     @kit.Shape(example: "2026-01-31T09:00:00")
     pub created_at: str,
+}
+
+/// `me.quotes`: the acting company's quotes and the shopper's own that are no company's.
+pub fn my_quotes(store: str, who: str, company: str, status: str, after: str, limit: u64) -> Vec<QuoteSummary> needs { sql.Db } fails { sql.Error } {
+    let take: i64 = limit.to_i64()
+    sql"select x.* from (
+            select q.id, q.number, case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
+                q.email::text as email, q.company_id, co.name as company_name, c.currency, q.offered_total,
+                to_jsonb(q.created_at at time zone 'UTC') #>> '{}' as created_at
+            from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id
+            left join company co on co.store_id = q.store_id and co.id = q.company_id
+            where q.store_id = $store and (q.company_id = nullif($company, '')
+                or (q.company_id is null and q.customer_id = $who))) x
+        where ($status = '' or x.status = $status) and ($after = '' or x.number < nullif($after, '')::bigint)
+        order by x.number desc limit $take".query_as<QuoteSummary>()?
 }
 
 /// Newest first; `after` is the number of the last row of the page before.

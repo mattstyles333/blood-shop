@@ -217,6 +217,36 @@ pub fn placed_of(p: std.json.Value) -> cart.types.CartPlaced fails { Bad } {
     cart.types.CartPlaced { order_id: text(p, "order_id")?, number: opt_text(p, "number")?, order_token: text(p, "order_token")? }
 }
 
+fn approval(v: std.json.Value) -> Option<cart.types.CartApproval> fails { Bad } {
+    let .Some(a) = opt(v, "approval") else { return .None }
+    let status: cart.types.ApprovalStatus = match text(a, "status")? {
+        "requested" => .Requested,
+        "placed" => .Placed,
+        "declined" => .Declined,
+        "withdrawn" => .Withdrawn,
+        _ => fail Bad { at: "status" },
+    }
+    let .Some(by) = opt(a, "requested_by") else { fail Bad { at: "requested_by" } }
+    .Some(cart.types.CartApproval {
+        status: status, note: opt_text(a, "note")?, message: opt_text(a, "message")?,
+        requested_by: cart.types.CartPerson { id: text(by, "id")?, name: text(by, "name")? },
+        changed: flag(a, "changed")?,
+    })
+}
+
+fn quote(v: std.json.Value) -> Option<cart.types.CartQuote> fails { Bad } {
+    let .Some(q) = opt(v, "quote") else { return .None }
+    let status: cart.types.QuoteState = match text(q, "status")? {
+        "requested" => .Requested,
+        "offered" => .Offered,
+        "accepted" => .Accepted,
+        "declined" => .Declined,
+        "expired" => .Expired,
+        _ => fail Bad { at: "status" },
+    }
+    .Some(cart.types.CartQuote { id: text(q, "id")?, status: status })
+}
+
 fn status(v: std.json.Value) -> cart.types.CartStatus fails { Bad } {
     match text(v, "status")? {
         "open" => .Open,
@@ -296,7 +326,7 @@ pub fn cart(v: std.json.Value) -> cart.types.Cart fails { Bad } {
         needs_confirmation: flag(v, "needs_confirmation")?, duties_unpaid: flag(v, "duties_unpaid")?,
         use_credit: flag(v, "use_credit")?, credit: move credit, discounts: discounts,
         shipping_options: shipping_options, delivery_from: move delivery_from,
-        open_order: move open_order, placed: move placed, payment_methods: methods(v)?,
+        open_order: move open_order, placed: move placed, approval: approval(v)?, quote: quote(v)?, payment_methods: methods(v)?,
         payment_setup: setups(v)?, blockers: nexts(v, "blockers")?, ready: flag(v, "ready")?,
         expires_at: text(v, "expires_at")?, pricing: move priced,
     }

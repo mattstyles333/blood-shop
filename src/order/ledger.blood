@@ -68,6 +68,7 @@ pub fn place_order(store: str, order: str) needs { sql.Db, kit.Ctx } fails { sql
     let first = sql"update orders set placed_at = now() where store_id = $store and id = $order and placed_at is null".exec()?
     if first > 0 {
         kit.emit("order.placed", "order", order, kit.empty_object())?
+        cart.close_approval(store, order)?
         tell_placed(store, order)?
     }
 }
@@ -114,6 +115,17 @@ pub fn complete_cart(store: str, order: str) needs { sql.Db } fails { sql.Error 
 priv fn accept_quote(store: str, order: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update quote q set status = 'accepted', order_id = o.id, ended_at = null from orders o
         where o.store_id = $store and o.id = $order and q.store_id = o.store_id and q.id = o.quote_id".exec()?
+    // The unchanged lines it was asked from leave the basket, so they are not bought twice.
+    let taken = sql"delete from cart_line l using orders o, quote q, cart c
+        where o.store_id = $store and o.id = $order and q.store_id = o.store_id and q.id = o.quote_id
+            and c.store_id = q.store_id and c.id = q.source_cart_id and c.status = 'open'
+            and l.store_id = c.store_id and l.cart_id = c.id
+            and q.source_lines->>l.id = cart_line_mark(l.store_id, l.id)".exec()?
+    if taken > 0 {
+        let _ = sql"update cart c set version = c.version + 1 from orders o, quote q
+            where o.store_id = $store and o.id = $order and q.store_id = o.store_id and q.id = o.quote_id
+                and c.store_id = q.store_id and c.id = q.source_cart_id".exec()?
+    }
 }
 
 /// One ledger entry; nothing for 0.

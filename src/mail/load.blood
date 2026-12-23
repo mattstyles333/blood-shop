@@ -142,6 +142,14 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
             join credit_account a on a.store_id = e.store_id and a.id = e.account_id
             join customer c on c.store_id = a.store_id and c.id = a.customer_id
             where e.store_id = $store and e.id = $subject and c.status = 'active' and c.email = $to::citext".scalar_opt<str>()?,
+        // Still waiting, and the address is still an admin's.
+        Kind.ApprovalAsked => sql"select $to::text where exists (select 1 from cart_approval a
+            join company_member m on m.store_id = a.store_id and m.company_id = a.company_id and m.role = 'admin'
+            join customer u on u.store_id = m.store_id and u.id = m.customer_id and u.status = 'active'
+            where a.store_id = $store and a.id = $subject and a.status = 'requested' and u.email = $to::citext)".scalar_opt<str>()?,
+        Kind.ApprovalDeclined | Kind.ApprovalPlaced => sql"select u.email::text from cart_approval a
+            join customer u on u.store_id = a.store_id and u.id = a.requested_by and u.status = 'active'
+            where a.store_id = $store and a.id = $subject".scalar_opt<str>()?,
     }
     found
 }
@@ -199,5 +207,8 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>, secret: 
         Kind.OrderPlaced => placed_facts(store, subject, address, secret)?,
         Kind.OrderPaid | Kind.Refunded => Loaded.Unknown,
         Kind.QuoteOffered => quote_offered(store, subject, address)?,
+        Kind.ApprovalAsked => asked_facts(store, subject, address)?,
+        Kind.ApprovalDeclined => declined_facts(store, subject, address)?,
+        Kind.ApprovalPlaced => approved_facts(store, subject, address, secret)?,
     }
 }

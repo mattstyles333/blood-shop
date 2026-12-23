@@ -218,6 +218,23 @@ pub fn take_cart(store: str, cart_id: str, customer_id: str, company_id: str) ->
     moved == 1i64
 }
 
+/// An admin who may order for the company at this total.
+@derive(sql.Row)
+pub struct Approver {
+    pub id: str,
+    pub email: str,
+}
+
+/// The other admins of an approved company whose own limit for one order takes `total`.
+pub fn approvers(store: str, company_id: str, total: i64, currency: str, asker: str) -> Vec<Approver> needs { sql.Db } fails { sql.Error } {
+    sql"select c.id, c.email::text as email from company_member cm
+        join company co on co.store_id = cm.store_id and co.id = cm.company_id and co.status = 'approved'
+        join customer c on c.store_id = cm.store_id and c.id = cm.customer_id and c.status = 'active'
+        where cm.store_id = $store and cm.company_id = $company_id and cm.role = 'admin' and cm.customer_id <> $asker
+            and (cm.order_limit is null or (co.currency = $currency and $total <= cm.order_limit))
+        order by c.id".query_as<Approver>()?
+}
+
 /// What another domain may know of a company without being one of its members.
 pub struct CompanyAccount {
     pub id: str,
