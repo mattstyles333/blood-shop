@@ -1,0 +1,53 @@
+/// The door of the hosted checkout: `/checkout/{storefront_id}` and its pages.
+namespace checkout
+
+/// The configuration a request is read with.
+pub struct Settings {
+    pub secret: str,
+    /// The address shoppers reach this server at, without a slash at its end.
+    pub public_url: str,
+}
+
+/// A request that may go on, or the answer to it.
+pub enum Entry {
+    Go(Visit)
+    Answer(Reply)
+}
+
+/// What can be said before any operation runs: the code exchange, the cookie, the origin and the
+/// form token.
+pub fn enter(s: Settings, ask: Ask) -> Entry needs { sql.Db } fails { sql.Error } {
+    let base = base_path(ask.storefront)
+    if ask.page == "go" {
+        let secure: bool = s.public_url.starts_with("https:")
+        let code: str = value(fields(ask.query), "code")
+        let .Some(set_cookie) = exchange(s.secret, ask.storefront, code, secure)? else {
+            // The code is used: a second press of the link goes on with the cookie it left.
+            if visit(s.secret, ask.storefront, ask.cookie)? is .Some(_) { return .Answer(redirect(base)) }
+            return .Answer(gone())
+        }
+        return .Answer(Reply { status: 303u16, location: base, set_cookie })
+    }
+    let .Some(v) = visit(s.secret, ask.storefront, ask.cookie)? else { return .Answer(gone()) }
+    if v.key_id.len() == 0u64 { return .Answer(gone()) }
+    if ask.post {
+        if !ask.origin.is_empty() && !s.public_url.is_empty() && ask.origin != s.public_url {
+            return .Answer(Reply { status: 403u16, html: "This form was sent from another site." })
+        }
+        if value(fields(ask.body), "t") != sign(s.secret, "form:${v.id}")? {
+            return .Answer(redirect(base))
+        }
+    }
+    .Go(v)
+}
+
+/// The page asked for, or the form posted to it.
+pub fn serve(s: Settings, v: Visit, ask: Ask) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let d = desk(s.secret, v)?
+    if ask.post { return act(d, ask.page, fields(ask.body), s.public_url)? }
+    match ask.page {
+        "cart" => basket(d, "", cart.view.Refusal {}, 200u16)?,
+        "order" => order(d, cart.view.Refusal {}, 200u16)?,
+        _ => checkout(d, value(fields(ask.query), "step"), [], cart.view.Refusal {}, 200u16)?,
+    }
+}

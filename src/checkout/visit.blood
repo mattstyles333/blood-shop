@@ -1,0 +1,112 @@
+/// Who is at the hosted checkout (contract section 16): the one-use code, the cookie it becomes,
+/// the form token, and the holder tokens of the cart and order the handoff opens.
+namespace checkout
+
+/// What a request brought.
+pub struct Ask {
+    pub post: bool,
+    pub storefront: str,
+    /// `""` for the checkout, else `go`, `cart` or `order`.
+    pub page: str,
+    pub query: str,
+    pub body: str,
+    pub content_type: str,
+    pub cookie: str,
+    pub origin: str,
+}
+
+/// What goes back.
+pub struct Reply {
+    pub status: u16 = 200u16,
+    pub html: str = "",
+    pub location: str = "",
+    pub set_cookie: str = "",
+}
+
+@derive(sql.Row)
+pub struct Visit {
+    pub id: str,
+    pub store_id: str,
+    pub storefront_id: str,
+    pub cart_id: str,
+    pub order_id: str,
+    pub session_id: str,
+    pub return_url: str,
+    /// The publishable key the pages call the operations with.
+    pub key_id: str,
+}
+
+pub const COOKIE: str = "bs_checkout"
+
+/// `hmac(secret, value)` in hex.
+pub fn sign(secret: str, value: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select encode(hmac(${value}, ${secret}, 'sha256'), 'hex')".scalar<str>()?
+}
+
+/// The same as `kit.holder_token`, outside a request of the API.
+pub fn cart_token(secret: str, id: str) -> str needs { sql.Db } fails { sql.Error } { "ct_${sign(secret, id)?}" }
+
+pub fn order_token(secret: str, id: str) -> str needs { sql.Db } fails { sql.Error } { "ot_${sign(secret, id)?}" }
+
+pub fn base_path(storefront: str) -> str { "/checkout/$storefront" }
+
+/// The hosted checkout's address for a cart, with a code that works once for ten minutes. `.None`
+/// when this server has no public address, or the storefront says it has its own checkout
+/// (`settings.checkout.own`).
+pub fn link(store: str, storefront: str, cart_id: str, session: str, return_url: str, public_url: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if public_url.is_empty() { return .None }
+    let own = sql"select coalesce(settings->'checkout'->>'own', '') = 'true' from storefront
+        where store_id = $store and id = $storefront".scalar<bool>()?
+    if own { return .None }
+    let code = sql"select encode(gen_random_bytes(24), 'hex')".scalar<str>()?
+    let _ = sql"insert into handoff (store_id, storefront_id, cart_id, customer_session_id, return_url, code_hash, expires_at)
+        values ($store, $storefront, $cart_id, nullif($session, ''), nullif($return_url, ''), digest($code, 'sha256'), now() + interval '10 minutes')".exec()?
+    let base: str = if public_url.ends_with("/") { "${public_url}checkout" } else { "$public_url/checkout" }
+    .Some("$base/$storefront/go?code=$code")
+}
+
+/// Exchanges a code, once, for the cookie. `.None` for one that is used, late or unknown.
+pub fn exchange(secret: str, storefront: str, code: str, secure: bool) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let found = sql"update handoff set used_at = now(), ends_at = now() + interval '1 day'
+        where code_hash = digest(${code}, 'sha256') and storefront_id = $storefront and used_at is null and expires_at > now()
+        returning id".scalar_opt<str>()?
+    let .Some(id) = found else { return .None }
+    let mac = sign(secret, id)?
+    let only: str = if secure { "; Secure" } else { "" }
+    .Some("$COOKIE=$id.$mac; Path=${base_path(storefront)}; Max-Age=86400; HttpOnly; SameSite=Lax$only")
+}
+
+/// The handoff the cookie names, when the MAC is right and it has not ended.
+pub fn visit(secret: str, storefront: str, header: str) -> Option<Visit> needs { sql.Db } fails { sql.Error } {
+    let held: str = cookie(header, COOKIE)
+    let parts: Vec<str> = held.split(".")
+    if parts.len() != 2u64 { return .None }
+    let id: str = parts[0u64].clone()
+    let mac: str = parts[1u64].clone()
+    let same = sql"select encode(hmac(${id}, ${secret}, 'sha256'), 'hex') = $mac".scalar<bool>()?
+    if !same { return .None }
+    sql"select h.id, h.store_id, h.storefront_id, coalesce(h.cart_id, '') as cart_id, coalesce(h.order_id, '') as order_id,
+            coalesce(h.customer_session_id, '') as session_id, coalesce(h.return_url, (select sf.urls[1] from storefront sf where sf.store_id = h.store_id and sf.id = h.storefront_id), '/') as return_url,
+            coalesce((select k.id from api_key k join storefront f on f.store_id = k.store_id and f.id = h.storefront_id
+                where k.store_id = h.store_id and k.kind = 'publishable' and k.revoked_at is null
+                    and (k.storefront_id = h.storefront_id or (k.storefront_id is null and f.code = 'main'))
+                order by k.storefront_id nulls last, k.id limit 1), '') as key_id
+        from handoff h where h.id = $id and h.storefront_id = $storefront and h.ends_at > now()".query_opt<Visit>()?
+}
+
+/// The order this checkout placed, so that its page stays when the cart is gone.
+pub fn keep_order(v: Visit, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update handoff set order_id = $order where store_id = ${v.store_id} and id = ${v.id}".exec()?
+}
+
+/// The session a sign-in at the checkout opened.
+pub fn keep_session(v: Visit, token: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update handoff set customer_session_id = (select id from customer_session
+            where store_id = ${v.store_id} and token_hash = digest(${token}, 'sha256'))
+        where store_id = ${v.store_id} and id = ${v.id}".exec()?
+}
+
+/// An `Idempotency-Key` that is the same for the same press, so pressing twice places one order.
+pub fn once(secret: str, v: Visit, what: str) -> str needs { sql.Db } fails { sql.Error } {
+    "co_${sign(secret, "${v.id}:$what")?}"
+}
