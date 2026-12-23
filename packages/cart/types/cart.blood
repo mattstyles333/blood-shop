@@ -1,0 +1,255 @@
+/// The cart view and what goes with it (contract sections 7, 15, 18 and 19).
+namespace cart.types
+
+/// Where a cart is (contract section 4).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum CartStatus {
+    Open
+    Quoted
+    Completed
+    Expired
+}
+
+/// Who a cart belongs to (contract section 7, `customer {id}?`).
+@derive(Eq, std.Json)
+pub struct CustomerRef {
+    pub id: str,
+}
+
+/// Where a company's application is (contract section 4).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum CompanyStatus {
+    Applied
+    Approved
+    Suspended
+    Rejected
+}
+
+/// What a member may do (contract section 4).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum CompanyRole {
+    Admin
+    Buyer
+    Viewer
+}
+
+/// A company in full, for its members only (contract section 19).
+@derive(Eq, std.Json)
+pub struct Company {
+    pub id: str,
+    pub name: str,
+    pub status: CompanyStatus,
+    pub role: CompanyRole,
+    /// ISO 4217; null until the shop sets terms.
+    pub currency: Option<str> = .None,
+    /// Days to pay an invoice.
+    pub terms_days: Option<i64> = .None,
+    /// This member's limit for one order.
+    pub order_limit: Option<Money> = .None,
+    /// Limit less exposure, never below 0; null without a limit.
+    pub credit_available: Option<Money> = .None,
+    pub tax_exempt: bool,
+}
+
+/// How a code got onto the cart (contract section 19).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum DiscountSource {
+    Typed
+    Link
+    Automatic
+}
+
+/// Why a discount did nothing (contract section 19). Words: `code.r.<value>`.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum DiscountReason {
+    NotFound
+    NotActive
+    UsedUp
+    WrongCurrency
+    NoMatchingLines
+    BelowMinimum
+    NotCombinable
+    WouldCostMore
+    NoSaving
+    EmailNeeded
+}
+
+/// The discount used in place of one that was not (contract section 19).
+@derive(Eq, std.Json)
+pub struct Kept {
+    pub code: Option<str> = .None,
+    pub title: str,
+    /// How much more it lowers the total; null with `would_cost_more`.
+    pub more: Option<Money> = .None,
+}
+
+/// One code entered, or an automatic discount (contract section 19, `discounts[]`).
+@derive(Eq, std.Json)
+pub struct Discount {
+    pub code: Option<str> = .None,
+    pub title: str,
+    pub source: DiscountSource,
+    pub applied: bool,
+    /// What it takes off.
+    pub amount: Option<Money> = .None,
+    /// Lines it applies to.
+    pub line_ids: Vec<str> = [],
+    pub reason: Option<DiscountReason> = .None,
+    pub min_subtotal: Option<Money> = .None,
+    /// Still needed, with `below_minimum`.
+    pub missing: Option<Money> = .None,
+    pub kept: Option<Kept> = .None,
+}
+
+/// Whether a delivery option has a price (contract section 7).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ShippingStatus {
+    Priced
+    OnRequest
+}
+
+/// The two dates between which goods arrive (contract section 19).
+@derive(Eq, std.Json)
+pub struct Arrives {
+    /// A date, `2026-12-31`.
+    pub from: str,
+    /// A date.
+    pub to: str,
+}
+
+/// A way of delivery (contract sections 7 and 19).
+@derive(Eq, std.Json)
+pub struct ShippingOption {
+    pub code: str,
+    pub name: str,
+    pub description: Option<str> = .None,
+    pub status: ShippingStatus,
+    /// Null when on request or hidden.
+    pub amount: Option<Money> = .None,
+    pub min_days: Option<i64> = .None,
+    pub max_days: Option<i64> = .None,
+    /// Only where the shop set dispatch days.
+    pub arrives: Option<Arrives> = .None,
+    pub selected: bool,
+}
+
+/// The cheapest delivery while there is no address; never in a total (contract section 19).
+@derive(Eq, std.Json)
+pub struct DeliveryFrom {
+    pub amount: Option<Money> = .None,
+    /// ISO 3166 alpha-2.
+    pub country: str,
+}
+
+/// The unpaid order a cart is waiting on; the cart then shows its lines and sums (contract section 19).
+@derive(Eq, std.Json)
+pub struct OpenOrder {
+    pub id: str,
+    pub due: Option<Money> = .None,
+    /// RFC 3339 with the shop's offset.
+    pub payment_due_at: Option<str> = .None,
+    /// True when only "Change" may be offered.
+    pub express: bool,
+}
+
+/// Store credit on a cart (contract section 15).
+@derive(Eq, std.Json)
+pub struct CartCredit {
+    pub available: Option<Money> = .None,
+    pub applied: Option<Money> = .None,
+    /// Why none can be used, for example `wrong_currency`.
+    pub reason: Option<str> = .None,
+}
+
+/// The cart view (contract section 7, added to by sections 15, 17 and 19).
+@derive(Eq, std.Json)
+pub struct Cart {
+    pub id: str,
+    pub status: CartStatus,
+    /// Every write may name it.
+    pub version: i64,
+    /// Market code.
+    pub market: str,
+    /// ISO 4217.
+    pub currency: str,
+    /// BCP 47.
+    pub locale: str,
+    /// Storefront code.
+    pub storefront: str,
+    pub customer: Option<CustomerRef> = .None,
+    pub company: Option<Company> = .None,
+    pub email: Option<str> = .None,
+    pub phone: Option<str> = .None,
+    pub first_name: Option<str> = .None,
+    pub last_name: Option<str> = .None,
+    pub shipping_address: Option<Address> = .None,
+    pub billing_address: Option<Address> = .None,
+    pub po_number: Option<str> = .None,
+    pub note: Option<str> = .None,
+    pub marketing_consent: bool,
+    pub lines: Vec<Line> = [],
+    pub totals: Totals,
+    pub tax_included: bool,
+    /// The market shows amounts only to someone signed in or approved and this caller is not:
+    /// every amount is null. When false, a null amount is on request or not known yet.
+    pub prices_hidden: bool,
+    pub taxes: Vec<Tax> = [],
+    /// No address yet: the market's first country was used.
+    pub tax_estimated: bool,
+    pub tax_exempt: bool,
+    /// Some amount is not known and is left out.
+    pub total_is_partial: bool,
+    /// Staff confirm before anything is paid.
+    pub needs_confirmation: bool,
+    /// Import charges may be due on arrival.
+    pub duties_unpaid: bool,
+    pub use_credit: bool,
+    pub credit: Option<CartCredit> = .None,
+    pub discounts: Vec<Discount> = [],
+    /// The chosen one has `selected`.
+    pub shipping_options: Vec<ShippingOption> = [],
+    pub delivery_from: Option<DeliveryFrom> = .None,
+    pub open_order: Option<OpenOrder> = .None,
+    /// In the order to show.
+    pub payment_methods: Vec<PaymentMethod> = [],
+    pub payment_setup: Vec<PaymentSetup> = [],
+    /// What must happen before checkout.
+    pub blockers: Vec<engine.Next> = [],
+    pub ready: bool,
+    /// When the cart is forgotten: RFC 3339 with the shop's offset.
+    pub expires_at: str,
+    /// What the browser's engine prices from; only with `include=pricing`.
+    pub pricing: Option<Pricing> = .None,
+}
+
+/// Where an express quote landed (contract section 18).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum QuoteStatus {
+    Ok
+    Refused
+}
+
+/// The reply of `carts.express_quote`, which stores nothing (contract section 18).
+@derive(Eq, std.Json)
+pub struct ExpressQuote {
+    pub status: QuoteStatus,
+    /// For example `postcode_incomplete`.
+    pub reason: Option<str> = .None,
+    pub shipping_options: Vec<ShippingOption> = [],
+    /// Code of the one `totals` counts.
+    pub shipping_option: Option<str> = .None,
+    pub totals: Totals,
+    /// The market shows amounts only to someone signed in or approved and this caller is not:
+    /// every amount is null. When false, a null amount is on request or not known yet.
+    pub prices_hidden: bool,
+    /// The only figure a wallet sheet shows.
+    pub due: Option<Money> = .None,
+    pub currency: str,
+}
