@@ -5,8 +5,12 @@
  * server. A number worked out here is a preview and never goes into an order.
  *
  * ```ts
+ * import { createShop, webStorage } from "@bloodshop/sdk";
  * import { createEngine } from "@bloodshop/sdk/engine";
- * const engine = createEngine({ url, key, engine: store.engine });
+ * // One token store for both, so a call to the server is made as the same shopper.
+ * const storage = webStorage();
+ * const shop = createShop({ url, key, storage });
+ * const engine = createEngine({ url, key, storage, engine: store.engine });
  * const cart = await shop.carts.get(id, { include: "pricing" });
  * const preview = await engine.totals(cart);
  * ```
@@ -15,7 +19,7 @@
  */
 import type { ShopOptions } from "./options.ts";
 import { call } from "./request.ts";
-import { defaultStorage } from "./tokens.ts";
+import type { TokenStorage } from "./tokens.ts";
 
 /** `store.get.engine`. */
 export interface EngineFile {
@@ -51,12 +55,15 @@ export interface PricedCart {
   currency: string;
   prices_hidden: boolean;
   pricing?: unknown;
-  lines: { id: string; line_total?: { amount: number } | null }[];
+  lines: { id: string; total?: { amount: number } | null }[];
   totals: Record<"subtotal" | "discount" | "shipping" | "tax" | "total", { amount: number } | null>;
   total_is_partial: boolean;
 }
 
-/** Amounts in minor units, the same shape whoever worked them out. */
+/**
+ * Amounts in minor units, the same shape whoever worked them out. Null is not known: prices are
+ * hidden from this shopper, or (`shipping`) delivery is on request. It never means free.
+ */
 export interface Preview {
   from: "browser" | "server";
   subtotal: number | null;
@@ -69,6 +76,8 @@ export interface Preview {
 }
 
 export interface EngineOptions extends ShopOptions {
+  /** The shop client's own, so the server is asked with the shopper's tokens. */
+  storage: TokenStorage;
   /** Absent when the server carries no engine. */
   engine?: EngineFile | null | undefined;
   /** How long to wait for the file before asking the server instead. */
@@ -104,7 +113,7 @@ interface Machine {
 }
 
 export function createEngine(options: EngineOptions): Engine {
-  const storage = options.storage ?? defaultStorage();
+  const { storage } = options;
   let loading: Promise<Machine | null> | undefined;
   // A trap can leave the instance's memory half written: it is never used again.
   let broken = false;
@@ -190,10 +199,21 @@ export function createEngine(options: EngineOptions): Engine {
         const { currency, prices_hidden, pricing } = cart;
         const local = (await run([JSON.stringify({ currency, prices_hidden, pricing })], (m, lengths) =>
           m.exports.bs_totals(m.input, total(lengths), m.output, ROOM),
-        )) as (Omit<Preview, "from" | "total_is_partial"> & { total_is_partial: boolean }) | null;
+        )) as (Omit<Preview, "from"> & { shipping_on_request: boolean }) | null;
         if (local) {
           const { subtotal, discount, shipping, tax, total: sum, total_is_partial, lines } = local;
-          return { from: "browser", subtotal, discount, shipping, tax, total: sum, total_is_partial, lines: lines.map((l) => ({ id: l.id, total: l.total })) };
+          // The engine sums what it knows, so hidden and unknown amounts come out as 0.
+          const shown = (n: number | null) => (prices_hidden ? null : n);
+          return {
+            from: "browser",
+            subtotal: shown(subtotal),
+            discount: shown(discount),
+            shipping: local.shipping_on_request ? null : shown(shipping),
+            tax: shown(tax),
+            total: shown(sum),
+            total_is_partial,
+            lines: lines.map((l) => ({ id: l.id, total: shown(l.total) })),
+          };
         }
       }
       const operation = { method: "GET", path: "/v1/carts/{id}", tokens: ["cart" as const, "customer" as const] };
@@ -207,7 +227,7 @@ export function createEngine(options: EngineOptions): Engine {
         tax: amount(now.totals.tax),
         total: amount(now.totals.total),
         total_is_partial: now.total_is_partial,
-        lines: now.lines.map((l) => ({ id: l.id, total: amount(l.line_total) })),
+        lines: now.lines.map((l) => ({ id: l.id, total: amount(l.total) })),
       };
     },
   };
