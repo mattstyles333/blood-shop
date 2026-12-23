@@ -199,6 +199,7 @@ export interface Shop {
      * store; past that every lookup is refused until the minute ends. A code that exists never
      * counts. A page that gets 429 shows no banner and still sends the code to the cart, which
      * takes it.
+     * left out when it cannot be converted.
      *
      * `GET /v1/discounts/{code}`. Any key of the store. Also reads the customer token.
      * @param code the code.
@@ -207,6 +208,8 @@ export interface Shop {
     get(code: string, query?: {
       /** the market the amounts are shown in; the storefront's default when left out. */
       market?: string;
+      /** one the market offers; its own when left out. `min_subtotal` is in it, and */
+      currency?: string;
     }, options?: CallOptions): Promise<RuleCodeState>;
     /**
      * Discounts, by key.
