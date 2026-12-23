@@ -1,0 +1,121 @@
+/// The company operations: a business applies, staff decide, members manage who buys for it.
+namespace company
+
+/// Company accounts.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Companies")
+pub service Accounts {
+    /// Applies for a company account. The person applying becomes its admin. The shop looks at it
+    /// before it gives any price or term. A rejected company applied for again keeps its ID.
+    /// Refuses: not_offered, conflict, sign_in_required, invalid_input.
+    @http.post(path: "/companies")
+    fn companies_apply(input: CompanyApplication) -> Company fails { http.Answered }
+
+    /// One of the signed-in person's companies, with its members and invites when they administer
+    /// it, and the invites that wait for them.
+    /// - `company`: which one; left out, the one acted for, else the first by name.
+    /// Refuses: sign_in_required.
+    @http.get(path: "/me/company")
+    fn me_company(company: Option<str>) -> MyCompany fails { http.Answered }
+
+    /// Chooses who the session acts for: one of the person's approved companies, or themselves.
+    /// The open cart in hand (`cart`, with its `Cart-Token`) moves to the chosen company when it is
+    /// this person's or nobody's and acts for no company yet. A company's cart never moves.
+    /// Refuses: sign_in_required, conflict.
+    @http.post(path: "/me/company/select")
+    fn me_select_company(input: CompanySelection) -> CompanySelected fails { http.Answered }
+
+    /// Invites an email address into the company acted for. Nobody joins without accepting, and
+    /// only a signed-in customer with that address can. The invite lasts 14 days.
+    /// Refuses: sign_in_required, conflict, rate_limited, invalid_input.
+    @http.post(path: "/me/company/members")
+    fn me_add_member(input: InviteRequest) -> CompanyInvite fails { http.Answered }
+
+    /// Sets a member's role and order limit; both are replaced.
+    /// - `customer`: the member's customer ID.
+    /// Refuses: sign_in_required, last_admin, invalid_input.
+    @http.put(path: "/me/company/members/{customer}")
+    fn me_set_member(customer: str, input: MemberChange) -> CompanyMember fails { http.Answered }
+
+    /// Takes a member out of the company. Only admins remove others; anyone may remove themself.
+    /// The last admin of a company with other members cannot go. The member loses its prices,
+    /// carts and terms on their next call.
+    /// - `customer`: the member's customer ID.
+    /// - `company`: when leaving a company you do not act for; else the one acted for.
+    /// Refuses: sign_in_required, last_admin.
+    @http.delete(path: "/me/company/members/{customer}")
+    fn me_remove_member(customer: str, company: Option<str>) fails { http.Answered }
+
+    /// Joins the company an invite is for.
+    /// - `id`: the invite.
+    /// Refuses: sign_in_required, conflict.
+    @http.post(path: "/me/invites/{id}/accept")
+    fn me_accept_invite(id: str) -> Company fails { http.Answered }
+
+    /// Turns an invite down.
+    /// - `id`: the invite.
+    /// Refuses: sign_in_required, conflict.
+    @http.post(path: "/me/invites/{id}/decline")
+    fn me_decline_invite(id: str) fails { http.Answered }
+
+    /// Withdraws an invite of the company acted for.
+    /// - `id`: the invite.
+    /// Refuses: sign_in_required, conflict.
+    @http.delete(path: "/me/invites/{id}")
+    fn me_revoke_invite(id: str) fails { http.Answered }
+
+    /// Every company of the store, newest first.
+    /// - `status`: `applied`, `approved`, `suspended` or `rejected`.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/companies")
+    fn companies_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<CompanyRecord> fails { http.Answered }
+
+    /// One company with its members, invites and what it owes on account.
+    /// - `id`: the company.
+    @http.get(path: "/admin/companies/{id}")
+    fn companies_get(id: str) -> CompanyRecord fails { http.Answered }
+
+    /// Makes a company with no members yet; invite its first admin next.
+    @http.post(path: "/admin/companies")
+    fn companies_create(input: CompanyApplication) -> CompanyRecord fails { http.Answered }
+
+    /// Invites an email address into any company. An open invite to the same address is replaced.
+    /// - `id`: the company.
+    /// Refuses: conflict, invalid_input.
+    @http.post(path: "/admin/companies/{id}/invites")
+    fn companies_invite(id: str, input: InviteRequest) -> CompanyInvite fails { http.Answered }
+
+    /// Sets a member's role and order limit; both are replaced. This is how a company whose only
+    /// admin has gone gets a new one.
+    /// - `id`: the company.
+    /// - `customer`: the member's customer ID.
+    /// Refuses: last_admin, invalid_input.
+    @http.put(path: "/admin/companies/{id}/members/{customer}")
+    fn companies_set_member(id: str, customer: str, input: MemberChange) -> CompanyMember fails { http.Answered }
+
+    /// Approves a company; its admins are mailed. Its members get its prices from their next call.
+    /// - `id`: the company.
+    @http.post(path: "/admin/companies/{id}/approve")
+    fn companies_approve(id: str) -> CompanyRecord fails { http.Answered }
+
+    /// Turns an application down.
+    /// - `id`: the company.
+    /// Refuses: conflict.
+    @http.post(path: "/admin/companies/{id}/reject")
+    fn companies_reject(id: str) -> CompanyRecord fails { http.Answered }
+
+    /// Suspends an approved company: from the next call no member sees its prices, opens its carts
+    /// or orders on its terms.
+    /// - `id`: the company.
+    /// Refuses: conflict.
+    @http.post(path: "/admin/companies/{id}/suspend")
+    fn companies_suspend(id: str) -> CompanyRecord fails { http.Answered }
+
+    /// Replaces the company's terms. The currency stays while the company owes anything on account
+    /// or a member or open invite has an order limit. Idempotent.
+    /// - `id`: the company.
+    /// Refuses: conflict, invalid_input.
+    @http.put(path: "/admin/companies/{id}/terms")
+    fn companies_terms(id: str, input: CompanyTermsInput) -> CompanyRecord fails { http.Answered }
+}
