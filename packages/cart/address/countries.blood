@@ -76,7 +76,7 @@ priv fn example(code: str) -> str {
         "SE" => "111 22", "PL" => "00-001", "PT" => "1000-001", "US" => "94103", "CA" => "K1A 0B1",
         "JP" => "100-0001", "LU" => "1009", "GR" => "105 57", "CZ" => "110 00", "SK" => "811 01",
         "HU" => "1051", "RO" => "010011", "BG" => "1000", "HR" => "10000", "SI" => "1000",
-        "EE" => "10111", "LV" => "LV-1050", "LT" => "LT-01103", "MT" => "VLT 1117", "CY" => "1010",
+        "EE" => "10111", "LV" => "1050", "LT" => "01103", "MT" => "VLT 1117", "CY" => "1010",
         "IS" => "101", "SG" => "049315", "SA" => "12211", "IL" => "9422301", "KR" => "04524",
         "TR" => "34000", "IN" => "110001", "BR" => "01310-100", "MX" => "06000", "ZA" => "8001",
         _ => "",
@@ -93,6 +93,35 @@ pub fn postcode_ok(code: str, text: str) -> bool {
         if fits(squeezed(mask.clone()), typed) { return true }
     }
     false
+}
+
+/// The postcode as we keep and show it: in the country's own spacing and capitals, without a
+/// prefix (`si 1000` is `1000`, `sw1a1aa` is `SW1A 1AA`). One that fits no pattern stays as typed.
+pub fn written(code: str, text: str) -> str {
+    let typed: str = engine.postcode_normal(code, text)
+    for mask in masks(code) {
+        if !fits(squeezed(mask.clone()), std.text.lower(typed)) { continue }
+        let out: str = ""
+        let at: u64 = 0
+        for i in 0u64..mask.len() {
+            let piece: str = mask[i..i + 1u64].clone()
+            if piece == " " || piece == "-" {
+                out.push(piece)
+            } else {
+                out.push(typed[at..at + 1u64])
+                at += 1u64
+            }
+        }
+        return out
+    }
+    text.clone()
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0u64..s.len() {
+        if s.byte(i) < 48u8 || s.byte(i) > 57u8 { return false }
+    }
+    !s.is_empty()
 }
 
 priv fn squeezed(s: str) -> str {
@@ -123,10 +152,11 @@ pub fn pattern(code: str) -> str {
                 // Either or neither, as `postcode_ok` takes them. The hyphen is escaped for the
                 // `v` flag a browser reads `pattern` with.
                 " " | "-" => "[ \\-]?",
-                // A letter of a prefix, in either case.
+                // A letter of a prefix, in either case. Not `std.text.lower`, which would bring the
+                // Unicode tables into a browser.
                 _ => {
-                    let written: str = mask[i..i + 1u64].clone()
-                    "[${written}${std.text.lower(written)}]"
+                    let at: u64 = (mask.byte(i) - 65u8).to_u64()
+                    "[${mask[i..i + 1u64]}${"abcdefghijklmnopqrstuvwxyz"[at..at + 1u64]}]"
                 },
             }
             out.push(piece)
@@ -203,11 +233,8 @@ pub fn country(lang: cart.words.Lang, code: str) -> cart.types.Country {
         let halves = std.text.split(spec.clone(), if required { "!" } else { ":" })
         let field: str = halves[0].clone()
         let say: str = if halves.len() > 1u64 { halves[1].clone() } else { "" }
-        let numbers = field == "postcode" && (code == "FR" || code == "DE" || code == "ES" || code == "IT" || code == "FI" || code == "US" || code == "JP" || code == "BE" || code == "AT" || code == "CH" || code == "DK" || code == "NO" || code == "AU" || code == "NZ"
-            || code == "LU" || code == "GR" || code == "CZ" || code == "SK" || code == "HU" || code == "RO"
-            || code == "BG" || code == "HR" || code == "SI" || code == "EE" || code == "LV" || code == "LT"
-            || code == "CY" || code == "IS" || code == "SG" || code == "SA" || code == "IL" || code == "KR"
-            || code == "TR" || code == "IN" || code == "BR" || code == "MX" || code == "ZA")
+        // A number pad wherever the example can be typed on one; its space or hyphen may be left out.
+        let numbers = field == "postcode" && all_digits(squeezed(example(code)))
         let inputmode: Option<str> = if numbers { Option<str>.Some("numeric") } else { .None }
         let choices: Vec<cart.types.CountryChoice> = if field == "region" { regions(code) } else { [] }
         let options: Option<Vec<cart.types.CountryChoice>> = if choices.is_empty() { .None } else { Option<Vec<cart.types.CountryChoice>>.Some(choices) }
