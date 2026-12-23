@@ -30,8 +30,11 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     const found = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1]));
     return found.size ? `?${found}` : "";
   };
-  /** What `cart.js` and other tabs watch. */
-  const changedCart = () => kept.set("changed", random());
+  /** What `cart.js` watches: in other tabs by itself, in this one it is told. */
+  const changedCart = () => {
+    kept.set("changed", random());
+    dispatchEvent(new StorageEvent("storage", { key: `bs.${options.key.slice(-12)}.changed` }));
+  };
   const keep = (body: any) => {
     const cart = body?.cart ?? body;
     if (cart?.id) kept.set("id", cart.id);
@@ -72,7 +75,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     private sent: [string, string] = ["", ""];
     /** The line or need being worked on. */
     private target: any = null;
-    private parts: { lines: HTMLElement; total: HTMLElement; lead: HTMLElement; go: HTMLButtonElement; quantity?: HTMLInputElement; reference?: HTMLInputElement } | undefined;
+    private parts: { lines: HTMLElement; total: HTMLElement; lead: HTMLElement; review: HTMLElement; go: HTMLButtonElement; quantity?: HTMLInputElement; reference?: HTMLInputElement } | undefined;
 
     constructor() {
       super();
@@ -148,7 +151,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
         const found = (reply.needs ?? []).find((n: any) => n.field === need && n.input && (!line || n.line_id === line));
         if (!found) return "gone";
         this.target = found;
-        return { steps: [{ ...found.input, when: null, available: true }], answers: {} };
+        return { steps: [{ ...found.input, when: null, available: true, may_defer: false }], answers: {} };
       }
       let answers: Answers = {};
       let variant = this.getAttribute("variant") ?? undefined;
@@ -179,13 +182,16 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
 
     private build() {
       const form = el("form", { novalidate: "" });
-      this.drawn = draw(form, this.steps, say, locale, (step, file) => this.upload(step, file), () => this.change(350));
+      this.drawn = draw(form, this.steps, say, locale, (step, file) => this.upload(step, file), () => this.change(350), this.getAttribute("layout") !== "form");
       const lines = el("ul", { class: "lines" });
       const total = el("p", { class: "total" });
       const lead = el("p", { class: "note" });
       const line = this.getAttribute("line");
-      const go = el("button", { type: "submit", class: "go" }, say(this.order ? "send" : line ? "save" : "add"));
-      this.parts = { lines, total, lead, go };
+      const review = el("dl", { class: "review" });
+      const go = el("button", { type: "submit", class: "go" }, say(this.order ? "send" : line ? "save" : this.getAttribute("layout") === "form" ? "next" : "add"));
+      this.parts = { lines, total, lead, review, go };
+      // Leaving a field may move the page: a press on the button must not miss because of it.
+      go.addEventListener("mousedown", (event) => event.preventDefault());
       const sum = el("div", { class: "sum" });
       if (this.getAttribute("layout") === "form" && !this.order) {
         const quantity = el("input", { type: "text", inputmode: "numeric", value: String(this.target?.quantity ?? this.getAttribute("quantity") ?? 1) });
@@ -193,10 +199,11 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
         quantity.addEventListener("change", () => this.change(0));
         this.parts.quantity = quantity;
         this.parts.reference = reference;
-        const row = el("div", { class: "row" }, el("label", { class: "field" }, el("span", {}, say("reference")), reference), el("label", { class: "field" }, el("span", {}, "×"), quantity));
+        const row = el("div", { class: "row" }, el("label", { class: "field" }, el("span", {}, say("reference")), reference), el("label", { class: "field" }, el("span", {}, say("quantity")), quantity));
         row.style.setProperty("--cols", "3");
         sum.append(row);
       }
+      sum.append(review);
       if (!this.order) sum.append(lines, total, lead);
       if (this.target && this.steps.some((s) => s.private)) sum.append(el("p", { class: "note" }, say("again_rx")));
       sum.append(go, this.status);
@@ -226,9 +233,10 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     }
 
     private change(wait: number) {
-      if (this.order) return this.show();
+      if (this.order) return this.review();
       this.status.textContent = "";
       this.status.className = "status";
+      this.review();
       this.parts?.total.classList.add("stale");
       clearTimeout(this.timer);
       this.timer = setTimeout(() => void this.price(), wait);
@@ -256,7 +264,8 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       this.reply = got.body;
       this.asked = body;
       this.visible = new Set(this.reply.visible_steps);
-      this.drawn!.apply(this.reply);
+      const dropped = this.drawn!.apply(this.reply);
+      if (dropped.length) this.drawn!.note(say("dropped", { what: dropped.join(", ") }));
       // A step that has just appeared or gone changes what is sent.
       if (again < 3 && JSON.stringify(this.answers()) !== JSON.stringify(answers)) return this.price(again + 1);
       this.show();
@@ -270,21 +279,37 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       return this.reply;
     }
 
+    /** What was entered, above the button. */
+    private review() {
+      this.parts?.review.replaceChildren(...this.drawn!.summary().flatMap(([name, text]) => [el("dt", {}, name), el("dd", {}, text)]));
+    }
+
     private show() {
       const reply = this.reply;
       const parts = this.parts;
       if (!reply || !parts) return;
       const problems = reply.problems.filter((p: any) => this.tried || (p.code !== "required" && this.drawn!.touched(p.field ?? "")));
       this.drawn!.errors(problems);
+      // A choice made elsewhere that no longer fits is said where the shopper is.
+      const far = problems.find((p: any) => p.code === "not_available" && !(p.field ?? "").startsWith(`answers.${this.drawn!.at()}`));
+      if (far && this.drawn!.at()) {
+        const step = this.steps.find((s) => far.field === `answers.${s.id}`);
+        this.drawn!.note(`${step?.label ?? ""}: ${far.message}`);
+      }
+      this.review();
       parts.total.classList.remove("stale");
       parts.lines.replaceChildren(
         ...reply.price_lines.map((l: any) => el("li", {}, el("span", {}, l.label), el("span", { class: "price" }, l.included ? say("included") : l.amount ? money(l.amount, locale) : ""))),
       );
       const note =
         reply.status === "on_request" ? say("onRequest") : reply.status === "sign_in" ? say("signIn") : reply.status === "unavailable" ? say("unavailable") : reply.status === "needs_confirmation" ? say("confirm") : "";
-      parts.total.replaceChildren(el("span", {}, say("total")), el("span", { class: "price" }, money(reply.line_total, locale) || "–"));
+      // A price is shown once it is one that can be bought: every choice it needs is made.
+      const choice = new Set(this.steps.filter((s) => s.kind === "choice" || s.kind === "multi_choice").map((s) => `answers.${s.id}`));
+      const open = reply.problems.some((p: any) => p.code === "required" && choice.has(p.field));
+      if (open) parts.lines.replaceChildren();
+      parts.total.replaceChildren(el("span", {}, say("total")), el("span", { class: "price" }, (!open && money(reply.line_total, locale)) || "–"));
       const lead = reply.lead_days;
-      parts.lead.textContent = [lead ? say(lead.min === lead.max ? "leadOne" : "lead", { min: lead.min, max: lead.max }) : "", note].filter(Boolean).join(". ");
+      parts.lead.textContent = open ? say("pick") : [lead ? say(lead.min === lead.max ? "leadOne" : "lead", { min: lead.min, max: lead.max }) : "", note].filter(Boolean).join(". ");
     }
 
     private emit(name: string, detail: unknown) {
@@ -339,8 +364,21 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       const fields: any[] = body.errors ?? body.fields ?? [];
       const first = this.drawn!.errors(fields.map((f) => ({ field: String(f.field).replace(/^.*?answers\./, ""), message: f.message })));
       this.tell(reply.status ? (body.detail ?? say("notAdded")) : say("offline"), "bad");
-      first?.focus();
+      this.go(first);
       this.emit("refused", { code: body.code ?? null, message: body.detail ?? null });
+    }
+
+    /** The basket is shown, except to someone entering job after job. */
+    private opened() {
+      if (this.getAttribute("layout") !== "form") void (window as any).shop?.cart?.open();
+    }
+
+    /** Takes the shopper to what needs them: the first wrong field, else the message. */
+    private go(first: HTMLElement | null) {
+      const to = first ?? this.status;
+      to.setAttribute("tabindex", first ? (first.getAttribute("tabindex") ?? "0") : "-1");
+      to.focus({ preventScroll: true });
+      to.scrollIntoView({ block: "center" });
     }
 
     /** The same key while the same thing is sent. */
@@ -361,7 +399,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
         const first = this.drawn!.errors(checked.problems);
         const n = new Set(checked.problems.map((p: any) => p.field)).size;
         this.tell(n ? say(n === 1 ? "fixOne" : "fix", { n }) : say(checked.status === "sign_in" ? "signIn" : "unavailable"), "bad");
-        first?.focus();
+        this.go(first);
         return;
       }
       const answers = this.answers();
@@ -369,10 +407,12 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       const item = { ...this.variant(), quantity: this.quantity(), answers, reference };
       const line = this.getAttribute("line");
       const shop = (window as any).shop;
-      if (!line && shop?.cart?.add) {
+      // A file lives in one basket, so an add that names one goes there itself.
+      const attached = this.steps.some((s) => s.kind === "file" && answers[s.id]);
+      if (!line && !attached && shop?.cart?.add) {
         const { answers: configuration, ...rest } = item;
         shop.cart.add({ ...rest, configuration });
-        void shop.cart.open();
+        this.opened();
         return this.done("added", item);
       }
       let id = kept.get("id");
@@ -397,6 +437,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       if (!reply || reply.status < 200 || reply.status >= 300) return this.refused(reply ?? { status: 0 });
       keep(reply.body);
       changedCart();
+      if (!line) this.opened();
       this.done(line ? "saved" : "added", item);
     }
 
@@ -405,14 +446,18 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       this.tell(say(what), "ok");
       const { answers: _, ...rest } = item;
       this.emit("added", { ...rest, line: this.getAttribute("line") });
-      // The daily user goes on with the next job.
+      // The daily user goes on with the next job: what usually stays the same stays.
       if (what === "added" && this.getAttribute("layout") === "form") {
-        this.drawn = undefined;
-        const said = this.status.textContent;
-        void this.load().then(() => {
-          this.tell(said!, "ok");
-          this.root.querySelector<HTMLElement>(".step:not([hidden]) input, .step:not([hidden]) textarea")?.focus();
-        });
+        this.drawn!.clear(this.steps.filter((s) => s.kind === "form" || s.kind === "file").map((s) => s.id));
+        const { reference, quantity } = this.parts!;
+        reference!.value = "";
+        quantity!.value = "1";
+        this.tried = false;
+        this.reply = null;
+        this.asked = "";
+        const said = this.status.textContent!;
+        void this.price().then(() => this.tell(said, "ok"));
+        reference!.focus({ preventScroll: true });
       }
     }
 

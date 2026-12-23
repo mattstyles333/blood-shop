@@ -47,8 +47,14 @@ const EN = {
   uploaded: "Attached: {name}",
   noUpload: "The file was not uploaded. Choose it again.",
   reference: "Job reference",
+  quantity: "Quantity",
   again_rx: "Still the same prescription? Check it before you save.",
   gone: "This is no longer waiting for an answer.",
+  more: "More choices ({n})",
+  change: "Change",
+  next: "Add and start the next job",
+  dropped: "No longer available, so removed: {what}",
+  pick: "The price shows once you have chosen.",
 };
 
 export type Key = keyof typeof EN;
@@ -101,8 +107,14 @@ const FR: Texts = {
   uploaded: "Joint : {name}",
   noUpload: "Le fichier n'a pas été envoyé. Choisissez-le à nouveau.",
   reference: "Référence",
+  quantity: "Quantité",
   again_rx: "Toujours la même ordonnance ? Vérifiez avant d'enregistrer.",
   gone: "Aucune réponse n'est plus attendue ici.",
+  more: "Autres choix ({n})",
+  change: "Modifier",
+  next: "Ajouter et passer au suivant",
+  dropped: "Plus disponible, donc retiré : {what}",
+  pick: "Le prix s'affiche une fois vos choix faits.",
 };
 
 const DE: Texts = {
@@ -152,8 +164,14 @@ const DE: Texts = {
   uploaded: "Angehängt: {name}",
   noUpload: "Die Datei wurde nicht hochgeladen. Bitte erneut wählen.",
   reference: "Auftragsnummer",
+  quantity: "Menge",
   again_rx: "Noch dieselben Werte? Bitte vor dem Speichern prüfen.",
   gone: "Hierfür wird keine Antwort mehr erwartet.",
+  more: "Weitere Optionen ({n})",
+  change: "Ändern",
+  next: "Hinzufügen und nächsten Auftrag beginnen",
+  dropped: "Nicht mehr verfügbar und daher entfernt: {what}",
+  pick: "Der Preis erscheint, sobald Sie gewählt haben.",
 };
 
 export type Say = (key: Key, fill?: Record<string, string | number>) => string;

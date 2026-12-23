@@ -38,17 +38,25 @@ textarea{min-height:88px}
 .eye{margin-top:16px}
 .eye .title{font-size:1em;font-family:var(--font);float:none;display:block}
 .row{display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
-@container (min-width:640px){.row{grid-template-columns:repeat(var(--cols,6),minmax(0,1fr))}}
+@container (min-width:640px){.row{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}}
+/* A sentence does not fit in a narrow cell: the field at fault takes the row. */
+.row>.field:has(.error:not(:empty)){grid-column:1/-1}
 .num{display:flex;gap:4px}
-.num input{font-variant-numeric:tabular-nums;min-width:0}
+.num input{font-variant-numeric:tabular-nums;min-width:0;padding-inline:4px}
 .check{display:flex;gap:12px;align-items:center;min-height:44px;cursor:pointer}
 .check input{width:20px;height:20px;accent-color:var(--accent);flex:none}
 .checks{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:8px}
 button{font:inherit;cursor:pointer;min-height:48px;border-radius:var(--radius);border:1px solid var(--edge);background:var(--paper);color:var(--ink);padding:8px 16px}
-.sign{padding:0;min-width:40px;flex:none}
+.sign{padding:0;width:32px;flex:none}
 .go{width:100%;background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:700}
 .go[aria-busy=true]{opacity:.7;cursor:progress}
+.more{margin-top:8px;min-height:44px}
+.review{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;margin:0 0 16px;font-size:.875em;font-variant-numeric:tabular-nums}
+.review:empty{display:none}
+.review dt{font-weight:600}
+.review dd{margin:0}
 .sum{border-top:2px solid var(--ink);padding-top:16px}
+.sum>*+.review,.sum>.field+*{margin-top:12px}
 .lines{margin:0 0 8px;padding:0;list-style:none;font-size:.875em}
 .lines li,.total{display:flex;justify-content:space-between;gap:16px;align-items:baseline}
 .total{font:var(--weight-head) 1.5em/1.3 var(--font-head);margin-bottom:4px}
