@@ -1,0 +1,79 @@
+/// A company cart over the buyer's limit: asking an admin to order it, and the admin's side.
+namespace cart.view
+
+/// A request that waits for this admin.
+pub struct Waiting {
+    pub cart_id: str,
+    pub who: str,
+    pub note: str,
+    pub amount: str,
+}
+
+/// What an admin has been sent, each with a button that opens the cart.
+pub fn waiting_list(lang: cart.words.Lang, site: Site, waiting: Vec<Waiting>) -> cart.html.Html {
+    let inside: Vec<cart.html.Html> = []
+    for w in waiting {
+        let post = site.post(site.checkout_url, "me.approvals")
+        post.hidden.push(("cart", w.cart_id.clone()))
+        let said: Vec<cart.html.Html> = [para("${cart.words.filled(lang, .ApprovalTheirs, [("person", w.who.clone())])} ${w.amount}")]
+        if !w.note.is_empty() { said.push(para(cart.words.filled(lang, .ApprovalSaid, [("note", w.note.clone())]))) }
+        said.push(button(Button { label: cart.words.word(lang, .ApprovalOpen), look: .Quiet, object: w.who.clone() }))
+        inside.push(form(post, "", said))
+    }
+    notice(.Neutral, .Some(cart.words.word(lang, .ApprovalWaiting)), inside)
+}
+
+/// Whether this shopper is the admin the cart was sent to.
+priv fn asked_of_admin(c: cart.types.Cart, over: bool) -> bool {
+    let .Some(company) = c.company else { return false }
+    let .Some(a) = c.approval else { return false }
+    a.status == "requested" && company.role is cart.types.CompanyRole.Admin && !over
+}
+
+/// Who asked and what they wrote, said above the order the admin is about to place.
+pub fn asked_by(lang: cart.words.Lang, c: cart.types.Cart, over: bool) -> Vec<cart.html.Html> {
+    if !asked_of_admin(c, over) { return [] }
+    let .Some(a) = c.approval else { return [] }
+    let said: Vec<cart.html.Html> = [para(cart.words.filled(lang, .ApprovalTheirs, [("person", a.requested_by.clone())]))]
+    if a.note is .Some(note) { said.push(para(cart.words.filled(lang, .ApprovalSaid, [("note", note.clone())]))) }
+    [notice(.Neutral, .None, said)]
+}
+
+/// What the pay step says about approval: the request and its answer for who asked, the way to
+/// decline for the admin who was asked. `over` is a total above this buyer's limit.
+pub fn approval_part(lang: cart.words.Lang, site: Site, c: cart.types.Cart, over: bool) -> Vec<cart.html.Html> {
+    let .Some(company) = c.company else { return [] }
+    if company.role is cart.types.CompanyRole.Viewer { return [] }
+    let state: str = match c.approval { .Some(a) => a.status.clone(), .None => "" }
+    let changed: bool = match c.approval { .Some(a) => a.changed, .None => false }
+    let out: Vec<cart.html.Html> = []
+    if asked_of_admin(c, over) {
+        out.push(form(site.post(site.checkout_url, "carts.decline_approval"), "", [
+            field(lang, Field { id: "message", name: "message", label: cart.words.word(lang, .ApprovalMessage), value: "", required: false }),
+            button(Button { label: cart.words.word(lang, .ApprovalDecline), look: .Quiet }),
+        ]))
+        return out
+    }
+    if state == "requested" && !changed {
+        out.push(notice(.Good, .None, [para(cart.words.word(lang, .ApprovalSent))]))
+        out.push(form(site.post(site.checkout_url, "carts.withdraw_approval"), "", [
+            button(Button { label: cart.words.word(lang, .ApprovalWithdraw), look: .Text }),
+        ]))
+        return out
+    }
+    if state == "declined" {
+        let said: Vec<cart.html.Html> = [para(cart.words.word(lang, .ApprovalDeclined))]
+        if c.approval is .Some(a) {
+            if a.message is .Some(message) { said.push(para(cart.words.filled(lang, .ApprovalSaid, [("note", message.clone())]))) }
+        }
+        out.push(notice(.Warn, .None, said))
+    }
+    if over {
+        out.push(form(site.post(site.checkout_url, "carts.request_approval"), "", [
+            para(cart.words.word(lang, if state == "requested" { .ApprovalChanged } else { .ApprovalWhy })),
+            field(lang, Field { id: "approval_note", name: "approval_note", label: cart.words.word(lang, .ApprovalNote), value: "", required: false }),
+            button(Button { label: cart.words.word(lang, .ApprovalAsk), look: .Quiet }),
+        ]))
+    }
+    out
+}

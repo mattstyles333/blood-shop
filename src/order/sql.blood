@@ -32,15 +32,20 @@ pub struct LineRow {
     pub reference: Option<str>,
     pub shipped: i64,
     pub returned: i64,
+    /// The public answers by step, as an object.
+    pub answers: str,
 }
 
 pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
-    sql"select id, sku, variant_id as variant, handle,
-            coalesce(shown, jsonb_build_object('title', title, 'variant_title', variant_title))::text as shown,
-            quantity::bigint as quantity, unit_amount as unit, line_charge_amount as line_charge, discount_amount as discount,
-            total, configuration::text as configuration, reference, shipped_quantity::bigint as shipped,
-            returned_quantity::bigint as returned
-        from order_line where store_id = $store and order_id = $order order by position, id".query_as<LineRow>()?
+    sql"select l.id, l.sku, l.variant_id as variant, l.handle,
+            coalesce(l.shown, jsonb_build_object('title', l.title, 'variant_title', l.variant_title))::text as shown,
+            l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as line_charge,
+            l.discount_amount as discount, l.total, l.configuration::text as configuration, l.reference,
+            l.shipped_quantity::bigint as shipped, l.returned_quantity::bigint as returned,
+            (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers
+        from order_line l
+        left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+        where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<LineRow>()?
 }
 
 @derive(sql.Row)
@@ -108,7 +113,7 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                             order by l.order_line_id), '[]') from return_line l
                         where l.store_id = r.store_id and l.return_id = r.id)) order by r.id), '[]')
                 from return_request r where r.store_id = $store and r.order_id = $order)::text as returns,
-            (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', i.status,
+            (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', case when i.status = 'awaiting_item' and i.tracking_number is not null then 'on_its_way' else i.status end,
                     'instructions', coalesce(i.instructions, ''), 'carrier', i.carrier, 'tracking_number', i.tracking_number,
                     'tracking_url', i.tracking_url, 'label_url', i.label_url, 'received_at', shop_time(i.received_at, ${zone}))
                     order by i.created_at, i.id), '[]')
@@ -160,13 +165,37 @@ pub struct ListRow {
 
 /// A customer's own orders, and those they placed for the company they act for, newest first, after the cursor's `(created_at, id)`. Orders without a
 /// number never became one.
-pub fn own_orders(store: str, customer: str, company: str, after: str, count: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
+pub fn own_orders(store: str, customer: str, company: str, sought: Sought, zone: str, after: str, count: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
     let take = count.to_i64()
+    let asked: str = sought.q ?? ""
+    let q: str = asked.trim().clone()
+    let status: str = sought.status ?? ""
+    let from: str = sought.from ?? ""
+    let to: str = sought.to ?? ""
     sql"select id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') || ' ' || id as key
         from orders where store_id = $store and customer_id = $customer and (company_id is null or company_id = $company)
             and (number is not null or status = 'pending_payment')
+            and (${status} = '' or status = $status)
+            and (${from} = '' or created_at >= (nullif($from, '')::date::timestamp at time zone $zone))
+            and (${to} = '' or created_at < ((nullif($to, '')::date + 1)::timestamp at time zone $zone))
+            and (${q} = '' or number::text = ltrim($q, '#') or strpos(lower(coalesce(po_number, '')), lower($q)) > 0
+                or exists (select 1 from order_line l where l.store_id = orders.store_id and l.order_id = orders.id
+                    and (strpos(lower(coalesce(l.reference, '')), lower($q)) > 0 or strpos(lower(l.title), lower($q)) > 0)))
             and (${after} = '' or (created_at, id) < (nullif(split_part(${after}, ' ', 1), '')::timestamptz, split_part(${after}, ' ', 2)))
         order by created_at desc, id desc limit $take".query_as<ListRow>()?
+}
+
+/// What `me.orders` is asked for.
+pub struct Sought {
+    pub q: Option<str>,
+    pub status: Option<str>,
+    pub from: Option<str>,
+    pub to: Option<str>,
+}
+
+/// A day written `2026-03-01` that the calendar has.
+pub fn is_day(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select ${text} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid($text, 'date')".scalar<bool>()?
 }
 
 /// Whether the caller buys for the order's company, which has terms, and no hold stands.
@@ -177,4 +206,40 @@ fn pays_on_account(store: str, order: str, member: Option<kit.Membership>) -> bo
     sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
         where o.store_id = $store and o.id = $order and o.company_id = $company and o.hold is null
             and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
+}
+
+@derive(sql.Row)
+priv struct PublicAnswers {
+    answers: str,
+}
+
+/// The public answers of one line of the order.
+pub fn public_answers(store: str, order: str, line: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let found = sql"select (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers
+        from order_line l
+        left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+        where l.store_id = $store and l.order_id = $order and l.id = $line".query_opt<PublicAnswers>()?
+    match found { .Some(row) => .Some(row.answers.clone()), .None => .None }
+}
+
+@derive(sql.Row)
+pub struct StartRow {
+    pub day: Option<str>,
+    pub dispatch: Option<str>,
+}
+
+/// The shop's day from which an order's lead time runs: when it was placed, or when the last thing
+/// it waited for arrived. No day while something is awaited or nothing is left to send.
+pub fn dispatch_start(store: str, order: str, zone: str) -> Option<StartRow> needs { sql.Db } fails { sql.Error } {
+    sql"select to_char(greatest(o.placed_at,
+                (select max(n.answered_at) from order_need n where n.store_id = o.store_id and n.order_id = o.id),
+                (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id)
+            ) at time zone ${zone}, 'YYYY-MM-DD') as day,
+            (s.settings->'dispatch')::text as dispatch
+        from orders o join store s on s.id = o.store_id
+        where o.store_id = $store and o.id = $order and o.status = 'confirmed'
+            and o.fulfilment_status in ('unfulfilled', 'in_progress', 'part_shipped')
+            and not exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open')
+            and not exists (select 1 from intake i where i.store_id = o.store_id and i.order_id = o.id and i.status = 'awaiting_item')
+        ".query_opt<StartRow>()?
 }

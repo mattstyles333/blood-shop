@@ -1,0 +1,170 @@
+/// Stripe's messages: what `pay-stripe.js` is sent and what its answers mean. Amounts are in
+/// Stripe's own units. Every message has `do`; `box` names the element it draws in.
+namespace cart.wallet
+
+/// Our minor units (ISO 4217) as Stripe takes them. `.None`: it cannot be charged exactly, and an
+/// amount is never rounded.
+pub fn stripe_units(minor: i64, currency: str) -> Option<i64> {
+    match currency {
+        // Without decimals, but Stripe still wants two, both 0.
+        "ISK" | "UGX" => .Some(minor * 100i64),
+        // Two decimals in ISO, none at Stripe.
+        "MGA" => if minor % 100i64 == 0i64 { .Some(minor / 100i64) } else { .None },
+        // Three decimals: the last one must be 0.
+        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => if minor % 10i64 == 0i64 { .Some(minor) } else { .None },
+        // More than two decimals and nothing said by Stripe.
+        "IQD" | "LYD" | "UYI" | "CLF" | "UYW" => .None,
+        _ => .Some(minor),
+    }
+}
+
+priv fn small_letters(code: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..code.len() {
+        let b = code.byte(i)
+        out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+priv fn js(s: str) -> str { std.json.encode(s) }
+
+/// The language of Stripe's elements; `auto` leaves it to the browser.
+pub fn stripe_locale(locale: str) -> str {
+    let short: str = ""
+    for part in locale.replace("_", "-").split("-") {
+        short = "$part"
+        break
+    }
+    let known: Vec<str> = ["ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "he", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "mt", "nb", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "th", "tr", "vi", "zh"]
+    if known.any({ k => k == short }) { short } else { "auto" }
+}
+
+/// `load`: once, before anything is shown, so that a later press is answered at once.
+pub fn stripe_load(setup: cart.types.PaymentSetup, locale: str) -> str {
+    "{\"do\":\"load\",\"script\":${js(setup.script ?? "")},\"public_key\":${js(setup.public_key ?? "")},\"options\":{\"locale\":${js(stripe_locale(locale))}}}"
+}
+
+priv fn stripe_rates(quote: cart.types.ExpressQuote) -> Option<str> {
+    let out: str = ""
+    for o in delivery_first(quote) {
+        let .Some(money) = o.amount else { continue }
+        let .Some(amount) = stripe_units(money.amount, money.currency) else { return .None }
+        let gap: str = if out.is_empty() { "" } else { "," }
+        out = "$out$gap{\"id\":${js(o.code)},\"displayName\":${js(o.name)},\"amount\":$amount}"
+    }
+    .Some("[$out]")
+}
+
+priv fn stripe_due(quote: cart.types.ExpressQuote) -> Option<i64> {
+    if !quote_usable(quote) { return .None }
+    let .Some(due) = quote.due else { return .None }
+    stripe_units(due.amount, due.currency)
+}
+
+/// `express`: the wallet buttons for a quote. `.None`: draw none.
+pub fn stripe_express(box: str, quote: cart.types.ExpressQuote, wallets: Vec<cart.types.PaymentCode>) -> Option<str> {
+    if wallets.is_empty() { return .None }
+    let .Some(amount) = stripe_due(quote) else { return .None }
+    let .Some(rates) = stripe_rates(quote) else { return .None }
+    let shown: str = ""
+    for (code, name) in [(cart.types.PaymentCode.ApplePay, "applePay"), (cart.types.PaymentCode.GooglePay, "googlePay"), (cart.types.PaymentCode.Link, "link")] {
+        let gap: str = if shown.is_empty() { "" } else { "," }
+        let how: str = if wallets.any({ w => w == code }) { "auto" } else { "never" }
+        shown = "$shown$gap\"$name\":\"$how\""
+    }
+    let ships: bool = rates != "[]"
+    let sheet: str = if ships {
+        "{\"emailRequired\":true,\"phoneNumberRequired\":true,\"billingAddressRequired\":true,\"shippingAddressRequired\":true,\"shippingRates\":$rates}"
+    } else {
+        "{\"emailRequired\":true,\"billingAddressRequired\":true}"
+    }
+    let currency: str = js(small_letters(quote.currency))
+    .Some("{\"do\":\"express\",\"box\":${js(box)},\"elements\":{\"mode\":\"payment\",\"amount\":$amount,\"currency\":$currency,\"paymentMethodTypes\":[\"card\",\"link\"]},\"element\":{\"buttonHeight\":48,\"paymentMethods\":{$shown,\"amazonPay\":\"never\",\"paypal\":\"never\",\"klarna\":\"never\"}},\"sheet\":$sheet}")
+}
+
+/// The `answer` to a `quote`: the new total, or refused, and the sheet keeps the last one.
+pub fn stripe_quoted(box: str, ask: i64, quote: Option<cart.types.ExpressQuote>) -> str {
+    let refused: str = "{\"do\":\"answer\",\"box\":${js(box)},\"ask\":$ask}"
+    let .Some(q) = quote else { return refused }
+    let .Some(amount) = stripe_due(q) else { return refused }
+    let .Some(rates) = stripe_rates(q) else { return refused }
+    let reply: str = if rates == "[]" { "{}" } else { "{\"shippingRates\":$rates}" }
+    "{\"do\":\"answer\",\"box\":${js(box)},\"ask\":$ask,\"update\":{\"amount\":$amount},\"reply\":$reply}"
+}
+
+priv fn stripe_return(url: str) -> str { "{\"return_url\":${js(url)}}" }
+
+/// The `answer` to an `authorise`: confirm the order's payment with its secret, or `.None` and
+/// the sheet says it failed.
+pub fn stripe_authorised(box: str, ask: i64, secret: Option<str>, return_url: str) -> str {
+    let .Some(token) = secret else { return "{\"do\":\"answer\",\"box\":${js(box)},\"ask\":$ask,\"reply\":{\"reason\":\"fail\"}}" }
+    "{\"do\":\"answer\",\"box\":${js(box)},\"ask\":$ask,\"confirm\":{\"clientSecret\":${js(token)},\"confirmParams\":${stripe_return(return_url)}}}"
+}
+
+/// `card`: the card fields for an order's payment.
+pub fn stripe_card(box: str, secret: str) -> str {
+    "{\"do\":\"card\",\"box\":${js(box)},\"elements\":{\"clientSecret\":${js(secret)}},\"element\":{}}"
+}
+
+/// `submit`: pays with what is typed. Send it from the press.
+pub fn stripe_submit(box: str, return_url: str) -> str {
+    "{\"do\":\"submit\",\"box\":${js(box)},\"confirm\":{\"confirmParams\":${stripe_return(return_url)}}}"
+}
+
+/// `confirm`: Stripe's own window for a payment that waits for an extra step.
+pub fn stripe_confirm(box: str, secret: str) -> str { "{\"do\":\"confirm\",\"box\":${js(box)},\"secret\":${js(secret)}}" }
+
+pub fn stripe_remove(box: str) -> str { "{\"do\":\"remove\",\"box\":${js(box)}}" }
+
+priv fn member(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+priv fn inner(v: std.json.Value, key: str, name: str) -> str {
+    match v.get_view(key) { .Some(x) => member(x, name), .None => "" }
+}
+
+/// The address in a `quote` (`{address, name}`, only part of it) or in an `authorise`
+/// (`shipping` or `billing`), from Stripe's names for the fields.
+pub fn stripe_given(holder: std.json.Value) -> Given {
+    Given {
+        name: member(holder, "name"),
+        lines: [inner(holder, "address", "line1"), inner(holder, "address", "line2")],
+        city: inner(holder, "address", "city"),
+        r#region: inner(holder, "address", "state"),
+        postcode: inner(holder, "address", "postal_code"),
+        country: inner(holder, "address", "country"),
+        phone: member(holder, "phone"),
+    }
+}
+
+/// The wallet of an `authorise`; `.None` for one that is not offered.
+pub fn stripe_wallet(name: str) -> Option<cart.types.PaymentCode> {
+    match name {
+        "apple_pay" => .Some(.ApplePay),
+        "google_pay" => .Some(.GooglePay),
+        "link" => .Some(.Link),
+        _ => .None,
+    }
+}
+
+/// What an `ended` message means: `{status, error, closed}`, where `status` is the
+/// PaymentIntent's. A payment already made wins over any error: a second press after a lost
+/// reply is told so.
+pub fn stripe_ending(told: std.json.Value) -> Ending {
+    if told.get_view("closed") is .Some(_) { return .Closed }
+    let kind: str = inner(told, "error", "type")
+    match member(told, "status") {
+        "succeeded" | "requires_capture" => .Approved,
+        "processing" => .Waiting,
+        "canceled" => .Closed,
+        "requires_action" => .Closed,
+        _ => {
+            if kind == "validation_error" { return .Invalid }
+            if kind == "card_error" { return .Declined }
+            // Nothing sure was heard.
+            .Waiting
+        },
+    }
+}

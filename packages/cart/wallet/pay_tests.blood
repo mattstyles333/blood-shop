@@ -1,0 +1,39 @@
+namespace cart.wallet
+
+priv fn value(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+test "a wallet's address becomes the shop's" {
+    let a = address_of(stripe_given(value("{\"name\":\" Ada  King Lovelace \",\"address\":{\"line1\":\"1 Road\",\"line2\":\"Flat 2\",\"city\":\"London\",\"state\":\"\",\"postal_code\":\"SW1A 1AA\",\"country\":\"gb\"}}")?))
+    assert a.first_name == "Ada"
+    assert a.last_name == "King Lovelace"
+    assert a.line1 == "1 Road"
+    assert a.line2 == .Some("Flat 2")
+    assert a.country == "GB"
+    assert a.r#region is .None
+    assert split_name("Cher").1 == "Cher"
+    assert split_name("").0 == ""
+    assert likely_country(["en", "de_AT"]) == "AT"
+    assert likely_country(["fr"]) == "GB"
+    assert stripe_locale("de-AT") == "de"
+    assert stripe_locale("xx") == "auto"
+}
+
+priv fn ending_of(text: str) -> Ending fails { std.json.Bad } { stripe_ending(value(text)?) }
+
+test "an ending says what may have been taken" {
+    assert ending_of("{\"status\":\"succeeded\"}")? == .Approved
+    assert ending_of("{\"status\":\"succeeded\",\"error\":{\"type\":\"invalid_request_error\"}}")? == .Approved
+    assert ending_of("{\"status\":\"processing\"}")? == .Waiting
+    assert ending_of("{\"status\":\"requires_payment_method\",\"error\":{\"type\":\"card_error\"}}")? == .Declined
+    assert ending_of("{\"error\":{\"type\":\"validation_error\"}}")? == .Invalid
+    assert ending_of("{\"error\":{\"type\":\"api_connection_error\"}}")? == .Waiting
+    assert ending_of("{\"status\":\"requires_action\"}")? == .Closed
+    assert ending_of("{\"closed\":true}")? == .Closed
+}
+
+test "amounts go as Stripe counts them" {
+    assert stripe_units(5i64, "ISK") == .Some(500i64)
+    assert stripe_units(1234i64, "MGA") is .None
+    assert stripe_units(5124i64, "KWD") is .None
+    assert stripe_units(1250i64, "GBP") == .Some(1250i64)
+}

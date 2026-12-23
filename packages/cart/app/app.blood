@@ -8,7 +8,7 @@ const PRESS_LIFE: i64 = 120000i64
 /// The machine may want to read again this long after a reply.
 const WATCH: i64 = 70000i64
 const HEAD: str = ".d-head h2"
-const HOST_CSS: str = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}"
+const HOST_CSS: str = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}:host([data-nowallet=gone]) div.express{display:none}:host([data-nowallet=kept]) div.express{visibility:hidden}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}"
 
 /// Codes the machine answers by reading or sending again: no refusal to the page.
 priv fn retried(code: str) -> bool {
@@ -45,6 +45,8 @@ pub struct App {
     pub order: str = "",
     /// Calls of `token()` still to be answered, by number.
     pub asked: str = "",
+    /// The call of a wallet's press that waits for the checkout's reply.
+    pub wallet: str = "",
     pub notice: str = "",
     pub refusal: str = "",
     pub announced: str = "",
@@ -68,7 +70,7 @@ pub fn App.write(a: App) -> str {
         a.html.clone(), a.empty.clone(), a.row.clone(), a.texts.clone(), a.cart.clone(), a.names.clone(), a.adds.clone(), a.order.clone(),
         a.notice.clone(), a.refusal.clone(), a.announced.clone(), "${a.pressed}", "${a.heard}", "${a.tries}",
         "${bit(a.ordered)}${bit(a.broken)}${bit(a.leaving)}${bit(a.unsaid)}${bit(a.open)}${bit(a.making)}",
-        a.asked.clone(),
+        a.asked.clone(), a.wallet.clone(),
     ]
     std.text.join(parts, "\u{1}")
 }
@@ -77,7 +79,7 @@ priv fn number(s: str) -> i64 { std.num.parse_i64(s) ?? 0i64 }
 
 pub fn App.read(state: str) -> App {
     let p: Vec<str> = state.split("\u{1}")
-    if p.len() != 24u64 { return App {} }
+    if p.len() != 25u64 { return App {} }
     let flags: [u8] = p[22u64]
     if flags.len != 6u64 { return App {} }
     App {
@@ -88,7 +90,7 @@ pub fn App.read(state: str) -> App {
         pressed: number(p[19u64]), heard: number(p[20u64]), tries: number(p[21u64]),
         ordered: flags[0u64] == 49u8, broken: flags[1u64] == 49u8, leaving: flags[2u64] == 49u8,
         unsaid: flags[3u64] == 49u8, open: flags[4u64] == 49u8, making: flags[5u64] == 49u8,
-        asked: p[23u64].clone(),
+        asked: p[23u64].clone(), wallet: p[24u64].clone(),
     }
 }
 
@@ -632,6 +634,12 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
     }
 
     a.heard = t.now
+    // A wallet's sheet waits for the order, or for why there is none.
+    if kind == "o" && !a.wallet.is_empty() && (good || (status >= 400i64 && status < 500i64)) {
+        let said: str = if v is .Some(_) { text.replace("\n", " ") } else { "{}" }
+        answered(mut t, a.wallet.clone(), "{\"ok\":$good,\"body\":$said}")
+        a.wallet = ""
+    }
     let code: str = if name == "refused" { member_text(body, "code") } else { "" }
     let refused: bool = name == "refused" && !retried(code)
     if refused {
@@ -955,6 +963,13 @@ priv fn again(mut a: App, mut t: Turn) {
     }
 }
 
+priv fn sends_checkout(t: Turn) -> bool {
+    for i in 0u64..t.work.len() {
+        if t.work[i] is .Fetch(r) && r.id.starts_with("m ") && r.id.contains(" o ") { return true }
+    }
+    false
+}
+
 /// The reply to a call that has one.
 priv fn answered(mut t: Turn, n: str, value: str) {
     t.work.push(.Emit { name: "answered", detail: "{\"n\":$n,\"value\":$value}" })
@@ -1043,6 +1058,42 @@ priv fn called(mut a: App, mut t: Turn, m: web.Message) {
             t.work.push(.Emit { name: "paid", detail: order })
         },
         "noreload" => a.broken = true,
+        // What `pay.js`, which draws the wallets, asks of the basket.
+        "sheet" => {
+            let open: bool = if args.at_view(0u64) is .Some(x) { x.as_bool() ?? false } else { false }
+            let _ = feed(mut a, mut t, "[\"sheet\",$open]")
+        },
+        "pay" => {
+            let .Some(details) = args.at_view(0u64) else { return }
+            let n: i64 = if args.at_view(1u64) is .Some(x) { x.as_i64() ?? 0i64 } else { 0i64 }
+            a.wallet = "$n"
+            fresh(mut a)
+            a.unsaid = true
+            let _ = feed(mut a, mut t, "[\"tick\",${t.now}]")
+            let _ = feed(mut a, mut t, "[\"pay\",${details.encode()}]")
+            // Nothing went out: the machine refused the press and said why.
+            if !sends_checkout(t) {
+                answered(mut t, a.wallet.clone(), "{\"ok\":false,\"body\":{}}")
+                a.wallet = ""
+                let _ = feed(mut a, mut t, "[\"cancelpay\"]")
+            }
+        },
+        "ended" => { let _ = feed(mut a, mut t, "[\"ended\"]") },
+        "reopen" => {
+            let .Some(order) = args.at_view(0u64) else { return }
+            press(mut a, mut t, "[\"reopen\",${order.encode()}]", false)
+        },
+        "refresh" => press(mut a, mut t, "[\"refresh\"]", false),
+        // A product's order, paid by a wallet: the basket it replaces is done with.
+        "placed" => {
+            let .Some(order) = args.at_view(0u64) else { return }
+            let id: str = web.part(order, "order_id")
+            if id.is_empty() { return }
+            let secret: str = web.part(order, "order_token")
+            forget(mut a, mut t)
+            begin(mut a, mut t, 0i64)
+            show_order(mut a, mut t, id, if secret.is_empty() { .None } else { .Some(secret) })
+        },
         "use" => {
             let .Some(basket) = args.at_view(0u64) else { return }
             let replace: bool = if args.at_view(1u64) is .Some(x) { x.as_bool() ?? false } else { false }
