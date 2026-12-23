@@ -12,8 +12,8 @@ function wallet(label: string, press: () => void) {
   return made;
 }
 
-const dialog = async (page: PayPage, name: string, payment: Payment): Promise<Ending> => {
-  const ending = await confirm(page.api, name, payment, page.shown);
+const dialog = async (page: PayPage, name: string, payment: Payment, into?: Element): Promise<Ending> => {
+  const ending = await confirm(page.api, name, payment, page.shown, into);
   return ending === "late" ? "waiting" : ending === "other_amount" ? "approved" : ending;
 };
 
@@ -25,7 +25,7 @@ export const adapter: PayAdapter = {
       .map((each) => {
         const button = wallet(each.label, () => {
           hooks.opened();
-          sheet({ api: page.api, name: each.label, method: each.code, quote: hooks.quote, authorise: hooks.authorise }).then(
+          sheet({ into: box, api: page.api, name: each.label, method: each.code, quote: hooks.quote, authorise: hooks.authorise }).then(
             ({ ending, reply }) => hooks.ended(ending === "late" ? "waiting" : ending === "other_amount" ? "approved" : ending, reply),
             () => hooks.ended("closed"),
           );
@@ -40,7 +40,7 @@ export const adapter: PayAdapter = {
     const button = wallet(method.label, async () => {
       button.disabled = true;
       try {
-        ended(await dialog(page, method.label, await order()));
+        ended(await dialog(page, method.label, await order(), box));
       } finally {
         button.disabled = false;
       }

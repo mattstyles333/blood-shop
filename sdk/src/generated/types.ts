@@ -5008,9 +5008,10 @@ export interface ExpressQuoteInput {
   link_code?: string | null;
   /**
    * ISO 3166 alpha-2.
+   * Empty: the market's first.
    * @example "GB"
    */
-  country: string;
+  country?: string;
   region?: string | null;
   city?: string | null;
   /** The part the wallet gives is enough. */
