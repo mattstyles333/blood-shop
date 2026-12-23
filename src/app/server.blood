@@ -676,7 +676,7 @@ priv fn is_checkout(at: u64, operations: u64) -> bool {
 }
 
 /// Runs on the reactor: routing, and the answers that need no database.
-priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pay_file: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     defer close_bodies(move bodies)
     defer kit.close_sending(move sending)
 
@@ -719,6 +719,9 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             b.add_with_plan(http.Method.Get, "/admin", i + 7u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.js", i + 8u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.css", i + 9u32, http.BodyPlan.Discard)?
+        }
+        if apple_pay_file.len() > 0u64 {
+            b.add_with_plan(http.Method.Get, payment.APPLE_PAY_PATH, i + 30u32, http.BodyPlan.Discard)?
         }
     }
 
@@ -879,6 +882,11 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             checkout_asset(false)
         } else if meta.route_id == health + 5u32 {
             script_response(built.script_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 29u32 {
+            let file = http.Response.status(200u16)
+            file.content_type = "text/plain; charset=utf-8"
+            file.body = http.Body.Text(apple_pay_file.clone())
+            move file
         } else if meta.route_id == health + 6u32 {
             admin_response(built.admin_page(), req.header("accept-encoding") ?? "", "text/html; charset=utf-8")
         } else if meta.route_id == health + 7u32 {
@@ -977,6 +985,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let runner_money = money.clone()
     let work_routes = routes.clone()
     let import_money = money.clone()
+    let apple_pay_file: str = money.apple_pay_file.clone()
     provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, spec.clone(), config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
@@ -992,7 +1001,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
                 senders.push_linear(move sender)
             }
             defer workers.close()
-            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, move front_bodies, move front_sending), http.Ticker.None, http.PipeLane.None } {
+            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, apple_pay_file, move front_bodies, move front_sending), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
                     std.sys.IoError { kind, path } => failed = .Some("$path $kind"),
                     e => failed = .Some("$e"),

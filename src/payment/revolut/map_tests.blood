@@ -60,3 +60,45 @@ test "a sandbox server never calls the live host" {
     assert revolut_base(.Sandbox, "http://egress:3128/merchant.revolut.com") == "http://egress:3128/sandbox-merchant.revolut.com"
     assert revolut_base(.Sandbox, "http://127.0.0.1:8282") == "http://127.0.0.1:8282"
 }
+
+priv fn rv_sheet(state: str) -> RevolutOrder fails { std.json.Bad } {
+    std.json.decode<RevolutOrder>("{\"id\":\"o-1\",\"token\":\"tk\",\"type\":\"payment\",\"state\":\"$state\",\"checkout_url\":\"https://pay.example/o-1\",\"metadata\":{\"via\":\"sheet\"}}")?
+}
+
+priv fn rv_action(state: str, public_key: str) -> str fails { std.json.Bad } {
+    let order = rv_sheet(state)?
+    match revolut_in_page(revolut_found(order), order, "sandbox", public_key).action {
+        .Some(action) => std.json.encode(action),
+        .None => "",
+    }
+}
+
+test "an order paid in the page waits for the widget, another for the redirect" {
+    let inside = rv_action("pending", "pk")?
+    assert inside.contains("\"widget\"") && inside.contains("\"tk\"") && inside.contains("\"pk\"")
+    // Without a public key nothing can be drawn: the page it is.
+    assert rv_action("pending", "")?.contains("\"redirect\"")
+    assert rv_action("completed", "pk")? == ""
+}
+
+test "apple pay's file is looked for at the site's own root" {
+    assert apple_pay_at("https://shop.example/store/") == "https://shop.example$APPLE_PAY_PATH"
+    assert apple_pay_at("https://shop.example") == "https://shop.example$APPLE_PAY_PATH"
+    assert is_host("shop.example") && !is_host("https://shop.example") && !is_host("shop.example/x") && !is_host("localhost")
+}
+
+priv fn rv_told(body: str) -> str {
+    match revolut_told(body) {
+        .Order(id) => "order $id",
+        .Dispute(id) => "dispute $id",
+        .Nothing => "",
+    }
+}
+
+test "a webhook names an order or a dispute, and only known dispute states are kept" {
+    assert rv_told("{\"event\":\"ORDER_COMPLETED\",\"order_id\":\"o-1\"}") == "order o-1"
+    assert rv_told("{\"event\":\"DISPUTE_LOST\",\"dispute_id\":\"d-1\"}") == "dispute d-1"
+    assert rv_told("{}") == "" && rv_told("no") == ""
+    assert revolut_dispute_state("needs_response") == .Some("needs_response")
+    assert revolut_dispute_state("on_fire") == .None
+}
