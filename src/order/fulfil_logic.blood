@@ -1,0 +1,43 @@
+/// The rules of shipping and service jobs (contract sections 7 and 19). Values in, values out.
+namespace order
+
+/// Units over every line of an order, and where its parcels and service jobs are.
+pub struct Progress {
+    /// Units still to send.
+    pub open: i64,
+    pub shipped: i64,
+    pub returned: i64,
+    /// Every parcel sent has arrived.
+    pub delivered: bool,
+    /// A service job holds the shopper's item: `received`, `in_work` or `ready`.
+    pub working: bool,
+}
+
+/// The only source of `fulfilment_status`.
+pub fn fulfilment_of(p: Progress) -> str {
+    if p.shipped == 0i64 {
+        if p.working { return "in_progress" }
+        return "unfulfilled"
+    }
+    if p.open > 0i64 { return "part_shipped" }
+    if p.returned >= p.shipped { return "returned" }
+    if p.delivered { "delivered" } else { "shipped" }
+}
+
+/// Whether anything of an order may leave.
+pub fn may_ship(status: str, payment_status: str, held: bool) -> bool {
+    status == "confirmed" && !held && (payment_status == "paid" || payment_status == "part_refunded" || payment_status == "on_account")
+}
+
+priv fn intake_rank(status: str) -> i64 {
+    if status == "awaiting_item" { return 0i64 }
+    if status == "received" { return 1i64 }
+    if status == "in_work" { return 2i64 }
+    if status == "ready" { return 3i64 }
+    4i64
+}
+
+/// A service job only goes forward; steps may be left out. An item that never came is not returned.
+pub fn intake_may_move(from: str, to: str) -> bool {
+    intake_rank(to) > intake_rank(from) && !(from == "awaiting_item" && to == "returned")
+}

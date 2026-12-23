@@ -1,6 +1,55 @@
 /// Orders as a shopper reads them (contract sections 7 and 19).
 namespace order
 
+/// What `carts.checkout` sends (contract sections 7 and 15).
+@derive(std.Json, kit.Shape)
+pub struct CheckoutInput {
+    /// The cart `version` the shopper saw.
+    pub version: i64,
+    /// Left out: the first online method offered.
+    pub payment_method: Option<cart.types.PaymentCode> = .None,
+    /// The total the button showed, in minor units.
+    pub expected_total: i64,
+    /// Pay with store credit first.
+    pub use_credit: Option<bool> = .None,
+    /// What the button showed as left to pay; needed with `use_credit`.
+    pub expected_due: Option<i64> = .None,
+    /// Where the provider sends the shopper back to; a page of this storefront.
+    pub return_url: Option<str> = .None,
+    /// `test` only: `paid`, `redirect`, `declined` or `timeout`.
+    pub test_outcome: Option<str> = .None,
+}
+
+/// What `orders.pay` sends.
+@derive(std.Json, kit.Shape)
+pub struct PayInput {
+    /// Left out: the first online method.
+    pub payment_method: Option<cart.types.PaymentCode> = .None,
+    /// Where the provider sends the shopper back to; a page of this storefront.
+    pub return_url: Option<str> = .None,
+    /// Pay with store credit first.
+    pub use_credit: bool = false,
+    /// What the button showed as left to pay.
+    pub expected_due: Option<i64> = .None,
+    /// `test` only: `paid`, `redirect`, `declined` or `timeout`.
+    pub test_outcome: Option<str> = .None,
+}
+
+/// What `orders.cancel` sends.
+@derive(std.Json, kit.Shape)
+pub struct CancelInput {
+    /// `full` or `none`; needed once money was taken.
+    pub refund: Option<str> = .None,
+}
+
+/// What `carts.reopen` sends.
+@derive(std.Json, kit.Shape)
+pub struct ReopenInput {
+    /// The cart's current order.
+    @kit.Shape(example: "ord_06c3w8kqjz0000000000000000")
+    pub order: str,
+}
+
 /// Orders.
 @derive(http.Api, kit.Docs)
 @http.api(prefix: "/v1", summary: "Orders")
@@ -11,10 +60,63 @@ pub service OrderApi {
     @http.get(path: "/orders/{id}")
     fn orders_get(id: str) -> cart.types.Order fails { http.Answered }
 
-    /// The signed-in shopper's own orders, newest first.
+    /// The signed-in shopper's own orders, and those they placed for the company they act for,
+    /// newest first.
     /// - `limit`: 1 to 100, 20 by default.
     /// - `cursor`: `page.next_cursor` of the page before.
     /// Refuses: sign_in_required, bad_request.
     @http.get(path: "/me/orders")
     fn me_orders(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> fails { http.Answered }
+
+    /// Places the cart as an order and starts its payment. Send an `Idempotency-Key`; a repeat
+    /// answers the same order.
+    /// - `id`: the cart.
+    /// Refuses: not_found, forbidden, version, cart_not_ready, price_changed, cart_completed, payment_method_required, invalid_input, not_offered, conflict, order_limit, credit_limit, unavailable.
+    @http.post(path: "/carts/{id}/checkout")
+    fn carts_checkout(id: str, input: CheckoutInput) -> cart.types.OrderReply fails { http.Answered }
+
+    /// One payment of an order, for whoever may read the order. A live one is read at its
+    /// provider first, and what is heard is written.
+    /// - `id`: the payment.
+    /// Refuses: not_found.
+    @http.get(path: "/payments/{id}")
+    fn payments_get(id: str) -> cart.types.Payment fails { http.Answered }
+
+    /// Another attempt, or another way of paying, for an order that waits for money.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, payment_in_progress, price_changed, invalid_input, not_offered, unavailable.
+    @http.post(path: "/orders/{id}/pay")
+    fn orders_pay(id: str, input: PayInput) -> cart.types.OrderReply fails { http.Answered }
+
+    /// Cancels an order of which nothing has shipped.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input, payment_in_progress, unavailable.
+    @http.post(path: "/orders/{id}/cancel")
+    fn orders_cancel(id: str, input: CancelInput) -> cart.types.OrderReply fails { http.Answered }
+
+    /// Ends the cart's unpaid order and gives the cart back.
+    /// - `id`: the cart.
+    /// Refuses: not_found, order_fixed, unavailable.
+    @http.post(path: "/carts/{id}/reopen")
+    fn carts_reopen(id: str, input: ReopenInput) -> cart.types.Reopened fails { http.Answered }
+
+    /// Where to send the shopper to check out: the storefront's `/checkout` page, on the origin of
+    /// `return_url` when given, with the cart's ID in `cart`. The page finds the cart's token where
+    /// `cart.js` keeps it.
+    /// - `id`: the cart.
+    /// Refuses: not_found, sign_in_required, forbidden, invalid_input, conflict, cart_completed.
+    @http.post(path: "/carts/{id}/checkout_link")
+    fn carts_checkout_link(id: str, input: CheckoutLinkInput) -> CheckoutLink fails { http.Answered }
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CheckoutLinkInput {
+    /// The page the shopper is on: a page of this storefront.
+    pub return_url: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CheckoutLink {
+    @kit.Shape(example: "https://shop.example.com/checkout?cart=cart_06c3w8kqjz0000000000000000")
+    pub url: str,
 }

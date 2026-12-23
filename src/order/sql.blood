@@ -116,7 +116,9 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
             (select jsonb_build_object('id', p.id, 'status', p.status,
                     'method', case when p.method in ('apple_pay', 'google_pay', 'revolut_pay', 'link', 'card', 'page') then p.method end,
                     'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
-                        'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end)::text
+                        'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end,
+                    'action', case when p.status in ('created', 'requires_action', 'authorised')
+                        then coalesce(p.action, jsonb_build_object('kind', 'poll')) else jsonb_build_object('kind', 'none') end)::text
                 from payment p where p.store_id = $store and p.order_id = $order and p.provider in ('test', 'stripe', 'revolut')
                 order by p.attempt desc, p.created_at desc, p.id desc limit 1) as payment".query_one<HangingRow>()?
 }
@@ -155,12 +157,12 @@ pub struct ListRow {
     pub key: str,
 }
 
-/// A customer's own orders, newest first, after the cursor's `(created_at, id)`. Orders without a
+/// A customer's own orders, and those they placed for the company they act for, newest first, after the cursor's `(created_at, id)`. Orders without a
 /// number never became one.
-pub fn own_orders(store: str, customer: str, after: str, count: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
+pub fn own_orders(store: str, customer: str, company: str, after: str, count: u64) -> Vec<ListRow> needs { sql.Db } fails { sql.Error } {
     let take = count.to_i64()
     sql"select id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') || ' ' || id as key
-        from orders where store_id = $store and customer_id = $customer and company_id is null
+        from orders where store_id = $store and customer_id = $customer and (company_id is null or company_id = $company)
             and (number is not null or status = 'pending_payment')
             and (${after} = '' or (created_at, id) < (nullif(split_part(${after}, ' ', 1), '')::timestamptz, split_part(${after}, ' ', 2)))
         order by created_at desc, id desc limit $take".query_as<ListRow>()?

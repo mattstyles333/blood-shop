@@ -1,0 +1,32 @@
+/// Runs `store.cart_drawer`, and adds it to the server.
+namespace drawer
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the route to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn store_cart_drawer(market: Option<str>, locale: Option<str>) -> CartDrawer fails { http.Answered } {
+        let id = kit.need_store()?
+        let front = kit.need_storefront()?
+        // The server has already chosen the language from `locale` and `Accept-Language`.
+        let _ = locale
+        let chosen = kit.Ctx.locale()
+        let _ = kit.need_market(market, .None)?
+        let found = try { store.find_front(id, front.id)? } catch { e => fail kit.db_error(e) }
+        let .Some(shown) = found else { fail kit.refuse("not_found", "This store does not exist.") }
+        let lang = cart.words.Lang.of(chosen)
+        CartDrawer {
+            locale: chosen.clone(),
+            drawer: cart.view.empty_drawer(lang).render(),
+            adding: cart.view.adding_line(lang).render(),
+            css: cart.view.drop_in_css(.Some(store.resolved(store.fitted(shown.brand, front.urls)))),
+            texts: texts(lang),
+        }
+    }
+}

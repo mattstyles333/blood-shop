@@ -2,15 +2,15 @@
 namespace quote
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
     kit.serve<QuoteApi.Routes>(mut w, { () -> http.ApiContract => QuoteApi.contract() }, { () -> Vec<kit.OpDoc> => QuoteApi.docs() }, ["quotes_accept"]) { mut at => answer(mut at) }
 }
 
-priv fn answer(mut at: http.At<QuoteApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<QuoteApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
     provide { QuoteApi.Live } { QuoteApi.handle(mut at) }
 }
 
-priv fn row_of(store: str, id: str, lock: bool) -> QuoteRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn row_of(store: str, id: str, lock: bool) -> QuoteRow needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     if !kit.id_fits(kit.Holder.Quote, id) { fail kit.not_found() }
     let zone = kit.Ctx.zone()
     let found = try { quote_of(store, id, zone, lock)? } catch { e => fail kit.db_error(e) }
@@ -20,7 +20,7 @@ priv fn row_of(store: str, id: str, lock: bool) -> QuoteRow needs { sql.Db, sql.
 
 /// Fails unless this request may see the quote. `write` also refuses a company's viewer, and
 /// `lock` holds its row.
-priv fn opened(id: str, write: bool, lock: bool) -> QuoteRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn opened(id: str, write: bool, lock: bool) -> QuoteRow needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let row = row_of(store, id, lock)?
     let who = kit.Ctx.caller()
@@ -38,7 +38,7 @@ priv fn opened(id: str, write: bool, lock: bool) -> QuoteRow needs { sql.Db, sql
 }
 
 /// The facts of the quote's cart, priced as the quote prices them.
-priv fn facts_of(row: QuoteRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn facts_of(row: QuoteRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let now = kit.Ctx.caller().now.clone()
     let zone = kit.Ctx.zone()
@@ -53,7 +53,7 @@ priv fn facts_of(row: QuoteRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx
 }
 
 /// The whole quote, for a caller already let into it.
-priv fn view_of(id: str) -> cart.types.Quote needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn view_of(id: str) -> cart.types.Quote needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let row = row_of(store, id, false)?
     let facts = facts_of(row)?
@@ -125,7 +125,7 @@ priv fn view_of(id: str) -> cart.types.Quote needs { sql.Db, sql.pg.Pg, kit.Ctx,
     }
 }
 
-priv fn created(id: str) -> cart.types.QuoteCreated needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn created(id: str) -> cart.types.QuoteCreated needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     cart.types.QuoteCreated { quote: view_of(id)?, quote_token: kit.holder_token(kit.Holder.Quote, id)? }
 }
 
@@ -142,7 +142,7 @@ priv fn text_of(sent: Option<str>, field: str) -> Option<str> fails { http.Answe
 }
 
 /// Copies the open cart, whose row is held, into a new quote.
-priv fn ask(source: str, head: cart.HeadRow, input: QuoteRequest) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn ask(source: str, head: cart.HeadRow, input: QuoteRequest) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     if !company.offered() { fail kit.refuse("not_offered", "This site does not give quotes.") }
     if head.status == "completed" { fail kit.refuse("cart_completed", "This cart has become an order.") }
@@ -189,7 +189,7 @@ priv fn ask(source: str, head: cart.HeadRow, input: QuoteRequest) -> str needs {
     }
 }
 
-priv fn offer(row: QuoteRow, input: QuoteOffer) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn offer(row: QuoteRow, input: QuoteOffer) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     unordered(row.ordered)?
     let open = row.status == "requested" || row.status == "offered" || (row.status == "expired" && row.ended_at is .None)
@@ -250,7 +250,7 @@ priv fn offer(row: QuoteRow, input: QuoteOffer) needs { sql.Db, sql.pg.Pg, kit.C
     }
 }
 
-pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
     fn carts_request_quote(id: str, input: QuoteRequest) -> cart.types.QuoteCreated fails { http.Answered } {
         let repeat = kit.replay()
         let head = cart.open_cart(id, true)?

@@ -1,0 +1,18 @@
+/// Part of an order's holds given back.
+namespace stock
+
+/// Gives back up to `units` of what one order line holds, when staff take units off.
+pub fn release_line(store: str, order_line_id: str, units: i64) needs { sql.Db } fails { sql.Error } {
+    let touched = sql"select distinct variant_id as id, '' as stock_policy from stock_movement
+        where store_id = $store and order_line_id = $order_line_id".query_as<PolicyRow>()?
+    for row in touched { let _ = lock_variant(store, row.id)? }
+    let left: i64 = units
+    let line_ids: Vec<str> = [order_line_id.clone()]
+    for at in line_sums(store, line_ids)? {
+        let give = std.num.min(at.held, left)
+        if give > 0 {
+            left -= give
+            move_stock(store, at, "release", give, 0, 0 - give)?
+        }
+    }
+}

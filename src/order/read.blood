@@ -100,11 +100,25 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
     out
 }
 
+/// An order as staff's writes answer with it. The route has checked the key.
+pub fn read_for_staff(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let zone = kit.Ctx.zone()
+    try {
+        let found = head_of(store, id, zone)?
+        let .Some(head) = found else { fail kit.not_found() }
+        shown_order(store, head, zone)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
 /// The view of an order the caller may see.
-priv fn shown_order(store: str, head: HeadRow, zone: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
     let who = kit.Ctx.caller()
     let access = price_access_of(store, head.market_code)?
-    let sees = price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_))
+    let sees = staff || price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_))
     let balance: Option<i64> = match kit.signed_in() {
         .Some(signed) => if head.company_id is .None && (head.customer_id ?? "") == signed.id() {
             .Some(credit.available(store, signed, head.customer_id.clone(), head.company_id.clone(), head.currency)?)
@@ -136,6 +150,23 @@ priv fn shown_order(store: str, head: HeadRow, zone: str) -> cart.types.Order ne
     out
 }
 
+/// The answer of an operation that made or moved an order: the caller was let into it by the
+/// cart or order it acted on. It carries the order's token.
+pub fn order_reply(id: str) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let zone = kit.Ctx.zone()
+    let order: cart.types.Order = try {
+        let found = head_of(store, id, zone)?
+        let .Some(head) = found else { fail kit.not_found() }
+        shown_order(store, head, zone)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    let payment = order.payment.clone()
+    cart.types.OrderReply { order: move order, order_token: kit.holder_token(kit.Holder.Order, id)?, payment }
+}
+
 /// A page of the signed-in shopper's own orders, newest first.
 pub fn my_order_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
@@ -143,8 +174,13 @@ pub fn my_order_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.t
     let size = kit.page_limit(limit)
     let after = kit.cursor_key(cursor)?
     let zone = kit.Ctx.zone()
+    // Empty when acting for none: no company has that ID.
+    let company: str = match kit.Ctx.caller().company {
+        .Some(member) => member.company_id.clone(),
+        .None => "",
+    }
     try {
-        let rows = own_orders(store, customer, after, size + 1u64)?
+        let rows = own_orders(store, customer, company, after, size + 1u64)?
         let page = kit.page(move rows, size, |r: ListRow| r.key.clone())
         let data: Vec<cart.types.Order> = []
         for row in page.data {

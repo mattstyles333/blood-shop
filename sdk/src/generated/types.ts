@@ -4458,6 +4458,48 @@ export interface AdminReviewList {
   page: PageInfo;
 }
 
+/** One thing the browser can say. */
+export interface CartDrawerText {
+  /**
+   * A code of the cart's state, such as `not_saved`, or `offline`, `saving`, `sending`,
+   * `on_request`, `hosted`.
+   * @example "not_saved"
+   */
+  code: string;
+  /**
+   * The sentence.
+   * @example "Your last change was not saved."
+   */
+  text: string;
+}
+
+/** What the drop-in cart draws before the server has drawn a cart. */
+export interface CartDrawer {
+  /**
+   * The language of every text here.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * The basket button and the empty drawer, as HTML.
+   * @example "<button type=button class=quiet popovertarget=cart data-basket>Your basket</button>"
+   */
+  drawer: string;
+  /**
+   * The row of a line being added, as HTML: `data-title` and `data-qty` are filled in by the
+   * browser.
+   * @example "<li class=line data-adding></li>"
+   */
+  adding: string;
+  /**
+   * The stylesheet of the drawer, with the store's brand.
+   * @example ":host{--accent:#0f5c63}"
+   */
+  css: string;
+  /** What only the browser can say, by the code of the cart's state. */
+  texts: CartDrawerText[];
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.
@@ -5178,7 +5220,7 @@ export interface Pricing {
   codes: string[];
   /** The server's time, in Unix seconds. */
   now: number;
-  /** The rates that serve the address, in the cart's currency. */
+  /** Every rate of the zone of the address, in the cart's currency, not only those that serve it. */
   delivery_rates: DeliveryRate[];
   /** Code of the chosen rate. */
   selected_rate: string | null;
@@ -5253,6 +5295,11 @@ export interface Cart {
   pricing: Pricing | null;
   /** Set on a completed cart. */
   placed: CartPlaced | null;
+  /**
+   * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
+   * puts it in its shadow root.
+   */
+  drawer: string | null;
 }
 
 /** The reply of `carts.create`. */
@@ -5505,6 +5552,83 @@ export interface OrderList {
   page: PageInfo;
 }
 
+/** What `carts.checkout` sends (contract sections 7 and 15). */
+export interface CheckoutInput {
+  /** The cart `version` the shopper saw. */
+  version: number;
+  /** Left out: the first online method offered. */
+  payment_method?: PaymentCode | null;
+  /** The total the button showed, in minor units. */
+  expected_total: number;
+  /** Pay with store credit first. */
+  use_credit?: boolean | null;
+  /** What the button showed as left to pay; needed with `use_credit`. */
+  expected_due?: number | null;
+  /** Where the provider sends the shopper back to; a page of this storefront. */
+  return_url?: string | null;
+  /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
+  test_outcome?: string | null;
+}
+
+/** The reply of `carts.checkout` and `quotes.accept` (contract section 7). */
+export interface OrderReply {
+  order: Order;
+  order_token: string;
+  /** Null when nothing is paid now. */
+  payment: Payment | null;
+}
+
+/** What `orders.pay` sends. */
+export interface PayInput {
+  /** Left out: the first online method. */
+  payment_method?: PaymentCode | null;
+  /** Where the provider sends the shopper back to; a page of this storefront. */
+  return_url?: string | null;
+  /** Pay with store credit first. */
+  use_credit?: boolean;
+  /** What the button showed as left to pay. */
+  expected_due?: number | null;
+  /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
+  test_outcome?: string | null;
+}
+
+/** What `orders.cancel` sends. */
+export interface CancelInput {
+  /** `full` or `none`; needed once money was taken. */
+  refund?: string | null;
+}
+
+/** What `carts.reopen` sends. */
+export interface ReopenInput {
+  /**
+   * The cart's current order.
+   * @example "ord_06c3w8kqjz0000000000000000"
+   */
+  order: string;
+}
+
+/** What `carts.reopen` found (contract section 18). */
+export type ReopenStatus = "open" | "paid" | "pending";
+
+/** The reply of `carts.reopen` (contract section 18). */
+export interface Reopened {
+  status: ReopenStatus;
+  /** With `open`. */
+  cart: Cart | null;
+  /** With `paid`. */
+  order: Order | null;
+}
+
+export interface CheckoutLinkInput {
+  /** The page the shopper is on: a page of this storefront. */
+  return_url?: string | null;
+}
+
+export interface CheckoutLink {
+  /** @example "https://shop.example.com/checkout?cart=cart_06c3w8kqjz0000000000000000" */
+  url: string;
+}
+
 export interface QuoteRequest {
   /** The shopper's words to the shop. */
   note?: string | null;
@@ -5587,14 +5711,6 @@ export interface QuoteAcceptance {
   test_outcome?: string | null;
 }
 
-/** The reply of `carts.checkout` and `quotes.accept` (contract section 7). */
-export interface OrderReply {
-  order: Order;
-  order_token: string;
-  /** Null when nothing is paid now. */
-  payment: Payment | null;
-}
-
 /** A quote in the staff list. */
 export interface QuoteSummary {
   /** @example "quo_06c3w8kqjz0000000000000000" */
@@ -5641,6 +5757,333 @@ export interface QuoteOffer {
   message?: string | null;
   /** How long the offer stands: 1 to 365 days. */
   valid_days?: number;
+}
+
+/** The shopper's parcel to the shop. */
+export interface ParcelInput {
+  /**
+   * Who carries it: up to 64 letters, digits, spaces and hyphens.
+   * @example "Royal Mail"
+   */
+  carrier?: string | null;
+  /**
+   * Its tracking number: up to 64 letters, digits, spaces and hyphens, never a link.
+   * @example "AB123456789GB"
+   */
+  tracking_number: string;
+}
+
+/** What an order was asked for. Send `answers`, `tracking`, or both. */
+export interface OrderAnswerInput {
+  /**
+   * The line answered for, from `needs[].line_id`. Left out only for the phone number.
+   * @example "oln_01"
+   */
+  line?: string | null;
+  /**
+   * Step ID (`needs[].field`) to answer, as `products.configure` takes them; without `line`,
+   * only `phone`.
+   * @example {"engraving":"Ada"}
+   */
+  answers?: JsonValue;
+  /** The parcel with the shopper's own item, for a line with an intake still `awaiting_item`. */
+  tracking?: ParcelInput | null;
+}
+
+/** Units of one line. */
+export interface LineUnits {
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example 1 */
+  quantity: number;
+}
+
+/** What the shopper sends back. */
+export interface ReturnInput {
+  lines: LineUnits[];
+  /** @example "Does not fit." */
+  reason: string;
+}
+
+/** A line of the order that is not in the new cart. */
+export interface SkippedLine {
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example "Engraved tray" */
+  title: string;
+  /** @example "unknown" */
+  code: string;
+  /** @example "Nothing with this can be bought here." */
+  message: string;
+}
+
+/** The new cart and what did not go into it. */
+export interface Reordered {
+  cart: Cart;
+  /**
+   * The `Cart-Token`.
+   * @example "ct_0123"
+   */
+  token: string;
+  skipped: SkippedLine[];
+}
+
+/** One parcel. */
+export interface ShipInput {
+  /** What is in it; left out, everything still to send. */
+  lines?: LineUnits[];
+  /** @example "Royal Mail" */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /** @example "https://track.example.com/AB123456789GB" */
+  tracking_url?: string | null;
+}
+
+/** A step of a service job. */
+export interface IntakeInput {
+  /** @example "oln_01" */
+  line: string;
+  /**
+   * `received`, `in_work`, `ready` or `returned`.
+   * @example "received"
+   */
+  status: string;
+  /**
+   * For staff only.
+   * @example "Left hinge loose."
+   */
+  note?: string | null;
+  /** @example "Royal Mail" */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /** @example "https://track.example.com/AB123456789GB" */
+  tracking_url?: string | null;
+  /**
+   * A label for the shopper to send the item with.
+   * @example "https://labels.example.com/1.pdf"
+   */
+  label_url?: string | null;
+}
+
+/** The answer to one question. */
+export interface NeedAnswerInput {
+  /** @example "oln_01" */
+  line: string;
+  /**
+   * As `products.configure` takes this step.
+   * @example "Ada"
+   */
+  answer: JsonValue;
+}
+
+/** Which question is waived. */
+export interface NeedWaiveInput {
+  /** @example "oln_01" */
+  line: string;
+}
+
+/** One return as staff list it. */
+export interface ReturnSummary {
+  /** @example "ret_01" */
+  id: string;
+  /** @example "ord_01" */
+  order_id: string;
+  order_number: string | null;
+  /**
+   * `requested`, `approved`, `received`, `closed` or `rejected`.
+   * @example "requested"
+   */
+  status: string;
+  /** @example "Does not fit." */
+  reason: string;
+  note: string | null;
+  /**
+   * UTC.
+   * @example "2026-01-31T12:00:00Z"
+   */
+  created_at: string;
+}
+
+export interface ReturnSummaryList {
+  data: ReturnSummary[];
+  page: PageInfo;
+}
+
+/** A note for staff. */
+export interface ReturnNoteInput {
+  /** @example "Agreed by phone." */
+  note?: string | null;
+}
+
+/** What came back. */
+export interface ReturnReceiveInput {
+  /**
+   * The line IDs to put back in stock.
+   * @example ["oln_01"]
+   */
+  restock?: string[];
+  /** @example "Box opened." */
+  note?: string | null;
+}
+
+/** One row of staff's order list. */
+export interface StaffOrderRow {
+  /** @example "ord_0123456789abcdef" */
+  id: string;
+  number: string | null;
+  /** @example "sam@example.test" */
+  email: string;
+  /** @example "paid" */
+  status: string;
+  /** @example "paid" */
+  payment_status: string;
+  /** @example "unfulfilled" */
+  fulfilment_status: string;
+  hold: string | null;
+  /** @example "GBP" */
+  currency: string;
+  total: number;
+  /** @example "2026-01-05T10:00:00+00:00" */
+  created_at: string;
+}
+
+export interface StaffOrderRowList {
+  data: StaffOrderRow[];
+  page: PageInfo;
+}
+
+/** Units of one line taken off the order. */
+export interface StaffLine {
+  /** @example "oln_0123456789abcdef" */
+  line_id: string;
+  quantity: number;
+  shipped: number;
+  cancelled: number;
+}
+
+/** One provider or manual payment, or spent store credit. */
+export interface StaffPayment {
+  /** @example "pay_0123456789abcdef" */
+  id: string;
+  /** @example "test" */
+  provider: string;
+  /** @example "paid" */
+  status: string;
+  amount: number;
+  captured: number | null;
+  /** @example "GBP" */
+  currency: string;
+  /** Arrived when the order no longer waited for it. */
+  late: boolean;
+}
+
+/** One refund, failed ones included. */
+export interface StaffRefund {
+  /** @example "rfnd_0123456789abcdef" */
+  id: string;
+  /** @example "pay_0123456789abcdef" */
+  payment_id: string;
+  amount: number;
+  /** What of it was written as a credit note. */
+  note: number;
+  /** @example "paid" */
+  status: string;
+  by_hand: boolean;
+}
+
+export interface StaffNote {
+  /** @example "Called the shopper" */
+  note: string;
+  /** @example "2026-01-05T10:00:00+00:00" */
+  created_at: string;
+}
+
+/** One order as staff see it. Sums are minor units in the order's currency. */
+export interface StaffOrder {
+  order: Order;
+  hold: string | null;
+  /** All money received before refunds, store credit included: what `release_hold` takes. */
+  captured: number;
+  /** Below 0: the shop owes this. */
+  owed: number;
+  /** What `orders.refund {amount, for: payment}` would settle now; 0 when nothing is due. */
+  refund_due: number;
+  /** Credit notes less the price of units taken off: money already given back by amount. */
+  given_off: number;
+  lines: StaffLine[];
+  payments: StaffPayment[];
+  refunds: StaffRefund[];
+  notes: StaffNote[];
+}
+
+/** The price of a line that was on request. */
+export interface ConfirmLine {
+  /**
+   * The order line.
+   * @example "oln_0123456789abcdef"
+   */
+  line: string;
+  unit_amount: number;
+  line_charge_amount?: number | null;
+}
+
+export interface ConfirmInput {
+  /** Every line without a price, and any to reprice. */
+  lines?: ConfirmLine[] | null;
+  /** Required when the delivery was on request. */
+  shipping_amount?: number | null;
+}
+
+export interface StaffCancelInput {
+  /** `full` or `none`; required when money was taken. */
+  refund?: string | null;
+}
+
+export interface RefundLine {
+  /** @example "oln_0123456789abcdef" */
+  line_id: string;
+  quantity: number;
+}
+
+export interface RefundInput {
+  amount?: number | null;
+  /** Units not shipped to take off the order. */
+  lines?: RefundLine[] | null;
+  /** `goods` or `payment`. */
+  for?: string | null;
+  /** `original`, `store_credit`, `manual` or `account`. */
+  to?: string | null;
+  payment_id?: string | null;
+  currency?: string | null;
+  /** Of a refund sent by hand. */
+  reference?: string | null;
+  /** False: take units off without sending money. */
+  money?: boolean | null;
+}
+
+export interface MarkPaidInput {
+  amount: number;
+}
+
+export interface HoldInput {
+  /**
+   * `stock_short`.
+   * @example "stock_short"
+   */
+  reason: string;
+  note?: string | null;
+}
+
+export interface ReleaseInput {
+  /** `captured` of the order as staff read it; not needed for `stock_short`. */
+  captured?: number | null;
+}
+
+export interface NoteInput {
+  /** @example "Called the shopper" */
+  note: string;
 }
 
 /** One message of the outbox. */
@@ -5714,6 +6157,180 @@ export interface Preview {
   html: string;
 }
 
+/** An import. */
+export interface Import {
+  /** @example "imp_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  id: string;
+  /**
+   * `waiting`, `running`, `done` or `cancelled`.
+   * @example "done"
+   */
+  status: string;
+  dry_run: boolean;
+  /** Lines of the file, empty ones left out. */
+  rows: number;
+  written: number;
+  /** Lines the store already held, and lines a later one replaces. */
+  unchanged: number;
+  failed: number;
+  /** Written lines whose reply carried warnings. */
+  warned: number;
+  /** Why it stopped by itself. */
+  reason: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00Z"
+   */
+  created_at: DateTime;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:05Z"
+   */
+  finished_at: string | null;
+}
+
+export interface ImportList {
+  data: Import[];
+  page: PageInfo;
+}
+
+/** What one line came to. */
+export interface ImportResult {
+  /**
+   * The line's number in the file, from 1.
+   * @example 7
+   */
+  line: number;
+  /** @example "products" */
+  resource: string;
+  /** @example "aviator" */
+  key: string;
+  /**
+   * `written`, `unchanged` or `failed`.
+   * @example "written"
+   */
+  status: string;
+  /**
+   * What the line's reply warned of, as the reply gives it: saved, though perhaps not as a
+   * shopper will see it. None on an `unchanged` line.
+   */
+  warnings: JsonValue[];
+  /** The problem body the line's own `PUT` answered. */
+  problem: JsonValue;
+  /** The failed line this one needs, when that is why it failed. */
+  needs_line: number | null;
+}
+
+export interface ImportResultList {
+  data: ImportResult[];
+  page: PageInfo;
+}
+
+/** One page to build. */
+export interface BlueprintPage {
+  /** @example "product" */
+  id: string;
+  /**
+   * The address every shop front uses.
+   * @example "/products/{handle}"
+   */
+  path: string;
+  /** @example "Show one product and let it be bought" */
+  purpose: string;
+  /**
+   * The operations it calls.
+   * @example ["products.get"]
+   */
+  data: string[];
+  /**
+   * The states it must draw.
+   * @example ["sold out"]
+   */
+  states: string[];
+  /** @example ["Show price.unit.display, never a sum of your own"] */
+  must: string[];
+}
+
+export interface BlueprintStep {
+  /**
+   * The operation to call.
+   * @example "carts.create"
+   */
+  operation: string;
+  /** @example "Start a basket" */
+  why: string;
+  /**
+   * Method, path and body.
+   * @example "POST /v1/carts {\"lines\":[{\"sku\":\"TEE-M\",\"quantity\":1}]}"
+   */
+  example: string;
+}
+
+/** One way through the pages. */
+export interface BlueprintFlow {
+  /** @example "buy" */
+  id: string;
+  steps: BlueprintStep[];
+}
+
+/** The pages of a shop front. */
+export interface Blueprint {
+  /**
+   * The shop's name.
+   * @example "Example Shop"
+   */
+  store: string;
+  /**
+   * `shop`, `service` or `trade`.
+   * @example "shop"
+   */
+  kind: string;
+  /**
+   * What this shop can do.
+   * @example ["configurators"]
+   */
+  capabilities: string[];
+  /** The pages to build. */
+  pages: BlueprintPage[];
+  /** The ways through them. */
+  flows: BlueprintFlow[];
+  /**
+   * What to check before saying the shop front is done.
+   * @example ["Every amount shown is a display string from the server."]
+   */
+  checks: string[];
+}
+
+export interface CheckupFinding {
+  /** @example "no_delivery" */
+  code: string;
+  /** Whether it stops a sale. */
+  blocks_sale: boolean;
+  /**
+   * What a shopper would see.
+   * @example "A shopper in FR cannot choose delivery."
+   */
+  shopper_sees: string;
+  /**
+   * The call that fixes it.
+   * @example "PUT /v1/admin/shipping_zones/{name}"
+   */
+  fix: string;
+}
+
+/** What is missing before a storefront can sell. */
+export interface Checkup {
+  /**
+   * The storefront looked at.
+   * @example "main"
+   */
+  storefront: string;
+  /** True when nothing stops a sale. */
+  ready: boolean;
+  /** What to fix, what stops a sale first. */
+  findings: CheckupFinding[];
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
@@ -5774,6 +6391,12 @@ export type ProblemCode =
   | "version"
   /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
   | "cart_completed"
+  /** 409 Cart not ready. Correct what `fields` lists, then check out again. */
+  | "cart_not_ready"
+  /** 409 Order fixed. Leave it and start a new cart. */
+  | "order_fixed"
+  /** 422 Payment method required. Send `payment_method`, one the cart offers. */
+  | "payment_method_required"
   /** 422 Too many codes. A cart takes at most 5 discount codes. */
   | "too_many_codes"
   /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */

@@ -1,0 +1,159 @@
+/// `orders.confirm`: staff price what was on request; the order gets its one charge.
+namespace order
+
+@derive(sql.Row)
+priv struct ConfirmHead {
+    country: str,
+    r#region: str,
+    inclusive: bool,
+    exempt: bool,
+    rate_on_request: bool,
+    shipping_total: i64,
+    shipping_tax: i64,
+    taxes: str,
+    locale: str,
+    terms_days: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct ConfirmRow {
+    id: str,
+    quantity: i64,
+    unit: Option<i64>,
+    charge: i64,
+    discount: i64,
+    rate: i64,
+    tax_class: str,
+}
+
+/// Sets the missing prices, recomputes tax and totals, writes the charge and moves the order on.
+pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.TaxRateMissing, std.Overflow } {
+    let o = lock_rows(store, order)?
+    if o.status != "awaiting_confirmation" { fail kit.refuse("invalid_state", "This order does not wait for confirmation.") }
+    let head = sql"select coalesce(shipping_address->>'country', billing_address->>'country', '') as country,
+            coalesce(shipping_address->>'region', '') as region, tax_inclusive as inclusive, tax_exempt as exempt,
+            (total_is_partial and shipping_rate is not null and shipping_total = 0) as rate_on_request,
+            shipping_total, shipping_tax, taxes::text as taxes, locale,
+            (select c.terms_days::bigint from company c where c.store_id = orders.store_id and c.id = orders.company_id
+                and c.status = 'approved') as terms_days
+        from orders where store_id = $store and id = $order".query_one<ConfirmHead>()?
+    let rows = sql"select l.id, l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as charge,
+            l.discount_amount as discount, l.tax_rate_ppm::bigint as rate, coalesce(p.tax_class, 'standard') as tax_class
+        from order_line l left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+            left join product p on p.store_id = v.store_id and p.id = v.product_id
+        where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<ConfirmRow>()?
+    let priced: Vec<ConfirmLine> = input.lines ?? []
+    for p in priced {
+        if p.unit_amount < 0 || (p.line_charge_amount ?? 0) < 0 || !rows.any({ r => r.id == p.line }) {
+            fail kit.refuse("invalid_input", "Each of `lines` is a line of this order with amounts from 0.")
+        }
+    }
+    let shipping_missing: bool = head.rate_on_request && input.shipping_amount is .None
+    if shipping_missing { fail kit.refuse("invalid_input", "The delivery was on request: send `shipping_amount`.") }
+    let tax_rules = rules.load_tax_rules(store)?
+    let area: Option<str> = if head.r#region == "" { .None } else { .Some(head.r#region.clone()) }
+    let subtotal: i64 = 0
+    let discount: i64 = 0
+    let tax_sum: i64 = 0
+    let total: i64 = 0
+    let by_rate: Vec<(i64, i64)> = []
+    for r in rows {
+        let unit: Option<i64> = r.unit
+        let charge: i64 = r.charge
+        let rate: i64 = r.rate
+        for p in priced {
+            if p.line == r.id {
+                unit = .Some(p.unit_amount)
+                charge = p.line_charge_amount ?? r.charge
+            }
+        }
+        let .Some(price) = unit else { fail kit.refuse("invalid_input", "Every line without a price needs one.") }
+        if r.unit is .None && !head.exempt { rate = engine.tax_rate(tax_rules.view_of(), head.country, area, r.tax_class)? }
+        let goods: i64 = price * r.quantity + charge
+        let kept: i64 = std.num.min(r.discount, goods)
+        let taxed = engine.tax(goods - kept, rate, head.inclusive)?
+        let _ = sql"update order_line set unit_amount = $price, line_charge_amount = $charge, discount_amount = $kept,
+                tax_amount = ${taxed.tax}, tax_rate_ppm = ${rate}::int, total = ${taxed.gross}
+            where store_id = $store and order_id = $order and id = ${r.id}".exec()?
+        subtotal += goods
+        discount += kept
+        tax_sum += taxed.tax
+        total += taxed.gross
+        by_rate.push((rate, taxed.tax))
+    }
+    // Delivery keeps what it was placed with unless staff say a new price.
+    let delivery: i64 = head.shipping_total
+    let delivery_tax: i64 = head.shipping_tax
+    let delivery_rate: i64 = 0
+    if (input.shipping_amount ?? 0) < 0 { fail kit.refuse("invalid_input", "`shipping_amount` is from 0.") }
+    // The delivery's tax is a tax line too, whether or not its price changes.
+    if input.shipping_amount is .Some(_) || delivery_tax > 0 {
+        if !head.exempt {
+            delivery_rate = try {
+                engine.tax_rate(tax_rules.view_of(), head.country, area, "delivery")?
+            } catch {
+                engine.TaxRateMissing { .. } => engine.tax_rate(tax_rules.view_of(), head.country, area, "standard")?,
+                e => fail e,
+            }
+        }
+    }
+    if input.shipping_amount is .Some(said) {
+        let taxed = engine.tax(said, delivery_rate, head.inclusive)?
+        delivery = said
+        delivery_tax = taxed.tax
+    }
+    if delivery_tax > 0 { by_rate.push((delivery_rate, delivery_tax)) }
+    tax_sum += delivery_tax
+    total += if head.inclusive { delivery } else { delivery + delivery_tax }
+    let taxes = std.json.encode(tax_rows(head.taxes, by_rate, o.currency, head.locale)?)
+    let _ = sql"update orders set subtotal = $subtotal, discount_total = $discount, shipping_total = $delivery,
+            shipping_tax = $delivery_tax, tax_total = $tax_sum, total = $total, total_is_partial = false, taxes = ${taxes}::jsonb
+        where store_id = $store and id = $order".exec()?
+    start_confirmed(store, order, o, total, head.terms_days)?
+    after_ledger(store, order)?
+}
+
+/// The order's tax lines again: the names it had, the new sums by rate.
+priv fn tax_rows(before: str, by_rate: Vec<(i64, i64)>, currency: str, locale: str) -> Vec<cart.types.Tax> fails { http.Answered } {
+    let named: Vec<cart.types.Tax> = try { std.json.decode(before)? } catch { _ => [] }
+    let out: Vec<cart.types.Tax> = []
+    let seen: Vec<i64> = []
+    for (rate, _) in by_rate {
+        if seen.contains(rate) { continue }
+        seen.push(rate)
+        let sum: i64 = 0
+        for (other, amount) in by_rate { if other == rate { sum += amount } }
+        if sum == 0 { continue }
+        let name: str = "Tax"
+        for t in named { if t.rate_ppm == rate { name = t.name.clone() } }
+        out.push(cart.types.Tax { name, rate_ppm: rate, amount: .Some(kit.money(sum, currency, locale)) })
+    }
+    out
+}
+
+/// Charged, then paid at once at 0, on account for a company on terms, else waiting 14 days to be
+/// paid.
+priv fn start_confirmed(store: str, order: str, o: OrderNow, total: i64, terms_days: Option<i64>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let days: Option<i64> = .None
+    // The limit is checked before the charge is written, or the order counts twice.
+    if total > 0 && terms_days is .Some(_) {
+        if o.company_id is .Some(company_id) {
+            if company.lock_company(store, company_id)? is .Some(locked) {
+                let terms = company.check_terms(locked, company.Orderer.Confirming(o.customer_id.clone()), total, o.currency)?
+                days = .Some(terms.days)
+            }
+        }
+    }
+    ledger(store, order, "charge", total, o.currency)?
+    if total == 0 {
+        confirm_paid(store, order)?
+    } else if days is .Some(term) {
+        place_order(store, order)?
+        let _ = sql"update orders set status = 'confirmed', terms_due_at = now() + make_interval(days => ${term}::int)
+            where store_id = $store and id = $order".exec()?
+    } else {
+        place_order(store, order)?
+        let _ = sql"update orders set status = 'pending_payment', payment_due_at = now() + interval '14 days'
+            where store_id = $store and id = $order".exec()?
+    }
+}

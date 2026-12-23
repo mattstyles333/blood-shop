@@ -1,0 +1,90 @@
+/// Ordering an earlier order again: a new cart with what can still be bought. Private answers are
+/// not copied; a step that may be answered later is left to be.
+namespace order
+
+/// A line of the order that is not in the new cart.
+@derive(std.Json, kit.Shape)
+pub struct SkippedLine {
+    @kit.Shape(example: "oln_01")
+    pub line_id: str,
+    @kit.Shape(example: "Engraved tray")
+    pub title: str,
+    @kit.Shape(example: "unknown")
+    pub code: str,
+    @kit.Shape(example: "Nothing with this can be bought here.")
+    pub message: str,
+}
+
+/// The new cart and what did not go into it.
+@derive(std.Json, kit.Shape)
+pub struct Reordered {
+    pub cart: cart.types.Cart,
+    /// The `Cart-Token`.
+    @kit.Shape(example: "ct_0123")
+    pub token: str,
+    pub skipped: Vec<SkippedLine> = [],
+}
+
+@derive(sql.Row)
+priv struct OldLine {
+    id: str,
+    title: str,
+    variant_id: Option<str>,
+    quantity: i64,
+    public: str,
+}
+
+priv fn old_lines(store: str, order: str) -> Vec<OldLine> needs { sql.Db } fails { sql.Error } {
+    sql"select l.id, l.title, l.variant_id, l.quantity::bigint as quantity,
+            (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as public
+        from order_line l left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
+        where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<OldLine>()?
+}
+
+/// The public answers, with `defer` for each private one the order holds.
+priv fn answers_again(line: str, public: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let members: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(public)? } catch { _ => fail sql.Error.Decode }
+    let out: Vec<str> = []
+    members.for_each { key, value => out.push("${std.json.encode(key)}:${value.text}") }
+    for held in files.read_answers(files.Line.Order(line.clone()))? {
+        if !members.contains_str(held.field) { out.push("${std.json.encode(held.field)}:{\"defer\":true}") }
+    }
+    if out.len() == 0u64 { return "" }
+    let joined: str = std.text.join(out, ",")
+    "{$joined}"
+}
+
+/// The body of `orders.reorder`. `made` is the cart of the first call, when this is a repeat.
+pub fn reorder_into_cart(order: str, market: str, locale: str, made: Option<str>) -> (str, Vec<SkippedLine>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let skipped: Vec<SkippedLine> = []
+    let inputs: Vec<cart.CartLineInput> = []
+    let ids: Vec<str> = []
+    let titles: Vec<str> = []
+    try {
+        for l in old_lines(store, order)? {
+            let .Some(variant) = l.variant_id else {
+                skipped.push(SkippedLine { line_id: l.id.clone(), title: l.title.clone(), code: "custom_line", message: "Only the shop can add this line again." })
+                continue
+            }
+            let answers: str = answers_again(l.id.clone(), l.public.clone())?
+            inputs.push(cart.CartLineInput {
+                variant: .Some(variant.clone()), quantity: l.quantity,
+                answers: if answers.len() == 0u64 { .None } else { .Some(kit.json(answers)) },
+            })
+            ids.push(l.id.clone())
+            titles.push(l.title.clone())
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    let id: str = match made {
+        .Some(id) => id.clone(),
+        .None => cart.create(cart.CartCreate { market: .Some(market.clone()), locale: .Some(locale.clone()) })?,
+    }
+    for u in cart.refill(id, inputs, made is .None)? {
+        skipped.push(SkippedLine { line_id: ids[u.at].clone(), title: titles[u.at].clone(), code: u.code.clone(), message: u.message.clone() })
+    }
+    (id, skipped)
+}
