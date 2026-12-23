@@ -19,7 +19,9 @@ pub struct QuoteRow {
     pub created_at: str,
     pub expires_at: Option<str>,
     pub ended_at: Option<str>,
+    /// The order, also one that still waits for payment.
     pub order_id: Option<str>,
+    pub ordered: bool,
     pub currency: str,
     pub locale: str,
     pub storefront_id: str,
@@ -34,24 +36,12 @@ pub fn quote_of(store: str, id: str, zone: str, lock: bool) -> Option<QuoteRow> 
     sql"select q.id, q.number, q.cart_id, q.company_id, co.name as company_name, q.customer_id, q.email::text as email,
             case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
             q.note, q.message, q.offered_total, shop_time(q.created_at, ${zone}) as created_at,
-            shop_time(q.expires_at, ${zone}) as expires_at, shop_time(q.ended_at, ${zone}) as ended_at, q.order_id,
+            shop_time(q.expires_at, ${zone}) as expires_at, shop_time(q.ended_at, ${zone}) as ended_at,
+            coalesce(q.order_id, c.order_id) as order_id, c.status = 'completed' as ordered,
             c.currency, c.locale, c.storefront_id
         from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id
         left join company co on co.store_id = q.store_id and co.id = q.company_id
         where q.store_id = $store and q.id = $id".query_opt<QuoteRow>()?
-}
-
-/// One offered line.
-@derive(sql.Row)
-pub struct OfferedRow {
-    pub cart_line_id: str,
-    pub unit_amount: Option<i64>,
-    pub line_charge_amount: Option<i64>,
-}
-
-pub fn offered_lines(store: str, quote: str) -> Vec<OfferedRow> needs { sql.Db } fails { sql.Error } {
-    sql"select cart_line_id, unit_amount, line_charge_amount from quote_line
-        where store_id = $store and quote_id = $quote".query_as<OfferedRow>()?
 }
 
 /// A locked copy of an open cart, with no lines yet.

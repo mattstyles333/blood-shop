@@ -5619,6 +5619,16 @@ export interface Reopened {
   order: Order | null;
 }
 
+export interface CheckoutLinkInput {
+  /** The page the shopper is on: a page of this storefront. */
+  return_url?: string | null;
+}
+
+export interface CheckoutLink {
+  /** @example "https://shop.example.com/checkout?cart=cart_06c3w8kqjz0000000000000000" */
+  url: string;
+}
+
 export interface QuoteRequest {
   /** The shopper's words to the shop. */
   note?: string | null;

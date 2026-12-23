@@ -150,18 +150,48 @@ pub fn apply_verdict(store: str, verdict: payment.Verdict) -> str needs { sql.Db
     order
 }
 
+/// The head of a quote's cart, locked behind its quote. The caller has checked that this request
+/// may accept the quote: a guest holds its token, which opens no cart. A cart that is still
+/// `quoted` needs an offer that stands; one already ordered answers its order.
+priv fn quoted_head(store: str, quote: str, cart_id: str) -> cart.HeadRow needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let status = sql"select case when status = 'offered' and expires_at <= now() then 'expired' else status end
+        from quote where store_id = $store and id = $quote and cart_id = $cart_id for no key update".scalar_opt<str>()?
+    let .Some(status) = status else { fail kit.not_found() }
+    let now = kit.Ctx.caller().now.clone()
+    let zone = kit.Ctx.zone()
+    let .Some(head) = cart.head_of(store, cart_id, now, zone, true)? else { fail kit.not_found() }
+    if head.status == "quoted" && status != "offered" {
+        fail kit.refuse("conflict", "This quote has no offer that can be accepted.")
+    }
+    head
+}
+
+/// What the order is priced from: the cart, or the quote's cart at its offered amounts.
+priv fn priced(store: str, ask: Checkout, head: cart.HeadRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let .Some(quote) = ask.quote_id else { return cart.load(ask.cart_id, head, true)? }
+    cart.frozen(cart.load_shown(ask.cart_id, head, true, true)?, cart.offered_prices(store, quote)?)
+}
+
 /// The first transaction: the cart locked, the order written and placed as far as it can be
 /// before the provider is asked.
 priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> payment.Step<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
-    let head = cart.open_cart(ask.cart_id, true)?
+    // The quote's row is locked before its cart, and both before the order.
+    let head = match ask.quote_id {
+        .Some(quote) => quoted_head(store, quote, ask.cart_id)?,
+        .None => cart.open_cart(ask.cart_id, true)?,
+    }
     let wanted: str = if ask.quote_id is .Some(_) { "quoted" } else { "open" }
     if head.status != wanted { return repeated(store, ask, outcome)? }
     if ask.version is .Some(seen) {
         if seen != head.version { fail kit.refuse("version", "The cart has changed; read it again.") }
     }
     // Where an express wallet's address will be written into the cart, before evaluation (d14).
-    let totals = cart.totals_of(cart.load(ask.cart_id, head, true)?)
-    let view = cart.cart_view(cart.load(ask.cart_id, head, true)?)
+    let prices: Vec<cart.Price> = match ask.quote_id {
+        .Some(quote) => cart.offered_prices(store, quote)?,
+        .None => [],
+    }
+    let totals = cart.totals_of(priced(store, ask, head)?)
+    let view = cart.without_list_amounts(cart.cart_view(priced(store, ask, head)?), prices)
     if !view.ready {
         let p = kit.problem("cart_not_ready", "The cart cannot be ordered yet.")
         for b in view.blockers {
