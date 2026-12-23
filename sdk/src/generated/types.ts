@@ -6755,7 +6755,7 @@ export interface AssetSize {
    * @example 320
    */
   width: number;
-  /** @example "https://shop.example.com/media/st_1/0123456789abcdef/frame.jpg/320" */
+  /** @example "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg/320" */
   url: string;
 }
 
@@ -6765,7 +6765,7 @@ export interface Asset {
   id: string;
   /**
    * Its address: it needs no key and its content never changes.
-   * @example "https://shop.example.com/media/st_1/0123456789abcdef/frame.jpg"
+   * @example "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg"
    */
   url: string;
   /**
