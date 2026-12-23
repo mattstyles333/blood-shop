@@ -183,6 +183,8 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
                 if replay_missed() {
                     w.response = .Some(kit.unasked())
                 } else {
+                    // Before the key's row, which is a write of its own.
+                    let audited = provide { sql.InTx(tx) } { kit.record_audit(tx)? }
                     let wrote = match kit.Ctx.held().claim {
                         .Some(claim) => {
                             let made = kit.Ctx.resource_made()
@@ -205,6 +207,7 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
                         sql.Db.commit(tx)?
                         done = true
                         committed = true
+                        if audited { kit.Ctx.set_audited() }
                         if wrote { kit.Ctx.set_recorded() }
                     }
                 }
@@ -228,6 +231,7 @@ priv fn in_savepoint(mut w: kit.Walk, tx: u64, read_only: bool) needs { sql.Db, 
                 .None => false,
             }
             if ok && !replay_missed() {
+                if kit.record_audit(tx)? { kit.Ctx.set_audited() }
                 let _ = sql"release savepoint kit_call".exec()?
             } else {
                 if ok { w.response = .Some(kit.unasked()) }
@@ -436,6 +440,13 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
             cart: req.header("cart-token") ?? "",
             order: req.header("order-token") ?? "",
             quote: req.header("quote-token") ?? "",
+        }
+        // A call inside a caller's transaction is a step of the caller's own write, such as a line
+        // of an import: it has no row of its own.
+        if txn is .Own && !reads && !plan.read_only && who.kind == kit.Kind.Secret && kit.admin_path(plan.path) && !kit.keyless(plan.path) {
+            let (subject_type, subject_id) = kit.subject_of(plan.path, std.bytes.to_str(req.path()) ?? "")
+            let changed: Vec<str> = if plan.check is .Some(_) && !plan.form { kit.fields_of(req.body_bytes()) } else { [] }
+            held.audit = .Some(kit.Audit { operation: plan.operation.clone(), subject_type, subject_id, changed })
         }
         let sent: Option<str> = sent_header(req, "idempotency-key")
         let method: str = match req.head.method {
@@ -716,12 +727,13 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         b.add_with_plan(http.Method.Get, "/checkout/{storefront_id}/go", first + 6u32, form)?
         b.add_with_plan(http.Method.Get, "/checkout.css", first + 7u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/checkout.js", first + 8u32, http.BodyPlan.Discard)?
-        // Both files or neither: `serve` has refused anything between.
+        // All of the files or none: `serve` has refused anything between.
         let cart: built.EngineFile = built.cart_file()
         if built.carried(cart) {
             let configure: built.EngineFile = built.configure_file()
             b.add_with_plan(http.Method.Get, built.engine_path(cart.hash), i + 3u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, built.engine_path(configure.hash), i + 4u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, built.engine_path(built.drawer_file().hash), i + 24u32, http.BodyPlan.Discard)?
         }
         if built.carried(built.script_file()) {
             b.add_with_plan(http.Method.Get, "/cart.js", i + 6u32, http.BodyPlan.Discard)?
@@ -738,6 +750,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             b.add_with_plan(http.Method.Get, "/admin", i + 7u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.js", i + 8u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.css", i + 9u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, "/admin/app.wasm", i + 24u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, "/admin/sign-in", i + 25u32, http.BodyPlan.Discard)?
         }
         if apple_pay_file.len() > 0u64 {
             b.add_with_plan(http.Method.Get, payment.APPLE_PAY_PATH, i + 30u32, http.BodyPlan.Discard)?
@@ -895,6 +909,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             engine_response(built.cart_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 3u32 {
             engine_response(built.configure_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 23u32 {
+            engine_response(built.drawer_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 17u32 {
             checkout_asset(true)
         } else if meta.route_id == health + 18u32 {
@@ -914,7 +930,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             file.content_type = "text/plain; charset=utf-8"
             file.body = http.Body.Text(apple_pay_file.clone())
             move file
-        } else if meta.route_id == health + 6u32 {
+        } else if meta.route_id == health + 6u32 || meta.route_id == health + 24u32 {
             admin_response(built.admin_page(), req.header("accept-encoding") ?? "", "text/html; charset=utf-8")
         } else if meta.route_id == health + 7u32 {
             admin_response(built.admin_script(), req.header("accept-encoding") ?? "", "text/javascript; charset=utf-8")
@@ -922,12 +938,14 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             admin_response(built.admin_style(), req.header("accept-encoding") ?? "", "text/css; charset=utf-8")
         } else if meta.route_id == health + 9u32 {
             script_response(built.configure_script_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 23u32 {
+            admin_response(built.admin_wasm(), req.header("accept-encoding") ?? "", "application/wasm")
         } else {
             // A route that needs a worker reached the reactor: the worker lane is missing.
             kit.problem_response(kit.problem("internal", "The request was not dispatched."))
         }
         // The console is for this origin alone.
-        let console: bool = meta.match_status == 200u16 && meta.route_id >= health + 6u32 && meta.route_id <= health + 8u32
+        let console: bool = meta.match_status == 200u16 && (meta.route_id >= health + 6u32 && meta.route_id <= health + 8u32 || meta.route_id == health + 23u32 || meta.route_id == health + 24u32)
         answer(move res, id, cors && !console)
     }
 }
@@ -955,7 +973,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     if config.token_secret.len() < 32u64 {
         fail Stop { code: 2u8, message: "TOKEN_SECRET must be set to at least 32 characters" }
     }
-    if built.engine_fault(built.cart_file(), built.configure_file(), config.engine_required) is .Some(why) {
+    if built.engine_fault(built.cart_file(), built.configure_file(), built.drawer_file(), config.engine_required) is .Some(why) {
         fail Stop { code: 1u8, message: why }
     }
     let pool = open_pool(config, 1u64)?

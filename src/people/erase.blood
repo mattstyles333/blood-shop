@@ -189,8 +189,6 @@ priv fn mail_about(store: str, customer: str) -> str needs { sql.Db } fails { sq
     for kind in mail.all_kinds() {
         asked.push(mail.subject_of(kind))
     }
-    // No kind tells of a return yet.
-    asked.push(mail.Subject.Return)
     for subject in asked {
         let ids: str = match subject {
             mail.Subject.Customer => sql"select coalesce(string_agg(id, ','), '') from message
@@ -209,7 +207,7 @@ priv fn mail_about(store: str, customer: str) -> str needs { sql.Db } fails { sq
             mail.Subject.Return => sql"select coalesce(string_agg(m.id, ','), '') from message m
                 join return_request r on r.store_id = m.store_id and r.id = m.subject_id
                 join orders o on o.store_id = r.store_id and o.id = r.order_id
-                where m.store_id = $store and m.subject_type in ('return', 'return_request') and o.customer_id = $customer".scalar<str>()?,
+                where m.store_id = $store and m.subject_type = 'return_request' and o.customer_id = $customer".scalar<str>()?,
             mail.Subject.Quote => sql"select coalesce(string_agg(m.id, ','), '') from message m
                 join quote q on q.store_id = m.store_id and q.id = m.subject_id
                 where m.store_id = $store and m.subject_type = 'quote' and q.customer_id = $customer".scalar<str>()?,
@@ -220,6 +218,14 @@ priv fn mail_about(store: str, customer: str) -> str needs { sql.Db } fails { sq
             mail.Subject.CartApproval => sql"select coalesce(string_agg(m.id, ','), '') from message m
                 join cart_approval a on a.store_id = m.store_id and a.id = m.subject_id
                 where m.store_id = $store and m.subject_type = 'cart_approval' and a.requested_by = $customer".scalar<str>()?,
+            mail.Subject.Intake => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join intake i on i.store_id = m.store_id and i.id = m.subject_id
+                join orders o on o.store_id = i.store_id and o.id = i.order_id
+                where m.store_id = $store and m.subject_type = 'intake' and o.customer_id = $customer".scalar<str>()?,
+            mail.Subject.MoneyEntry => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join money_entry e on e.store_id = m.store_id and e.id = m.subject_id
+                join orders o on o.store_id = e.store_id and o.id = e.order_id
+                where m.store_id = $store and m.subject_type = 'money_entry' and o.customer_id = $customer".scalar<str>()?,
             // Told to members and invitees, several people about one row: found by address.
             mail.Subject.CompanyInvite | mail.Subject.Company => "",
         }

@@ -22,15 +22,16 @@ pub struct CompanyPlace {
 
 @derive(std.Json, kit.Shape)
 pub struct CustomerPut {
+    /// This and the next two fill what is empty; what the customer has is left.
     pub first_name: Option<str> = .None,
     pub last_name: Option<str> = .None,
     pub phone: Option<str> = .None,
-    /// Added when the customer does not have them; none is removed.
+    /// Added when the customer does not have them; none is removed, and no default they have moves.
     pub addresses: Vec<AddressBookEntry> = [],
     /// Left alone when the shopper has chosen since `at`.
     pub marketing_consent: Option<ConsentGiven> = .None,
-    /// The company of this name, made and approved when there is none. A membership already
-    /// there is left as it is.
+    /// The approved company of this name, made when no company has the name; one that is not
+    /// approved refuses the line. A membership already there is left as it is.
     pub company: Option<CompanyPlace> = .None,
 }
 
@@ -278,24 +279,45 @@ priv fn put_customer(store: str, address: str, input: CustomerPut) -> CustomerRe
     let faults: Vec<engine.ProblemField> = []
     try { faults = put_faults(email, input)? } catch { e => fail kit.db_error(e) }
     if faults.len() > 0u64 { fail kit.invalid(faults) }
+    // The company to join, empty when it is to be made. Never one that is not approved: anyone
+    // can apply under a name, and would manage whoever is put there.
+    let firm: str = ""
+    let taken = false
     let id: str = try {
         lock_email(store, email)?
+        if input.company is .Some(place) {
+            let name: str = place.name.trim().clone()
+            firm = sql"select c.id from company c where c.store_id = $store and lower(c.name) = lower($name)
+                    and (c.status = 'approved' or exists (select 1 from company_member m join customer u on u.store_id = m.store_id and u.id = m.customer_id
+                        where m.store_id = $store and m.company_id = c.id and u.email = ${email}::citext))
+                order by exists (select 1 from company_member m join customer u on u.store_id = m.store_id and u.id = m.customer_id
+                    where m.store_id = $store and m.company_id = c.id and u.email = ${email}::citext) desc, c.created_at, c.id limit 1".scalar_opt<str>()? ?? ""
+            taken = firm.len() == 0u64 && sql"select exists (select 1 from company where store_id = $store and lower(name) = lower($name))".scalar<bool>()?
+        }
+        if taken { fail kit.refuse("conflict", "A company of this name is not approved: approve it, or reject it and give this one another name.") }
         sql"insert into customer (store_id, email, first_name, last_name, phone)
             values ($store, $email, ${input.first_name}, ${input.last_name}, ${input.phone})
-            on conflict on constraint customer_email_key do update set first_name = coalesce(excluded.first_name, customer.first_name),
-                last_name = coalesce(excluded.last_name, customer.last_name), phone = coalesce(excluded.phone, customer.phone), updated_at = now()
+            on conflict on constraint customer_email_key do update set first_name = coalesce(nullif(customer.first_name, ''), excluded.first_name),
+                last_name = coalesce(nullif(customer.last_name, ''), excluded.last_name), phone = coalesce(nullif(customer.phone, ''), excluded.phone), updated_at = now()
             returning id".scalar<str>()?
     } catch {
+        http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
     }
+    kit.Ctx.made(id)
     for entry in input.addresses {
         let a = kept(entry.address)
         let held = owned_addresses_of(store, id)?
         let wanted: str = std.json.encode(a)
         let there = false
-        for one in held { there = there || std.json.encode(one.address) == wanted }
+        let added = entry.clone()
+        for one in held {
+            there = there || std.json.encode(one.address) == wanted
+            if one.is_default_shipping { added.is_default_shipping = false }
+            if one.is_default_billing { added.is_default_billing = false }
+        }
         if !there {
-            let _ = save_owned_address(store, AddressOwner.Customer(id.clone()), "", entry)?
+            let _ = save_owned_address(store, AddressOwner.Customer(id.clone()), "", added)?
         }
     }
     try {
@@ -305,10 +327,8 @@ priv fn put_customer(store: str, address: str, input: CustomerPut) -> CustomerRe
         }
         if input.company is .Some(place) {
             let name: str = place.name.trim().clone()
-            let found = sql"select id from company where store_id = $store and lower(name) = lower($name) order by created_at, id limit 1".scalar_opt<str>()?
-            let firm: str = match found {
-                .Some(firm) => firm.clone(),
-                .None => sql"insert into company (store_id, name, status) values ($store, $name, 'approved') returning id".scalar<str>()?,
+            if firm.len() == 0u64 {
+                firm = sql"insert into company (store_id, name, status) values ($store, $name, 'approved') returning id".scalar<str>()?
             }
             let _ = sql"insert into company_member (store_id, company_id, customer_id, role) values ($store, $firm, $id, ${place.role})
                 on conflict on constraint company_member_pkey do nothing".exec()?

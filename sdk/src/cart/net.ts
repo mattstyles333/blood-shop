@@ -99,18 +99,3 @@ export function asker(api: string, publishable: string, kept: Saved, locale: str
     }
   };
 }
-
-/** Takes the drawer's HTML out of a reply that answers with a cart. */
-export function split(body: any): { cart: any; drawer: string | undefined; rest: any } {
-  if (!body || typeof body !== "object") return { cart: null, drawer: undefined, rest: body };
-  const holds = body.cart && typeof body.cart === "object";
-  const { drawer: inner, ...cart } = holds ? body.cart : body;
-  // A completed cart still waiting for payment names its order twice; `open_order` is the one that
-  // counts. The machine reads `placed` as paid.
-  if (cart.open_order) cart.placed = null;
-  if (holds) {
-    const { drawer: outer, ...rest } = body;
-    return { cart, drawer: inner ?? outer, rest: { ...rest, cart } };
-  }
-  return { cart: typeof cart.version === "number" ? cart : null, drawer: inner, rest: cart };
-}

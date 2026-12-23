@@ -153,7 +153,7 @@ export function express(ask: Ask, kept: Saved, backup: Saved, create: (lines: un
       // No checkout went out, or the cart has been ended already.
       if (!record.sent || !cart.lines?.length) return gone();
       // The checkout may still be on its way: a line is taken out, so that it has an old version.
-      const reply = await ask("DELETE", `/v1/carts/${record.id}/lines/${cart.lines[0].id}`, JSON.stringify({ version: cart.version }), random(), record.token);
+      const reply = await ask("DELETE", `/v1/carts/${record.id}/lines/${cart.lines[0].id}?version=${cart.version}`, "", random(), record.token);
       if (reply.status >= 200 && reply.status < 300) return gone();
       if (!["cart_completed", "version"].includes(reply.body?.code) && reply.status !== 404) break;
     }

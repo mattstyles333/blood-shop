@@ -15,6 +15,14 @@ priv fn status_of(text: str) -> cart.types.CartStatus {
     }
 }
 
+/// The company as this member's cart sees it, for another domain to ask why it cannot be charged.
+pub fn member_company(store: str, company: str, customer: str, currency: str, locale: str) -> Option<cart.types.Company> needs { sql.Db } fails { sql.Error } {
+    match company_of(store, company, customer)? {
+        .Some(row) => .Some(company_view(row, currency, locale)),
+        .None => .None,
+    }
+}
+
 priv fn company_view(row: CompanyRow, currency: str, locale: str) -> cart.types.Company {
     let limit: Option<cart.types.Money> = match row.order_limit {
         .Some(a) => .Some(kit.money(a, (row.currency ?? currency).clone(), locale)),
@@ -109,6 +117,10 @@ priv fn became(store: str, head: HeadRow, id: str) -> Option<Became> needs { sql
         credit: o.credit, payment_due_at: o.payment_due_at.clone(), discounts, taxes, lines, token,
         shipping, total_is_partial: o.total_is_partial,
     })
+}
+
+priv fn shop_notes(shop: str, front: str, locale: str) -> Vec<store.NoteSetting> needs { sql.Db } fails { sql.Error } {
+    store.notes_of(shop, front, locale)?
 }
 
 /// The facts [[cart_view]] reads, for a cart the caller has been let into with [[open_cart]].
@@ -228,6 +240,7 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             expires_at: head.expires_at.clone(),
         }
         let hidden = !goods.sees
+        let notes = shop_notes(store, head.storefront_id, locale)?
         Facts {
             head: row_head,
             country,
@@ -248,6 +261,7 @@ pub fn gather(id: str, head: HeadRow, move lines: Vec<LineRow>, held_codes: Vec<
             today: head.today.clone(),
             time: head.time.clone(),
             with_pricing: pricing,
+            notes,
             order: became(store, head, id)?,
             quote: quote_of_cart(store, id)?,
             approval: if head.company_id is .Some(_) { approval_of(store, id, head.version)? } else { .None },

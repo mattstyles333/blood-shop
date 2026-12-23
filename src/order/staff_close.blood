@@ -39,9 +39,13 @@ priv fn cancel_first(tx: u64, store: str, order: str, choice: str, seen: str, ke
             let _ = lock_rows(store, order)?
             let live = live_of(store, order)?
             if live == "" {
-                .Ok(.Stop(flow_cancel(store, order, "", choice, "staff", seen, key)?))
+                let said = flow_cancel(store, order, "", choice, "staff", seen, key)?
+                kit.Ctx.hold_audit(said == "unchanged")
+                .Ok(.Stop(said))
             } else {
                 let _ = before_close_cancel(store, order, choice, "staff")?
+                // Nothing is cancelled yet: no record until the provider has answered.
+                kit.Ctx.hold_audit(true)
                 .Ok(.Call(payment.Go { id: live }))
             }
         } catch {
@@ -60,7 +64,9 @@ priv fn cancel_after(tx: u64, store: str, order: str, choice: str, seen: str, ke
             heard(store, order, verdict)?
             // Not certain that it is closed: the shopper may still pay.
             if !payment.settled(store, order)? { return .Ok("unsettled") }
-            .Ok(flow_cancel(store, order, closed, choice, "staff", seen, key)?)
+            let said = flow_cancel(store, order, closed, choice, "staff", seen, key)?
+            if said != "unchanged" { kit.Ctx.hold_audit(false) }
+            .Ok(said)
         } catch {
             http.Answered { answer } => .Err(http.Answered { answer: move answer }),
             engine.BadMoneyInput {} => .Err(kit.refuse("invalid_input", "The sums of this order cannot be worked out.")),
@@ -88,6 +94,8 @@ priv fn paid_first(tx: u64, store: str, order: str, amount: i64) -> Result<payme
             let live = live_of(store, order)?
             // Refused before anything is closed.
             if amount <= 0 { fail kit.refuse("invalid_input", "Say an amount above 0.") }
+            // Nothing is marked until the live payment is closed: no record before that.
+            kit.Ctx.hold_audit(o.status == "pending_payment" && live != "")
             if o.status == "pending_payment" && live != "" {
                 .Ok(.Call(payment.Go { id: live }))
             } else {
@@ -110,6 +118,7 @@ priv fn paid_after(tx: u64, store: str, order: str, amount: i64, verdict: paymen
             if o.status != "pending_payment" { return .Ok("moved") }
             if !payment.settled(store, order)? { return .Ok("unsettled") }
             let _ = flow_mark_paid(store, order, amount)?
+            kit.Ctx.hold_audit(false)
             .Ok("")
         } catch {
             http.Answered { answer } => .Err(http.Answered { answer: move answer }),

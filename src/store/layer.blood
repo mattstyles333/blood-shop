@@ -12,7 +12,7 @@ priv fn engine_ref(file: built.EngineFile) -> EngineRef {
 priv fn engines() -> Option<Engines> {
     let cart: built.EngineFile = built.cart_file()
     if !built.carried(cart) { return .None }
-    .Some(Engines { cart: engine_ref(cart), configure: engine_ref(built.configure_file()) })
+    .Some(Engines { cart: engine_ref(cart), configure: engine_ref(built.configure_file()), drawer: engine_ref(built.drawer_file()) })
 }
 
 /// What the store's data allows (contract section 8), as far as this read knows it.
@@ -56,7 +56,7 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
         try {
             let found = find_front(store, front.id)?
             let .Some(shown) = found else { fail kit.refuse("not_found", "This store does not exist.") }
-            let markets = front_markets(store, front.id)?
+            let markets = front_markets(store, front.id, chosen)?
             let locales: Vec<StoreLocale> = []
             for tag in front.locales { locales.push(store_locale(tag)) }
             if locales.len() == 0u64 { locales.push(store_locale(shown.locale)) }
@@ -71,19 +71,21 @@ pub layer Api.Live: Api needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.M
             if trade && has_terms(store)? { methods.push(payment.invoice_method(chosen)) }
             for m in payment.online_methods(settings, chosen) { methods.push(m.clone()) }
             let capabilities = abilities(markets, locales.len(), trade, methods, has_configurators(store)?)
+            let words = text.overlay(store, text.Kind.Storefront, [front.id.clone()], chosen)?
             Store {
                 name: shown.name.clone(),
                 storefront: StorefrontRef { code: front.code.clone(), kind: kind_of_text(shown.kind) },
                 timezone: shown.timezone.clone(),
                 brand: resolved(fitted(shown.brand, front.urls)),
                 contact: shown.contact.clone(),
-                policies: shown.policies.clone(),
+                policies: translated_policies(words, front.id, shown.policies),
                 markets,
                 locales,
                 suggested,
                 engine: engines(),
                 payment_methods: move methods,
                 capabilities: move capabilities,
+                notes: notes_of(store, front.id, chosen)?,
                 sends_mail: mail.Mailer.delivers(),
             }
         } catch {

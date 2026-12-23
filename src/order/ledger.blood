@@ -81,6 +81,17 @@ priv struct Buyer {
     asked: bool,
 }
 
+/// Queues a mail about an order to its buyer, when the order has an address and was placed.
+pub fn tell_buyer(store: str, order: str, kind: mail.Kind, subject: str) needs { sql.Db } fails { sql.Error } {
+    let found = sql"select email::text as email, locale, storefront_id, false as asked from orders
+        where store_id = $store and id = $order and email <> '' and placed_at is not null".query_opt<Buyer>()?
+    let .Some(b) = found else { return }
+    let _ = mail.queue(store, mail.Notice {
+        kind: kind.clone(), to: b.email.clone(), locale: b.locale.clone(), storefront_id: .Some(b.storefront_id.clone()),
+        subject_id: subject.clone(),
+    })?
+}
+
 /// `order_placed`, and `answer_needed` when the order already waits for something.
 priv fn tell_placed(store: str, order: str) needs { sql.Db } fails { sql.Error } {
     let found = sql"select email::text as email, locale, storefront_id,
@@ -196,7 +207,7 @@ priv fn refund_pending(store: str, order: str) -> bool needs { sql.Db } fails { 
 }
 
 /// Charges less credit notes: what a note may still take off.
-priv fn charge_left(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
+fn charge_left(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(sum(case kind when 'charge' then amount when 'credit_note' then -amount else 0 end), 0)::bigint
         from money_entry where store_id = $store and order_id = $order and currency = $currency".scalar<i64>()?
 }

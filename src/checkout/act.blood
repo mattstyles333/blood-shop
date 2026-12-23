@@ -17,7 +17,7 @@ fn send_code(d: Desk, email: str) -> Reply needs { sql.Db, kit.Operations } fail
     let reply = call(d, "auth.request_code", [], object([("email", text(email))]), .None)
     if !ok(reply) { return checkout(d, "contact", [("email", email.clone())], refusal(reply), reply.status)? }
     let .Some(c) = cart_now(d) else { return gone() }
-    let .Some(at) = site(d)? else { return gone() }
+    let .Some(at) = site(d, c.locale)? else { return gone() }
     let view = cart.view.ContactView { cart: c.clone(), email: email.clone() }
     Reply { html: cart.view.code_page(cart.words.Lang.of(c.locale), at, view) }
 }
@@ -42,7 +42,7 @@ fn sign_in(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operatio
         return redirect(base_path(d.v.storefront_id))
     }
     let .Some(c) = cart_now(d) else { return gone() }
-    let .Some(at) = site(d)? else { return gone() }
+    let .Some(at) = site(d, c.locale)? else { return gone() }
     let view = cart.view.ContactView { cart: c.clone(), email: email.clone(), refusal: refusal(reply) }
     Reply { status: reply.status, html: cart.view.code_page(cart.words.Lang.of(c.locale), at, view) }
 }
@@ -139,6 +139,14 @@ fn placed(d: Desk, reply: cart.types.OrderReply) -> Reply needs { sql.Db } fails
     to_order(d)
 }
 
+/// What the `test` provider's choice sends. "Paid" by card waits instead, so that the next page
+/// draws the card fields; the button with `card` is only shown where scripts run.
+pub fn test_outcome(form: Vec<(str, str)>) -> Option<str> {
+    let chosen: str = value(form, "test_outcome")
+    if chosen.is_empty() { return .None }
+    .Some(if chosen == "paid" && value(form, "payment_method") == "card" { "widget" } else { chosen })
+}
+
 fn return_to(d: Desk, public_url: str) -> str { text("$public_url${base_path(d.v.storefront_id)}/order") }
 
 fn pay_cart(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
@@ -155,6 +163,7 @@ fn pay_cart(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sq
     }
     let method: str = value(form, "payment_method")
     if !method.is_empty() { body.push(("payment_method", text(method))) }
+    if test_outcome(form) is .Some(end) { body.push(("test_outcome", text(end))) }
     let sent_body: str = object(body)
     let reply = call(d, "carts.checkout", on_cart(d), sent_body, .Some(once(d.secret, d.v, sent_body)?))
     if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
@@ -166,6 +175,7 @@ fn pay_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { s
     if number(value(form, "expected_due")) is .Some(n) { body.push(("expected_due", "$n")) }
     let method: str = value(form, "payment_method")
     if !method.is_empty() { body.push(("payment_method", text(method))) }
+    if test_outcome(form) is .Some(end) { body.push(("test_outcome", text(end))) }
     let reply = call(d, "orders.pay", [("id", d.v.order_id.clone())], object(body), .None)
     if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
     order(d, refusal(reply), reply.status)?

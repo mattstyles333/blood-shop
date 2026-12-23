@@ -1,0 +1,532 @@
+// The one browser host (docs/web.md). The app is in the wasm file: `update` and `view` in Blood.
+// This loads it, tells it what happened, puts its HTML in place and does the work it asks for.
+// It knows nothing of what the app is about.
+const D = document;
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const ROOM = 1 << 21;
+const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const attr = (el, name) => el.getAttribute(name);
+let policy;
+
+/** HTML as nodes, under a page that asks for Trusted Types too. */
+function parse(html) {
+  policy ??= globalThis.trustedTypes?.createPolicy("blood-web", { createHTML: (s) => s }) ?? { createHTML: (s) => s };
+  const template = D.createElement("template");
+  template.innerHTML = policy.createHTML(html);
+  return template.content;
+}
+
+// ---- keyed morph ----
+
+const keyOf = (node) => {
+  if (node.nodeType != 1) return "";
+  const at = attr(node, "data-key") || node.id || attr(node, "data-pay-box");
+  return at ? node.nodeName + at : "";
+};
+const same = (a, b) => a.nodeName == b.nodeName && keyOf(a) == keyOf(b) && (a.nodeType != 1 || (attr(a, "type") == attr(b, "type") && attr(a, "name") == attr(b, "name")));
+
+function patch(old, next, focused) {
+  if (old.nodeType != 1) {
+    if (old.nodeValue != next.nodeValue) old.nodeValue = next.nodeValue;
+    return;
+  }
+  // `open` is the shopper's on a <details> and `show`'s on a <dialog>; `data-typed` is ours.
+  const mine = (name) => (name == "open" && /^(DETAILS|DIALOG)$/.test(old.nodeName)) || name == "data-typed" || name == "data-quiet";
+  const was = attr(old, "value");
+  for (const { name, value } of next.attributes) if (!mine(name) && attr(old, name) !== value) old.setAttribute(name, value);
+  for (const { name } of [...old.attributes]) if (!mine(name) && !next.hasAttribute(name)) old.removeAttribute(name);
+  if (old.nodeName == "INPUT" || old.nodeName == "TEXTAREA") {
+    // What the shopper wrote stays until the app draws another value. `data-follow` asks for the
+    // drawn one whenever the field is not focused.
+    const value = next.nodeName == "TEXTAREA" ? next.value : (attr(next, "value") ?? "");
+    const moved = old.nodeName == "TEXTAREA" ? old.defaultValue !== next.value : was !== attr(next, "value");
+    const writing = old === focused && old.dataset.typed;
+    if ((moved && !writing) || (next.hasAttribute("data-follow") && old !== focused)) {
+      if (old.value !== value && old.type != "file") old.value = value;
+    }
+    if (old.nodeName == "TEXTAREA" && moved) old.defaultValue = value;
+    if (old.type == "checkbox" || old.type == "radio") old.checked = next.hasAttribute("checked");
+    return;
+  }
+  // What is inside a payment box is its provider's.
+  if (old.hasAttribute("data-pay-box")) return;
+  morph(old, next, focused);
+  // The attribute alone does not move a choice the user has made.
+  if (old.nodeName == "SELECT") for (const option of old.options) option.selected = option.defaultSelected;
+}
+
+/** Makes the children of `now` those of `next`, keeping the nodes it can: focus and scroll stay. */
+function morph(now, next, focused) {
+  const keyed = new Map();
+  for (const child of now.childNodes) if (keyOf(child)) keyed.set(keyOf(child), child);
+  let at = now.firstChild;
+  for (const want of [...next.childNodes]) {
+    const key = keyOf(want);
+    let have = key ? keyed.get(key) : at;
+    while (!key && have && (keyOf(have) || !same(have, want))) have = have.nextSibling;
+    if (!have || !same(have, want)) {
+      now.insertBefore(want, at);
+      continue;
+    }
+    keyed.delete(key);
+    if (have !== at) {
+      // The focused node is never moved (that drops focus), nor a payment box (its frame would
+      // load again): what is in front of it goes behind.
+      if ((focused && have.contains(focused)) || have.matches?.("[data-pay-box]") || have.querySelector?.("[data-pay-box]")) {
+        for (const end = have.nextSibling; at && at !== have; ) {
+          const after = at.nextSibling;
+          now.insertBefore(at, end);
+          at = after;
+        }
+      } else now.insertBefore(have, at);
+    }
+    patch(have, want, focused);
+    at = have.nextSibling;
+  }
+  while (at) {
+    const after = at.nextSibling;
+    at.remove();
+    at = after;
+  }
+}
+
+// ---- the app ----
+
+/** One of the browser's storages under a prefix; memory for what it refuses to keep. */
+function store(area, prefix) {
+  const held = new Map();
+  return {
+    set(key, value) {
+      try {
+        if (value === null) window[area].removeItem(prefix + key);
+        else window[area].setItem(prefix + key, value);
+        held.delete(key);
+      } catch {
+        held.set(key, value);
+      }
+    },
+    into(out) {
+      try {
+        const from = window[area];
+        for (let i = 0; i < from.length; i++) {
+          const name = from.key(i);
+          if (name.startsWith(prefix)) out[name.slice(prefix.length)] = from.getItem(name);
+        }
+      } catch {
+        // Only what is in memory.
+      }
+      for (const [key, value] of held) {
+        if (value === null) delete out[key];
+        else out[key] = value;
+      }
+      return out;
+    },
+  };
+}
+
+/** Instantiates the file, refused when it is not the one asked for. Gives `text -> text | null`. */
+async function engine(url, hash) {
+  const reply = await fetch(url);
+  if (!reply.ok) throw new Error("wasm");
+  const bytes = await reply.arrayBuffer();
+  if (crypto.subtle && hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) !== hash) throw new Error("hash");
+  const module = await WebAssembly.compile(bytes);
+  let x, input, output;
+  const boot = () => {
+    x = new WebAssembly.Instance(module, {}).exports;
+    x.__wasm_call_ctors?.();
+    input = x.blood_alloc(ROOM, 8) >>> 0;
+    output = x.blood_alloc(ROOM, 8) >>> 0;
+  };
+  boot();
+  return (text) => {
+    try {
+      const sent = enc.encodeInto(text, new Uint8Array(x.memory.buffer, input, ROOM));
+      if (sent.read < text.length) return null;
+      const n = x.bk_app(input, sent.written, output, ROOM);
+      return n < 0 ? null : dec.decode(new Uint8Array(x.memory.buffer, output, n));
+    } catch (error) {
+      reportError(error);
+      boot(); // A trapped instance is never used again.
+      return null;
+    }
+  };
+}
+
+/**
+ * Starts one app. `config`:
+ * - `wasm`, `hash`: the app's file and its SHA-256 (or `file`: a promise of `[wasm, hash]`)
+ * - `prefix`: of everything kept
+ * - `tag`: the custom element it draws in (in its shadow root), made at the end of the page when
+ *   there is none
+ * - `start`: what the app is told with the first message
+ * - `css`: the look before the app sends its own
+ * - `outside`: a selector of presses outside the root that are the app's
+ * - `calls`: names of the public methods; `events` come by `on`
+ * - `slots`: names of light-DOM boxes the page's scripts may fill
+ * - `adapters`: payment adapters by name, `(data, tell, box)`
+ * - `lost(element)`: the address to go to for a press when wasm cannot run here
+ */
+export function start(config) {
+  const kept = store("localStorage", config.prefix);
+  const stashed = store("sessionStorage", config.prefix);
+  const listeners = {};
+  const waits = {};
+  const queue = [];
+  const exposed = {};
+  let run, dead, state = "", loading, sheet = "", box, live, root, host, own, open = [];
+  let keyed = false;
+
+  // The element is looked for again each time: a framework may draw the page's tag late, or twice.
+  const make = () => D.body.appendChild((own = D.createElement(config.tag)));
+  function mount(to) {
+    host = to;
+    root = to.shadowRoot ?? to.attachShadow({ mode: "open" });
+    if (!box) {
+      box = D.createElement("div");
+      box.className = "app";
+      live = D.createElement("div");
+      live.setAttribute("role", "status");
+      live.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
+      listen(box);
+    }
+    root.replaceChildren(box, live);
+    style(sheet || config.css || "");
+    for (const name of config.slots ?? []) {
+      if (to.querySelector(`[slot="${name}"]`)) continue;
+      const slot = D.createElement("div");
+      slot.slot = name;
+      slot.style.cssText = "display:block;flex:1;min-height:48px";
+      to.append(slot);
+    }
+    for (const at of open) show(at, true);
+  }
+  function style(css) {
+    sheet = css;
+    try {
+      const made = new CSSStyleSheet();
+      made.replaceSync(css);
+      root.adoptedStyleSheets = [made];
+    } catch {
+      (root.querySelector("style") ?? root.appendChild(D.createElement("style"))).textContent = css;
+    }
+  }
+  function show(at, on) {
+    const el = box.querySelector(at);
+    if (!el) return;
+    if (el.localName === "dialog") {
+      if (!on) el.close();
+      // One that was taken out of the page and put back is open but no longer modal.
+      else if (!el.matches(":modal")) {
+        el.close();
+        el.showModal();
+      }
+    } else if (el.popover != null) el.matches(":popover-open") !== on && el.togglePopover();
+    else el.hidden = !on;
+  }
+
+  /** Tells the app one thing and carries out what it says, at once when the app is there. */
+  function send(type, more, done) {
+    if (!run) {
+      if (dead) {
+        done?.();
+        return lost(more);
+      }
+      queue.push([type, more, done]);
+      return load();
+    }
+    const message = { ...more, type, url: location.href, now: Date.now(), online: navigator.onLine, seed: hex(crypto.getRandomValues(new Uint8Array(16))), kept: stashed.into(kept.into({})) };
+    const answer = run(state + "\n" + JSON.stringify(message));
+    done?.();
+    if (answer == null) return;
+    const one = answer.indexOf("\n");
+    const two = answer.indexOf("\n", one + 1);
+    state = answer.slice(0, one);
+    const work = JSON.parse(answer.slice(one + 1, two < 0 ? undefined : two));
+    // What is drawn stands before the work: a focus or an opening finds it.
+    const draws = work.filter((each) => each[0] === "style");
+    for (const each of draws) carry(each);
+    if (two >= 0) draw(answer.slice(two + 1));
+    for (const each of work) if (each[0] !== "style") carry(each);
+  }
+
+  function draw(html) {
+    const focused = root.activeElement;
+    morph(box, parse(html), focused);
+    for (const at of open) show(at, true);
+    // The focused thing went: stay in the app.
+    if (focused && !focused.isConnected) box.querySelector("[data-home]")?.focus({ preventScroll: true });
+  }
+
+  function carry([kind, a, b, c, d, e, f]) {
+    if (kind === "fetch") void request(a, b, c, d, e, f);
+    else if (kind === "keep") {
+      kept.set(a, b);
+      if (b === null) stashed.set(a, b);
+    } else if (kind === "stash") stashed.set(a, b);
+    else if (kind === "title") D.title = a;
+    else if (kind === "download") void download(a, b, c, d);
+    else if (kind === "wait") {
+      clearTimeout(waits[a]);
+      waits[a] = setTimeout(() => send("timer", { name: a }), b);
+    } else if (kind === "emit") {
+      for (const fn of listeners[a] ?? []) {
+        try {
+          fn(b);
+        } catch (error) {
+          reportError(error);
+        }
+      }
+    } else if (kind === "expose") exposed[a] = b;
+    else if (kind === "reload") {
+      // A reload that cannot be remembered could go on for ever.
+      try {
+        sessionStorage.setItem(config.prefix + "reloaded", a);
+        location.reload();
+      } catch {
+        send("call", { name: "noreload" });
+      }
+    } else if (kind === "go") {
+      if (/^https?:|^[/#?]/.test(a)) location.assign(a);
+    } else if (kind === "focus") {
+      // Never taken from the page: only from the app, or from nowhere.
+      const at = D.activeElement;
+      if (at && at !== D.body && at !== host && !host.contains(at)) return;
+      const el = box.querySelector(a);
+      el?.toggleAttribute("data-quiet", !keyed);
+      el?.focus({ preventScroll: !el.matches("h3,a") });
+    } else if (kind === "show") {
+      open = b ? [a] : open.filter((at) => at !== a);
+      show(a, b);
+    } else if (kind === "say") {
+      // Emptied first, so that the same sentence is heard again.
+      live.textContent = "";
+      if (a) setTimeout(() => (live.textContent = a), 100);
+    } else if (kind === "tell") channel?.postMessage(a);
+    else if (kind === "style") style(a);
+    else if (kind === "pay") {
+      const at = b?.box ? box.querySelector(`[data-pay-box="${CSS.escape(b.box)}"]`) : null;
+      config.adapters?.[a]?.(b, (result) => send("pay", { name: a, result }), at);
+    }
+  }
+
+  async function request(id, method, url, headers, body, limit) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), limit);
+    let status = 0;
+    let text = "";
+    try {
+      const reply = await fetch(url, { method, headers, body: body || undefined, signal: stop.signal });
+      text = await reply.text();
+      status = reply.status;
+    } catch {
+      // Nothing came back.
+    } finally {
+      clearTimeout(timer);
+    }
+    send("reply", { id, status, body: text });
+  }
+
+  async function download(id, url, headers, name) {
+    let status = 0;
+    let body = "";
+    try {
+      const reply = await fetch(url, { headers });
+      if (reply.ok) {
+        const link = D.createElement("a");
+        link.href = URL.createObjectURL(await reply.blob());
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      } else body = await reply.text();
+      status = reply.status;
+    } catch {
+      // Nothing came back.
+    }
+    send("reply", { id, status, body });
+  }
+
+  /** What an element and those around it say: `data-*`, the nearest winning. */
+  function about(el) {
+    const data = {};
+    for (let at = el; at && at !== box; at = at.parentElement) {
+      for (const [name, value] of Object.entries(at.dataset)) data[name] ??= value;
+    }
+    const form = el.closest("form");
+    const fields = {};
+    if (form) for (const [name, value] of new FormData(form)) fields[name] = value;
+    return { data, fields, name: el.name ?? "", value: el.value ?? "", href: el.getAttribute("href") ?? "", form: !!form, key: keyed };
+  }
+
+  const busy = (el) => {
+    el.setAttribute("aria-busy", "true");
+    el.style.opacity = "0.6";
+    // One frame is painted busy even when the app answers at once.
+    return () =>
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          el.removeAttribute("aria-busy");
+          el.style.opacity = "";
+        }),
+      );
+  };
+
+  // A select, checkbox or radio: told by `change`, never by `input` or `leave`.
+  const choice = (el) => el.matches("select,[type=checkbox],[type=radio]");
+
+  function listen(at) {
+    at.addEventListener("click", (event) => {
+      const el = event.target.closest("button,a[href^='#'],[data-on]");
+      if (!el || event.button || event.metaKey || event.ctrlKey) return;
+      // A submit button is heard as its form's submit; a popover's button is the browser's.
+      if (el.type === "submit" && el.form) return;
+      if (el.localName === "a") event.preventDefault();
+      send("press", about(el), run ? undefined : busy(el));
+    });
+    at.addEventListener("submit", (event) => {
+      const by = event.submitter;
+      // Closing its dialog is the browser's work.
+      if ((by?.getAttribute("formmethod") ?? attr(event.target, "method")) === "dialog") return;
+      event.preventDefault();
+      send("submit", about(by ?? event.target), run || !by ? undefined : busy(by));
+    });
+    at.addEventListener("input", (event) => {
+      const el = event.target;
+      if (choice(el)) return;
+      el.dataset.typed = "1";
+      if (el.hasAttribute("data-live")) send("input", about(el));
+    });
+    at.addEventListener("change", (event) => {
+      const el = event.target;
+      if (choice(el)) send("change", { ...about(el), checked: !!el.checked });
+    });
+    at.addEventListener("focusout", (event) => {
+      const el = event.target;
+      if (!el.dataset.typed) return;
+      const told = about(el);
+      delete el.dataset.typed;
+      if (!el.hasAttribute("data-live")) send("leave", told);
+    });
+    at.addEventListener(
+      "toggle",
+      (event) => {
+        const el = event.target;
+        if (!el.matches("[popover]")) return;
+        const on = el.matches(":popover-open");
+        const id = "#" + el.id;
+        open = on ? [id] : open.filter((each) => each !== id);
+        send("toggle", { ...about(el), open: on });
+      },
+      true,
+    );
+    // A dialog closed by Escape, a form or `show`. `close` does not bubble.
+    at.addEventListener(
+      "close",
+      (event) => {
+        const el = event.target;
+        if (el.localName !== "dialog" || el.open) return;
+        open = open.filter((each) => !el.matches(each));
+        send("toggle", { ...about(el), open: false });
+      },
+      true,
+    );
+  }
+
+  /** Wasm cannot run: the press leads where the page works without script. */
+  function lost(more) {
+    const to = config.lost?.(more);
+    if (to) location.assign(to);
+  }
+
+  /** Fetches the app: when the page is idle, or at the first press. */
+  function load() {
+    loading ??= (async () => {
+      try {
+        const [wasm, hash] = config.wasm ? [config.wasm, config.hash] : await config.file();
+        run = await engine(wasm, hash);
+      } catch (error) {
+        // Not to be had now: asked again at the next press. Cannot run here: never again.
+        loading = undefined;
+        dead = error instanceof WebAssembly.CompileError || error instanceof ReferenceError;
+        // Offline, the presses wait; else each leads where it works without script.
+        if (dead || navigator.onLine)
+          for (const [, more, done] of queue.splice(0)) {
+            done?.();
+            lost(more);
+          }
+        return;
+      }
+      let reloaded = 0;
+      try {
+        reloaded = Number(sessionStorage.getItem(config.prefix + "reloaded"));
+        sessionStorage.removeItem(config.prefix + "reloaded");
+      } catch {
+        // It was not reloaded by us.
+      }
+      const waiting = queue.splice(0);
+      send("start", { start: config.start, lang: D.documentElement.lang, reloaded });
+      for (const [type, more, done] of waiting) send(type, more, done);
+    })();
+    return loading;
+  }
+
+  let channel;
+  try {
+    channel = new BroadcastChannel(config.prefix);
+    channel.onmessage = (event) => run && send("tabs", { text: String(event.data) });
+  } catch {
+    // Tabs find out on their next request.
+  }
+  addEventListener("online", () => send("online"));
+  addEventListener("offline", () => run && send("offline"));
+  addEventListener("pageshow", (event) => event.persisted && run && send("back"));
+  addEventListener("hashchange", () => run && send("url"));
+  addEventListener("keydown", () => (keyed = true), true);
+  addEventListener("pointerdown", () => (keyed = false), true);
+
+  mount(D.querySelector(config.tag) ?? make());
+  if (!customElements.get(config.tag)) {
+    customElements.define(
+      config.tag,
+      class extends HTMLElement {
+        connectedCallback() {
+          if (this !== host && this !== own && (host === own || !host.isConnected)) {
+            const old = host;
+            mount(this);
+            if (old === own) old.remove();
+          }
+        }
+        disconnectedCallback() {
+          queueMicrotask(() => this === host && !this.isConnected && mount(D.querySelector(config.tag) ?? make()));
+        }
+      },
+    );
+  }
+
+  /** The page's own buttons that are the app's. */
+  const outside = (selector) =>
+    D.addEventListener("click", (event) => {
+      const el = event.target.closest?.(selector);
+      // Where wasm cannot run, the page's link or form does its own work.
+      if (!el || dead || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      event.preventDefault();
+      send("press", { ...about(el), outside: true }, busy(el));
+    });
+  if (config.outside) outside(config.outside);
+
+  if ("requestIdleCallback" in window) requestIdleCallback(() => void load(), { timeout: 2000 });
+  else setTimeout(() => void load(), 200);
+
+  const api = {
+    outside,
+    ready: load,
+    get: (name) => exposed[name],
+    on(event, fn) {
+      (listeners[event] ??= new Set()).add(fn);
+      return () => void listeners[event].delete(fn);
+    },
+  };
+  for (const name of config.calls ?? []) api[name] = (...args) => send("call", { name, args });
+  return api;
+}

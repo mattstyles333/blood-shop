@@ -42,7 +42,7 @@ priv fn entered(tx: u64, id: str, line_id: str) -> Result<files.LineAnswers, htt
                     .Some(signed) => signed.id(),
                     .None => "order_token",
                 }
-                .Ok(files.order_line_data(store, order.id, line_id, public, actor)?)
+                .Ok(configurator.with_rows(store, line_id, true, move files.order_line_data(store, order.id, line_id, public, actor)?)?)
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -179,6 +179,21 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { payment.Desk, sql.Db, sql.
                 let wanted: Vec<(str, i64)> = []
                 for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
                 let _ = send_parcel(store, order, wanted, input.carrier.clone(), input.tracking_number.clone(), input.tracking_url.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_deliver(id: str, shipment: str) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = lock_for_staff(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(_) {
+            try {
+                deliver_parcel(store, id, shipment)?
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
