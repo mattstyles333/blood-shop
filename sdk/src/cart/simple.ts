@@ -6,6 +6,7 @@ import { type Answer, type Ask, random } from "./net.ts";
 
 export type Job =
   | { kind: "read" }
+  | { kind: "reopen" }
   | { kind: "add"; line: Record<string, unknown>; units: number }
   | { kind: "qty"; line: string; quantity: number }
   | { kind: "remove"; line: string }
@@ -61,6 +62,8 @@ export function simple(carrier: Carrier): Simple {
     }
     if (!id) return null;
     if (job.kind === "read") return ["GET", `/v1/carts/${id}`];
+    // Ended before anything is made: see `send`.
+    if (job.kind === "reopen") return null;
     const line = `/v1/carts/${id}/lines/`;
     if (job.kind === "qty") return ["PATCH", line + job.line, JSON.stringify({ version, quantity: job.quantity })];
     if (job.kind === "remove") return ["DELETE", line + job.line, JSON.stringify({ version })];
@@ -95,7 +98,7 @@ export function simple(carrier: Carrier): Simple {
         const reply = await carrier.ask("POST", `/v1/carts/${carrier.id()}/reopen?include=pricing,drawer`, JSON.stringify({ order_id: open.id }), random());
         const { status, code, cart, order } = reply.body ?? {};
         if (status === "paid" || code === "order_fixed") carrier.placed(cart?.placed ?? { order_id: order?.id ?? open.id });
-        else if (status === "open" && cart) carrier.took(reply.body.cart, { kind: "read" });
+        else if (status === "open" && cart) carrier.took(reply.body.cart, job.kind === "reopen" ? job : { kind: "read" });
         // Not sure yet, no reply, or a fault that passes: the same again, later.
         else if (status === "pending" || reply.status < 200 || reply.status >= 500 || WAITS.includes(code)) await pause();
         else if (reply.status === 404) carrier.forget();

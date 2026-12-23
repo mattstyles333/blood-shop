@@ -38,7 +38,19 @@ export type Event = "change" | "added" | "refused" | "checkout" | "paid";
 /** Codes the machine answers by reading or sending again. */
 const RETRIED = ["version", "cart_completed", "rate_limited", "idempotency_in_flight", "idempotency_mismatch", "unavailable", "payment_in_progress"];
 
-export function createCart(options: CartOptions) {
+/** One cart to a page, however often the file is run: an older one stays. */
+const ONE = Symbol.for("bloodshop.cart");
+/** A press waits this long at most for the way to the checkout (contract section 18). */
+const PRESS_LIFE = 120000;
+const MONTH = 30 * 86400000;
+
+export function createCart(options: CartOptions): ReturnType<typeof make_> {
+  const page = window as any;
+  if (page[ONE]) console.warn("cart.js: a cart is already running on this page, and it is the one used");
+  return (page[ONE] ??= make_(options));
+}
+
+function make_(options: CartOptions) {
   const api = options.url.replace(/\/+$/, "");
   const kept = saved(options.key);
   const session = saved(options.key, () => sessionStorage);
@@ -47,15 +59,33 @@ export function createCart(options: CartOptions) {
 
   // What `carts.create` carries: where the shopper is and where they came from.
   const query = new URLSearchParams(location.search);
-  const came = JSON.parse(kept.get("campaign") ?? "{}") as { link_code?: string; attribution?: Record<string, string> };
+  let came: { link_code?: string; attribution?: Record<string, string>; at?: number } = {};
+  try {
+    came = JSON.parse(kept.get("campaign") ?? "{}") ?? {};
+  } catch {
+    // Not ours, or cut off: forgotten.
+  }
+  if (came.at && Date.now() - came.at > MONTH) came = {};
   const discount = query.get("discount");
-  if (discount) came.link_code = discount;
-  for (const [name, value] of query) if (name.startsWith("utm_")) (came.attribution ??= {})[name] = value;
-  if (discount || came.attribution) kept.set("campaign", JSON.stringify(came));
-  const create = (lines: unknown[]) => ({ market: options.market, locale: locale || undefined, ...came, lines });
+  if (discount) came.link_code = discount.slice(0, 200);
+  let tagged = false;
+  for (const [name, value] of query) if (name.startsWith("utm_")) (((came.attribution ??= {})[name.slice(0, 40)] = value.slice(0, 200)), (tagged = true));
+  // The server refuses more than 4,000 characters.
+  if (JSON.stringify(came.attribution ?? {}).length > 3500) delete came.attribution;
+  if (discount || tagged) kept.set("campaign", JSON.stringify((came = { ...came, at: Date.now() })));
+  const { at: _, ...campaign } = came;
+  const create = (lines: unknown[]) => ({ market: options.market, locale: locale || undefined, ...campaign, lines });
 
   const listeners = new Map<Event, Set<(detail: any) => void>>();
-  const emit = (event: Event, detail: unknown) => listeners.get(event)?.forEach((fn) => fn(detail));
+  // What a shop's listener throws is reported, and nothing of ours depends on its return.
+  const emit = (event: Event, detail: unknown) =>
+    listeners.get(event)?.forEach((fn) => {
+      try {
+        fn(detail);
+      } catch (error) {
+        reportError(error);
+      }
+    });
 
   /** A tag this file put there, because the page had none yet. */
   let own: Element | null = null;
@@ -125,6 +155,13 @@ export function createCart(options: CartOptions) {
   /** Said until the next add: the basket it was about is gone. */
   let ordered = false;
   let heard = 0;
+  /** A notice about a press: it stays until the next one. */
+  let notice: Said | null = null;
+  /** When "Checkout" was pressed, while that press still waits; else 0. */
+  let pressed = 0;
+  let leaving = false;
+  /** The plain way had no reply and will send again. */
+  let stalled = false;
 
   const changed = () => {
     emit("change", cart);
@@ -152,7 +189,7 @@ export function createCart(options: CartOptions) {
     const waiting = plain.pending();
     drawer.count(waiting.reduce((n, row) => n + row[4], units));
     drawer.adding(waiting, names);
-    if (waiting.length) drawer.note(navigator.onLine ? "sending" : "offline");
+    paint();
   };
   const keepToken = (body: any) => {
     if (typeof body?.token !== "string") return;
@@ -170,12 +207,10 @@ export function createCart(options: CartOptions) {
     placed,
     unreadable() {
       // One reload, then the hosted cart: never a loop.
-      if (session.get("reloaded")) {
+      if (!session.get("reloaded") && session.set("reloaded", "1")) location.reload();
+      else {
         broken = true;
-        hosted();
-      } else {
-        session.set("reloaded", "1");
-        location.reload();
+        paint();
       }
     },
     took(body, job) {
@@ -188,6 +223,7 @@ export function createCart(options: CartOptions) {
         if (got.status === "completed") placed(got.placed);
         else forget();
       }
+      stalled = false;
       count();
       changed();
       if (job.kind !== "read") tell();
@@ -197,17 +233,23 @@ export function createCart(options: CartOptions) {
       if (problem.status === 404 && job.kind === "read") forget();
       if (problem.code === "session_ended") kept.set("customer", null);
       drawer.reset();
-      count();
+      stalled = false;
       const asked = job as { line?: any };
       const added = job.kind === "add" ? asked.line?.sku ?? asked.line?.variant : undefined;
       refusedFor(problem.detail, added, asked.line);
-      drawer.note("check_basket", refusal ? `${refusal.title}: ${problem.detail}` : problem.detail);
+      notice = ["cart", "", "check_basket", refusal ? `${refusal.title}: ${problem.detail}` : (problem.detail ?? null)];
+      count();
       emit("refused", problem);
     },
-    waiting: () => drawer.note(navigator.onLine ? "sending" : "offline"),
+    waiting: () => {
+      stalled = true;
+      paint();
+    },
     drained: () => {
+      stalled = false;
       prime();
-      if (checkout && plain.idle()) void leave();
+      onward();
+      paint();
     },
   });
 
@@ -215,7 +257,7 @@ export function createCart(options: CartOptions) {
     forget();
     ordered = true;
     drawer.ordered(order as any);
-    drawer.note("order_placed");
+    paint();
     emit("paid", order ?? {});
   }
 
@@ -248,17 +290,19 @@ export function createCart(options: CartOptions) {
     paint();
   }
 
-  function run(event: unknown[]) {
-    if (!step) return;
+  /** False when the machine gave no frame: its last good state stands. */
+  function run(event: unknown[]): boolean {
+    if (!step) return false;
     if (event[0] === "tick") ticked = event[1] as number;
     const frame = step(event);
-    if (!frame) return;
+    if (!frame) return false;
     last = frame;
     // A row the machine gave up without a reply was not added.
     settleAdds(frame, false);
     for (const effect of frame.effects) carry(effect);
     paint();
-    if (frame.saved && checkout) void leave();
+    onward();
+    return true;
   }
 
   /** Says `added` for a row that went because the server took it, and forgets any other. */
@@ -273,13 +317,15 @@ export function createCart(options: CartOptions) {
 
   function paint() {
     // Before the first read the machine knows of no cart: the server's drawer stands.
-    if (!last || (id && !cart)) return;
-    const said = named(last.said);
+    const machine = primed && !(id && !cart) ? last : null;
+    const said: Said[] = machine ? named(machine.said) : [];
     if (!navigator.onLine) said.push(["cart", "", "offline", null]);
+    else if (pressed || (!primed && (stalled || plain.pending().length))) said.push(["cart", "", "sending", null]);
     if (ordered) said.push(["cart", "", "order_placed", null]);
-    drawer.paint(last.screen, said, names);
-    // The paint takes every notice away; this one is the only way out.
-    if (broken) hosted();
+    if (notice) said.push(notice);
+    if (broken) said.push(["cart", "", "hosted", null]);
+    if (machine) drawer.paint(machine.screen, said, names);
+    else drawer.say(said, names);
   }
 
   function carry([kind, a, b, c, d, e]: Effect) {
@@ -294,11 +340,11 @@ export function createCart(options: CartOptions) {
     else if (kind === "order") {
       ordered = true;
       drawer.ordered({ order_id: a, order_token: b });
-      drawer.note("order_placed");
       emit("paid", { order_id: a, order_token: b });
     } else if (kind === "reload") {
-      session.set("reloaded", String(a));
-      location.reload();
+      // A reload that cannot be remembered could go on for ever.
+      if (session.set("reloaded", String(a))) location.reload();
+      else broken = true;
     } else if (kind === "hosted") broken = true;
     else if (kind === "readable") session.set("reloaded", null);
   }
@@ -309,77 +355,99 @@ export function createCart(options: CartOptions) {
       body = JSON.stringify({ ...create(lines), ...rest });
     }
     const answer = await ask(method, path, body || undefined, key);
+    const ok = answer.status >= 200 && answer.status < 300;
     let reply: [string, unknown] = ["unreached", null];
-    let drawn: string | undefined;
-    if (answer.status >= 200 && answer.status < 300) {
-      const parts = split(answer.body);
+    let parts: ReturnType<typeof split> | undefined;
+    if (ok) {
+      parts = split(answer.body);
       const route = path.split("?")[0]!;
       const name = route.endsWith("/checkout") ? "ordered" : route.endsWith("/reopen") ? "reopened" : method === "POST" && route === "/v1/carts" ? "created" : "cart";
       reply = answer.body ? [name, parts.rest] : ["unreadable", null];
-      // One for a cart this page has since left changes nothing here.
-      if (answer.body && (name === "created" || !parts.cart || parts.cart.id === id)) {
-        drawn = parts.drawer;
-        holds(parts.cart);
-        if (method !== "GET") tell();
-      }
-    } else if (answer.status >= 400) reply = answer.body ? ["refused", answer.body] : ["unreached", null];
-    const html = drawn === undefined ? undefined : drawer.read(drawn);
+    } else if (answer.status >= 400 && answer.status < 500) {
+      // A refusal with no words, from something in front of the server, is one all the same.
+      if (answer.body) reply = ["refused", answer.body];
+      else if (answer.status !== 408 && answer.status !== 429)
+        reply = ["refused", { type: "about:blank", title: "refused", status: answer.status, code: "refused", detail: drawer.text("check_basket") ?? "", fix: "", fields: [] }];
+    }
+    /** Older than what is shown: it draws nothing. */
+    const stale = () => !!parts?.cart && parts.cart.id === cart?.id && parts.cart.version < cart.version;
+    const html = parts?.drawer === undefined || stale() ? undefined : drawer.read(parts.drawer);
     if (html) await new Promise((next) => setTimeout(next));
     heard = Date.now();
     if (reply[0] === "refused") {
       const sent = body ? JSON.parse(body).lines?.[0] : undefined;
       refusedFor((reply[1] as any)?.detail, sent?.sku ?? sent?.variant, /\/lines\/([^/?]+)/.exec(path)?.[1]);
     }
-    // The machine first, so what is painted over the new drawer is up to date.
-    const frame = step!(["reply", ticket, ...reply]);
-    if (!frame) return;
-    last = frame;
-    if (html) drawer.draw(html);
-    for (const effect of frame.effects) carry(effect);
+    let frame = step!(["reply", ticket, ...reply]);
+    if (!frame) {
+      // The machine could not take it: said, and asked for again.
+      notice = ["cart", "", "check_basket", null];
+      frame = step!(["reply", ticket, "unreached", null]);
+    }
+    if (frame) {
+      last = frame;
+      for (const effect of frame.effects) carry(effect);
+    }
+    // The page follows the machine: a cart it has not saved, or has left, is not this page's.
+    if (parts?.cart && parts.cart.id === id && !stale()) {
+      holds(parts.cart);
+      if (html) drawer.draw(html);
+    }
     paint();
+    // Only now: the other tabs read what has been saved.
+    if (ok && method !== "GET") tell();
     const failed = reply[0] === "refused" || reply[0] === "unreached" || reply[0] === "unreadable";
     // What the machine sends again by itself is no refusal.
     if (reply[0] === "refused" && !RETRIED.includes((reply[1] as any)?.code)) emit("refused", reply[1]);
     // Only the reply to an add says a row was taken: a read after a refusal drops one too.
-    settleAdds(frame, !failed && method === "POST" && (path.startsWith("/v1/carts?") || /\/lines(\?|$)/.test(path)));
+    if (frame) settleAdds(frame, !failed && method === "POST" && (path.startsWith("/v1/carts?") || /\/lines(\?|$)/.test(path)));
     if (reply[0] !== "unreached") changed();
-    if (frame.saved && checkout) void leave();
+    onward();
   }
 
-  /** The way to the hosted checkout, once all is saved. */
-  let checkout = false;
+  /** To the hosted checkout, once all is saved, for a press that still waits. */
+  function onward() {
+    if (!pressed || leaving) return;
+    if (Date.now() - pressed > PRESS_LIFE) {
+      pressed = 0;
+      notice = ["cart", "", "press_again", null];
+      paint();
+    } else if (navigator.onLine && (broken || (primed ? last?.saved : plain.idle()))) void leave();
+  }
   async function leave() {
-    checkout = false;
+    leaving = true;
     const reply = await ask("POST", `/v1/carts/${id}/checkout_link`, JSON.stringify({ return_url: location.href.split("#")[0] }), random());
-    if (reply.status < 300 && typeof reply.body?.url === "string" && /^https?:/.test(reply.body.url)) location.assign(reply.body.url);
-    else drawer.note("check_basket", reply.body?.detail);
+    leaving = false;
+    pressed = 0;
+    if (reply.status >= 200 && reply.status < 300 && typeof reply.body?.url === "string" && /^https?:/.test(reply.body.url)) location.assign(reply.body.url);
+    else notice = ["cart", "", "check_basket", reply.body?.detail ?? null];
+    paint();
   }
-  function toCheckout() {
-    emit("checkout", cart);
-    checkout = true;
-    if (broken || (step && primed ? last?.saved : plain.idle())) void leave();
-    else drawer.note(navigator.onLine ? "sending" : "offline");
-  }
-  const hosted = () => {
-    drawer.note("hosted");
-    const note = drawer.root.querySelector(".said");
-    const link = document.createElement("a");
-    link.href = "#checkout";
-    link.dataset["checkout"] = "";
-    link.textContent = note?.textContent ?? "";
-    note?.replaceChildren(link);
+  /** A new press: what was said about the last one goes. */
+  const fresh = () => {
+    notice = null;
+    drawer.hush();
   };
+  function toCheckout() {
+    fresh();
+    emit("checkout", cart);
+    pressed = Date.now();
+    paint();
+    onward();
+  }
 
   /** One change, the machine's way when it can, else one by one. */
   function press(event: unknown[], job: Job) {
     void start();
+    fresh();
     if (step && primed) {
       if (Date.now() - ticked > 1000) run(["tick", Date.now()]);
-      run(event);
-    } else {
-      plain.push(job);
-      count();
+      if (run(event)) return;
+      // The machine could not take it: it goes the plain way, and that is said.
+      notice = ["cart", "", "check_basket", null];
     }
+    plain.push(job);
+    count();
   }
 
   function add(item: Item) {
@@ -432,38 +500,57 @@ export function createCart(options: CartOptions) {
     if (input.name === "quantity") typed(input);
   });
 
+  /** Ends the unpaid order, so that the basket can be changed. */
+  const reopen = () => {
+    const order = cart?.open_order?.id;
+    if (order) press(["reopen", order], { kind: "reopen" });
+  };
+  /** Every form the server draws into the drawer, by its operation: false for a button not known. */
+  const FORMS: Record<string, (form: HTMLFormElement, button: HTMLButtonElement | null) => boolean | void> = {
+    "carts.update_line": (form, button) => {
+      const line = form.closest<HTMLElement>("[data-line]")!.dataset["line"]!;
+      if (button?.value === "remove") remove(line);
+      else typed(form.querySelector('input[name="quantity"]')!);
+    },
+    "carts.update": (form, button) => {
+      if (button?.name === "use_credit") {
+        const on = button.value === "true";
+        return press(["field", "use_credit", on], { kind: "credit", on });
+      }
+      if (button?.name === "remove_code") return press(["field", "remove_code", button.value], { kind: "code", remove: button.value });
+      const input = form.querySelector<HTMLInputElement>('input[name="discount_codes"]');
+      if (!input) return false;
+      const code = input.value.trim();
+      if (code) press(["field", "add_code", code], { kind: "code", add: code });
+    },
+    // "Continue to payment" of a waiting order.
+    "carts.get": toCheckout,
+    "carts.reopen": reopen,
+  };
   drawer.box.addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
-    const button = (event as SubmitEvent).submitter as HTMLButtonElement | null;
-    const row = form.closest<HTMLElement>("[data-line]");
-    if (row) {
-      if (button?.value === "remove") return remove(row.dataset["line"]!);
-      return typed(form.querySelector('input[name="quantity"]')!);
-    }
-    if (button?.name === "use_credit") {
-      const on = button.value === "true";
-      return press(["field", "use_credit", on], { kind: "credit", on });
-    }
-    if (button?.name === "remove_code") return press(["field", "remove_code", button.value], { kind: "code", remove: button.value });
-    const code = form.querySelector<HTMLInputElement>('input[name="discount_codes"]')?.value.trim();
-    if (code) press(["field", "add_code", code], { kind: "code", add: code });
+    const handle = FORMS[form.dataset["op"] ?? ""];
+    // What this file does not know is done in the hosted checkout.
+    if (!handle || handle(form, (event as SubmitEvent).submitter as HTMLButtonElement | null) === false) toCheckout();
   });
 
   /** Fetches the drawer and the engine: when the page is idle, or at the first press. */
   function start(): Promise<void> {
     return (loading ??= (async () => {
       const where = `?${new URLSearchParams({ ...(options.market && { market: options.market }), ...(locale && { locale }) })}`;
-      /** Asked until it comes: without it there is no drawer, or never an engine. */
+      /** Asked five times, at growing intervals or when the network is back. */
       const fetched = async (path: string) => {
-        for (let wait = 500; ; wait = Math.min(wait * 2, 15000)) {
+        for (let tries = 0, wait = 500; tries < 5; tries++, wait *= 2) {
           const reply = await ask("GET", path);
           if (reply.status === 200 && reply.body) return reply.body;
-          await new Promise<void>((again) => {
-            setTimeout(again, wait);
-            addEventListener("online", () => again(), { once: true });
+          if (reply.status === 401 || reply.status === 403) break;
+          await new Promise<void>((done) => {
+            setTimeout(done, wait);
+            sleepers.push(done);
           });
         }
+        throw new Error(path);
       };
       const asked = fetched(`/v1/cart_drawer${where}`).then((body) => {
         empty = body.drawer;
@@ -472,6 +559,7 @@ export function createCart(options: CartOptions) {
         drawn();
       });
       const store = fetched(`/v1/store${locale ? `?locale=${encodeURIComponent(locale)}` : ""}`);
+      store.catch(() => {});
       await asked;
       if (id && !cart) plain.push({ kind: "read" });
       engine = (await store).engine?.cart;
@@ -483,14 +571,28 @@ export function createCart(options: CartOptions) {
           // The server's drawer does all of it, one reply at a time.
         }
       }
-    })());
+    })().catch(() => {
+      // The next press asks again.
+      loading = undefined;
+    }));
   }
 
-  addEventListener("online", () => run(["online", true]));
-  addEventListener("offline", () => run(["online", false]));
+  /** Waits that end early when the network is back. */
+  const sleepers: (() => void)[] = [];
+  addEventListener("online", () => {
+    for (const wake of sleepers.splice(0)) wake();
+    run(["online", true]);
+    paint();
+    onward();
+  });
+  addEventListener("offline", () => {
+    run(["online", false]);
+    paint();
+  });
   setInterval(() => {
     // Also for a minute after a reply: the machine may want to read again.
     if (step && primed && last && (!last.saved || Date.now() - heard < 70000)) run(["tick", Date.now()]);
+    onward();
   }, 1000);
   const again = () => {
     const now = kept.get("id");
@@ -518,7 +620,7 @@ export function createCart(options: CartOptions) {
     if (event.persisted) again();
   });
 
-  const buy = express(ask, kept, create, (order) => emit("paid", order));
+  const buy = express(ask, kept, create, (order) => emit("paid", order), (code) => drawer.text(code));
   void buy.settle();
 
   if ("requestIdleCallback" in window) requestIdleCallback(() => void start(), { timeout: 3000 });
@@ -530,8 +632,8 @@ export function createCart(options: CartOptions) {
         add(item);
       },
       async open() {
-        void start();
-        await shell;
+        // Also done when the drawer cannot be fetched: the press is let go of.
+        await Promise.race([shell, start()]);
         drawer.open();
       },
       close: () => drawer.close(),
@@ -556,12 +658,14 @@ export type Shop = ReturnType<typeof createCart>;
 /** `<script type="module" src="…/cart.js" data-key="pk_…">`: the tag alone is a cart. */
 export function boot(script: HTMLScriptElement | null = document.querySelector("script[data-key]")): Shop | undefined {
   if (!script?.dataset["key"]) return;
+  const running = (window as any)[ONE] as Shop | undefined;
   const shop = createCart({
     url: script.dataset["api"] ?? new URL(script.src, location.href).origin,
     key: script.dataset["key"],
     ...(script.dataset["market"] && { market: script.dataset["market"] }),
     ...(script.dataset["locale"] && { locale: script.dataset["locale"] }),
   });
+  if (running) return running;
   document.addEventListener("click", (event) => {
     const button = (event.target as Element).closest?.<HTMLElement>("[data-shop-add]");
     if (!button || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
@@ -580,9 +684,14 @@ export function boot(script: HTMLScriptElement | null = document.querySelector("
     } catch {
       return calm();
     }
+    const quantity = Number(d["shopQuantity"] || 1);
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      console.warn(`cart.js: data-shop-quantity="${d["shopQuantity"]}" is not a whole number above 0, so nothing was added`);
+      return calm();
+    }
     shop.cart.add({
       sku: d["shopAdd"]!,
-      quantity: Number(d["shopQuantity"]) || 1,
+      quantity,
       configuration,
       title: d["shopTitle"],
       image: d["shopImage"],

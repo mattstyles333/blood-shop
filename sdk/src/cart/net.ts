@@ -2,15 +2,17 @@
 
 export interface Saved {
   get(name: string): string | null;
-  set(name: string, value: string | null): void;
+  /** False when the browser would not keep it: it is in memory only, and a reload loses it. */
+  set(name: string, value: string | null): boolean;
   /** The names that start with `start`. */
   names(start: string): string[];
 }
 
-/** `localStorage` under the key's own prefix; memory when the browser refuses it. */
+/** `localStorage` under the key's own prefix; memory for what the browser refuses to keep. */
 export function saved(key: string, box: () => Storage = () => localStorage): Saved {
   const prefix = `bs.${key.slice(-12)}.`;
-  const held = new Map<string, string>();
+  /** What could not be written, null for what could not be removed: it is newer than the box. */
+  const held = new Map<string, string | null>();
   return {
     names(start) {
       const found = new Set([...held.keys()].filter((name) => name.startsWith(start)));
@@ -23,23 +25,25 @@ export function saved(key: string, box: () => Storage = () => localStorage): Sav
       } catch {
         // Only what is in memory.
       }
-      return [...found];
+      return [...found].filter((name) => held.get(name) !== null);
     },
     get(name) {
+      if (held.has(name)) return held.get(name)!;
       try {
         return box().getItem(prefix + name);
       } catch {
-        return held.get(name) ?? null;
+        return null;
       }
     },
     set(name, value) {
-      if (value === null) held.delete(name);
-      else held.set(name, value);
       try {
         if (value === null) box().removeItem(prefix + name);
         else box().setItem(prefix + name, value);
+        held.delete(name);
+        return true;
       } catch {
-        // Kept in memory.
+        held.set(name, value);
+        return false;
       }
     },
   };
@@ -62,9 +66,11 @@ export type Ask = (method: string, path: string, body?: string, key?: string | n
 export function asker(api: string, publishable: string, kept: Saved, locale: string): Ask {
   return async (method, path, body, key, token) => {
     const headers: Record<string, string> = { Authorization: `Bearer ${publishable}` };
-    const cart = token === undefined ? kept.get("token") : token;
+    // What every shopper is answered alike goes without their tokens, so that it can be cached.
+    const anyone = path.startsWith("/v1/cart_drawer") || path.startsWith("/v1/store");
+    const cart = anyone ? null : token === undefined ? kept.get("token") : token;
     if (cart) headers["Cart-Token"] = cart;
-    const customer = kept.get("customer");
+    const customer = anyone ? null : kept.get("customer");
     if (customer) headers["Customer-Token"] = customer;
     if (locale) headers["Accept-Language"] = locale;
     if (key) headers["Idempotency-Key"] = key;

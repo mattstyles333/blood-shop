@@ -14,10 +14,15 @@ export interface Drawer {
   /** Reads that HTML without putting it anywhere. */
   read(html: string): DocumentFragment;
   paint(screen: Screen, said: Said[], names: Map<string, Named>): void;
+  /** The notices alone, while there is no machine to paint from. */
+  say(said: Said[], names: Map<string, Named>): void;
   count(units: number): void;
   /** Rows for what was pressed and no reply holds yet. */
   adding(rows: Screen["adding"], names: Map<string, Named>): void;
-  note(code: string, message?: string | null): void;
+  /** A press: what is said next is said aloud again, the same sentence or not. */
+  hush(): void;
+  /** The sentence of a code. */
+  text(code: string): string | undefined;
   /** Where "See your order" leads, on the shop's own origin. */
   ordered(order: { order_id?: string; order_token?: string } | null): void;
   open(): void;
@@ -89,13 +94,19 @@ function morph(now: Node, next: Node, focused: Element | null): void {
   children(now, want, focused);
 }
 
+const ours = (node: Node) => node instanceof Element && node.classList.contains("said");
+
 function children(now: Node, next: Node, focused: Element | null): void {
   const byKey = new Map<string, Node>();
   for (const child of Array.from(now.childNodes)) {
     const key = keyOf(child);
     if (key) byKey.set(key, child);
   }
-  let at: ChildNode | null = now.firstChild;
+  const past = (node: ChildNode | null): ChildNode | null => {
+    while (node && ours(node)) node = node.nextSibling;
+    return node;
+  };
+  let at: ChildNode | null = past(now.firstChild);
   for (const want of Array.from(next.childNodes)) {
     const key = keyOf(want);
     let have: Node | null = key ? (byKey.get(key) ?? null) : at && !keyOf(at) && at.nodeName === want.nodeName ? at : null;
@@ -114,13 +125,13 @@ function children(now: Node, next: Node, focused: Element | null): void {
         }
       } else now.insertBefore(have, at);
     }
-    at = have.nextSibling;
+    at = past(have.nextSibling);
     // Most of what comes back is what is there already.
     if (!have.isEqualNode(want)) morph(have, want, focused);
   }
   while (at) {
     const after: ChildNode | null = at.nextSibling;
-    now.removeChild(at);
+    if (!ours(at)) now.removeChild(at);
     at = after;
   }
 }
@@ -205,33 +216,50 @@ export function drawerIn(host: Element): Drawer {
     return null;
   };
 
-  const say = (said: Said[]) => {
-    for (const old of box.querySelectorAll(".said")) old.remove();
+  /** The notices on screen, by all they show: one that stays is not made again. */
+  let notes = new Map<string, Element>();
+  const say = (said: Said[], names: Map<string, Named>) => {
+    const next = new Map<string, Element>();
     const body = $(".d-body");
     let spoken = "";
     const seen = new Set<string>();
     for (const [place, id, code, message] of said) {
       if (seen.has(`${place} ${id} ${code}`)) continue;
       seen.add(`${place} ${id} ${code}`);
-      const text = message ?? texts.get(code);
+      // Nothing is left unsaid: a code with no sentence here says the general one.
+      let text = message || texts.get(code) || texts.get("check_basket");
       if (!text) continue;
+      const title = place === "item" ? names.get(id)?.title : undefined;
+      if (title && !text.startsWith(title)) text = `${title}: ${text}`;
       spoken += `${text} `;
       const line = place === "line" ? row(id, []) : null;
-      const note = document.createElement("p");
-      note.className = line ? "said flag" : code === "order_placed" ? "said box ok" : "said box warn";
-      note.textContent = text;
-      const to = code === "order_placed" ? order : code === "check_orders" ? "/account" : "";
-      const words = texts.get(LEADS[code] ?? "");
-      if (to && words) {
-        const link = document.createElement("a");
-        link.href = to;
-        link.textContent = words;
-        note.append(link);
+      const to = code === "hosted" ? "#checkout" : code === "order_placed" ? order : code === "check_orders" ? "/account" : "";
+      const words = code === "hosted" ? text : (texts.get(LEADS[code] ?? "") ?? "");
+      const key = JSON.stringify([line && id, code, text, to]);
+      let note = notes.get(key);
+      if (!note?.isConnected) {
+        note = document.createElement("p");
+        note.className = line ? "said flag" : code === "order_placed" ? "said box ok" : "said box warn";
+        note.textContent = code === "hosted" ? "" : text;
+        if (to && words) {
+          const link = document.createElement("a");
+          link.href = to;
+          link.textContent = words;
+          if (code === "hosted") link.dataset["checkout"] = "";
+          note.append(link);
+        }
+        if (line) (line.querySelector(".more") ?? line).prepend(note);
+        else body?.prepend(note);
       }
-      if (line) (line.querySelector(".more") ?? line).prepend(note);
-      else body?.prepend(note);
+      next.set(key, note);
     }
-    if (spoken !== announced) live.textContent = announced = spoken;
+    for (const old of box.querySelectorAll(".said")) if (![...next.values()].includes(old)) old.remove();
+    notes = next;
+    // A moment later, so that a sentence said again is heard again.
+    if (spoken !== announced) {
+      announced = spoken;
+      setTimeout(() => (live.textContent = announced), 100);
+    }
   };
 
   const drawer: Drawer = {
@@ -323,7 +351,9 @@ export function drawerIn(host: Element): Drawer {
         set(line.querySelector('[data-amount="line"]'), total);
         const input = line.querySelector<HTMLInputElement>('input[name="quantity"]');
         if (input && quantity && !(input === root.activeElement && input.dataset["typed"])) input.value = String(quantity);
-        line.querySelector('[data-step="-1"]')?.toggleAttribute("aria-disabled", quantity <= 1);
+        const less = line.querySelector('[data-step="-1"]');
+        if (quantity <= 1) less?.setAttribute("aria-disabled", "true");
+        else less?.removeAttribute("aria-disabled");
       }
       drawer.adding(screen.adding, names);
       const empty = $<HTMLElement>("[data-empty]");
@@ -341,16 +371,18 @@ export function drawerIn(host: Element): Drawer {
         cells.forEach((cell) => set(cell, free ? (texts.get("free") ?? amount) : amount));
       });
       set($('[data-amount="recap"]'), screen.sums[box.querySelector('[data-amount="due"]') ? 5 : 4]!);
-      say(said);
+      say(said, names);
     },
     ordered(placed) {
       const id = placed?.order_id;
       // The token rides after the `#`, which no server or log is sent.
       order = id ? `/orders/${encodeURIComponent(id)}${placed.order_token ? `#token=${encodeURIComponent(placed.order_token)}` : ""}` : "";
     },
-    note(code, message) {
-      say([["cart", "", code, message ?? null]]);
+    say,
+    hush() {
+      announced = live.textContent = "";
     },
+    text: (code) => texts.get(code),
     open() {
       wanted = true;
       const p = panel();
@@ -381,6 +413,14 @@ export function drawerIn(host: Element): Drawer {
     },
     true,
   );
+  box.addEventListener("click", (event) => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#line-"]');
+    if (!link) return;
+    event.preventDefault();
+    const line = box.querySelector<HTMLElement>(`#${CSS.escape(link.getAttribute("href")!.slice(1))}`);
+    line?.scrollIntoView({ block: "nearest" });
+    line?.querySelector<HTMLElement>("h3")?.focus({ preventScroll: true });
+  });
   box.addEventListener("click", (event) => {
     if (pops) return;
     const button = (event.target as Element).closest("[popovertarget]");
