@@ -426,6 +426,12 @@ export interface WebhookDetail {
    * @example 0
    */
   failed: number;
+  /**
+   * Of those, how many were given up because they waited three days, not after six attempts.
+   * Catch up on them through `GET /v1/admin/events`.
+   * @example 0
+   */
+  expired: number;
 }
 
 /** The body of `PUT /v1/admin/webhooks/{id}`. */
