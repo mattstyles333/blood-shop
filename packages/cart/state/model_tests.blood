@@ -29,12 +29,20 @@ struct ModelCart {
     rate: str,
     /// "" while the cart is there; "not_found" or "expired" once it is not.
     gone: str = "",
+    /// Staff confirm before payment: 1 every price known, 2 a line without one (the total is
+    /// the known part), 3 no total either.
+    ask: i64 = 0,
+    /// Completed, and the view names no order.
+    unnamed: bool = false,
+    /// An order was placed with staff: a page told so may forget the basket, whatever
+    /// happens to the order afterwards.
+    was_placed: bool = false,
 }
 
 /// An order as the server holds it: its amounts are its own from the moment it is made.
 struct ModelOrder {
     id: str,
-    /// "pending_payment", "confirmed" or "cancelled".
+    /// "pending_payment", "awaiting_confirmation", "confirmed" or "cancelled".
     status: str,
     total: i64,
     due: i64,
@@ -46,6 +54,8 @@ struct ModelOrder {
     /// Credit it took; given back when it is cancelled.
     credit: i64,
     made_at: i64,
+    /// Cancelled, and paid all the same, late: a `reopen` of it answers `paid`.
+    late: bool = false,
 }
 
 /// An unpaid order expires after this long.
@@ -173,6 +183,19 @@ fn model_expire(mut server: ModelServer) {
     }
 }
 
+/// Staff confirm: missing prices are set, the charge is written and the order now waits for
+/// money, for 14 days.
+fn model_confirm(mut server: ModelServer, at: u64) {
+    let .Some(order) = server.carts[at].order else { return }
+    let .Some(i) = model_record(server, order) else { return }
+    if server.orders[i].status != "awaiting_confirmation" { return }
+    if server.carts[at].ask >= 2 { server.orders[i].total += 100 }
+    server.orders[i].status = "pending_payment"
+    server.orders[i].due = server.orders[i].total
+    server.orders[i].made_at = server.now + 14 * 24 * MODEL_HOLD - MODEL_HOLD
+    server.carts[at].paid = false
+}
+
 fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
     let held: Option<ModelOrder> = model_held(server, at)
     // A completed cart shows the order's own lines and totals, not priced again.
@@ -218,10 +241,25 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
         shown.push(cart.types.Discount { code: .Some("TEN"), title: "Ten", source: .Typed, applied: true })
         codes.push("TEN")
     }
-    let total: i64 = model_total(model_pairs(server.carts[at]), code, dearer, server.carts[at].rate)
+    let total: i64 = match held {
+        .Some(order) => order.total,
+        .None => model_total(model_pairs(server.carts[at]), code, dearer, server.carts[at].rate),
+    }
+    let ask: i64 = server.carts[at].ask
+    let asking: bool = match held {
+        .Some(order) => order.status == "awaiting_confirmation",
+        .None => ask > 0,
+    }
+    let unpriced: bool = asking && ask >= 2
+    if unpriced && lines.len() > 0 {
+        lines[0].unit = .None
+        lines[0].total = .None
+        facts[0].unit_amount = .None
+    }
+    let no_total: bool = asking && ask == 3
     let done: bool = server.carts[at].paid || server.carts[at].order.is_some()
     let open: Option<cart.types.OpenOrder> = .None
-    if server.carts[at].order is .Some(order) && !server.carts[at].paid {
+    if server.carts[at].order is .Some(order) && !server.carts[at].paid && !server.carts[at].unnamed {
         let express: bool = match held {
             .Some(record) => record.express,
             .None => false,
@@ -229,7 +267,7 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
         open = .Some(cart.types.OpenOrder { id: order.clone(), express: express })
     }
     let placed: Option<cart.types.CartPlaced> = .None
-    if server.carts[at].order is .Some(order) && server.carts[at].paid {
+    if server.carts[at].order is .Some(order) && server.carts[at].paid && !server.carts[at].unnamed {
         placed = .Some(cart.types.CartPlaced { order_id: order.clone(), number: .Some("100"), order_token: "ot" })
     }
     cart.types.Cart {
@@ -250,16 +288,16 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
         ],
         marketing_consent: false,
         lines: lines,
-        totals: cart.types.Totals { total: model_money(total), shipping: model_money(model_delivery(model_pairs(server.carts[at]), code, dearer, server.carts[at].rate)), due: model_money(match held {
+        totals: cart.types.Totals { total: if no_total { .None } else { model_money(total) }, shipping: model_money(model_delivery(model_pairs(server.carts[at]), code, dearer, server.carts[at].rate)), due: if no_total { .None } else { model_money(match held {
             .Some(order) => order.due,
             .None => model_due(server, total, server.carts[at].credit),
-        }) },
+        }) } },
         tax_included: true,
         prices_hidden: false,
         tax_estimated: false,
         tax_exempt: false,
-        total_is_partial: false,
-        needs_confirmation: false,
+        total_is_partial: unpriced,
+        needs_confirmation: asking,
         duties_unpaid: false,
         use_credit: server.carts[at].credit,
         discounts: shown,
@@ -437,6 +475,7 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
     if request.op is .Reopen { order, .. } {
         // Ordered on account: it stands.
         if model_held(server, at) is .Some(held) && held.account && held.id == order { return model_problem(409u16, "order_fixed") }
+        if model_record(server, order) is .Some(i) && server.orders[i].late { return .Reopened { status: .Paid, cart: .None } }
         // `paid` also for an order that is not the cart's current one: the current state.
         if server.carts[at].paid { return .Reopened { status: .Paid, cart: .None } }
         if server.unsure > 0 {
@@ -513,9 +552,14 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
             server.next = n + 1
             server.carts[at].order = .Some("o$n")
             // On account, or nothing left to pay: confirmed at once and the cart says `placed`.
-            let placed: bool = server.on_account || due == 0
-            server.balance -= total - due
-            server.orders.push(ModelOrder { id: "o$n", status: if placed { "confirmed" } else { "pending_payment" }, total: total, due: due, express: press.express.is_some(), account: server.on_account, dearer: server.dearer, credit: total - due, made_at: server.now })
+            // Where staff must confirm, the order waits for them: no charge, nothing due.
+            let ask: bool = server.carts[at].ask > 0
+            let placed: bool = ask || server.on_account || due == 0
+            let owed: i64 = if ask { 0 } else { due }
+            let spent: i64 = if ask { 0 } else { total - due }
+            if ask { server.carts[at].was_placed = true }
+            server.balance -= spent
+            server.orders.push(ModelOrder { id: "o$n", status: if ask { "awaiting_confirmation" } else if placed { "confirmed" } else { "pending_payment" }, total: total, due: owed, express: press.express.is_some(), account: server.on_account, dearer: server.dearer, credit: spent, made_at: server.now })
             server.carts[at].paid = placed
             server.keys.push(((request.key ?? "").clone(), request.op.clone(), "o$n"))
             return .Ordered(model_order_now(server, "o$n"))

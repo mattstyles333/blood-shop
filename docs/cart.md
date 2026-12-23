@@ -189,8 +189,10 @@ A checkout that answers with an order at another total or amount to pay than the
 cart read again shows that order as `open_order`, with its own sums, to pay or to change.
 
 A `reopen` that answers `paid` does not say which order: the cart is read and its `placed` is
-shown. Until it names one, `order_lookup` stands at `Place::Placed`, nothing can be pressed and
-the cart is kept.
+shown. A completed cart that names no order is treated the same. Until it names one,
+`order_lookup` stands at `Place::Placed` and the cart is kept; a press reads it again. A cart that
+shows an unpaid `open_order` ends the look. A wallet press whose reopen answers `paid` ends with
+`order_lookup` at `Place::Pay`, so its sheet closes.
 
 A checkout without a reply is repeated only within two minutes of the press. Then the cart is
 read: a placed order is shown, anything else ends the press (`check_orders` if the read fails

@@ -131,7 +131,9 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
 /// Whether the order asks for another total or amount to pay than the press that was sent: one
 /// another tab made at other prices or other credit.
 priv fn other_sums(flight: Flight, order: cart.types.OrderReply) -> bool {
-    if order.order.status is .Cancelled { return false }
+    // Only an order that waits for money has a payment to open: one staff must confirm, or one
+    // already paid, is simply shown.
+    if !(order.order.status is .PendingPayment) { return false }
     let .Checkout { press, .. } = flight.op else { return false }
     let .Some(total) = order.order.totals.total else { return false }
     let due: i64 = match order.order.totals.due {
@@ -337,8 +339,23 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
         s.server = .Some(cart)
         return
     }
-    if cart.status is .Completed && s.lookup && (cart.placed.is_none() || open.is_some()) {
-        // Paid, and the cart does not say which order yet: it is kept, and read again later.
+    // An unpaid order can be paid or changed: nothing is left to look up.
+    if s.lookup && open.is_some() {
+        s.lookup = false
+        s.notices.retain { n => n.code != "order_lookup" }
+    }
+    if cart.status is .Completed && open.is_none() && cart.placed.is_none() {
+        // Completed, and the cart does not say which order: it is kept, and read again later.
+        // Not even an order waited on here is taken for it, which may still be unpaid.
+        if !s.lookup {
+            s.lookup = true
+            tell(mut s, Notice { place: .Placed, code: "order_lookup" }, mut out)
+        }
+        // A press that waited is over: asking to press again would invite paying twice.
+        if s.paying is .Sent(_) {
+            s.paying = .Idle
+            say(mut s, .Pay, "order_lookup", .None, mut out)
+        }
         s.server = .Some(cart)
         s.doubt_at = .Some(s.now + 60000)
         return
@@ -374,12 +391,6 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
         s.returned = false
         s.server = .Some(cart)
         return
-    }
-    // Paid in another tab or on an earlier visit: the order it waited on is shown.
-    if cart.status is .Completed && !(s.paying is .Order(_) || s.paying is .Confirming { .. }) && s.server is .Some(held) && held.open_order is .Some(order) {
-        out.push(.ShowOrder { order: order.id.clone(), token: .None })
-        s.paying = .Idle
-        s.unanswered = .None
     }
     new_cart(mut s, mut out)
 }
@@ -524,18 +535,23 @@ priv fn reopened(mut s: State, move flight: Flight, status: cart.types.ReopenSta
         .Paid => {
             s.reopen_wanted = .None
             s.unanswered = .None
+            // A wallet press that asked for this is over: its sheet closes.
+            let sheet: bool = s.paying is .Sent(press) && press.express.is_some()
             s.paying = .Idle
             s.lookup = true
-            s.read_wanted = true
             look_up(mut s, mut out)
+            if sheet { say(mut s, .Pay, "order_lookup", .None, mut out) }
         },
         // The provider is not sure yet: the same reopen again.
         .Pending => { retry(mut s, flight) },
     }
 }
 
-/// Says that a paid order is being looked up.
+/// Says that a paid order is being looked up, and reads for it: after a refused read a press
+/// does something.
 priv fn look_up(mut s: State, mut out: Vec<Effect>) {
+    s.held = false
+    s.read_wanted = true
     tell(mut s, Notice { place: .Placed, code: "order_lookup" }, mut out)
 }
 
