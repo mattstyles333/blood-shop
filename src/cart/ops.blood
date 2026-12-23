@@ -167,6 +167,15 @@ priv fn merged_answers(public: str, kept: Vec<files.Answer>, sent: str) -> str f
     "{${std.text.join(members, ",")}}"
 }
 
+/// The object `json` without the member `name`; `None` when it has none.
+priv fn without(json: str, name: str) -> Option<str> {
+    let object: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(json)? } catch { _ => return .None }
+    if object.get_view_str(name) is .None { return .None }
+    let members: Vec<str> = []
+    object.for_each { key, value => if key != name { members.push("${std.json.encode(key)}:${value.text}") } }
+    .Some("{${std.text.join(members, ",")}}")
+}
+
 priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let now = kit.Ctx.caller().now.clone()
@@ -196,12 +205,48 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                 .Some(a) => a.text.clone(),
                 .None => if line.answers.len() > 0u64 { line.answers.clone() } else { "{}" },
             }
-            let answers = merged_answers(line.answers, kept, sent)?
-            let wishes: Vec<Wish> = [Wish {
-                variant_id: .Some(variant.clone()), sku: .None, quantity,
-                answers: if answers == "{}" { "" } else { answers }, path: "line",
-            }]
-            let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes)?
+            // A kept private answer whose step no longer applies goes in the same write; only what
+            // was sent is refused.
+            let sent_now: Map<str, kit.Json> = match input.answers {
+                .Some(a) => try { std.json.decode<Map<str, kit.Json>>(a.text)? } catch { _ => Map.new() },
+                .None => Map.new(),
+            }
+            let dropped = false
+            let picks = loop {
+                let answers = merged_answers(line.answers, kept, sent)?
+                let wishes: Vec<Wish> = [Wish {
+                    variant_id: .Some(variant.clone()), sku: .None, quantity,
+                    answers: if answers == "{}" { "" } else { answers }, path: "line",
+                }]
+                let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes)?
+                let applies: Vec<files.Answer> = []
+                let fewer = false
+                for a in kept {
+                    if sent_now.get_view_str(a.field) is .Some(_) {
+                        applies.push(a.clone())
+                        continue
+                    }
+                    // The whole step, or members of it such as one eye's values.
+                    let value: str = a.value.text.clone()
+                    let gone = false
+                    for f in picks.faults {
+                        if f.code != "not_applicable" { continue }
+                        if f.path == "line.answers.${a.field}" {
+                            gone = true
+                        } else if f.path.starts_with("line.answers.${a.field}.") {
+                            let inner: str = f.path.replace("line.answers.${a.field}.", "")
+                            if without(value, inner) is .Some(less) {
+                                value = less.clone()
+                                fewer = true
+                            }
+                        }
+                    }
+                    if !gone { applies.push(files.Answer { field: a.field.clone(), value: kit.json(value) }) }
+                }
+                if applies.len() == kept.len() && !fewer { break picks }
+                kept = move applies
+                dropped = true
+            }
             if picks.faults.len() > 0u64 {
                 let faults: Vec<engine.ProblemField> = []
                 for f in picks.faults {
@@ -220,8 +265,8 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
             }
             if input.answers is .Some(_) {
                 set_answers(store, id, line_id, picked.public, picked.version_id.clone())?
-                files.write_cart_answers(store, line_id, picked.private.clone(), true)?
             }
+            if input.answers is .Some(_) || dropped { files.write_cart_answers(store, line_id, picked.private.clone(), true)? }
         }
         if quantity != line.quantity { set_quantity(store, id, line_id, quantity)? }
         if input.reference is .Some(reference) { set_reference(store, id, line_id, reference)? }

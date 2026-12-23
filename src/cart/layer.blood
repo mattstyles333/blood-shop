@@ -5,6 +5,37 @@ priv fn answer(mut at: http.At<CartApi.Routes>) -> http.Response needs { sql.Db,
     provide { CartApi.Live } { CartApi.handle(mut at) }
 }
 
+/// A repeated `carts.create` is known only by the publishable key and the caller's
+/// `Idempotency-Key`, so it hands the cart out again only while nothing of anybody is on it, to the
+/// signed-in customer it belongs to, or to a secret key.
+priv fn may_replay(id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let head = head_now(id)?
+    let who = kit.Ctx.caller()
+    if who.kind == kit.Kind.Secret { return }
+    let untouched = head.customer_id is .None && head.company_id is .None && head.email is .None && head.phone is .None
+        && head.first_name is .None && head.last_name is .None && head.shipping_address is .None && head.billing_address is .None
+    if untouched { return }
+    if head.customer_id is .Some(owner) && who.customer_id == .Some(owner.clone()) {
+        let acting = match head.company_id {
+            .Some(company) => who.company is .Some(m) && m.company_id == company,
+            .None => true,
+        }
+        if acting { return }
+    }
+    fail kit.key_mismatch()
+}
+
+/// Whether a `PATCH` names nothing but the market and currency the cart already has.
+priv fn changes_nothing(head: HeadRow, input: CartPatch) -> bool {
+    input.market == .Some(head.market.clone())
+        && (input.currency is .None || input.currency == .Some(head.currency.clone()))
+        && input.locale is .None && input.email is .None && input.phone is .None
+        && input.first_name is .None && input.last_name is .None && input.shipping_address is .None
+        && input.billing_address is .None && input.shipping_option is .None && input.po_number is .None
+        && input.note is .None && input.marketing_consent is .None && input.use_credit is .None
+        && input.discount_codes is .None && input.link_code.text.len() == 0u64
+}
+
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<CartApi.Routes>(mut w, { () -> http.ApiContract => CartApi.contract() }, { () -> Vec<kit.OpDoc> => CartApi.docs() }, []) { mut at => answer(mut at) }
@@ -35,7 +66,10 @@ pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
 
     fn carts_create(input: CartCreate, include: Option<str>) -> cart.types.CartCreated fails { http.Answered } {
         let made = match kit.replay() {
-            .Some(id) => id.clone(),
+            .Some(id) => {
+                may_replay(id)?
+                id.clone()
+            },
             .None => create(input)?,
         }
         cart.types.CartCreated { cart: view_of(made, include)?, token: kit.holder_token(kit.Holder.Cart, made)? }
@@ -51,6 +85,10 @@ pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let head = open_cart(id, true)?
         if repeat is .Some(_) { return view_of(id, include)? }
         need_writable(head, input.version)?
+        if changes_nothing(head, input) {
+            kit.Ctx.made(id)
+            return view_of(id, include)?
+        }
         update(id, head, input)?
         let out = written(id, include)?
         if input.shipping_option is .Some(code) && code.len() > 0u64 {

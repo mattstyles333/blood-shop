@@ -45,7 +45,7 @@ priv fn money(hidden: bool, currency: str, locale: str, amount: i64) -> Option<c
 /// reservation would make the last item look sold out, and its single-use code used up.
 pub fn with_order(move view: cart.types.Cart, order: Option<Became>) -> cart.types.Cart {
     if view.status is cart.types.CartStatus.Open { return view }
-    view.blockers = []
+    view.blockers = [next_of(.CartCompleted, view.locale, .None)]
     view.ready = false
     let lines: Vec<cart.types.Line> = []
     for line in view.lines {
@@ -72,7 +72,15 @@ pub fn with_order(move view: cart.types.Cart, order: Option<Became>) -> cart.typ
             kept.unit = match sold.unit { .Some(u) => money(hidden, currency, locale, u), .None => .None }
             kept.total = money(hidden, currency, locale, sold.total)
             kept.discount = if sold.discount > 0 { money(hidden, currency, locale, sold.discount) } else { .None }
-            kept.subtotal = money(hidden, currency, locale, sold.total.saturating_add(sold.discount))
+            // Goods, before discount and before any tax added on top, which `total` may carry.
+            kept.subtotal = match sold.unit {
+                .Some(u) => try {
+                    money(hidden, currency, locale, engine.line_goods(u, sold.line_charge, kept.quantity)?)
+                } catch {
+                    _ => .None,
+                },
+                .None => .None,
+            }
             kept.was = .None
             kept.compare_at = .None
             kept.max_quantity = .None
@@ -114,6 +122,10 @@ pub fn with_order(move view: cart.types.Cart, order: Option<Became>) -> cart.typ
     view.open_order = .Some(cart.types.OpenOrder { id: o.id.clone(), due: money(hidden, currency, locale, due), payment_due_at: o.payment_due_at.clone(), express: o.express })
     view.pricing = .None
     // "Continue to payment" is `carts.checkout`; an express order offers only "Change".
-    view.ready = !o.express && !hidden
+    let blockers: Vec<engine.Next> = []
+    if o.express { blockers.push(next_of(.ExpressOrder, locale, .None)) }
+    if hidden { blockers.push(next_of(.SignInRequired, locale, .None)) }
+    view.ready = blockers.len() == 0u64
+    view.blockers = blockers
     view
 }
