@@ -1971,6 +1971,39 @@ export interface Address {
    * The business at the address, when it differs from the person's name.
    * @example "Reed & Daughters Ltd"
    */
+  company: string | null;
+  /** @example "4 Mill Lane" */
+  line1: string;
+  /** @example "Unit 2" */
+  line2: string | null;
+  /** @example "Leeds" */
+  city: string;
+  /**
+   * State, province or county where the country uses one.
+   * @example "West Yorkshire"
+   */
+  region: string | null;
+  /** @example "LS1 4AP" */
+  postcode: string | null;
+  /**
+   * ISO-3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+  /** @example "+44 20 7946 0000" */
+  phone: string | null;
+}
+
+/** A postal address. */
+export interface AddressInput {
+  /** @example "Sam" */
+  first_name: string;
+  /** @example "Reed" */
+  last_name: string;
+  /**
+   * The business at the address, when it differs from the person's name.
+   * @example "Reed & Daughters Ltd"
+   */
   company?: string | null;
   /** @example "4 Mill Lane" */
   line1: string;
@@ -2017,7 +2050,7 @@ export interface CompanyApplication {
   /** @example "https://example.com" */
   website?: string | null;
   /** Where the business is. */
-  address?: Address | null;
+  address?: AddressInput | null;
 }
 
 /** Where a company account stands. Only an approved one gives its members its prices and terms. */
@@ -4323,6 +4356,841 @@ export interface AdminReviewList {
   page: PageInfo;
 }
 
+/**
+ * What a new person fills in, sent in one go with the request for a code. It changes nothing until
+ * the code or the link is used.
+ */
+export interface SignUpForm {
+  /** @example "Sam" */
+  first_name: string;
+  /** @example "Reed" */
+  last_name: string;
+  /** @example "+44 20 7946 0000" */
+  phone?: string | null;
+  /** Whether they asked for news by email. Never assumed. */
+  marketing_consent?: boolean;
+  /**
+   * Answers to the storefront's `profile_fields`, by field name.
+   * @example {"trade":"optician"}
+   */
+  fields?: JsonValue;
+  /** Applies for a company account at the same time. */
+  company?: CompanyApplication | null;
+}
+
+/** The body of `POST /v1/auth/codes`. */
+export interface CodeRequest {
+  /**
+   * Where the code goes.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  sign_up?: SignUpForm | null;
+  /**
+   * The page of this storefront that the mailed link opens; its `/sign-in` when left out.
+   * @example "https://shop.example.com/signin"
+   */
+  return_url?: string | null;
+  /**
+   * BCP 47, the language of the mail; the request's own when left out.
+   * @example "en-GB"
+   */
+  locale?: string | null;
+}
+
+/** The reply to a request for a code. It is the same whether or not the address is known. */
+export interface CodeSent {
+  /**
+   * Keep it in the browser that asked: a link signs in only together with it.
+   * @example "sir_1f0c"
+   */
+  request_id: string;
+  /**
+   * The code itself, only on a demo server (`AUTH_ECHO_CODES=true`).
+   * @example "123456"
+   */
+  code: string | null;
+  /**
+   * What the mailed link carries, only on a demo server.
+   * @example "sil_9a2b"
+   */
+  link: string | null;
+}
+
+/** The body of `POST /v1/auth/sessions`: `email` with `code`, or `link`. */
+export interface SignInInput {
+  /**
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email?: string | null;
+  /**
+   * The six digits from the mail.
+   * @example "123456"
+   */
+  code?: string | null;
+  /**
+   * The `signin` value of the mailed link.
+   * @example "sil_9a2b"
+   */
+  link?: string | null;
+  /**
+   * The `request_id` this browser kept: needed with `link`, and with `code` for the sign-up form
+   * to count.
+   * @example "sir_1f0c"
+   */
+  request_id?: string | null;
+  /**
+   * The cart in hand; send its `Cart-Token` too.
+   * @example "cart_06c3w8kqjz0000000000000000"
+   */
+  cart_id?: string | null;
+}
+
+/** A customer of one store. */
+export interface Customer {
+  /** @example "cus_06c3w8kqjz0000000000000000" */
+  id: string;
+  /**
+   * Null once the person has been erased.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string | null;
+  /** @example "Sam" */
+  first_name: string | null;
+  /** @example "Reed" */
+  last_name: string | null;
+  /** @example "+44 20 7946 0000" */
+  phone: string | null;
+  /** @example false */
+  marketing_consent: boolean;
+  /**
+   * Answers to `profile_fields`, by field name.
+   * @example {}
+   */
+  profile: JsonValue;
+  /**
+   * `active`, `disabled` or `deleted`.
+   * @example "active"
+   */
+  status: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+/** Something the person still has to do. */
+export interface PersonNeed {
+  /**
+   * `profile_incomplete` or `choose_company`.
+   * @example "profile_incomplete"
+   */
+  code: string;
+  /** @example "Tell us your trade." */
+  message: string;
+  /**
+   * The input to fill, for example `profile.trade`.
+   * @example "profile.trade"
+   */
+  field: string | null;
+  /**
+   * The operation that settles it.
+   * @example "me.update"
+   */
+  operation: string;
+}
+
+/** A cart and the token that opens it. */
+export interface CartRef {
+  /** @example "cart_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "ct_5e1a" */
+  token: string;
+}
+
+/** What `auth.sign_in` returns. */
+export interface SignedIn {
+  /**
+   * Send it as `Customer-Token`. Good for 60 days.
+   * @example "cust_4d2e"
+   */
+  token: string;
+  customer: Customer;
+  /**
+   * Whether the account was made now.
+   * @example false
+   */
+  created: boolean;
+  companies: Company[];
+  /** The company this session acts for. */
+  active_company: Company | null;
+  /** Invites waiting for this address. */
+  invites: CompanyInvitation[];
+  needs: PersonNeed[];
+  /** The cart to go on with. */
+  cart: CartRef | null;
+}
+
+/** What `me.get` returns. */
+export interface Me {
+  customer: Customer;
+  companies: Company[];
+  active_company: Company | null;
+  invites: CompanyInvitation[];
+  needs: PersonNeed[];
+}
+
+/** The body of `PATCH /v1/me`. What is left out stays as it is; an empty `phone` removes it. */
+export interface ProfileChange {
+  /** @example "Sam" */
+  first_name?: string | null;
+  /** @example "Reed" */
+  last_name?: string | null;
+  /** @example "+44 20 7946 0000" */
+  phone?: string | null;
+  marketing_consent?: boolean | null;
+  /**
+   * Profile answers to set, by field name; a null removes one.
+   * @example {"trade":"optician"}
+   */
+  profile?: JsonValue;
+}
+
+/** A finished order whose private data stayed after the person was erased. */
+export interface KeptOrder {
+  /**
+   * The order.
+   * @example "ord_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  order: string;
+  /**
+   * When the purge takes it.
+   * Format: date-time.
+   * @example "2028-12-22T10:00:00Z"
+   */
+  until: DateTime;
+  /**
+   * An answer on it stayed whole, free text and all, because its configurator version or step
+   * could not be read: a person should look.
+   */
+  unread: boolean;
+}
+
+/** What an erasure gave up. */
+export interface Erased {
+  /** The store credit removed, per currency. */
+  credit_given_up: StoreCreditBalance[];
+  /** Orders whose private answers or files stay, and until when. Empty when nothing stays. */
+  kept: KeptOrder[];
+}
+
+/** A file of a person's export. */
+export interface ExportedFile {
+  /** @example "file_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  id: string;
+  /** @example "prescription" */
+  purpose: string;
+  /** @example "prescription.pdf" */
+  filename: string;
+  /** @example "application/pdf" */
+  content_type: string;
+  size: number;
+  purged: boolean;
+  /**
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+  /** Where to download it: `me.file`, or `files.get` in a staff export; `null` once purged. */
+  url: string | null;
+}
+
+/** Every file and private answer of one person. */
+export interface CustomerData {
+  /** Without their content. */
+  files: ExportedFile[];
+  /** Of cart and order lines. */
+  answers: PrivateAnswer[];
+}
+
+/** Everything the shop holds about a person. */
+export interface PersonalData {
+  /**
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  generated_at: DateTime;
+  /**
+   * Rows by kind: `customer`, `addresses`, `carts`, `orders`, `quotes`, `messages` and so on.
+   * @example {"customer":{}}
+   */
+  data: JsonValue;
+  /** Private answers, and files without their content. */
+  private_data: CustomerData;
+}
+
+/** A saved address. */
+export interface SavedAddress {
+  /** @example "addr_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "Work" */
+  label: string | null;
+  address: Address;
+  /** @example true */
+  is_default_shipping: boolean;
+  /** @example false */
+  is_default_billing: boolean;
+}
+
+/** A saved address as it is written. */
+export interface AddressBookEntry {
+  /**
+   * The person's own name for it.
+   * @example "Work"
+   */
+  label?: string | null;
+  address: AddressInput;
+  is_default_shipping?: boolean;
+  is_default_billing?: boolean;
+}
+
+/** One open cart of the signed-in person on this storefront. */
+export interface MyCart {
+  /** @example "cart_06c3w8kqjz0000000000000000" */
+  id: string;
+  /** @example "ct_5e1a" */
+  token: string;
+  /**
+   * The company it belongs to.
+   * @example "comp_06c3w8kqjz0000000000000000"
+   */
+  company_id: string | null;
+  /** @example "GBP" */
+  currency: string;
+  /**
+   * How many lines it has.
+   * @example 2
+   */
+  lines: number;
+  /**
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+/** The body of `POST /v1/me/email`. */
+export interface EmailChange {
+  /**
+   * The new address. A code goes to it.
+   * Format: email.
+   * @example "sam.reed@example.com"
+   */
+  email: string;
+}
+
+/** The body of `POST /v1/me/email/confirm`. */
+export interface EmailConfirm {
+  /** @example "123456" */
+  code: string;
+}
+
+export interface CustomerList {
+  data: Customer[];
+  page: PageInfo;
+}
+
+/** The body of `PATCH /v1/admin/customers/{id}`. */
+export interface CustomerChange {
+  /**
+   * `disabled` signs the person out and stops new sign-ins; `active` lets them in again.
+   * @example "disabled"
+   */
+  status: string;
+}
+
+/** The body of `POST /v1/admin/customers/{id}/erase`. */
+export interface Erasure {
+  /** Erase although store credit is left; it is removed. */
+  forfeit_credit?: boolean;
+}
+
+/** One line to add. */
+export interface CartLineInput {
+  /**
+   * The SKU to buy; or give `variant`.
+   * @example "TEE-M"
+   */
+  sku?: string | null;
+  /** A variant ID. */
+  variant?: string | null;
+  /**
+   * 1 to 9999.
+   * @example 1
+   */
+  quantity?: number;
+  /** A configured product's answers, by step. */
+  answers?: JsonValue;
+  /** The shopper's own note on the line. */
+  reference?: string | null;
+}
+
+export interface CartCreate {
+  /** Market code; the storefront's default when left out. */
+  market?: string | null;
+  currency?: string | null;
+  locale?: string | null;
+  lines?: CartLineInput[];
+  discount_codes?: string[] | null;
+  /** A code from a link: applied when it fits, never an error. */
+  link_code?: string | null;
+  /** Where the shopper came from, as the shop wants it kept. */
+  attribution?: JsonValue;
+  /** A cart of its own for one product bought with a wallet. */
+  express?: boolean;
+}
+
+/** Where a cart is (contract section 4). */
+export type CartStatus = "open" | "quoted" | "completed" | "expired";
+
+/** Who a cart belongs to (contract section 7, `customer {id}?`). */
+export interface CustomerRef {
+  id: string;
+}
+
+/** The product a line is of (contract section 7). */
+export interface ProductRef {
+  handle: string;
+  title: string;
+}
+
+/** One chosen option of a variant, as text (contract section 7). */
+export interface LineOption {
+  label: string;
+  value: string;
+}
+
+/** A picture, video or model (contract section 2). */
+export interface Media {
+  url: string;
+  alt: string;
+  /** Pixels. */
+  width: number | null;
+  /** Pixels. */
+  height: number | null;
+  kind: MediaKind;
+  role: string | null;
+}
+
+/** What a line cost before its price moved (contract section 19). */
+export interface Was {
+  unit: Money | null;
+  subtotal: Money | null;
+}
+
+/** Whether a thing can be had (contract section 2). */
+export type AvailabilityStatus = "in_stock" | "low_stock" | "made_to_order" | "backorder" | "out_of_stock" | "unavailable";
+
+/**
+ * A line of a cart, order or quote (contract sections 7 and 19).
+ * One shape for all three, so one part draws them.
+ */
+export interface Line {
+  id: string;
+  /** Null for a custom line (contract section 17). */
+  sku: string | null;
+  /** Variant id; null for a custom line. */
+  variant: string | null;
+  /** Null for a custom line. */
+  product: ProductRef | null;
+  title: string;
+  variant_title: string | null;
+  options: LineOption[];
+  image: Media | null;
+  quantity: number;
+  /** One unit. */
+  unit: Money | null;
+  /** After discount; holds tax only where the market is exclusive. */
+  total: Money | null;
+  /** Goods before discount, and before tax in an exclusive market. */
+  subtotal: Money | null;
+  discount: Money | null;
+  compare_at: Money | null;
+  /** Set when the price moved since the shopper last saw it. */
+  was: Was | null;
+  configuration: Configuration | null;
+  availability: {
+  status: AvailabilityStatus;
+  quantity: number | null;
+  lead_days: LeadRange | null;
+} | null;
+  /** The shopper's own note. */
+  reference: string | null;
+  /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
+  max_quantity: number | null;
+  /** A custom line's page. */
+  url: string | null;
+  /** What blocks this line; always empty on an order. */
+  problems: Next[];
+  /** Units sent; set on an order only. */
+  shipped: number | null;
+  /** Units returned; set on an order only. */
+  returned: number | null;
+}
+
+/** One tax rate's share (contract section 19, `taxes[]`). */
+export interface Tax {
+  name: string;
+  /** Parts per million: 200000 is 20%. */
+  rate_ppm: number;
+  amount: Money | null;
+}
+
+/** Store credit on a cart (contract section 15). */
+export interface CartCredit {
+  available: Money | null;
+  applied: Money | null;
+  /** Why none can be used, for example `wrong_currency`. */
+  reason: string | null;
+}
+
+/** How a code got onto the cart (contract section 19). */
+export type DiscountSource = "typed" | "link" | "automatic";
+
+/** Why a discount did nothing (contract section 19). Words: `code.r.<value>`. */
+export type DiscountReason = "not_found" | "not_active" | "used_up" | "wrong_currency" | "no_matching_lines" | "below_minimum" | "not_combinable" | "would_cost_more" | "no_saving" | "email_needed";
+
+/** The discount used in place of one that was not (contract section 19). */
+export interface Kept {
+  code: string | null;
+  title: string;
+  /** How much more it lowers the total; null with `would_cost_more`. */
+  more: Money | null;
+}
+
+/** One code entered, or an automatic discount (contract section 19, `discounts[]`). */
+export interface Discount {
+  code: string | null;
+  title: string;
+  source: DiscountSource;
+  applied: boolean;
+  /** What it takes off. */
+  amount: Money | null;
+  /** Lines it applies to. */
+  line_ids: string[];
+  reason: DiscountReason | null;
+  min_subtotal: Money | null;
+  /** Still needed, with `below_minimum`. */
+  missing: Money | null;
+  kept: Kept | null;
+}
+
+/** Whether a delivery option has a price (contract section 7). */
+export type ShippingStatus = "priced" | "on_request";
+
+/** The two dates between which goods arrive (contract section 19). */
+export interface Arrives {
+  /** A date, `2026-12-31`. */
+  from: string;
+  /** A date. */
+  to: string;
+}
+
+/** A way of delivery (contract sections 7 and 19). */
+export interface ShippingOption {
+  code: string;
+  name: string;
+  description: string | null;
+  status: ShippingStatus;
+  /** Null when on request or hidden. */
+  amount: Money | null;
+  min_days: number | null;
+  max_days: number | null;
+  /** Only where the shop set dispatch days. */
+  arrives: Arrives | null;
+  selected: boolean;
+}
+
+/** The cheapest delivery while there is no address; never in a total (contract section 19). */
+export interface DeliveryFrom {
+  amount: Money | null;
+  /** ISO 3166 alpha-2. */
+  country: string;
+}
+
+/** The unpaid order a cart is waiting on; the cart then shows its lines and sums (contract section 19). */
+export interface OpenOrder {
+  id: string;
+  due: Money | null;
+  /** RFC 3339 with the shop's offset. */
+  payment_due_at: string | null;
+  /** True when only "Change" may be offered. */
+  express: boolean;
+}
+
+/** A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now. */
+export type PaymentCode = "apple_pay" | "google_pay" | "revolut_pay" | "link" | "card" | "page" | "invoice" | "none";
+
+/** How a way of paying is drawn (contract section 18). */
+export type PaymentKind = "wallet" | "button" | "fields" | "page" | "none";
+
+/** One entry of `payment_methods[]` (contract section 18). Its label comes from `cart.words`. */
+export interface PaymentMethod {
+  code: PaymentCode;
+  /** Null where none takes part (`invoice`, `none`). */
+  provider: string | null;
+  kind: PaymentKind;
+  express: boolean;
+  /** The provider's smallest charge. */
+  smallest: Money | null;
+}
+
+/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
+export interface PaymentSetup {
+  provider: string;
+  /** `sandbox` or `live`; `test` for the test provider. */
+  mode: string;
+  public_key: string | null;
+  /** Address of the provider's script. */
+  script: string | null;
+}
+
+/** Where goods are going. */
+export interface Destination {
+  /** ISO 3166 alpha-2 country. */
+  country: string;
+  /** Region inside the country, as the tax table writes it. */
+  region: string | null;
+  /** Postcode as typed; spaces and letter case are ignored when matching. */
+  postcode: string | null;
+}
+
+/** One row of a store's tax table. */
+export interface TaxRule {
+  /** ISO 3166 alpha-2 country. */
+  country: string;
+  /** Region inside the country, `None` for the whole country. */
+  region: string | null;
+  /** Tax class the rate is for. */
+  tax_class: string;
+  /** Rate in parts per million: 200000 is 20%. */
+  rate_ppm: number;
+}
+
+/** One step of a line's quantity ladder. */
+export interface PricingTier {
+  /** The least quantity this price is for. */
+  min_quantity: number;
+  /** One unit of this line, as configured; null when on request or hidden. */
+  unit_amount: number | null;
+}
+
+/** A line as `engine.CartItem` takes it, with its ladder. */
+export interface PricingLine {
+  id: string;
+  /** Product, variant and collection ids a discount can be limited to. */
+  groups: string[];
+  tax_class: string;
+  /** Price of one unit at this quantity. */
+  unit_amount: number | null;
+  /** Charged once for the line. */
+  line_charge: number | null;
+  quantity: number;
+  /** Weight of one unit. */
+  weight_g: number;
+  ships: boolean;
+  ladder: PricingTier[];
+}
+
+/** What a discount does. */
+export type DiscountKind = "percent" | "amount" | "free_shipping" | "quantity_free";
+
+/**
+ * A discount the cart already has or gets by itself. Its limits and use counts stay on the
+ * server, which says in `usable` whether it may be used.
+ */
+export interface PricingDiscount {
+  id: string;
+  code: string | null;
+  title: string;
+  kind: DiscountKind;
+  /** As `engine.Discount.value`. */
+  value: number;
+  currency: string | null;
+  applies_to: string[];
+  min_subtotal: number | null;
+  min_quantity: number | null;
+  /** Unix seconds. */
+  starts_at: number | null;
+  /** Unix seconds, itself excluded. */
+  ends_at: number | null;
+  combines: boolean;
+  usable: boolean;
+}
+
+/** One way of delivering within a zone. */
+export interface DeliveryRate {
+  /** Code the shopper selects, unique in its zone. */
+  code: string;
+  /** ISO 4217 currency of `amount` and `free_from`. */
+  currency: string;
+  /**
+   * Price in minor units, as the market shows prices (with or without tax). `None` when staff
+   * price it after the order ("on request"): it is unknown, never free.
+   */
+  amount: number | null;
+  /** Discounted goods from which this rate costs nothing, in minor units. The edge is free. */
+  free_from: number | null;
+  /** Lightest parcel the rate takes, in grams, itself included. */
+  min_weight_g: number | null;
+  /** Heaviest parcel the rate takes, in grams, itself included. */
+  max_weight_g: number | null;
+}
+
+/** Everything the engine needs besides the cart's `currency` and `prices_hidden`. */
+export interface Pricing {
+  tax_inclusive: boolean;
+  tax_exempt: boolean;
+  /** The market's first country, for tax until there is an address. */
+  country: string;
+  destination: Destination | null;
+  /** The tax rows of the country. */
+  tax_rules: TaxRule[];
+  delivery_tax_class: string;
+  lines: PricingLine[];
+  discounts: PricingDiscount[];
+  /** Codes the shopper entered. */
+  codes: string[];
+  /** The server's time, in Unix seconds. */
+  now: number;
+  /** The rates that serve the address, in the cart's currency. */
+  delivery_rates: DeliveryRate[];
+  /** Code of the chosen rate. */
+  selected_rate: string | null;
+}
+
+/** The order a completed cart became, for whoever holds the cart (contract section 7). */
+export interface CartPlaced {
+  order_id: string;
+  number: string | null;
+  order_token: string;
+}
+
+/** The cart view (contract section 7, added to by sections 15, 17 and 19). */
+export interface Cart {
+  id: string;
+  status: CartStatus;
+  /** Every write may name it. */
+  version: number;
+  /** Market code. */
+  market: string;
+  /** ISO 4217. */
+  currency: string;
+  /** BCP 47. */
+  locale: string;
+  /** Storefront code. */
+  storefront: string;
+  customer: CustomerRef | null;
+  company: Company | null;
+  email: string | null;
+  phone: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  shipping_address: Address | null;
+  billing_address: Address | null;
+  po_number: string | null;
+  note: string | null;
+  marketing_consent: boolean;
+  lines: Line[];
+  totals: Totals;
+  tax_included: boolean;
+  /**
+   * The market shows amounts only to someone signed in or approved and this caller is not:
+   * every amount is null. When false, a null amount is on request or not known yet.
+   */
+  prices_hidden: boolean;
+  taxes: Tax[];
+  /** No address yet: the market's first country was used. */
+  tax_estimated: boolean;
+  tax_exempt: boolean;
+  /** Some amount is not known and is left out. */
+  total_is_partial: boolean;
+  /** Staff confirm before anything is paid. */
+  needs_confirmation: boolean;
+  /** Import charges may be due on arrival. */
+  duties_unpaid: boolean;
+  use_credit: boolean;
+  credit: CartCredit | null;
+  discounts: Discount[];
+  /** The chosen one has `selected`. */
+  shipping_options: ShippingOption[];
+  delivery_from: DeliveryFrom | null;
+  open_order: OpenOrder | null;
+  /** In the order to show. */
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
+  /** What must happen before checkout. */
+  blockers: Next[];
+  ready: boolean;
+  /** When the cart is forgotten: RFC 3339 with the shop's offset. */
+  expires_at: string;
+  /** What the browser's engine prices from; only with `include=pricing`. */
+  pricing: Pricing | null;
+  /** Set on a completed cart. */
+  placed: CartPlaced | null;
+}
+
+/** The reply of `carts.create`. */
+export interface CartCreated {
+  cart: Cart;
+  /** The `Cart-Token`, given this once. */
+  token: string;
+}
+
+/** Every field left out stays as it is; empty text clears a text field. */
+export interface CartPatch {
+  /** The version the cart was read at. */
+  version?: number | null;
+  email?: string | null;
+  phone?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  shipping_address?: AddressInput | null;
+  billing_address?: AddressInput | null;
+  /** A `shipping_options[].code`. */
+  shipping_option?: string | null;
+  /** Replaces the typed codes. */
+  discount_codes?: string[] | null;
+  /** Replaces the code from a link; `null` takes it off. */
+  link_code?: JsonValue;
+  use_credit?: boolean | null;
+  market?: string | null;
+  currency?: string | null;
+  locale?: string | null;
+  po_number?: string | null;
+  note?: string | null;
+  marketing_consent?: boolean | null;
+}
+
+export interface CartAdd {
+  lines: CartLineInput[];
+  /** The version the cart was read at. */
+  version?: number | null;
+}
+
+export interface CartLinePatch {
+  quantity?: number | null;
+  answers?: JsonValue;
+  /** Empty text clears it. */
+  reference?: string | null;
+  /** The version the cart was read at. */
+  version?: number | null;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
@@ -4372,4 +5240,22 @@ export type ProblemCode =
   /** 503 Unavailable. Retry shortly. */
   | "unavailable"
   /** 500 Internal error. Retry. If it happens again, quote the request_id. */
-  | "internal";
+  | "internal"
+  /** 422 Code refused. Ask for a new code. */
+  | "code_refused"
+  /** 409 The cart changed since you read it.. Read it again and repeat the change. */
+  | "version"
+  /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
+  | "cart_completed"
+  /** 422 Too many codes. A cart takes at most 5 discount codes. */
+  | "too_many_codes"
+  /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */
+  | "currency_fixed"
+  /** 409 Other device. Type the code, or open the link where it was asked for. */
+  | "link_other_device"
+  /** 401 Sign in again. Sign in again, then repeat the call. */
+  | "sign_in_again"
+  /** 409 Email in use. Use another address. */
+  | "email_in_use"
+  /** 409 Credit left. Spend the credit, or send forfeit_credit. */
+  | "credit_left";
