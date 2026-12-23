@@ -15,7 +15,8 @@ fi
 stack=ok
 docker compose up -d --build --wait || stack=failed
 app=$(docker compose ps -aq app)
-if [ -z "$app" ] || [ "$(docker inspect -f '{{.State.Health.Status}}' "$app")" != healthy ]; then
+# `up --wait` gives up at the first service that fails, maybe before the server has had its time.
+if [ -z "$app" ] || [ "$(settled "$app")" != healthy ]; then
     echo "not started: the server is not healthy; see: docker compose ps and docker compose logs app" >&2
     report_unhealthy
     exit 1

@@ -32,11 +32,28 @@ case ",$(env_of COMPOSE_PROFILES)," in
     *) [ "$(env_of SMTP_HOST)" != mailpit ] || mail_fail "SMTP_HOST=mailpit needs COMPOSE_PROFILES=dev" ;;
 esac
 
-# Says which services are unhealthy and what their last check said.
+# A container that was made but never started has no health yet.
+health_of() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1"; }
+
+# A server's health once it is decided. A crash loop stays `starting`, so 3 restarts end the wait.
+settled() {
+    n=0
+    while [ "$(health_of "$1")" = starting ] && [ "$n" -lt 120 ] &&
+        [ "$(docker inspect -f '{{.RestartCount}}' "$1")" -lt 3 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    health_of "$1"
+}
+
+# Says which services are not well and what their last check said.
 report_unhealthy() {
     for id in $(docker compose ps -aq); do
-        [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")" = unhealthy ] || continue
-        why=$(docker inspect -f '{{range .State.Health.Log}}{{println .Output}}{{end}}' "$id" | grep . | tail -n 1)
+        state=$(docker inspect -f '{{.State.Status}}' "$id")
+        [ "$state" = restarting ] || [ "$(health_of "$id")" = unhealthy ] || continue
+        why=$(docker inspect -f '{{if .State.Health}}{{range .State.Health.Log}}{{println .Output}}{{end}}{{end}}' "$id" | grep . | tail -n 1)
+        [ "$state" != restarting ] || why="keeps restarting; see: docker compose logs"
+        [ -n "$why" ] || why="no output; see: docker compose logs"
         echo "  $(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id"): $why" >&2
     done
 }
