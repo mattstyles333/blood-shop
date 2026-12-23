@@ -575,6 +575,10 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
 
+The configurator engine speaks English. Pass every `problems[].message` and `summary[].value` of a
+`Configuration` through `text.say_engine(locale, message)` after laying the overlay over the
+document: its own messages come back translated, everything staff wrote comes back as it is.
+
 ## Traps
 
 - **A panic or failed overflow check in a handler stops the whole process.** Postgres rolls the
