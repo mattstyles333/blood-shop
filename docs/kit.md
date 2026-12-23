@@ -825,6 +825,103 @@ webhook's retries would fail the same way for ever. What these functions do in i
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
 
+## Companies
+
+`src/company/` owns every company table (`company`, `company_member`, `company_invite`, company
+addresses). Other domains call these, never a query of their own. Every one works inside the
+caller's transaction.
+
+| Call | Gives |
+|---|---|
+| `company.memberships(store, customer_id)` | `Vec<company.Company>`: `companies[]` of `me.get`, every status |
+| `company.apply_from_sign_up(store, customer_id, application)` | the company ID; 409 `not_offered` on a retail storefront |
+| `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
+| `company.offered()` | whether this storefront takes applications |
+| `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
+| `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule (buyer or admin, `use_credit` off), after you checked the `Cart-Token` |
+| `company.account(store, company_id)` | `Option<company.CompanyAccount>`: name, status, currency, terms days, tax exempt |
+| `company.on_terms(account, currency)` | whether an order in this currency goes on account |
+| `company.leave_companies(store, customer_id)` | `me.delete`: 409 `last_admin`; closes and blanks their invites |
+
+`auth.request_code` refuses a sign-up form with a company when `!company.offered()` (409
+`not_offered`), and checks it with `application_faults`, before any code is sent.
+
+Sign-in (after the code proved the address, `store` from the key). Lock the cart in hand first,
+then apply (it locks the company, then the customer), and only then write to an existing customer
+row:
+
+```blood
+    // 1. `for no key update` on the cart in hand, if there is one.
+    // 2. A form kept from another storefront must not fail the sign-in, so ask again:
+    if sign_up.company is .Some(form) {
+        if company.offered() { let _ = company.apply_from_sign_up(store, customer, form)? }
+    }
+    // 3.
+    let companies = company.memberships(store, customer)?
+    let invites = company.invites_for(store, email)?
+    // The session acts for a company when exactly one membership is approved
+    // (`customer_session.company_id`); then `take_cart` on the cart in hand.
+```
+
+`me.delete` calls `leave_companies` before it locks the customer row.
+
+`application` is `company.CompanyApplication { name, vat_number, registration_number, website,
+address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
+contract's `Address`.
+
+### Ordering on account
+
+Lock in this order (contract section 7): quote, cart, order, payment, **company**, customer, credit
+account, discounts by ID, codes by ID, stock. An order's charge entry is written **once**, at
+checkout or by `confirm`, so there are two checks:
+
+| Operation | Check | Then, in the same transaction |
+|---|---|---|
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
+
+The database refuses `confirmed` without a number (`orders_number_needed_check`), so the number comes
+before it or in the same statement.
+
+`orders.pay` with `invoice`, in this order (contract section 12):
+
+1. In the transaction that takes the lease, lock the order, then the company, and run
+   `check_terms_to_pay`: a refusal then closes nothing.
+2. Close a live payment (section 7, second attempt).
+3. In the next transaction, check the order as section 7 says and run `check_terms_to_pay` again.
+4. In one statement give the number and set `status`, `payment_status` and `terms_due_at`.
+5. The rest of `place_order()`: `placed_at`, `order.placed`.
+
+An order left `pending_payment` would be cancelled by expiry although the buyer was told it is on
+account. The buyer is always `kit.need_customer()`, at checkout and `quotes.accept` too, never
+`quote.customer_id` or `order.customer_id`: `Orderer.Buyer` and `check_terms_to_pay` read it
+themselves, so a viewer or somebody with only a link cannot order on account in the buyer's name.
+
+```blood
+    // 1. the quote / cart / order / payment locks, then:
+    let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
+    // 2. BEFORE writing anything about the charge or the terms:
+    let terms = company.check_terms(locked, company.Orderer.Buyer, total, currency)?
+    // 3. `terms_due_at = now() + terms.days`, and the rest of the row's "Then".
+    //    (`orders.pay`: `company.check_terms_to_pay(locked, order_id)?` in step 2.)
+```
+
+- `total` is the order total, in minor units of the order's currency.
+- `check_terms_to_pay` reads what the order owes itself. It answers 409 `conflict` for an order
+  already on account, not waiting for payment, held, or not charged yet.
+- `confirm` chooses between `on_account` and `pending_payment` without provoking a refusal: after
+  `lock_company`, `company.account` and `company.on_terms(account, order.currency)`. A company on
+  terms over its limit is still refused by `check_terms`.
+- `lock_company` outside a transaction, or a lock kept past it, is refused by the checks (500), so
+  it cannot pass a limit unnoticed.
+- `company.company_exposure(locked)` is what the company owes on account. It counts orders with
+  `terms_due_at` or `payment_status = 'on_account'`, so **set one of them when an order goes on
+  account and never clear `terms_due_at`**.
+- Paying now needs no check: `order_limit` and the credit limit cover orders on account only. That a
+  member with an `order_limit` orders in the company's currency only (contract section 12) is the
+  cart's and checkout's to enforce: `memberships` gives `order_limit` and `currency`.
+
 ## Idempotency keys
 
 The server takes `Idempotency-Key` on every POST made with a key, except sign-in, `configure`, MCP
@@ -871,3 +968,26 @@ kit.Ctx.made(id)                                       // in the transaction tha
 ### Purge
 
 Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
+
+## Mail
+
+A mail that tells of a change is queued in the transaction that makes the change. It holds IDs,
+never a code, link or private answer; the words are made when it is sent.
+
+```blood
+    let _ = mail.queue(store, mail.Notice {
+        kind: mail.Kind.Invite,
+        to: email.clone(),
+        locale: kit.Ctx.locale(),
+        storefront_id: .Some(front.id.clone()),
+        subject_type: "company_invite",
+        subject_id: invite_id.clone(),
+    })?
+```
+
+`kit.Ctx.locale()` is right for a mail about the request; a mail about a cart or order takes that
+row's `locale`. A new kind of mail is one variant in `mail.Kind`.
+
+The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
+after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
+`MAIL_MODE=log`.

@@ -1,0 +1,70 @@
+/// Queries shared by the company operations and the functions other domains call. Each one filters
+/// by the store.
+namespace company
+
+@derive(sql.Row)
+priv struct MembershipRow {
+    id: str,
+    name: str,
+    status: str,
+    role: str,
+    currency: Option<str>,
+    terms_days: Option<i64>,
+    order_limit: Option<i64>,
+    credit_limit: Option<i64>,
+    tax_exempt: bool,
+}
+
+/// What the company owes on its orders on account: charges less credit notes and payments, plus
+/// refunds (the ledger's `owed`), in the company's currency. Negative when the shop owes it.
+priv fn exposure_of(store: str, company: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint
+        from orders o
+        join company co on co.store_id = o.store_id and co.id = o.company_id and co.currency = o.currency
+        join money_entry m on m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency
+        where o.store_id = $store and o.company_id = $company
+            and (o.terms_due_at is not null or o.payment_status = 'on_account')".scalar<i64>()?
+}
+
+priv fn view_of(store: str, row: MembershipRow) -> Company needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    let currency = row.currency.clone()
+    let order_limit: Option<cart.types.Money> = match (row.order_limit, currency.clone()) {
+        (.Some(amount), .Some(c)) => .Some(kit.money(amount, c, kit.Ctx.locale())),
+        _ => .None,
+    }
+    let owed = if row.credit_limit is .Some(_) { exposure_of(store, row.id)? } else { 0 }
+    let credit_available: Option<cart.types.Money> = match (credit_left(row.credit_limit, owed), currency.clone()) {
+        (.Some(amount), .Some(c)) => .Some(kit.money(amount, c, kit.Ctx.locale())),
+        _ => .None,
+    }
+    Company {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        status: status_named(row.status),
+        role: role_named(row.role),
+        currency,
+        terms_days: row.terms_days,
+        order_limit,
+        credit_available,
+        tax_exempt: row.tax_exempt,
+    }
+}
+
+/// The customer's memberships, or the one of `only`, by company name.
+priv fn memberships_of(store: str, customer: str, only: str) -> Vec<Company> needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    let rows = sql"select co.id, co.name, co.status, cm.role, co.currency, co.terms_days::bigint as terms_days, cm.order_limit, co.credit_limit, co.tax_exempt
+        from company_member cm
+        join company co on co.store_id = cm.store_id and co.id = cm.company_id
+        where cm.store_id = $store and cm.customer_id = $customer and ($only = '' or co.id = $only)
+        order by lower(co.name), co.id".query_as<MembershipRow>()?
+    let out: Vec<Company> = []
+    for row in rows { out.push(view_of(store, row)?) }
+    out
+}
+
+/// The row lock every change of a company, its members or what it owes is made under. Take it
+/// after quote, cart, order and payment locks, and before customer, credit account, discount and
+/// stock.
+priv fn lock_row(store: str, company: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select status from company where store_id = $store and id = $company for no key update".scalar_opt<str>()?
+}
