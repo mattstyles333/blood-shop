@@ -1,0 +1,355 @@
+/// Runs the quote operations, and adds them to the server.
+namespace quote
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    kit.serve<QuoteApi.Routes>(mut w, { () -> http.ApiContract => QuoteApi.contract() }, { () -> Vec<kit.OpDoc> => QuoteApi.docs() }, ["quotes_accept"]) { mut at => answer(mut at) }
+}
+
+priv fn answer(mut at: http.At<QuoteApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    provide { QuoteApi.Live } { QuoteApi.handle(mut at) }
+}
+
+priv fn row_of(store: str, id: str, lock: bool) -> QuoteRow needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if !kit.id_fits(kit.Holder.Quote, id) { fail kit.not_found() }
+    let zone = kit.Ctx.zone()
+    let found = try { quote_of(store, id, zone, lock)? } catch { e => fail kit.db_error(e) }
+    let .Some(row) = found else { fail kit.not_found() }
+    row
+}
+
+/// Fails unless this request may see the quote. `write` also refuses a company's viewer, and
+/// `lock` holds its row.
+priv fn opened(id: str, write: bool, lock: bool) -> QuoteRow needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let row = row_of(store, id, lock)?
+    let who = kit.Ctx.caller()
+    if who.kind == kit.Kind.Secret && who.scopes.contains(if write { "write" } else { "read" }) {
+        kit.adopt_storefront(.None, .Some(row.storefront_id.clone()))?
+        return row
+    }
+    kit.need_open(kit.Holder.Quote, .Some(id.clone()), row.customer_id.clone(), row.company_id.clone())?
+    if write && row.company_id is .Some(company) {
+        if who.company is .Some(m) && m.company_id == company && m.role is kit.Role.Viewer {
+            fail kit.refuse("forbidden", "A viewer of the company cannot change this.")
+        }
+    }
+    row
+}
+
+/// The facts of the quote's cart, priced as the quote prices them.
+priv fn facts_of(row: QuoteRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let now = kit.Ctx.caller().now.clone()
+    let zone = kit.Ctx.zone()
+    let found = try { cart.head_of(store, row.cart_id, now, zone, false)? } catch { e => fail kit.db_error(e) }
+    let .Some(head) = found else { fail kit.not_found() }
+    // An offer is made to be read, and staff price what the market hides.
+    let who = kit.Ctx.caller()
+    let shown: bool = row.offered_total.is_some() || who.kind == kit.Kind.Secret
+    let facts = cart.load_shown(row.cart_id, head, false, shown)?
+    let prices = try { cart.offered_prices(store, row.id)? } catch { e => fail kit.db_error(e) }
+    cart.frozen(move facts, prices)
+}
+
+/// The whole quote, for a caller already let into it.
+priv fn view_of(id: str) -> cart.types.Quote needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let row = row_of(store, id, false)?
+    let facts = facts_of(row)?
+    let owner: bool = kit.signed_in() is .Some(who) && row.customer_id == .Some(who.id())
+    let prices = try { cart.offered_prices(store, row.id)? } catch { e => fail kit.db_error(e) }
+    let view = cart.without_list_amounts(cart.cart_view(move facts), prices)
+    let lines: Vec<cart.types.Line> = []
+    for line in view.lines {
+        let kept: cart.types.Line = line.clone()
+        kept.max_quantity = .None
+        lines.push(move kept)
+    }
+
+    let status: str = row.status.clone()
+    let waiting: bool = row.ordered && status != "accepted"
+    let blockers = if waiting { awaiting_payment() } else { blockers_of(status, view.blockers.clone()) }
+    let ready = status == "offered" && blockers.len() == 0u64
+    let chosen: Option<str> = .None
+    for o in view.shipping_options {
+        if o.selected { chosen = .Some(o.code.clone()) }
+    }
+    let company: Option<cart.types.CompanyRef> = match row.company_id {
+        .Some(cid) => .Some(cart.types.CompanyRef { id: cid.clone(), name: (row.company_name ?? "").clone() }),
+        .None => .None,
+    }
+    let credit: Option<cart.types.OrderCredit> = match view.credit {
+        .Some(c) if owner => .Some(cart.types.OrderCredit {
+            available: c.available.clone(),
+            due_with_credit: match (c.available, view.totals.total) {
+                (.Some(a), .Some(t)) => .Some(kit.money(if a.amount < t.amount { t.amount - a.amount } else { 0 }, view.currency.clone(), view.locale.clone())),
+                _ => .None,
+            },
+        }),
+        _ => .None,
+    }
+    cart.types.Quote {
+        id: row.id.clone(),
+        number: "${row.number}",
+        status: state_of(status),
+        created_at: row.created_at.clone(),
+        expires_at: row.expires_at.clone(),
+        ended_at: row.ended_at.clone(),
+        email: row.email.clone(),
+        company,
+        po_number: view.po_number.clone(),
+        market: view.market.clone(),
+        currency: view.currency.clone(),
+        locale: view.locale.clone(),
+        lines,
+        totals: view.totals.clone(),
+        tax_included: view.tax_included,
+        prices_hidden: view.prices_hidden,
+        taxes: view.taxes.clone(),
+        tax_estimated: view.tax_estimated,
+        tax_exempt: view.tax_exempt,
+        total_is_partial: view.total_is_partial,
+        duties_unpaid: view.duties_unpaid,
+        credit,
+        shipping_address: view.shipping_address.clone(),
+        shipping_options: view.shipping_options.clone(),
+        shipping_option: chosen,
+        note: row.note.clone(),
+        message: row.message.clone(),
+        blockers,
+        ready,
+        payment_methods: view.payment_methods.clone(),
+        payment_setup: view.payment_setup.clone(),
+        order_id: row.order_id.clone(),
+    }
+}
+
+priv fn created(id: str) -> cart.types.QuoteCreated needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    cart.types.QuoteCreated { quote: view_of(id)?, quote_token: kit.holder_token(kit.Holder.Quote, id)? }
+}
+
+/// Fails while an order of this quote waits for its payment: the quote stays as it was ordered.
+priv fn unordered(ordered: bool) needs { kit.Ctx } fails { http.Answered } {
+    if ordered { fail kit.refuse("conflict", "An order of this quote exists already: pay it.") }
+}
+
+priv fn text_of(sent: Option<str>, field: str) -> Option<str> fails { http.Answered } {
+    let .Some(t) = sent else { return .None }
+    if t.len() > 4000u64 { fail kit.invalid([kit.field_error(field, "too_long", "Use at most 4000 characters.")]) }
+    if t.len() == 0u64 { return .None }
+    .Some(t.clone())
+}
+
+/// Copies the open cart, whose row is held, into a new quote.
+priv fn ask(source: str, head: cart.HeadRow, input: QuoteRequest) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    if !company.offered() { fail kit.refuse("not_offered", "This site does not give quotes.") }
+    if head.status == "completed" { fail kit.refuse("cart_completed", "This cart has become an order.") }
+    if head.status != "open" { fail kit.refuse("conflict", "This cart takes no quote.") }
+    if input.version is .Some(v) && v != head.version { fail kit.refuse("version", "The cart changed since you read it.") }
+    let note = text_of(input.note, "note")?
+    let facts = cart.load(source, head, false)?
+    if !facts.market_open || !facts.currency_open || facts.rules.currency_withdrawn {
+        fail kit.refuse("conflict", "No new quotes are given in this market or currency.")
+    }
+    if facts.lines.len() == 0u64 { fail kit.refuse("conflict", "The cart is empty.") }
+    for line in facts.lines {
+        let .Some(found) = facts.goods.by_line.get_view_str(line.id) else { continue }
+        let good: cart.Good = found.to_owned()
+        if !good.sellable { fail kit.refuse("conflict", "A line can no longer be bought: remove it first.") }
+    }
+    let now = kit.Ctx.caller().now.clone()
+    try {
+        let known: Option<str> = match head.email {
+            .Some(e) => .Some(e.clone()),
+            .None => match head.customer_id {
+                .Some(c) => sql"select email::text from customer where store_id = $store and id = $c".scalar_opt<str>()?,
+                .None => .None,
+            },
+        }
+        let .Some(email) = known else { fail kit.invalid([kit.field_error("email", "required", "Give the cart an email address first.")]) }
+        let made = copy_cart(store, source, email, now)?
+        let pairs: Vec<(str, str)> = []
+        for line in facts.lines { pairs.push((line.id.clone(), copy_line(store, line.id, made)?)) }
+        let number = next_number(store)?
+        let id = insert_quote(store, NewQuote {
+            number, cart_id: made.clone(), source_cart_id: source.clone(), company_id: head.company_id.clone(),
+            customer_id: head.customer_id.clone(), email, note,
+        })?
+        let swapped = files.copy_to_quote(source, made, pairs)?
+        if swapped.len() > 0u64 {
+            for row in line_answers(store, made)? { set_answers(store, row.id, files.swap_ids(row.answers, swapped))? }
+        }
+        kit.emit("quote.requested", "quote", id, kit.empty_object())?
+        id
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn offer(row: QuoteRow, input: QuoteOffer) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    unordered(row.ordered)?
+    let open = row.status == "requested" || row.status == "offered" || (row.status == "expired" && row.ended_at is .None)
+    if !open { fail kit.refuse("conflict", "This quote takes no more offers.") }
+    if input.valid_days < 1 || input.valid_days > 365 {
+        fail kit.invalid([kit.field_error("valid_days", "invalid", "Use 1 to 365 days.")])
+    }
+    let message = text_of(input.message, "message")?
+    let facts = facts_of(row)?
+    let faults: Vec<engine.ProblemField> = []
+    for i in 0u64..input.lines.len() {
+        let line: OfferLine = input.lines[i].clone()
+        let known = false
+        for held in facts.lines {
+            if held.id == line.id { known = true }
+        }
+        if !known { faults.push(kit.field_error("lines[$i].id", "unknown", "The quote has no line with this ID.")) }
+        if line.unit_amount < 0 || line.unit_amount > 1000000000000 { faults.push(kit.field_error("lines[$i].unit_amount", "invalid", "Give minor units, 0 or more.")) }
+        if line.line_charge_amount < 0 || line.line_charge_amount > 1000000000000 { faults.push(kit.field_error("lines[$i].line_charge_amount", "invalid", "Give minor units, 0 or more.")) }
+    }
+    let chosen: Vec<(str, i64, i64, Option<str>)> = []
+    for held in facts.lines {
+        let given: Option<(i64, i64, Option<str>)> = .None
+        for line in input.lines {
+            if line.id == held.id { given = .Some((line.unit_amount, line.line_charge_amount, line.note.clone())) }
+        }
+        if given is .Some((unit, charge, note)) {
+            chosen.push((held.id.clone(), unit, charge, note.clone()))
+            continue
+        }
+        // The price of now: what was offered before, a fixed one, or the list's.
+        let unit: Option<i64> = held.fixed_unit
+        let charge: Option<i64> = held.fixed_charge
+        if facts.goods.by_line.get_view_str(held.id) is .Some(found) {
+            let good: cart.Good = found.to_owned()
+            if unit is .None && !good.unpriced { unit = good.unit }
+            if charge is .None { charge = good.line_charge }
+        }
+        match unit {
+            .Some(u) => chosen.push((held.id.clone(), u, charge ?? 0, .None)),
+            .None => faults.push(kit.field_error("lines", "required", "Line ${held.id} has no price: give its unit_amount.")),
+        }
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    try {
+        for (line, unit, charge, note) in chosen { put_offered_line(store, row.id, row.cart_id, line, unit, charge, note)? }
+        let priced = view_of(row.id)?
+        let .Some(goods) = priced.totals.subtotal else { fail kit.refuse("conflict", "These goods cannot be totalled.") }
+        set_offered(store, row.id, goods.amount, input.valid_days, message)?
+        let _ = mail.queue(store, mail.Notice {
+            kind: mail.Kind.QuoteOffered, to: row.email.clone(), locale: row.locale.clone(),
+            storefront_id: .Some(row.storefront_id.clone()), subject_id: row.id.clone(),
+        })?
+        kit.emit("quote.offered", "quote", row.id, kit.empty_object())?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    fn carts_request_quote(id: str, input: QuoteRequest) -> cart.types.QuoteCreated fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = cart.open_cart(id, true)?
+        if repeat is .Some(made) { return created(made)? }
+        let made = ask(id, head, input)?
+        kit.Ctx.made(made)
+        created(made)?
+    }
+
+    fn quotes_get(id: str) -> cart.types.Quote fails { http.Answered } {
+        let _ = opened(id, false, false)?
+        view_of(id)?
+    }
+
+    fn quotes_update(id: str, input: QuotePatch) -> cart.types.Quote fails { http.Answered } {
+        let row = opened(id, true, true)?
+        if row.status != "requested" && row.status != "offered" { fail kit.refuse("conflict", "This quote takes no more changes.") }
+        unordered(row.ordered)?
+        let store = kit.need_store()?
+        let address = cart.address_text(input.shipping_address.clone(), "shipping_address", row.locale)?
+        let po = input.po_number
+        if (po ?? "").len() > 200u64 { fail kit.invalid([kit.field_error("po_number", "too_long", "Use at most 200 characters.")]) }
+        let rate: Option<str> = match input.shipping_option {
+            .Some(code) if code.len() > 0u64 => .Some(code.clone()),
+            _ => .None,
+        }
+        try { set_delivery(store, row.cart_id, address, rate, po)? } catch { e => fail kit.db_error(e) }
+        let out = view_of(id)?
+        if input.shipping_option is .Some(code) && code.len() > 0u64 {
+            let known = false
+            for o in out.shipping_options {
+                if o.code == code { known = true }
+            }
+            if !known { fail kit.invalid([kit.field_error("shipping_option", "unknown", "No delivery option of this quote has this code.")]) }
+        }
+        out
+    }
+
+    fn quotes_accept(id: str, input: QuoteAcceptance) -> cart.types.OrderReply fails { http.Answered } {
+        // `order.place` handles the repeat and opens the transaction.
+        // As a write: a viewer and a read-only key cannot accept.
+        let row = opened(id, true, false)?
+        match row.status {
+            "requested" => fail kit.refuse("conflict", "The shop has not made its offer yet."),
+            "declined" => fail kit.refuse("conflict", "This quote was declined."),
+            "expired" => fail kit.refuse("conflict", "This offer has expired."),
+            _ => {},
+        }
+        order.place(order.Checkout {
+            cart_id: row.cart_id.clone(),
+            quote_id: .Some(row.id.clone()),
+            payment_method: input.payment_method,
+            expected_total: input.expected_total,
+            use_credit: .Some(input.use_credit ?? false),
+            expected_due: input.expected_due,
+            test_outcome: input.test_outcome.clone(),
+        })?
+    }
+
+    fn quotes_decline(id: str) -> cart.types.Quote fails { http.Answered } {
+        let repeat = kit.replay()
+        let row = opened(id, true, true)?
+        if repeat is .Some(_) || row.status == "declined" {
+            kit.Ctx.made(id)
+            return view_of(id)?
+        }
+        if row.status != "requested" && row.status != "offered" { fail kit.refuse("conflict", "This quote can no longer be declined.") }
+        unordered(row.ordered)?
+        let store = kit.need_store()?
+        try {
+            set_declined(store, id)?
+            kit.emit("quote.declined", "quote", id, kit.empty_object())?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(id)
+        view_of(id)?
+    }
+
+    fn quotes_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<QuoteSummary> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let wanted: str = (status ?? "").clone()
+        try {
+            let rows = list_quotes(store, wanted, after, size + 1u64)?
+            kit.page(move rows, size, |q: QuoteSummary| "${q.number}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn quotes_offer(id: str, input: QuoteOffer) -> cart.types.Quote fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let repeat = kit.replay()
+        let row = row_of(store, id, true)?
+        kit.adopt_storefront(.None, .Some(row.storefront_id.clone()))?
+        if repeat is .None { offer(row, input)? }
+        kit.Ctx.made(id)
+        view_of(id)?
+    }
+}

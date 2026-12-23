@@ -1,0 +1,168 @@
+/// Every query of the quotes domain.
+namespace quote
+
+/// A quote row with what its cart says about it. `status` is `expired` once an offer has run out,
+/// whether or not the row has been marked yet.
+@derive(sql.Row)
+pub struct QuoteRow {
+    pub id: str,
+    pub number: i64,
+    pub cart_id: str,
+    pub company_id: Option<str>,
+    pub company_name: Option<str>,
+    pub customer_id: Option<str>,
+    pub email: str,
+    pub status: str,
+    pub note: Option<str>,
+    pub message: Option<str>,
+    pub offered_total: Option<i64>,
+    pub created_at: str,
+    pub expires_at: Option<str>,
+    pub ended_at: Option<str>,
+    /// The order, also one that still waits for payment.
+    pub order_id: Option<str>,
+    pub ordered: bool,
+    pub currency: str,
+    pub locale: str,
+    pub storefront_id: str,
+}
+
+/// The quote; `lock` holds its row until the transaction ends.
+pub fn quote_of(store: str, id: str, zone: str, lock: bool) -> Option<QuoteRow> needs { sql.Db } fails { sql.Error } {
+    if lock {
+        let held = sql"select id from quote where store_id = $store and id = $id for no key update".scalar_opt<str>()?
+        if held is .None { return .None }
+    }
+    sql"select q.id, q.number, q.cart_id, q.company_id, co.name as company_name, q.customer_id, q.email::text as email,
+            case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
+            q.note, q.message, q.offered_total, shop_time(q.created_at, ${zone}) as created_at,
+            shop_time(q.expires_at, ${zone}) as expires_at, shop_time(q.ended_at, ${zone}) as ended_at,
+            coalesce(q.order_id, c.order_id) as order_id, c.status = 'completed' as ordered,
+            c.currency, c.locale, c.storefront_id
+        from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id
+        left join company co on co.store_id = q.store_id and co.id = q.company_id
+        where q.store_id = $store and q.id = $id".query_opt<QuoteRow>()?
+}
+
+/// A locked copy of an open cart, with no lines yet.
+pub fn copy_cart(store: str, from: str, email: str, now: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into cart (store_id, storefront_id, market_id, currency, locale, customer_id, company_id, status, email, phone,
+            first_name, last_name, shipping_address, billing_address, shipping_rate_code, po_number, note, attribution,
+            marketing_consent, expires_at)
+        select store_id, storefront_id, market_id, currency, locale, customer_id, company_id, 'quoted', ${email}, phone,
+            first_name, last_name, shipping_address, billing_address, shipping_rate_code, po_number, note, attribution,
+            marketing_consent, ${now}::timestamptz + interval '365 days'
+        from cart where store_id = $store and id = $from returning id".scalar<str>()?
+}
+
+/// Copies one line, keeping its place. Answers the copy's ID.
+pub fn copy_line(store: str, line: str, to_cart: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into cart_line (store_id, cart_id, variant_id, quantity, answers, configurator_version_id, seen_unit_amount,
+            seen_line_charge, fixed_unit_amount, fixed_line_charge, reference, position, source, item, valid_until,
+            custom_unit_amount, custom_compare_at, max_quantity, custom)
+        select store_id, ${to_cart}, variant_id, quantity, answers, configurator_version_id, seen_unit_amount,
+            seen_line_charge, fixed_unit_amount, fixed_line_charge, reference, position, source, item, valid_until,
+            custom_unit_amount, custom_compare_at, max_quantity, custom
+        from cart_line where store_id = $store and id = $line returning id".scalar<str>()?
+}
+
+/// The public answers of a cart's lines that hold any.
+@derive(sql.Row)
+pub struct AnswerRow {
+    pub id: str,
+    pub answers: str,
+}
+
+pub fn line_answers(store: str, cart: str) -> Vec<AnswerRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, answers::text as answers from cart_line
+        where store_id = $store and cart_id = $cart and answers is not null".query_as<AnswerRow>()?
+}
+
+pub fn set_answers(store: str, line: str, answers: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line set answers = ${answers}::jsonb where store_id = $store and id = $line".exec()?
+}
+
+/// The next quote number of the store, from 1.
+pub fn next_number(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into counter (store_id, name, value) values ($store, 'quote', 1)
+        on conflict (store_id, name) do update set value = counter.value + 1 returning value".scalar<i64>()?
+}
+
+/// What a new quote is made of.
+pub struct NewQuote {
+    pub number: i64,
+    pub cart_id: str,
+    pub source_cart_id: str,
+    pub company_id: Option<str>,
+    pub customer_id: Option<str>,
+    pub email: str,
+    pub note: Option<str>,
+}
+
+pub fn insert_quote(store: str, q: NewQuote) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into quote (store_id, number, cart_id, source_cart_id, company_id, customer_id, email, note)
+        values ($store, ${q.number}, ${q.cart_id}, ${q.source_cart_id}, ${q.company_id}, ${q.customer_id}, ${q.email}, ${q.note})
+        returning id".scalar<str>()?
+}
+
+/// The delivery address, delivery option and PO number of a quote's cart. `.None` keeps a field;
+/// an empty PO number clears it.
+pub fn set_delivery(store: str, cart: str, address: Option<str>, rate: Option<str>, po_number: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set shipping_address = coalesce(${address}::jsonb, shipping_address),
+            shipping_rate_code = coalesce(${rate}, shipping_rate_code),
+            po_number = nullif(coalesce(${po_number}, po_number), '')
+        where store_id = $store and id = $cart".exec()?
+}
+
+pub fn put_offered_line(store: str, quote: str, cart: str, line: str, unit: i64, charge: i64, note: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into quote_line (store_id, quote_id, cart_id, cart_line_id, unit_amount, line_charge_amount, note)
+        values ($store, $quote, $cart, $line, $unit, $charge, $note)
+        on conflict (store_id, quote_id, cart_line_id) do update
+        set unit_amount = excluded.unit_amount, line_charge_amount = excluded.line_charge_amount, note = excluded.note".exec()?
+}
+
+pub fn set_offered(store: str, id: str, total: i64, days: i64, message: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update quote set status = 'offered', offered_total = $total, message = $message,
+            expires_at = now() + make_interval(days => ${days}::int)
+        where store_id = $store and id = $id".exec()?
+}
+
+pub fn set_declined(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update quote set status = 'declined', ended_at = now() where store_id = $store and id = $id".exec()?
+}
+
+/// A quote in the staff list.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct QuoteSummary {
+    @kit.Shape(example: "quo_06c3w8kqjz0000000000000000")
+    pub id: str,
+    pub number: i64,
+    /// `requested`, `offered`, `accepted`, `declined` or `expired`.
+    @kit.Shape(example: "requested")
+    pub status: str,
+    @kit.Shape(example: "buyer@example.com")
+    pub email: str,
+    pub company_id: Option<str>,
+    pub company_name: Option<str>,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Goods as offered, in minor units; null until offered.
+    pub offered_total: Option<i64>,
+    /// UTC.
+    @kit.Shape(example: "2026-01-31T09:00:00")
+    pub created_at: str,
+}
+
+/// Newest first; `after` is the number of the last row of the page before.
+pub fn list_quotes(store: str, status: str, after: str, limit: u64) -> Vec<QuoteSummary> needs { sql.Db } fails { sql.Error } {
+    let take: i64 = limit.to_i64()
+    sql"select x.* from (
+            select q.id, q.number, case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
+                q.email::text as email, q.company_id, co.name as company_name, c.currency, q.offered_total,
+                to_jsonb(q.created_at at time zone 'UTC') #>> '{}' as created_at
+            from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id
+            left join company co on co.store_id = q.store_id and co.id = q.company_id
+            where q.store_id = $store) x
+        where ($status = '' or x.status = $status) and ($after = '' or x.number < nullif($after, '')::bigint)
+        order by x.number desc limit $take".query_as<QuoteSummary>()?
+}

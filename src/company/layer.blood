@@ -37,9 +37,17 @@ priv fn decide(id: str, to: CompanyStatus) -> CompanyRecord needs { sql.Db, sql.
         if next != from {
             let text = status_text(next.clone())
             let _ = sql"update company set status = $text, updated_at = now() where store_id = $store and id = $id".exec()?
-            // Nobody acts for a company that is not approved, and approving it again chooses nothing.
+            // Nobody acts for a company that is not approved, and lifting a suspension chooses nothing.
             if next != CompanyStatus.Approved {
                 let _ = sql"update customer_session set company_id = null where store_id = $store and company_id = $id".exec()?
+            }
+            // A first approval: a session acting for nobody, of a member with no other approved
+            // company, acts for it, as signing in would.
+            if next == CompanyStatus.Approved && from != CompanyStatus.Suspended {
+                let _ = sql"update customer_session s set company_id = $id where s.store_id = $store and s.company_id is null
+                    and s.customer_id in (select m.customer_id from company_member m where m.store_id = $store and m.company_id = $id
+                        and not exists (select 1 from company_member o join company co on co.store_id = o.store_id and co.id = o.company_id
+                            where o.store_id = $store and o.customer_id = m.customer_id and o.company_id <> $id and co.status = 'approved'))".exec()?
             }
             if next == CompanyStatus.Approved { tell_approved(store, id)? }
             kit.emit("company.$text", "company", id, kit.empty_object())?
@@ -175,7 +183,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         }
         let moved = false
         if !repeat {
-            let cart: str = if in_hand.len() == 0u64 {
+            let held: str = if in_hand.len() == 0u64 {
                 ""
             } else {
                 let row = try {
@@ -198,7 +206,8 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                 if target.len() > 0u64 && lock_row(store, target)? != .Some("approved") { fail kit.refuse("conflict", "This company is not approved.") }
                 kit.hold_person(store, customer)?
                 let _ = sql"update customer_session set company_id = nullif($target, '') where store_id = $store and id = $session and customer_id = $customer".exec()?
-                if cart.len() > 0u64 && target.len() > 0u64 { moved = take_cart(store, cart, customer, target)? }
+                if held.len() > 0u64 && target.len() > 0u64 { moved = take_cart(store, held, customer, target)? }
+                if moved { cart.take_contact(store, held)? }
             } catch {
                 http.Answered { answer } => fail http.Answered { answer },
                 e => fail kit.db_error(e),
@@ -300,6 +309,12 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             let _ = sql"insert into company_member (store_id, company_id, customer_id, role, order_limit)
                 values ($store, $company, $customer, ${a.role}, ${a.order_limit})
                 on conflict (store_id, company_id, customer_id) do nothing".exec()?
+            // As signing in does: a session that acts for nobody now acts for this company.
+            if kit.Ctx.caller().company is .None {
+                let session: str = (kit.Ctx.caller().session_id ?? "").clone()
+                let _ = sql"update customer_session set company_id = $company where store_id = $store and id = $session and customer_id = $customer
+                    and exists (select 1 from company where store_id = $store and id = $company and status = 'approved')".exec()?
+            }
             kit.emit("company.member_joined", "company", company, kit.empty_object())?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

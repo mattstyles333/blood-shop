@@ -1,0 +1,112 @@
+/// `POST /mcp`: every operation the key may call, as an MCP tool, run through `kit.Operations` with
+/// that key. The scope check of each call is HTTP's own, so a `{read}` key cannot write through it.
+namespace app
+
+priv fn rpc_response(status: u16, text: str) -> http.Response { json_response(status, text.clone()) }
+
+priv fn rpc_error(status: u16, id: str, code: i64, message: str) -> http.Response {
+    rpc_response(status, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}")
+}
+
+priv fn rpc_result(id: str, result: str) -> http.Response {
+    rpc_response(200u16, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+}
+
+priv const SERVER_INFO: str = "{\"name\":\"bloodshop\",\"version\":\"1\"}"
+priv const INSTRUCTIONS: str = "A headless shop. Call store_guide first: it says how a shopper gets from the list to a paid order. A basket's `token` is shown once: pass it as `cart_token`."
+
+/// The tools this caller may call, in the table's order.
+priv fn tools_for(ops: Vec<kit.Operation>, who: kit.Caller) -> Vec<agent.ToolOp> {
+    let out: Vec<agent.ToolOp> = []
+    for op in ops {
+        if !agent.is_tool(op.id, op.path) { continue }
+        if kit.route_refusal(op.path, op.method == "GET", who.kind, who.scopes) is .Some(_) { continue }
+        if op.scope == "private" && !who.scopes.contains("private") { continue }
+        out.push(agent.ToolOp { id: op.id.clone(), method: op.method.clone(), path: op.path.clone(), summary: op.summary.clone(), params: op.params.clone(), query: op.query.clone() })
+    }
+    out
+}
+
+priv fn args_of(pairs: Vec<(str, str)>) -> Vec<kit.Arg> {
+    let out: Vec<kit.Arg> = []
+    for (name, value) in pairs { out.push(kit.Arg { name: name.clone(), value: value.clone() }) }
+    out
+}
+
+priv fn called(op: agent.ToolOp, arguments: std.json.Value) -> str needs { kit.Operations } {
+    let args = agent.split_args(op, arguments)
+    // The agent operations are answered here, not by the table.
+    if is_agent_operation(op.id) {
+        let storefront: Option<str> = .None
+        for (name, value) in args.query {
+            if name == "storefront" { storefront = .Some(value.clone()) }
+        }
+        let res = agent_reply(op.id, true, storefront)
+        let status: u16 = res.status
+        return agent.tool_result(status, reply_body(move res))
+    }
+    let call = kit.Call {
+        operation: op.id.clone(),
+        params: args_of(args.params),
+        query: args_of(args.query),
+        body: std.bytes.of_str(args.body),
+        idempotency_key: args.idempotency_key.clone(),
+        cart_token: args.cart_token.clone(),
+        order_token: args.order_token.clone(),
+        quote_token: args.quote_token.clone(),
+        customer_token: args.customer_token.clone(),
+    }
+    let reply = kit.Operations.run(call, kit.Txn.Own)
+    agent.tool_result(reply.status, reply.body)
+}
+
+priv fn reply_body(move res: http.Response) -> str {
+    let http.Response { body, .. } = move res
+    match move body {
+        http.Body.Text(text) => move text,
+        _ => "",
+    }
+}
+
+/// One JSON-RPC message. `headers` are `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`.
+priv fn mcp_reply(message: std.json.Value, headers: [str; 3], spec: str, who: kit.Caller) -> http.Response needs { kit.Operations } {
+    let method: str = agent.text_of(message, "method")
+    let sent_id = agent.member(message, "id")
+    // A notification is taken and answered with nothing.
+    if sent_id is .None { return http.Response { status: 202u16, content_type: "application/json", headers: "", body: http.Body.Text("") } }
+    let id: str = std.json.encode(sent_id ?? std.json.Value.Null)
+    if method.len() == 0u64 { return rpc_error(400u16, id, -32600, "Send one JSON-RPC request with a `method`.") }
+    let params = agent.member(message, "params") ?? std.json.Value.Null
+    let version: str = agent.text_of(agent.member(params, "_meta") ?? std.json.Value.Null, "io.modelcontextprotocol/protocolVersion")
+    let modern: bool = version == agent.MCP_MODERN
+    if version.len() > 0u64 && !modern && !agent.is_legacy(version) {
+        return rpc_response(400u16, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"${agent.MCP_MODERN}\",\"${agent.MCP_LEGACY[0u64]}\"],\"requested\":${std.json.encode(version)}}}}")
+    }
+    if modern && (headers[0u64] != version || headers[1u64] != method || (method == "tools/call" && headers[2u64] != agent.text_of(params, "name"))) {
+        return rpc_error(400u16, id, -32020, "The MCP-Protocol-Version, Mcp-Method and Mcp-Name headers must match the body.")
+    }
+    match method {
+        "initialize" => {
+            let asked: str = agent.text_of(params, "protocolVersion")
+            let speak: str = if agent.is_legacy(asked) { asked } else { agent.MCP_LEGACY[0u64].clone() }
+            rpc_result(id, "{\"protocolVersion\":\"$speak\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$SERVER_INFO,\"instructions\":${std.json.encode(INSTRUCTIONS)}}")
+        },
+        "server/discover" => rpc_result(id, "{\"resultType\":\"complete\",\"supportedVersions\":[\"${agent.MCP_MODERN}\"],\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(INSTRUCTIONS)},\"ttlMs\":3600000,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$SERVER_INFO}}"),
+        "ping" => rpc_result(id, "{}"),
+        "tools/list" => {
+            let document = (try std.json.Value.parse(spec)).ok() ?? std.json.Value.Null
+            let tools = agent.tools_json(document, tools_for(kit.Operations.list(), who))
+            rpc_result(id, "{\"resultType\":\"complete\",\"tools\":$tools,\"ttlMs\":300000,\"cacheScope\":\"private\"}")
+        },
+        "tools/call" => {
+            let name: str = agent.text_of(params, "name")
+            for op in tools_for(kit.Operations.list(), who) {
+                if agent.tool_name(op.id) == name {
+                    return rpc_result(id, called(op.clone(), agent.member(params, "arguments") ?? std.json.Value.Null))
+                }
+            }
+            rpc_error(200u16, id, -32602, "Unknown tool for this key: $name. tools/list names them.")
+        },
+        _ => rpc_error(if modern { 404u16 } else { 200u16 }, id, -32601, "Method not found"),
+    }
+}

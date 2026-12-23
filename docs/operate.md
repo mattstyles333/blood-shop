@@ -193,6 +193,11 @@ A revoked key is refused by every server from its next request on; a request alr
 finishes. Revoking the last secret key is allowed: the reply says so and how to make another. A
 revoked key stays in the list. `used` is noted to the minute.
 
+**After loading a shop** (a seed, a migration from another system, a big import), run
+`psql "$DATABASE_URL" -c ANALYZE`. Until PostgreSQL has statistics for the new rows, which
+autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
+answer 503.
+
 ## Upgrade
 
 ```sh
@@ -214,12 +219,39 @@ itself, says so and exits with status 1. Migrations already applied stay applied
 was already unhealthy before the upgrade, the only earlier image may be older than that one: then
 it changes nothing more and prints the command for you to decide.
 
-While `0022_catalog_speed.sql` runs (only on the upgrade that brings it), **catalogue writes answer
-503**: products, variants, imports, and so do new reviews, new members of a collection and changes
-to the store's settings, which refer to these tables. Reads, carts, orders and stock go on. Allow about 15 to 50
-seconds per 10,000 products, by how busy the host is. It gives up when a catalogue write that was
-under way does not finish within 5 seconds; nothing is changed then, and you can simply run the
-upgrade again, at a quieter moment.
+**One upgrade that brings `0022` and `0029` together** goes in this order, with the old server
+serving until step 3:
+
+1. `0022_catalog_speed.sql`: **catalogue writes answer 503**: products, variants, imports, and so do
+   new reviews, new members of a collection and changes to the store's settings, which refer to
+   these tables. Reads, carts, orders and stock go on. Allow about 15 to 50 seconds per 10,000
+   products, by how busy the host is. It gives up when a catalogue write that was under way does not
+   finish within 5 seconds.
+2. `0029_price_settle_later.sql`: product lists and price writes wait, for about 4 s on 20,000
+   products with 50 price books; one that waits longer than 3 s answers 503. It gives up after 5 s
+   of waiting. `0039_price_store_keys.sql` then needs a moment with no transaction open on the
+   stores, and requests wait for it meanwhile; it gives up after 5 s too.
+3. The new server replaces the old one and works every "from" price out again, which on a large shop
+   takes many minutes.
+
+When a migration gives up, nothing of that file is changed: run the upgrade again, at a quieter
+moment.
+
+**While `0029`'s prices are worked out**, lists show the price from before the upgrade. Archiving or
+deleting a list, or changing its dates, audience or market, makes the products of that market not
+yet done read as unpriced in lists until they are.
+
+**After a rollback** over `0029`, the release before works out the products still waiting, which for
+a large shop takes as long as the upgrade did or longer; meanwhile lists show the price from before.
+A list change there has the same effect as above. Two things that release cannot do, because only
+the newer one reads the mark they leave, both until you upgrade again: what a price write of more
+than 2,000 products changes is not worked out, and neither is a changed market currency or a newly
+published configurator over that many, whose products wait, unpriced; and if the newer release had
+finished its prices, archiving or ending a list that prices more than 2,000 products leaves those
+products unpriced in lists. The first price list `PUT` after a rollback can run for minutes, while
+other price and product writes get 503.
+
+Rolling back over `0022` alone touches no prices.
 
 If you write the catalogue by SQL, lock the products first, in ID order (`select … for no key
 update`), then write their variants; a bulk update that does not can deadlock with a product `PUT`.

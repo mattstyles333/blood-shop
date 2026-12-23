@@ -1,0 +1,104 @@
+namespace order
+
+priv fn answer_staff(mut at: http.At<StaffOrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    provide { StaffOrderApi.Live } { StaffOrderApi.handle(mut at) }
+}
+
+/// Adds staff's order operations. Cancel and `mark_paid` call a provider, so they run their own
+/// transactions.
+pub fn mount_staff(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    kit.serve<StaffOrderApi.Routes>(mut w, { () -> http.ApiContract => StaffOrderApi.contract() }, { () -> Vec<kit.OpDoc> => StaffOrderApi.docs() }, ["orders_admin_cancel", "orders_mark_paid"]) { mut at => answer_staff(mut at) }
+}
+
+/// The writes that run in the server's transaction.
+priv enum Act {
+    Confirm(ConfirmInput),
+    Refund(RefundInput, str),
+    Hold(HoldInput),
+    Release(ReleaseInput),
+    Note(str),
+    Waive,
+}
+
+priv fn run(store: str, order: str, act: Act) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge, engine.TaxRateMissing, std.Overflow } {
+    match act {
+        .Confirm(input) => confirm_order(store, order, input)?,
+        .Refund(input, key) => refund_order(store, order, input, key)?,
+        .Hold(input) => hold_order(store, order, input)?,
+        .Release(input) => release_order(store, order, input)?,
+        .Note(note) => add_note(store, order, note)?,
+        .Waive => { let _ = flow_waive(store, order)? },
+    }
+}
+
+/// The order named for the key, the flow once, the order back.
+priv fn written(store: str, order: str, act: Act) -> StaffOrder needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if kit.replay() is .None {
+        try {
+            run(store, order, act)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer: move answer },
+            engine.BadMoneyInput {} => fail kit.refuse("invalid_input", "The sums of this order cannot be worked out."),
+            engine.RefundTooLarge {} => fail kit.refuse("invalid_input", "Above what was received."),
+            engine.TaxRateMissing {} => fail kit.refuse("invalid_state", "No tax rate is set for this order's country."),
+            std.Overflow {} => fail kit.refuse("invalid_input", "Those amounts are too large."),
+            e => fail kit.db_error(e),
+        }
+        kit.Ctx.made(order)
+    }
+    staff_order(store, order)?
+}
+
+pub layer StaffOrderApi.Live: StaffOrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
+    fn orders_list(status: Option<str>, payment_status: Option<str>, fulfilment_status: Option<str>, hold: Option<str>, email: Option<str>, short: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StaffOrderRow> fails { http.Answered } {
+        staff_list(status, payment_status, fulfilment_status, hold, email, short, limit, cursor)?
+    }
+
+    fn orders_admin_get(id: str) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        staff_order(store, id)?
+    }
+
+    fn orders_confirm(id: str, input: ConfirmInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        written(store, id, .Confirm(input.clone()))?
+    }
+
+    fn orders_admin_cancel(id: str, input: StaffCancelInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .None || still_to_cancel(store, id)? { cancel_order(store, id, input.refund ?? "", kit.need_key()?)? }
+        staff_order(store, id)?
+    }
+
+    fn orders_refund(id: str, input: RefundInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let key = kit.need_key()?
+        written(store, id, .Refund(input.clone(), key))?
+    }
+
+    fn orders_mark_paid(id: str, input: MarkPaidInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .None || still_to_pay(store, id)? { mark_paid_order(store, id, input.amount)? }
+        staff_order(store, id)?
+    }
+
+    fn orders_hold(id: str, input: HoldInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        written(store, id, .Hold(input.clone()))?
+    }
+
+    fn orders_release_hold(id: str, input: ReleaseInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        written(store, id, .Release(input.clone()))?
+    }
+
+    fn orders_note(id: str, input: NoteInput) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        written(store, id, .Note(input.note.clone()))?
+    }
+
+    fn orders_waive_refund(id: str) -> StaffOrder fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        written(store, id, .Waive)?
+    }
+}

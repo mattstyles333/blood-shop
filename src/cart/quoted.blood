@@ -1,0 +1,73 @@
+/// A quote's cart priced as it was offered: what the quote's view shows and what
+/// `quotes.accept` charges.
+namespace cart
+
+/// An offered amount of one line, minor units of the quote's currency.
+pub struct Price {
+    pub line: str,
+    pub unit: i64,
+    pub charge: i64,
+}
+
+/// The cart's facts as a quote prices them: the offered amounts where there are any, never a code
+/// or a discount.
+pub fn frozen(move f: Facts, prices: Vec<Price>) -> Facts {
+    // Priced like an open cart, so that the blockers are those of the goods.
+    f.head.status = cart.types.CartStatus.Open
+    f.head.use_credit = false
+    f.codes = []
+    f.rules.discounts = []
+    f.order = .None
+    let lines: Vec<LineRow> = []
+    for line in f.lines {
+        let row: LineRow = line.clone()
+        for p in prices {
+            if p.line != row.id { continue }
+            row.fixed_unit = .Some(p.unit)
+            row.fixed_charge = .Some(p.charge)
+            // An offer is not a price that moved.
+            row.seen_unit = .None
+            row.seen_charge = .None
+            if f.goods.by_line.get_view_str(row.id) is .Some(found) {
+                let good: Good = found.to_owned()
+                good.unpriced = false
+                f.goods.by_line.insert(row.id.clone(), move good)
+            }
+        }
+        lines.push(move row)
+    }
+    f.lines = move lines
+    f
+}
+
+@derive(sql.Row)
+priv struct OfferedRow {
+    cart_line_id: str,
+    unit_amount: i64,
+    line_charge_amount: i64,
+}
+
+/// The offered amounts of a quote; none before an offer.
+pub fn offered_prices(store: str, quote: str) -> Vec<Price> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Price> = []
+    for o in sql"select cart_line_id, unit_amount, coalesce(line_charge_amount, 0)::bigint as line_charge_amount from quote_line
+            where store_id = $store and quote_id = $quote and unit_amount is not null".query_as<OfferedRow>()? {
+        out.push(Price { line: o.cart_line_id.clone(), unit: o.unit_amount, charge: o.line_charge_amount })
+    }
+    out
+}
+
+/// Takes out of a view the configurator's own amounts on offered lines: they would contradict the
+/// offered ones.
+pub fn without_list_amounts(move view: cart.types.Cart, prices: Vec<Price>) -> cart.types.Cart {
+    let lines: Vec<cart.types.Line> = []
+    for line in view.lines {
+        let kept: cart.types.Line = line.clone()
+        for p in prices {
+            if p.line == kept.id && kept.configuration is .Some(c) { kept.configuration = .Some(unpriced_form(c.clone())) }
+        }
+        lines.push(move kept)
+    }
+    view.lines = move lines
+    view
+}

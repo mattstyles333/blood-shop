@@ -1,0 +1,79 @@
+/// The pages to build. Pure: a page is there only when the operation at its heart is served and
+/// the shop can use it.
+namespace agent
+
+priv fn strings(list: [str; 4]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in list {
+        if item.len() > 0u64 { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Adds the page when `data[0]` is served; only served operations are listed.
+priv fn page(mut pages: Vec<BlueprintPage>, served: Vec<Served>, id: str, path: str, purpose: str, data: [str; 6], states: [str; 4], must: [str; 4]) {
+    if !has(served, data[0u64]) { return }
+    let ops: Vec<str> = []
+    for op in data {
+        if op.len() > 0u64 && has(served, op) { ops.push(op.clone()) }
+    }
+    pages.push(BlueprintPage { id: id.clone(), path: path.clone(), purpose: purpose.clone(), data: ops, states: strings(states), must: strings(must) })
+}
+
+priv fn step(mut steps: Vec<BlueprintStep>, served: Vec<Served>, operation: str, why: str, body: str) {
+    for op in served {
+        if op.id != operation { continue }
+        let text: str = if body.len() > 0u64 { "${op.method} ${op.path} $body" } else { "${op.method} ${op.path}" }
+        steps.push(BlueprintStep { operation: operation.clone(), why: why.clone(), example: text })
+        return
+    }
+}
+
+pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
+    let can = capabilities(facts, served)
+    let kind = shop_kind(facts)
+    let pages: Vec<BlueprintPage> = []
+    let home: str = if kind == "trade" { "Say who it is for, offer sign-in and the ranges" } else if kind == "service" { "Explain the service, how to post the item, and the choices" } else { "Show the ranges and lead to products" }
+    page(mut pages, served, "home", "/", home, ["store.get", "collections.list", "products.list", "menus.get", "", ""], ["loading", "", "", ""], ["Take colours and fonts from store.get brand", "", "", ""])
+    page(mut pages, served, "list", "/collections/{handle}", "Browse, filter and sort", ["products.list", "collections.get", "", "", "", ""], ["empty", "loading", "more pages", ""], ["Filters come from facets", "Follow page.next_cursor", "", ""])
+    page(mut pages, served, "search", "/search?q=", "Find by words", ["products.list", "", "", "", "", ""], ["nothing found", "searched another word", "", ""], ["Say searched_for when it is there", "", "", ""])
+    let product_must: [str; 4] = if can.contains("configurators") {
+        ["Call products.configure after every change", "Show problems by their step", "Add to basket only when complete, valid and priced", "Keep file and prescription answers out of URLs and logs"]
+    } else {
+        ["A variant is chosen before adding", "Show price.status in words", "", ""]
+    }
+    page(mut pages, served, "product", "/products/{handle}", "Choose and add to the basket", ["products.get", "products.configurator", "products.configure", "carts.add_lines", "carts.create", "products.reviews"], ["sold out", "no price", "choices missing", "sign in for prices"], product_must)
+    page(mut pages, served, "cart", "/cart", "Show the basket and change it", ["carts.get", "carts.update", "carts.update_line", "carts.remove_line", "discounts.get", ""], ["empty", "line with a problem", "changed in another tab", "price changed"], ["Draw from the reply of each write", "Show blockers with their message", "A code that does not apply says why", ""])
+    page(mut pages, served, "checkout", "/checkout", "Email, address, delivery, pay", ["carts.checkout", "carts.update", "countries.list", "payments.get", "carts.reopen", ""], ["price changed", "declined", "reply lost", "order expired"], ["Press Pay once; repeat with the same Idempotency-Key", "A cancelled order keeps the basket", "No card fields of your own", ""])
+    page(mut pages, served, "order", "/orders/{id}", "What was bought and what is still needed", ["orders.get", "orders.answer", "orders.pay", "files.create", "orders.request_return", ""], ["confirming payment", "waiting for an answer", "waiting for your item", "shipped"], ["Show needs[] with the control that fills each", "Say how to post an item when intake is open", "", ""])
+    page(mut pages, served, "sign-in", "/sign-in", "Sign in or sign up with a code", ["auth.request_code", "auth.sign_in", "", "", "", ""], ["code sent", "wrong code", "", ""], ["The same answer for a new and a known email", "", "", ""])
+    page(mut pages, served, "account", "/account", if has(served, "orders.get") { "Orders, addresses and details" } else { "Addresses and details" }, ["me.get", "me.orders", "me.addresses", "me.carts", "me.credit", "auth.sign_out"], ["signed out", "session ended", "", ""], ["", "", "", ""])
+    if can.contains("companies") {
+        page(mut pages, served, "company", "/account/company", "A business account, its people and terms", ["me.company", "companies.apply", "me.select_company", "me.add_member", "", ""], ["waiting for approval", "more than one company", "", ""], ["", "", "", ""])
+    }
+    if can.contains("quotes") {
+        page(mut pages, served, "quote", "/quotes/{id}", "Read and accept a quote", ["quotes.get", "quotes.accept", "quotes.decline", "", "", ""], ["waiting", "offered", "expired", ""], ["", "", "", ""])
+    }
+    if can.contains("content") {
+        page(mut pages, served, "content", "/pages/{handle}", "Show the shop's own pages and policies", ["pages.get", "menus.get", "redirects.resolve", "", "", ""], ["not found", "", "", ""], ["The body is Markdown", "", "", ""])
+    }
+    let steps: Vec<BlueprintStep> = []
+    let handle: str = if facts.products.len() > 0u64 { facts.products[0u64].handle.clone() } else { "<handle>" }
+    step(mut steps, served, "products.get", "See variants and prices of $handle", "")
+    match facts.configured {
+        .Some(done) => step(mut steps, served, "products.configure", "Price the choices", "{\"variant\":\"${done.sku}\",\"answers\":${done.answers}} (product ${done.handle})"),
+        .None => (),
+    }
+    let plain: str = plain_sku(facts)
+    let first: str = match facts.configured {
+        .Some(done) if plain == "<sku>" => "{\"sku\":\"${done.sku}\",\"quantity\":1,\"answers\":${done.answers}}",
+        _ => "{\"sku\":\"$plain\",\"quantity\":1}",
+    }
+    step(mut steps, served, "carts.create", "Start a basket", "{\"lines\":[$first]}")
+    step(mut steps, served, "carts.update", "Email, address and delivery", "{\"email\":\"a@example.com\",\"shipping_option\":\"<code>\"}")
+    step(mut steps, served, "carts.checkout", "Place and pay", "{\"version\":1,\"payment_method\":\"<code>\",\"expected_total\":0}")
+    step(mut steps, served, "orders.get", "Show the order and what it still needs", "")
+    let flows: Vec<BlueprintFlow> = [BlueprintFlow { id: "buy", steps }]
+    let checks: Vec<str> = ["Every amount shown is a display string from the server", "Every refusal is shown with its message", "Usable at 390 px and by keyboard", "No console errors, no failed requests"]
+    Blueprint { store: facts.store.name.clone(), kind, capabilities: can, pages, flows, checks }
+}

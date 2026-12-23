@@ -14,6 +14,8 @@ pub struct FromRow {
     pub amount: Option<i64>,
     pub compare_at: Option<i64>,
     pub min_quantity: i64,
+    /// The lists it was worked out from: without one of them it gives no amount.
+    pub lists: Vec<str>,
 }
 
 /// A variant price row with what the stored price needs to know about its list.
@@ -48,9 +50,10 @@ pub fn in_book(book: str, list_id: str) -> bool {
     false
 }
 
-/// The rows of one product in one market and currency: the public book, and every company book
-/// whose lists price it. A book is cut only where a list open to it opens or closes, and
-/// neighbouring stretches with the same price are one row, so other companies' dates add nothing.
+/// The rows of one product in one market and currency: the public book, and what every company book
+/// pays differently. A book is cut only where a list open to it opens or closes, neighbouring
+/// stretches with the same price and lists are one row, and a company stretch with the public
+/// price has no row: the public one stands in.
 pub fn product_from(
     product: Priceable, sources: Vec<ListedSource>, configured: Option<Configured>, books: Vec<str>, market_id: str,
     now: i64, mut worked: Worked,
@@ -75,6 +78,8 @@ pub fn product_from(
     }
 
     let out: Vec<FromRow> = []
+    // The public book is written first, so `out[0..public]` is what the others are compared with.
+    let public: u64 = 0u64
     for book in all {
         let mine: Vec<ListedSource> = open_to(sources, book)
         let settings: Vec<ListedSource> = open_to(extras, book)
@@ -98,10 +103,15 @@ pub fn product_from(
                 FromPrice { status: kit.PriceStatus.Unpriced, amount: .None, compare_at: .None, min_quantity: 1 }
             }
             let status: str = status_text(from.status)
+            if book != "" && is_public(out, public, at, status, from) { continue }
+            let used: Vec<str> = []
+            for s in mine { if open_at(s.window, at) && !used.contains(s.list_id) { used.push(s.list_id.clone()) } }
+            for s in settings { if open_at(s.window, at) && !used.contains(s.list_id) { used.push(s.list_id.clone()) } }
             if out.len() > first {
                 let last = out.len() - 1u64
                 if out[last].status == status && out[last].amount == from.amount
-                    && out[last].compare_at == from.compare_at && out[last].min_quantity == from.min_quantity {
+                    && out[last].compare_at == from.compare_at && out[last].min_quantity == from.min_quantity
+                    && out[last].ends_us == starts && same(out[last].lists, used) {
                     out[last].ends_us = ends
                     continue
                 }
@@ -117,10 +127,29 @@ pub fn product_from(
                 amount: from.amount,
                 compare_at: from.compare_at,
                 min_quantity: from.min_quantity,
+                lists: used,
             })
         }
+        if book == "" { public = out.len() }
     }
     out
+}
+
+/// Whether the public book has this price at `at`.
+priv fn is_public(rows: Vec<FromRow>, public: u64, at: i64, status: str, from: FromPrice) -> bool {
+    for i in 0u64..public {
+        if rows[i].starts_us is .Some(s) && at < s { continue }
+        if rows[i].ends_us is .Some(e) && at >= e { continue }
+        return rows[i].status == status && rows[i].amount == from.amount
+            && rows[i].compare_at == from.compare_at && rows[i].min_quantity == from.min_quantity
+    }
+    false
+}
+
+priv fn same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a { if !b.contains(x) { return false } }
+    true
 }
 
 priv fn copy_of(s: ListedSource) -> ListedSource {

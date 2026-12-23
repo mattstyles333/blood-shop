@@ -54,6 +54,17 @@ const ADMIN = ["settings", "storefronts", "markets", "attributes", "products", "
   "locations", "stock", "movements", "shipping_zones", "tax_rates", "discounts", "discounts/ten/codes", "pages", "menus",
   "redirects", "reviews", "webhooks", "companies", "customers", "events", "configurators", "translations"].map((p) => `/v1/admin/${p}`);
 
+const address = { first_name: "A", last_name: "B", company: "C", line1: "1 Road", line2: "x", city: "London", postcode: "SW1A 1AA", country: "GB", phone: "1" };
+const line = { sku: "FRAME-1", quantity: 1, answers: { use: "far" }, reference: "r" };
+
+// The shopper's writes, against a cart made by the first of them: `:cart` and `:line` are its ids.
+const CART_WRITES = [
+  ["POST", "/v1/carts", { market: "uk", currency: "GBP", locale: "en-GB", lines: [line], link_code: "SAVE10" }],
+  ["POST", "/v1/carts/:cart/lines", { lines: [line] }],
+  ["PATCH", "/v1/carts/:cart/lines/:line", { quantity: 2, answers: { use: "far" }, reference: "r" }],
+  ["PATCH", "/v1/carts/:cart", { market: "uk", currency: "EUR", locale: "fr", email: "a@example.com", phone: "1", first_name: "A", last_name: "B", shipping_address: address, billing_address: address, shipping_option: "std", po_number: "1", note: "n", marketing_consent: true, use_credit: false, discount_codes: ["SAVE10"] }],
+];
+
 /** Every place in a body: each leaf and each object or list. */
 function* places(value, path = []) {
   if (path.length) yield [path, value];
@@ -74,9 +85,10 @@ export async function deep(base, { PK, SK }, only) {
   const failures = new Map();
   let writes = 0;
   let accepted = 0;
-  const ask = async (method, path, key, body) => {
+  let cart = null;
+  const ask = async (method, path, key, body, token) => {
     try {
-      const res = await fetch(new URL(path, base), { method, body, signal: AbortSignal.timeout(20000), headers: { Authorization: `Bearer ${key}`, ...(body ? { "Content-Type": "application/json" } : {}) } });
+      const res = await fetch(new URL(path, base), { method, body, signal: AbortSignal.timeout(20000), headers: { Authorization: `Bearer ${key}`, ...(token ? { "Cart-Token": token } : {}), ...(body ? { "Content-Type": "application/json" } : {}) } });
       return { status: res.status, text: await res.text() };
     } catch (error) {
       return { status: 0, text: String(error.cause ?? error) };
@@ -104,12 +116,26 @@ export async function deep(base, { PK, SK }, only) {
         if (path === "/v1/admin/price_problems" && res.status === 200 && JSON.parse(res.text).data.length) fail(`${after} -> prices cannot be worked out`, res);
       }));
     }
+    await readCart(after);
     const configure = await ask("POST", "/v1/products/aviator/configure", PK, JSON.stringify({ market: "uk", variant: "FRAME-1", quantity: 1, answers: { use: "far" } }));
     if (configure.status === 0 || configure.status >= 500) fail(`${after} -> configure`, configure);
   };
-  const send = async (method, path, key, body, what) => {
+  const makeCart = async () => {
+    const res = await ask("POST", "/v1/carts", PK, JSON.stringify({ market: "uk", lines: [line] }));
+    if (res.status >= 300) return console.log(`no cart: ${res.status} ${res.text.slice(0, 250)}`);
+    const made = JSON.parse(res.text);
+    cart = { id: made.cart.id, token: made.token, line: made.cart.lines[0].id };
+  };
+  const readCart = async (after) => {
+    if (!cart) return;
+    for (const path of [`/v1/carts/${cart.id}`, `/v1/carts/${cart.id}?include=pricing`, "/v1/countries?locale=fr"]) {
+      const res = await ask("GET", path, PK, undefined, cart.token);
+      if (res.status === 0 || res.status >= 500) fail(`${after} -> GET ${path.replace(cart.id, ":cart")}`, res);
+    }
+  };
+  const send = async (method, path, key, body, what, token) => {
     writes++;
-    const res = await ask(method, path, key, body);
+    const res = await ask(method, path, key, body, token);
     if (res.status === 0 || res.status >= 500) fail(what, res);
     return res;
   };
@@ -118,6 +144,7 @@ export async function deep(base, { PK, SK }, only) {
     const res = await send(method, path, who ? PK : SK, JSON.stringify(body), `${method} ${path} as seeded`);
     if (res.status >= 300) console.log(`seed refused: ${method} ${path} ${res.status} ${res.text.slice(0, 250)}`);
   }
+  await makeCart();
   await readAll("seeded");
 
   for (const [method, path, body, who] of WRITES) {
@@ -155,6 +182,31 @@ export async function deep(base, { PK, SK }, only) {
       }
     }
     await restore();
+    console.log(`${path}: ${writes} writes, ${accepted} accepted, ${failures.size} kinds of failure`);
+  }
+  for (const [method, path, body] of CART_WRITES) {
+    if (only && !path.includes(only)) continue;
+    await makeCart();
+    if (!cart) break;
+    const target = () => path.replace(":cart", cart.id).replace(":line", cart.line);
+    for (const [at, value] of places(body)) {
+      const texts = typeof value === "number" ? [...NUMBERS, ...SHAPES.slice(0, 2)]
+        : typeof value === "string" ? [...STRINGS, "null"]
+        : SHAPES;
+      for (const text of texts) {
+        const what = `${method} ${path} ${at.join(".")} = ${text.slice(0, 40)}`;
+        const res = await send(method, target(), PK, withText(body, at, text), what, cart.token);
+        if (res.status < 300) {
+          accepted++;
+          await readCart(what);
+          // What was accepted stays on the cart, so the next value goes onto a new one.
+          await makeCart();
+        }
+      }
+    }
+    const twice = JSON.stringify(body).replace(/^\{"([^"]+)":/, (all, name) => `{"${name}":null,${all.slice(1)}`);
+    await send(method, target(), PK, twice, `${method} ${path} name twice`, cart.token);
+    await readCart(`${method} ${path} name twice`);
     console.log(`${path}: ${writes} writes, ${accepted} accepted, ${failures.size} kinds of failure`);
   }
   console.log(`deep: ${writes} writes, ${accepted} accepted, ${failures.size} failures`);

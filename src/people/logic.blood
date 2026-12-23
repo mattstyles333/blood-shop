@@ -47,7 +47,7 @@ pub fn usable_email(email: str) -> bool {
     ats == 1u64 && at > 0u64 && at + 1u64 < bytes.len
 }
 
-priv fn base_of(origin: str) -> str {
+pub fn base_of(origin: str) -> str {
     let bytes: [u8] = origin
     let end = bytes.len
     if end > 0u64 && bytes[end - 1u64] == '/' { end -= 1u64 }
@@ -120,10 +120,34 @@ priv fn has_signin(url: str) -> bool {
     in_query && at_name && fits && matched == wanted.len
 }
 
+/// What a refused `return_url` is told.
+pub const RETURN_URL_REFUSED: str = "Use a page of this storefront, one of its `urls` (a secret key sets them: PUT /v1/admin/storefronts/{code}); while payments are not live, http://localhost, http://127.0.0.1 and http://[::1] work too, on any port. At most 500 characters, no spaces, no signin parameter."
+
+/// `http://localhost`, `http://127.0.0.1` or `http://[::1]`, any port, and nothing that only starts
+/// like one (`http://localhost.example`, `http://localhost:1@example`).
+priv fn loopback(url: str) -> bool {
+    for host in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
+        if !url.starts_with(host) { continue }
+        let b: [u8] = url
+        let text: [u8] = host
+        let i: u64 = text.len
+        if i < b.len && b[i] == ':' {
+            i += 1u64
+            let from: u64 = i
+            while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1u64 }
+            if i == from { return false }
+        }
+        return i == b.len || b[i] == '/' || b[i] == '?' || b[i] == '#'
+    }
+    false
+}
+
 /// The return address a link may go to: on one of the storefront's `urls`, at most 500 bytes,
-/// without space, control character or a `signin` parameter of its own.
-pub fn return_url_ok(url: str, origins: Vec<str>) -> bool {
+/// without space, control character or a `signin` parameter of its own. `local` (payments not
+/// live) takes a loopback address too, so that a shop front can be built before it has one.
+pub fn return_url_ok(url: str, origins: Vec<str>, local: bool = false) -> bool {
     if url.len() > 500u64 || !one_word(url) || has_signin(url) { return false }
+    if local && loopback(url) { return true }
     for origin in origins {
         let base = base_of(origin)
         if base.len() > 0u64 && (url == base || url.starts_with("$base/") || url.starts_with("$base?")) { return true }

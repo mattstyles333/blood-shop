@@ -1,0 +1,40 @@
+/// A quote's view, from its row and its cart's view. Pure.
+namespace quote
+
+fn state_of(status: str) -> cart.types.QuoteState {
+    match status {
+        "offered" => cart.types.QuoteState.Offered,
+        "accepted" => cart.types.QuoteState.Accepted,
+        "declined" => cart.types.QuoteState.Declined,
+        "expired" => cart.types.QuoteState.Expired,
+        _ => cart.types.QuoteState.Requested,
+    }
+}
+
+priv fn only(code: str, message: str, operation: str) -> Vec<engine.Next> {
+    [engine.Next { code: code.clone(), message: message.clone(), field: .None, line_id: .None, operation: operation.clone() }]
+}
+
+/// The blocker of a quote whose order waits for payment.
+pub fn awaiting_payment() -> Vec<engine.Next> {
+    only("payment_pending", "The order of this quote waits for its payment.", "orders.pay")
+}
+
+/// What stands between a quote and its acceptance: of an offer, what the goods' own blockers say.
+pub fn blockers_of(status: str, of_cart: Vec<engine.Next>) -> Vec<engine.Next> {
+    match status {
+        "requested" => only("quote_requested", "The shop has not made its offer yet.", "quotes.get"),
+        "declined" => only("quote_declined", "This quote was declined.", "carts.create"),
+        "expired" => only("quote_expired", "This offer has expired.", "carts.create"),
+        "accepted" => [],
+        _ => {
+            let out: Vec<engine.Next> = []
+            for b in of_cart {
+                let n: engine.Next = b.clone()
+                if n.operation == "carts.update" { n.operation = "quotes.update" }
+                out.push(move n)
+            }
+            out
+        },
+    }
+}

@@ -1,0 +1,230 @@
+/// What the guide knows about one shop: read from the replies of the operations a shop front
+/// itself calls, so it shows nothing the key may not see. A field missing from a reply keeps its
+/// default.
+namespace agent
+
+/// One operation the server serves.
+pub struct Served {
+    pub id: str,
+    pub method: str,
+    pub path: str,
+}
+
+@derive(std.Json)
+pub struct FactStore {
+    pub name: str = "",
+    pub storefront: FactFront = FactFront {},
+    pub policies: Vec<FactPolicy> = [],
+    pub markets: Vec<FactMarket> = [],
+    pub locales: Vec<FactLocale> = [],
+    pub payment_methods: Vec<FactMethod> = [],
+}
+
+@derive(std.Json)
+pub struct FactFront {
+    pub code: str = "main",
+    pub kind: str = "both",
+}
+
+@derive(std.Json)
+pub struct FactPolicy {
+    pub title: str = "",
+    pub url: str = "",
+}
+
+@derive(std.Json)
+pub struct FactMarket {
+    pub code: str = "",
+    pub currency: str = "",
+    pub currencies: Vec<str> = [],
+    pub countries: Vec<str> = [],
+    pub tax_inclusive: bool = true,
+    pub price_access: str = "public",
+    pub is_default: bool = false,
+}
+
+@derive(std.Json)
+pub struct FactMethod {
+    pub code: str = "",
+}
+
+@derive(std.Json)
+pub struct FactLocale {
+    pub locale: str = "",
+}
+
+@derive(std.Json)
+pub struct FactMoney {
+    pub amount: i64 = 0,
+    pub display: str = "",
+}
+
+@derive(std.Json)
+pub struct FactPrice {
+    pub status: str = "",
+    pub unit: Option<FactMoney> = .None,
+}
+
+@derive(std.Json)
+pub struct FactProducts {
+    pub data: Vec<FactCard> = [],
+    pub page: FactPage = FactPage {},
+}
+
+@derive(std.Json)
+pub struct FactPage {
+    pub total: Option<i64> = .None,
+}
+
+@derive(std.Json)
+pub struct FactCard {
+    pub handle: str = "",
+    pub title: str = "",
+    pub kind: str = "",
+    pub configurable: bool = false,
+    pub requires_configuration: bool = false,
+    pub price: FactPrice = FactPrice {},
+}
+
+@derive(std.Json)
+pub struct FactProduct {
+    pub handle: str = "",
+    pub title: str = "",
+    pub variants: Vec<FactVariant> = [],
+    pub intake_required: bool = false,
+}
+
+@derive(std.Json)
+pub struct FactVariant {
+    pub sku: str = "",
+    pub price: FactPrice = FactPrice {},
+}
+
+@derive(std.Json)
+pub struct FactCollections {
+    pub data: Vec<FactCollection> = [],
+}
+
+@derive(std.Json)
+pub struct FactCollection {
+    pub handle: str = "",
+    pub product_count: i64 = 0,
+}
+
+/// A configurator as a shopper's key reads it.
+@derive(std.Json)
+pub struct FactDoc {
+    pub steps: Vec<FactStep> = [],
+}
+
+@derive(std.Json)
+pub struct FactStep {
+    pub id: str = "",
+    pub kind: str = "",
+    pub required: bool = false,
+    pub may_defer: bool = false,
+    pub available: bool = true,
+    pub options: Vec<FactOption> = [],
+    pub fields: Vec<FactField> = [],
+}
+
+@derive(std.Json)
+pub struct FactOption {
+    pub id: str = "",
+    pub available: bool = true,
+}
+
+@derive(std.Json)
+pub struct FactField {
+    pub id: str = "",
+    pub kind: str = "",
+    pub required: bool = false,
+    pub min: std.json.Value = std.json.Value.Null,
+    pub options: Vec<FactOption> = [],
+}
+
+@derive(std.Json)
+pub struct FactConfiguration {
+    pub complete: bool = false,
+    pub valid: bool = false,
+    pub status: str = "",
+    pub visible_steps: Vec<str> = [],
+    pub line_total: Option<FactMoney> = .None,
+}
+
+/// One configured product with answers the server was asked about.
+pub struct FactConfigured {
+    pub handle: str,
+    pub sku: str,
+    /// The `answers` object as JSON.
+    pub answers: str,
+    pub result: FactConfiguration,
+}
+
+/// Everything read about one shop.
+pub struct Facts {
+    pub store: FactStore,
+    pub products: Vec<FactCard> = [],
+    pub total: Option<i64> = .None,
+    pub collections: Vec<FactCollection> = [],
+    /// A product bought without choices, with its first SKU.
+    pub plain: Option<FactProduct> = .None,
+    pub configured: Option<FactConfigured> = .None,
+    /// Handles of pages the shop wrote.
+    pub pages: Vec<str> = [],
+}
+
+/// A first guess at an answer of one step; `.None` when nothing can be guessed (a file that may
+/// not wait).
+pub fn guess(step: FactStep) -> Option<str> {
+    match step.kind {
+        "choice" | "multi_choice" => {
+            for option in step.options {
+                if !option.available { continue }
+                let one: str = std.json.encode(option.id)
+                return .Some(if step.kind == "choice" { one } else { "[$one]" })
+            }
+            .None
+        },
+        "text" => .Some("\"Example\""),
+        "file" => if step.may_defer { .Some("{\"defer\":true}") } else { .None },
+        "form" => {
+            let out: str = ""
+            for field in step.fields {
+                if !field.required { continue }
+                let value: str = if field.kind == "choice" {
+                    if field.options.len() > 0u64 { std.json.encode(field.options[0u64].id) } else { "\"\"" }
+                } else if field.kind == "text" {
+                    "\"Example\""
+                } else if field.id.ends_with("sphere") {
+                    "-1"
+                } else if field.id.ends_with("pd") {
+                    "63"
+                } else {
+                    match field.min {
+                        std.json.Value.Null => "1",
+                        _ => std.json.encode(field.min),
+                    }
+                }
+                if out.len() > 0u64 { out.push(",") }
+                out.push("${std.json.encode(field.id)}:$value")
+            }
+            .Some("{$out}")
+        },
+        _ => .None,
+    }
+}
+
+/// The answers object for the required steps that are asked: `visible` is empty before the server
+/// has said which are.
+pub fn answers_for(doc: FactDoc, visible: Vec<str>) -> str {
+    let out: str = ""
+    for step in doc.steps {
+        if !step.required || !step.available { continue }
+        if visible.len() > 0u64 && !visible.contains(step.id) { continue }
+        let .Some(value) = guess(step) else { continue }
+        if out.len() > 0u64 { out.push(",") }
+        out.push("${std.json.encode(step.id)}:$value")
+    }
+    "{$out}"
+}

@@ -1,0 +1,302 @@
+/// The order view (contract section 19), from rows to `cart.types.Order`. Nothing is priced again:
+/// every amount is what was sold, or what the ledger says.
+namespace order
+
+/// The order's own row. Times are already written in the shop's zone.
+@derive(sql.Row)
+pub struct HeadRow {
+    pub id: str,
+    pub number: Option<str>,
+    pub status: str,
+    pub cancel_reason: Option<str>,
+    pub payment_status: str,
+    pub fulfilment_status: str,
+    pub held: bool,
+    pub created_at: str,
+    pub placed_at: Option<str>,
+    pub payment_due_at: Option<str>,
+    pub terms_due_at: Option<str>,
+    pub completed_at: Option<str>,
+    pub cancelled_at: Option<str>,
+    pub market_code: str,
+    pub currency: str,
+    pub locale: str,
+    pub email: str,
+    pub phone: Option<str>,
+    pub customer_id: Option<str>,
+    pub company_id: Option<str>,
+    pub company_name: Option<str>,
+    pub po_number: Option<str>,
+    pub note: Option<str>,
+    pub shipping_address: Option<str>,
+    pub billing_address: Option<str>,
+    pub shipping_rate: Option<str>,
+    pub discounts: str,
+    pub taxes: str,
+    pub tax_inclusive: bool,
+    pub tax_exempt: bool,
+    pub tax_estimated: bool,
+    pub duties_unpaid: bool,
+    pub total_is_partial: bool,
+    pub subtotal: i64,
+    pub discount_total: i64,
+    pub shipping_total: i64,
+    pub tax_total: i64,
+    pub total: i64,
+    pub refunded_total: i64,
+}
+
+/// What checkout read for the shopper and the line's own columns cannot say: `order_line.shown`.
+@derive(std.Json)
+pub struct Shown {
+    pub title: str,
+    pub variant_title: Option<str> = .None,
+    pub product_title: Option<str> = .None,
+    pub options: Vec<cart.types.LineOption> = [],
+    pub image: Option<cart.types.Media> = .None,
+    pub url: Option<str> = .None,
+}
+
+/// A line as sold.
+pub struct SoldLine {
+    pub id: str,
+    pub sku: Option<str>,
+    pub variant: Option<str>,
+    pub handle: Option<str>,
+    pub shown: Shown,
+    pub quantity: i64,
+    pub unit: Option<i64>,
+    pub line_charge: i64,
+    pub discount: i64,
+    pub total: i64,
+    pub configuration: Option<cart.types.Configuration>,
+    pub reference: Option<str>,
+    pub shipped: i64,
+    pub returned: i64,
+}
+
+/// Who reads.
+pub struct Reader {
+    /// The market shows amounts to this caller.
+    pub sees: bool,
+    /// The store credit the order's signed-in owner has in its currency; none for anyone else,
+    /// the holder of the order token included.
+    pub credit_balance: Option<i64>,
+}
+
+/// What the ledger and the payments say.
+pub struct Ledger {
+    /// charges - credit notes - payments + refunds in the order's currency.
+    pub owed: i64,
+    /// Store credit spent on the order.
+    pub credit_applied: i64,
+}
+
+/// What is owed now: never below 0, as a shop that owes is not something to pay.
+pub fn due_now(owed: i64) -> i64 { if owed > 0 { owed } else { 0 } }
+
+priv struct Ink {
+    hidden: bool,
+    currency: str,
+    locale: str,
+}
+
+priv fn Ink.of(ink: Ink, amount: i64) -> Option<cart.types.Money> {
+    if ink.hidden { .None } else { .Some(kit.money(amount, ink.currency, ink.locale)) }
+}
+
+priv fn Ink.some(ink: Ink, amount: i64) -> Option<cart.types.Money> {
+    if amount == 0 { .None } else { ink.of(amount) }
+}
+
+pub fn order_status(text: str) -> cart.types.OrderStatus {
+    match text {
+        "pending_payment" => cart.types.OrderStatus.PendingPayment,
+        "awaiting_confirmation" => cart.types.OrderStatus.AwaitingConfirmation,
+        "completed" => cart.types.OrderStatus.Completed,
+        "cancelled" => cart.types.OrderStatus.Cancelled,
+        _ => cart.types.OrderStatus.Confirmed,
+    }
+}
+
+priv fn payment_status(text: str) -> cart.types.OrderPaymentStatus {
+    match text {
+        "paid" => cart.types.OrderPaymentStatus.Paid,
+        "on_account" => cart.types.OrderPaymentStatus.OnAccount,
+        "part_refunded" => cart.types.OrderPaymentStatus.PartRefunded,
+        "refunded" => cart.types.OrderPaymentStatus.Refunded,
+        _ => cart.types.OrderPaymentStatus.Unpaid,
+    }
+}
+
+priv fn fulfilment_status(text: str) -> cart.types.FulfilmentStatus {
+    match text {
+        "in_progress" => cart.types.FulfilmentStatus.InProgress,
+        "part_shipped" => cart.types.FulfilmentStatus.PartShipped,
+        "shipped" => cart.types.FulfilmentStatus.Shipped,
+        "delivered" => cart.types.FulfilmentStatus.Delivered,
+        "returned" => cart.types.FulfilmentStatus.Returned,
+        _ => cart.types.FulfilmentStatus.Unfulfilled,
+    }
+}
+
+priv fn cancel_reason(text: Option<str>) -> Option<cart.types.CancelReason> {
+    let .Some(found) = text else { return .None }
+    match found {
+        "expired" => .Some(cart.types.CancelReason.Expired),
+        "shopper" => .Some(cart.types.CancelReason.Shopper),
+        "staff" => .Some(cart.types.CancelReason.Staff),
+        "reopened" => .Some(cart.types.CancelReason.Reopened),
+        _ => .None,
+    }
+}
+
+priv fn unpriced_discounts(all: Vec<cart.types.Discount>) -> Vec<cart.types.Discount> {
+    let out: Vec<cart.types.Discount> = []
+    for d in all {
+        let bare: cart.types.Discount = d.clone()
+        bare.amount = .None
+        bare.min_subtotal = .None
+        bare.missing = .None
+        bare.kept = .None
+        out.push(move bare)
+    }
+    out
+}
+
+priv fn unpriced_taxes(all: Vec<cart.types.Tax>) -> Vec<cart.types.Tax> {
+    let out: Vec<cart.types.Tax> = []
+    for t in all {
+        let bare: cart.types.Tax = t.clone()
+        bare.amount = .None
+        out.push(move bare)
+    }
+    out
+}
+
+priv fn line_view(ink: Ink, l: SoldLine) -> cart.types.Line {
+    let unit: Option<cart.types.Money> = match l.unit { .Some(u) => ink.of(u), .None => .None }
+    // Goods, before discount and before any tax added on top, which `total` may carry.
+    let subtotal: Option<cart.types.Money> = match l.unit {
+        .Some(u) => try { ink.of(engine.line_goods(u, l.line_charge, l.quantity)?) } catch { _ => .None },
+        .None => .None,
+    }
+    let product: Option<cart.types.ProductRef> = match l.handle {
+        .Some(handle) => .Some(cart.types.ProductRef { handle: handle.clone(), title: (l.shown.product_title ?? l.shown.title).clone() }),
+        .None => .None,
+    }
+    let configuration: Option<cart.types.Configuration> = match l.configuration {
+        .Some(c) => if ink.hidden { .Some(cart.unpriced_form(c.clone())) } else { .Some(c.clone()) },
+        .None => .None,
+    }
+    cart.types.Line {
+        id: l.id.clone(),
+        sku: l.sku.clone(),
+        variant: l.variant.clone(),
+        product,
+        title: l.shown.title.clone(),
+        variant_title: l.shown.variant_title.clone(),
+        options: l.shown.options.clone(),
+        image: l.shown.image.clone(),
+        quantity: l.quantity,
+        unit,
+        total: ink.of(l.total),
+        subtotal,
+        discount: if l.discount > 0 { ink.of(l.discount) } else { .None },
+        configuration,
+        reference: l.reference.clone(),
+        url: l.shown.url.clone(),
+        shipped: .Some(l.shipped),
+        returned: .Some(l.returned),
+    }
+}
+
+/// What the other tables hold of an order, read as they are shown.
+pub struct Parts {
+    pub lines: Vec<SoldLine>,
+    pub shipping_address: Option<cart.types.Address>,
+    pub billing_address: Option<cart.types.Address>,
+    pub shipping_option: Option<cart.types.ChosenShipping>,
+    pub discounts: Vec<cart.types.Discount>,
+    pub taxes: Vec<cart.types.Tax>,
+}
+
+/// Everything but what hangs off the order (refunds, shipments, returns, intakes, needs and the
+/// payment), which the caller sets.
+pub fn order_view(h: HeadRow, parts: Parts, sums: Ledger, who: Reader) -> cart.types.Order {
+    let ink = Ink { hidden: !who.sees, currency: h.currency.clone(), locale: h.locale.clone() }
+    let lines: Vec<cart.types.Line> = []
+    for l in parts.lines { lines.push(line_view(ink, l)) }
+    let due = due_now(sums.owed)
+    let credit: Option<cart.types.OrderCredit> = match who.credit_balance {
+        .Some(balance) => {
+            let held: i64 = if balance > 0 { balance } else { 0 }
+            let more: i64 = if held < due { held } else { due }
+            .Some(cart.types.OrderCredit {
+                available: ink.of(held),
+                applied: ink.of(sums.credit_applied),
+                due_with_credit: ink.of(due - more),
+            })
+        },
+        .None => .None,
+    }
+    let company: Option<cart.types.CompanyRef> = match h.company_id {
+        .Some(id) => .Some(cart.types.CompanyRef { id: id.clone(), name: (h.company_name ?? "").clone() }),
+        .None => .None,
+    }
+    cart.types.Order {
+        id: h.id.clone(),
+        number: h.number.clone(),
+        status: order_status(h.status),
+        cancel_reason: cancel_reason(h.cancel_reason.clone()),
+        payment_status: payment_status(h.payment_status),
+        fulfilment_status: fulfilment_status(h.fulfilment_status),
+        being_checked: h.held,
+        created_at: h.created_at.clone(),
+        placed_at: h.placed_at.clone(),
+        payment_due_at: h.payment_due_at.clone(),
+        terms_due_at: h.terms_due_at.clone(),
+        completed_at: h.completed_at.clone(),
+        cancelled_at: h.cancelled_at.clone(),
+        market: h.market_code.clone(),
+        currency: h.currency.clone(),
+        locale: h.locale.clone(),
+        email: h.email.clone(),
+        phone: h.phone.clone(),
+        company,
+        po_number: h.po_number.clone(),
+        note: h.note.clone(),
+        shipping_address: parts.shipping_address.clone(),
+        billing_address: parts.billing_address.clone(),
+        shipping_option: parts.shipping_option.clone(),
+        lines,
+        totals: cart.types.Totals {
+            subtotal: ink.of(h.subtotal),
+            discount: ink.some(h.discount_total),
+            shipping: ink.of(h.shipping_total),
+            tax: ink.of(h.tax_total),
+            total: ink.of(h.total),
+            due: ink.of(due),
+        },
+        tax_included: h.tax_inclusive,
+        prices_hidden: ink.hidden,
+        taxes: if ink.hidden { unpriced_taxes(parts.taxes.clone()) } else { parts.taxes.clone() },
+        tax_estimated: h.tax_estimated,
+        tax_exempt: h.tax_exempt,
+        total_is_partial: h.total_is_partial,
+        duties_unpaid: h.duties_unpaid,
+        discounts: if ink.hidden { unpriced_discounts(parts.discounts.clone()) } else { parts.discounts.clone() },
+        credit,
+        refunded: ink.some(h.refunded_total),
+    }
+}
+
+/// One refund, in the currency it was paid back in.
+pub fn refund_view(amount: i64, currency: str, locale: str, to_credit: bool, done: bool, created_at: str, sees: bool) -> cart.types.Refund {
+    cart.types.Refund {
+        amount: if sees { .Some(kit.money(amount, currency, locale)) } else { .None },
+        to: if to_credit { cart.types.RefundTarget.StoreCredit } else { cart.types.RefundTarget.Original },
+        status: if done { cart.types.RefundStatus.Done } else { cart.types.RefundStatus.Pending },
+        created_at: created_at.clone(),
+    }
+}

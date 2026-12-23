@@ -1,0 +1,382 @@
+/// What happens to an order after it is placed, on a shopper's word or the runner's: paying again,
+/// cancelling, taking the cart back and expiry. Each asks the provider only between transactions.
+namespace order
+
+/// What `orders.pay` sends.
+pub struct Pay {
+    pub order_id: str,
+    pub payment_method: Option<cart.types.PaymentCode> = .None,
+    pub return_url: Option<str> = .None,
+    pub use_credit: bool = false,
+    pub expected_due: Option<i64> = .None,
+    pub test_outcome: Option<str> = .None,
+}
+
+@derive(sql.Row)
+priv struct Whose {
+    cart_id: str,
+    customer_id: Option<str>,
+    company_id: Option<str>,
+    currency: str,
+    status: str,
+    held: bool,
+}
+
+/// The order, for whoever `kit.need_open` lets in.
+priv fn opened(store: str, id: str) -> Whose needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try {
+        sql"select cart_id, customer_id, company_id, currency, status, hold is not null as held
+            from orders where store_id = $store and id = $id".query_opt<Whose>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(o) = found else { fail kit.not_found() }
+    kit.need_open(kit.Holder.Order, .Some(id.clone()), o.customer_id.clone(), o.company_id.clone())?
+    if o.company_id is .Some(company) && kit.Ctx.caller().company is .Some(m) && m.company_id == company && m.role is kit.Role.Viewer {
+        fail kit.refuse("forbidden", "A viewer of the company cannot change its orders.")
+    }
+    o
+}
+
+/// Closes the live payment at its provider. The ID of what was live, "" when nothing was. The
+/// caller then asks `payment.settled` under the order's lock.
+priv fn close_live(store: str, order: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let live = try { live_payment(store, order)? } catch { e => fail kit.db_error(e) }
+    let .Some(id) = live else { return "" }
+    let _ = payment.with_payment<str>(store, payment.Want.Close,
+        { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone() })) },
+        { tx, verdict => after_step(tx, store, verdict) })?
+    id.clone()
+}
+
+priv fn being_paid() -> http.Answered {
+    kit.refuse("payment_in_progress", "A payment is still being checked: read the order again in a few seconds.")
+}
+
+/// `orders.pay`: another attempt or another way of paying, for an order that waits for money.
+pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let outcome = outcome_named(ask.test_outcome.clone())?
+    let order: str = ask.order_id.clone()
+    let made = kit.replay()
+    let o = opened(store, order)?
+    if made is .Some(_) {
+        resume(store, order, ask.payment_method, outcome, ask.return_url.clone())?
+        return order_reply(order)?
+    }
+    let way: cart.types.PaymentCode = ask.payment_method ?? cart.types.PaymentCode.Card
+    let settings = payment.Desk.settings()
+    let on_account = way is cart.types.PaymentCode.Invoice
+    let offered: bool = payment.online_methods(settings, "en").len() > 0u64
+    if !on_account && !(way is cart.types.PaymentCode.Card && offered) {
+        fail kit.invalid([kit.field_error("payment_method", "not_offered", "This way of paying is not offered for this order.")])
+    }
+    if on_account && o.company_id is .None {
+        fail kit.invalid([kit.field_error("payment_method", "not_offered", "Only a company orders on account.")])
+    }
+    pay_check(store, ask)?
+    let closed = close_live(store, order)?
+    if on_account {
+        kit.tx { tx => pay_on_account(tx, store, order, o.company_id ?? "") }?
+    } else {
+        let done = payment.with_payment<str>(store, payment.Want.Create,
+            { tx => pay_step(tx, store, ask, closed, outcome) },
+            { tx, verdict => after_step(tx, store, verdict) })?
+        if done is .Busy { fail being_paid() }
+    }
+    order_reply(order)?
+}
+
+/// Refuses before the open payment is closed. No `kit.tx`: its row locks would count as a write
+/// and keep the Idempotency-Key of a refused request.
+priv fn pay_check(store: str, ask: Pay) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let o = lock_rows(store, ask.order_id)?
+        if o.status != "pending_payment" || o.hold != .None { fail kit.refuse("invalid_state", "This order cannot be paid.") }
+        let _ = before_close_pay(store, ask.order_id, ask.use_credit, ask.expected_due)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        engine.BadMoneyInput {} => fail kit.refuse("invalid_input", "The sums of this order cannot be worked out."),
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<payment.TestOutcome>) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let order: str = ask.order_id.clone()
+            let _ = lock_rows(store, order)?
+            if !payment.settled(store, order)? { fail being_paid() }
+            let _ = flow_pay(store, order, closed, ask.use_credit, ask.expected_due)?
+            if !payment.settled(store, order)? && live_payment(store, order)? is .None { fail being_paid() }
+            kit.Ctx.made(order)
+            match live_payment(store, order)? {
+                .Some(id) => .Ok(payment.Step.Call(payment.Go {
+                    id, method: .Some(cart.types.PaymentCode.Card), test_outcome: outcome, return_url: ask.return_url.clone(),
+                })),
+                .None => .Ok(payment.Step.Stop(order)),
+            }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            engine.BadMoneyInput {} => .Err(kit.refuse("invalid_input", "The sums of this order cannot be worked out.")),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+priv fn pay_on_account(tx: u64, store: str, order: str, company_id: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let _ = lock_rows(store, order)?
+            if !payment.settled(store, order)? { fail being_paid() }
+            let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
+            let terms = company.check_terms_to_pay(locked, order)?
+            give_number(store, order)?
+            let _ = sql"update orders set status = 'confirmed', payment_due_at = null,
+                terms_due_at = now() + make_interval(days => ${terms.days}::int) where store_id = $store and id = $order".exec()?
+            place_order(store, order)?
+            after_ledger(store, order)?
+            kit.Ctx.made(order)
+            .Ok(())
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// `orders.cancel`, by the shopper.
+pub fn cancel(order: str, choice: str) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let made = kit.replay()
+    let _ = opened(store, order)?
+    if made is .None {
+        let seen = cancel_check(store, order, choice)?
+        let closed = close_live(store, order)?
+        kit.tx { tx => cancel_step(tx, store, order, closed, choice, seen) }?
+    }
+    send_refunds(store, order)?
+    order_reply(order)?
+}
+
+/// Refuses before the open payment is closed, as `pay_check` does. Answers the payments that
+/// were paid when the cancel was asked: money that arrives after that stops it.
+priv fn cancel_check(store: str, order: str, choice: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let _ = before_close_cancel(store, order, choice, "shopper")?
+        sql"select coalesce(string_agg(id, ','), '') from payment
+            where store_id = $store and order_id = $order and status = 'paid'".scalar<str>()?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn cancel_step(tx: u64, store: str, order: str, closed: str, choice: str, seen: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let _ = lock_rows(store, order)?
+            if !payment.settled(store, order)? { fail being_paid() }
+            let said = flow_cancel(store, order, closed, choice, "shopper", seen, "cancel-$order")?
+            if said == "unchanged" { fail being_paid() }
+            kit.emit("order.cancelled", "order", order, kit.empty_object())?
+            kit.Ctx.made(order)
+            .Ok(())
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            engine.BadMoneyInput {} => .Err(kit.refuse("invalid_input", "The sums of this order cannot be worked out.")),
+            engine.RefundTooLarge {} => .Err(kit.refuse("conflict", "More would be refunded than was taken.")),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+@derive(sql.Row)
+priv struct Unsent {
+    id: str,
+}
+
+/// Sends the refunds of an order that nobody has sent. One that does not go now is the runner's.
+priv fn send_refunds(store: str, order: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let ids = try {
+        sql"select id from refund where store_id = $store and order_id = $order and status = 'pending'
+            and sent_at is null and leased_until is null order by id".query_as<Unsent>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    for row in ids {
+        let id: str = row.id.clone()
+        try {
+            let _ = payment.with_refund<str>(store, payment.RefundWant.Send,
+                { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone() })) },
+                { tx, verdict => after_refund(tx, store, verdict) })?
+        } catch {
+            http.Answered { answer } => {},
+        }
+    }
+}
+
+priv fn after_refund(tx: u64, store: str, verdict: payment.RefundVerdict) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let refund: str = verdict.report.refund_id.clone()
+            let order = sql"select order_id from refund where store_id = $store and id = $refund".scalar<str>()?
+            match verdict.decision {
+                .Settle => { let _ = flow_settle(store, order, refund)? },
+                .Fail => { let _ = flow_fail(store, order, refund)? },
+                .Contradicts => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"refund_contradicts\",\"refund\":${std.json.encode(refund)}}"),
+                .NothingNew => {},
+                .AskAgain => {},
+            }
+            .Ok(order)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+@derive(sql.Row)
+priv struct Current {
+    id: str,
+    status: str,
+    placed: bool,
+    quoted: bool,
+}
+
+priv fn current_order(store: str, cart_id: str) -> Option<Current> needs { sql.Db } fails { sql.Error } {
+    sql"select id, status, placed_at is not null as placed, quote_id is not null as quoted from orders
+        where store_id = $store and cart_id = $cart_id order by created_at desc, id desc limit 1".query_opt<Current>()?
+}
+
+/// `carts.reopen`: ends the cart's unpaid order and gives the cart back.
+pub fn reopen(cart_id: str, order: str) -> cart.types.Reopened needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let made = kit.replay()
+    let _ = cart.open_cart(cart_id, true)?
+    let found = try { current_order(store, cart_id)? } catch { e => fail kit.db_error(e) }
+    // An answer that ends nothing is recorded too, or a request with a key is answered 500.
+    let .Some(o) = found else {
+        kit.Ctx.made(cart_id)
+        return reopened(store, cart_id, order)?
+    }
+    // Any other order ends nothing.
+    if o.id != order || o.status == "cancelled" {
+        kit.Ctx.made(cart_id)
+        return reopened(store, cart_id, o.id)?
+    }
+    if o.placed || o.quoted {
+        if o.status == "confirmed" || o.status == "completed" {
+            kit.Ctx.made(order)
+            return reopened(store, cart_id, order)?
+        }
+        fail kit.refuse("order_fixed", "This order can no longer be changed; start a new cart.")
+    }
+    if made is .None {
+        let closed = close_live(store, order)?
+        kit.tx { tx => reopen_step(tx, store, order, closed) }?
+    }
+    reopened(store, cart_id, order)?
+}
+
+priv fn reopen_step(tx: u64, store: str, order: str, closed: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let now = lock_rows(store, order)?
+            kit.Ctx.made(order)
+            // Paid or still being checked: nothing is ended.
+            if now.status != "pending_payment" || now.hold != .None { return .Ok(()) }
+            if !payment.settled(store, order)? { return .Ok(()) }
+            let said = flow_expire(store, order, closed, "reopened")?
+            if said != "unchanged" { kit.emit("order.cancelled", "order", order, kit.empty_object())? }
+            .Ok(())
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// The reply, from what is stored now.
+priv fn reopened(store: str, cart_id: str, order: str) -> cart.types.Reopened needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let status = try {
+        sql"select status from orders where store_id = $store and id = $order and cart_id = $cart_id".scalar_opt<str>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    match status ?? "cancelled" {
+        "pending_payment" => cart.types.Reopened { status: cart.types.ReopenStatus.Pending },
+        "cancelled" => cart.types.Reopened { status: cart.types.ReopenStatus.Open, cart: .Some(cart.view_of(cart_id, .None)?) },
+        _ => cart.types.Reopened { status: cart.types.ReopenStatus.Paid, order: .Some(order_reply(order)?.order) },
+    }
+}
+
+@derive(sql.Row)
+priv struct DueOrder {
+    store_id: str,
+    id: str,
+}
+
+priv fn job_counts() -> std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>> { kit.new_counts() }
+
+/// One round of the runner: every payment and refund that needs a call, then the orders whose
+/// time to pay is over. Returns how many rows it took.
+pub fn run_payments_round() -> u64 needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let did: u64 = 0u64
+    for d in payment.due(50i64)? {
+        did += 1u64
+        provide { kit.Request(kit.Caller { store_id: .Some(d.store_id.clone()) }, kit.Held {}, "", "", 0u64, job_counts(), 0u64, kit.new_sending()) } {
+            if (try run_due(d.store_id, d.call)) is .Err(_) {
+                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"payment_due\",\"order\":${std.json.encode(d.order_id)}}")
+            }
+        }
+    }
+    let over = sql"update orders set next_at = now() + interval '1 minute' where (store_id, id) in (
+            select store_id, id from orders where status = 'pending_payment' and coalesce(next_at, payment_due_at) <= now()
+            order by coalesce(next_at, payment_due_at) limit 20 for no key update skip locked)
+        returning store_id, id".query_as<DueOrder>()?
+    for o in over {
+        did += 1u64
+        provide { kit.Request(kit.Caller { store_id: .Some(o.store_id.clone()) }, kit.Held {}, "", "", 0u64, job_counts(), 0u64, kit.new_sending()) } {
+            if (try expire(o.store_id, o.id)) is .Err(_) {
+                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"expire_orders\",\"order\":${std.json.encode(o.id)}}")
+            }
+        }
+    }
+    did
+}
+
+priv fn run_due(store: str, call: payment.DueCall) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    match call {
+        .Payment(want, go) => {
+            let _ = payment.with_payment<str>(store, want, { _ => .Ok(payment.Step.Call(go.clone())) },
+                { tx, verdict => after_step(tx, store, verdict) })?
+        },
+        .Refund(want, go) => {
+            let _ = payment.with_refund<str>(store, want, { _ => .Ok(payment.Step.Call(go.clone())) },
+                { tx, verdict => after_refund(tx, store, verdict) })?
+        },
+    }
+}
+
+/// Expiry of one order: its live payment is closed first; unsure leaves it for later.
+priv fn expire(store: str, order: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let closed = close_live(store, order)?
+    kit.tx { tx => expire_step(tx, store, order, closed) }?
+}
+
+priv fn expire_step(tx: u64, store: str, order: str, closed: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let now = lock_rows(store, order)?
+            if now.status != "pending_payment" { return .Ok(()) }
+            if !payment.settled(store, order)? { return .Ok(()) }
+            let said = flow_expire(store, order, closed, "expired")?
+            if !said.starts_with("unchanged") { kit.emit("order.cancelled", "order", order, kit.empty_object())? }
+            .Ok(())
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}

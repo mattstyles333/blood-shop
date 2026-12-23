@@ -1,0 +1,202 @@
+/// Reads one order for one caller and hands the rows to the view.
+namespace order
+
+/// The order's view, for whoever `kit.need_open` lets in: the order token, its customer or a
+/// member of its company.
+pub fn read_order(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let zone = kit.Ctx.zone()
+    try {
+        let found = head_of(store, id, zone)?
+        let .Some(head) = found else { fail kit.not_found() }
+        kit.need_open(kit.Holder.Order, .Some(head.id.clone()), head.customer_id.clone(), head.company_id.clone())?
+        shown_order(store, head, zone)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn decoded<T: std.Json>(text: str) -> T fails { sql.Error } {
+    try { std.json.decode<T>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+priv fn lines_of(store: str, order: str) -> Vec<SoldLine> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<SoldLine> = []
+    for r in line_rows(store, order)? {
+        let configuration: Option<cart.types.Configuration> = match r.configuration {
+            .Some(text) => .Some(decoded<cart.types.Configuration>(text)?),
+            .None => .None,
+        }
+        out.push(SoldLine {
+            id: r.id.clone(), sku: r.sku.clone(), variant: r.variant.clone(), handle: r.handle.clone(),
+            shown: decoded<Shown>(r.shown)?, quantity: r.quantity, unit: r.unit, line_charge: r.line_charge,
+            discount: r.discount, total: r.total, configuration, reference: r.reference.clone(),
+            shipped: r.shipped, returned: r.returned,
+        })
+    }
+    out
+}
+
+priv fn address_in(text: Option<str>) -> Option<cart.types.Address> fails { sql.Error } {
+    let .Some(found) = text else { return .None }
+    .Some(decoded<cart.types.Address>(found)?)
+}
+
+priv fn parts_of(store: str, head: HeadRow) -> Parts needs { sql.Db } fails { sql.Error } {
+    let shipping: Option<cart.types.ChosenShipping> = match head.shipping_rate {
+        .Some(text) => {
+            let rate = decoded<cart.types.ShippingOption>(text)?
+            .Some(cart.types.ChosenShipping {
+                code: rate.code.clone(), name: rate.name.clone(), min_days: rate.min_days, max_days: rate.max_days,
+                arrives: rate.arrives.clone(),
+            })
+        },
+        .None => .None,
+    }
+    Parts {
+        lines: lines_of(store, head.id)?,
+        shipping_address: address_in(head.shipping_address.clone())?,
+        billing_address: address_in(head.billing_address.clone())?,
+        shipping_option: shipping,
+        discounts: decoded<Vec<cart.types.Discount>>(head.discounts)?,
+        taxes: decoded<Vec<cart.types.Tax>>(head.taxes)?,
+    }
+}
+
+/// The steps the open needs of an order ask for, each as its line was sold. No market is given: a
+/// step that may be left for later is never a priced one.
+priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+    let out: Vec<SoldStep> = []
+    for row in setup_rows(store, head.id)? {
+        let found = configurator.sold_setup(store, row.product_id, row.version_id.clone(), row.limits.clone(), row.facts.clone())?
+        let .Some(setup) = found else { continue }
+        let ctx = price.Context {
+            store_id: store.clone(), market_id: "", currency: head.currency.clone(), base_currency: head.currency.clone(),
+            tax_inclusive: head.tax_inclusive, sees, company: .None, locale: head.locale.clone(),
+            now: kit.Ctx.caller().now.clone(),
+        }
+        let none: Map<str, str> = Map.new()
+        let ready = configurator.ready(ctx, setup, .None, 1u32, none)?
+        let .Some(r) = ready else { continue }
+        let tree: Option<engine.configure.ResolvedDoc> = try {
+            .Some(engine.configure.resolve(r.doc, r.limits, r.facts, r.prices, head.market_code)?)
+        } catch {
+            _ => .None,
+        }
+        let .Some(tree) = tree else { continue }
+        let answered = decoded<Vec<str>>(row.answered)?
+        for step in tree.steps {
+            let there = false
+            for written in r.doc.steps {
+                if written.id != step.id || written.read_from.is_empty() { continue }
+                for field in answered {
+                    if field == written.read_from { there = true }
+                }
+            }
+            out.push(SoldStep { line_id: row.line_id.clone(), step: kit.with_upload_limit(step.clone()), read_there: there })
+        }
+    }
+    out
+}
+
+/// An order as staff's writes answer with it. The route has checked the key.
+pub fn read_for_staff(id: str) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let zone = kit.Ctx.zone()
+    try {
+        let found = head_of(store, id, zone)?
+        let .Some(head) = found else { fail kit.not_found() }
+        shown_order(store, head, zone)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The view of an order the caller may see.
+pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) -> cart.types.Order needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error } {
+    let who = kit.Ctx.caller()
+    let access = price_access_of(store, head.market_code)?
+    let sees = staff || price.may_see(access, who.customer_id is .Some(_), who.company is .Some(_))
+    let balance: Option<i64> = match kit.signed_in() {
+        .Some(signed) => if head.company_id is .None && (head.customer_id ?? "") == signed.id() {
+            .Some(credit.available(store, signed, head.customer_id.clone(), head.company_id.clone(), head.currency)?)
+        } else {
+            .None
+        },
+        .None => .None,
+    }
+    let sums = sums_of(store, head.id, head.currency)?
+    let parts = parts_of(store, head)?
+    let locale: str = head.locale.clone()
+    let steps = sold_steps(store, head, sees)?
+    let out = order_view(head, parts, Ledger { owed: sums.owed, credit_applied: sums.credit_applied }, Reader { sees, credit_balance: balance })
+    let refunds: Vec<cart.types.Refund> = []
+    for r in refund_rows(store, out.id, zone)? {
+        refunds.push(refund_view(r.amount, r.currency, locale, r.to_credit, r.done, r.created_at, sees))
+    }
+    out.refunds = move refunds
+    let hanging = hanging_of(store, out.id, zone)?
+    out.shipments = decoded<Vec<cart.types.Shipment>>(hanging.shipments)?
+    out.returns = decoded<Vec<cart.types.Return>>(hanging.returns)?
+    out.intakes = decoded<Vec<cart.types.Intake>>(hanging.intakes)?
+    if hanging.payment is .Some(text) {
+        out.payment = .Some(decoded<cart.types.Payment>(text)?)
+    }
+    let needs: Vec<cart.types.Need> = []
+    for row in need_rows(store, out.id)? { needs.push(need_of(row, steps, row.label)) }
+    out.needs = move needs
+    // An order that waits for money says how it may be paid (`orders.pay`).
+    if out.status is cart.types.OrderStatus.PendingPayment && sees {
+        let methods: Vec<cart.types.PaymentMethod> = []
+        if pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
+        for m in payment.online_methods(payment.Desk.settings(), out.locale) { methods.push(m.clone()) }
+        out.payment_methods = move methods
+    }
+    out
+}
+
+/// The answer of an operation that made or moved an order: the caller was let into it by the
+/// cart or order it acted on. It carries the order's token.
+pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let zone = kit.Ctx.zone()
+    let order: cart.types.Order = try {
+        let found = head_of(store, id, zone)?
+        let .Some(head) = found else { fail kit.not_found() }
+        shown_order(store, head, zone)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    let payment = order.payment.clone()
+    cart.types.OrderReply { order: move order, order_token: kit.holder_token(kit.Holder.Order, id)?, payment }
+}
+
+/// A page of the signed-in shopper's own orders, newest first.
+pub fn my_order_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let customer = kit.need_customer()?
+    let size = kit.page_limit(limit)
+    let after = kit.cursor_key(cursor)?
+    let zone = kit.Ctx.zone()
+    // Empty when acting for none: no company has that ID.
+    let company: str = match kit.Ctx.caller().company {
+        .Some(member) => member.company_id.clone(),
+        .None => "",
+    }
+    try {
+        let rows = own_orders(store, customer, company, after, size + 1u64)?
+        let page = kit.page(move rows, size, |r: ListRow| r.key.clone())
+        let data: Vec<cart.types.Order> = []
+        for row in page.data {
+            let found = head_of(store, row.id, zone)?
+            let .Some(head) = found else { continue }
+            data.push(shown_order(store, head, zone)?)
+        }
+        kit.List { data, page: page.page.clone() }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}

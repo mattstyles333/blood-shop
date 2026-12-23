@@ -1,0 +1,180 @@
+/// What is missing before a storefront can sell. Pure: the admin reads in, findings out.
+namespace agent
+
+@derive(std.Json)
+pub struct FactStorefront {
+    pub status: str = "active",
+    pub urls: Vec<str> = [],
+    pub locales: Vec<str> = [],
+    pub markets: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct FactMarkets {
+    pub data: Vec<FactAdminMarket> = [],
+}
+
+@derive(std.Json)
+pub struct FactAdminMarket {
+    pub code: str = "",
+    pub countries: Vec<str> = [],
+    pub status: str = "active",
+}
+
+@derive(std.Json)
+pub struct FactZones {
+    pub data: Vec<FactZone> = [],
+}
+
+@derive(std.Json)
+pub struct FactZone {
+    pub countries: Vec<str> = [],
+    pub rates: Vec<std.json.Value> = [],
+}
+
+@derive(std.Json)
+pub struct FactTaxRates {
+    pub data: Vec<FactTaxRate> = [],
+}
+
+@derive(std.Json)
+pub struct FactTaxRate {
+    pub country: str = "",
+}
+
+@derive(std.Json)
+pub struct FactAdminProducts {
+    pub data: Vec<FactAdminProduct> = [],
+}
+
+@derive(std.Json)
+pub struct FactAdminProduct {
+    pub status: str = "",
+}
+
+@derive(std.Json)
+pub struct FactSettings {
+    pub contact: FactContact = FactContact {},
+    pub policies: Vec<FactPolicy> = [],
+}
+
+@derive(std.Json)
+pub struct FactContact {
+    pub email: Option<str> = .None,
+}
+
+/// What was read for one storefront.
+pub struct FactCheck {
+    pub storefront: str = "main",
+    pub front: FactStorefront = FactStorefront {},
+    pub markets: Vec<FactAdminMarket> = [],
+    pub zones: Vec<FactZone> = [],
+    pub taxed: Vec<FactTaxRate> = [],
+    pub products: Vec<FactAdminProduct> = [],
+    pub price_problems: u64 = 0u64,
+    pub settings: FactSettings = FactSettings {},
+    /// What `store.get` offers to pay with; none when it could not be read.
+    pub payment_methods: Option<Vec<FactMethod>> = .None,
+    /// Language and how many of its texts are missing or stale, up to 100.
+    pub untranslated: Vec<(str, u64)> = [],
+}
+
+priv fn finding(mut out: Vec<CheckupFinding>, code: str, blocks_sale: bool, shopper_sees: str, fix: str) {
+    out.push(CheckupFinding { code: code.clone(), blocks_sale, shopper_sees: shopper_sees.clone(), fix: fix.clone() })
+}
+
+priv fn delivered(zones: Vec<FactZone>, country: str) -> bool {
+    for zone in zones {
+        if zone.rates.len() > 0u64 && zone.countries.contains(country.clone()) { return true }
+    }
+    false
+}
+
+priv fn taxed(rates: Vec<FactTaxRate>, country: str) -> bool {
+    for rate in rates {
+        if rate.country == country { return true }
+    }
+    false
+}
+
+pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
+    let found: Vec<CheckupFinding> = []
+    if facts.front.status != "active" {
+        finding(mut found, "storefront_disabled", true, "Every call of its key is refused.", "PUT /v1/admin/storefronts/{code} with status active")
+    }
+    let active = false
+    for product in facts.products {
+        if product.status == "active" { active = true }
+    }
+    if !active { finding(mut found, "no_products", true, "The shop is empty.", "PUT /v1/admin/products/{handle} with status active") }
+    let selling = false
+    for market in facts.markets {
+        if market.status == "active" && facts.front.markets.contains(market.code.clone()) { selling = true }
+    }
+    if !selling { finding(mut found, "no_market", true, "Nothing can be bought: no market of this storefront is active.", "PUT /v1/admin/markets/{code} with status active, and name it in the storefront's markets") }
+    let missing: Vec<str> = []
+    let untaxed: Vec<str> = []
+    for market in facts.markets {
+        if market.status != "active" || !facts.front.markets.contains(market.code.clone()) { continue }
+        for country in market.countries {
+            if !delivered(facts.zones, country) { missing.push(country.clone()) }
+            if !taxed(facts.taxed, country) { untaxed.push(country.clone()) }
+        }
+    }
+    if missing.len() > 0u64 {
+        finding(mut found, "no_delivery", true, "No delivery can be chosen in ${comma(missing, 8u64)}.", "PUT /v1/admin/shipping_zones/{name} with these countries and a rate")
+    }
+    if untaxed.len() > 0u64 {
+        finding(mut found, "no_tax_rate", false, "No tax is charged in ${comma(untaxed, 8u64)}; right only if the shop charges none there.", "PUT /v1/admin/tax_rates")
+    }
+    if facts.price_problems > 0u64 {
+        finding(mut found, "price_problems", false, "${facts.price_problems} products show no price in lists.", "GET /v1/admin/price_problems, then PUT /v1/admin/price_lists/{code}")
+    }
+    if facts.payment_methods is .Some(methods) && methods.len() == 0u64 {
+        finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "Set PAYMENTS_MODE and the provider's keys on the server")
+    }
+    if facts.front.urls.len() == 0u64 {
+        finding(mut found, "no_urls", false, "Links in mails and after payment lead nowhere, and return_url is refused.", "PUT /v1/admin/storefronts/{code} with urls")
+    }
+    if facts.settings.contact.email is .None {
+        finding(mut found, "no_contact", false, "There is no address to write to.", "PUT /v1/admin/settings with contact.email")
+    }
+    if facts.settings.policies.len() == 0u64 {
+        finding(mut found, "no_policies", false, "No terms, returns or privacy links.", "PUT /v1/admin/settings with policies")
+    }
+    for (locale, count) in facts.untranslated {
+        finding(mut found, "untranslated", false, "$count or more texts show in the first language to readers of $locale.", "GET /v1/admin/translations?locale=$locale, then PUT /v1/admin/translations/{resource}/{key}/$locale")
+    }
+    if !has(served, "carts.checkout") {
+        finding(mut found, "no_checkout", true, "Nothing can be ordered: this server does not serve checkout yet.", "Upgrade the server")
+    }
+    let ready = true
+    for f in found {
+        if f.blocks_sale { ready = false }
+    }
+    Checkup { storefront: facts.storefront.clone(), ready, findings: found }
+}
+
+/// The checkup's reply, read back by `doctor`.
+@derive(std.Json)
+pub struct FactCheckup {
+    pub ready: bool = false,
+    pub findings: Vec<FactFinding> = [],
+}
+
+@derive(std.Json)
+pub struct FactFinding {
+    pub code: str = "",
+    pub blocks_sale: bool = false,
+    pub shopper_sees: str = "",
+    pub fix: str = "",
+}
+
+pub fn doctor_lines(checked: FactCheckup) -> Vec<str> {
+    let lines: Vec<str> = [if checked.ready { "ready: nothing stops a sale" } else { "not ready to sell" }]
+    for f in checked.findings {
+        let mark: str = if f.blocks_sale { "STOPS A SALE" } else { "to fix" }
+        lines.push("$mark  ${f.code}: ${f.shopper_sees}\n    fix: ${f.fix}")
+    }
+    lines
+}

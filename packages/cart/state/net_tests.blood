@@ -1,0 +1,54 @@
+// What the network and the page do to a walk.
+namespace cart.state
+
+/// The server turns a request away without doing it.
+fn walk_refuse(mut w: Walk, mut t: std.Tape) {
+    if w.requests.len() == 0 { return }
+    let .Ok(request) = try w.requests.remove(t.pick(w.requests.len())) else { return }
+    let reply: Reply = match t.pick(4) {
+        0 => model_problem(429u16, "rate_limited"),
+        1 => model_problem(503u16, "unavailable"),
+        2 => model_problem(401u16, "sign_in_required"),
+        _ => model_problem(401u16, "session_ended"),
+    }
+    // A copy of it on the way is turned away too.
+    w.requests.retain { r => r.ticket != request.ticket }
+    if !w.served.contains(request.ticket) { w.replies.push((request.ticket, reply)) }
+}
+
+/// A reply cannot be read and the page loads again: what was on the way may still reach the
+/// server, and nobody hears the answer.
+fn walk_reload(mut w: Walk, mut t: std.Tape) {
+    let .Some(why) = w.reload else { return }
+    w.reload = .None
+    w.loads += 1
+    while w.requests.len() > 0 {
+        if t.pick(2) == 0 { walk_serve(mut w, 0) } else { let _ = try w.requests.remove(0) }
+    }
+    w.replies = []
+    w.served = []
+    w.rows = []
+    w.pressed = .None
+    w.screen = .None
+    w.button = .None
+    w.stale = .None
+    w.state = State.new("nonce-again-${w.loads}-0123456789", w.state.cart_id.clone(), why)
+    walk_tick(mut w, 1)
+    if why != .Cart {
+        walk_must(mut w, w.state.notices.len() > 0, "a page loaded again after a press without a word")
+    }
+}
+
+/// A checkout was given up without an answer and may be pressed again.
+fn walk_given_up(w: Walk) -> bool {
+    w.state.paying is .Idle && w.state.unanswered is .Some(u) && !u.reading
+}
+
+fn walk_late_checkout(mut w: Walk) {
+    for i in 0..w.requests.len() {
+        if w.requests[i].op is .Checkout { .. } {
+            walk_serve(mut w, i)
+            return
+        }
+    }
+}

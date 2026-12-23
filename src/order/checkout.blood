@@ -1,0 +1,393 @@
+/// Placing a cart as an order: the core of `carts.checkout` and `quotes.accept` (contract section 7).
+/// The caller's access to the cart is checked here, by `cart.open_cart`.
+namespace order
+
+/// What the two operations send.
+pub struct Checkout {
+    pub cart_id: str,
+    /// `quotes.accept`: the quote whose cart this is.
+    pub quote_id: Option<str> = .None,
+    /// The cart `version` the shopper saw; `carts.checkout` only.
+    pub version: Option<i64> = .None,
+    /// Left out: the first online method offered. It never places an order by itself.
+    pub payment_method: Option<cart.types.PaymentCode> = .None,
+    /// The total the shopper's button showed, in minor units.
+    pub expected_total: i64,
+    /// `carts.checkout`: none takes the cart's. `quotes.accept` passes `.Some`.
+    pub use_credit: Option<bool> = .None,
+    /// What the button showed as left to pay; needed with `use_credit`.
+    pub expected_due: Option<i64> = .None,
+    /// Already checked with the kit's function by the caller.
+    pub return_url: Option<str> = .None,
+    /// `paid`, `redirect`, `declined` or `timeout`; for the `test` provider with a named method.
+    pub test_outcome: Option<str> = .None,
+}
+
+priv fn outcome_named(text: Option<str>) -> Option<payment.TestOutcome> fails { http.Answered } {
+    let .Some(word) = text else { return .None }
+    match word {
+        "paid" => .Some(payment.TestOutcome.Paid),
+        "redirect" => .Some(payment.TestOutcome.Redirect),
+        "declined" => .Some(payment.TestOutcome.Declined),
+        "timeout" => .Some(payment.TestOutcome.Timeout),
+        _ => fail kit.invalid([kit.field_error("test_outcome", "invalid", "paid, redirect, declined or timeout.")]),
+    }
+}
+
+/// Makes the order and its payment and calls the provider.
+///
+/// The caller is an `own_tx` operation. It must not call `kit.replay()` or open a transaction:
+/// this function does both.
+pub fn place(ask: Checkout) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let outcome = outcome_named(ask.test_outcome.clone())?
+    let made = kit.replay()
+    if made is .Some(order) {
+        resume(store, order, ask.payment_method, outcome, ask.return_url.clone())?
+        return order_reply(order)?
+    }
+    let due_sent: i64 = ask.expected_due ?? ask.expected_total
+    let on_account = ask.payment_method == .Some(cart.types.PaymentCode.Invoice)
+    let order: str = if on_account || due_sent == 0 {
+        let step = kit.tx { tx => first_step(tx, store, ask, outcome) }?
+        match step {
+            .Stop(order) => order,
+            .Call(_) => fail kit.refuse("price_changed", "What is left to pay has changed."),
+        }
+    } else {
+        let done = payment.with_payment(store, payment.Want.Create, { tx => first_step(tx, store, ask, outcome) },
+            { tx, verdict => after_step(tx, store, verdict) })?
+        match done {
+            .Done(order) => order,
+            .Busy => fail kit.refuse("unavailable", "Payments are busy; try again."),
+            // The order is committed and the provider's answer is not: the shopper reads `poll`.
+            .Lost => order_of_cart(store, ask.cart_id)?,
+            .Unrecorded => order_of_cart(store, ask.cart_id)?,
+        }
+    }
+    order_reply(order)?
+}
+
+/// Goes on with a payment that never reached the provider.
+priv fn resume(store: str, order: str, method: Option<cart.types.PaymentCode>, outcome: Option<payment.TestOutcome>, return_url: Option<str>) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let live = try { live_payment(store, order)? } catch { e => fail kit.db_error(e) }
+    let .Some(id) = live else { return }
+    let _ = payment.with_payment<str>(store, payment.Want.Create,
+        { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone(), method, test_outcome: outcome, return_url: return_url.clone() })) },
+        { tx, verdict => after_step(tx, store, verdict) })?
+}
+
+priv fn live_payment(store: str, order: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id from payment p join orders o on o.store_id = p.store_id and o.id = p.order_id
+        where p.store_id = $store and p.order_id = $order and o.status = 'pending_payment'
+            and p.status in ('created', 'requires_action', 'authorised')".scalar_opt<str>()?
+}
+
+priv fn order_of_cart(store: str, cart_id: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        sql"select id from orders where store_id = $store and cart_id = $cart_id order by created_at desc, id desc limit 1".scalar<str>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn first_step(tx: u64, store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            .Ok(first(store, ask, outcome)?)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            engine.BadMoneyInput {} => .Err(kit.refuse("invalid_input", "The sums of this order cannot be worked out.")),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+priv fn after_step(tx: u64, store: str, verdict: payment.Verdict) -> Result<str, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            .Ok(apply_verdict(store, verdict)?)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// What `after` of every provider call does: the money that was heard goes through the ledger.
+/// A decline or a close is already on the payment. Returns the order's ID.
+pub fn apply_verdict(store: str, verdict: payment.Verdict) -> str needs { sql.Db, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let payment_id: str = verdict.report.payment_id.clone()
+    let order = sql"select order_id from payment where store_id = $store and id = $payment_id".scalar<str>()?
+    match verdict.decision {
+        .Record { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
+        .Confirm { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
+        .Late { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
+        .WrongAmount { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
+        .WrongCurrency { amount, currency } => { let _ = flow_capture(store, order, payment_id, amount, currency)? },
+        .Contradicts => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_contradicts\",\"payment\":${std.json.encode(payment_id)}}"),
+        .NothingNew => {},
+        .Declined { .. } => {},
+        .Closed => {},
+        .AskAgain { .. } => {},
+    }
+    // Money taken in another order of the same payment: a payment of its own, late, once per ref.
+    for other in verdict.report.others {
+        let _ = lock_rows(store, order)?
+        let id = sql"insert into payment (store_id, order_id, provider, status, amount, currency, provider_ref, attempt)
+            select p.store_id, p.order_id, p.provider, 'created', ${other.amount}, ${other.currency}, ${other.ref},
+                (select max(attempt) + 1 from payment a where a.store_id = p.store_id and a.order_id = p.order_id)
+            from payment p where p.store_id = $store and p.id = $payment_id and not exists (select 1 from payment x
+                where x.store_id = $store and x.order_id = $order and x.provider_ref = ${other.ref})
+            returning id".scalar_opt<str>()?
+        if id is .Some(fresh) {
+            if record_capture(store, order, fresh, other.amount, other.currency)? {
+                let _ = hold_late(store, order, fresh)?
+                after_ledger(store, order)?
+            }
+        }
+    }
+    order
+}
+
+/// The head of a quote's cart, locked behind its quote. The caller has checked that this request
+/// may accept the quote: a guest holds its token, which opens no cart. A cart that is still
+/// `quoted` needs an offer that stands; one already ordered answers its order.
+priv fn quoted_head(store: str, quote: str, cart_id: str) -> cart.HeadRow needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let status = sql"select case when status = 'offered' and expires_at <= now() then 'expired' else status end
+        from quote where store_id = $store and id = $quote and cart_id = $cart_id for no key update".scalar_opt<str>()?
+    let .Some(status) = status else { fail kit.not_found() }
+    let now = kit.Ctx.caller().now.clone()
+    let zone = kit.Ctx.zone()
+    let .Some(head) = cart.head_of(store, cart_id, now, zone, true)? else { fail kit.not_found() }
+    if head.status == "quoted" && status != "offered" {
+        fail kit.refuse("conflict", "This quote has no offer that can be accepted.")
+    }
+    head
+}
+
+/// What the order is priced from: the cart, or the quote's cart at its offered amounts.
+priv fn priced(store: str, ask: Checkout, head: cart.HeadRow) -> cart.Facts needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let .Some(quote) = ask.quote_id else { return cart.load(ask.cart_id, head, true)? }
+    cart.frozen(cart.load_shown(ask.cart_id, head, true, true)?, cart.offered_prices(store, quote)?)
+}
+
+/// The first transaction: the cart locked, the order written and placed as far as it can be
+/// before the provider is asked.
+priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> payment.Step<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput } {
+    // The quote's row is locked before its cart, and both before the order.
+    let head = match ask.quote_id {
+        .Some(quote) => quoted_head(store, quote, ask.cart_id)?,
+        .None => cart.open_cart(ask.cart_id, true)?,
+    }
+    let wanted: str = if ask.quote_id is .Some(_) { "quoted" } else { "open" }
+    if head.status != wanted { return repeated(store, ask, outcome)? }
+    if ask.version is .Some(seen) {
+        if seen != head.version { fail kit.refuse("version", "The cart has changed; read it again.") }
+    }
+    // Where an express wallet's address will be written into the cart, before evaluation (d14).
+    let prices: Vec<cart.Price> = match ask.quote_id {
+        .Some(quote) => cart.offered_prices(store, quote)?,
+        .None => [],
+    }
+    let totals = cart.totals_of(priced(store, ask, head)?)
+    let view = cart.without_list_amounts(cart.cart_view(priced(store, ask, head)?), prices)
+    if !view.ready {
+        let p = kit.problem("cart_not_ready", "The cart cannot be ordered yet.")
+        for b in view.blockers {
+            // A line's blocker names the line as well as the field: `lines.{id}.quantity`.
+            let at: str = match b.line_id {
+                .Some(line) => match b.field {
+                    .Some(f) => "lines.$line.$f",
+                    .None => "lines.$line",
+                },
+                .None => (b.field ?? "cart").clone(),
+            }
+            p.fields.push(kit.field_error(at, b.code, b.message))
+        }
+        fail http.Answered { answer: kit.problem_response(p) }
+    }
+    let .Some(totals) = totals else { fail kit.refuse("conflict", "This cart has no prices for you.") }
+
+    // What is left to pay, and the ways of paying it.
+    let total: i64 = totals.total
+    let use_credit: bool = ask.use_credit ?? view.use_credit
+    let due: i64 = total
+    if use_credit && view.company is .None {
+        if kit.signed_in() is .Some(who) {
+            let held = credit.available(store, who, head.customer_id.clone(), head.company_id.clone(), head.currency)?
+            due -= engine.split_tender(total, held, 30)?.applied
+        }
+    }
+    let sums = Sums { total, due, expected_total: ask.expected_total, expected_due: ask.expected_due, use_credit }
+    match check_sums(sums) {
+        .Agreed => {},
+        .DueNeeded => fail kit.invalid([kit.field_error("expected_due", "required", "Send what your button showed as left to pay.")]),
+        .PriceChanged => fail price_changed(total, due, head.currency),
+    }
+    let settings = payment.Desk.settings()
+    let offered: Vec<cart.types.PaymentCode> = []
+    for m in payment.online_methods(settings, "en") { offered.push(m.code) }
+    let has_terms: bool = match view.company {
+        .Some(c) => c.terms_days is .Some(_),
+        .None => false,
+    }
+    if has_terms { offered.push(cart.types.PaymentCode.Invoice) }
+    let way = way(ask.payment_method, offered, due, view.needs_confirmation, false)
+    if way is Way.Required {
+        fail kit.refuse("payment_method_required", "Say how to pay.")
+    }
+    if way is Way.NotOffered {
+        fail kit.invalid([kit.field_error("payment_method", "not_offered", "This way of paying is not offered for this cart.")])
+    }
+    // The company is locked before the customer, credit, discounts and stock.
+    let locked: Option<company.LockedCompany> = if way is Way.OnAccount {
+        company.lock_company(store, head.company_id ?? "")?
+    } else {
+        .None
+    }
+
+    let uses = uses_of(totals)
+    let order = write_order(store, NewOrder { view: move view, totals, quote_id: ask.quote_id.clone() })?
+    let chosen: Option<cart.types.PaymentCode> = match way {
+        .Pay(code) => .Some(code),
+        _ => .None,
+    }
+    match way {
+        .Confirm => hold_for_staff(store, order, uses)?,
+        .OnAccount => {
+            let .Some(held) = locked else { fail kit.refuse("not_offered", "This company cannot order on account.") }
+            let terms = company.check_terms(held, company.Orderer.Buyer, total, head.currency)?
+            order_on_account(store, order, terms.days, uses)?
+        },
+        _ => { let _ = flow_checkout(store, order, .Some(use_credit), ask.expected_due, uses)? },
+    }
+    kit.Ctx.made(order)
+    match live_payment(store, order)? {
+        .Some(id) => payment.Step.Call(payment.Go {
+            id, method: chosen, test_outcome: outcome, return_url: ask.return_url.clone(),
+        }),
+        .None => payment.Step.Stop(order),
+    }
+}
+
+priv fn price_changed(total: i64, due: i64, currency: str) -> http.Answered needs { kit.Ctx } {
+    let locale = kit.Ctx.locale()
+    let all = kit.money(total, currency, locale)
+    let left = kit.money(due, currency, locale)
+    kit.refuse("price_changed", "The total is ${all.display} and ${left.display} is left to pay.")
+}
+
+/// Lines' stock and the discounts' uses, taken or refused.
+priv fn take_or_refuse(store: str, order: str, uses: Vec<rules.RuleUse>) needs { sql.Db } fails { sql.Error, http.Answered } {
+    keep_uses(store, order, uses)?
+    let short = take_uses_and_stock(store, order)?
+    if short.len() > 0u64 { fail short_refusal(short) }
+    let cart_id = sql"select cart_id from orders where store_id = $store and id = $order".scalar<str>()?
+    move_to_order(store, cart_id, order)?
+}
+
+/// `awaiting_confirmation`: placed, nothing charged and nothing to pay until staff confirm.
+priv fn hold_for_staff(store: str, order: str, uses: Vec<rules.RuleUse>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let _ = lock_rows(store, order)?
+    take_or_refuse(store, order, uses)?
+    complete_cart(store, order)?
+    give_number(store, order)?
+    let _ = sql"update orders set status = 'awaiting_confirmation', payment_due_at = null where store_id = $store and id = $order".exec()?
+    place_order(store, order)?
+    after_ledger(store, order)?
+}
+
+/// On the company's account: confirmed, charged, due in `days`, no payment.
+priv fn order_on_account(store: str, order: str, days: i64, uses: Vec<rules.RuleUse>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    take_or_refuse(store, order, uses)?
+    ledger(store, order, "charge", o.total, o.currency)?
+    complete_cart(store, order)?
+    give_number(store, order)?
+    let _ = sql"update orders set status = 'confirmed', payment_due_at = null, terms_due_at = now() + make_interval(days => ${days}::int)
+        where store_id = $store and id = $order".exec()?
+    place_order(store, order)?
+    after_ledger(store, order)?
+}
+
+@derive(sql.Row)
+priv struct PlacedRow {
+    id: str,
+    cart_version: i64,
+    express: bool,
+    cancelled: bool,
+    total: i64,
+    due: i64,
+}
+
+/// A press on a cart that already became an order.
+priv fn repeated(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -> payment.Step<str> needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let cart_id: str = ask.cart_id.clone()
+    let found = sql"select o.id, o.cart_version::bigint as cart_version, o.express, o.status = 'cancelled' as cancelled, o.total,
+            (o.total - coalesce((select sum(p.amount) from payment p where p.store_id = o.store_id and p.order_id = o.id
+                and p.provider = 'store_credit'), 0))::bigint as due
+        from orders o where o.store_id = $store and o.cart_id = $cart_id order by o.created_at desc, o.id desc limit 1".query_opt<PlacedRow>()?
+    let .Some(o) = found else { fail kit.refuse("invalid_state", "This cart cannot be ordered.") }
+    let placed = Placed { cart_version: o.cart_version, express: o.express, cancelled: o.cancelled, total: o.total, due: o.due }
+    match again(placed, Pressed { version: ask.version, expected_total: ask.expected_total, expected_due: ask.expected_due }) {
+        .Completed => fail kit.refuse("cart_completed", "This cart is already an order."),
+        .PriceChanged => fail kit.refuse("price_changed", "This cart was ordered at another total."),
+        .Same => {},
+    }
+    let order: str = o.id.clone()
+    kit.Ctx.made(order)
+    match live_payment(store, order)? {
+        .Some(id) => payment.Step.Call(payment.Go { id, method: ask.payment_method, test_outcome: outcome, return_url: ask.return_url.clone() }),
+        .None => payment.Step.Stop(order),
+    }
+}
+
+@derive(sql.Row)
+priv struct Seen {
+    order_id: str,
+    customer_id: Option<str>,
+    company_id: Option<str>,
+    live: bool,
+}
+
+/// `payments.get`: the provider is asked about a live payment, then the row is answered.
+pub fn look_at_payment(id: str) -> cart.types.Payment needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let found = try {
+        sql"select p.order_id, o.customer_id, o.company_id, p.status in ('created', 'requires_action', 'authorised') as live
+            from payment p join orders o on o.store_id = p.store_id and o.id = p.order_id
+            where p.store_id = $store and p.id = $id and p.provider <> 'store_credit'".query_opt<Seen>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(p) = found else { fail kit.not_found() }
+    kit.need_open(kit.Holder.Order, .Some(p.order_id.clone()), p.customer_id.clone(), p.company_id.clone())?
+    if p.live {
+        // Busy, lost or too busy: the stored row says `poll`.
+        try {
+            let _ = payment.with_payment<str>(store, payment.Want.Look, { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone() })) },
+                { tx, verdict => after_step(tx, store, verdict) })?
+        } catch {
+            http.Answered { answer } => {
+                if answer.status != 503u16 { fail http.Answered { answer: move answer } }
+            },
+        }
+    }
+    try {
+        let row = sql"select jsonb_build_object('id', p.id, 'status', p.status,
+                'method', case when p.method in ('apple_pay', 'google_pay', 'revolut_pay', 'link', 'card', 'page') then p.method end,
+                'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
+                    'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end,
+                'action', case when p.status in ('created', 'requires_action', 'authorised')
+                    then coalesce(p.action, jsonb_build_object('kind', 'poll')) else jsonb_build_object('kind', 'none') end)::text
+            from payment p where p.store_id = $store and p.id = $id".scalar<str>()?
+        match (try std.json.decode<cart.types.Payment>(row)) {
+            .Ok(payment) => payment,
+            .Err(_) => fail kit.refuse("internal", "The payment could not be read."),
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}

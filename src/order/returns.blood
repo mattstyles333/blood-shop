@@ -1,0 +1,119 @@
+/// Returns: the shopper asks, staff approve, receive and close. Money goes back with
+/// `orders.refund`, never from here.
+namespace order
+
+/// Units of a line that can still be asked back: sent, less what came back and what an open
+/// return already names.
+@derive(sql.Row)
+priv struct ReturnRoom {
+    id: str,
+    room: i64,
+}
+
+priv fn line_fault(code: str, message: str) -> http.Answered {
+    kit.invalid([kit.field_error("lines", code, message)])
+}
+
+/// Records a return of `wanted` (line ID and units). The caller has locked the order.
+pub fn ask_return(store: str, order: str, wanted: Vec<(str, i64)>, reason: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if reason.trim().len() == 0u64 || reason.len() > 1000u64 {
+        fail kit.invalid([kit.field_error("reason", "invalid", "Say why, in up to 1000 characters.")])
+    }
+    let rows = sql"select l.id, (l.shipped_quantity - l.returned_quantity - coalesce((select sum(r.quantity) from return_line r
+                join return_request q on q.store_id = r.store_id and q.id = r.return_id
+                where r.store_id = l.store_id and r.order_line_id = l.id and q.status in ('requested', 'approved')), 0))::bigint as room
+        from order_line l where l.store_id = $store and l.order_id = $order".query_as<ReturnRoom>()?
+    let asked: Map<str, i64> = Map.new()
+    for pair in wanted {
+        let (line, quantity) = pair.clone()
+        if quantity < 1i64 { fail line_fault("out_of_range", "Return at least one unit of a line.") }
+        if !rows.any({ r => r.id == line }) { fail line_fault("unknown", "This order has no line $line.") }
+        asked.insert(line.clone(), (asked.get(line) ?? 0i64) + quantity)
+    }
+    if asked.len() == 0u64 { fail line_fault("required", "Say what comes back.") }
+    for r in rows {
+        let quantity: i64 = asked.get(r.id) ?? 0i64
+        if quantity > r.room { fail line_fault("out_of_range", "Line ${r.id} has ${r.room} units that can be returned.") }
+    }
+    let id = sql"insert into return_request (store_id, order_id, reason) values ($store, $order, $reason) returning id".scalar<str>()?
+    for r in rows {
+        let quantity: i64 = asked.get(r.id) ?? 0i64
+        if quantity == 0i64 { continue }
+        let line: str = r.id.clone()
+        let _ = sql"insert into return_line (store_id, return_id, order_id, order_line_id, quantity)
+            values ($store, $id, $order, $line, $quantity::int)".exec()?
+    }
+    kit.emit("order.return_requested", "order", order, kit.empty_object())?
+}
+
+/// The order a return belongs to. 404 when the store has no such return.
+pub fn order_of_return(store: str, id: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let found = sql"select order_id from return_request where store_id = $store and id = $id".scalar_opt<str>()?
+    let .Some(order) = found else { fail kit.not_found() }
+    order
+}
+
+/// Moves a return to `to` from one of `from` (comma-separated). The caller has locked the order.
+pub fn move_return(store: str, order: str, id: str, from: str, to: str, note: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let changed = sql"update return_request set status = $to, note = coalesce($note, note), updated_at = now()
+        where store_id = $store and id = $id and status = any(string_to_array($from, ','))".exec()?
+    if changed == 0i64 { fail kit.refuse("conflict", "This return cannot become $to.") }
+    kit.emit("order.return_updated", "order", order, kit.empty_object())?
+}
+
+@derive(sql.Row)
+priv struct BackRow {
+    line_id: str,
+    quantity: i64,
+    stocked: bool,
+}
+
+/// The goods are back: counts them on their lines and puts those in `restock` on the shelf.
+pub fn receive_return(store: str, order: str, id: str, restock: Vec<str>, note: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    move_return(store, order, id, "approved", "received", note)?
+    let rows = sql"select r.order_line_id as line_id, r.quantity::bigint as quantity, l.variant_id is not null as stocked
+        from return_line r join order_line l on l.store_id = r.store_id and l.id = r.order_line_id
+        where r.store_id = $store and r.return_id = $id order by r.order_line_id".query_as<BackRow>()?
+    for line in restock {
+        if !rows.any({ r => r.line_id == line }) { fail kit.invalid([kit.field_error("restock", "unknown", "This return has no line $line.")]) }
+    }
+    let takes: Vec<stock.StockTake> = []
+    for r in rows {
+        let line: str = r.line_id.clone()
+        let quantity = r.quantity
+        let _ = sql"update order_line set returned_quantity = returned_quantity + $quantity::int where store_id = $store and id = $line".exec()?
+        if !restock.any({ l => l == line }) { continue }
+        let _ = sql"update return_line set restock = true where store_id = $store and return_id = $id and order_line_id = $line".exec()?
+        if r.stocked { takes.push(stock.StockTake { order_line_id: line, quantity }) }
+    }
+    if takes.len() > 0u64 { let _ = stock.restock(store, takes)? }
+}
+
+/// One return as staff list it.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct ReturnSummary {
+    @kit.Shape(example: "ret_01")
+    pub id: str,
+    @kit.Shape(example: "ord_01")
+    pub order_id: str,
+    pub order_number: Option<str> = .None,
+    /// `requested`, `approved`, `received`, `closed` or `rejected`.
+    @kit.Shape(example: "requested")
+    pub status: str,
+    @kit.Shape(example: "Does not fit.")
+    pub reason: str,
+    pub note: Option<str> = .None,
+    /// UTC.
+    @kit.Shape(example: "2026-01-31T12:00:00Z")
+    pub created_at: str,
+}
+
+/// Returns of the store, newest first.
+pub fn return_page(store: str, status: str, after: str, take: i64) -> Vec<ReturnSummary> needs { sql.Db } fails { sql.Error } {
+    sql"select r.id, r.order_id, o.number::text as order_number, r.status, r.reason, r.note,
+            to_char(r.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
+        where r.store_id = $store and (${status} = '' or r.status = $status)
+            and (${after} = '' or (r.created_at, r.id) < (select created_at, id from return_request where store_id = $store and id = $after))
+        order by r.created_at desc, r.id desc limit $take".query_as<ReturnSummary>()?
+}
