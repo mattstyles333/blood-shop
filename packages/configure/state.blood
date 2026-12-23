@@ -2,7 +2,6 @@
 namespace configure
 
 /// What the element was told, and what the shopper did.
-@derive(std.Json)
 pub struct Ui {
     pub url: str = "",
     pub key: str = "",
@@ -53,6 +52,8 @@ pub struct Ui {
     /// The body last written and its idempotency key.
     pub sent: str = "",
     pub sent_key: str = "",
+    /// What a refused write said of fields, by path.
+    pub faults: Map<str, str> = Map.new(),
 }
 
 /// The whole state: `ui`, and the raw replies it was made from.
@@ -70,23 +71,172 @@ pub struct State {
 
 pub fn State.new() -> State { State { ui: Ui {} } }
 
-/// One line. Compact JSON holds no raw tab or newline inside a string, so both part it safely.
+/// One line: the entries, then the replies, parted by tabs. Written by hand: a derived codec for
+/// `Ui` was a tenth of the download.
 pub fn State.write(s: State) -> str {
-    "${std.json.encode(s.ui)}\t${flat(s.doc)}\t${flat(s.reply)}\t${flat(s.info)}\t${flat(s.target)}"
+    let u = s.ui
+    let out: str = ""
+    push_text(mut out, u.url)
+    push_text(mut out, u.key)
+    push_text(mut out, u.market)
+    push_text(mut out, u.locale)
+    push_text(mut out, u.phase)
+    push_text(mut out, u.quantity)
+    push_text(mut out, u.reference)
+    push_text(mut out, u.status)
+    push_text(mut out, u.note)
+    push_text(mut out, u.at)
+    push_text(mut out, u.asked)
+    push_text(mut out, u.asking)
+    push_text(mut out, u.doing)
+    push_text(mut out, u.sent)
+    push_text(mut out, u.sent_key)
+    push_text(mut out, "${u.round}")
+    push_text(mut out, "${u.tries}")
+    push_text(mut out, yes_no(u.tried))
+    push_text(mut out, yes_no(u.bad))
+    push_text(mut out, yes_no(u.stale))
+    push_list(mut out, u.open)
+    push_list(mut out, u.answered)
+    push_list(mut out, u.used)
+    push_list(mut out, u.later)
+    push_list(mut out, u.two_pd)
+    push_list(mut out, u.same)
+    push_map(mut out, u.attrs)
+    push_map(mut out, u.values)
+    push_map(mut out, u.how)
+    push_map(mut out, u.files)
+    push_map(mut out, u.file_names)
+    push_map(mut out, u.faults)
+    out.push("${u.picks.len()}\x1f")
+    u.picks.for_each { step, chosen =>
+        push_text(mut out, step)
+        push_list(mut out, chosen)
+    }
+    push_reply(mut out, s.doc)
+    push_reply(mut out, s.reply)
+    push_reply(mut out, s.info)
+    push_reply(mut out, s.target)
+    out
 }
 
-priv fn flat(json: str) -> str {
-    let a: str = std.text.replace(json, "\n", " ")
-    let b: str = std.text.replace(a, "\t", " ")
-    std.text.replace(b, "\r", " ")
+/// `text` with the bytes that would end a line or an entry moved out of the way, then `\x1f`.
+priv fn push_text(mut out: str, text: str) {
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+       
+        out.push_byte(match b { 9u8 => 1u8, 10u8 => 2u8, 13u8 => 3u8, 31u8 => 32u8, _ => b })
+    }
+    out.push("\x1f")
+}
+
+priv fn push_list(mut out: str, list: Vec<str>) {
+    out.push("${list.len()}\x1f")
+    for item in list { push_text(mut out, item) }
+}
+
+/// A tab, then the reply; compact JSON holds no raw tab or newline inside a string.
+priv fn push_reply(mut out: str, reply: str) {
+    out.push("\t")
+    for i in 0u64..reply.len() {
+        let b = reply.byte(i)
+        out.push_byte(if b == 9u8 || b == 10u8 || b == 13u8 { 32u8 } else { b })
+    }
+}
+
+priv fn push_map(mut out: str, map: Map<str, str>) {
+    out.push("${map.len()}\x1f")
+    map.for_each { k, v =>
+        push_text(mut out, k)
+        push_text(mut out, v)
+    }
+}
+
+priv fn yes_no(b: bool) -> str { if b { "1" } else { "" } }
+
+/// The entries as they were pushed, one `next` at a time.
+priv struct Reader {
+    parts: Vec<str>,
+    at: u64 = 0,
+}
+
+priv fn Reader.next(mut r: Reader) -> str {
+    if r.at >= r.parts.len() { return "" }
+    let part = r.parts[r.at].clone()
+    r.at += 1u64
+    let out: str = ""
+    for i in 0u64..part.len() {
+        let b = part.byte(i)
+        out.push_byte(match b { 1u8 => 9u8, 2u8 => 10u8, 3u8 => 13u8, _ => b }) }
+    out
+}
+
+priv fn Reader.number(mut r: Reader) -> i64 {
+    let text = r.next()
+    try { std.num.parse_i64(text)? } catch { _ => 0i64 }
+}
+
+priv fn Reader.list(mut r: Reader) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = r.number()
+    for _ in 0i64..n { out.push(r.next()) }
+    out
+}
+
+priv fn Reader.map(mut r: Reader) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let n = r.number()
+    for _ in 0i64..n {
+        let k = r.next()
+        out.insert(k, r.next())
+    }
+    out
 }
 
 /// What `write` wrote; a new state for anything else.
 pub fn State.read(line: str) -> State {
     let parts = std.text.split(line, "\t")
     if parts.len() != 5u64 { return State.new() }
-    let ui: Ui = try { std.json.decode<Ui>(parts[0])? } catch { std.json.Bad { .. } => return State.new() }
-    State { ui: ui, doc: parts[1].clone(), reply: parts[2].clone(), info: parts[3].clone(), target: parts[4].clone() }
+    let r = Reader { parts: std.text.split(parts[0u64], "\x1f") }
+    let ui = Ui {}
+    ui.url = r.next()
+    ui.key = r.next()
+    ui.market = r.next()
+    ui.locale = r.next()
+    ui.phase = r.next()
+    ui.quantity = r.next()
+    ui.reference = r.next()
+    ui.status = r.next()
+    ui.note = r.next()
+    ui.at = r.next()
+    ui.asked = r.next()
+    ui.asking = r.next()
+    ui.doing = r.next()
+    ui.sent = r.next()
+    ui.sent_key = r.next()
+    ui.round = r.number()
+    ui.tries = r.number()
+    ui.tried = r.next() == "1"
+    ui.bad = r.next() == "1"
+    ui.stale = r.next() == "1"
+    ui.open = r.list()
+    ui.answered = r.list()
+    ui.used = r.list()
+    ui.later = r.list()
+    ui.two_pd = r.list()
+    ui.same = r.list()
+    ui.attrs = r.map()
+    ui.values = r.map()
+    ui.how = r.map()
+    ui.files = r.map()
+    ui.file_names = r.map()
+    ui.faults = r.map()
+    let n = r.number()
+    for _ in 0i64..n {
+        let step = r.next()
+        ui.picks.insert(step, r.list())
+    }
+    State { ui: ui, doc: parts[1u64].clone(), reply: parts[2u64].clone(), info: parts[3u64].clone(), target: parts[4u64].clone() }
 }
 
 pub fn State.attr(s: State, name: str) -> str { s.ui.attrs.lookup(name) ?? "" }

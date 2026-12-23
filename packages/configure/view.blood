@@ -6,7 +6,7 @@ pub fn lang(s: State) -> cart.words.Lang { cart.words.Lang.of(s.ui.locale) }
 /// A word of the table, its {placeholders} filled.
 pub fn say(s: State, key: Word, values: Vec<(str, str)>) -> str {
     let out = word(lang(s), key)
-    for (name, value) in values { out = std.text.replace(out, "{$name}", value) }
+    for (name, value) in values { out = swapped(out, "{$name}", value) }
     out
 }
 
@@ -23,14 +23,6 @@ pub fn tax(s: State) -> str {
     }
 }
 
-/// An amount as the server writes it, else as `engine.money_display` does.
-pub fn money(s: State, value: std.json.Value) -> str {
-    if value.is_null() { return "" }
-    let written = web.part(value, "display")
-    if !written.is_empty() { return written }
-    engine.money_display(web.whole(value, "amount"), web.part(value, "currency"), s.ui.locale)
-}
-
 priv fn priced(s: State, amount: str) -> str {
     let word = tax(s)
     if amount.is_empty() || word.is_empty() { amount.clone() } else { "$amount $word" }
@@ -39,10 +31,9 @@ priv fn priced(s: State, amount: str) -> str {
 priv fn option_price(s: State, price: std.json.Value) -> str {
     match web.part(price, "status") {
         "priced" => {
-            let amount = get(price, "amount")
-            if web.whole(amount, "amount") == 0i64 { return said(s, .Included) }
+            if web.whole(get(price, "amount"), "amount") == 0i64 { return said(s, .Included) }
             let each = if web.part(price, "charge") == "side" { " ${said(s, .Each)}" } else { "" }
-            "+ ${priced(s, money(s, amount))}$each"
+            "+ ${priced(s, web.part(price, "display"))}$each"
         },
         "on_request" => said(s, .OnRequest),
         "sign_in" => said(s, .SignIn),
@@ -52,11 +43,12 @@ priv fn option_price(s: State, price: std.json.Value) -> str {
 
 /// The message of the server for a control, once the shopper has tried or used it.
 pub fn problem(s: State, path: str) -> str {
+    if s.ui.faults.lookup(path) is .Some(said) { return said }
     for item in items(parsed(s.reply), "problems") {
         let code = web.part(item, "code")
         // That staff will confirm it is said at the price: it is no fault of the shopper's.
         if code == "needs_confirmation" { continue }
-        let at: str = std.text.replace(web.part(item, "field"), "answers.", "")
+        let at: str = swapped(web.part(item, "field"), "answers.", "")
         if at != path { continue }
         if s.ui.tried || (code != "required" && s.ui.used.contains(path)) { return web.part(item, "message") }
     }
@@ -185,7 +177,7 @@ priv fn attached(s: State, step: std.json.Value) -> cart.html.Html {
     let id = web.part(step, "id")
     let attrs: Vec<cart.html.Attr> = [
         cart.html.attr("type", "file"), cart.html.attr("name", id), cart.html.attr("data-step", id),
-        cart.html.attr("aria-label", web.part(step, "label")), cart.html.attr("accept", std.text.join(texts(step, "accept"), ",")),
+        cart.html.attr("aria-label", web.part(step, "label")), cart.html.attr("accept", joined(texts(step, "accept"), ",")),
     ]
     for a in aria(s, id) { attrs.push(a.clone()) }
     let note = match s.ui.files.lookup(id) {
@@ -263,7 +255,7 @@ priv fn pd_choice(id: str, value: str, on: bool, words: str) -> cart.html.Html {
 }
 
 priv fn column_of(f: std.json.Value) -> str {
-    std.text.replace(std.text.replace(web.part(f, "id"), "right_", ""), "left_", "")
+    swapped(swapped(web.part(f, "id"), "right_", ""), "left_", "")
 }
 
 priv fn in_table(f: std.json.Value) -> bool { !web.part(f, "side").is_empty() && !is_pd(web.part(f, "id")) }
@@ -505,7 +497,7 @@ priv fn summed(s: State, step: std.json.Value, which: str, sided: bool) -> str {
         let both: str = "$label $value".trim()
         parts.push(both)
     }
-    std.text.join(parts, ", ")
+    joined(parts, ", ")
 }
 
 /// What the total is made of. The product itself is what the choices do not account for.
@@ -528,13 +520,13 @@ pub fn rows(s: State, quantity: i64) -> Vec<(str, str)> {
         let times = match web.part(line, "charge") { "line" => 1i64, "side" => quantity * per_side, _ => quantity }
         let cost = web.whole(amount, "amount") * times
         sum += cost
-        out.push((web.part(line, "label"), priced(s, engine.money_display(cost, web.part(amount, "currency"), s.ui.locale))))
+        out.push((web.part(line, "label"), priced(s, if times == 1i64 { web.part(amount, "display") } else { written_like(web.part(amount, "display"), web.part(amount, "currency"), lang(s), cost) })))
     }
     let total = get(reply, "line_total")
     if !total.is_null() && counted == all.len() {
         let rest = web.whole(total, "amount") - sum
         if rest > 0i64 {
-            let first: Vec<(str, str)> = [(web.part(parsed(s.info), "title"), priced(s, engine.money_display(rest, web.part(total, "currency"), s.ui.locale)))]
+            let first: Vec<(str, str)> = [(web.part(parsed(s.info), "title"), priced(s, written_like(web.part(total, "display"), web.part(total, "currency"), lang(s), rest)))]
             for row in out { first.push(row.clone()) }
             return first
         }
@@ -553,7 +545,7 @@ pub fn quantity(s: State) -> i64 {
 pub fn open_choice(s: State) -> bool {
     for item in items(parsed(s.reply), "problems") {
         if web.part(item, "code") != "required" { continue }
-        let at: str = std.text.replace(web.part(item, "field"), "answers.", "")
+        let at: str = swapped(web.part(item, "field"), "answers.", "")
         let kind = web.part(step_of(s, at), "kind")
         if kind == "choice" || kind == "multi_choice" { return true }
     }
@@ -588,7 +580,7 @@ priv fn sum(s: State) -> cart.html.Html {
             }
         }
         out.push(cart.html.el("ul", [cart.html.attr("class", "lines")], lines))
-        let total = if open { "" } else { priced(s, money(s, get(reply, "line_total"))) }
+        let total = if open { "" } else { priced(s, web.of(reply, "line_total", "display")) }
         let shown = if !have { said(s, .Checking) } else if total.is_empty() { "–" } else { total }
         out.push(cart.html.el("p", [cart.html.attr("class", if s.ui.stale { "total stale" } else { "total" })], [
             cart.html.el("span", [], [cart.html.text(said(s, .Total))]), cart.html.el("span", [cart.html.attr("class", "price")], [cart.html.text(shown)]),
@@ -611,7 +603,7 @@ priv fn sum(s: State) -> cart.html.Html {
                 parts.push(say(s, if min == max { .LeadOne } else { .Lead }, [("min", "$min"), ("max", "$max")]))
             }
             if !status.is_empty() { parts.push(status) }
-            std.text.join(parts, ". ")
+            joined(parts, ". ")
         }
         out.push(p("note", note))
     }

@@ -59,7 +59,30 @@ priv fn start(mut out: Step, m: web.Message) {
     out.state.ui.locale = if locale.is_empty() { web.part(m.body, "lang") } else { locale }
     attrs(mut out.state, get(config, "attrs"))
     out.work.push(web.Effect.Style(css()))
-    load(mut out, m)
+    let drawn = web.part(m.body, "drawn")
+    if drawn.is_empty() {
+        load(mut out, m)
+    } else {
+        resume(mut out, m, drawn)
+    }
+}
+
+/// Goes on from the picture the server drew: its document, product and price, what this page
+/// says of itself.
+priv fn resume(mut out: Step, m: web.Message, drawn: str) {
+    let held = State.read(drawn)
+    if held.doc.is_empty() {
+        load(mut out, m)
+        return
+    }
+    held.ui.url = out.state.ui.url.clone()
+    held.ui.key = out.state.ui.key.clone()
+    if !out.state.ui.market.is_empty() { held.ui.market = out.state.ui.market.clone() }
+    if !out.state.ui.locale.is_empty() { held.ui.locale = out.state.ui.locale.clone() }
+    out.state.ui.attrs.for_each { name, value => held.ui.attrs.insert(name.clone(), value.clone()) }
+    if held.ui.attrs.lookup("quantity") is .Some(n) { held.ui.quantity = n }
+    out.state = held
+    price(mut out, m)
 }
 
 priv fn headers(s: State, m: web.Message) -> Vec<(str, str)> {
@@ -85,11 +108,6 @@ priv fn post(mut out: Step, m: web.Message, id: str, method: str, path: str, bod
     out.work.push(.Fetch(request))
 }
 
-priv fn encoded(text: str) -> str {
-    let out: str = ""
-    std.enc.push_percent(mut out, text, .Component)
-    out
-}
 
 /// `?market=…&variant=…&locale=…`, leaving out what is empty.
 priv fn query(pairs: Vec<(str, str)>) -> str {
@@ -208,6 +226,7 @@ priv fn touched(mut s: State, step: str, path: str) {
     s.ui.status = ""
     s.ui.bad = false
     s.ui.stale = true
+    let _ = s.ui.faults.remove(path)
 }
 
 priv fn changed(mut out: Step, m: web.Message) {
@@ -217,7 +236,10 @@ priv fn changed(mut out: Step, m: web.Message) {
     let on = web.yes(m.body, "checked")
     let path = web.part(data, "path")
     if step.is_empty() { return }
-    let s = out.state.ui
+    if web.part(step_of(out.state, step), "kind") == "file" && web.part(data, "later").is_empty() {
+        picked_file(mut out, m, step, value)
+        return
+    }
     if !path.is_empty() {
         out.state.ui.values.insert(path.clone(), value)
         touched(mut out.state, step, path)
@@ -247,6 +269,80 @@ priv fn changed(mut out: Step, m: web.Message) {
         touched(mut out.state, step, step)
     }
     price(mut out, m)
+}
+
+/// A file was picked: it is sent at once, to the order or to a basket made for it.
+priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
+    let _ = out.state.ui.files.remove(step)
+    touched(mut out.state, step, step)
+    // The browser says `C:\fakepath\name`.
+    let parts = std.text.split(path, "\\")
+    let name = parts[parts.len() - 1u64].clone()
+    if name.is_empty() {
+        let _ = out.state.ui.file_names.remove(step)
+        price(mut out, m)
+        return
+    }
+    out.state.ui.file_names.insert(step.clone(), name)
+    if !out.state.attr("order").is_empty() {
+        upload(mut out, m, step, "order=${encoded(out.state.attr("order"))}", "")
+    } else {
+        match m.kept("id") {
+            .Some(id) => upload(mut out, m, step, "cart=${encoded(id)}", ""),
+            .None => {
+                let body = "{${member("market", out.state.ui.market)}${member("locale", out.state.ui.locale)}\"lines\":[]}"
+                post(mut out, m, "basket-$step", "POST", "/v1/carts", body, m.seed)
+            },
+        }
+    }
+}
+
+/// `token` is a basket's that was just made; else the kept one goes with the headers.
+priv fn upload(mut out: Step, m: web.Message, step: str, owner: str, token: str) {
+    let all = headers(out.state, m)
+    all.push(("Content-Type", "application/octet-stream"))
+    all.push(("Idempotency-Key", m.seed.clone()))
+    if !token.is_empty() { all.push(("Cart-Token", token.clone())) }
+    let name = out.state.ui.file_names.lookup(step) ?? ""
+    let url = "${out.state.ui.url}/v1/files?$owner&purpose=${encoded(step)}&filename=${encoded(name)}"
+    out.work.push(.Upload { id: "upload-$step", url: url, headers: all, field: step.clone() })
+}
+
+priv fn keep_cart(mut out: Step, m: web.Message, body: std.json.Value) {
+    let cart = get(body, "cart")
+    let held = if cart.is_null() { body.clone() } else { cart }
+    let id = web.part(held, "id")
+    if !id.is_empty() { out.work.push(.Keep { key: "id", value: id }) }
+    let token = web.part(body, "token")
+    if !token.is_empty() { out.work.push(.Keep { key: "token", value: token }) }
+    out.work.push(.Keep { key: "changed", value: m.seed.clone() })
+    out.work.push(.Tell("changed"))
+}
+
+/// The replies of an upload: no later question replaces it.
+priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: std.json.Value) {
+    let ok = status >= 200i64 && status < 300i64
+    if kind.starts_with("basket-") {
+        let step: str = kind[7u64..kind.len()].clone()
+        if !ok {
+            refused(mut out, status, body)
+            return
+        }
+        keep_cart(mut out, m, body)
+        let cart = get(body, "cart")
+        let id = web.part(if cart.is_null() { body.clone() } else { cart }, "id")
+        upload(mut out, m, step, "cart=${encoded(id)}", web.part(body, "token"))
+        return
+    }
+    let step: str = kind[7u64..kind.len()].clone()
+    if ok {
+        out.state.ui.files.insert(step, web.part(body, "id"))
+        out.state.ui.stale = true
+        price(mut out, m)
+    } else {
+        let _ = out.state.ui.file_names.remove(step)
+        refused(mut out, status, body)
+    }
 }
 
 /// A typed field was left, or sent with the form.
@@ -464,19 +560,19 @@ priv fn refused(mut out: Step, status: i64, body: std.json.Value) {
         detail.clone()
     }
     tell(mut out.state, words, true)
+    for name in ["errors", "fields"] {
+        for item in items(body, name) {
+            let at: str = web.part(item, "field")
+            let cut = std.text.split(at, "answers.")
+            out.state.ui.faults.insert(cut[cut.len() - 1u64].clone(), web.part(item, "message"))
+        }
+    }
     to_fault(mut out)
     emit(mut out, "shop:refused", "{\"code\":${std.json.encode(web.part(body, "code"))},\"message\":${std.json.encode(detail)}}")
 }
 
 priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
-    let cart = get(body, "cart")
-    let held = if cart.is_null() { body.clone() } else { cart }
-    let id = web.part(held, "id")
-    if !id.is_empty() { out.work.push(.Keep { key: "id", value: id }) }
-    let token = web.part(body, "token")
-    if !token.is_empty() { out.work.push(.Keep { key: "token", value: token }) }
-    out.work.push(.Keep { key: "changed", value: m.seed.clone() })
-    out.work.push(.Tell("changed"))
+    keep_cart(mut out, m, body)
     let line = out.state.attr("line")
     let (name, value) = variant(out.state)
     emit(mut out, "shop:added", "{${member(name, value)}\"quantity\":${quantity(out.state)},\"line\":${if line.is_empty() { "null" } else { std.json.encode(line) }}}")
@@ -545,7 +641,7 @@ priv fn drop_ruled(mut s: State) {
             gone.push("${web.part(step, "label")}: ${web.part(option, "label")}")
         }
     }
-    if !gone.is_empty() { s.ui.note = say(s, .Dropped, [("what", std.text.join(gone, ", "))]) }
+    if !gone.is_empty() { s.ui.note = say(s, .Dropped, [("what", joined(gone, ", "))]) }
 }
 
 priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
@@ -575,14 +671,23 @@ priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
 }
 
 priv fn replied(mut out: Step, m: web.Message) {
-    let parts = std.text.split(web.part(m.body, "id"), ":")
-    if parts.len() != 2u64 { return }
-    let kind = parts[0u64].clone()
-    // What a later question replaced is not read.
-    if parts[1u64] != "${out.state.ui.round}" { return }
+    let id = web.part(m.body, "id")
+    let parts = std.text.split(id, ":")
     let status = web.whole(m.body, "status")
     let raw = web.part(m.body, "body")
     let body = parsed(raw)
+    if id.starts_with("upload-") {
+        uploaded(mut out, m, id, status, body)
+        return
+    }
+    if parts.len() != 2u64 { return }
+    if parts[0u64].starts_with("basket-") {
+        uploaded(mut out, m, parts[0u64], status, body)
+        return
+    }
+    let kind = parts[0u64].clone()
+    // What a later question replaced is not read.
+    if parts[1u64] != "${out.state.ui.round}" { return }
     let ok = status >= 200i64 && status < 300i64
     match kind {
         "doc" => {
@@ -676,5 +781,5 @@ priv fn with_answers(line: std.json.Value, hidden: std.json.Value) -> str {
             _ => {},
         }
     }
-    "{\"variant\":${std.json.encode(web.part(line, "variant"))},\"product\":${std.json.encode(get(line, "product"))},\"answers\":{${std.text.join(out, ",")}}}"
+    "{\"variant\":${std.json.encode(web.part(line, "variant"))},\"product\":${std.json.encode(get(line, "product"))},\"answers\":{${joined(out, ",")}}}"
 }
