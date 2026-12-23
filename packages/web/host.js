@@ -21,7 +21,7 @@ function parse(html) {
 
 const keyOf = (node) => {
   if (node.nodeType != 1) return "";
-  const at = attr(node, "data-key") ?? node.id;
+  const at = attr(node, "data-key") || node.id || attr(node, "data-pay-box");
   return at ? node.nodeName + at : "";
 };
 const same = (a, b) => a.nodeName == b.nodeName && keyOf(a) == keyOf(b) && (a.nodeType != 1 || (attr(a, "type") == attr(b, "type") && attr(a, "name") == attr(b, "name")));
@@ -49,7 +49,8 @@ function patch(old, next, focused) {
     if (old.type == "checkbox" || old.type == "radio") old.checked = next.hasAttribute("checked");
     return;
   }
-  morph(old, next, focused);
+  // What is inside a payment box is its provider's.
+  if (!old.hasAttribute("data-pay-box")) morph(old, next, focused);
 }
 
 /** Makes the children of `now` those of `next`, keeping the nodes it can: focus and scroll stay. */
@@ -67,8 +68,9 @@ function morph(now, next, focused) {
     }
     keyed.delete(key);
     if (have !== at) {
-      // The focused node is never moved (that drops focus): what is in front of it goes behind.
-      if (focused && have.contains(focused)) {
+      // The focused node is never moved (that drops focus), nor a payment box (its frame would
+      // load again): what is in front of it goes behind.
+      if ((focused && have.contains(focused)) || have.matches?.("[data-pay-box]") || have.querySelector?.("[data-pay-box]")) {
         for (const end = have.nextSibling; at && at !== have; ) {
           const after = at.nextSibling;
           now.insertBefore(at, end);
@@ -160,7 +162,7 @@ async function engine(url, hash) {
  * - `outside`: a selector of presses outside the root that are the app's
  * - `calls`: names of the public methods; `events` come by `on`
  * - `slots`: names of light-DOM boxes the page's scripts may fill
- * - `adapters`: payment adapters by name, `(data, tell)`
+ * - `adapters`: payment adapters by name, `(data, tell, box)`
  * - `lost(element)`: the address to go to for a press when wasm cannot run here
  */
 export function start(config) {
@@ -281,7 +283,10 @@ export function start(config) {
       if (a) setTimeout(() => (live.textContent = a), 100);
     } else if (kind === "tell") channel?.postMessage(a);
     else if (kind === "style") style(a);
-    else if (kind === "pay") config.adapters?.[a]?.(b, (result) => send("pay", { name: a, result }));
+    else if (kind === "pay") {
+      const at = b?.box ? box.querySelector(`[data-pay-box="${CSS.escape(b.box)}"]`) : null;
+      config.adapters?.[a]?.(b, (result) => send("pay", { name: a, result }), at);
+    }
   }
 
   async function request(id, method, url, headers, body, limit) {

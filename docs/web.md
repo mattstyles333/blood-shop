@@ -75,15 +75,17 @@ with `data-follow` it takes the drawn value whenever it is not focused (a number
 to clear a field, change its `data-key`. Mark the element to focus when the focused one goes with
 `data-home`.
 
-## Paying (the wallet seam)
+## Paying (the one seam for providers)
 
 A wallet sheet must open inside the shopper's press, so the path is synchronous: once the app is
 loaded, a `press` is answered and its effects carried out before the click handler returns. Answer
-it with `Effect.Pay { adapter, data }`; the host calls `config.adapters[adapter](data, tell)` right
-then. The adapter calls the provider's library and reports with `tell(result)`, which arrives as a
-`pay` message; `tell` may be called more than once (address changed, authorised, closed). An
-adapter makes no decisions. Load the app before the button is shown (`api.ready()`), or the first
-press comes too late.
+it with `Effect.Pay { adapter, data }`; the host calls `config.adapters[adapter](data, tell, box)`
+right then. `box` is the element in the app's root with `data-pay-box="<data.box>"`, or null: a
+provider draws its button or card field there, and the host never touches what is inside, nor
+moves it. `tell(result)` arrives as a `pay` message (`name`, `result`), as often as needed. A
+question (`result` with an `ask` number) is answered with another `Effect.Pay`, `data.do` being
+`answer`; the adapter settles the provider's promise with it. An adapter makes no decisions. Load
+the app before the button is shown (`api.ready()`), or the first press comes too late.
 
 ## Limits
 
