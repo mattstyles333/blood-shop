@@ -82,6 +82,8 @@ pub struct NewOrder {
     pub view: cart.types.Cart,
     pub totals: engine.CartTotals,
     pub quote_id: Option<str> = .None,
+    /// Paid from a wallet's sheet.
+    pub express: bool,
 }
 
 /// Inserts the order as `pending_payment` without a number: the flow that runs next gives it the
@@ -102,7 +104,7 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
             phone, first_name, last_name, market_code, currency, tax_inclusive, tax_exempt, duties_unpaid,
             subtotal, discount_total, shipping_total, shipping_tax, tax_total, total, total_is_partial,
             shipping_address, billing_address, shipping_rate, discounts, taxes, po_number, note, attribution,
-            marketing_consent, payment_due_at, storefront_id, locale, base_currency, base_rate)
+            marketing_consent, payment_due_at, storefront_id, locale, base_currency, base_rate, express)
         select c.store_id, c.id, c.version, ${new.quote_id}, 'pending_payment', c.customer_id, c.company_id, c.email,
             c.phone, c.first_name, c.last_name, m.code, c.currency, ${new.view.tax_included}, ${new.view.tax_exempt},
             ${new.view.duties_unpaid}, ${t.subtotal}, ${t.discount}, ${t.shipping}, ${t.shipping_tax}, ${t.tax}, ${t.total},
@@ -110,7 +112,8 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
             ${taxes}::jsonb, c.po_number, c.note, c.attribution, c.marketing_consent, now() + interval '60 minutes',
             c.storefront_id, c.locale, m.currency,
             coalesce((select r.rate from market_currency r where r.store_id = c.store_id and r.market_id = c.market_id
-                and r.currency = c.currency and c.currency <> m.currency), 1)
+                and r.currency = c.currency and c.currency <> m.currency), 1),
+            c.express or ${new.express}
         from cart c join market m on m.store_id = c.store_id and m.id = c.market_id
         where c.store_id = $store and c.id = ${new.view.id}
         returning id".scalar<str>()?

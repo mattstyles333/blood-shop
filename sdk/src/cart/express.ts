@@ -17,6 +17,8 @@ export interface Purchase {
   expected_total: number;
   expected_due?: number;
   return_url?: string;
+  /** `test` provider only: `widget` waits for its sheet. */
+  test_outcome?: string;
 }
 
 interface Held {
@@ -138,7 +140,7 @@ export function express(ask: Ask, kept: Saved, backup: Saved, create: (lines: un
       if (!end) return is("left");
       if (cart.open_order) {
         // Made and not paid: it is ended, unless the money was faster.
-        const body = JSON.stringify({ order_id: cart.open_order.id });
+        const body = JSON.stringify({ order: cart.open_order.id });
         const reply = await ask("POST", `/v1/carts/${record.id}/reopen`, body, random(), record.token);
         const { status, code, cart: after, order } = reply.body ?? {};
         if (status === "paid" || code === "order_fixed") {

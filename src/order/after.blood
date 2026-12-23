@@ -67,8 +67,9 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
     let way: cart.types.PaymentCode = ask.payment_method ?? cart.types.PaymentCode.Card
     let settings = payment.Desk.settings()
     let on_account = way is cart.types.PaymentCode.Invoice
-    let offered: bool = payment.online_methods(settings, "en").len() > 0u64
-    if !on_account && !(way is cart.types.PaymentCode.Card && offered) {
+    // One payment serves every method of its provider.
+    let offered: bool = payment.online_methods(settings, "en").any({ m => m.code == way })
+    if !on_account && !offered {
         fail kit.invalid([kit.field_error("payment_method", "not_offered", "This way of paying is not offered for this order.")])
     }
     if on_account && o.company_id is .None {
@@ -112,7 +113,7 @@ priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<pay
             kit.Ctx.made(order)
             match live_payment(store, order)? {
                 .Some(id) => .Ok(payment.Step.Call(payment.Go {
-                    id, method: .Some(cart.types.PaymentCode.Card), test_outcome: outcome, return_url: ask.return_url.clone(),
+                    id, method: .Some(ask.payment_method ?? cart.types.PaymentCode.Card), test_outcome: outcome, return_url: ask.return_url.clone(),
                 })),
                 .None => .Ok(payment.Step.Stop(order)),
             }

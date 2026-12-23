@@ -63,12 +63,17 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio 
         let state: str = match outcome {
             "approve" => "paid",
             "decline" => "waiting",
-            _ => fail kit.refuse("invalid_input", "outcome is approve or decline."),
+            "other_amount" => "paid",
+            _ => fail kit.refuse("invalid_input", "outcome is approve, decline or other_amount."),
         }
         let row = page_row(id)?
+        // `other_amount`: the provider takes a penny less than was asked, or more for a single penny.
+        let off: i64 = if outcome == "other_amount" { 1i64 } else { 0i64 }
         try {
-            let _ = sql"update test_order set state = $state, error = case when $state = 'waiting' then 'declined' end
+            let _ = sql"update test_order set amount = case when amount > $off then amount - $off else amount + $off end, state = $state, error = case when $state = 'waiting' then 'declined' end
                 where store_id = ${row.store_id} and payment_id = $id and state = 'waiting'".exec()?
+            // As a provider's webhook would: the runner reads this payment now.
+            let _ = sql"update payment set next_at = now() where store_id = ${row.store_id} and id = $id".exec()?
         } catch {
             e => fail kit.db_error(e),
         }
