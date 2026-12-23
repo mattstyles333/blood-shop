@@ -36,7 +36,9 @@ priv fn sort_key(sort: str) -> sql.Query {
 
 /// The matches of a search: full text with the last word as a prefix, in the store's language and
 /// in the asked one; typo matching on titles only when that finds nothing.
-priv fn search_tables(store: str, q: str, locales: Vec<str>) -> sql.Query {
+priv fn search_tables(store: str, storefront: str, q: str, locales: Vec<str>) -> sql.Query {
+    // Only what this storefront shows decides whether to try typos: a hidden match must not.
+    let visible = visible_condition(store, storefront)
     let chain = std.json.encode(locales)
     let language: str = ""
     if locales.len() > 0u64 {
@@ -63,7 +65,7 @@ priv fn search_tables(store: str, q: str, locales: Vec<str>) -> sql.Query {
                     and s.document @@ to_tsquery(a.cfg, a.text)),
         fuzzy as materialized (
             select id, word_similarity(lower(f_unaccent(${q})), f_unaccent(title)) as score from product
-            where not exists (select 1 from found) and store_id = $store and lower(f_unaccent(${q})) <% f_unaccent(title)),
+            where not exists (select 1 from found h join product p on p.id = h.id where $visible) and store_id = $store and lower(f_unaccent(${q})) <% f_unaccent(title)),
         titled as (
             select id from product where store_id = $store and id in (select id from found)
                 and lower(f_unaccent(title)) = lower(f_unaccent(${q}))
@@ -113,7 +115,7 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
     let searched: sql.Query = sql""
     let from_hits: sql.Query = sql""
     if ask.q is .Some(q) {
-        searched = search_tables(store, q, ask.locales.clone())
+        searched = search_tables(store, storefront, q, ask.locales.clone())
         from_hits = sql"join hits h on h.id = p.id"
     }
     let from_collection: sql.Query = sql""
@@ -134,7 +136,7 @@ pub fn list_products(store: str, storefront: str, prices: price.Context, ask: As
     if ask.price_max is .Some(high) { conditions.push(sql"f.amount <= ${high}") }
     if ask.in_stock {
         conditions.push(sql"exists (select 1 from variant x where x.store_id = $store and x.product_id = p.id and x.status = 'active'
-            and (x.stock_policy <> 'tracked' or (select sum(s.on_hand - s.reserved) from stock s
+            and (x.stock_policy = 'untracked' or (select sum(s.on_hand - s.reserved) from stock s
                 where s.store_id = $store and s.variant_id = x.id) > 0))")
     }
     // A product keeps the codes of the filters it fails: a facet counts those that fail none, or

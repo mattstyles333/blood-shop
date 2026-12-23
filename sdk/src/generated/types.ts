@@ -1242,7 +1242,7 @@ export interface AdminProductList {
 
 export interface OptionValueInput {
   /**
-   * What variants and `filter[code]=` use.
+   * What variants and `filter[code]=` use. No commas: they separate filter values.
    * @example "black"
    */
   code: string;

@@ -130,11 +130,38 @@ priv fn shown_attributes(s: Showing, held: kit.Json) -> Vec<ShownAttribute> {
     out
 }
 
+/// Only variants that are not active have this value, so it is not on sale yet or any more.
+priv fn hidden_value(p: AdminProduct, option: str, value: str) -> bool {
+    let used = false
+    for v in p.variants {
+        if (v.options.lookup(option) ?? "") != value { continue }
+        if v.status == ProductStatus.Active { return false }
+        used = true
+    }
+    used
+}
+
+/// The media a shopper sees: not those of a variant that is not active.
+priv fn public_media(p: AdminProduct) -> Vec<AdminMedia> {
+    let out: Vec<AdminMedia> = []
+    for m in p.media {
+        let shown = true
+        if m.variant is .Some(sku) {
+            for v in p.variants {
+                if v.sku == sku && v.status != ProductStatus.Active { shown = false }
+            }
+        }
+        if shown { out.push(m.clone()) }
+    }
+    out
+}
+
 priv fn shown_options(s: Showing, p: AdminProduct) -> Vec<ShownOption> {
     let out: Vec<ShownOption> = []
     for o in p.options {
         let values: Vec<ShownOptionValue> = []
         for v in o.values {
+            if hidden_value(p, o.code, v.code) { continue }
             values.push(ShownOptionValue {
                 code: v.code.clone(),
                 label: s.texts.pick(p.id, "options.${o.code}.values.${v.code}.label", v.label),
@@ -174,7 +201,8 @@ pub fn card_paths(products: Vec<AdminProduct>) -> Vec<str> {
             add_path(mut paths, mut seen, "options.${o.code}.label")
             for v in o.values { add_path(mut paths, mut seen, "options.${o.code}.values.${v.code}.label") }
         }
-        if p.media.len() > 0u64 { add_path(mut paths, mut seen, "media.${p.media[0u64].id}.alt") }
+        let media = public_media(p)
+        if media.len() > 0u64 { add_path(mut paths, mut seen, "media.${media[0u64].id}.alt") }
     }
     paths
 }
@@ -186,7 +214,8 @@ priv fn add_path(mut paths: Vec<str>, mut seen: Map<str, bool>, path: str) {
 }
 
 pub fn card(s: Showing, p: AdminProduct) -> ProductCard {
-    let image: Option<ShownMedia> = if p.media.len() > 0u64 { .Some(shown_image(s, p, p.media[0u64])) } else { .None }
+    let held = public_media(p)
+    let image: Option<ShownMedia> = if held.len() > 0u64 { .Some(shown_image(s, p, held[0u64])) } else { .None }
     ProductCard {
         id: p.id.clone(),
         handle: p.handle.clone(),
@@ -247,7 +276,7 @@ pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink
         })
     }
     let media: Vec<ShownMedia> = []
-    for m in p.media { media.push(shown_image(s, p, m)) }
+    for m in public_media(p) { media.push(shown_image(s, p, m)) }
     Product {
         id: p.id.clone(),
         handle: p.handle.clone(),

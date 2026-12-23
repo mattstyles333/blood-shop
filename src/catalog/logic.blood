@@ -55,6 +55,16 @@ priv fn need_text(mut faults: Vec<engine.ProblemField>, path: str, value: str) {
     else if value.contains("\0") { fault(mut faults, path, "invalid", "A NUL character cannot be stored.") }
 }
 
+/// What goes into an index or a short column.
+priv fn need_short(mut faults: Vec<engine.ProblemField>, path: str, value: str) {
+    if value.len() > 200u64 { fault(mut faults, path, "too_long", "Use at most 200 bytes.") }
+}
+
+/// Postgres cannot store a NUL in text or JSON.
+priv fn need_no_nul(mut faults: Vec<engine.ProblemField>, body: str) {
+    if body.contains("\\u0000") { fault(mut faults, "body", "invalid", "A NUL character cannot be stored.") }
+}
+
 priv fn need_key(mut faults: Vec<engine.ProblemField>, path: str, value: str) {
     if !is_key(value) { fault(mut faults, path, "invalid", "Use 1 to 200 letters, digits, `-` or `_`.") }
 }
@@ -114,6 +124,7 @@ priv fn attribute_faults(mut faults: Vec<engine.ProblemField>, path: str, attrib
 pub fn attribute_input_faults(code: str, input: AttributeInput) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
     need_key(mut faults, "code", code)
+    need_no_nul(mut faults, std.json.encode(input))
     need_text(mut faults, "label", input.label)
     need_count(mut faults, "position", .Some(input.position))
     faults
@@ -131,6 +142,10 @@ priv fn option_faults(mut faults: Vec<engine.ProblemField>, options: Vec<OptionI
         for j in 0u64..options[i].values.len() {
             let path = "options[$i].values[$j]"
             need_text(mut faults, "$path.code", options[i].values[j].code)
+            need_short(mut faults, "$path.code", options[i].values[j].code)
+            if options[i].values[j].code.contains(",") {
+                fault(mut faults, "$path.code", "invalid", "A comma separates filter values; use a dot or `-`.")
+            }
             need_text(mut faults, "$path.label", options[i].values[j].label)
             need_count(mut faults, "$path.position", options[i].values[j].position)
             if values.contains_str(options[i].values[j].code) { fault(mut faults, "$path.code", "duplicate", "Another value has this code.") }
@@ -154,6 +169,8 @@ priv fn variant_faults(mut faults: Vec<engine.ProblemField>, input: ProductInput
     for i in 0u64..input.variants.len() {
         let path = "variants[$i]"
         need_text(mut faults, "$path.sku", input.variants[i].sku)
+        need_short(mut faults, "$path.sku", input.variants[i].sku)
+        need_short(mut faults, "$path.gtin", input.variants[i].gtin ?? "")
         need_text(mut faults, "$path.title", input.variants[i].title)
         need_count(mut faults, "$path.weight_g", input.variants[i].weight_g)
         need_count(mut faults, "$path.position", input.variants[i].position)
@@ -193,6 +210,8 @@ priv fn has_intake_instructions(content: kit.Json) -> bool {
 pub fn product_faults(handle: str, input: ProductInput, defined: Vec<Attribute>) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
     need_key(mut faults, "handle", handle)
+    need_no_nul(mut faults, std.json.encode(input))
+    need_short(mut faults, "brand", input.brand ?? "")
     need_text(mut faults, "title", input.title)
     if input.title.contains("\n") { fault(mut faults, "title", "invalid", "A title is one line.") }
     need_text(mut faults, "tax_class", input.tax_class)
@@ -255,6 +274,7 @@ priv fn term_faults(mut faults: Vec<engine.ProblemField>, path: str, t: RuleTerm
 pub fn collection_faults(handle: str, input: CollectionInput) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
     need_key(mut faults, "handle", handle)
+    need_no_nul(mut faults, std.json.encode(input))
     need_text(mut faults, "title", input.title)
     need_object(mut faults, "content", input.content)
     need_object(mut faults, "seo", input.seo)
