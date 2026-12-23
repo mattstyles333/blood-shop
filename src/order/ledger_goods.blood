@@ -1,0 +1,96 @@
+/// What the money flows ask of discounts, stock, files and shipping.
+namespace order
+
+/// A discount the order used, as `orders.rule_uses` keeps it for a late revival.
+@derive(std.Json, sql.Row)
+priv struct KeptUse {
+    discount_id: str,
+    code: Option<str> = .None,
+    amount: i64,
+}
+
+/// Keeps the discounts the order uses; checkout calls it once, before the uses are counted.
+priv fn keep_uses(store: str, order: str, uses: Vec<rules.RuleUse>) needs { sql.Db } fails { sql.Error } {
+    let kept: Vec<KeptUse> = []
+    for u in uses { kept.push(KeptUse { discount_id: u.discount_id.clone(), code: u.code.clone(), amount: u.amount }) }
+    let text = std.json.encode(kept)
+    let _ = sql"update orders set rule_uses = ${text}::jsonb where store_id = $store and id = $order".exec()?
+}
+
+/// `rules.count_uses`, then `stock.reserve`. False when a discount or a line cannot be had: the
+/// caller then rolls back, the uses counted here included.
+priv fn take_uses_and_stock(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let kept = sql"select u.discount_id, u.code, u.amount from orders o,
+            jsonb_to_recordset(o.rule_uses) as u(discount_id text, code text, amount bigint)
+        where o.store_id = $store and o.id = $order".query_as<KeptUse>()?
+    let uses: Vec<rules.RuleUse> = []
+    for u in kept { uses.push(rules.RuleUse { discount_id: u.discount_id.clone(), code: u.code.clone(), amount: u.amount }) }
+    let email = sql"select email::text from orders where store_id = $store and id = $order".scalar<str>()?
+    if rules.count_uses(store, order, email, uses)?.len() > 0u64 { return false }
+    let lines: Vec<stock.StockLine> = []
+    for l in sql"select id as order_line_id, variant_id, (quantity - cancelled_quantity)::bigint as quantity from order_line
+            where store_id = $store and order_id = $order and quantity > cancelled_quantity order by id".query_as<WantedLine>()? {
+        lines.push(stock.StockLine { order_line_id: l.order_line_id.clone(), variant_id: l.variant_id.clone(), quantity: l.quantity })
+    }
+    stock.reserve(store, order, lines)?.len() == 0u64
+}
+
+@derive(sql.Row)
+priv struct WantedLine {
+    order_line_id: str,
+    variant_id: str,
+    quantity: i64,
+}
+
+/// `rules.give_back_uses`, then `stock.release`.
+priv fn release_uses_and_stock(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    rules.give_back_uses(store, order)?
+    stock.release(store, order)?
+}
+
+/// `files.to_order`; its refusal as the answer to give.
+priv fn move_to_order(store: str, cart: str, order: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    try {
+        files.to_order(store, cart, order)?
+    } catch {
+        files.MoveRefused { reason } => fail files.move_answer(files.MoveRefused { reason }),
+        e => fail e,
+    }
+}
+
+/// Every intake of the order is returned.
+priv fn intakes_done(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select not exists (select 1 from intake where store_id = $store and order_id = $order and status <> 'returned')".scalar<bool>()?
+}
+
+/// Units neither shipped nor taken off.
+priv fn units_left(store: str, order: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(quantity - shipped_quantity - cancelled_quantity), 0)::bigint
+        from order_line where store_id = $store and order_id = $order".scalar<i64>()?
+}
+
+priv fn shipped_units(store: str, order: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(sum(shipped_quantity), 0)::bigint from order_line where store_id = $store and order_id = $order".scalar<i64>()?
+}
+
+@derive(sql.Row)
+priv struct OpenUnits {
+    unit_amount: i64,
+    open: i64,
+}
+
+/// Takes unshipped units off a line and returns their price. Their stock stays held until d9a's
+/// `orders.refund {lines}` releases it by the unit.
+priv fn take_units_off(store: str, order: str, line: str, units: i64) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
+    let found = sql"select coalesce(unit_amount, 0) as unit_amount,
+            (quantity - shipped_quantity - cancelled_quantity)::bigint as open
+        from order_line where store_id = $store and order_id = $order and id = $line".query_opt<OpenUnits>()?
+    let .Some(l) = found else { fail kit.not_found() }
+    if units <= 0 || units > l.open { fail kit.refuse("invalid_input", "Not that many units are left to take off.") }
+    if units == units_left(store, order)? && shipped_units(store, order)? == 0 {
+        fail kit.refuse("invalid_state", "Nothing has shipped: cancel the order.")
+    }
+    let _ = sql"update order_line set cancelled_quantity = cancelled_quantity + ${units}::int
+        where store_id = $store and order_id = $order and id = $line".exec()?
+    units * l.unit_amount
+}
