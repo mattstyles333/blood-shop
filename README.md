@@ -84,20 +84,21 @@ Install Blood 0.0.19 as in [docs/setup.md](docs/setup.md), then:
 blood pkg fetch    # download the pinned packages
 blood check .      # types and ownership
 blood test
-blood build        # writes ./shop
+blood build shop.main -o bloodshop
 ```
 
 ```sh
 export DATABASE_URL=postgres://user:password@127.0.0.1:5432/bloodshop
 export TOKEN_SECRET=$(openssl rand -hex 32)   # keep it: it signs cart and order tokens
-./shop migrate                                # reads ./migrations (or MIGRATIONS_DIR)
-./shop store create demo                      # --timezone Europe/London --locale en-GB
-./shop keys create demo --kind publishable    # printed once; only its hash is kept
-PORT=8080 ./shop serve
+./bloodshop migrate                                # reads ./migrations (or MIGRATIONS_DIR)
+./bloodshop store create demo                      # --timezone Europe/London --locale en-GB
+./bloodshop keys create demo --kind publishable    # printed once; only its hash is kept
+PORT=8080 ./bloodshop serve
 ```
 
 The server does not start without a `TOKEN_SECRET` of at least 32 characters. It serves plain
-HTTP: put TLS in front of it.
+HTTP: put TLS in front of it. A build made this way has no `/cart.js` or browser engine; to include
+them, run `tools/engine.sh` before `blood build` ([docs/setup.md](docs/setup.md)).
 
 ## How it is built
 

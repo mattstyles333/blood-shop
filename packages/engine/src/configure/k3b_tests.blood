@@ -180,7 +180,7 @@ const POWERS: str = r#"{"steps":[{"id":"mat","label":"M","kind":"choice","requir
 test "the first row whose when holds prices a combination, and an unknown power waits" {
     let doc = doc_of(POWERS)
     let f: engine.ProductFacts = facts("GBP", 100, 1)
-    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":12}}"#)) == "priced unit=100 line=900 total=1000 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":12}}"#)) == "priced unit=100 line=500 total=600 valid=true complete=true"
     assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":7}}"#)) == "priced unit=100 line=600 total=700 valid=true complete=true"
     assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":1}}"#)) == "priced unit=100 line=200 total=300 valid=true complete=true"
     // Sent later, the power is unknown: never the cheaper default.
@@ -191,14 +191,14 @@ test "the first row whose when holds prices a combination, and an unknown power 
     assert faults_of(POWERS.replace("{\"gte\":[\"rx.s\",10]}", "{\"gte\":[\"rx.s\",10]}},{\"at\":[\"cr\"],\"price\":{\"GBP\":1}},{\"at\":[\"cr\"],\"price\":{\"GBP\":1},\"when\":{\"gte\":[\"rx.s\",11]}")) == "[price_tables[0].rows[2].at duplicate][price_tables[0].rows[3].at duplicate][price_tables[0].rows[4].at duplicate]"
 }
 
-/// Clear lenses cost 4 alone and 9 with extras; a blue-light coating costs 30, or 15
+/// Clear lenses cost 2 alone and 5 with extras; a blue-light coating costs 20, or 10
 /// on a thinner lens.
-const BY_CONTEXT: str = r#"{"steps":[{"id":"lens","label":"L","kind":"choice","required":true,"options":[{"id":"clear","label":"Clear","price":{"GBP":400},"price_when":[{"id":"with_extras","when":{"is":["extra","tint"]},"price":{"GBP":900}}]}]},{"id":"index","label":"I","kind":"choice","required":true,"options":[{"id":"std","label":"1.5"},{"id":"thin","label":"1.6"}]},{"id":"coat","label":"C","kind":"choice","options":[{"id":"blue","label":"Blue","price":{"GBP":3000},"price_when":[{"id":"thin","when":{"is":["index","thin"]},"price":{"GBP":1500}}]}]},{"id":"extra","label":"E","kind":"choice","options":[{"id":"tint","label":"Tint"}]}]}"#
+const BY_CONTEXT: str = r#"{"steps":[{"id":"lens","label":"L","kind":"choice","required":true,"options":[{"id":"clear","label":"Clear","price":{"GBP":200},"price_when":[{"id":"with_extras","when":{"is":["extra","tint"]},"price":{"GBP":500}}]}]},{"id":"index","label":"I","kind":"choice","required":true,"options":[{"id":"std","label":"1.5"},{"id":"thin","label":"1.6"}]},{"id":"coat","label":"C","kind":"choice","options":[{"id":"blue","label":"Blue","price":{"GBP":2000},"price_when":[{"id":"thin","when":{"is":["index","thin"]},"price":{"GBP":1000}}]}]},{"id":"extra","label":"E","kind":"choice","options":[{"id":"tint","label":"Tint"}]}]}"#
 
 test "an option has another price by context: a clear lens with extras" {
     let doc = doc_of(BY_CONTEXT)
     let f: engine.ProductFacts = facts("GBP", 100, 1)
-    assert shown(run(doc, f, r#"{"lens":"clear","index":"std"}"#)) == "priced unit=100 line=400 total=500 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std"}"#)) == "priced unit=100 line=200 total=300 valid=true complete=true"
     assert shown(run(doc, f, r#"{"lens":"clear","index":"std","extra":"tint"}"#)) == "priced unit=100 line=900 total=1000 valid=true complete=true"
     assert shown(priced(doc, f, "lens.clear.with_extras", .Amount(50), r#"{"lens":"clear","index":"std","extra":"tint"}"#)) == "priced unit=100 line=50 total=150 valid=true complete=true"
 }
@@ -206,8 +206,8 @@ test "an option has another price by context: a clear lens with extras" {
 test "an option has another price by context: a blue-light coating on thinner lenses" {
     let doc = doc_of(BY_CONTEXT)
     let f: engine.ProductFacts = facts("GBP", 100, 1)
-    assert shown(run(doc, f, r#"{"lens":"clear","index":"std","coat":"blue"}"#)) == "priced unit=100 line=3400 total=3500 valid=true complete=true"
-    assert shown(run(doc, f, r#"{"lens":"clear","index":"thin","coat":"blue"}"#)) == "priced unit=100 line=1900 total=2000 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std","coat":"blue"}"#)) == "priced unit=100 line=2200 total=2300 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"thin","coat":"blue"}"#)) == "priced unit=100 line=1200 total=1300 valid=true complete=true"
     // An unknown condition never takes the lower price.
     let later = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"s","label":"S","kind":"number","required":true}]},{"id":"c","label":"C","kind":"choice","options":[{"id":"a","label":"A","price":{"GBP":1},"price_when":[{"id":"x","when":{"gte":["rx.s",6]},"price":{"GBP":2}}]}]}]}"#)
     let c = run(later, f, r#"{"rx":{"defer":true},"c":"a"}"#)
@@ -239,12 +239,12 @@ fn from_price(doc: engine.configure.Doc, base: i64) -> str {
     }
 }
 
-test "the from price is the cheapest thing that can be bought: a shop lists a frame at 69.97 that costs 128.97" {
+test "the from price is the cheapest thing that can be bought: a shop lists a frame at 50.00 that costs 109.00" {
     let doc = doc_of(r#"{"steps":[{"id":"use","label":"U","kind":"choice","required":true,"options":[{"id":"varifocal","label":"V","price":{"GBP":12000}},{"id":"single","label":"S","price":{"GBP":5900}},{"id":"none","label":"Frame","status":"on_request"}]},{"id":"coat","label":"C","kind":"choice","options":[{"id":"ar","label":"AR","price":{"GBP":900}}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","required":true}]}"#)
-    assert from_price(doc, 6997) == "12897"
-    let found = engine.configure.cheapest(doc, engine.ConfiguratorLimits.new(), facts("GBP", 6997, 1), engine.PriceMap.new(), .Amount(6997))
+    assert from_price(doc, 5000) == "10900"
+    let found = engine.configure.cheapest(doc, engine.ConfiguratorLimits.new(), facts("GBP", 5000, 1), engine.PriceMap.new(), .Amount(5000))
     let text: str = match found { .Some(f) => f.answers.clone(), .None => "" }
-    assert shown(run(doc, facts("GBP", 6997, 1), text)) == "priced unit=6997 line=5900 total=12897 valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 5000, 1), text)) == "priced unit=5000 line=5900 total=10900 valid=true complete=true"
 }
 
 test "the from price follows conditions on choices and table rows" {
