@@ -274,7 +274,7 @@ export async function hosted(el: HTMLElement) {
         return reply.body;
       },
       async authorise(answer) {
-        const { email, phone, shipping_address, billing_address, shipping_option, ...rest } = answer;
+        const { email, phone, shipping_address, billing_address, shipping_option, return_url: _, ...rest } = answer; // the server names its own
         const reply = await send("express.checkout", { express: { email, phone, shipping_address, billing_address, shipping_option }, ...rest });
         if (reply.ok && reply.body) return reply.body;
         said.say(reply.body?.detail ?? "");
