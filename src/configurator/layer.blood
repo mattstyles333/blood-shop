@@ -13,11 +13,6 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 /// Most file answers one check looks up.
 priv const MAX_FILES: u64 = 50
 
-/// Postgres keeps no NUL, so a code with one is refused before it is looked up.
-priv fn need_code(code: str) fails { http.Answered } {
-    if code.contains("\0") { fail kit.invalid([kit.field_error("code", "invalid", "Use 1 to 100 characters.")]) }
-}
-
 priv fn missing_product() -> http.Answered { kit.refuse("not_found", "No product with a configurator has this handle.") }
 
 priv fn unusable() -> http.Answered { kit.refuse("conflict", "This product cannot be configured at the moment.") }
@@ -35,20 +30,10 @@ priv fn asked(handle: str, market: Option<str>, currency: Option<str>, variant: 
     let store = kit.need_store()?
     let front = kit.need_storefront()?
     let found = kit.need_market(market, .None)?
-    // A NUL would reach Postgres, which keeps none; `?` is no currency either.
-    let named: Option<str> = match currency {
-        .Some(c) => .Some(if c.contains("\0") { "?" } else { c.clone() }),
-        .None => .None,
-    }
-    let _ = kit.need_currency(named, .None)?
+    let _ = kit.need_currency(currency, .None)?
     let ctx = price.context()?
-    let clean: str = if handle.contains("\0") { "" } else { handle.clone() }
-    let .Some(product) = shown_product(store, front.id, clean)? else { fail missing_product() }
-    let wanted: Option<str> = match variant {
-        .Some(v) => .Some(if v.contains("\0") { "-" } else { v.clone() }),
-        .None => .None,
-    }
-    let .Some(variant_id) = chosen_variant(store, product, wanted)? else {
+    let .Some(product) = shown_product(store, front.id, handle)? else { fail missing_product() }
+    let .Some(variant_id) = chosen_variant(store, product, variant)? else {
         if variant is .Some(_) { fail kit.invalid([kit.field_error("variant", "unknown", "This product has no such variant.")]) }
         fail missing_product()
     }
@@ -67,7 +52,7 @@ priv fn usable_files(store: str, answers: std.json.Value) -> Map<str, str> needs
         for i in 0u64..values.len() {
             if ids.len() >= MAX_FILES { break }
             let v = values[i].clone()
-            if v.as_str_view() is .Some(id) && id.starts_with("file_") && !id.to_owned().contains("\0") { ids.push(id.to_owned()) }
+            if v.as_str_view() is .Some(id) && id.starts_with("file_") { ids.push(id.to_owned()) }
         }
     }
     if ids.len() == 0u64 { return out }
@@ -94,8 +79,8 @@ priv fn answers_of(sent: Option<kit.Json>) -> std.json.Value fails { http.Answer
 
 priv fn input_faults(code: str, input: ConfiguratorInput) -> Vec<engine.ProblemField> {
     let out: Vec<engine.ProblemField> = []
-    if code.len() == 0u64 || code.len() > 100u64 || code.contains("\0") { out.push(kit.field_error("code", "invalid", "Use 1 to 100 characters.")) }
-    if input.name.len() == 0u64 || input.name.len() > 200u64 || input.name.contains("\0") {
+    if code.len() == 0u64 || code.len() > 100u64 { out.push(kit.field_error("code", "invalid", "Use 1 to 100 characters.")) }
+    if input.name.len() == 0u64 || input.name.len() > 200u64 {
         out.push(kit.field_error("name", "invalid", "Use 1 to 200 characters."))
     }
     out
@@ -293,7 +278,6 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn configurators_get(code: str) -> Configurator fails { http.Answered } {
         let store = kit.need_scope("read")?
-        need_code(code)?
         try {
             let .Some(found) = find_configurator(store, code)? else { fail kit.refuse("not_found", "No configurator has this code.") }
             found
@@ -309,10 +293,6 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         let doc = compact(input.doc)?
         if doc.len() > engine.configure.MAX_DOC_BYTES { fail too_large(doc.len().to_i64()) }
-        // Postgres keeps no NUL. Escaped backslashes go first, so that text about one passes.
-        if doc.replace("\\\\", "").contains("\\u0000") {
-            fail kit.invalid([kit.field_error("doc", "invalid", "Text may not hold the character U+0000.")])
-        }
         let parsed: engine.configure.Doc = try { engine.configure.parse(doc)? } catch {
             engine.configure.DocFault { faults } => fail kit.invalid(in_doc(faults)),
         }
@@ -347,7 +327,6 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn configurators_delete(code: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
-        need_code(code)?
         try {
             price.lock(store)?
             let held = lock_configurator(store, code)?
