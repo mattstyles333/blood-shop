@@ -5765,6 +5765,8 @@ export type ProblemCode =
   | "last_admin"
   /** 409 Price changed. Show the new amount, then send again with it. */
   | "price_changed"
+  /** 409 Invalid state. Read the resource again: it cannot take this now. */
+  | "invalid_state"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
