@@ -5619,6 +5619,164 @@ export interface Reopened {
   order: Order | null;
 }
 
+/** One row of staff's order list. */
+export interface StaffOrderRow {
+  /** @example "ord_0123456789abcdef" */
+  id: string;
+  number: string | null;
+  /** @example "sam@example.test" */
+  email: string;
+  /** @example "paid" */
+  status: string;
+  /** @example "paid" */
+  payment_status: string;
+  /** @example "unfulfilled" */
+  fulfilment_status: string;
+  hold: string | null;
+  /** @example "GBP" */
+  currency: string;
+  total: number;
+  /** @example "2026-01-05T10:00:00+00:00" */
+  created_at: string;
+}
+
+export interface StaffOrderRowList {
+  data: StaffOrderRow[];
+  page: PageInfo;
+}
+
+/** Units of one line taken off the order. */
+export interface StaffLine {
+  /** @example "oln_0123456789abcdef" */
+  line_id: string;
+  quantity: number;
+  shipped: number;
+  cancelled: number;
+}
+
+/** One provider or manual payment, or spent store credit. */
+export interface StaffPayment {
+  /** @example "pay_0123456789abcdef" */
+  id: string;
+  /** @example "test" */
+  provider: string;
+  /** @example "paid" */
+  status: string;
+  amount: number;
+  captured: number | null;
+  /** @example "GBP" */
+  currency: string;
+  /** Arrived when the order no longer waited for it. */
+  late: boolean;
+}
+
+/** One refund, failed ones included. */
+export interface StaffRefund {
+  /** @example "rfnd_0123456789abcdef" */
+  id: string;
+  /** @example "pay_0123456789abcdef" */
+  payment_id: string;
+  amount: number;
+  /** What of it was written as a credit note. */
+  note: number;
+  /** @example "paid" */
+  status: string;
+  by_hand: boolean;
+}
+
+export interface StaffNote {
+  /** @example "Called the shopper" */
+  note: string;
+  /** @example "2026-01-05T10:00:00+00:00" */
+  created_at: string;
+}
+
+/** One order as staff see it. Sums are minor units in the order's currency. */
+export interface StaffOrder {
+  order: Order;
+  hold: string | null;
+  /** All money received before refunds, store credit included: what `release_hold` takes. */
+  captured: number;
+  /** Below 0: the shop owes this. */
+  owed: number;
+  /** What `orders.refund {amount, for: payment}` would settle now; 0 when nothing is due. */
+  refund_due: number;
+  /** Credit notes less the price of units taken off: money already given back by amount. */
+  given_off: number;
+  lines: StaffLine[];
+  payments: StaffPayment[];
+  refunds: StaffRefund[];
+  notes: StaffNote[];
+}
+
+/** The price of a line that was on request. */
+export interface ConfirmLine {
+  /**
+   * The order line.
+   * @example "oln_0123456789abcdef"
+   */
+  line: string;
+  unit_amount: number;
+  line_charge_amount?: number | null;
+}
+
+export interface ConfirmInput {
+  /** Every line without a price, and any to reprice. */
+  lines?: ConfirmLine[] | null;
+  /** Required when the delivery was on request. */
+  shipping_amount?: number | null;
+}
+
+export interface StaffCancelInput {
+  /** `full` or `none`; required when money was taken. */
+  refund?: string | null;
+}
+
+export interface RefundLine {
+  /** @example "oln_0123456789abcdef" */
+  line_id: string;
+  quantity: number;
+}
+
+export interface RefundInput {
+  amount?: number | null;
+  /** Units not shipped to take off the order. */
+  lines?: RefundLine[] | null;
+  /** `goods` or `payment`. */
+  for?: string | null;
+  /** `original`, `store_credit`, `manual` or `account`. */
+  to?: string | null;
+  payment_id?: string | null;
+  currency?: string | null;
+  /** Of a refund sent by hand. */
+  reference?: string | null;
+  /** False: take units off without sending money. */
+  money?: boolean | null;
+}
+
+export interface MarkPaidInput {
+  amount: number;
+}
+
+export interface HoldInput {
+  /**
+   * `stock_short`.
+   * @example "stock_short"
+   */
+  reason: string;
+  note?: string | null;
+}
+
+export interface ReleaseInput {
+  /** `captured` of the order as staff read it; not needed for `stock_short`. */
+  captured?: number | null;
+}
+
+export interface NoteInput {
+  /** @example "Called the shopper" */
+  note: string;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */
