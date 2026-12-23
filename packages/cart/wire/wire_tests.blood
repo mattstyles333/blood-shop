@@ -112,7 +112,34 @@ test "a machine sent out and back on every step is the machine that was kept" {
     assert reached.contains("held")
     assert reached.contains("old_facts")
     assert reached.contains("doubt_at")
-    assert reached.contains("revive")
     assert reached.contains("reopen")
     assert reached.contains("broken")
+}
+
+test "a press of pay and a number on a line being removed survive the trip" {
+    let d = cart.read.Dice { state: 7u64 }
+    let c: cart.types.Cart = cart.read.a_cart(mut d)
+    while c.lines.is_empty() { c = cart.read.a_cart(mut d) }
+    c.id = "c1"
+    c.status = .Open
+    c.open_order = .None
+    c.lines[0].id = "l0"
+    c.lines[0].sku = .Some("S")
+    c.lines[0].configuration = .None
+    let kept: cart.state.State = cart.state.State.new("n", .Some("c1"), .No)
+    let item: cart.state.NewLine = new_line(std.json.Value.parse("{\"sku\":\"S\",\"quantity\":2}")?)?
+    kept.revive = [cart.state.Revive { line: "l0", item: item.clone() }]
+    let queue: Vec<cart.state.Queued> = [
+        cart.state.Queued { seq: 4, intent: .Add(item.clone()), sent_at: .Some(9) },
+        cart.state.Queued { seq: 5, intent: .Remove("l0"), sent_at: .None },
+    ]
+    kept.seen = .Some(cart.state.Seen { at: 1000, cart: c.clone(), queue: queue, revive: kept.revive.clone() })
+    kept.checkout_out = true
+    kept.orders = ["ord_1"]
+    let text: str = state(kept)
+    let back: cart.state.State = in_state(std.json.Value.parse(text.clone())?, kept.server.clone())?
+    assert state(back) == text
+    let seen: cart.state.Seen = back.seen.get()?
+    assert seen.queue.len() == 2u64 && seen.revive.len() == 1u64
+    assert seen.cart.lines.len() == c.lines.len() && seen.cart.email == c.email
 }
