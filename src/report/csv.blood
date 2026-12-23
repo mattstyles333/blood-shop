@@ -1,0 +1,41 @@
+/// The report as a CSV file.
+namespace report
+
+/// `amount` minor units as a plain decimal: `-12.50`.
+priv fn plain(amount: i64, currency: str) -> str {
+    let digits: i64 = try { engine.currency_decimals(currency)? } catch { _ => 2 }
+    if digits == 0 { return "$amount" }
+    let scale: i64 = 1
+    for _ in 0..digits { scale *= 10 }
+    let sign: str = if amount < 0 { "-" } else { "" }
+    let size: i64 = if amount < 0 { -amount } else { amount }
+    let part: str = "${size % scale}"
+    for _ in part.len()..digits.to_u64() { part = "0$part" }
+    "$sign${size / scale}.$part"
+}
+
+/// A cell of text. Quoted, and kept from being read as a formula by a spreadsheet.
+priv fn cell(text: Option<str>) -> str {
+    let .Some(t) = text else { return "" }
+    let guard: str = if t.starts_with("=") || t.starts_with("+") || t.starts_with("-") || t.starts_with("@") || t.starts_with("\t") || t.starts_with("\r") { "'" } else { "" }
+    "\"$guard${t.replace("\"", "\"\"")}\""
+}
+
+priv fn line_of(r: SalesRow, day: Option<str>) -> str {
+    let c: str = r.currency.clone()
+    "${cell(day)},${cell(r.market.clone())},${cell(r.product_id.clone())},${cell(r.title.clone())},$c,${r.orders},${r.units},${plain(r.goods, c)},${plain(r.discount, c)},${plain(r.delivery, c)},${plain(r.tax, c)},${plain(r.charged, c)},${plain(r.credited, c)},${plain(r.refunds, c)},${plain(r.net, c)}\r\n"
+}
+
+/// The header, the rows, then a `total` row for each currency.
+pub fn csv_of(report: SalesReport) -> str {
+    let out: str = "day,market,product_id,title,currency,orders,units,goods,discount,delivery,tax,charged,credited,refunds,net\r\n"
+    for r in report.rows { out.push(line_of(r, r.day.clone())) }
+    for t in report.totals { out.push(line_of(t, .Some("total"))) }
+    out
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..text.len() { out.push(text.byte(i)) }
+    out
+}

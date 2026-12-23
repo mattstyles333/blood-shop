@@ -207,19 +207,24 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             fail kit.refuse("sign_in_required", "Sign in to filter or sort by price.")
         }
         let filters: Vec<(str, Vec<str>)> = []
+        let brands: Vec<str> = []
+        if brand is .Some(b) { brands.push(b.clone()) }
         for (code, values) in kit.filters(req)? {
             if filters.len() == 12u64 || values.len() > 50u64 { fail kit.invalid([kit.field_error("filter", "too_many", "At most 12 codes with 50 values each.")]) }
             if !is_key(code) { fail kit.invalid([kit.field_error("filter[$code]", "invalid", "This is no attribute or option code.")]) }
             let kept: Vec<str> = []
             for v in values { kept.push(v.clone()) }
+            // The brand is a field of the product, not an attribute.
+            if code == "brand" {
+                for v in kept { brands.push(v.clone()) }
+                continue
+            }
             filters.push((code.clone(), kept))
         }
         let codes: Vec<str> = []
         for (code, _) in filters { codes.push(code.clone()) }
         let after = cursor_parts(cursor, cursor_scope(order, at.market_id, at.currency, locale))?
         let size = kit.page_limit(limit)
-        let brand_asked: Option<str> = .None
-        if brand is .Some(b) { brand_asked = .Some(b.clone()) }
         try {
             let held: Option<AdminCollection> = .None
             if collection is .Some(handle) {
@@ -234,7 +239,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
                 locales: text.locale_chain(locale),
                 sort: order.clone(),
                 collection: held,
-                brand: brand_asked,
+                brands,
                 price_min,
                 price_max,
                 in_stock: in_stock ?? false,
@@ -269,14 +274,23 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         }
     }
 
-    fn collections_list() -> kit.List<Collection> fails { http.Answered } {
+    fn collections_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Collection> fails { http.Answered } {
         let store = kit.need_store()?
         let front = kit.need_storefront()?
         let locale = kit.Ctx.locale()
         try {
-            let data = collection_views(store, front.id, locale)?
-            kit.List { data, page: kit.PageInfo { has_more: false } }
+            let all = collection_views(store, front.id, locale)?
+            let size = kit.page_limit(.Some(limit ?? 100u64))
+            let after = kit.cursor_key(cursor)?
+            let rows: Vec<Collection> = []
+            let seen = after.len() == 0u64
+            for c in all {
+                if seen && rows.len() <= size { rows.push(c.clone()) }
+                if c.handle == after { seen = true }
+            }
+            kit.page(move rows, size, |c: Collection| c.handle.clone())
         } catch {
+            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }

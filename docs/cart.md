@@ -41,6 +41,12 @@ sends) and one view struct.
 `cart.view.stylesheet()` is the one CSS file. `bloodshop parts <folder>` writes it with every page
 in its states, in three languages.
 
+## The hosted checkout
+
+A storefront with no checkout of its own sends the shopper to the `url` of `carts.checkout_link`:
+`/checkout/<storefront>` on the server (`PUBLIC_URL`), which draws these pages and works without
+script. `settings.checkout.own` true keeps the storefront's `/checkout` page instead.
+
 ## Forms and hooks
 
 Every action is a `<form method="post">` that works without JavaScript. `data-op` names the

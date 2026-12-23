@@ -38,7 +38,7 @@ pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
     page(mut pages, served, "list", "/collections/{handle}", "Browse, filter and sort", ["products.list", "collections.get", "", "", "", ""], ["empty", "loading", "more pages", ""], ["Filters come from facets", "Follow page.next_cursor", "", ""])
     page(mut pages, served, "search", "/search?q=", "Find by words", ["products.list", "", "", "", "", ""], ["nothing found", "searched another word", "", ""], ["Say searched_for when it is there", "", "", ""])
     let product_must: [str; 4] = if can.contains("configurators") {
-        ["Call products.configure after every change", "Show problems by their step", "Add to basket only when complete, valid and priced", "Keep file and prescription answers out of URLs and logs"]
+        ["Call products.configure after every change and hide what its reply leaves out; never evaluate when or rules", "Show problems by their step", "Add to basket only when complete, valid and priced", "Keep file and prescription answers out of URLs and logs"]
     } else {
         ["A variant is chosen before adding", "Show price.status in words", "", ""]
     }
@@ -48,20 +48,23 @@ pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
     page(mut pages, served, "order", "/orders/{id}", "What was bought and what is still needed", ["orders.get", "orders.answer", "orders.pay", "files.create", "orders.request_return", ""], ["confirming payment", "waiting for an answer", "waiting for your item", "shipped"], ["Show needs[] with the control that fills each", "Say how to post an item when intake is open", "", ""])
     page(mut pages, served, "sign-in", "/sign-in", "Sign in or sign up with a code", ["auth.request_code", "auth.sign_in", "", "", "", ""], ["code sent", "wrong code", "", ""], ["The same answer for a new and a known email", "", "", ""])
     page(mut pages, served, "account", "/account", if has(served, "orders.get") { "Orders, addresses and details" } else { "Addresses and details" }, ["me.get", "me.orders", "me.addresses", "me.carts", "me.credit", "auth.sign_out"], ["signed out", "session ended", "", ""], ["", "", "", ""])
-    if can.contains("companies") {
+    let trades: bool = facts.store.storefront.kind != "retail"
+    if trades && can.contains("companies") {
         page(mut pages, served, "company", "/account/company", "A business account, its people and terms", ["me.company", "companies.apply", "me.select_company", "me.add_member", "", ""], ["waiting for approval", "more than one company", "", ""], ["", "", "", ""])
     }
-    if can.contains("quotes") {
+    if trades && can.contains("quotes") {
         page(mut pages, served, "quote", "/quotes/{id}", "Read and accept a quote", ["quotes.get", "quotes.accept", "quotes.decline", "", "", ""], ["waiting", "offered", "expired", ""], ["", "", "", ""])
     }
     if can.contains("content") {
-        page(mut pages, served, "content", "/pages/{handle}", "Show the shop's own pages and policies", ["pages.get", "menus.get", "redirects.resolve", "", "", ""], ["not found", "", "", ""], ["The body is Markdown", "", "", ""])
+        page(mut pages, served, "content", "/pages/{handle}", "Show the shop's own pages and policies", ["pages.get", "menus.get", "redirects.resolve", "", "", ""], ["not found", "", "", ""], ["The body is Markdown", "A redirect with to_path null is none: show the 404 page", "", ""])
     }
     let steps: Vec<BlueprintStep> = []
     let handle: str = if facts.products.len() > 0u64 { facts.products[0u64].handle.clone() } else { "<handle>" }
     step(mut steps, served, "products.get", "See variants and prices of $handle", "")
+    let code: str = market_of(facts).code.clone()
+    let market: str = if code.len() > 0u64 { "\"market\":\"$code\"," } else { "" }
     match facts.configured {
-        .Some(done) => step(mut steps, served, "products.configure", "Price the choices", "{\"variant\":\"${done.sku}\",\"answers\":${done.answers}} (product ${done.handle})"),
+        .Some(done) => step(mut steps, served, "products.configure", "Price the choices", "{$market\"variant\":\"${done.sku}\",\"answers\":${done.answers}} (product ${done.handle})"),
         .None => (),
     }
     let plain: str = plain_sku(facts)
@@ -75,5 +78,7 @@ pub fn blueprint(facts: Facts, served: Vec<Served>) -> Blueprint {
     step(mut steps, served, "orders.get", "Show the order and what it still needs", "")
     let flows: Vec<BlueprintFlow> = [BlueprintFlow { id: "buy", steps }]
     let checks: Vec<str> = ["Every amount shown is a display string from the server", "Every refusal is shown with its message", "Usable at 390 px and by keyboard", "No console errors, no failed requests"]
+    if facts.store.locales.len() > 1u64 { checks.push("A language switch on every page: the shop has more than one language") }
+    if facts.store.markets.len() > 1u64 { checks.push("The first market comes from the region of the browser's language, else the default, with a visible switch") }
     Blueprint { store: facts.store.name.clone(), kind, capabilities: can, pages, flows, checks }
 }

@@ -97,7 +97,7 @@ export function simple(carrier: Carrier): Simple {
       // An order waiting for payment is ended first. Until it has, the basket is not changed.
       const open = job.kind === "read" ? null : carrier.cart()?.open_order;
       if (open) {
-        const reply = await carrier.ask("POST", `/v1/carts/${carrier.id()}/reopen?include=pricing,drawer`, JSON.stringify({ order_id: open.id }), random());
+        const reply = await carrier.ask("POST", `/v1/carts/${carrier.id()}/reopen?include=pricing,drawer`, JSON.stringify({ order: open.id }), random());
         const { status, code, cart, order } = reply.body ?? {};
         if (status === "paid" || code === "order_fixed") {
           // Which order was paid is for the cart to say: the one reopened may be older.

@@ -23,3 +23,4 @@ hash_of() { sha256sum "$1" | cut -d' ' -f1; }
     done
 } >"$work/file"
 cp "$work/file" src/built/engine_file.blood
+tools/admin.sh

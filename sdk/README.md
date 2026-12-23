@@ -1,6 +1,6 @@
 # @bloodshop/sdk
 
-Typed client of a bloodshop server. No runtime dependencies; browsers, Workers and Node 20+.
+Typed client of a Blood Shop server. No runtime dependencies; browsers, Workers and Node 20+.
 `npm install` in this folder builds `dist/`; a bundler can also take `src/` as it is.
 
 ## From a key to a price
@@ -61,9 +61,9 @@ const { amount, currency } = configured.line_total;
 document.body.textContent = `${store.name}: ${await engine.money(amount, currency, "en-GB")}`;
 ```
 
-The server does not serve a product list, a product's configurator document or a `configure`
-reply yet: here the document is written by hand, and a page whose engine cannot load gets a
-`ShopProblem` from `configure`. `engine.totals(cart)` previews a cart the same way, and
+The document is written by hand here to keep the example short; the server serves a product's own at
+`GET /v1/products/{handle}/configurator`, and prices it at `POST /v1/products/{handle}/configure`.
+`engine.totals(cart)` previews a cart the same way, and
 `engine.ready("cart")` loads that file while the page is idle.
 
 ## The client
