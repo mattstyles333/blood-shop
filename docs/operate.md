@@ -223,6 +223,11 @@ The server:
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | allow real payment providers |
 
+A webhook delivery that has waited three days is given up (`failed`); `GET
+/v1/admin/webhooks/{id}` counts these as `expired`. The events themselves stay: the receiver
+reads what it missed from `GET /v1/admin/events`. After repairing a receiver, `PUT` its endpoint
+again to send at once.
+
 `PUBLIC_URL` and `PAYMENTS_LIVE` are passed on, but the server does not read them yet: it has no
 live payments.
 

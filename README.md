@@ -5,7 +5,7 @@ one binary and one Postgres 17 database.
 
 So far it has the kit every domain is written on, API keys and callers, and the store domain
 (store, markets, settings), and idempotency keys ([docs/kit.md](docs/kit.md)).
-The shared types of the pricing engines are in `src/engine/types.blood`.
+The shared types of the pricing engines are in `packages/engine/src/types.blood`.
 
 No licence has been chosen, so the repository is private.
 

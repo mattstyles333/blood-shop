@@ -73,13 +73,12 @@ pub fn ExchangeRate.parse(text: str) -> ExchangeRate fails { BadMoneyInput } {
     ExchangeRate { whole: whole, ten_billionths: part }
 }
 
-/// Where a converted price or threshold lands: the nearest amount of the form n x `round_to` less
+/// Where a converted price lands: the nearest amount of the form n x `round_to` less
 /// `ending`, halfway going up. 100 and 1 give amounts ending in .99.
 ///
-/// A market's prices (unit, compare-at, line charge, configurator key, delivery) and its
-/// thresholds (`free_from`, `min_subtotal`) all take the market's own rounding, so an item that
-/// reaches a threshold in the base currency reaches it in the other. Only a fixed discount
-/// (`amount`) takes `Rounding.plain()`.
+/// A market's prices (unit, compare-at, line charge, configurator key, delivery) take the
+/// market's own rounding. A threshold (`free_from`, `min_subtotal`) goes through
+/// `convert_threshold`. A fixed discount (`amount`) takes `Rounding.plain()`.
 @derive(Copy, Eq)
 pub struct Rounding {
     /// The step between the amounts, in minor units of the new currency, 1 or more.
@@ -88,7 +87,8 @@ pub struct Rounding {
     pub ending: i64,
 }
 
-/// No rounding beyond the minor unit: for fixed discounts (an `amount` discount's value) only.
+/// No rounding beyond the minor unit: for fixed discounts (an `amount` discount's value) and the
+/// exact side of `convert_threshold`.
 pub fn Rounding.plain() -> Rounding {
     Rounding { round_to: 1, ending: 0 }
 }
@@ -120,8 +120,8 @@ priv fn rounded(value: i64, rounding: Rounding) -> i64 fails { std.Overflow } {
 /// `from`.
 ///
 /// The exact product, moved between the two currencies' decimals, is rounded half up to a minor
-/// unit and then moved to `rounding`: the market's own for prices and thresholds,
-/// `Rounding.plain()` for fixed discounts.
+/// unit and then moved to `rounding`: the market's own for prices, `Rounding.plain()` for fixed
+/// discounts. Thresholds go through `convert_threshold`.
 ///
 /// Promises: 0 gives 0; an amount above 0 gives an amount above 0; a larger amount never gives a
 /// smaller one (same rate, currencies and rounding). A result too large for an `i64` fails with
@@ -157,6 +157,17 @@ pub fn convert(amount: i64, rate: ExchangeRate, from: str, to: str, rounding: Ro
     let value = amount.checked_mul(times)?.checked_add(part.quotient)?
     if part.remainder >= divisor - part.remainder { value = value.checked_add(1)? }
     rounded(value, rounding)?
+}
+
+/// A threshold (`free_from`, `min_subtotal`) in another currency: the lower of the exact
+/// conversion and the one with the market's rounding (contract section 13). So one item that
+/// reaches it in the base currency reaches it in the other, and it is never stricter than the
+/// exact amount. Fails as `convert` does.
+///
+/// Example: 1049 at rate 1 with 100 and 1 is 1049, not 1099.
+pub fn convert_threshold(amount: i64, rate: ExchangeRate, from: str, to: str, rounding: Rounding) -> i64 fails { std.Overflow, BadMoneyInput } {
+    let exact = convert(amount, rate, from, to, Rounding.plain())?
+    std.num.min(exact, convert(amount, rate, from, to, rounding)?)
 }
 
 /// One price of a list in the currency its row is written in.

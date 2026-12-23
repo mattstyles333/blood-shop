@@ -1,0 +1,196 @@
+/// The wire shapes of the cart, the order and the checkout: the API answers with them and the views
+/// take them (contract section 19). Field names are the wire names. An `Option` is sent as `null`,
+/// and every amount is one: a gated market shows none to a caller without the right session.
+namespace cart.types
+
+/// An amount with the text a shopper reads (contract section 2).
+@derive(Eq, std.Json)
+pub struct Money {
+    /// Minor units: 1999 is 19.99 in GBP, 1999 yen in JPY.
+    pub amount: i64,
+    /// ISO 4217.
+    pub currency: str,
+    /// The amount written for a shopper; show it as it is.
+    pub display: str,
+}
+
+/// A postal address (contract section 2).
+@derive(Eq, std.Json)
+pub struct Address {
+    pub first_name: str,
+    pub last_name: str,
+    pub company: Option<str> = .None,
+    pub line1: str,
+    pub line2: Option<str> = .None,
+    pub city: str,
+    pub r#region: Option<str> = .None,
+    pub postcode: Option<str> = .None,
+    /// ISO 3166 alpha-2.
+    pub country: str,
+    pub phone: Option<str> = .None,
+}
+
+/// What a picture or file is (contract section 2).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum MediaKind {
+    Image
+    Video
+    Model
+}
+
+/// A picture, video or model (contract section 2).
+@derive(Eq, std.Json)
+pub struct Media {
+    pub url: str,
+    pub alt: str,
+    /// Pixels.
+    pub width: Option<i64> = .None,
+    /// Pixels.
+    pub height: Option<i64> = .None,
+    pub kind: MediaKind,
+    pub role: Option<str> = .None,
+}
+
+/// Whether a thing can be had (contract section 2).
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum AvailabilityStatus {
+    InStock
+    LowStock
+    MadeToOrder
+    Backorder
+    OutOfStock
+    Unavailable
+}
+
+/// Stock and lead time of a line (contract section 2).
+@derive(Eq, std.Json)
+pub struct Availability {
+    pub status: AvailabilityStatus,
+    /// Only when `low_stock`.
+    pub quantity: Option<i64> = .None,
+    /// Days.
+    pub lead_days: Option<engine.LeadDays> = .None,
+}
+
+/// The product a line is of (contract section 7).
+@derive(Eq, std.Json)
+pub struct ProductRef {
+    pub handle: str,
+    pub title: str,
+}
+
+/// One chosen option of a variant, as text (contract section 7).
+@derive(Eq, std.Json)
+pub struct LineOption {
+    pub label: str,
+    pub value: str,
+}
+
+/// One priced part of a configuration (contract section 6, `Configuration`).
+@derive(Eq, std.Json)
+pub struct PriceLine {
+    pub id: str,
+    pub label: str,
+    /// Per line, unit or side.
+    pub charge: engine.Charge,
+    /// Null when on request or hidden.
+    pub amount: Option<Money> = .None,
+    pub included: bool,
+}
+
+/// The answers on a line and their price; never holds a private answer (contract section 6).
+@derive(Eq, std.Json)
+pub struct Configuration {
+    pub complete: bool,
+    pub valid: bool,
+    pub status: engine.ConfigurationStatus,
+    pub visible_steps: Vec<str> = [],
+    pub problems: Vec<engine.Next> = [],
+    pub summary: Vec<engine.SummaryRow> = [],
+    pub price_lines: Vec<PriceLine> = [],
+    pub unit: Option<Money> = .None,
+    pub line_charge: Option<Money> = .None,
+    pub line_total: Option<Money> = .None,
+    /// Days.
+    pub lead_days: Option<engine.LeadDays> = .None,
+}
+
+/// What a line cost before its price moved (contract section 19).
+@derive(Eq, std.Json)
+pub struct Was {
+    pub unit: Option<Money> = .None,
+    pub subtotal: Option<Money> = .None,
+}
+
+/// A line of a cart, order or quote (contract sections 7 and 19).
+/// One shape for all three, so one part draws them.
+@derive(Eq, std.Json)
+pub struct Line {
+    pub id: str,
+    /// Null for a custom line (contract section 17).
+    pub sku: Option<str> = .None,
+    /// Variant id; null for a custom line.
+    pub variant: Option<str> = .None,
+    /// Null for a custom line.
+    pub product: Option<ProductRef> = .None,
+    pub title: str,
+    pub variant_title: Option<str> = .None,
+    pub options: Vec<LineOption> = [],
+    pub image: Option<Media> = .None,
+    pub quantity: i64,
+    /// One unit.
+    pub unit: Option<Money> = .None,
+    /// After discount; holds tax only where the market is exclusive.
+    pub total: Option<Money> = .None,
+    /// Goods before discount, and before tax in an exclusive market.
+    pub subtotal: Option<Money> = .None,
+    pub discount: Option<Money> = .None,
+    pub compare_at: Option<Money> = .None,
+    /// Set when the price moved since the shopper last saw it.
+    pub was: Option<Was> = .None,
+    pub configuration: Option<Configuration> = .None,
+    pub availability: Option<Availability> = .None,
+    /// The shopper's own note.
+    pub reference: Option<str> = .None,
+    /// What stock, the product or a custom line allows; `+` stops there. Set on a cart only.
+    pub max_quantity: Option<i64> = .None,
+    /// A custom line's page.
+    pub url: Option<str> = .None,
+    /// What blocks this line; always empty on an order.
+    pub problems: Vec<engine.Next> = [],
+    /// Units sent; set on an order only.
+    pub shipped: Option<i64> = .None,
+    /// Units returned; set on an order only.
+    pub returned: Option<i64> = .None,
+}
+
+/// The sums of a cart, order or quote (contract sections 7 and 15).
+@derive(Eq, std.Json)
+pub struct Totals {
+    pub subtotal: Option<Money> = .None,
+    pub discount: Option<Money> = .None,
+    pub shipping: Option<Money> = .None,
+    pub tax: Option<Money> = .None,
+    /// What the goods cost.
+    pub total: Option<Money> = .None,
+    /// What is left to pay; on an order, what is owed now.
+    pub due: Option<Money> = .None,
+}
+
+/// One tax rate's share (contract section 19, `taxes[]`).
+@derive(Eq, std.Json)
+pub struct Tax {
+    pub name: str,
+    /// Parts per million: 200000 is 20%.
+    pub rate_ppm: i64,
+    pub amount: Option<Money> = .None,
+}
+
+/// A company as orders and quotes name it (contract section 19).
+@derive(Eq, std.Json)
+pub struct CompanyRef {
+    pub id: str,
+    pub name: str,
+}
