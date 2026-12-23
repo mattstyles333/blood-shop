@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo shop</title>
+<style>
+body{font:1rem/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem}
+ul{list-style:none;padding:0;display:grid;gap:1.5rem;grid-template-columns:repeat(auto-fill,minmax(12rem,1fr))}
+img{width:100%;height:auto;border-radius:.5rem}
+h2{font-size:1rem;margin:.5rem 0 0}
+button{font:inherit;min-height:44px;padding:0 1rem}
+</style>
+<shop-cart></shop-cart>
+<h1>Demo shop</h1>
+<p>Invented products. Payments are test payments. Try the code <code>WELCOME10</code> in the basket.</p>
+<p id="note" role="status">Loading…</p>
+<ul id="products"></ul>
+<script type="module">
+  const key = new URLSearchParams(location.search).get("key");
+  const note = document.getElementById("note");
+  const make = (tag, text) => Object.assign(document.createElement(tag), { textContent: text ?? "" });
+  async function show() {
+    const cart = make("script");
+    cart.type = "module";
+    cart.src = "/cart.js";
+    cart.dataset.key = key;
+    document.head.append(cart);
+    const reply = await fetch("/v1/products?limit=50", { headers: { Authorization: `Bearer ${key}` } });
+    if (!reply.ok) throw new Error(`The server answered ${reply.status}.`);
+    const products = (await reply.json()).data;
+    const details = await Promise.all(products.map(async (p) => (await fetch(`/v1/products/${p.handle}`, { headers: { Authorization: `Bearer ${key}` } })).json()));
+    for (const [at, product] of products.entries()) {
+      const detail = details[at];
+      const item = make("li");
+      const image = make("img");
+      image.src = product.image.url;
+      image.alt = product.image.alt;
+      image.width = image.height = 200;
+      const money = product.price.unit;
+      const price = new Intl.NumberFormat("en-GB", { style: "currency", currency: money.currency }).format(money.amount / 100);
+      const add = make("button", "Add to basket");
+      add.type = "button";
+      add.dataset.shopAdd = detail.variants[0].sku;
+      add.setAttribute("aria-label", `Add ${product.title} to basket`);
+      item.append(image, make("h2", product.title), make("p", price), add);
+      document.getElementById("products").append(item);
+    }
+    note.textContent = "";
+  }
+  if (key) show().catch((error) => { note.textContent = error.message; });
+  else note.textContent = "Open this page with ?key=pk_… (deploy/demo.sh prints the address).";
+</script>
+</html>
