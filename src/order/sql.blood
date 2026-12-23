@@ -113,7 +113,7 @@ pub fn hanging_of(store: str, order: str, zone: str) -> HangingRow needs { sql.D
                             order by l.order_line_id), '[]') from return_line l
                         where l.store_id = r.store_id and l.return_id = r.id)) order by r.id), '[]')
                 from return_request r where r.store_id = $store and r.order_id = $order)::text as returns,
-            (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', i.status,
+            (select coalesce(jsonb_agg(jsonb_build_object('line_id', i.line_id, 'status', case when i.status = 'awaiting_item' and i.tracking_number is not null then 'on_its_way' else i.status end,
                     'instructions', coalesce(i.instructions, ''), 'carrier', i.carrier, 'tracking_number', i.tracking_number,
                     'tracking_url', i.tracking_url, 'label_url', i.label_url, 'received_at', shop_time(i.received_at, ${zone}))
                     order by i.created_at, i.id), '[]')
@@ -195,4 +195,26 @@ pub fn public_answers(store: str, order: str, line: str) -> Option<str> needs { 
         left join cart_line c on c.store_id = l.store_id and c.id = l.cart_line_id
         where l.store_id = $store and l.order_id = $order and l.id = $line".query_opt<PublicAnswers>()?
     match found { .Some(row) => .Some(row.answers.clone()), .None => .None }
+}
+
+@derive(sql.Row)
+pub struct StartRow {
+    pub day: Option<str>,
+    pub dispatch: Option<str>,
+}
+
+/// The shop's day from which an order's lead time runs: when it was placed, or when the last thing
+/// it waited for arrived. No day while something is awaited or nothing is left to send.
+pub fn dispatch_start(store: str, order: str, zone: str) -> Option<StartRow> needs { sql.Db } fails { sql.Error } {
+    sql"select to_char(greatest(o.placed_at,
+                (select max(n.answered_at) from order_need n where n.store_id = o.store_id and n.order_id = o.id),
+                (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id)
+            ) at time zone ${zone}, 'YYYY-MM-DD') as day,
+            (s.settings->'dispatch')::text as dispatch
+        from orders o join store s on s.id = o.store_id
+        where o.store_id = $store and o.id = $order and o.status = 'confirmed'
+            and o.fulfilment_status in ('unfulfilled', 'in_progress', 'part_shipped')
+            and not exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open')
+            and not exists (select 1 from intake i where i.store_id = o.store_id and i.order_id = o.id and i.status = 'awaiting_item')
+        ".query_opt<StartRow>()?
 }
