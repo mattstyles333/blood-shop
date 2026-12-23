@@ -6,7 +6,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 const root = new URL("../packages/engine/src/money/", import.meta.url);
-const LOCALES = ["en", "en-IE", "fr", "de", "de-AT", "de-CH", "nl", "es", "it", "pt", "pl", "sv", "da", "nb", "fi", "ja"];
+const LOCALES = ["en", "en-IE", "fr", "de", "de-AT", "de-CH", "nl", "es", "it", "pt", "pt-PT", "fr-CH", "it-CH", "es-MX", "pl", "sv", "da", "nb", "fi", "ja"];
 const table = readFileSync(new URL("currency.blood", root), "utf8").split("pub fn currency_decimals")[1].split("\n}\n")[0];
 const DIGITS = new Map();
 for (const [, codes, n] of table.matchAll(/^\s*((?:"[A-Z]{3}"(?: \| )?)+) => (\d),$/gm))
@@ -136,6 +136,7 @@ test "a tag of a language and a country" {
     assert money_display(199999i64, "EUR", "de-DE") == money_display(199999i64, "EUR", "de")
     assert money_display(199999i64, "EUR", "de_at") == money_display(199999i64, "EUR", "de-AT")
     assert money_display(199999i64, "USD", "en-GB") == money_display(199999i64, "USD", "en")
+    assert money_display(199999i64, "EUR", "pt_pt") == money_display(199999i64, "EUR", "pt-PT")
     assert money_display(199999i64, "NOK", "no") == money_display(199999i64, "NOK", "nb")
 }
 

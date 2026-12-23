@@ -1,0 +1,60 @@
+/// The threads beside the request workers: one per job lane (`events.run_jobs`) and the webhook
+/// senders (`events.send_one`), each on connections of its own.
+namespace app
+
+/// Webhook sends in flight at once, one per endpoint.
+pub const SENDERS: u64 = 4u64
+
+priv fn own_slots(config: Config) -> Option<Slots> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    match (try open_slots(config, 1u64)) {
+        .Ok(own) => .Some(move own),
+        .Err(stop) => {
+            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"runner\",\"error\":\"not started\"}")
+            .None
+        },
+    }
+}
+
+/// Runs one lane's rounds until the server begins to stop. What is in hand is finished first.
+pub fn run_lane(config: Config, server: http.ServerHandle, lane: events.Lane) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let .Some(slots) = own_slots(config) else { return }
+    defer close_slots(move slots)
+    let schedule = events.Schedule { lane }
+    while !server.is_stopping() {
+        provide { sql.pg.Pooled(slots.pools[0u64]) } {
+            events.run_jobs(mut schedule, server, { => ready_slot(slots, 0u64) })
+        }
+        if server.wait_timeout(500000000u64) { break }
+    }
+}
+
+/// Sends webhooks, one at a time, until the server begins to stop.
+pub fn run_sender(config: Config, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    if !config.webhooks_enabled { return }
+    let .Some(slots) = own_slots(config) else { return }
+    defer close_slots(move slots)
+    let settings = events.Settings {
+        webhooks_enabled: config.webhooks_enabled,
+        allow_private: config.webhooks_allow_private,
+        proxy: config.webhook_proxy.clone(),
+    }
+    let down = false
+    while !server.is_stopping() {
+        let ok = ready_slot(slots, 0u64)
+        down = events.note_ready(down, ok, "sender")
+        let sent: u64 = if ok {
+            provide { sql.pg.Pooled(slots.pools[0u64]) } {
+                match (try events.send_one(server, settings)) {
+                    .Ok(n) => n,
+                    .Err(e) => {
+                        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"webhooks\",\"error\":\"$e\"}")
+                        0u64
+                    },
+                }
+            }
+        } else {
+            0u64
+        }
+        if sent == 0u64 && server.wait_timeout(500000000u64) { break }
+    }
+}
