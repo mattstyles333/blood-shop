@@ -58,7 +58,7 @@ The types are the contract (sections 2, 7, 15, 18, 19): change that first.
 
 `cart.state.step(state, event) -> (state, effects)` is the whole behaviour of a cart in the page
 (contract section 17, One frame). Whoever runs it sends what it is told to and feeds back what
-happens. Start with `State.new(nonce, cart_id)`, a `Tick`, then `Refresh`.
+happens. Start with `State.new(nonce, cart_id, reloaded)` and a `Tick`, which reads the cart.
 
 | Event | When |
 |---|---|
@@ -76,7 +76,7 @@ happens. Start with `State.new(nonce, cart_id)`, a `Tick`, then `Refresh`.
 | `Sheet(open)` | a wallet sheet opened or closed |
 | `PaymentEnded` | the widget closed or its page came back |
 | `Reopen(order)` | "Change" on an unpaid order, or a payment given up |
-| `Reply {ticket, reply}` | a `Send` came back, or did not (`Unreached`) |
+| `Reply {ticket, reply}` | a `Send` came back, did not (`Unreached`), or cannot be read (`Unreadable`) |
 
 | Effect | What to do |
 |---|---|
@@ -86,7 +86,26 @@ happens. Start with `State.new(nonce, cart_id)`, a `Tick`, then `Refresh`.
 | `ForgetCart` | drop them |
 | `ForgetSession` | drop the `Customer-Token` |
 | `Pay(OrderReply)` | keep the order token; open what `payment.action` says |
-| `ShowOrder(id)` | the order is paid: show it |
+| `ShowOrder(id)` | the order is paid, or can no longer be changed: show it |
+| `Reload` | load the page once more and start with `reloaded` set |
+| `ShowHosted` | a reload did not help: link to the hosted cart |
+| `Readable` | replies are readable again: forget the reload |
 
 A request that gets no answer is `Unreached`, whatever the reason: the machine repeats it with the
 same key and body.
+
+A `Request.op` is the operation of the same name (`Read` is `carts.get` with `include=pricing`,
+`Create` `carts.create`, `AddLines` `carts.add_lines`, `SetLine` `carts.update_line`, `RemoveLine`
+`carts.remove_line`, `Update` `carts.update`, `Checkout` `carts.checkout`, `Reopen`
+`carts.reopen`). Every write sends `version` as given; `PATCH` and `DELETE` send the key too.
+`Update` sends one field; with `codes` set they are `discount_codes`, and `RemoveCode` without
+`codes` is `link_code: null`.
+
+### What to draw
+
+`cart.state.shown(state)` gives every amount as `Is(minor units)`, `None` (the server gives none) or
+`Checking`. Never draw a number for `Checking`. At rest the amounts are the server's. While
+something waits they come from `Cart.pricing` through the engine, for quantities, removals,
+delivery choice, credit and code removal; anything else, facts 15 minutes old, a code that has
+started or ended since, or a refused version is `Checking`. Lines being added are in `adding`, with
+`pending_line(seq)` as the id to press on. `saved(state)` is true when the server has everything.

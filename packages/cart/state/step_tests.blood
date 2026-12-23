@@ -246,6 +246,37 @@ test "a reply that cannot be read asks for one reload, then gives up" {
     assert last.len() == 1 && last[0] is .ShowHosted
 }
 
+test "a cart that needs sign-in writes nothing until the cart is switched" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    let ticket: i64 = w.requests[0].ticket
+    walk_event(mut w, .Reply { ticket: ticket, reply: model_problem(401u16, "sign_in_required") })
+    let _ = try w.requests.remove(0)
+    walk_tick(mut w, 60000)
+    assert rule_said(w, "sign_in") && w.requests.len() == 0 && w.state.queue.len() == 1
+    walk_event(mut w, .SwitchCart(w.state.cart_id.clone()))
+    assert w.requests[0].op is .Read { .. }
+    rule_answer(mut w)
+    assert w.requests[0].op is .SetLine { quantity: 3, .. }
+}
+
+test "a reopen that is refused does not ask for ever" {
+    let w = rule_shopper(0)
+    w.server.carts[0].order = .Some("o9")
+    w.server.carts[0].version += 1
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    assert w.requests[0].op is .SetLine { .. }
+    rule_answer(mut w)
+    rule_answer(mut w)
+    assert w.requests[0].op is .Reopen { .. }
+    walk_event(mut w, .Reply { ticket: w.requests[0].ticket, reply: model_problem(403u16, "forbidden") })
+    let _ = try w.requests.remove(0)
+    rule_answer(mut w)
+    assert rule_said(w, "not_saved") && w.state.queue.is_empty() && w.requests.len() == 0
+}
+
 test "signed out, nothing of the shopper stays" {
     let w = rule_shopper(0)
     walk_event(mut w, .Online(false))

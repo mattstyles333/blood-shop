@@ -77,7 +77,7 @@ fn walk_press(mut w: Walk, mut t: std.Tape, chaos: bool) {
         0 | 1 | 2 => {
             let sku: u64 = t.pick(3)
             let quantity: i64 = 1 + t.pick(3).to_i64()
-            let name: str = if chaos && t.pick(12) == 0 { "x" } else { sku_name(sku) }
+            let name: str = if t.pick(12) == 0 { "x" } else { sku_name(sku) }
             walk_event(mut w, .Add(NewLine { sku: .Some(name.clone()), quantity: quantity }))
             if !w.said && name != "x" { w.wanted[sku] += quantity }
         },
@@ -138,7 +138,17 @@ fn walk_press(mut w: Walk, mut t: std.Tape, chaos: bool) {
 fn walk_elsewhere(mut w: Walk, mut t: std.Tape) {
     if w.server.carts.len() == 0 { return }
     let at: u64 = w.server.carts.len() - 1
-    match t.pick(5) {
+    match t.pick(6) {
+        5 => {
+            // Sign-in or a company change gives another cart; signing out gives none.
+            if t.pick(4) == 0 {
+                walk_event(mut w, .SwitchCart(.None))
+                return
+            }
+            let other: u64 = model_new_cart(mut w.server)
+            let _ = model_add(mut w.server, other, [NewLine { sku: .Some("b"), quantity: 1 }])
+            walk_event(mut w, .SwitchCart(.Some(w.server.carts[other].id.clone())))
+        },
         0 => {
             if w.server.carts[at].order.is_some() || w.server.carts[at].paid { return }
             let _ = model_add(mut w.server, at, [NewLine { sku: .Some("c"), quantity: 1 }])
@@ -278,6 +288,9 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
                 if chaos { walk_elsewhere(mut w, mut t) }
                 else if w.state.paying is .Order(_) && t.pick(2) == 0 {
                     walk_event(mut w, .PaymentEnded)
+                } else if w.server.carts.len() > 0 && t.pick(3) == 0 {
+                    // Another tab wrote something that left the cart as it was.
+                    w.server.carts[0].version += 1
                 }
             },
         }

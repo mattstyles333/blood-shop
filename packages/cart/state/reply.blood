@@ -144,9 +144,8 @@ priv fn acknowledge(mut s: State, seq: i64, move before: Option<cart.types.Cart>
     s.queue = kept
 }
 
-priv fn quantity_in(cart: Option<cart.types.Cart>, id: str) -> i64 {
-    let .Some(c) = cart else { return 0 }
-    for line in c.lines {
+priv fn quantity_in(cart: cart.types.Cart, id: str) -> i64 {
+    for line in cart.lines {
         if line.id == id { return line.quantity }
     }
     0
@@ -158,7 +157,11 @@ priv fn added_line(move before: Option<cart.types.Cart>, after: cart.types.Cart,
     let matches: u64 = 0
     for line in after.lines {
         if !line_is(line, item) { continue }
-        if line.quantity > quantity_in(before.clone(), line.id) { return .Some(line.clone()) }
+        let had: i64 = match before {
+            .Some(c) => quantity_in(c, line.id),
+            .None => 0,
+        }
+        if line.quantity > had { return .Some(line.clone()) }
         only = .Some(line.clone())
         matches += 1
     }
@@ -334,6 +337,12 @@ priv fn refused(mut s: State, move flight: Flight, status: i64, code: str, messa
                 new_cart(mut s, mut out)
             } else {
                 say(mut s, .Pay, code, .Some(message.clone()), mut out)
+                // The cart stays an order: what waited for it cannot be done, and asking again
+                // would ask for ever.
+                if !s.queue.is_empty() {
+                    s.queue = []
+                    say(mut s, .Cart, "not_saved", .None, mut out)
+                }
             }
         },
         .Checkout { .. } => {
