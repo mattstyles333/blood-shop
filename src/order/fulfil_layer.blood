@@ -42,6 +42,21 @@ priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sq
 }
 
 pub layer FulfilApi.Live: FulfilApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn orders_reorder(id: str) -> Reordered fails { http.Answered } {
+        let order = own_order(id)?
+        let repeat = kit.replay()
+        if repeat is .None && (order.held || (order.status != "completed" && order.status != "cancelled" && order.payment_status != "refunded")) {
+            fail kit.refuse("conflict", "Order again once this order is finished or cancelled.")
+        }
+        let market = try { market_of(kit.need_store()?, id)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        let (made, skipped) = reorder_into_cart(id, market, order.locale.clone(), repeat)?
+        kit.Ctx.made(made)
+        Reordered { cart: cart.view_of(made, .None)?, token: kit.holder_token(kit.Holder.Cart, made)?, skipped }
+    }
+
     fn orders_request_return(id: str, input: ReturnInput) -> cart.types.Order fails { http.Answered } {
         let store = kit.need_store()?
         let order = own_order(id)?
@@ -228,4 +243,8 @@ pub layer ReturnsApi.Live: ReturnsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sy
     fn returns_close(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
         return_step(id, "approved,received", "closed", [], input.note.clone())?
     }
+}
+
+priv fn market_of(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select market_code from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
 }

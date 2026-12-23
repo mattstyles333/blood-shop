@@ -1,0 +1,83 @@
+/// Puts the lines of an earlier order into a new cart, saying which cannot be bought again.
+namespace cart
+
+/// A line that cannot go in: its place in what was sent, and why.
+pub struct Unmet {
+    pub at: u64,
+    pub code: str,
+    pub message: str,
+}
+
+priv fn index_of(path: str) -> u64 {
+    let bytes: [u8] = path
+    let n: u64 = 0u64
+    for i in 6u64..bytes.len {
+        if bytes[i] < '0' || bytes[i] > '9' { break }
+        n = n * 10u64 + (bytes[i] - '0').to_u64()
+    }
+    n
+}
+
+/// Adds to cart `id` every one of `inputs` that can be bought now, when `write` says so, and
+/// returns the others. A repeat of a call passes `write: false` and only reads.
+pub fn refill(id: str, inputs: Vec<CartLineInput>, write: bool) -> Vec<Unmet> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let now: str = kit.Ctx.caller().now.clone()
+    let zone = kit.Ctx.zone()
+    let unmet: Vec<Unmet> = []
+    if inputs.len() == 0u64 { return unmet }
+    try {
+        let found = head_of(store, id, now, zone, write)?
+        let .Some(head) = found else { fail kit.not_found() }
+        let _ = kit.need_market(.None, .Some(head.market_id.clone()))?
+        let _ = kit.need_locale(.None, .Some(head.locale.clone()))
+        let _ = kit.need_cart_currency(.None, head.currency.clone())?
+        let wishes: Vec<Wish> = []
+        for i in 0u64..inputs.len() {
+            let line = inputs[i].clone()
+            let answers: str = match line.answers { .Some(a) => a.text.clone(), .None => "" }
+            wishes.push(Wish { variant_id: line.variant.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: "lines[$i]" })
+        }
+        let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes.clone())?
+        let bad: Map<str, bool> = Map.new()
+        for f in picks.faults {
+            let at = index_of(f.path.clone())
+            if bad.contains_str("$at") { continue }
+            bad.insert("$at", true)
+            unmet.push(Unmet { at, code: f.code.clone(), message: f.message.clone() })
+        }
+        // Stock over the lines together: `add` takes all or none.
+        let sound: Vec<Wish> = []
+        let places: Vec<u64> = []
+        for i in 0u64..wishes.len() {
+            if bad.contains_str("$i") { continue }
+            sound.push(wishes[i].clone())
+            places.push(i)
+        }
+        let good: Vec<CartLineInput> = []
+        if sound.len() > 0u64 {
+            let again = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, sound)?
+            let taken: Map<str, i64> = Map.new()
+            for i in 0u64..again.lines.len() {
+                let at = places[i]
+                let line = inputs[at].clone()
+                let variant: str = again.lines[i].variant_id.clone()
+                let want = (taken.get(variant) ?? 0i64) + line.quantity
+                if again.lines[i].free is .Some(free) && want > free {
+                    unmet.push(Unmet { at, code: "out_of_stock", message: "Not enough in stock." })
+                    continue
+                }
+                taken.insert(variant, want)
+                good.push(line)
+            }
+        }
+        if write && good.len() > 0u64 {
+            add(id, head, good)?
+            touch(store, id, now)?
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    unmet
+}

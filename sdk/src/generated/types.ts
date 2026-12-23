@@ -5539,6 +5539,29 @@ export interface ReturnInput {
   reason: string;
 }
 
+/** A line of the order that is not in the new cart. */
+export interface SkippedLine {
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example "Engraved tray" */
+  title: string;
+  /** @example "unknown" */
+  code: string;
+  /** @example "Nothing with this can be bought here." */
+  message: string;
+}
+
+/** The new cart and what did not go into it. */
+export interface Reordered {
+  cart: Cart;
+  /**
+   * The `Cart-Token`.
+   * @example "ct_0123"
+   */
+  token: string;
+  skipped: SkippedLine[];
+}
+
 /** One parcel. */
 export interface ShipInput {
   /** What is in it; left out, everything still to send. */
@@ -5597,14 +5620,23 @@ export interface NeedWaiveInput {
 
 /** One return as staff list it. */
 export interface ReturnSummary {
+  /** @example "ret_01" */
   id: string;
+  /** @example "ord_01" */
   order_id: string;
   order_number: string | null;
-  /** `requested`, `approved`, `received`, `closed` or `rejected`. */
+  /**
+   * `requested`, `approved`, `received`, `closed` or `rejected`.
+   * @example "requested"
+   */
   status: string;
+  /** @example "Does not fit." */
   reason: string;
   note: string | null;
-  /** UTC. */
+  /**
+   * UTC.
+   * @example "2026-01-31T12:00:00Z"
+   */
   created_at: string;
 }
 
