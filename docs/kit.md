@@ -239,7 +239,8 @@ alone. A handler never reads it, or a token, from the request.
   a number or a handle reads the row first. Anything else is answered `internal` and logged.
 - Every admin write leaves one row of `audit_entry` in its own transaction, without the handler
   doing anything. A call inside a caller's transaction (`Txn.Inside`) leaves none of its own. A
-  handler whose path does not name the thing changed says which with `kit.Ctx.made(id)`.
+  handler that commits before it has done what was asked calls `kit.Ctx.hold_audit(true)` there, and
+  `false` where it does it. A handler whose path does not name the thing changed says which with `kit.Ctx.made(id)`.
 - On `/v1/admin` the server checks one rule before the handler (`kit.admin_scope`, for secret keys
   and staff sessions alike): `read` to GET or HEAD, `write` for every other method, `manage` to
   change a resource in `kit.MANAGED`. **A new admin resource is added to `MANAGED` or `WRITTEN` in

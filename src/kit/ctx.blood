@@ -137,6 +137,10 @@ pub service Ctx {
     /// Whether the request's row of the record of changes has committed.
     fn audited() -> bool
     fn set_audited()
+    /// While held, a commit writes no row: for a handler that commits a step before it has done
+    /// what was asked, such as before it asks a payment provider.
+    fn hold_audit(held: bool)
+    fn audit_held() -> bool
     /// Whether a `kit.tx` of this request committed a write while it held a key.
     fn committed() -> bool
     fn set_committed()
@@ -194,6 +198,8 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
 
     let noted: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
+    let waiting: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
     let wrote: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
     fn replay() -> Option<str> {
@@ -220,6 +226,14 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
     }
     fn set_audited() {
         std.sync.Mutex.with<bool, ()>(noted, |mut held: bool| { held = true })
+    }
+    fn hold_audit(held: bool) {
+        std.sync.Mutex.with<bool, ()>(waiting, |mut now: bool| { now = held })
+    }
+    fn audit_held() -> bool {
+        let out = false
+        std.sync.Mutex.with<bool, ()>(waiting, |mut now: bool| { out = now })
+        out
     }
     fn committed() -> bool {
         let out = false
