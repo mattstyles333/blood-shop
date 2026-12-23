@@ -320,7 +320,7 @@ export function start(config) {
       clearTimeout(waits[a]);
       waits[a] = setTimeout(() => send("timer", { name: a }), b);
     } else if (kind === "emit") {
-      host.dispatchEvent(new CustomEvent(a, { detail: b, bubbles: true, composed: true }));
+      if (config.el) host.dispatchEvent(new CustomEvent(a, { detail: b, bubbles: true, composed: true }));
       for (const fn of listeners[a] ?? []) {
         try {
           fn(b);
