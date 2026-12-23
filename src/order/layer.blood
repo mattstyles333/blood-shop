@@ -2,7 +2,7 @@ namespace order
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
-    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payments_get", "orders_pay", "orders_cancel", "carts_reopen"]) { mut at => answer(mut at) }
+    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payments_get", "orders_pay", "orders_cancel", "carts_reopen", "payments_webhook"]) { mut at => answer(mut at) }
 }
 
 priv fn answer(mut at: http.At<OrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
@@ -31,6 +31,10 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
     }
 
     fn payments_get(id: str) -> cart.types.Payment fails { http.Answered } { look_at_payment(id)? }
+
+    fn payments_webhook(provider: str, signature: Option<str>, sent_at: Option<str>, body: [u8]) -> http.Response fails { http.Answered } {
+        hear_webhook(provider, signature ?? "", sent_at ?? "", body)?
+    }
 
     fn orders_pay(id: str, input: PayInput) -> cart.types.OrderReply fails { http.Answered } {
         if input.return_url is .Some(url) {

@@ -75,13 +75,14 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
     if on_account && o.company_id is .None {
         fail kit.invalid([kit.field_error("payment_method", "not_offered", "Only a company orders on account.")])
     }
+    let provider: str = payment.online_provider(settings)
     pay_check(store, ask)?
     let closed = close_live(store, order)?
     if on_account {
         kit.tx { tx => pay_on_account(tx, store, order, o.company_id ?? "") }?
     } else {
         let done = payment.with_payment<str>(store, payment.Want.Create,
-            { tx => pay_step(tx, store, ask, closed, outcome) },
+            { tx => pay_step(tx, store, ask, closed, outcome, provider) },
             { tx, verdict => after_step(tx, store, verdict) })?
         if done is .Busy { fail being_paid() }
     }
@@ -102,13 +103,13 @@ priv fn pay_check(store: str, ask: Pay) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
     }
 }
 
-priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<payment.TestOutcome>) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<payment.TestOutcome>, provider: str) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             let order: str = ask.order_id.clone()
             let _ = lock_rows(store, order)?
             if !payment.settled(store, order)? { fail being_paid() }
-            let _ = flow_pay(store, order, closed, ask.use_credit, ask.expected_due)?
+            let _ = flow_pay(store, order, closed, ask.use_credit, ask.expected_due, provider)?
             if !payment.settled(store, order)? && live_payment(store, order)? is .None { fail being_paid() }
             kit.Ctx.made(order)
             match live_payment(store, order)? {
