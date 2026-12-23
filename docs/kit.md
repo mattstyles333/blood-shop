@@ -126,6 +126,13 @@ The table needs a `store_id` column, and its constraints names.
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
 - A JSON field the request type does not have is refused (422 `unknown_field`, with its path).
+- **A refusal teaches**, made in one place from the shapes and routes (`src/kit/teach.blood`,
+  `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one
+  and what the object takes; a wrong kind or word says what is expected; a missing field gives its
+  kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
+  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
+  message repeats a value the caller sent. Work happens only for a request already refused. The
+  first round of `tools/hostile.mjs` checks these promises for every operation of the spec.
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
