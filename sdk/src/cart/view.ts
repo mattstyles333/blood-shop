@@ -9,6 +9,8 @@ export interface Drawer {
   setUp(drawer: string, adding: string, css: string, texts: { code: string; text: string }[]): void;
   /** A cart reply's `drawer`. */
   draw(html: string | DocumentFragment): void;
+  /** Puts back the numbers the server last gave. */
+  reset(): void;
   /** Reads that HTML without putting it anywhere. */
   read(html: string): DocumentFragment;
   paint(screen: Screen, said: Said[], names: Map<string, Named>): void;
@@ -227,6 +229,9 @@ export function drawerIn(host: Element): Drawer {
       parts();
     },
     read: parse,
+    reset() {
+      for (const input of box.querySelectorAll<HTMLInputElement>('input[name="quantity"]')) input.value = input.getAttribute("value") ?? "";
+    },
     draw(html) {
       const focused = root.activeElement;
       const next = typeof html === "string" ? parse(html) : html;

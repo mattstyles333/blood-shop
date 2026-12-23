@@ -32,6 +32,8 @@ export interface Carrier {
   /** No reply: it will be sent again. */
   waiting(): void;
   drained(): void;
+  /** The cart is an order or gone: the next add makes a new one. */
+  forget(): void;
 }
 
 const WAITS = ["idempotency_in_flight", "rate_limited", "unavailable", "payment_in_progress"];
@@ -67,6 +69,12 @@ export function simple(carrier: Carrier): Simple {
   };
 
   const send = async (job: Job): Promise<void> => {
+    // An order waiting for payment is ended before the basket changes.
+    const open = carrier.cart()?.open_order;
+    if (open && job.kind !== "read") {
+      const reply = await carrier.ask("POST", `/v1/carts/${carrier.id()}/reopen?include=pricing,drawer`, JSON.stringify({ order_id: open.id }), random());
+      if (reply.body?.cart) carrier.took(reply.body.cart, { kind: "read" });
+    }
     let made = request(job);
     let key = random();
     let wait = 1000;
@@ -77,6 +85,13 @@ export function simple(carrier: Carrier): Simple {
       if (answer.status >= 200 && answer.status < 300 && answer.body) {
         answered = job;
         return carrier.took(answer.body, job);
+      }
+      if (code === "cart_completed" || (answer.status === 404 && job.kind === "add" && carrier.id())) {
+        carrier.forget();
+        made = request(job);
+        key = random();
+        if (made) continue;
+        return;
       }
       if (answer.status === 409 && code === "version" && read++ < 3) {
         const now = await carrier.ask("GET", `/v1/carts/${carrier.id()}?include=pricing,drawer`);

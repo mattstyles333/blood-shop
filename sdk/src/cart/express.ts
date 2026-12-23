@@ -38,8 +38,9 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     return next;
   };
 
-  /** Ends what an earlier press left behind. False when that cannot be found out yet. */
-  const settle = async (): Promise<boolean> => {
+  /** Ends what an earlier press left behind: false when that cannot be found out yet, the order
+   * when it turns out to have been paid. */
+  const settle = async (): Promise<any> => {
     let record = held();
     if (!record) return true;
     if (!record.id) {
@@ -53,25 +54,29 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     }
     const cart = read.body?.cart ?? read.body;
     if (read.status !== 200 || !cart) return false;
-    if (cart.status === "completed" && cart.placed) paid(cart.placed);
+    let order: any = null;
+    if (cart.status === "completed") order = cart.placed ?? {};
     else if (cart.open_order) {
       const body = JSON.stringify({ order_id: cart.open_order.id });
       const reply = await ask("POST", `/v1/carts/${record.id}/reopen`, body, random(), record.token);
       const status = reply.body?.status;
-      if (status === "completed") paid(reply.body.cart?.placed ?? { order_id: cart.open_order.id });
+      if (status === "paid") order = reply.body.cart?.placed ?? { order_id: cart.open_order.id };
       else if (status !== "open") return false;
     }
     keep(null);
-    return true;
+    if (order) paid(order);
+    return order ?? true;
   };
 
   /** One at a time: a second press while the first runs is the same purchase. */
   let buying: Promise<any> | undefined;
-  let settling: Promise<boolean> | undefined;
+  let settling: Promise<any> | undefined;
   const settled = () => (settling ??= settle().finally(() => (settling = undefined)));
 
   const purchase = async (wanted: Purchase): Promise<any> => {
-    if (!(await settled())) throw { code: "unreached" };
+    const earlier = await settled();
+    if (!earlier) throw { code: "unreached" };
+    if (earlier !== true) return { order: earlier, already_paid: true };
     const { lines, ...press } = wanted;
     const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }) };
     keep(first);

@@ -191,3 +191,14 @@ started or ended since, or a refused version is `Checking`. Lines being added ar
 `pending_line(seq)` as the id to press on. A row's `aliases` are ids it had before: a focused row
 that carries one is that row, and presses with it still work. `saved(state)` is true when the
 server has everything.
+
+## The drop-in drawer
+
+`GET /v1/cart_drawer` answers the empty drawer, the row of a line being added, the words only the
+browser can say and the stylesheet; every cart reply asked with `include=drawer` carries the drawer's
+HTML (the carts domain calls `cart.view.drawer` with `cart.view.drop_in_site`). `sdk/src/cart/`
+puts that HTML in a shadow root and paints the machine's `screen` over it.
+
+The hooks `cart.js` relies on, beside those above: `data-part` (`head`, `body`, `foot`), `data-count`,
+`data-empty`, `data-line`, `data-adding` with `data-title` and `data-qty`, `data-amount`, `data-step`,
+`data-checkout`, `form[data-op]` and the slot `express`. Renaming one breaks the drawer.

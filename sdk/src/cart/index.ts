@@ -35,6 +35,9 @@ export interface Item {
 
 export type Event = "change" | "added" | "refused" | "checkout" | "paid";
 
+/** Codes the machine answers by reading or sending again. */
+const RETRIED = ["version", "cart_completed", "rate_limited", "idempotency_in_flight", "idempotency_mismatch", "unavailable", "payment_in_progress"];
+
 export function createCart(options: CartOptions) {
   const api = options.url.replace(/\/+$/, "");
   const kept = saved(options.key);
@@ -105,7 +108,14 @@ export function createCart(options: CartOptions) {
   let last: Frame | null = null;
   let ticked = 0;
   const names = new Map<string, Named>();
-  const added: string[] = [];
+  /** Lines the machine is still adding, by the id of their row. */
+  const adds = new Map<string, unknown>();
+  /** The empty drawer as the server drew it. */
+  let empty = "";
+  let broken = false;
+  /** Said until the next add: the basket it was about is gone. */
+  let ordered = false;
+  let heard = 0;
 
   const changed = () => {
     emit("change", cart);
@@ -147,9 +157,19 @@ export function createCart(options: CartOptions) {
     cart: () => cart,
     id: () => id,
     create,
+    forget,
     took(body, job) {
       keepToken(body);
-      show(body);
+      const { cart: got } = show(body);
+      if (got && got.status !== "open" && got.status !== "quoted") {
+        const placed = got.placed;
+        forget();
+        if (got.status === "completed") {
+          ordered = true;
+          drawer.note("order_placed");
+          emit("paid", placed ?? {});
+        }
+      }
       count();
       changed();
       if (job.kind !== "read") tell();
@@ -157,29 +177,46 @@ export function createCart(options: CartOptions) {
     },
     refused(problem, job) {
       if (problem.status === 404 && job.kind === "read") forget();
-      drawer.note("check_basket", problem.detail);
+      if (problem.code === "session_ended") kept.set("customer", null);
+      drawer.reset();
       count();
+      drawer.note("check_basket", problem.detail);
       emit("refused", problem);
     },
     waiting: () => drawer.note(navigator.onLine ? "sending" : "offline"),
-    drained: () => void prime(),
+    drained: () => {
+      prime();
+      if (checkout && plain.idle()) void leave();
+    },
   });
 
   function forget() {
+    // Another tab may already have kept a new cart.
+    if (kept.get("id") === id) for (const name of ["id", "token"]) kept.set(name, null);
     cart = null;
     id = null;
-    for (const name of ["id", "token"]) kept.set(name, null);
+    if (empty) drawer.draw(empty);
     drawer.count(0);
   }
 
-  /** Hands over to the machine, once nothing of the plain way is left. */
+  /**
+   * Hands over to the machine once nothing of the plain way is left. It is answered its first
+   * read from the cart held here, so there is no moment when it knows of none.
+   */
   function prime() {
-    if (!step || primed || !plain.idle()) return;
+    if (!step || primed || !plain.idle() || (id && !cart)) return;
     const reloaded = Number(session.get("reloaded") ?? 0);
-    step(["new", random(), id, reloaded]);
+    const first = [step(["new", random(), id, reloaded]), step(["tick", Date.now()])];
+    ticked = Date.now();
     primed = true;
-    run(["tick", Date.now()]);
+    // The newest frame first: answering the read below makes a newer one still.
+    last = first[1] ?? first[0] ?? null;
+    for (const effect of first.flatMap((frame) => frame?.effects ?? [])) {
+      if (effect[0] === "send" && effect[3] === "GET" && cart) run(["reply", effect[1], "cart", cart]);
+      else carry(effect);
+    }
     if (!navigator.onLine) run(["online", false]);
+    paint();
   }
 
   function run(event: unknown[]) {
@@ -196,8 +233,12 @@ export function createCart(options: CartOptions) {
   function paint() {
     // Before the first read the machine knows of no cart: the server's drawer stands.
     if (!last || (id && !cart)) return;
-    const said = navigator.onLine ? last.said : [...last.said, ["cart", "", "offline", null] as Said];
+    const said = [...last.said];
+    if (!navigator.onLine) said.push(["cart", "", "offline", null]);
+    if (ordered) said.push(["cart", "", "order_placed", null]);
     drawer.paint(last.screen, said, names);
+    // The paint takes every notice away; this one is the only way out.
+    if (broken) hosted();
   }
 
   function carry([kind, a, b, c, d, e]: Effect) {
@@ -210,12 +251,13 @@ export function createCart(options: CartOptions) {
     else if (kind === "signout") kept.set("customer", null);
     else if (kind === "pay") emit("checkout", { order: a, order_token: b });
     else if (kind === "order") {
+      ordered = true;
       drawer.note("order_placed");
       emit("paid", { order_id: a, order_token: b });
     } else if (kind === "reload") {
       session.set("reloaded", String(a));
       location.reload();
-    } else if (kind === "hosted") hosted();
+    } else if (kind === "hosted") broken = true;
     else if (kind === "readable") session.set("reloaded", null);
   }
 
@@ -229,18 +271,19 @@ export function createCart(options: CartOptions) {
     let drawn: string | undefined;
     if (answer.status >= 200 && answer.status < 300) {
       const parts = split(answer.body);
-      drawn = parts.drawer;
       const route = path.split("?")[0]!;
       const name = route.endsWith("/checkout") ? "ordered" : route.endsWith("/reopen") ? "reopened" : method === "POST" && route === "/v1/carts" ? "created" : "cart";
       reply = answer.body ? [name, parts.rest] : ["unreadable", null];
-      if (answer.body) {
+      // One for a cart this page has since left changes nothing here.
+      if (answer.body && (name === "created" || !parts.cart || parts.cart.id === id)) {
+        drawn = parts.drawer;
         holds(parts.cart);
         if (method !== "GET") tell();
       }
     } else if (answer.status >= 400) reply = answer.body ? ["refused", answer.body] : ["unreached", null];
     const html = drawn === undefined ? undefined : drawer.read(drawn);
     if (html) await new Promise((next) => setTimeout(next));
-    const adds = last?.screen.adding.length ?? 0;
+    heard = Date.now();
     // The machine first, so what is painted over the new drawer is up to date.
     const frame = step!(["reply", ticket, ...reply]);
     if (!frame) return;
@@ -248,8 +291,15 @@ export function createCart(options: CartOptions) {
     if (html) drawer.draw(html);
     for (const effect of frame.effects) carry(effect);
     paint();
-    if (reply[0] === "refused") emit("refused", reply[1]);
-    else if (frame.screen.adding.length < adds) added.splice(0).forEach((line) => emit("added", line));
+    const failed = reply[0] === "refused" || reply[0] === "unreached" || reply[0] === "unreadable";
+    // What the machine sends again by itself is no refusal.
+    if (reply[0] === "refused" && !RETRIED.includes((reply[1] as any)?.code)) emit("refused", reply[1]);
+    const waiting = new Set(frame.screen.adding.flatMap(([row, earlier]) => [row, ...earlier]));
+    for (const [row, line] of adds) {
+      if (waiting.has(row)) continue;
+      adds.delete(row);
+      if (!failed) emit("added", line);
+    }
     if (reply[0] !== "unreached") changed();
     if (frame.saved && checkout) void leave();
   }
@@ -265,7 +315,7 @@ export function createCart(options: CartOptions) {
   function toCheckout() {
     emit("checkout", cart);
     checkout = true;
-    if (step && primed ? last?.saved : plain.idle()) void leave();
+    if (broken || (step && primed ? last?.saved : plain.idle())) void leave();
     else drawer.note(navigator.onLine ? "sending" : "offline");
   }
   const hosted = () => {
@@ -291,16 +341,18 @@ export function createCart(options: CartOptions) {
   }
 
   function add(item: Item) {
+    ordered = false;
     const quantity = item.quantity ?? 1;
     const answers = item.configuration === undefined ? undefined : item.configuration;
     const line = { sku: item.sku, variant: item.variant, quantity, reference: item.reference };
     names.set(item.sku ?? item.variant ?? "", { title: item.title, image: item.image });
-    added.push(JSON.parse(JSON.stringify(line)));
     press(["add", { ...line, answers: answers === undefined ? undefined : JSON.stringify(answers) }], {
       kind: "add",
       line: { ...line, answers },
       units: quantity,
     });
+    // The rows this press made, if the machine took it.
+    if (step && primed) for (const [row] of last?.screen.adding ?? []) if (!adds.has(row)) adds.set(row, JSON.parse(JSON.stringify(line)));
   }
 
   const quantity = (line: string, value: number) => press(["qty", line, value], { kind: "qty", line, quantity: value });
@@ -359,9 +411,18 @@ export function createCart(options: CartOptions) {
   function start(): Promise<void> {
     return (loading ??= (async () => {
       const where = `?${new URLSearchParams({ ...(options.market && { market: options.market }), ...(locale && { locale }) })}`;
-      const asked = ask("GET", `/v1/cart_drawer${where}`).then((reply) => {
-        const body = reply.body;
-        if (reply.status !== 200 || !body) return;
+      const asked = (async () => {
+        // Until it comes there is no drawer to show, so it is asked again.
+        for (let wait = 500; ; wait = Math.min(wait * 2, 15000)) {
+          const reply = await ask("GET", `/v1/cart_drawer${where}`);
+          if (reply.status === 200 && reply.body) return reply.body;
+          await new Promise<void>((again) => {
+            setTimeout(again, wait);
+            addEventListener("online", () => again(), { once: true });
+          });
+        }
+      })().then((body) => {
+        empty = body.drawer;
         drawer.setUp(body.drawer, body.adding, body.css, body.texts);
         count();
         drawn();
@@ -384,12 +445,14 @@ export function createCart(options: CartOptions) {
   addEventListener("online", () => run(["online", true]));
   addEventListener("offline", () => run(["online", false]));
   setInterval(() => {
-    if (step && primed && last && !last.saved) run(["tick", Date.now()]);
+    // Also for a minute after a reply: the machine may want to read again.
+    if (step && primed && last && (!last.saved || Date.now() - heard < 70000)) run(["tick", Date.now()]);
   }, 1000);
   const again = () => {
     const now = kept.get("id");
     if (step && primed) {
-      if (now !== id) {
+      // Gone in another tab while something waits here: the machine finds that out itself.
+      if (now !== id && (now || last?.saved)) {
         id = now;
         cart = null;
         run(["switch", now]);

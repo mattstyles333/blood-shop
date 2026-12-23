@@ -127,3 +127,30 @@ whatever is stored; to open an older guest order, pass the token from its email:
 `shop.orders.get(id, { tokens: { order } })`.
 
 `src/generated/` and `openapi.json` are written by `tools/generate.sh`; do not edit them.
+
+## The drop-in cart
+
+One tag gives a shop a basket button, a drawer and live totals. Serve the built file (`tools/cart-js.sh
+DIR` writes `cart.js`) from your own origin or the shop's:
+
+```html
+<style>shop-cart{display:inline-block;min-width:10em;min-height:48px}</style>
+<shop-cart></shop-cart>
+<a href="BUY_LINK" data-shop-add="SKU" data-shop-title="Name" data-shop-image="/frame.jpg">Add to basket</a>
+<script type="module" src="/cart.js" data-key="pk_…" data-api="https://shop.example"></script>
+```
+
+- **Give `data-shop-title` and `data-shop-image`** (`title`, `image` in `shop.cart.add`). They are
+  shown while the server answers and are never sent.
+- **Keep the `<style>` line** (or the same rule in your stylesheet): it holds the button's place, so
+  nothing moves when the script runs.
+- The `href` is what a shopper without JavaScript follows.
+- Other data attributes: `data-shop-quantity`, `data-shop-configuration` (JSON). On the script tag:
+  `data-api` (else the script's origin), `data-market`, `data-locale`.
+- `window.shop.cart`: `add`, `open`, `close`, `state`, `on("change"|"added"|"refused"|"checkout"|"paid", fn)`,
+  which returns a function that stops listening. From npm: `createCart` of `@bloodshop/sdk/cart`.
+- Colours and type are CSS variables on `shop-cart`; parts: `button`, `drawer`, `head`, `body`,
+  `foot`, `checkout`.
+- Content Security Policy: `script-src` needs `'wasm-unsafe-eval'`; with Trusted Types allow the
+  policy `bloodshop`. No inline style is needed. Where the engine cannot run, the server draws every
+  change: slower, the same result.

@@ -21,3 +21,23 @@ test "numbers of a deferred form are named wherever a price, limit or rule reads
     assert places(text) == "[steps[1].when waits_for_deferred][steps[1].options[0].when waits_for_deferred][steps[1].options[0].included_when waits_for_deferred]"
     assert places(text.replace("\"may_defer\":true,", "")) == ""
 }
+
+/// What [[engine.configure.publish_faults]] finds, as `[path code]`.
+fn late(text: str) -> str needs { std.test.Asserts } {
+    let s: str = ""
+    for f in engine.configure.publish_faults(doc_of(text)) { s.push("[${f.path} ${f.code}]") }
+    if s.is_empty() { "accepted" } else { s }
+}
+
+test "read_from names a file step, on a form that may be sent later" {
+    let form: str = r#"{"id":"rx","label":"R","kind":"form","may_defer":true,"read_from":"photo","fields":[{"id":"x","label":"X","kind":"text"}]}"#
+    let photo: str = r#"{"id":"photo","label":"P","kind":"file","accept":["image/png"]}"#
+    let good: str = "{\"steps\":[$form,$photo]}"
+    assert doc_of(good).steps[0].read_from == "photo"
+    assert late(good.replace("\"may_defer\":true,", "")) == "[steps[0].read_from invalid_value]"
+    assert late(good.replace("\"read_from\":\"photo\"", "\"read_from\":\"rx\"")) == "[steps[0].read_from unknown_step]"
+    assert late("{\"steps\":[$form]}") == "[steps[0].read_from unknown_step]"
+    let hidden: str = good.replace("\"may_defer\":true,", "\"may_defer\":true,\"private\":true,")
+    assert late(hidden) == "[steps[0].read_from not_private]"
+    assert late(hidden.replace("\"kind\":\"file\",", "\"kind\":\"file\",\"private\":true,")) == "accepted"
+}

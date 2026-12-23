@@ -1,0 +1,26 @@
+namespace configurator
+
+fn doc_of(text: str) -> engine.configure.Doc needs { std.test.Asserts } {
+    try { engine.configure.parse(text)? } catch {
+        _ => {
+            std.test.fail_msg("the document does not parse")
+            engine.configure.Doc { steps: [], tables: [], fees: [], sides: .None }
+        },
+    }
+}
+
+fn value_of(text: str) -> std.json.Value needs { std.test.Asserts } {
+    try { std.json.decode<std.json.Value>(text)? } catch {
+        _ => {
+            std.test.fail_msg("not JSON")
+            std.json.Value.Null
+        },
+    }
+}
+
+test "private answers are kept apart and unknown keys dropped" {
+    let doc = doc_of(r#"{"steps":[{"id":"a","label":"A","kind":"text"},{"id":"b","label":"B","kind":"text","private":true}]}"#)
+    let split = split_answers(doc, value_of(r#"{"b":"secret","a":"open","zzz":"dropped"}"#))
+    assert split.public.text == r#"{"a":"open"}"#
+    assert split.private.text == r#"{"b":"secret"}"#
+}

@@ -674,6 +674,69 @@ validate, so check the value in `logic`.
   `size + 1` rows ordered by the cursor's key.
 - Tokens: `kit.new_token("sk")`, stored only as `kit.hash(token)`; signatures: `kit.hmac`.
 
+## Prices
+
+Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_market`,
+`kit.need_locale` and `kit.need_currency` first, then:
+
+```blood
+let ctx = price.context()?                       // this request: market, currency, company, time
+// A cart or order: its own company's lists and its own currency, both required.
+let ctx = price.cart_context(ctx, cart_company, kit.need_cart_currency(asked, cart.currency)?.code)
+let found: Vec<kit.Price> = price.rows(ctx, wanted)          // [price.Wanted { variant_id, quantity }], one query
+let cards: Vec<kit.Price> = price.products(ctx, product_ids) // each product's `from`, one query
+let none: kit.Price = price.hidden(ctx)                      // what a caller who may not see prices gets
+```
+
+`need_market` already sets the market's own currency, so a missing `need_currency` is not noticed:
+the caller's choice is then ignored. Call it in every operation that shows a price.
+
+Answers come in the order asked. `ctx.sees` false (the market's `price_access`) gives `sign_in`
+with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
+
+**Sort and filter a product list** by the same stored value `price.products` returns, through
+`price_listed(store, market, currency, company, sees, now)`. A product without a row is unpriced
+(or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
+order and filters cannot leak one. Never read `price_from` itself.
+
+Join it only to sort or filter a whole list (20,000 products: 70-100 ms here). For the prices of
+products you already have, call `price.products`; in your own SQL restrict with
+`product_id = any(array(...))`, which uses the index, not `in (select ...)`, which does not.
+
+```sql
+select p.id, f.status, f.amount from product p
+left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
+    on f.product_id = p.id
+where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
+order by f.amount nulls last, p.id
+```
+
+**Writing a product** (variants, limits or configurator): `price.lock(store_id)` first in the
+transaction, then write, then `price.changed(store_id, product_ids)`. The lock keeps two writers
+from deadlocking on each other's marks. After publishing a configurator or changing a market's
+currencies or rates: `price.settle(store_id)`.
+
+`changed` works out only the products it is given; `settle` every marked one. A product marked but
+not yet settled has no row, so it lists as unpriced. A price list `PUT` settles everything it moved
+before it answers, holding the store's price lock: a `PUT` of 20,000 prices took 20 s here (2 s for
+the same body again), and other price writes of that store answer 503 after `LOCK_TIMEOUT_MS`
+meanwhile. What nobody settled (a currency rate, rows written outside `price`) the `settle_prices`
+job does, 100 products to a transaction; with 50 company lists that each price 20,000
+products (4 million rows) the job needed 12 minutes.
+A product that cannot be worked out keeps no row, is logged, listed in
+`GET /v1/admin/price_problems` and tried again ten minutes later.
+
+`price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
+
+**Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
+before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The
+product's own price is `price.key_price(found)`, and the `attributes` of its facts are
+`price_attributes(product.attributes, variant.attributes)` (SQL), which the stored `from` of a
+configurable product also uses.
+
+**No rate, no conversion:** an amount written in the market's currency is never shown in another
+one without that currency's rate; it is left unpriced.
+
 ## Texts in other languages
 
 Every text a shopper reads goes through one overlay (contract section 14). Read the rows in the
@@ -718,7 +781,7 @@ The overlay compares the asked locale with `store.locale` as written, so whoever
 | `Product` | product ID | `title`, `subtitle`, `description`, `seo.title`, `seo.description`, `content.<key>`, `options.<code>.label`, `options.<code>.values.<code>.label`, `media.<media id>.alt`, `limits.unavailable_steps.<step>`, `limits.unavailable_options.<step>.<option>` |
 | `Collection` | collection ID | `title`, `description`, `seo.title`, `seo.description`, `content.<key>` |
 | `Attribute` | attribute ID | `label`, `unit`, and for `choice` and `multi_choice` `values.<value>`; the value stays what is filtered by |
-| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
+| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `.media.alt`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
 | `Page` | page ID | `title`, `summary`, `body_markdown`, `seo.title`, `seo.description` |
 | `Menu` | menu ID | what `text.menu_label_paths(urls)` gives for the url of every item in reading order: `items.<url>.label`, the second of one url `items.<url>~2.label`. Never build it by hand |
 | `Discount` | discount ID | `title` |
