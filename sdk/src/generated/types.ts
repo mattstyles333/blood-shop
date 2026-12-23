@@ -4911,6 +4911,78 @@ export interface CartLineInput {
   reference?: string | null;
 }
 
+export interface ExpressQuoteInput {
+  /** The cart to price, with its `Cart-Token`; or give `lines`. */
+  cart?: string | null;
+  /** What is bought on its own, as on a product page. */
+  lines?: CartLineInput[];
+  discount_codes?: string[] | null;
+  link_code?: string | null;
+  /**
+   * ISO 3166 alpha-2.
+   * @example "GB"
+   */
+  country: string;
+  region?: string | null;
+  city?: string | null;
+  /** The part the wallet gives is enough. */
+  postcode?: string | null;
+  /** A `shipping_options[].code`; the first priced one when left out or no longer offered. */
+  shipping_option?: string | null;
+  /** For `lines` only, as in `carts.create`. */
+  market?: string | null;
+  currency?: string | null;
+  locale?: string | null;
+}
+
+/** Where an express quote landed (contract section 18). */
+export type QuoteStatus = "ok" | "refused";
+
+/** Whether a delivery option has a price (contract section 7). */
+export type ShippingStatus = "priced" | "on_request";
+
+/** The two dates between which goods arrive (contract section 19). */
+export interface Arrives {
+  /** A date, `2026-12-31`. */
+  from: string;
+  /** A date. */
+  to: string;
+}
+
+/** A way of delivery (contract sections 7 and 19). */
+export interface ShippingOption {
+  code: string;
+  name: string;
+  description: string | null;
+  status: ShippingStatus;
+  /** Null when on request or hidden. */
+  amount: Money | null;
+  min_days: number | null;
+  max_days: number | null;
+  /** Only where the shop set dispatch days. */
+  arrives: Arrives | null;
+  selected: boolean;
+}
+
+/** The reply of `carts.express_quote`, which stores nothing (contract section 18). */
+export interface ExpressQuote {
+  status: QuoteStatus;
+  /** For example `postcode_incomplete`. */
+  reason: string | null;
+  shipping_options: ShippingOption[];
+  /** Code of the one `totals` counts. */
+  shipping_option: string | null;
+  totals: Totals;
+  /**
+   * The market shows amounts only to someone signed in or approved and this caller is not:
+   * every amount is null. When false, a null amount is on request or not known yet.
+   */
+  prices_hidden: boolean;
+  /** The only figure a wallet sheet shows. */
+  due: Money | null;
+  currency: string;
+}
+
 export interface CartCreate {
   /** Market code; the storefront's default when left out. */
   market?: string | null;
@@ -5059,32 +5131,6 @@ export interface Discount {
   /** Still needed, with `below_minimum`. */
   missing: Money | null;
   kept: Kept | null;
-}
-
-/** Whether a delivery option has a price (contract section 7). */
-export type ShippingStatus = "priced" | "on_request";
-
-/** The two dates between which goods arrive (contract section 19). */
-export interface Arrives {
-  /** A date, `2026-12-31`. */
-  from: string;
-  /** A date. */
-  to: string;
-}
-
-/** A way of delivery (contract sections 7 and 19). */
-export interface ShippingOption {
-  code: string;
-  name: string;
-  description: string | null;
-  status: ShippingStatus;
-  /** Null when on request or hidden. */
-  amount: Money | null;
-  min_days: number | null;
-  max_days: number | null;
-  /** Only where the shop set dispatch days. */
-  arrives: Arrives | null;
-  selected: boolean;
 }
 
 /** The cheapest delivery while there is no address; never in a total (contract section 19). */
