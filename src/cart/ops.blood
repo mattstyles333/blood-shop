@@ -2,18 +2,28 @@
 namespace cart
 
 /// `include` is a list such as `pricing` or `pricing,drawer`.
-priv fn wants_pricing(include: Option<str>) -> bool {
+priv fn wants(include: Option<str>, part: str) -> bool {
     let .Some(list) = include else { return false }
-    for part in list.split(",") {
-        if part.trim() == "pricing" { return true }
+    for item in list.split(",") {
+        if item.trim() == part { return true }
     }
     false
+}
+
+/// The cart, with its drawer drawn when asked for.
+priv fn drawn(move view: cart.types.Cart, include: Option<str>) -> cart.types.Cart {
+    if wants(include, "drawer") {
+        let lang = cart.words.Lang.of(view.locale)
+        let html: str = cart.view.drawer(lang, cart.view.drop_in_site("", "/"), cart.view.BasketView { cart: view.clone() }).render()
+        view.drawer = .Some(move html)
+    }
+    view
 }
 
 /// The whole cart as it is now, for a caller already let into it.
 pub fn view_of(id: str, include: Option<str>) -> cart.types.Cart needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let head = head_now(id)?
-    cart_view(load(id, head, wants_pricing(include))?)
+    drawn(cart_view(load(id, head, wants(include, "pricing"))?), include)
 }
 
 priv fn head_now(id: str) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
@@ -32,7 +42,7 @@ fn written(id: str, include: Option<str>) -> cart.types.Cart needs { payment.Des
     let now = kit.Ctx.caller().now.clone()
     try { touch(store, id, now)? } catch { e => fail kit.db_error(e) }
     let head = head_now(id)?
-    let facts = load(id, head, wants_pricing(include))?
+    let facts = load(id, head, wants(include, "pricing"))?
     let seen: Vec<SeenPrice> = []
     let lines: Vec<LineRow> = []
     for line in facts.lines {
@@ -49,7 +59,7 @@ fn written(id: str, include: Option<str>) -> cart.types.Cart needs { payment.Des
     if !facts.hidden { try { save_seen(store, id, seen)? } catch { e => fail kit.db_error(e) } }
     facts.lines = move lines
     kit.Ctx.made(id)
-    cart_view(move facts)
+    drawn(cart_view(move facts), include)
 }
 
 /// Refuses a write on a cart that takes none, or one that read an older cart.

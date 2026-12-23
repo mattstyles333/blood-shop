@@ -1,2 +1,3 @@
 import { boot } from "./index.ts";
-boot(document.querySelector<HTMLScriptElement>(`script[src="${import.meta.url}"]`) ?? undefined);
+// Compared as resolved addresses, so that `src="/cart.js"` is found too.
+boot([...document.querySelectorAll<HTMLScriptElement>("script[src]")].find((each) => each.src === import.meta.url));
