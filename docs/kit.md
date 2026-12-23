@@ -726,21 +726,32 @@ checkout or by `confirm`, so there are two checks:
 
 | Operation | Check | Then, in the same transaction |
 |---|---|---|
-| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer(customer), total, currency)` | the order with `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
-| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
-| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, then `place_order()`; **no charge entry, no stock, no new payment row** |
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
 
-`orders.pay` with `invoice` **closes a live payment first** (section 7, second attempt) and, in the
-next transaction, locks the order and checks it again before the company. `check_terms_to_pay` takes
-no buyer: it runs for `kit.need_customer()`, never for `order.customer_id`, so a viewer or somebody
-with only the order link cannot put an order on account in the buyer's name. An order left
-`pending_payment` would be cancelled by expiry although the buyer was told it is on account.
+The database refuses `confirmed` without a number (`orders_number_needed_check`), so the number comes
+before it or in the same statement.
+
+`orders.pay` with `invoice`, in this order (contract section 12):
+
+1. In the transaction that takes the lease, lock the order, then the company, and run
+   `check_terms_to_pay`: a refusal then closes nothing.
+2. Close a live payment (section 7, second attempt).
+3. In the next transaction, check the order as section 7 says and run `check_terms_to_pay` again.
+4. In one statement give the number and set `status`, `payment_status` and `terms_due_at`.
+5. The rest of `place_order()`: `placed_at`, `order.placed`.
+
+An order left `pending_payment` would be cancelled by expiry although the buyer was told it is on
+account. The buyer is always `kit.need_customer()`, at checkout and `quotes.accept` too, never
+`quote.customer_id` or `order.customer_id`: `Orderer.Buyer` and `check_terms_to_pay` read it
+themselves, so a viewer or somebody with only a link cannot order on account in the buyer's name.
 
 ```blood
     // 1. the quote / cart / order / payment locks, then:
     let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
     // 2. BEFORE writing anything about the charge or the terms:
-    let terms = company.check_terms(locked, company.Orderer.Buyer(customer), total, currency)?
+    let terms = company.check_terms(locked, company.Orderer.Buyer, total, currency)?
     // 3. `terms_due_at = now() + terms.days`, and the rest of the row's "Then".
     //    (`orders.pay`: `company.check_terms_to_pay(locked, order_id)?` in step 2.)
 ```
