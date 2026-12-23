@@ -89,6 +89,7 @@ priv fn facet_part(store: str) -> sql.Query {
             select b.id, b.failed, a.key, v.value
                 from base b
                 join variant x on x.store_id = $store and x.product_id = b.id and x.status = 'active'
+                    and x.attributes <> '{}'::jsonb
                 cross join lateral jsonb_each(x.attributes) a
                 cross join lateral jsonb_array_elements_text(case jsonb_typeof(a.value) when 'array' then a.value else jsonb_build_array(a.value) end) v
                 where a.key in (select code from attribute where store_id = $store and is_facet)
@@ -98,8 +99,11 @@ priv fn facet_part(store: str) -> sql.Query {
                 join variant x on x.store_id = $store and x.product_id = b.id and x.status = 'active'
                 cross join lateral jsonb_each_text(x.options) o),
         counted as (
-            select code, value, count(distinct id) as n, min(id) as id from held
-            where value is not null and failed <@ array[code] group by code, value)
+            -- Deduplicated by grouping twice: `count(distinct)` sorts every row, on disk.
+            select code, value, count(*) as n, min(id) as id from (
+                select code, value, id from held where value is not null and failed <@ array[code]
+                group by code, value, id) one
+            group by code, value)
         select coalesce(json_agg(json_build_object('code', code, 'value', value, 'count', n, 'product', id)
             order by code collate \"C\", n desc, value collate \"C\"), '[]') from counted)"
 }
