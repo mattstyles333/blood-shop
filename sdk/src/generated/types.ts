@@ -6150,6 +6150,18 @@ export interface StaffRefund {
   by_hand: boolean;
 }
 
+/** A refund the provider paid twice, paid although it failed here, or took back. */
+export interface StaffReversed {
+  /** @example "rfd_01" */
+  refund_id: string;
+  amount: number;
+  /**
+   * `paid_twice`, `paid_although_failed` or `taken_back`.
+   * @example "taken_back"
+   */
+  direction: string;
+}
+
 export interface StaffNote {
   /** @example "Called the shopper" */
   note: string;
@@ -6172,6 +6184,11 @@ export interface StaffOrder {
   lines: StaffLine[];
   payments: StaffPayment[];
   refunds: StaffRefund[];
+  /**
+   * Refunds where the provider's money moved against what is recorded here: a need for staff
+   * to look at the provider and settle it with the shopper. Nothing is changed by itself.
+   */
+  reversed: StaffReversed[];
   notes: StaffNote[];
 }
 
@@ -6486,6 +6503,61 @@ export interface Checkup {
   ready: boolean;
   /** What to fix, what stops a sale first. */
   findings: CheckupFinding[];
+}
+
+/** One row of the sales report. Money is in minor units of `currency`. */
+export interface SalesRow {
+  /**
+   * The day in the store's time zone, with `by=day`.
+   * @example "2026-12-23"
+   */
+  day: string | null;
+  /**
+   * The market's code, with `by=day` and `by=market`.
+   * @example "uk"
+   */
+  market: string | null;
+  /** With `by=product`: none on a custom line and on the row of whole-order amounts. */
+  product_id: string | null;
+  /**
+   * With `by=product`: the line's title; none on the row of whole-order amounts (delivery,
+   * credit notes and refunds), which no product carries.
+   */
+  title: string | null;
+  /** @example "GBP" */
+  currency: string;
+  /** Orders whose sale is in this row. */
+  orders: number;
+  /** Units ordered. */
+  units: number;
+  /** Goods before discounts, custom charges included. */
+  goods: number;
+  discount: number;
+  delivery: number;
+  /** Tax of the sales, delivery tax included. */
+  tax: number;
+  /** Charges in the ledger. */
+  charged: number;
+  /** Credit notes in the ledger: goods taken off or returned, sums given off, cancellations. */
+  credited: number;
+  /** Money sent back. */
+  refunds: number;
+  /** `charged` less `credited`. */
+  net: number;
+}
+
+export interface SalesReport {
+  /** @example "2026-12-01" */
+  from: string;
+  /** @example "2026-12-23" */
+  to: string;
+  /** @example "Europe/London" */
+  timezone: string;
+  /** @example "day" */
+  by: string;
+  rows: SalesRow[];
+  /** The rows added up, one for each currency. */
+  totals: SalesRow[];
 }
 
 /** Every `code` a refusal of this server can carry. */
