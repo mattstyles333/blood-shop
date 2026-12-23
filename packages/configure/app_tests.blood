@@ -1,0 +1,102 @@
+namespace configure
+
+priv fn drawn(doc: str) -> str { first_view(doc, "en-GB") }
+
+priv const ONE: str = "{\"market\":\"gb\",\"tax\":\"included\",\"steps\":[{\"id\":\"use\",\"label\":\"Lens type\",\"kind\":\"choice\",\"required\":true,\"available\":true,\"options\":[{\"id\":\"d\",\"label\":\"Distance only\",\"available\":true},{\"id\":\"r\",\"label\":\"Reading\",\"available\":false}]},{\"id\":\"tint\",\"label\":\"Tint\",\"kind\":\"choice\",\"required\":true,\"available\":true,\"options\":[{\"id\":\"c\",\"label\":\"Clear\",\"available\":true},{\"id\":\"g\",\"label\":\"Grey\",\"available\":true}]}]}"
+
+test "a step with one possible answer is chosen and is a line of the summary" {
+    let html = drawn(ONE)
+    assert !html.contains("data-key=\"s-use\"")
+    assert html.contains("data-key=\"s-tint\"")
+    assert html.contains("<dt>Lens type</dt><dd>Distance only</dd>")
+}
+
+test "the frame's own price makes the summary add up to the total" {
+    let s = State.new()
+    s.ui.locale = "en-GB"
+    s.info = "{\"title\":\"Ada frame\"}"
+    s.reply = "{\"tax\":\"included\",\"line_total\":{\"amount\":6000,\"currency\":\"GBP\",\"display\":\"£60.00\"},\"price_lines\":[{\"label\":\"Varifocal\",\"charge\":\"unit\",\"amount\":{\"amount\":2500,\"currency\":\"GBP\",\"display\":\"£25.00\"}}]}"
+    let lines = rows(s, 1i64)
+    assert lines.len() == 2u64
+    assert lines[0u64].0 == "Ada frame"
+    assert lines[0u64].1 == "£35.00 inc VAT"
+}
+
+test "a refused choice is marked and named for a screen reader" {
+    let s = State.new()
+    s.ui.locale = "en-GB"
+    s.ui.phase = "ready"
+    s.ui.tried = true
+    s.doc = ONE.clone()
+    s.reply = "{\"visible_steps\":[\"tint\"],\"problems\":[{\"code\":\"required\",\"field\":\"answers.tint\",\"message\":\"Choose a tint.\"}]}"
+    let html = view(s)
+    assert html.contains("role=\"radiogroup\" aria-labelledby=\"g-tint\" aria-describedby=\"e-tint\" aria-invalid=\"true\"")
+    assert html.contains("id=\"e-tint\">Choose a tint.</p>")
+}
+
+test "a form refused as a whole marks its first field" {
+    let s = State.new()
+    s.ui.phase = "ready"
+    s.ui.tried = true
+    s.doc = "{\"steps\":[{\"id\":\"rx\",\"label\":\"Prescription\",\"kind\":\"form\",\"required\":true,\"available\":true,\"fields\":[{\"id\":\"a\",\"label\":\"A\",\"kind\":\"number\"},{\"id\":\"b\",\"label\":\"B\",\"kind\":\"number\"}]}]}"
+    s.reply = "{\"visible_steps\":[\"rx\"],\"problems\":[{\"code\":\"required\",\"field\":\"answers.rx\",\"message\":\"Enter your prescription.\"}]}"
+    let html = view(s)
+    assert html.contains("name=\"rx.a\" data-step=\"rx\" data-path=\"rx.a\" aria-label=\"A\" aria-describedby=\"e-rx\" aria-invalid=\"true\"")
+    assert !html.contains("aria-label=\"B\" aria-describedby=\"e-rx\"")
+}
+
+priv fn told(move s: State, message: str) -> Step {
+    try {
+        let (_, m) = web.read("\n$message")?
+        update(move s, m)
+    } catch {
+        web.Unreadable => Step { state: State.new() },
+    }
+}
+
+priv fn ready_state() -> State {
+    let s = State.new()
+    s.ui.phase = "ready"
+    s.ui.attrs.insert("product", "p")
+    s.doc = ONE.clone()
+    s
+}
+
+test "a change while a basket is written does not start a new round" {
+    let s = ready_state()
+    s.ui.doing = "write"
+    s.ui.round = 4i64
+    let after = told(s, "{\"type\":\"change\",\"data\":{\"step\":\"tint\"},\"value\":\"g\"}")
+    assert after.state.ui.round == 4i64
+    assert after.state.ui.doing == "write"
+}
+
+test "another variant of the same product keeps what was entered" {
+    let s = ready_state()
+    s.ui.values.insert("rx.a", "-1.25")
+    let after = told(s, "{\"type\":\"attrs\",\"attrs\":{\"product\":\"p\",\"variant\":\"v2\"}}")
+    assert after.state.value("rx.a") == "-1.25"
+    let other = told(after.state, "{\"type\":\"attrs\",\"attrs\":{\"product\":\"q\"}}")
+    assert other.state.value("rx.a") == ""
+}
+
+test "a photo asked by its own choice is sent though the form it answers is not shown" {
+    let s = State.new()
+    s.doc = "{\"steps\":[{\"id\":\"rx\",\"kind\":\"form\",\"read_from\":\"file\",\"available\":true,\"fields\":[]},{\"id\":\"file\",\"kind\":\"file\",\"available\":true}]}"
+    s.reply = "{\"visible_steps\":[\"file\"]}"
+    s.ui.files.insert("file", "f1")
+    assert answers(s, false) == "{\"file\":\"f1\"}"
+}
+
+test "a form refused beside its own fields is not counted twice" {
+    assert answers_wrong(["use", "rx.sph", "rx"]).len() == 2u64
+    assert answers_wrong(["rx"]).len() == 1u64
+}
+
+test "a file picked ends send-it-later" {
+    let s = ready_state()
+    s.doc = "{\"steps\":[{\"id\":\"file\",\"kind\":\"file\",\"available\":true}]}"
+    s.ui.later.push("file")
+    let after = told(s, "{\"type\":\"change\",\"data\":{\"step\":\"file\"},\"value\":\"image.jpg\"}")
+    assert !after.state.ui.later.contains("file")
+}

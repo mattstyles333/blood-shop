@@ -26,7 +26,9 @@ pub fn companies_screen(mut a: App, mut turn: Turn, rest: Vec<str>, q: Vec<(str,
         .Ok(b) => b.clone(),
         .Wait => return loading("Companies"),
     }
-    let page: Companies = try { std.json.decode(body)? } catch { std.json.Bad { .. } => return unreadable() }
+    let parsed_ = parsed(body)
+    if !member_of(parsed_, "data").is_array() { return unreadable() }
+    let page = read_companies(parsed_)
     let rows: Vec<Vec<cart.html.Html>> = []
     for i in 0u64..page.data.len() {
         let needs: Vec<str> = []
@@ -42,14 +44,15 @@ pub fn companies_screen(mut a: App, mut turn: Turn, rest: Vec<str>, q: Vec<(str,
         view_tabs("/companies", COMPANY_VIEWS, view, "Company views"),
         el("div", [cls("actions")], [action("New company", "new", "")]),
         table("Companies", [Column { head: "Company" }, Column { head: "Status" }, Column { head: "Members", num: true }, Column { head: "Credit limit", num: true }, Column { head: "Owes", num: true }, Column { head: "To do" }], rows, if view == "applied" { "No application waits." } else { "No company here." }),
-        pager("/companies", q, page.page.next_cursor.clone()),
+        pager("/companies", q, page.next.clone()),
     ]
     if a.dialog == "new" { kids.push(dialog("New company", [form(a, "company-new", detail_fields("", "", "", ""), "Create", false, [])])) }
     Screen { title: "Companies", body: kids }
 }
 
-fn company_of(b: str) -> Option<Company> {
-    try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
+fn company_reply(b: str) -> Option<Company> {
+    let c = read_company(parsed(b))
+    if c.id.is_empty() { .None } else { .Some(c) }
 }
 
 /// What staff may decide about a company in this state.
@@ -66,7 +69,7 @@ fn currency_of(c: Company) -> str {
     match c.currency { .Some(x) => x.clone(), .None => match c.credit_limit { .Some(m) => m.currency.clone(), .None => "" } }
 }
 
-fn limit_field(currency: str, value: Option<cart.types.Money>) -> Vec<Field> {
+fn limit_field(currency: str, value: Option<Money>) -> Vec<Field> {
     if currency.is_empty() { return [] }
     let shown_: str = match value { .Some(m) => major(m.amount, currency), .None => "" }
     [Field { name: "order_limit", label: "Largest order without approval", kind: "money", currency: currency.clone(), value: shown_, hint: "Empty: no limit." }]
@@ -78,7 +81,7 @@ fn company_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
         .Ok(b) => b.clone(),
         .Wait => return loading("Company"),
     }
-    let .Some(c) = company_of(body) else { return unreadable() }
+    let .Some(c) = company_reply(body) else { return unreadable() }
     let kids: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/companies", [], [t("Companies")])]), heading(c.name), el("p", [], [state(c.status)])]
     for i in 0u64..c.needs.len() { kids.push(el("p", [cls("hint")], [t(c.needs[i].message)])) }
     if !c.same_tax_id.is_empty() {
@@ -264,7 +267,7 @@ pub fn company_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> 
     }
     if parts.len() < 2u64 { return false }
     let .Some(r) = a.reply(company_path(parts[1u64])) else { return false }
-    let .Some(c) = company_of(r.body) else { return false }
+    let .Some(c) = company_reply(r.body) else { return false }
     let base = company_path(c.id)
     let at = name.split(":")
     let id: str = if at.len() > 1u64 { at[1u64].clone() } else { "" }

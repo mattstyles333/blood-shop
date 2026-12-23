@@ -5,7 +5,7 @@ pub struct Shop {
     pub markets: Vec<Named>,
 }
 
-fn line_title(o: cart.types.Order, id: str) -> str {
+fn line_title(o: Order, id: str) -> str {
     for i in 0u64..o.lines.len() {
         if o.lines[i].id == id { return title_of(o.lines[i]) }
     }
@@ -20,8 +20,10 @@ pub fn left(s: StaffOrder, id: str) -> i64 {
     0i64
 }
 
-fn order_of(b: str) -> Option<StaffOrder> {
-    try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
+/// A reply that is one order; `None` for anything else.
+pub fn staff_order(b: str) -> Option<StaffOrder> {
+    let s = read_staff_order(parsed(b))
+    if s.order.id.is_empty() { .None } else { .Some(s) }
 }
 
 pub fn order_path(id: str) -> str { "/v1/admin/orders/${seg(id)}" }
@@ -31,7 +33,7 @@ pub fn open_order(a: App) -> Option<StaffOrder> {
     let parts = parts_of(a.route)
     if parts.len() < 2u64 || parts[0u64] != "orders" { return .None }
     let .Some(r) = a.reply(order_path(parts[1u64])) else { return .None }
-    order_of(r.body)
+    staff_order(r.body)
 }
 
 pub fn order_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
@@ -43,8 +45,8 @@ pub fn order_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
         (.Ok(b), .Refused(_)) => (b.clone(), ""),
         _ => return loading("Order"),
     }
-    let .Some(s) = order_of(b) else { return unreadable() }
-    let market_names: NamedList = try { std.json.decode(mk)? } catch { std.json.Bad { .. } => NamedList {} }
+    let .Some(s) = staff_order(b) else { return unreadable() }
+    let market_names = read_named_list(parsed(mk))
     let title: str = match s.order.number { .Some(n) => "Order #$n", .None => "Order" }
     let body: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/orders", [], [t("Orders")])])]
     let head: Vec<cart.html.Html> = [heading(title), status_facts(s)]
@@ -72,15 +74,15 @@ fn pair(name: str, value: cart.html.Html) -> cart.html.Html { el("div", [], [tag
 
 fn status_facts(s: StaffOrder) -> cart.html.Html {
     let rows: Vec<cart.html.Html> = [
-        pair("Order", state(code(s.order.status))),
-        pair("Payment", state(code(s.order.payment_status))),
-        pair("Goods", state(code(s.order.fulfilment_status))),
+        pair("Order", state(s.order.status.clone())),
+        pair("Payment", state(s.order.payment_status.clone())),
+        pair("Goods", state(s.order.fulfilment_status.clone())),
     ]
     if s.hold is .Some(h) { rows.push(pair("Held", state(h))) }
     el("dl", [], rows)
 }
 
-fn line_view(line: cart.types.Line, unsent: i64, tax_included: bool) -> cart.html.Html {
+fn line_view(line: Line, unsent: i64, tax_included: bool) -> cart.html.Html {
     let amount: Vec<cart.html.Html> = [line_amount(line, tax_included)]
     if !tax_included { amount.push(el("small", [], [t("without tax")])) }
     let bits: Vec<str> = []
@@ -117,27 +119,6 @@ fn line_view(line: cart.types.Line, unsent: i64, tax_included: bool) -> cart.htm
     el("article", [cls("line")], kids)
 }
 
-@derive(std.Json)
-struct Secret {
-    line_id: str,
-    field: str,
-    value: std.json.Value,
-    purged: bool,
-}
-
-@derive(std.Json)
-struct SecretFile {
-    id: str,
-    filename: str,
-    purged: bool,
-}
-
-@derive(std.Json)
-struct Secrets {
-    answers: Vec<Secret> = [],
-    files: Vec<SecretFile> = [],
-}
-
 fn answer_text(v: std.json.Value) -> cart.html.Html {
     if v.as_str() is .Some(s) { return t(s) }
     if v.as_i64() is .Some(n) { return t("$n") }
@@ -159,7 +140,7 @@ fn answer_text(v: std.json.Value) -> cart.html.Html {
 }
 
 /// Private answers are read only on a press: the server records the read.
-fn private_view(mut a: App, mut turn: Turn, id: str, o: cart.types.Order) -> cart.html.Html {
+fn private_view(mut a: App, mut turn: Turn, id: str, o: Order) -> cart.html.Html {
     let kids: Vec<cart.html.Html> = [el("button", [a_("type", "button"), a_("data-do", "private")], [t("Show private answers and files (the read is logged)")])]
     if a.private_of == id {
         let shown_: cart.html.Html = match read(mut a, mut turn, "${order_path(id)}/private_answers") {
@@ -172,21 +153,24 @@ fn private_view(mut a: App, mut turn: Turn, id: str, o: cart.types.Order) -> car
     el("div", [cls("private")], kids)
 }
 
-fn secrets_view(a: App, body: str, o: cart.types.Order) -> cart.html.Html {
-    let data: Secrets = try { std.json.decode(body)? } catch { std.json.Bad { .. } => Secrets {} }
+fn secrets_view(a: App, body: str, o: Order) -> cart.html.Html {
+    let data = parsed(body)
+    let answers = list_of(member_of(data, "answers"))
+    let files = list_of(member_of(data, "files"))
     let out: Vec<cart.html.Html> = []
-    if data.answers.is_empty() && data.files.is_empty() { out.push(tag("p", "This order holds no private answers or files.")) }
-    if !data.answers.is_empty() {
+    if answers.is_empty() && files.is_empty() { out.push(tag("p", "This order holds no private answers or files.")) }
+    if !answers.is_empty() {
         let rows: Vec<cart.html.Html> = []
-        for i in 0u64..data.answers.len() {
-            let value = if data.answers[i].purged { t("Deleted after its keeping time") } else { answer_text(data.answers[i].value) }
-            rows.push(pair("${line_title(o, data.answers[i].line_id)}: ${words(data.answers[i].field)}", value))
+        for i in 0u64..answers.len() {
+            let value = if web.yes(answers[i], "purged") { t("Deleted after its keeping time") } else { answer_text(member_of(answers[i], "value")) }
+            rows.push(pair("${line_title(o, web.part(answers[i], "line_id"))}: ${words(web.part(answers[i], "field"))}", value))
         }
         out.push(el("dl", [], rows))
     }
-    for i in 0u64..data.files.len() {
-        if data.files[i].purged { out.push(tag("p", "${data.files[i].filename} (deleted)")) } else {
-            out.push(el("p", [], [el("button", [a_("type", "button"), a_("data-do", "download"), a_("data-file", data.files[i].id), a_("data-name", data.files[i].filename)], [t("Download ${data.files[i].filename}")])]))
+    for i in 0u64..files.len() {
+        let name: str = web.part(files[i], "filename")
+        if web.yes(files[i], "purged") { out.push(tag("p", "$name (deleted)")) } else {
+            out.push(el("p", [], [el("button", [a_("type", "button"), a_("data-do", "download"), a_("data-file", web.part(files[i], "id")), a_("data-name", name)], [t("Download $name")])]))
         }
     }
     if a.refused_at == "download" { out.push(refusal(problem_of(a.refused_status, a.refused), [])) }
@@ -230,7 +214,7 @@ fn money_view(s: StaffOrder) -> Vec<cart.html.Html> {
     ]
 }
 
-fn address_view(x: cart.types.Address) -> cart.html.Html {
+fn address_view(x: Address) -> cart.html.Html {
     let lines: Vec<str> = ["${x.first_name} ${x.last_name}", (x.company ?? "").clone(), x.line1.clone(), (x.line2 ?? "").clone()]
     let town: Vec<str> = [x.city.clone()]
     if x.r#region is .Some(r) { town.push(r.clone()) }
@@ -247,7 +231,7 @@ fn address_view(x: cart.types.Address) -> cart.html.Html {
     el("address", [], out)
 }
 
-fn customer_view(o: cart.types.Order, markets: NamedList) -> cart.html.Html {
+fn customer_view(o: Order, markets: NamedList) -> cart.html.Html {
     let rows: Vec<cart.html.Html> = [pair("Email", t(o.email))]
     if o.phone is .Some(x) { rows.push(pair("Phone", t(x))) }
     if o.company is .Some(c) { rows.push(pair("Company", link("/companies/${seg(c.id)}", [], [t(c.name)]))) }
@@ -264,7 +248,7 @@ fn customer_view(o: cart.types.Order, markets: NamedList) -> cart.html.Html {
     el("dl", [], rows)
 }
 
-fn parcels(o: cart.types.Order) -> cart.html.Html {
+fn parcels(o: Order) -> cart.html.Html {
     let rows: Vec<Vec<cart.html.Html>> = []
     for i in 0u64..o.shipments.len() {
         let number: str = o.shipments[i].tracking_number ?? ""
@@ -290,11 +274,11 @@ fn needs_view(s: StaffOrder) -> cart.html.Html {
         // The server takes the question's own key, not the need's code.
         let key: str = s.order.needs[i].field ?? ""
         let acts: Vec<cart.html.Html> = []
-        if s.order.needs[i].status == .Open && !line.is_empty() && code_ != "refund_due" && s.order.status != .Cancelled {
+        if s.order.needs[i].status == "open" && !line.is_empty() && code_ != "refund_due" && s.order.status != "cancelled" {
             if s.order.needs[i].input.is_some() { acts.push(action("Answer", "answer:$key:$line", "")) }
             acts.push(action("Waive", "waive:$key:$line", ""))
         }
-        rows.push([t(s.order.needs[i].message), t(line_title(s.order, line)), state(code(s.order.needs[i].status)), el("span", [cls("row")], acts)])
+        rows.push([t(s.order.needs[i].message), t(line_title(s.order, line)), state(s.order.needs[i].status.clone()), el("span", [cls("row")], acts)])
     }
     section("needs", "Needs", [table("Needs", [Column { head: "Asks for" }, Column { head: "Item" }, Column { head: "State" }, Column { head: "Action" }], rows, "Nothing here yet.")])
 }
@@ -312,11 +296,11 @@ pub fn next_intake(status: str) -> str {
 fn intakes_view(s: StaffOrder) -> cart.html.Html {
     let rows: Vec<Vec<cart.html.Html>> = []
     for i in 0u64..s.order.intakes.len() {
-        let now: str = code(s.order.intakes[i].status)
+        let now: str = s.order.intakes[i].status.clone()
         let parcel: Vec<str> = []
         if s.order.intakes[i].carrier is .Some(x) { parcel.push(x.clone()) }
         if s.order.intakes[i].tracking_number is .Some(x) { parcel.push(x.clone()) }
-        let act: cart.html.Html = if !next_intake(now).is_empty() && s.order.status != .Cancelled { action("Move on", "intake:${s.order.intakes[i].line_id}", "") } else { none() }
+        let act: cart.html.Html = if !next_intake(now).is_empty() && s.order.status != "cancelled" { action("Move on", "intake:${s.order.intakes[i].line_id}", "") } else { none() }
         rows.push([t(line_title(s.order, s.order.intakes[i].line_id)), state(now), t(maybe_when(s.order.intakes[i].received_at.clone())), t(std.text.join(parcel, " ")), act])
     }
     section("intakes", "Goods sent in", [table("Goods sent in", [Column { head: "Item" }, Column { head: "State" }, Column { head: "Received" }, Column { head: "Parcel" }, Column { head: "Action" }], rows, "Nothing here yet.")])
@@ -337,7 +321,7 @@ fn returns_view(s: StaffOrder) -> cart.html.Html {
     for i in 0u64..s.order.returns.len() {
         let units: Vec<str> = []
         for j in 0u64..s.order.returns[i].lines.len() { units.push("${s.order.returns[i].lines[j].quantity} × ${line_title(s.order, s.order.returns[i].lines[j].line_id)}") }
-        let now: str = code(s.order.returns[i].status)
+        let now: str = s.order.returns[i].status.clone()
         let acts: Vec<cart.html.Html> = []
         for verb in return_verbs(now) { acts.push(action(words(verb), "return:$verb:${s.order.returns[i].id}", "")) }
         rows.push([t(std.text.join(units, "; ")), state(now), el("span", [cls("row")], acts)])
@@ -365,7 +349,7 @@ fn timeline(s: StaffOrder) -> cart.html.Html {
     if s.order.placed_at is .Some(x) { entries.push(Entry { at: x.clone(), what: "Placed", cause: 1i64 }) }
     if s.order.completed_at is .Some(x) { entries.push(Entry { at: x.clone(), what: "Completed", cause: 4i64 }) }
     if s.order.cancelled_at is .Some(x) {
-        let why: str = match s.order.cancel_reason { .Some(r) => ": ${std.text.lower(words(code(r)))}", .None => "" }
+        let why: str = match s.order.cancel_reason { .Some(r) => ": ${std.text.lower(words(r))}", .None => "" }
         entries.push(Entry { at: x.clone(), what: "Cancelled$why", cause: 4i64 })
     }
     for i in 0u64..s.order.shipments.len() {
@@ -377,8 +361,9 @@ fn timeline(s: StaffOrder) -> cart.html.Html {
     }
     for i in 0u64..s.notes.len() { entries.push(Entry { at: s.notes[i].created_at.clone(), what: "Staff note", cause: 5i64 }) }
     // The times are all in the shop's own zone, so their text sorts as they happened.
-    entries.sort_by(|x, y| if x.at != y.at { x.at.cmp(y.at) } else { x.cause.cmp(y.cause) })
+    let keys: Vec<str> = []
+    for i in 0u64..entries.len() { keys.push("${entries[i].at}|${entries[i].cause}") }
     let items: Vec<cart.html.Html> = []
-    for i in 0u64..entries.len() { items.push(el("li", [], [el("time", [a_("datetime", entries[i].at)], [t(when(entries[i].at))]), t(" ${entries[i].what}")])) }
+    for i in ordered(keys) { items.push(el("li", [], [el("time", [a_("datetime", entries[i].at)], [t(when(entries[i].at))]), t(" ${entries[i].what}")])) }
     el("ol", [cls("timeline")], items)
 }

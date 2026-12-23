@@ -1,0 +1,22 @@
+/// The feed and the sitemap (contract section 23h): public, cached for an hour, no key.
+namespace app
+
+priv fn for_feed(req: http.Request) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Stdio } {
+    let path: str = std.bytes.to_str(req.path()) ?? ""
+    let parts: Vec<str> = path.split("/")
+    if parts.len() != 5u64 { return Done { res: http.Response.status(404u16), store: "" } }
+    let pairs: Vec<(str, str)> = try {
+        http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "")?
+    } catch {
+        _ => [],
+    }
+    try {
+        let reply = feed.serve(parts[2u64], parts[3u64], parts[4u64], pairs)?
+        let kind: str = if reply.status == 200u16 { "application/xml; charset=utf-8" } else { "text/plain; charset=utf-8" }
+        let res = http.Response { status: reply.status, content_type: kind, headers: "", body: http.Body.Text(reply.body.clone()) }
+        let res = if reply.status == 200u16 { res.with_header("Cache-Control", "public, max-age=3600") } else { move res }
+        Done { res, store: "" }
+    } catch {
+        e => broken(e),
+    }
+}

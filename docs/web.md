@@ -78,7 +78,8 @@ They run in order after the new HTML is in place (`Style` before).
 | `Stash { key, value }` | the same in `sessionStorage`; wins over a kept value. For what must not outlive the tab, such as a secret key |
 | `Forget(key)` | drops it from both |
 | `Wait { name, ms }` | `timer` after `ms`; the same name replaces the wait |
-| `Emit { name, detail }` | an event to the page |
+| `Emit { name, detail }` | an event to the page, also fired on the app's element (bubbles, composed) |
+| `Upload { id, url, headers, field }` | POST the file picked in the input named `field`; a `reply` follows |
 | `Expose { name, value }` | a value the page reads with `get` |
 | `Reload(why)`, `Go(url)` | load again, or go |
 | `Title(text)` | `document.title` |
@@ -90,6 +91,20 @@ They run in order after the new HTML is in place (`Style` before).
 | `Pay { adapter, data }` | a payment adapter, at once |
 
 Storage the browser refuses is held in memory for the page's life.
+
+## One app for each element
+
+`each(config)` defines `config.tag` and runs an app for every element of it, none when there is
+none. `start` gets the element's attributes as `attrs`; a change of one in `observed` is an
+`attrs` message.
+
+## A first view from the server
+
+`<template shadowrootmode="open"><style>…</style><div class="app" data-state="…">…` inside the
+element is shown by the browser before any script; `config.first(element)` can fetch the same text
+instead. The host leaves it until the app draws and gives `data-state` to `start` as `drawn`, so
+that the app starts where the server left off. A press made before the wasm is there is kept and
+told after `start`.
 
 ## Drawing
 

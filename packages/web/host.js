@@ -125,13 +125,28 @@ function store(area, prefix) {
   };
 }
 
+const compiled = new Map();
+
+/** The file, compiled once however many apps run it. */
+function fetched(url, hash) {
+  let module = compiled.get(url);
+  if (!module) {
+    module = (async () => {
+      const reply = await fetch(url);
+      if (!reply.ok) throw new Error("wasm");
+      const bytes = await reply.arrayBuffer();
+      if (crypto.subtle && hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) !== hash) throw new Error("hash");
+      return WebAssembly.compile(bytes);
+    })();
+    compiled.set(url, module);
+    module.catch(() => compiled.delete(url));
+  }
+  return module;
+}
+
 /** Instantiates the file, refused when it is not the one asked for. Gives `text -> text | null`. */
 async function engine(url, hash) {
-  const reply = await fetch(url);
-  if (!reply.ok) throw new Error("wasm");
-  const bytes = await reply.arrayBuffer();
-  if (crypto.subtle && hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) !== hash) throw new Error("hash");
-  const module = await WebAssembly.compile(bytes);
+  const module = await fetched(url, hash);
   let x, input, output;
   const boot = () => {
     x = new WebAssembly.Instance(module, {}).exports;
@@ -166,7 +181,13 @@ async function engine(url, hash) {
  * - `calls`: names of the public methods; `events` come by `on`
  * - `slots`: names of light-DOM boxes the page's scripts may fill
  * - `adapters`: payment adapters by name, `(data, tell, box)`
- * - `lost(element)`: the address to go to for a press when wasm cannot run here
+ * - `lost(element, host)`: the address to go to for a press when wasm cannot run here
+ * - `el`: the one element to draw in (`each` sets it)
+ * - `first(element)`: a promise of the first view as the server draws it
+ *
+ * A first view is `<template shadowrootmode="open"><style>…</style><div class="app" data-state="…">`,
+ * in the page's own HTML or from `first`. It stays as it is until the app draws, and `start` gets
+ * its `data-state` as `drawn`.
  */
 export function start(config) {
   const kept = store("localStorage", config.prefix);
@@ -180,12 +201,22 @@ export function start(config) {
 
   // The element is looked for again each time: a framework may draw the page's tag late, or twice.
   const make = () => D.body.appendChild((own = D.createElement(config.tag)));
+  /** Takes a first view's box and look into the shadow root. */
+  function adopt(from) {
+    const view = from.querySelector(".app");
+    if (!view) return;
+    sheet ||= from.querySelector("style")?.textContent ?? "";
+    box = view;
+  }
   function mount(to) {
     host = to;
     root = to.shadowRoot ?? to.attachShadow({ mode: "open" });
-    if (!box) {
-      box = D.createElement("div");
-      box.className = "app";
+    if (!live) {
+      adopt(root);
+      if (!box) {
+        box = D.createElement("div");
+        box.className = "app";
+      }
       live = D.createElement("div");
       live.setAttribute("role", "status");
       live.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
@@ -267,10 +298,12 @@ export function start(config) {
     } else if (kind === "stash") stashed.set(a, b);
     else if (kind === "title") D.title = a;
     else if (kind === "download") void download(a, b, c, d);
+    else if (kind === "upload") void upload(a, b, c, d);
     else if (kind === "wait") {
       clearTimeout(waits[a]);
       waits[a] = setTimeout(() => send("timer", { name: a }), b);
     } else if (kind === "emit") {
+      if (config.el) host.dispatchEvent(new CustomEvent(a, { detail: b, bubbles: true, composed: true }));
       for (const fn of listeners[a] ?? []) {
         try {
           fn(b);
@@ -295,7 +328,7 @@ export function start(config) {
       if (at && at !== D.body && at !== host && !host.contains(at)) return;
       const el = box.querySelector(a);
       el?.toggleAttribute("data-quiet", !keyed);
-      el?.focus({ preventScroll: !el.matches("h3,a") });
+      el?.focus({ preventScroll: !el.matches("h3,a,[data-scroll]") });
     } else if (kind === "show") {
       open = b ? [a] : open.filter((at) => at !== a);
       show(a, b);
@@ -328,6 +361,23 @@ export function start(config) {
     send("reply", { id, status, body: text });
   }
 
+  /** POSTs the file picked in the field `name`, as it is. */
+  async function upload(id, url, headers, name) {
+    const file = box.querySelector(`input[type=file][name="${CSS.escape(name)}"]`)?.files[0];
+    let status = 0;
+    let body = "";
+    try {
+      if (file) {
+        const reply = await fetch(url, { method: "POST", headers, body: file });
+        body = await reply.text();
+        status = reply.status;
+      }
+    } catch {
+      // Nothing came back.
+    }
+    send("reply", { id, status, body });
+  }
+
   async function download(id, url, headers, name) {
     let status = 0;
     let body = "";
@@ -356,7 +406,7 @@ export function start(config) {
     const form = el.closest("form");
     const fields = {};
     if (form) for (const [name, value] of new FormData(form)) fields[name] = value;
-    return { data, fields, name: el.name ?? "", value: el.value ?? "", href: el.getAttribute("href") ?? "", form: !!form, key: keyed };
+    return { data, fields, name: el.name ?? "", value: el.value ?? "", href: el.getAttribute("href") ?? "", form: !!form, key: keyed, size: el.files?.[0]?.size };
   }
 
   const busy = (el) => {
@@ -372,8 +422,8 @@ export function start(config) {
       );
   };
 
-  // A select, checkbox or radio: told by `change`, never by `input` or `leave`.
-  const choice = (el) => el.matches("select,[type=checkbox],[type=radio]");
+  // A select, checkbox, radio or file: told by `change`, never by `input` or `leave`.
+  const choice = (el) => el.matches("select,[type=checkbox],[type=radio],[type=file]");
 
   function listen(at) {
     at.addEventListener("click", (event) => {
@@ -433,9 +483,27 @@ export function start(config) {
     );
   }
 
+  /** Puts the server's first view in place, unless something is drawn already. */
+  async function firstView() {
+    try {
+      const html = await config.first(host);
+      if (run || box.firstChild) return;
+      const view = parse(html).querySelector("template")?.content;
+      if (!view) return;
+      const old = box;
+      adopt(view);
+      if (box === old) return;
+      listen(box);
+      old.replaceWith(box);
+      style(sheet);
+    } catch {
+      // The app draws it itself.
+    }
+  }
+
   /** Wasm cannot run: the press leads where the page works without script. */
   function lost(more) {
-    const to = config.lost?.(more);
+    const to = config.lost?.(more, host);
     if (to) location.assign(to);
   }
 
@@ -443,12 +511,17 @@ export function start(config) {
   function load() {
     loading ??= (async () => {
       try {
+        const drawing = config.first && !box.firstChild && firstView();
         const [wasm, hash] = config.wasm ? [config.wasm, config.hash] : await config.file();
-        run = await engine(wasm, hash);
+        const made = await engine(wasm, hash);
+        await drawing;
+        run = made;
       } catch (error) {
         // Not to be had now: asked again at the next press. Cannot run here: never again.
         loading = undefined;
         dead = error instanceof WebAssembly.CompileError || error instanceof ReferenceError;
+        // Nothing drawn yet: say so, with a button that tries again.
+        if (!box.firstChild && config.blank) box.innerHTML = config.blank;
         // Offline, the presses wait; else each leads where it works without script.
         if (dead || navigator.onLine)
           for (const [, more, done] of queue.splice(0)) {
@@ -465,7 +538,8 @@ export function start(config) {
         // It was not reloaded by us.
       }
       const waiting = queue.splice(0);
-      send("start", { start: config.start, lang: D.documentElement.lang, reloaded });
+      const said = config.el || config.observed ? { ...config.start, attrs: attributes() } : config.start;
+      send("start", { start: said, drawn: changed ? "" : (box.dataset.state ?? ""), lang: D.documentElement.lang, reloaded });
       for (const [type, more, done] of waiting) send(type, more, done);
     })();
     return loading;
@@ -485,8 +559,8 @@ export function start(config) {
   addEventListener("keydown", () => (keyed = true), true);
   addEventListener("pointerdown", () => (keyed = false), true);
 
-  mount(D.querySelector(config.tag) ?? make());
-  if (!customElements.get(config.tag)) {
+  mount(config.el ?? D.querySelector(config.tag) ?? make());
+  if (!config.el && !customElements.get(config.tag)) {
     customElements.define(
       config.tag,
       class extends HTMLElement {
@@ -515,12 +589,27 @@ export function start(config) {
     });
   if (config.outside) outside(config.outside);
 
-  if ("requestIdleCallback" in window) requestIdleCallback(() => void load(), { timeout: 2000 });
+  if (config.el) void load();
+  else if ("requestIdleCallback" in window) requestIdleCallback(() => void load(), { timeout: 2000 });
   else setTimeout(() => void load(), 200);
+
+  const attributes = () => Object.fromEntries(Array.from(host.attributes, (a) => [a.name, a.value]));
+  let changing, changed;
 
   const api = {
     outside,
     ready: load,
+    /** The element's attributes changed: told once however many did. */
+    attrs() {
+      // Before the app is there, `start` says them, and a first view of the old ones is not used.
+      if (!run) return void (changed = true);
+      if (changing) return;
+      changing = true;
+      queueMicrotask(() => {
+        changing = false;
+        send("attrs", { attrs: attributes() });
+      });
+    },
     get: (name) => exposed[name],
     on(event, fn) {
       (listeners[event] ??= new Set()).add(fn);
@@ -529,4 +618,25 @@ export function start(config) {
   };
   for (const name of config.calls ?? []) api[name] = (...args) => send("call", { name, args });
   return api;
+}
+
+/**
+ * One app for each element of `config.tag`, and none when the page has none. `observed` names the
+ * attributes whose change is told as an `attrs` message; `start` gets all of them as `attrs`.
+ */
+export function each(config) {
+  if (customElements.get(config.tag)) return;
+  const apps = new WeakMap();
+  customElements.define(
+    config.tag,
+    class extends HTMLElement {
+      static observedAttributes = config.observed ?? [];
+      connectedCallback() {
+        if (!apps.has(this)) apps.set(this, start({ ...config, el: this }));
+      }
+      attributeChangedCallback(_name, old, now) {
+        if (old !== now) apps.get(this)?.attrs();
+      }
+    },
+  );
 }

@@ -51,6 +51,7 @@ function make_(options: CartOptions) {
 
   const app = start({
     tag: "shop-cart",
+    observed: ["base"],
     prefix: `bs.${options.key.slice(-12)}.`,
     start: { api, key: options.key, market: options.market, locale: options.locale },
     async file() {
@@ -75,6 +76,13 @@ function make_(options: CartOptions) {
     },
   });
 
+  let said: string | null = null;
+  new MutationObserver(() => {
+    const now = document.querySelector("shop-cart")?.getAttribute("base") ?? null;
+    if (now !== said) app.attrs();
+    said = now;
+  }).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ["base"] });
+
   // The calls that answer: the app says the number back.
   let asked = 0;
   const waiting = new Map<number, (value: any) => void>();
@@ -82,6 +90,7 @@ function make_(options: CartOptions) {
     waiting.get(n)?.(value);
     waiting.delete(n);
   }
+  app.on("warn", (said: string) => console.warn(said));
   app.on("answered", ({ n, value }: { n: number; value: unknown }) => answer(n, value));
   const ask = <T>(call: (n: number) => void) => new Promise<T>((done) => (waiting.set(++asked, done), call(asked)));
 

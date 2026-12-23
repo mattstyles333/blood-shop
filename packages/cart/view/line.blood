@@ -26,6 +26,8 @@ pub struct LineView {
     pub why: Unpriced = Unpriced.OnRequest,
     /// What was entered for any line, per line ID.
     pub entered: Vec<(str, Vec<(str, str)>)> = [],
+    /// Leave room for it, to be asked for when opened.
+    pub lazy: bool = false,
 }
 
 /// Draws the line.
@@ -54,7 +56,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
     if line_off(lang, l) is .Some(said) { more.push(cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("data-off", "")], [cart.html.text(said)])) }
     for p in l.problems { more.push(flag_line(p.message)) }
     for part in details(lang, l) { more.push(part.clone()) }
-    more.push(entered(lang, v.entered.clone(), l.id))
+    more.push(if v.lazy { unopened(lang, l) } else { entered(lang, v.entered.clone(), l.id) })
     if l.reference is .Some(r) { more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(r)])) }
     match v.edit {
         .Some(post) => more.push(quantity(lang, post, l.id, l.title, l.quantity, l.max_quantity)),
@@ -92,6 +94,20 @@ priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced, typed: Ve
         picture(l.image),
         cart.html.el("div", [], said),
         cart.html.el("b", [cart.html.attr("data-amount", "line")], [cart.html.text(written(lang, priced(l), why))]),
+    ])
+}
+
+/// The same, empty: the browser asks for the answers of these steps when it is opened.
+priv fn unopened(lang: cart.words.Lang, l: cart.types.Line) -> cart.html.Html {
+    let .Some(c) = l.configuration else { return cart.html.none() }
+    let steps: Vec<str> = []
+    for r in c.summary {
+        if r.private && !r.deferred { steps.push(r.step.clone()) }
+    }
+    if steps.is_empty() { return cart.html.none() }
+    cart.html.el("details", [], [
+        cart.html.el("summary", [cart.html.flag("data-on"), cart.html.attr("data-answers", l.id), cart.html.attr("data-steps", std.text.join(steps, ","))], [cart.html.text(cart.words.word(lang, .AnswersShow))]),
+        cart.html.el("div", [cart.html.attr("data-entered", l.id)], []),
     ])
 }
 

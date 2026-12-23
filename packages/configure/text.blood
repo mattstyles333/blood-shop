@@ -1,0 +1,79 @@
+/// The few string jobs, written small: the general ones of `std` are a share of the download.
+namespace configure
+
+pub fn joined(parts: Vec<str>, between: str) -> str {
+    let out: str = ""
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push(between) }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// `text` with every `from` written as `to`.
+pub fn swapped(text: str, from: str, to: str) -> str { joined(std.text.split(text, from), to) }
+
+/// `text` as a value in a query.
+pub fn encoded(text: str) -> str {
+    let out: str = ""
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_digit(b / 16u8))
+            out.push_byte(hex_digit(b % 16u8))
+        }
+    }
+    out
+}
+
+priv fn hex_digit(n: u8) -> u8 { if n < 10u8 { 48u8 + n } else { 55u8 + n } }
+
+priv fn digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+/// `amount` written as the server wrote `sample`, another amount in the same currency and
+/// language: its sign, marks and number of decimals.
+pub fn written_like(sample: str, currency: str, lang: cart.words.Lang, amount: i64) -> str {
+    let first: u64 = sample.len()
+    let end: u64 = 0
+    for i in 0u64..sample.len() {
+        if !digit(sample.byte(i)) { continue }
+        if i < first { first = i }
+        end = i + 1u64
+    }
+    if first >= end { return "" }
+    let number: str = sample[first..end].clone()
+    let n = number.len()
+    let places: u64 = match currency {
+        "KWD" | "BHD" | "OMR" | "JOD" | "TND" | "IQD" | "LYD" => 3u64,
+        _ => if n >= 3u64 && !digit(number.byte(n - 3u64)) { 2u64 } else { 0u64 },
+    }
+    let decimal: str = if places > 0u64 && n > places { number[n - places - 1u64..n - places].clone() } else { "" }
+    // The sample's own mark between thousands; one too small to have any takes the language's.
+    let group: str = ""
+    let at: u64 = 0
+    while at < n - places && digit(number.byte(at)) { at += 1u64 }
+    let to = at
+    while to < n - places && !digit(number.byte(to)) { to += 1u64 }
+    if to < n - places && at < to {
+        group = number[at..to].clone()
+    } else {
+        group = match lang { .Fr => "\u{202f}", .De => ".", _ => "," }
+    }
+    let digits = "$amount"
+    while digits.len() <= places { digits = "0$digits" }
+    let whole = digits.len() - places
+    let out: str = sample[0u64..first].clone()
+    for i in 0u64..whole {
+        if i > 0u64 && (whole - i) % 3u64 == 0u64 { out.push(group) }
+        out.push_byte(digits.byte(i))
+    }
+    if places > 0u64 {
+        out.push(decimal)
+        out.push(digits[whole..digits.len()])
+    }
+    out.push(sample[end..sample.len()])
+    out
+}

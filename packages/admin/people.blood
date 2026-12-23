@@ -17,6 +17,16 @@ fn person_fields(email: str, name: str, role: str) -> Vec<Field> {
     out
 }
 
+/// The address on the staff list that `typed` is, whatever its capitals.
+pub fn listed_as(rows: Vec<std.json.Value>, typed: str) -> Option<str> {
+    let asked: str = std.text.ascii_lower_str(typed.trim())
+    for i in 0u64..rows.len() {
+        let email: str = text_of(rows[i], "email")
+        if std.text.ascii_lower_str(email) == asked { return .Some(email) }
+    }
+    .None
+}
+
 pub fn staff_screen(mut a: App, mut turn: Turn) -> Screen {
     let rows: Vec<std.json.Value> = []
     match read_rows(mut a, mut turn, "/v1/admin/staff", [], 1000u64) {
@@ -38,7 +48,17 @@ pub fn staff_screen(mut a: App, mut turn: Turn) -> Screen {
             shown = dialog("Change $email", [form(a, a.dialog, person_fields(email, text_of(rows[i], "name"), text_of(rows[i], "role")), "Save", false, [])])
         }
     }
-    if a.dialog == "person" { shown = dialog("Add a member of staff", [form(a, "person", person_fields("", "", "staff"), "Add", false, [])]) }
+    if a.dialog == "person" {
+        // An address that is on the list was refused: the dialog then offers the way to its entry.
+        let over: Vec<cart.html.Html> = []
+        if a.refused_at == "person" {
+            for i in 0u64..a.typed.len() {
+                if a.typed[i].name != "email" { continue }
+                if listed_as(rows, a.typed[i].value) is .Some(email) { over.push(action("Change $email", "person:$email", "")) }
+            }
+        }
+        shown = dialog("Add a member of staff", [form(a, "person", person_fields("", "", "staff"), "Add", false, over)])
+    }
     if a.dialog.starts_with("disable:") {
         shown = dialog("Disable $at", [form(a, a.dialog, [], "Disable", true, [tag("p", "They are signed out at once and cannot sign in.")])])
     }
@@ -123,6 +143,20 @@ pub fn people_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> b
             if email.is_empty() {
                 complain(mut a, name, "email", "Give their email address.")
                 return true
+            }
+            // The API's PUT replaces whoever has the address, so adding looks first: the list is
+            // the one the page was drawn from.
+            if at.is_empty() {
+                match read_rows(mut a, mut turn, "/v1/admin/staff", [], 1000u64) {
+                    .Ok(got) => if listed_as(got.rows, email) is .Some(listed) {
+                        complain(mut a, name, "email", "$listed is already on the staff list. Change their entry instead.")
+                        return true
+                    },
+                    _ => {
+                        complain(mut a, name, "email", "The staff list is not read yet. Press Add again.")
+                        return true
+                    },
+                }
             }
             // An empty name is sent, so that a name can be cleared.
             write(mut a, mut turn, name, "PUT", "/v1/admin/staff/${seg(email)}", "{\"name\":${std.json.encode(field(m, "name"))},\"role\":${std.json.encode(field(m, "role"))}}", "Saved.")

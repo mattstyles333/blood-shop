@@ -1010,6 +1010,9 @@ webhook's retries would fail the same way for ever. What these functions do in i
 - A body over eight times the limit is refused by the transport, in plain text.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
+- What an order keeps as JSON (`configuration`, `product_facts`, `shown`, `discounts`, `configurator_limits`)
+  outlives the release that wrote it. A change of its shape needs a migration that rewrites the kept
+  rows, or a reader that takes both; otherwise an old order answers 500 the day the shop updates.
 
 ## Files and private answers
 

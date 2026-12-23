@@ -1,5 +1,7 @@
 /** `packages/web/host.js`, the one browser host (docs/web.md). `host.js` here is a link to it. */
 export interface Part {
+  /** The tag says something else now. */
+  attrs(): void;
   ready(): Promise<void>;
   get(name: string): any;
   /** Presses on the page that match are the app's, as `config.outside`. */
@@ -20,6 +22,17 @@ export declare function start(config: {
   calls?: string[];
   slots?: string[];
   adapters?: Record<string, (data: any, tell: (result: unknown) => void, box: Element | null) => void>;
+  /** Drawn when the app cannot be had and nothing is drawn yet. */
+  blank?: string;
+  /** Attributes of the tag the app is told at the start. */
+  observed?: string[];
   /** A press or a call that wasm cannot take; the address to go to, if any. */
-  lost?: (more: { href?: string } | undefined) => string | undefined;
+  lost?: (more: { href?: string } | undefined, host?: Element) => string | undefined;
 }): Part;
+/** One app for each element of `tag`; `start` is told its attributes. */
+export declare function each(
+  config: Omit<Parameters<typeof start>[0], "calls"> & {
+    observed?: string[];
+    first?: (element: Element) => Promise<string>;
+  },
+): void;
