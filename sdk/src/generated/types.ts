@@ -3377,6 +3377,71 @@ export interface Erasure {
   forfeit_credit?: boolean;
 }
 
+/** One message of the outbox. */
+export interface MessageView {
+  /** @example "msg_2f9c1a" */
+  id: string;
+  /** @example "company_approved" */
+  kind: string;
+  /**
+   * Empty once the person has been erased.
+   * @example "buyer@example.com"
+   */
+  to: string;
+  /** @example "en-GB" */
+  locale: string;
+  /** @example "company" */
+  subject_type: string;
+  /** @example "comp_2f9c1a" */
+  subject_id: string;
+  /** @example "failed" */
+  status: string;
+  /**
+   * Attempts made.
+   * @example 3
+   */
+  attempt: number;
+  /** @example "2026-07-01T15:04:00Z" */
+  created_at: string;
+  sent_at: string | null;
+}
+
+export interface MessageViewList {
+  data: MessageView[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/mail_previews`. */
+export interface PreviewInput {
+  /** @example "company_approved" */
+  kind: string;
+  /**
+   * The ID of what the mail tells: the invite, customer, company or credit entry.
+   * @example "comp_2f9c1a"
+   */
+  subject_id: string;
+  /**
+   * The storefront's code; left out, `main`.
+   * @example "main"
+   */
+  storefront?: string | null;
+  /**
+   * BCP 47; left out, the store's.
+   * @example "de"
+   */
+  locale?: string | null;
+}
+
+/** A rendered mail. */
+export interface Preview {
+  /** @example "Example Trading Ltd is approved at Acme Supplies" */
+  subject: string;
+  /** @example "Hello, ..." */
+  text: string;
+  /** @example "<!doctype html>..." */
+  html: string;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

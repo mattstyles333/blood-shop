@@ -1,0 +1,55 @@
+/// Runs the mail operations, and adds them to the server.
+namespace mail
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn messages_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<MessageView> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let wanted: str = status ?? ""
+        let take = (size + 1u64).to_i64()
+        try {
+            let rows = sql"select id, kind, coalesce(to_email::text, '') as to, locale, subject_type, subject_id, status,
+                    attempt::bigint as attempt, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
+                    to_char(sent_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as sent_at
+                from message m where store_id = $store and ($wanted = '' or status = $wanted)
+                    and ($after = '' or (m.created_at, m.id) < (select created_at, id from message where store_id = $store and id = $after))
+                order by m.created_at desc, m.id desc limit $take".query_as<MessageView>()?
+            kit.page(move rows, size, |m: MessageView| m.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn mail_preview(input: PreviewInput) -> Preview fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let front: str = input.storefront ?? "main"
+            let id = sql"select id from storefront where store_id = $store and code = $front".scalar_opt<str>()?
+            let .Some(storefront) = id else { fail kit.not_found() }
+            let locale: str = match input.locale {
+                .Some(l) => l.clone(),
+                .None => sql"select locale from store where id = $store".scalar<str>()?,
+            }
+            let facts: Facts = match load_facts(store, input.kind, input.subject_id)? {
+                .Ready(f) => f.clone(),
+                _ => fail kit.not_found(),
+            }
+            let .Some(shop) = shop_of(store, .Some(storefront), locale)? else { fail kit.not_found() }
+            let mail = render(shop, locale, facts)
+            Preview { subject: mail.subject.clone(), text: mail.text.clone(), html: mail.html.clone() }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}

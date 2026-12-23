@@ -1095,8 +1095,30 @@ never a code, link or private answer; the words are made when it is sent.
 ```
 
 `kit.Ctx.locale()` is right for a mail about the request; a mail about a cart or order takes that
-row's `locale`. A new kind of mail is one variant in `mail.Kind`.
+row's `locale`. `subject_id` is the row named on the variant of `mail.Kind`.
 
-The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
-after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
-`MAIL_MODE=log`.
+The runner (`mail.send_next`) reads what the mail tells when its turn comes, in
+`mail.load_facts` (`src/mail/load.blood`). The words and the look of every kind are built and
+tested already (`mail.Facts` in `facts.blood`, a filled example of each in `samples.blood`), but
+**a kind without an arm in `load_facts` is marked `failed`**. Whoever first queues a kind adds its
+arm, in the same change:
+
+| Kind | Queued by | `subject_id` | Facts to read |
+|---|---|---|---|
+| `OrderPlaced`, `OrderPaid` | d8, d9 | the order | `OrderFacts` |
+| `AnswerNeeded` | d8 | the order | labels of what is missing, never an answer |
+| `Shipped` | d9 | the shipment | its lines, carrier, tracking |
+| `Refunded` | d10 | the refund | amount, and whether it went to store credit |
+| `QuoteOffered` | d10 | the quote | total and expiry |
+| `CreditIssued` | d3b | the `credit_entry` of kind `issue` | written; nothing queues it yet |
+
+Return `Loaded.Stale` when what the mail tells is no longer true (a cancelled order sends no
+"order placed"), and filter every read by the store. `page` is the storefront path of the page the
+mail links to; for a guest it carries whatever opens it, and is then a secret: make it at send
+time and never store it. Amounts are minor units; dates are `YYYY-MM-DD` in the store's time
+zone. A new kind is a variant in `Kind` and `Facts`, its texts in `src/text/mail.blood` (all
+three languages) and a sample.
+
+The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(shop, mail.Letter { … })`
+sends it after the commit, between `Mailer.reserve()` and `release()`; only `src/people` does
+that. `mail.Sender` is the server's implementation, `mail.LogMailer` the one for tools.

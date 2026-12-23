@@ -1,0 +1,98 @@
+/// Reads the storefront's look and what a queued message tells, as they are true now. Each query
+/// filters by the store.
+namespace mail
+
+@derive(sql.Row)
+priv struct ShopRow {
+    id: str,
+    url: str,
+}
+
+/// The storefront a mail speaks for: the one given, else `main`, else the store's first. `.None`
+/// when the store has none.
+pub fn shop_of(tenant: str, storefront: Option<str>, locale: str) -> Option<Shop> needs { sql.Db } fails { sql.Error } {
+    let wanted: str = storefront ?? ""
+    let row = sql"select id, coalesce(urls[1], '') as url from storefront where store_id = $tenant
+        order by (id = $wanted) desc, (code = 'main') desc, created_at, id limit 1".query_opt<ShopRow>()?
+    let .Some(r) = row else { return .None }
+    let .Some(front) = store.find_front(tenant, r.id)? else { return .None }
+    let names = text.overlay(tenant, text.Kind.Storefront, [r.id.clone()], locale)?
+    let origin: str = r.url.clone()
+    let bytes: [u8] = origin
+    if bytes.len > 0u64 && bytes[bytes.len - 1u64] == '/' {
+        origin = std.bytes.to_str(bytes[0u64..(bytes.len - 1u64)]) ?? ""
+    }
+    .Some(Shop {
+        name: names.pick(r.id, "name", front.name),
+        origin,
+        logo: front.brand.logo.clone(),
+        accent: front.brand.accent.clone(),
+        on_accent: front.brand.on_accent.clone(),
+        ink: front.brand.ink.clone(),
+        muted: front.brand.muted.clone(),
+        paper: front.brand.paper.clone(),
+        wash: front.brand.wash.clone(),
+        line: front.brand.line.clone(),
+        contact: front.contact.clone(),
+        timezone: front.timezone.clone(),
+    })
+}
+
+/// What reading a subject gave.
+pub enum Loaded {
+    Ready(Facts)
+    /// No longer true, or gone: the mail is not sent.
+    Stale
+    /// A kind whose facts no code reads yet.
+    Unknown
+}
+
+@derive(sql.Row)
+priv struct InviteRow {
+    company: str,
+    expires: str,
+}
+
+@derive(sql.Row)
+priv struct CreditRow {
+    currency: str,
+    amount: i64,
+    balance: i64,
+}
+
+/// The facts of a queued message of `kind` about `subject`.
+pub fn load_facts(store: str, kind: str, subject: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    match kind {
+        "invite" => {
+            let row = sql"select c.name as company, to_char(i.expires_at at time zone coalesce(s.settings->>'timezone', 'UTC'), 'YYYY-MM-DD') as expires
+                from company_invite i join company c on c.store_id = i.store_id and c.id = i.company_id join store s on s.id = i.store_id
+                where i.store_id = $store and i.id = $subject and i.accepted_at is null and i.revoked_at is null and i.expires_at > now()".query_opt<InviteRow>()?
+            match row {
+                .Some(r) => Loaded.Ready(Facts.Invite { company: r.company.clone(), expires_at: r.expires.clone() }),
+                .None => Loaded.Stale,
+            }
+        },
+        "email_change" => {
+            let active = sql"select exists (select 1 from customer where store_id = $store and id = $subject and status = 'active')".scalar<bool>()?
+            if active { Loaded.Ready(Facts.EmailChange) } else { Loaded.Stale }
+        },
+        "company_approved" => {
+            let name = sql"select name from company where store_id = $store and id = $subject and status = 'approved'".scalar_opt<str>()?
+            match name {
+                .Some(company) => Loaded.Ready(Facts.CompanyApproved { company }),
+                .None => Loaded.Stale,
+            }
+        },
+        "credit_issued" => {
+            let row = sql"select a.currency, e.amount, a.balance from credit_entry e
+                join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+                join customer c on c.store_id = a.store_id and c.id = a.customer_id and c.status = 'active'
+                where e.store_id = $store and e.id = $subject and e.kind = 'issue'".query_opt<CreditRow>()?
+            match row {
+                .Some(r) => Loaded.Ready(Facts.CreditIssued { currency: r.currency.clone(), amount: r.amount, balance: r.balance }),
+                .None => Loaded.Stale,
+            }
+        },
+        _ => Loaded.Unknown,
+    }
+}

@@ -1,0 +1,83 @@
+namespace mail
+
+test "every kind renders in every language with a subject, the reason and no hole left" {
+    for facts in sample_facts() {
+        for locale in ["en", "fr", "de"] {
+            let mail = render(sample_shop(), locale, facts.clone())
+            assert mail.subject.len() > 0u64
+            assert !mail.subject.contains("{")
+            assert !mail.text.contains("{")
+            assert mail.text.contains("\n-- \n")
+            assert mail.text.contains("Acme Supplies")
+            assert mail.html.contains("<h1")
+            assert !mail.html.contains("<img")
+            assert mail.html.len() < HTML_LIMIT
+        }
+    }
+}
+
+test "outside words are escaped and cannot break a line" {
+    let shop = sample_shop()
+    let mail = render(shop, "en", Facts.CompanyApproved { company: "<script>alert(\"x\")</script>\r\nBcc: a@b.example" })
+    assert !mail.html.contains("<script>")
+    assert mail.html.contains("&lt;script&gt;")
+    assert !mail.subject.contains("\n")
+    assert !mail.subject.contains("\r")
+    assert !mail.text.contains("\nBcc:")
+}
+
+test "a placeholder in a value is not filled" {
+    let mail = render(sample_shop(), "en", Facts.CompanyApproved { company: "{shop}" })
+    assert mail.subject == "{shop} is approved at Acme Supplies"
+}
+
+test "direction overrides and control characters go, other scripts and emoji stay" {
+    assert clean("a\u{202E}b\tc", 100u64) == "a b c"
+    assert clean("שלום 👓", 100u64) == "שלום 👓"
+    assert clean("ab👓", 5u64) == "ab"
+}
+
+test "a shop without an address gets no links" {
+    let shop = sample_shop()
+    shop.origin = ""
+    let mail = render(shop, "de", Facts.EmailChange)
+    assert !mail.html.contains("<a ")
+}
+
+test "a long order stays under the size Gmail clips at" {
+    let items: Vec<Item> = []
+    for i in 0u64..2000u64 {
+        items.push(Item { title: "Thing number $i with a long name that goes on and on", details: ["Colour blue", "Size large"], quantity: 1, total: 100 })
+    }
+    let order = sample_order()
+    order.items = items
+    let mail = render(sample_shop(), "fr", Facts.OrderPlaced { order })
+    assert mail.html.len() <= HTML_LIMIT
+    assert mail.html.contains("Total")
+}
+
+test "a header holds no line break and long or foreign text is encoded" {
+    assert header_text("Hello") == "Hello"
+    assert !header_text("Hello\r\nBcc: x@y.example").contains("\r\nBcc")
+    assert header_text("Héllo").starts_with("=?utf-8?B?")
+}
+
+test "only a plain address may stand in the envelope" {
+    assert usable_address("a@b.example")
+    assert !usable_address("a@b.example>\r\nRCPT TO:<c@d.example")
+    assert !usable_address("a b@c.example")
+    assert !usable_address("a@b@c.example")
+}
+
+test "a reply is complete at its last line, and dots are doubled" {
+    assert reply_code("250-one\r\n250-two\r\n") is .None
+    assert reply_code("250-one\r\n250 two\r\n") == .Some(250u64)
+    assert reply_code("220") is .None
+    assert dotted(".a\r\n..b\r\nc.\r\n") == "..a\r\n...b\r\nc.\r\n"
+}
+
+test "retries grow to six hours" {
+    assert pause_minutes(1i64) == 1i64
+    assert pause_minutes(9i64) == 240i64
+    assert pause_minutes(40i64) == 360i64
+}

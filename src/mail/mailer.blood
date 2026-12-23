@@ -27,24 +27,85 @@ pub struct Letter {
     pub link: Option<str>,
 }
 
-/// Sends now. It is called after the transaction that made the code has committed, and never
-/// fails the request: what cannot be sent is logged without the address, code or link.
+/// Sends now, in the request. It is called after the transaction that made the code has committed,
+/// and never fails it: what cannot be sent is logged without the address, code or link.
 pub shareable service Mailer {
-    fn send(letter: Letter)
+    /// A place among the sends under way, taken before the code is made. False when the relay is
+    /// slow and as many as may wait are waiting: the caller says to try again.
+    fn reserve() -> bool
+    /// Gives the place back; once for each `reserve` that said true.
+    fn release()
+    fn send(shop: Shop, letter: Letter)
     /// `AUTH_ECHO_CODES=true`: a demo server answers with the code and link it mailed.
     fn echoes() -> bool
 }
 
-/// `MAIL_MODE=log`: sends nothing and says only that a mail was made.
+/// How long the request waits for the receiver, connect and reply together.
+pub const URGENT_MS: u64 = 5000u64
+
+/// Sends nothing and says only that a mail was made: for the routes' own description and tools.
 pub layer LogMailer(echo: bool): Mailer needs { std.sys.Stdio } {
     fn echoes() -> bool { echo }
+    fn reserve() -> bool { true }
+    fn release() {}
 
-    fn send(letter: Letter) {
-        let what: str = match letter.kind {
-            Urgent.SignIn => "sign_in",
-            Urgent.SignUpClosed => "sign_up_closed",
-            Urgent.ChangeEmail => "change_email",
-        }
+    fn send(shop: Shop, letter: Letter) {
+        let what: str = urgent_kind(letter.kind)
         std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"mail\",\"kind\":\"$what\",\"store\":\"${letter.store_id}\"}")
+    }
+}
+
+pub fn urgent_kind(kind: Urgent) -> str {
+    match kind {
+        Urgent.SignIn => "sign_in",
+        Urgent.SignUpClosed => "sign_up_closed",
+        Urgent.ChangeEmail => "change_email",
+    }
+}
+
+/// The server's mailer. At most `most` requests wait for the receiver at once; `waiting` is their
+/// count, shared by every worker.
+pub layer Sender(echo: bool, transport: Transport, most: u64, move waiting: std.sync.Shared<std.sync.Mutex<u64>>): Mailer needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    fn echoes() -> bool { echo }
+
+    fn reserve() -> bool {
+        if transport.mode == Mode.Log { return true }
+        std.sync.Shared.with_mutex(waiting, |mut n: u64| -> bool {
+            if n >= most { return false }
+            n += 1u64
+            true
+        })
+    }
+
+    fn release() {
+        if transport.mode == Mode.Log { return }
+        std.sync.Shared.with_mutex(waiting, |mut n: u64| { if n > 0u64 { n -= 1u64 } })
+    }
+
+    fn send(shop: Shop, letter: Letter) {
+        send_urgent(transport, shop, letter)
+    }
+}
+
+/// Renders and hands over one sign-in mail.
+pub fn send_urgent(transport: Transport, shop: Shop, letter: Letter) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let kind: str = urgent_kind(letter.kind)
+    let code: str = match letter.code { .Some(c) => c.clone(), .None => "" }
+    let facts: Facts = match letter.kind {
+        Urgent.SignIn => Facts.SignIn { code, link: letter.link.clone() },
+        Urgent.SignUpClosed => Facts.SignUpClosed,
+        Urgent.ChangeEmail => Facts.ChangeEmail { code },
+    }
+    // A fresh ID each time: every one of these mails holds another code.
+    let id: str = "s${std.time.wall_ns()}.${std.sys.Clock.now()}"
+    let _ = deliver(transport, outgoing(transport, shop, id, kind, letter.store_id, letter.locale, letter.to, facts), URGENT_MS)
+}
+
+/// The facts as the message that goes out.
+pub fn outgoing(transport: Transport, shop: Shop, id: str, kind: str, store: str, locale: str, to: str, facts: Facts) -> Outgoing {
+    Outgoing {
+        id: id.clone(), kind: kind.clone(), store_id: store.clone(), locale: locale.clone(),
+        from_name: shop.name.clone(), from_address: transport.from.clone(), reply_to: shop.contact.email.clone(),
+        to: to.clone(), mail: render(shop, locale, facts),
     }
 }

@@ -1,0 +1,119 @@
+/// The bytes of a mail on the wire (RFC 5322, MIME), pure. Nothing from outside reaches a header
+/// with a line break in it.
+namespace mail
+
+/// What goes out: a rendered mail and who it is from and to.
+pub struct Outgoing {
+    /// The part of the `Message-ID` before the `@`: the same for every attempt at one message.
+    pub id: str,
+    pub kind: str,
+    pub store_id: str,
+    /// BCP 47.
+    pub locale: str,
+    pub from_name: str,
+    pub from_address: str,
+    pub reply_to: Option<str>,
+    pub to: str,
+    pub mail: Mail,
+}
+
+/// Whether `address` can stand in an envelope and a header: one `@`, no space, control character,
+/// bracket, comma or quote.
+pub fn usable_address(address: str) -> bool {
+    let b: [u8] = address
+    if b.len < 3u64 || b.len > 254u64 { return false }
+    let ats: u64 = 0u64
+    for i in 0u64..b.len {
+        let c = b[i]
+        if c <= 32u8 || c == 127u8 || c == '<' || c == '>' || c == ',' || c == ';' || c == '"' || c == '(' || c == ')' || c == '\\' { return false }
+        if c == '@' { ats += 1u64 }
+    }
+    ats == 1u64 && b[0u64] != '@' && b[b.len - 1u64] != '@'
+}
+
+priv fn domain_of(address: str) -> str {
+    let parts = address.split("@")
+    if parts.len() == 2u64 { parts[1u64].clone() } else { "localhost" }
+}
+
+priv fn plain_ascii(text: str) -> bool {
+    let b: [u8] = text
+    for i in 0u64..b.len {
+        if b[i] < 32u8 || b[i] >= 127u8 { return false }
+    }
+    !text.contains("=?")
+}
+
+/// RFC 2047 encoded words of at most 45 bytes of text each, never splitting a character, folded
+/// onto lines of their own.
+priv fn encoded_words(text: str) -> str {
+    let b: [u8] = text
+    let out: str = ""
+    let from: u64 = 0u64
+    while from < b.len {
+        let to: u64 = std.num.min(from + 45u64, b.len)
+        while to < b.len && to > from && (b[to] & 0xc0u8) == 0x80u8 { to -= 1u64 }
+        if from > 0u64 { out.push("\r\n ") }
+        let word: str = std.enc.base64_str(b[from..to], std.enc.Base64.Standard)
+        out.push("=?utf-8?B?$word?=")
+        from = to
+    }
+    out
+}
+
+/// A header's free text.
+pub fn header_text(text: str) -> str {
+    let line: str = clean(text, 600u64)
+    if plain_ascii(line) && line.len() <= 60u64 { return line }
+    encoded_words(line)
+}
+
+priv fn wrapped_base64(text: str) -> str {
+    let b: [u8] = text
+    let out: str = ""
+    let from: u64 = 0u64
+    // 57 bytes make one line of 76.
+    while from < b.len {
+        let to: u64 = std.num.min(from + 57u64, b.len)
+        let line: str = std.enc.base64_str(b[from..to], std.enc.Base64.Standard)
+        out.push("$line\r\n")
+        from = to
+    }
+    out
+}
+
+/// Text lines ended as mail ends them.
+priv fn crlf(text: str) -> str {
+    let out: str = ""
+    let b: [u8] = text
+    let from: u64 = 0u64
+    for i in 0u64..b.len {
+        if b[i] != '\n' && b[i] != '\r' { continue }
+        out.push(text[from..i])
+        if b[i] == '\n' { out.push("\r\n") }
+        from = i + 1u64
+    }
+    out.push(text[from..b.len])
+    out
+}
+
+/// The whole message. `date` is an RFC 5322 date.
+pub fn message_bytes(out: Outgoing, date: str) -> str {
+    let id: str = clean(out.id, 80u64)
+    let domain: str = domain_of(out.from_address)
+    let from_name: str = encoded_words(clean(out.from_name, 100u64))
+    let from: str = clean(out.from_address, 254u64)
+    let to: str = clean(out.to, 254u64)
+    let subject: str = header_text(out.mail.subject)
+    let language: str = clean(out.locale, 35u64)
+    let boundary: str = "bs_$id"
+    let head: str = "Date: $date\r\nFrom: $from_name <$from>\r\nTo: <$to>\r\n"
+    if out.reply_to is .Some(r) && usable_address(r) { head.push("Reply-To: <$r>\r\n") }
+    head.push("Subject: $subject\r\nMessage-ID: <$id@$domain>\r\nContent-Language: $language\r\nAuto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"$boundary\"\r\n\r\n")
+    let plain: str = wrapped_base64(crlf(out.mail.text))
+    let html: str = wrapped_base64(crlf(out.mail.html))
+    head.push("--$boundary\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n$plain")
+    head.push("--$boundary\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n$html")
+    head.push("--$boundary--\r\n")
+    head
+}

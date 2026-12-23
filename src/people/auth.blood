@@ -97,12 +97,22 @@ priv fn link_value(link: str) -> str {
     std.bytes.to_str(bytes[at..bytes.len]) ?? ""
 }
 
+/// A place among the sends under way, or "try again".
+pub fn reserve_send() needs { mail.Mailer } fails { http.Answered } {
+    if !mail.Mailer.reserve() { fail kit.refuse("unavailable", "Mail is slow at the moment. Try again in a few seconds.") }
+}
+
 /// The reply, with the code and link only on a demo server.
-pub fn sent_reply(request_id: str, letter: Option<mail.Letter>) -> CodeSent needs { mail.Mailer } {
+pub fn sent_reply(request_id: str, letter: Option<mail.Letter>) -> CodeSent needs { sql.Db, mail.Mailer, std.sys.Stdio } {
     let code: Option<str> = .None
     let link: Option<str> = .None
     if letter is .Some(l) {
-        mail.Mailer.send(l.clone())
+        // Read after the commit; the sender itself has no database.
+        let shop: Option<mail.Shop> = try { mail.shop_of(l.store_id, .Some(l.storefront_id.clone()), l.locale)? } catch { _ => .None }
+        match shop {
+            .Some(look) => mail.Mailer.send(look.clone(), l.clone()),
+            .None => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"mail\",\"store\":\"${l.store_id}\",\"result\":\"no storefront\"}"),
+        }
         if mail.Mailer.echoes() {
             code = l.code.clone()
             if l.link is .Some(url) { link = .Some(link_value(url)) }
@@ -119,6 +129,9 @@ pub fn request_code(input: CodeRequest) -> CodeSent needs { sql.Db, sql.pg.Pg, k
     limit_code_mail()?
     let email: str = input.email.clone()
     let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
+    // Before the code is made, so that a slow relay costs nobody one of the hour's codes.
+    reserve_send()?
+    defer mail.Mailer.release()
     let letter: Option<mail.Letter> = kit.tx { tx => try make_code(tx, store, front, input, email, request_id) }?
     sent_reply(request_id, letter)
 }

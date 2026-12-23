@@ -245,6 +245,10 @@ The server:
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | allow real payment providers |
+| `MAIL_MODE` | `log` | `log` sends nothing; `smtp` or `webhook` send (see Mail) |
+| `MAIL_FROM` | | the address mail comes from; needed to send |
+| `SMTP_HOST`, `SMTP_PORT` | , `25` | the relay, for `smtp` |
+| `MAIL_WEBHOOK_URL`, `MAIL_WEBHOOK_SECRET` | | your mailer and a secret of 16 characters or more, for `webhook` |
 
 A webhook delivery that has waited three days is given up (`failed`); `GET
 /v1/admin/webhooks/{id}` counts these as `expired`. The events themselves stay: the receiver
@@ -255,8 +259,37 @@ again to send at once.
 live payments.
 
 Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
-`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
+`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `MAIL_WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
 password is made once and is not a setting.
+
+## Mail
+
+As installed (`MAIL_MODE=log`) no mail leaves: a sign-in code reaches nobody, and every queued
+mail is marked `skipped`, so switching sending on later mails no backlog. Set one of:
+
+- `smtp`: the server speaks plain SMTP, without TLS or a password, so the relay must be on a
+  private network you control. Add your relay (Postfix or the like, which does TLS and sign-in to
+  your provider) as a container on the stack's `outbound` and `public` networks in a
+  `compose.override.yaml`, and set `SMTP_HOST` to its name.
+- `webhook`: the server posts each mail as JSON (`id`, `kind`, `store_id`, `locale`, `from`,
+  `from_name`, `reply_to`, `to`, `subject`, `text`, `html`) to `MAIL_WEBHOOK_URL` through
+  `egress`, so its host must be in `EGRESS_HOSTS`. It is signed like a webhook:
+  `Bloodshop-Signature: t=<seconds>,v1=<HMAC-SHA256 of "t.body" with MAIL_WEBHOOK_SECRET>`.
+  Answer 2xx when the mail is yours, 400 or 422 for one you will never take; anything else is
+  tried again. `id` is the same for every attempt: send each `id` once. The body of a sign-in
+  mail holds its code: do not log bodies.
+
+Set up SPF, DKIM and DMARC for the domain of `MAIL_FROM` at your relay or mailer.
+
+A sign-in mail is sent during the request, with 5 seconds for the receiver; at most half of
+`WORKERS` wait at once and further requests are told to try again. It is never stored or retried:
+the person asks again. All other mail waits in an outbox and is retried with growing pauses for
+three days, then `failed`: `GET /v1/admin/messages?status=failed`. A mail whose receiver took it
+but whose answer was lost goes twice, with the same `Message-ID`. A mail that is no longer true
+when its turn comes (a withdrawn invite) is `skipped`.
+
+`bloodshop mails <folder>` writes an example of every mail in every language, to look at.
+`POST /v1/admin/mail_previews` renders one for your own data without sending it.
 
 ## What you still do yourself
 
