@@ -1,0 +1,494 @@
+/// The writes of a cart. Each runs inside its request's transaction, on a cart whose row is held.
+namespace cart
+
+/// `include` is a list such as `pricing` or `pricing,drawer`.
+priv fn wants_pricing(include: Option<str>) -> bool {
+    let .Some(list) = include else { return false }
+    for part in list.split(",") {
+        if part.trim() == "pricing" { return true }
+    }
+    false
+}
+
+/// The whole cart as it is now, for a caller already let into it.
+pub fn view_of(id: str, include: Option<str>) -> cart.types.Cart needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let head = head_now(id)?
+    cart_view(load(id, head, wants_pricing(include))?)
+}
+
+priv fn head_now(id: str) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let now = kit.Ctx.caller().now.clone()
+    let zone = kit.Ctx.zone()
+    let found = try { head_of(store, id, now, zone, false)? } catch { e => fail kit.db_error(e) }
+    let .Some(head) = found else { fail kit.not_found() }
+    head
+}
+
+/// Ends a write: the version goes up, what is shown is remembered as seen, and the cart is
+/// answered.
+fn written(id: str, include: Option<str>) -> cart.types.Cart needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let now = kit.Ctx.caller().now.clone()
+    try { touch(store, id, now)? } catch { e => fail kit.db_error(e) }
+    let head = head_now(id)?
+    let facts = load(id, head, wants_pricing(include))?
+    let seen: Vec<SeenPrice> = []
+    let lines: Vec<LineRow> = []
+    for line in facts.lines {
+        let row: LineRow = line.clone()
+        if facts.goods.by_line.get_view_str(row.id) is .Some(found) {
+            let good: Good = found.to_owned()
+            row.seen_unit = either(row.fixed_unit, good.unit)
+            row.seen_charge = either(row.fixed_charge, good.line_charge)
+        }
+        seen.push(SeenPrice { line: row.id.clone(), unit: row.seen_unit, charge: row.seen_charge })
+        lines.push(move row)
+    }
+    // Someone who sees no price has seen none: what was last shown stays.
+    if !facts.hidden { try { save_seen(store, id, seen)? } catch { e => fail kit.db_error(e) } }
+    facts.lines = move lines
+    kit.Ctx.made(id)
+    cart_view(move facts)
+}
+
+/// Refuses a write on a cart that takes none, or one that read an older cart.
+fn need_writable(head: HeadRow, version: Option<i64>) fails { http.Answered } {
+    if head.status == "completed" { fail kit.refuse("cart_completed", "This cart has become an order.") }
+    if head.status == "quoted" { fail kit.refuse("conflict", "A cart that became a quote cannot be changed.") }
+    if head.status != "open" { fail kit.refuse("conflict", "This cart has expired.") }
+    if version is .Some(v) && v != head.version { fail kit.refuse("version", "The cart changed since you read it.") }
+}
+
+/// What a line's `answers` were sent as, empty for none.
+priv fn sent_answers(answers: Option<kit.Json>) -> str {
+    match answers {
+        .Some(a) => a.text.clone(),
+        .None => "",
+    }
+}
+
+priv fn line_faults(lines: Vec<CartLineInput>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if lines.len() > MAX_LINES { faults.push(kit.field_error("lines", "too_many", "A cart takes at most 200 lines.")) }
+    for i in 0u64..lines.len() {
+        let line = lines[i].clone()
+        if line.sku is .None && line.variant is .None { faults.push(kit.field_error("lines[$i].sku", "required", "Give a sku or a variant.")) }
+        if !quantity_ok(line.quantity) { faults.push(kit.field_error("lines[$i].quantity", "invalid", "Use a quantity from 1 to 9999.")) }
+        if (line.reference ?? "").len() > 200u64 { faults.push(kit.field_error("lines[$i].reference", "too_long", "Use at most 200 characters.")) }
+        if sent_answers(line.answers).len() > 20000u64 { faults.push(kit.field_error("lines[$i].answers", "too_long", "These answers are too long.")) }
+    }
+    faults
+}
+
+priv fn pairs(answers: Vec<files.Answer>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for a in answers { out.push((a.field.clone(), a.value.text.clone())) }
+    out
+}
+
+/// Adds lines to a cart, merging those that are the same thing. All or none: a fault or a refusal
+/// rolls the request back.
+pub fn add(id: str, head: HeadRow, inputs: Vec<CartLineInput>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let faults = line_faults(inputs)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let _ = kit.need_market(.None, .Some(head.market_id.clone()))?
+    let _ = kit.need_locale(.None, .Some(head.locale.clone()))
+    let _ = kit.need_cart_currency(.None, head.currency.clone())?
+    let wishes: Vec<Wish> = []
+    for i in 0u64..inputs.len() {
+        let line = inputs[i].clone()
+        wishes.push(Wish {
+            variant_id: line.variant.clone(),
+            sku: line.sku.clone(),
+            quantity: line.quantity,
+            answers: sent_answers(line.answers),
+            path: "lines[$i]",
+        })
+    }
+    try {
+        let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes)?
+        if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
+        let held = lines_of(store, id, kit.Ctx.caller().now.clone())?
+        let kept = files.read_cart_answers(store, id)?
+        for i in 0u64..inputs.len() {
+            let picked = picks.lines[i].clone()
+            let reference: Option<str> = match inputs[i].reference {
+                .Some(r) => if r.len() > 0u64 { .Some(r.clone()) } else { .None },
+                .None => .None,
+            }
+            let quantity: i64 = inputs[i].quantity
+            let twin: str = ""
+            let total: i64 = quantity
+            for row in twins(store, id, picked.variant_id, picked.public, reference)? {
+                let own: Vec<(str, str)> = []
+                if kept.get_view_str(row.id) is .Some(list) { own = pairs(list.to_owned()) }
+                if twin.len() == 0u64 && same_answers(own, pairs(picked.private.clone())) {
+                    twin = row.id.clone()
+                    total = row.quantity.saturating_add(quantity)
+                }
+            }
+            if total > MAX_QUANTITY { fail kit.invalid([kit.field_error("lines[$i].quantity", "too_many", "A line takes at most 9999.")]) }
+            if twin.len() > 0u64 {
+                set_quantity(store, id, twin, total)?
+            } else {
+                let line_id = insert_line(store, id, picked.variant_id, quantity, picked.public, picked.version_id.clone(), reference)?
+                if picked.private.len() > 0u64 {
+                    files.write_cart_answers(store, line_id, picked.private.clone(), false)?
+                    kept.insert(line_id, picked.private.clone())
+                }
+            }
+            if picked.free is .Some(free) {
+                let mine: i64 = 0
+                for row in lines_of(store, id, kit.Ctx.caller().now.clone())? {
+                    if row.variant_id == .Some(picked.variant_id.clone()) { mine = mine.saturating_add(row.quantity) }
+                }
+                if mine > free { fail kit.invalid([kit.field_error("lines[$i].quantity", "out_of_stock", "Not enough in stock.")]) }
+            }
+        }
+        let after = lines_of(store, id, kit.Ctx.caller().now.clone())?
+        if after.len() > MAX_LINES { fail kit.invalid([kit.field_error("lines", "too_many", "A cart takes at most 200 lines.")]) }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// The private answers already kept, then what was sent over them, as one object.
+priv fn merged_answers(public: str, kept: Vec<files.Answer>, sent: str) -> str fails { http.Answered } {
+    let refused = kit.invalid([kit.field_error("answers", "invalid", "Send the answers as an object.")])
+    let over: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(sent)? } catch { _ => fail refused }
+    let members: Vec<str> = []
+    for a in kept {
+        if over.get_view_str(a.field) is .None { members.push("${std.json.encode(a.field)}:${a.value.text}") }
+    }
+    over.for_each { key, value => members.push("${std.json.encode(key)}:${value.text}") }
+    "{${std.text.join(members, ",")}}"
+}
+
+/// The object `json` without the member `name`; `None` when it has none.
+priv fn without(json: str, name: str) -> Option<str> {
+    let object: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(json)? } catch { _ => return .None }
+    if object.get_view_str(name) is .None { return .None }
+    let members: Vec<str> = []
+    object.for_each { key, value => if key != name { members.push("${std.json.encode(key)}:${value.text}") } }
+    .Some("{${std.text.join(members, ",")}}")
+}
+
+priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let now = kit.Ctx.caller().now.clone()
+    let lines = try { lines_of(store, id, now)? } catch { e => fail kit.db_error(e) }
+    let found: Option<LineRow> = .None
+    for line in lines {
+        if line.id == line_id { found = .Some(line.clone()) }
+    }
+    let .Some(line) = found else { fail kit.refuse("not_found", "The cart has no line with this ID.") }
+    let quantity: i64 = input.quantity ?? line.quantity
+    if !quantity_ok(quantity) { fail kit.invalid([kit.field_error("quantity", "invalid", "Use a quantity from 1 to 9999.")]) }
+    if (input.reference ?? "").len() > 200u64 { fail kit.invalid([kit.field_error("reference", "too_long", "Use at most 200 characters.")]) }
+    if sent_answers(input.answers).len() > 20000u64 { fail kit.invalid([kit.field_error("answers", "too_long", "These answers are too long.")]) }
+    let checked = input.answers is .Some(_) || quantity > line.quantity
+    if checked && line.variant_id is .None { fail kit.refuse("conflict", "Only the shop can change this line.") }
+    let _ = kit.need_market(.None, .Some(head.market_id.clone()))?
+    let _ = kit.need_locale(.None, .Some(head.locale.clone()))
+    let _ = kit.need_cart_currency(.None, head.currency.clone())?
+    try {
+        if checked && line.variant_id is .Some(variant) {
+            let kept: Vec<files.Answer> = []
+            let all = files.read_cart_answers(store, id)?
+            if all.get_view_str(line_id) is .Some(list) {
+                for a in list.to_owned() { kept.push(files.Answer { field: a.field.clone(), value: kit.json(a.value.text.clone()) }) }
+            }
+            let sent: str = match input.answers {
+                .Some(a) => a.text.clone(),
+                .None => if line.answers.len() > 0u64 { line.answers.clone() } else { "{}" },
+            }
+            // A kept private answer whose step no longer applies goes in the same write; only what
+            // was sent is refused.
+            let sent_now: Map<str, kit.Json> = match input.answers {
+                .Some(a) => try { std.json.decode<Map<str, kit.Json>>(a.text)? } catch { _ => Map.new() },
+                .None => Map.new(),
+            }
+            let dropped = false
+            let picks = loop {
+                let answers = merged_answers(line.answers, kept, sent)?
+                let wishes: Vec<Wish> = [Wish {
+                    variant_id: .Some(variant.clone()), sku: .None, quantity,
+                    answers: if answers == "{}" { "" } else { answers }, path: "line",
+                }]
+                let picks = pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, wishes)?
+                let applies: Vec<files.Answer> = []
+                let fewer = false
+                for a in kept {
+                    if sent_now.get_view_str(a.field) is .Some(_) {
+                        applies.push(a.clone())
+                        continue
+                    }
+                    // The whole step, or members of it such as one eye's values.
+                    let value: str = a.value.text.clone()
+                    let gone = false
+                    for f in picks.faults {
+                        if f.code != "not_applicable" { continue }
+                        if f.path == "line.answers.${a.field}" {
+                            gone = true
+                        } else if f.path.starts_with("line.answers.${a.field}.") {
+                            let inner: str = f.path.replace("line.answers.${a.field}.", "")
+                            if without(value, inner) is .Some(less) {
+                                value = less.clone()
+                                fewer = true
+                            }
+                        }
+                    }
+                    if !gone { applies.push(files.Answer { field: a.field.clone(), value: kit.json(value) }) }
+                }
+                if applies.len() == kept.len() && !fewer { break picks }
+                kept = move applies
+                dropped = true
+            }
+            if picks.faults.len() > 0u64 {
+                let faults: Vec<engine.ProblemField> = []
+                for f in picks.faults {
+                    let path: str = if f.path.starts_with("line.") { f.path.replace("line.", "") } else { f.path.clone() }
+                    faults.push(engine.ProblemField { path, code: f.code.clone(), message: f.message.clone() })
+                }
+                fail kit.invalid(faults)
+            }
+            let picked = picks.lines[0u64].clone()
+            if picked.free is .Some(free) && quantity > line.quantity {
+                let mine: i64 = quantity
+                for other in lines {
+                    if other.variant_id == .Some(variant.clone()) && other.id != line_id { mine = mine.saturating_add(other.quantity) }
+                }
+                if mine > free { fail kit.invalid([kit.field_error("quantity", "out_of_stock", "Not enough in stock.")]) }
+            }
+            if input.answers is .Some(_) {
+                set_answers(store, id, line_id, picked.public, picked.version_id.clone())?
+            }
+            if input.answers is .Some(_) || dropped { files.write_cart_answers(store, line_id, picked.private.clone(), true)? }
+        }
+        if quantity != line.quantity { set_quantity(store, id, line_id, quantity)? }
+        if input.reference is .Some(reference) { set_reference(store, id, line_id, reference)? }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn address_text(a: Option<cart.types.Address>, field: str, locale: str) -> Option<str> fails { http.Answered } {
+    let .Some(sent) = a else { return .None }
+    // Stored with the postcode's one written form, which zones and the order read.
+    let address = sent.clone()
+    if sent.postcode is .Some(typed) { address.postcode = Option<str>.Some(cart.address.written(sent.country, typed)) }
+    let faults: Vec<engine.ProblemField> = []
+    for fault in cart.address.check(cart.words.Lang.of(locale), address.clone()) {
+        faults.push(engine.ProblemField { path: "$field.${fault.path}", code: fault.code.clone(), message: fault.message.clone() })
+    }
+    let text: str = std.json.encode(address)
+    if text.len() > 4000u64 { faults.push(kit.field_error(field, "too_long", "This address is too long.")) }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    .Some(text)
+}
+
+priv fn length_faults(mut faults: Vec<engine.ProblemField>, field: str, value: Option<str>, most: u64) {
+    if (value ?? "").len() > most { faults.push(kit.field_error(field, "too_long", "Use at most $most characters.")) }
+}
+
+priv fn code_faults(typed: Option<Vec<str>>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    let .Some(list) = typed else { return faults }
+    if list.len() > 20u64 { fail_list(mut faults) }
+    for i in 0u64..(if list.len() > 20u64 { 20u64 } else { list.len() }) {
+        if !rules.discount_code_ok(list[i]) { faults.push(kit.field_error("discount_codes[$i]", "invalid", "This is not a discount code.")) }
+    }
+    faults
+}
+
+priv fn fail_list(mut faults: Vec<engine.ProblemField>) {
+    faults.push(kit.field_error("discount_codes", "too_many", "A cart takes at most 5 discount codes."))
+}
+
+/// Writes the codes of a cart after a change; `link` empty takes the link's code off.
+priv fn change_codes(store: str, front: str, id: str, typed: Option<Vec<str>>, link: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if typed is .None && link is .None { return }
+    let held: Vec<HeldCode> = []
+    for row in codes_of(store, id)? { held.push(HeldCode { code: row.code.clone(), from_link: row.source == "link" }) }
+    // A link's code is an offer: one that is no code at all is dropped, never refused.
+    let offered: Option<str> = match link {
+        .Some(code) => .Some(if rules.discount_code_ok(code) { code.clone() } else { "" }),
+        .None => .None,
+    }
+    // Only codes the cart does not hold yet are guesses.
+    let known: Set<str> = Set.new()
+    for c in held { known.insert(folded(c.code)) }
+    if typed is .Some(list) {
+        for code in list {
+            if known.contains(folded(code)) { continue }
+            if rules.codes_spent() { fail rules.codes_slow_down() }
+            rules.count_if_unknown(store, code, .Some(front.clone()))?
+            known.insert(folded(code))
+        }
+    }
+    if offered is .Some(code) && code.len() > 0u64 && !known.contains(folded(code)) {
+        // Past the limit a link's code is left as it was: it is never an error.
+        if rules.codes_spent() {
+            offered = .None
+        } else {
+            rules.count_if_unknown(store, code, .Some(front.clone()))?
+        }
+    }
+    if typed is .None && offered is .None { return }
+    let .Some(codes) = codes_after(held, typed, offered) else { fail kit.refuse("too_many_codes", "A cart takes at most 5 discount codes.") }
+    save_codes(store, id, codes)?
+}
+
+/// The code a `link_code` member carries: none when it was not sent, empty for `null`.
+priv fn link_of(sent: kit.Json) -> Option<str> fails { http.Answered } {
+    if sent.text.len() == 0u64 { return .None }
+    if sent.text == "null" { return .Some("") }
+    let code: str = try {
+        std.json.decode<str>(sent.text)?
+    } catch {
+        _ => fail kit.invalid([kit.field_error("link_code", "invalid", "Send a code or null.")]),
+    }
+    .Some(code)
+}
+
+priv fn update(id: str, head: HeadRow, input: CartPatch) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let faults: Vec<engine.ProblemField> = code_faults(input.discount_codes)
+    if input.email is .Some(email) && email.len() > 0u64 && !email_ok(email) {
+        faults.push(kit.field_error("email", "invalid", "Enter a complete email address."))
+    }
+    length_faults(mut faults, "phone", input.phone, 40u64)
+    length_faults(mut faults, "first_name", input.first_name, 100u64)
+    length_faults(mut faults, "last_name", input.last_name, 100u64)
+    length_faults(mut faults, "po_number", input.po_number, 100u64)
+    length_faults(mut faults, "note", input.note, 2000u64)
+    length_faults(mut faults, "shipping_option", input.shipping_option, 100u64)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let link = link_of(input.link_code)?
+
+    // The market the cart already has changes nothing.
+    let moved: Option<str> = match input.market {
+        .Some(code) => if code == head.market { .None } else { .Some(code.clone()) },
+        .None => .None,
+    }
+    let current = kit.need_market(.None, .Some(head.market_id.clone()))?
+    let market = match moved {
+        .Some(code) => kit.need_market(.Some(code.clone()), .None)?,
+        .None => current,
+    }
+    let locale = kit.need_locale(input.locale, .Some(head.locale.clone()))
+    let asked_currency: Option<str> = match input.currency {
+        .Some(c) => if moved is .None && c == head.currency { .None } else { .Some(c.clone()) },
+        .None => .None,
+    }
+    let currency: Option<str> = match asked_currency {
+        .Some(c) => .Some(kit.need_currency(.Some(c.clone()), .None)?),
+        .None => if moved is .Some(_) { .Some(kit.need_currency(.None, .None)?) } else { .None },
+    }
+    try {
+        if moved is .Some(_) || currency is .Some(_) {
+            for line in lines_of(store, id, kit.Ctx.caller().now.clone())? {
+                if line.source == "custom" { fail kit.refuse("currency_fixed", "A cart with a custom line keeps its market and currency.") }
+            }
+        }
+        let email: Option<str> = input.email.clone()
+        update_fields(store, id, Fields {
+            email,
+            phone: input.phone.clone(),
+            first_name: input.first_name.clone(),
+            last_name: input.last_name.clone(),
+            shipping_address: address_text(input.shipping_address.clone(), "shipping_address", locale)?,
+            billing_address: address_text(input.billing_address.clone(), "billing_address", locale)?,
+            shipping_rate_code: input.shipping_option.clone(),
+            po_number: input.po_number.clone(),
+            note: input.note.clone(),
+            marketing_consent: input.marketing_consent,
+            use_credit: input.use_credit,
+            market_id: if moved is .Some(_) { .Some(market.id.clone()) } else { .None },
+            currency,
+            locale: if input.locale is .Some(_) { .Some(locale.clone()) } else { .None },
+        })?
+        change_codes(store, head.storefront_id.clone(), id, input.discount_codes.clone(), link)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// A new cart and everything sent with it. Answers its ID.
+priv fn create(input: CartCreate) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let faults = code_faults(input.discount_codes)
+    for f in line_faults(input.lines) { faults.push(f.clone()) }
+    let attribution: Option<str> = match input.attribution {
+        .Some(a) => .Some(a.text.clone()),
+        .None => .None,
+    }
+    if (attribution ?? "").len() > 4000u64 { faults.push(kit.field_error("attribution", "too_long", "Use at most 4000 characters.")) }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let front: str = match kit.Ctx.storefront() {
+        .Some(f) => f.id.clone(),
+        .None => {
+            let main = try { main_storefront(store)? } catch { e => fail kit.db_error(e) }
+            let .Some(found) = main else { fail kit.refuse("invalid_key", "The request names no storefront.") }
+            found
+        },
+    }
+    let market = kit.need_market(input.market, .None)?
+    let locale = kit.need_locale(input.locale, .None)
+    let currency = kit.need_currency(input.currency, .None)?
+    let who = kit.Ctx.caller()
+    let company: Option<str> = match who.company {
+        .Some(m) => {
+            if m.role is kit.Role.Viewer { fail kit.refuse("forbidden", "A viewer of the company cannot change its carts.") }
+            .Some(m.company_id.clone())
+        },
+        .None => .None,
+    }
+    let now = who.now.clone()
+    let front_id: str = front.clone()
+    let new = NewCart {
+        storefront_id: front,
+        market_id: market.id.clone(),
+        currency,
+        locale,
+        customer_id: who.customer_id.clone(),
+        company_id: company,
+        attribution,
+        express: input.express,
+    }
+    let id: str = try {
+        let id = insert_cart(store, new, now)?
+        change_codes(store, front_id, id, input.discount_codes.clone(), input.link_code.clone())?
+        id
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+    if input.lines.len() > 0u64 {
+        let head = head_now(id)?
+        add(id, head, input.lines)?
+    }
+    let _ = seen_of_new(id)?
+    id
+}
+
+/// Remembers what a new cart shows, without counting it as a change.
+priv fn seen_of_new(id: str) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let facts = load(id, head_now(id)?, false)?
+    let seen: Vec<SeenPrice> = []
+    for line in facts.lines {
+        if facts.goods.by_line.get_view_str(line.id) is .Some(found) {
+            let good: Good = found.to_owned()
+            seen.push(SeenPrice { line: line.id.clone(), unit: good.unit, charge: good.line_charge })
+        }
+    }
+    if !facts.hidden { try { save_seen(store, id, seen)? } catch { e => fail kit.db_error(e) } }
+    kit.Ctx.made(id)
+    true
+}

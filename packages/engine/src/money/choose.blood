@@ -142,7 +142,11 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
             if facts.discounts[i].code is .Some(c) && !facts.codes.contains(c) { continue }
             match refusal(facts.discounts[i], basis.goods.view_of(), facts.currency, facts.now)? {
                 .None => { eligible.push(i) },
-                .Some(reason) => { refused.push(refuse_discount(facts.discounts[i], reason)) },
+                .Some(reason) => {
+                    let told = refuse_discount(facts.discounts[i], reason)
+                    if reason is .BelowMinimum { told.missing = shortfall(facts.discounts[i], basis.goods.view_of())? }
+                    refused.push(move told)
+                },
             }
         }
     }
@@ -213,7 +217,17 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
         chosen_combines = false
     }
 
+    // The discount that took the most: the one named to those that lost to it.
+    let winner: Option<str> = .None
+    let most: i64 = 0
+    for a in best.discounts {
+        if a.amount > most {
+            most = a.amount
+            winner = .Some(a.id.clone())
+        }
+    }
     let reasons: Map<str, DiscountRefusal> = Map.new()
+    let beaten: Map<str, i64> = Map.new()
     for i in eligible {
         if best.discounts.any({ a => a.id == facts.discounts[i].id }) { continue }
         let reason: DiscountRefusal = .NoSaving
@@ -233,11 +247,33 @@ pub fn total_cart(facts: CartFacts) -> CartTotals fails { std.Overflow, BadMoney
             }
         }
         reasons.insert(facts.discounts[i].id.clone(), reason)
-        refused.push(refuse_discount(facts.discounts[i], reason))
+        let told = refuse_discount(facts.discounts[i], reason)
+        if reason is .NotCombinable {
+            let more: i64 = alone[i].saturating_sub(best.total)
+            beaten.insert(facts.discounts[i].id.clone(), more)
+            told.kept = winner.clone()
+            told.more = .Some(more)
+        }
+        refused.push(move told)
     }
     for i in other_codes {
         // A discount without a reason is one that applied.
-        refused.push(refuse_discount(facts.discounts[i], reasons.lookup(facts.discounts[i].id) ?? .NotCombinable))
+        let id: str = facts.discounts[i].id.clone()
+        let told = refuse_discount(facts.discounts[i], reasons.lookup(id) ?? .NotCombinable)
+        match reasons.lookup(id) {
+            // Another code of a discount that applies.
+            .None => {
+                told.kept = .Some(id.clone())
+                told.more = .Some(0)
+            },
+            .Some(.NotCombinable) => {
+                told.kept = winner.clone()
+                told.more = beaten.lookup(id)
+            },
+            .Some(.BelowMinimum) => told.missing = shortfall(facts.discounts[i], basis.goods.view_of())?,
+            _ => {},
+        }
+        refused.push(move told)
     }
     best.refused = refused
     best

@@ -2,6 +2,21 @@
 namespace price
 
 @derive(sql.Row)
+priv struct ConfigFound {
+    configurator: str,
+    item: str,
+    list: str,
+    priority: i64,
+    for_companies: bool,
+    currency: str,
+    amount: Option<i64>,
+    on_request: bool,
+    rate: str,
+    round_to: i64,
+    ending: i64,
+}
+
+@derive(sql.Row)
 priv struct RowFound {
     item: str,
     list: str,
@@ -100,46 +115,75 @@ pub fn listed_rows(ctx: Context, product_ids: Vec<str>) -> Vec<ListedRow> needs 
 /// The configurator rows of the lists open to the context now, and the rate, also when no list has
 /// a row (the document's own prices are converted by it).
 pub fn config_rows(ctx: Context, configurator_id: str) -> (Vec<SourceRow>, Exchange) needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = [configurator_id.clone()]
+    let found = config_rows_many(ctx, ids)?
+    match found.get_view_str(configurator_id) {
+        .Some(one) => (one.rows.clone(), one.money.clone()),
+        .None => { fail sql.Error.Decode },
+    }
+}
+
+/// The rows of one configurator.
+pub struct ConfigSource {
+    pub rows: Vec<SourceRow>,
+    pub money: Exchange,
+}
+
+/// [[config_rows]] of several configurators in one query, keyed by their IDs.
+pub fn config_rows_many(ctx: Context, configurator_ids: Vec<str>) -> Map<str, ConfigSource> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, ConfigSource> = Map.new()
+    if configurator_ids.len() == 0u64 { return out }
+    let wanted = std.json.encode(configurator_ids)
     let store = ctx.store_id.clone()
     let market = ctx.market_id.clone()
     let currency = ctx.currency.clone()
     let base = ctx.base_currency.clone()
     let company = ctx.company.clone()
     let now = ctx.now.clone()
-    let found = sql"select coalesce(p.price_key, '') as item, coalesce(l.code, '') as list, coalesce(l.priority, 0)::bigint as priority,
+    let found = sql"select one.cid as configurator, coalesce(p.price_key, '') as item, coalesce(l.code, '') as list, coalesce(l.priority, 0)::bigint as priority,
             coalesce(l.audience = 'companies', false) as for_companies, coalesce(p.currency, '') as currency, 1::bigint as min_quantity,
             p.amount, null::bigint as compare_at, coalesce(p.on_request, false) as on_request,
             coalesce(c.rate::text, '') as rate, coalesce(c.round_to, 1)::bigint as round_to, coalesce(c.ending, 0)::bigint as ending
-        from (select 1) one
+        from (select jsonb_array_elements_text(${wanted}::jsonb) as cid) one
         left join market_currency c on c.store_id = $store and c.market_id = $market and c.currency = $currency and c.status = 'active'
         left join (price_list l join config_price p on p.store_id = l.store_id and p.price_list_id = l.id)
-            on l.store_id = $store and l.market_id = $market and l.status = 'active' and p.configurator_id = $configurator_id
+            on l.store_id = $store and l.market_id = $market and l.status = 'active' and p.configurator_id = one.cid
             and p.currency in ($currency, case when $currency = $base or c.rate is not null then $base else $currency end)
             and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
             and (l.audience = 'everyone' or exists (select 1 from price_list_company m
                 join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
                 where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
-        order by 2, 1".query_as<RowFound>()?
-    let rate: str = ""
-    let round_to: i64 = 1
-    let ending: i64 = 0
-    let out: Vec<SourceRow> = []
+        order by 1, 3, 2".query_as<ConfigFound>()?
+    let rates: Map<str, (str, i64, i64)> = Map.new()
+    let rows: Map<str, Vec<SourceRow>> = Map.new()
     for r in found {
-        rate = r.rate.clone()
-        round_to = r.round_to
-        ending = r.ending
-        if r.list.len() == 0u64 { continue }
-        out.push(SourceRow {
-            item: r.item.clone(),
-            list: r.list.clone(),
-            priority: r.priority,
-            for_companies: r.for_companies,
-            currency: r.currency.clone(),
-            min_quantity: 1,
-            amount: r.amount,
-            compare_at: .None,
-            on_request: r.on_request,
-        })
+        rates.insert(r.configurator.clone(), (r.rate.clone(), r.round_to, r.ending))
+        let held: Vec<SourceRow> = []
+        if rows.get_view_str(r.configurator) is .Some(list) {
+            for row in list.to_owned() { held.push(row.clone()) }
+        }
+        if r.list.len() > 0u64 {
+            held.push(SourceRow {
+                item: r.item.clone(),
+                list: r.list.clone(),
+                priority: r.priority,
+                for_companies: r.for_companies,
+                currency: r.currency.clone(),
+                min_quantity: 1,
+                amount: r.amount,
+                compare_at: .None,
+                on_request: r.on_request,
+            })
+        }
+        rows.insert(r.configurator.clone(), move held)
     }
-    (out, exchange(currency, base, rate, round_to, ending)?)
+    for id in configurator_ids {
+        let .Some((rate, round_to, ending)) = rates.lookup(id) else { fail sql.Error.Decode }
+        let held: Vec<SourceRow> = []
+        if rows.get_view_str(id) is .Some(list) {
+            for row in list.to_owned() { held.push(row.clone()) }
+        }
+        out.insert(id.clone(), ConfigSource { rows: move held, money: exchange(currency.clone(), base.clone(), rate.clone(), round_to, ending)? })
+    }
+    out
 }

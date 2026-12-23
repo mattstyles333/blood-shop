@@ -1,0 +1,80 @@
+/// Rules of cart writes: values in, values out.
+namespace cart
+
+pub const MAX_LINES: u64 = 200u64
+pub const MAX_QUANTITY: i64 = 9999
+pub const MAX_CODES: u64 = 5u64
+
+/// A code on a cart and where it came from.
+pub struct HeldCode {
+    pub code: str,
+    pub from_link: bool,
+}
+
+/// The codes after a write. `typed` replaces the typed ones and `link` the one from a link (empty
+/// takes it off); none leaves them. Codes compare without case, and the same code both ways counts
+/// as typed. With five typed there is no room for a link code. None: more than five typed.
+pub fn codes_after(held: Vec<HeldCode>, typed: Option<Vec<str>>, link: Option<str>) -> Option<Vec<HeldCode>> {
+    let out: Vec<HeldCode> = []
+    let seen: Set<str> = Set.new()
+    let wanted: Vec<str> = []
+    match typed {
+        .Some(list) => for code in list { wanted.push(code.clone()) },
+        .None => for c in held {
+            if !c.from_link { wanted.push(c.code.clone()) }
+        },
+    }
+    for code in wanted {
+        let key = folded(code)
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        out.push(HeldCode { code: code.clone(), from_link: false })
+    }
+    if out.len() > MAX_CODES { return .None }
+    let linked: str = match link {
+        .Some(code) => code.clone(),
+        .None => {
+            let kept: str = ""
+            for c in held {
+                if c.from_link { kept = c.code.clone() }
+            }
+            kept
+        },
+    }
+    if linked.len() > 0u64 && !seen.contains(folded(linked)) && out.len() < MAX_CODES {
+        out.push(HeldCode { code: linked, from_link: true })
+    }
+    .Some(out)
+}
+
+/// What is wrong with the quantity of one line.
+pub fn quantity_ok(quantity: i64) -> bool { quantity >= 1 && quantity <= MAX_QUANTITY }
+
+/// Whether two sets of private answers say the same.
+pub fn same_answers(a: Vec<(str, str)>, b: Vec<(str, str)>) -> bool {
+    if a.len() != b.len() { return false }
+    for (field, value) in a {
+        let found = false
+        for (other, held) in b {
+            if other == field && held == value { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+/// An email address that can at least be delivered to.
+pub fn email_ok(email: str) -> bool {
+    let bytes: [u8] = email
+    if bytes.len < 3u64 || bytes.len > 254u64 { return false }
+    let at: u64 = 0u64
+    let ats: u64 = 0u64
+    for i in 0u64..bytes.len {
+        if bytes[i] <= ' ' { return false }
+        if bytes[i] == '@' {
+            at = i
+            ats += 1u64
+        }
+    }
+    ats == 1u64 && at > 0u64 && at + 1u64 < bytes.len
+}

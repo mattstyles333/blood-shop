@@ -1,0 +1,140 @@
+/// Runs the cart operations, and adds them to the server.
+namespace cart
+
+priv fn answer(mut at: http.At<CartApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { CartApi.Live } { CartApi.handle(mut at) }
+}
+
+/// A repeated `carts.create` is known only by the publishable key and the caller's
+/// `Idempotency-Key`, so it hands the cart out again only while nothing of anybody is on it, to the
+/// signed-in customer it belongs to, or to a secret key.
+priv fn may_replay(id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let head = head_now(id)?
+    let who = kit.Ctx.caller()
+    if who.kind == kit.Kind.Secret { return }
+    let untouched = head.customer_id is .None && head.company_id is .None && head.email is .None && head.phone is .None
+        && head.first_name is .None && head.last_name is .None && head.shipping_address is .None && head.billing_address is .None
+    if untouched { return }
+    if head.customer_id is .Some(owner) && who.customer_id == .Some(owner.clone()) {
+        let acting = match head.company_id {
+            .Some(company) => who.company is .Some(m) && m.company_id == company,
+            .None => true,
+        }
+        if acting { return }
+    }
+    fail kit.key_mismatch()
+}
+
+/// Whether a `PATCH` names nothing but the market and currency the cart already has.
+priv fn changes_nothing(head: HeadRow, input: CartPatch) -> bool {
+    input.market == .Some(head.market.clone())
+        && (input.currency is .None || input.currency == .Some(head.currency.clone()))
+        && input.locale is .None && input.email is .None && input.phone is .None
+        && input.first_name is .None && input.last_name is .None && input.shipping_address is .None
+        && input.billing_address is .None && input.shipping_option is .None && input.po_number is .None
+        && input.note is .None && input.marketing_consent is .None && input.use_credit is .None
+        && input.discount_codes is .None && input.link_code.text.len() == 0u64
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<CartApi.Routes>(mut w, { () -> http.ApiContract => CartApi.contract() }, { () -> Vec<kit.OpDoc> => CartApi.docs() }, []) { mut at => answer(mut at) }
+}
+
+pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn countries_list(locale: Option<str>, market: Option<str>) -> Vec<cart.types.Country> fails { http.Answered } {
+        let store = kit.need_store()?
+        let chosen = kit.need_market(market.clone(), .None)?
+        let language = kit.need_locale(locale, .None)
+        let front: str = match kit.Ctx.storefront() {
+            .Some(f) => f.id.clone(),
+            .None => "",
+        }
+        let only: str = if market is .Some(_) { chosen.id.clone() } else { "" }
+        let served = try { countries_served(store, front, only)? } catch { e => fail kit.db_error(e) }
+        // Every served country is offered: one without a row of its own has the general form.
+        let forms: Vec<cart.types.Country> = []
+        let names: Vec<str> = []
+        let lang = cart.words.Lang.of(language)
+        for code in served {
+            let country = cart.address.country(lang, code)
+            names.push(country.name.clone())
+            forms.push(move country)
+        }
+        let order = try { reading_order(names)? } catch { e => fail kit.db_error(e) }
+        let out: Vec<cart.types.Country> = []
+        for at in order { out.push(forms[at.to_u64()].clone()) }
+        out
+    }
+
+    fn carts_create(input: CartCreate, include: Option<str>) -> cart.types.CartCreated fails { http.Answered } {
+        let made = match kit.replay() {
+            .Some(id) => {
+                may_replay(id)?
+                id.clone()
+            },
+            .None => create(input)?,
+        }
+        cart.types.CartCreated { cart: view_of(made, include)?, token: kit.holder_token(kit.Holder.Cart, made)? }
+    }
+
+    fn carts_get(id: str, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let _ = open_cart(id, false)?
+        view_of(id, include)?
+    }
+
+    fn carts_update(id: str, input: CartPatch, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .Some(_) { return view_of(id, include)? }
+        need_writable(head, input.version)?
+        if changes_nothing(head, input) {
+            kit.Ctx.made(id)
+            return view_of(id, include)?
+        }
+        update(id, head, input)?
+        let out = written(id, include)?
+        if input.shipping_option is .Some(code) && code.len() > 0u64 {
+            let offered = false
+            for o in out.shipping_options {
+                if o.code == code { offered = true }
+            }
+            if !offered { fail kit.invalid([kit.field_error("shipping_option", "unknown", "No delivery option of this cart has this code.")]) }
+        }
+        out
+    }
+
+    fn carts_add_lines(id: str, input: CartAdd, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .Some(_) { return view_of(id, include)? }
+        need_writable(head, input.version)?
+        if input.lines.len() == 0u64 { fail kit.invalid([kit.field_error("lines", "required", "Send at least one line.")]) }
+        add(id, head, input.lines)?
+        written(id, include)?
+    }
+
+    fn carts_update_line(id: str, line_id: str, input: CartLinePatch, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .Some(_) { return view_of(id, include)? }
+        need_writable(head, input.version)?
+        change_line(id, head, line_id, input)?
+        written(id, include)?
+    }
+
+    fn carts_remove_line(id: str, line_id: str, version: Option<i64>, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
+        let repeat = kit.replay()
+        let head = open_cart(id, true)?
+        if repeat is .Some(_) { return view_of(id, include)? }
+        need_writable(head, version)?
+        let store = kit.need_store()?
+        try {
+            if !delete_line(store, id, line_id)? { fail kit.refuse("not_found", "The cart has no line with this ID.") }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        written(id, include)?
+    }
+}

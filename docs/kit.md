@@ -843,6 +843,41 @@ then `blood check`, which finds the rest.
 | `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
 | `src/engine/…` | `packages/engine/src/…` |
 
+## What a cart reads of an order
+
+While an order waits for payment its cart shows the order's own rows (`src/cart/open.blood`), so
+checkout writes these. Amounts are `bigint` minor units of `orders.currency`. **As charged** means:
+with tax inside in a tax-inclusive market; without tax where tax is added on top, and for a
+tax-exempt company.
+
+| `order_line` column | Type | Holds |
+|---|---|---|
+| `cart_line_id` | `text` | the cart line it came from; a line without a match is not shown |
+| `unit_amount` | `bigint` null | one unit, as charged; null when not priced |
+| `line_charge_amount` | `bigint` | the once-only charge, as charged |
+| `discount_amount` | `bigint` | taken off `unit_amount` x quantity + `line_charge_amount` |
+| `total` | `bigint` | that less the discount, **plus tax** where tax is added on top |
+| `configuration` | `jsonb` null | a `cart.types.Configuration`, amounts as charged, no private value |
+
+| `orders` column | Type | Holds |
+|---|---|---|
+| `number` | `bigint` null | |
+| `status`, `hold`, `placed_at`, `quote_id` | | it waits for payment while `pending_payment` with the other three null |
+| `express` | `boolean` | |
+| `subtotal` | `bigint` | goods as charged, before discount and before tax added on top |
+| `discount_total` | `bigint` | off the goods |
+| `shipping_total` | `bigint` | delivery as charged |
+| `tax_total` | `bigint` | all tax, inside or on top |
+| `total` | `bigint` | what is owed, tax included |
+| `total_is_partial` | `boolean` | something is still to be priced |
+| `payment_due_at` | `timestamptz` null | |
+| `discounts` | `jsonb` | array of `cart.types.Discount` |
+| `taxes` | `jsonb` | array of `cart.types.Tax` |
+| `shipping_rate` | `jsonb` null | the one `cart.types.ShippingOption` chosen |
+
+Store credit is the sum of the order's `payment.amount` with `provider = 'store_credit'`. A `jsonb`
+value that does not decode is logged as `cart_order` with the order's or line's ID and left out.
+
 ## Stock, delivery, tax and discounts in a checkout
 
 Call these inside the order's own transaction, with the order's rows locked in the order of
@@ -1173,8 +1208,9 @@ kit.Ctx.made(id)                                       // in the transaction tha
 - `kit.need_key()?` gives the SHA-256 of the key, also on a repeat, for an operation that must have
   one (422 without) and stores it.
 - What may no longer be handed to whoever holds the key is `kit.key_mismatch()`. **`carts.create`**:
-  without a holder token the key is shared by everyone using the publishable key, so a replay must
-  not return a cart that has since got a customer, an email or an address.
+  without a holder token the key is shared by everyone using the publishable key. Once the cart has
+  a customer, company, email, phone, name or address, a replay is that mismatch, except to the
+  signed-in customer it belongs to (acting for its company, if it has one) and to a secret key.
 - The same key with another path, query or body is 409 `idempotency_mismatch`. While the first
   call runs it is 409 `idempotency_in_flight` with `Retry-After`. A claim left by a crash is free
   after 60 seconds. Keys are kept 24 hours.

@@ -1,0 +1,81 @@
+/// `Cart.pricing`: what the server totals from, said so that a browser can total it again.
+namespace cart
+
+/// `serving` is the zone of the address, if one serves it. Where prices are hidden no amount and no
+/// discount is said.
+pub fn pricing_of(facts: engine.CartFacts, ladders: Map<str, Vec<cart.types.PricingTier>>, serving: Option<str>) -> cart.types.Pricing {
+    let hidden = facts.hidden
+    let lines: Vec<cart.types.PricingLine> = []
+    for l in facts.lines {
+        let ladder: Vec<cart.types.PricingTier> = []
+        if ladders.get_view_str(l.id) is .Some(found) {
+            for tier in found.to_owned() {
+                let step = tier.clone()
+                if hidden { step.unit_amount = .None }
+                ladder.push(move step)
+            }
+        }
+        lines.push(cart.types.PricingLine {
+            id: l.id.clone(),
+            groups: l.groups.clone(),
+            tax_class: l.tax_class.clone(),
+            unit_amount: if hidden { .None } else { l.unit_amount },
+            line_charge: if hidden { .None } else { l.line_charge },
+            quantity: l.quantity,
+            weight_g: l.weight_g,
+            ships: l.ships,
+            ladder,
+        })
+    }
+    let discounts: Vec<cart.types.PricingDiscount> = []
+    if !hidden {
+        for d in facts.discounts {
+            // A code nobody entered is never said.
+            if d.code is .Some(code) {
+                let entered = false
+                for typed in facts.codes {
+                    if folded(typed) == folded(code) { entered = true }
+                }
+                if !entered { continue }
+            }
+            let spent = d.usage_limit is .Some(most) && d.used >= most
+            let spent_by_shopper = d.per_customer_limit is .Some(each) && d.used_by_customer >= each
+            discounts.push(cart.types.PricingDiscount {
+                id: d.id.clone(),
+                code: d.code.clone(),
+                title: d.title.clone(),
+                kind: d.kind,
+                value: d.value,
+                currency: d.currency.clone(),
+                applies_to: d.applies_to.clone(),
+                min_subtotal: d.min_subtotal,
+                min_quantity: d.min_quantity,
+                starts_at: d.starts_at,
+                ends_at: d.ends_at,
+                combines: d.combines,
+                usable: d.active && !spent && !spent_by_shopper,
+            })
+        }
+    }
+    let rates: Vec<engine.DeliveryRate> = []
+    for zone in facts.zones {
+        if serving != .Some(zone.name.clone()) || hidden { continue }
+        for r in zone.rates {
+            if r.currency == facts.currency { rates.push(r.clone()) }
+        }
+    }
+    cart.types.Pricing {
+        tax_inclusive: facts.tax_inclusive,
+        tax_exempt: facts.tax_exempt,
+        country: facts.country.clone(),
+        destination: facts.destination.clone(),
+        tax_rules: facts.tax_rules.clone(),
+        delivery_tax_class: facts.delivery_tax_class.clone(),
+        lines,
+        discounts,
+        codes: facts.codes.clone(),
+        now: facts.now,
+        delivery_rates: rates,
+        selected_rate: facts.selected_rate.clone(),
+    }
+}

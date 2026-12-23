@@ -1,0 +1,770 @@
+/// THE view of a cart: a pure function of its facts. `carts.*`, checkout, quotes and the MCP server
+/// all answer with [[cart_view]]; nothing about totals, blockers or `ready` is worked out elsewhere.
+namespace cart
+
+/// The cart row.
+pub struct Head {
+    pub id: str,
+    pub status: cart.types.CartStatus,
+    pub version: i64,
+    pub market: str,
+    pub currency: str,
+    pub locale: str,
+    pub storefront: str,
+    pub customer_id: Option<str>,
+    pub email: Option<str>,
+    pub phone: Option<str>,
+    pub first_name: Option<str>,
+    pub last_name: Option<str>,
+    pub shipping_address: Option<cart.types.Address>,
+    pub billing_address: Option<cart.types.Address>,
+    pub po_number: Option<str>,
+    pub note: Option<str>,
+    pub marketing_consent: bool,
+    pub use_credit: bool,
+    pub shipping_rate_code: Option<str>,
+    pub expires_at: str,
+}
+
+/// Everything [[cart_view]] reads.
+pub struct Facts {
+    pub head: Head,
+    /// The market's first country: where tax is worked out until there is an address.
+    pub country: str,
+    pub tax_inclusive: bool,
+    pub market_open: bool,
+    pub currency_open: bool,
+    /// `settings.checkout.enabled` is not false.
+    pub checkout_open: bool,
+    /// The market shows this caller no amounts.
+    pub hidden: bool,
+    pub company: Option<cart.types.Company>,
+    pub lines: Vec<LineRow>,
+    pub goods: Goods,
+    pub rules: rules.RuleFacts,
+    /// The codes on the cart with where each came from, in their order.
+    pub codes: Vec<(str, cart.types.DiscountSource)>,
+    /// Name of the tax at each rate, for the rows of `taxes`.
+    pub tax_names: Map<i64, str>,
+    /// Credit the signed-in owner can spend on this cart, minor units.
+    pub credit_available: Option<i64>,
+    /// Filled by the payment code; empty until there is one.
+    pub payment_methods: Vec<cart.types.PaymentMethod>,
+    pub dispatch: Option<engine.Dispatch>,
+    /// The shop's local date and time, for `arrives`.
+    pub today: str,
+    pub time: str,
+    /// `include=pricing` was asked for.
+    pub with_pricing: bool,
+    /// The order a cart that is not open became.
+    pub order: Option<Became>,
+}
+
+/// Every blocker and warning a cart can show: code, the operation that clears it, the field, and
+/// the text. The one list; a code not here cannot be made.
+pub enum Trouble {
+    CartEmpty
+    CheckoutClosed
+    MarketClosed
+    CurrencyClosed
+    EmailMissing
+    AddressMissing
+    AddressInvalid
+    NotDeliverable
+    ShippingOptionMissing
+    TaxRateMissing
+    CompanyNotApproved
+    OrderLimit
+    SignInRequired
+    CartCompleted
+    ExpressOrder
+    TooLarge
+    Unavailable
+    LineLapsed
+    OutOfStock
+    Unpriced
+    ConfigurationInvalid
+    PriceChanged
+}
+
+pub fn every_trouble() -> Vec<Trouble> {
+    [Trouble.CartEmpty, Trouble.CheckoutClosed, Trouble.MarketClosed, Trouble.CurrencyClosed, Trouble.EmailMissing, Trouble.AddressMissing,
+        Trouble.AddressInvalid, Trouble.NotDeliverable, Trouble.ShippingOptionMissing, Trouble.TaxRateMissing,
+        Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.CartCompleted, Trouble.ExpressOrder, Trouble.TooLarge,
+        Trouble.Unavailable, Trouble.LineLapsed, Trouble.OutOfStock,
+        Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged]
+}
+
+pub struct TroubleRow {
+    pub code: str,
+    pub operation: str,
+    pub field: str,
+}
+
+priv fn row(code: str, operation: str, field: str) -> TroubleRow {
+    TroubleRow { code: code.clone(), operation: operation.clone(), field: field.clone() }
+}
+
+pub fn trouble_row(t: Trouble) -> TroubleRow {
+    match t {
+        .CheckoutClosed => row("checkout_closed", "carts.get", ""),
+        .CartEmpty => row("cart_empty", "carts.add_lines", "lines"),
+        .MarketClosed => row("market_closed", "carts.update", "market"),
+        .CurrencyClosed => row("currency_closed", "carts.update", "currency"),
+        .EmailMissing => row("email_missing", "carts.update", "email"),
+        .AddressMissing => row("shipping_address_missing", "carts.update", "shipping_address"),
+        .AddressInvalid => row("shipping_address_invalid", "carts.update", "shipping_address"),
+        .NotDeliverable => row("not_deliverable", "carts.update", "shipping_address"),
+        .ShippingOptionMissing => row("shipping_option_missing", "carts.update", "shipping_option"),
+        .TaxRateMissing => row("tax_rate_missing", "carts.update", "shipping_address"),
+        .CompanyNotApproved => row("company_not_approved", "companies.approve", ""),
+        .OrderLimit => row("order_limit", "carts.update", "currency"),
+        .SignInRequired => row("sign_in_required", "auth.sign_in", ""),
+        .CartCompleted => row("cart_completed", "carts.create", ""),
+        .ExpressOrder => row("express_order", "carts.reopen", ""),
+        .TooLarge => row("total_too_large", "carts.update_line", "quantity"),
+        .Unavailable => row("unavailable", "carts.remove_line", ""),
+        .LineLapsed => row("line_expired", "carts.remove_line", ""),
+        .OutOfStock => row("out_of_stock", "carts.update_line", "quantity"),
+        .Unpriced => row("unpriced", "carts.remove_line", ""),
+        .ConfigurationInvalid => row("configuration_invalid", "carts.update_line", "answers"),
+        .PriceChanged => row("price_changed", "carts.update", ""),
+    }
+}
+
+/// A [[Trouble]] as the reply carries it, about a line or the whole cart, in the shopper's words.
+pub fn next_of(t: Trouble, locale: str, move line_id: Option<str>) -> engine.Next {
+    let r = trouble_row(t)
+    let field: Option<str> = if r.field.len() == 0u64 { .None } else { .Some(r.field.clone()) }
+    let message: str = text.say(locale, r.code) ?? r.code.clone()
+    engine.Next { code: r.code.clone(), message, field, line_id, operation: r.operation.clone() }
+}
+
+priv fn shown(amount: Option<i64>, currency: str, locale: str) -> Option<cart.types.Money> {
+    match amount {
+        .Some(a) => .Some(kit.money(a, currency, locale)),
+        .None => .None,
+    }
+}
+
+priv fn reason_of(r: engine.DiscountRefusal) -> cart.types.DiscountReason {
+    match r {
+        .NotFound => cart.types.DiscountReason.NotFound,
+        .NotActive => cart.types.DiscountReason.NotActive,
+        .UsedUp => cart.types.DiscountReason.UsedUp,
+        .EmailNeeded => cart.types.DiscountReason.EmailNeeded,
+        .WrongCurrency => cart.types.DiscountReason.WrongCurrency,
+        .NoMatchingLines => cart.types.DiscountReason.NoMatchingLines,
+        .BelowMinimum => cart.types.DiscountReason.BelowMinimum,
+        .NotCombinable => cart.types.DiscountReason.NotCombinable,
+        .WouldCostMore => cart.types.DiscountReason.WouldCostMore,
+        .NoSaving => cart.types.DiscountReason.NoSaving,
+    }
+}
+
+priv fn destination_of(address: Option<cart.types.Address>) -> Option<engine.Destination> {
+    let .Some(a) = address else { return .None }
+    .Some(engine.Destination { country: a.country.clone(), r#region: a.r#region.clone(), postcode: a.postcode.clone() })
+}
+
+priv fn engine_facts(f: Facts) -> engine.CartFacts {
+    let lines: Vec<rules.RuleLine> = []
+    for line in f.lines {
+        let .Some(found) = f.goods.by_line.get_view_str(line.id) else { continue }
+        let good: Good = found.to_owned()
+        // A line that cannot be bought is in no total.
+        let counted = good.sellable && !good.unpriced
+        if !counted { continue }
+        lines.push(rules.RuleLine {
+            id: line.id.clone(),
+            product_id: good.product_id.clone(),
+            variant_id: line.variant_id.clone(),
+            collection_ids: good.collection_ids.clone(),
+            custom_groups: good.custom_groups.clone(),
+            tax_class: good.tax_class.clone(),
+            unit_amount: either(line.fixed_unit, good.unit),
+            line_charge: either(line.fixed_charge, good.line_charge),
+            quantity: line.quantity,
+            weight_g: good.weight_g,
+            ships: good.ships,
+        })
+    }
+    let codes: Vec<str> = []
+    for (code, _) in f.codes { codes.push(code.clone()) }
+    rules.cart_facts(f.rules.clone(), rules.RuleCart {
+        currency: f.head.currency.clone(),
+        tax_inclusive: f.tax_inclusive,
+        tax_exempt: match f.company { .Some(c) => c.tax_exempt, .None => false },
+        hidden: f.hidden,
+        country: f.country.clone(),
+        destination: destination_of(f.head.shipping_address.clone()),
+        lines,
+        codes,
+        selected_rate: f.head.shipping_rate_code.clone(),
+    })
+}
+
+/// The engine's totals. A tax class without a rate is totalled at 0 and reported, so that there
+/// are always totals to show (contract section 7). None only for sums too large to hold.
+priv fn totalled(mut facts: engine.CartFacts) -> (Option<engine.CartTotals>, bool) {
+    let missing = false
+    for _ in 0u64..3u64 {
+        try {
+            return (.Some(engine.total_cart(facts.clone())?), missing)
+        } catch {
+            engine.TaxRateMissing { country, tax_classes } => {
+                missing = true
+                for class in tax_classes {
+                    facts.tax_rules.push(engine.TaxRule { country: country.clone(), r#region: .None, tax_class: class.clone(), rate_ppm: 0 })
+                    if facts.destination is .Some(to) && to.r#region is .Some(at) {
+                        facts.tax_rules.push(engine.TaxRule { country: country.clone(), r#region: .Some(at.clone()), tax_class: class.clone(), rate_ppm: 0 })
+                    }
+                }
+            },
+            _ => return (.None, missing),
+        }
+    }
+    (.None, missing)
+}
+
+/// A code as codes compare: A to Z made small.
+pub fn folded(code: str) -> str {
+    let bytes: [u8] = code
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        out.push(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// Writes amounts for one caller: none at all where prices are hidden.
+priv struct Ink {
+    hidden: bool,
+    currency: str,
+    locale: str,
+}
+
+priv fn Ink.of(ink: Ink, amount: Option<i64>) -> Option<cart.types.Money> {
+    if ink.hidden { return .None }
+    shown(amount, ink.currency, ink.locale)
+}
+
+/// The first that is known.
+priv fn either(first: Option<i64>, second: Option<i64>) -> Option<i64> {
+    match first {
+        .Some(a) => .Some(a),
+        .None => second,
+    }
+}
+
+priv fn source_of(codes: Vec<(str, cart.types.DiscountSource)>, code: Option<str>) -> cart.types.DiscountSource {
+    let found = cart.types.DiscountSource.Automatic
+    if code is .Some(c) {
+        for (held, source) in codes {
+            if folded(held) == folded(c) { found = source }
+        }
+    }
+    found
+}
+
+/// A configuration without its amounts, for a caller who may not see them.
+pub fn unpriced_form(move c: cart.types.Configuration) -> cart.types.Configuration {
+    c.unit = .None
+    c.line_charge = .None
+    c.line_total = .None
+    let lines: Vec<cart.types.PriceLine> = []
+    for p in c.price_lines {
+        let line = p.clone()
+        line.amount = .None
+        lines.push(move line)
+    }
+    c.price_lines = move lines
+    c
+}
+
+/// The whole cart as a reply carries it.
+priv fn cheapest_delivery(move facts: engine.CartFacts, country: str, currency: str, locale: str) -> Option<cart.types.DeliveryFrom> {
+    facts.destination = .Some(engine.Destination { country: country.clone(), r#region: .None, postcode: .None })
+    facts.selected_rate = .None
+    let (totals, _) = totalled(mut facts)
+    let .Some(t) = totals else { return .None }
+    let least: Option<i64> = .None
+    for o in t.delivery_options {
+        if o.amount is .Some(a) && a < (least ?? 9223372036854775807) { least = .Some(a) }
+    }
+    let .Some(amount) = least else { return .None }
+    .Some(cart.types.DeliveryFrom { amount: .Some(kit.money(amount, currency, locale)), country: country.clone() })
+}
+
+/// The store credit a cart would spend: all of it, up to the total.
+priv fn spent_of(available: i64, total: i64) -> i64 {
+    if available < total { available } else { total }
+}
+
+/// How high the quantity can go: the lower of the line's own limit and the free stock.
+priv fn most(limit: Option<i64>, free: Option<i64>) -> Option<i64> {
+    let .Some(stock) = free else { return limit }
+    let left: i64 = if stock > 0 { stock } else { 0 }
+    match limit {
+        .Some(own) => .Some(if own < left { own } else { left }),
+        .None => .Some(left),
+    }
+}
+
+/// An amount without the tax inside it at `rate_ppm`, as the engine takes it out.
+priv fn net(amount: i64, rate_ppm: i64) -> i64 {
+    try { engine.net_of(amount, rate_ppm)? } catch { _ => amount }
+}
+
+priv fn net_each(amount: Option<i64>, rate_ppm: i64) -> Option<i64> {
+    match amount {
+        .Some(a) => .Some(net(a, rate_ppm)),
+        .None => .None,
+    }
+}
+
+/// A configuration's amounts for a buyer who is charged no tax. Price lines that added up to the
+/// unit price or the line charge still do: the rounding goes to the largest.
+priv fn net_form(move c: cart.types.Configuration, rate_ppm: i64, quantity: i64, currency: str, locale: str) -> cart.types.Configuration {
+    let unit: Option<i64> = match c.unit { .Some(m) => .Some(net(m.amount, rate_ppm)), .None => .None }
+    let charge: Option<i64> = match c.line_charge { .Some(m) => .Some(net(m.amount, rate_ppm)), .None => .None }
+    let gross_sums: Vec<i64> = [0, 0]
+    let net_sums: Vec<i64> = [0, 0]
+    let largest: Vec<Option<u64>> = [.None, .None]
+    let amounts: Vec<Option<i64>> = []
+    for i in 0u64..c.price_lines.len() {
+        let p = c.price_lines[i].clone()
+        let .Some(m) = p.amount else {
+            amounts.push(.None)
+            continue
+        }
+        let k: u64 = if p.charge is engine.Charge.Line { 1u64 } else { 0u64 }
+        let own: i64 = net(m.amount, rate_ppm)
+        amounts.push(.Some(own))
+        if p.included { continue }
+        gross_sums[k] = gross_sums[k].saturating_add(m.amount)
+        net_sums[k] = net_sums[k].saturating_add(own)
+        let bigger: bool = match largest[k] {
+            .Some(j) => (amounts[j] ?? 0) < own,
+            .None => true,
+        }
+        if bigger { largest[k] = .Some(i) }
+    }
+    let whole: Vec<(Option<cart.types.Money>, Option<i64>)> = [(c.unit.clone(), unit), (c.line_charge.clone(), charge)]
+    for k in 0u64..2u64 {
+        let (before, after) = whole[k]
+        if before is .Some(b) && after is .Some(a) && b.amount == gross_sums[k] && largest[k] is .Some(j) {
+            amounts[j] = .Some((amounts[j] ?? 0).saturating_add(a.saturating_sub(net_sums[k])))
+        }
+    }
+    let lines: Vec<cart.types.PriceLine> = []
+    for i in 0u64..c.price_lines.len() {
+        let line = c.price_lines[i].clone()
+        if amounts[i] is .Some(a) { line.amount = .Some(kit.money(a, currency, locale)) }
+        lines.push(move line)
+    }
+    c.price_lines = move lines
+    c.unit = match unit { .Some(a) => .Some(kit.money(a, currency, locale)), .None => .None }
+    c.line_charge = match charge { .Some(a) => .Some(kit.money(a, currency, locale)), .None => .None }
+    if c.line_total is .Some(_) && unit is .Some(u) {
+        c.line_total = try { .Some(kit.money(engine.line_goods(u, charge ?? 0, quantity)?, currency, locale)) } catch { _ => .None }
+    }
+    c
+}
+
+/// The whole view of a cart.
+pub fn cart_view(move f: Facts) -> cart.types.Cart {
+    let currency: str = f.head.currency.clone()
+    let locale: str = f.head.locale.clone()
+    let ink = Ink { hidden: f.hidden, currency: currency.clone(), locale: locale.clone() }
+    let facts = engine_facts(f)
+    // The rates a missing class is totalled at stay in `facts`, so the browser gets the same total.
+    let (totals, tax_missing) = totalled(mut facts)
+
+    let by_line: Map<str, engine.LineTotals> = Map.new()
+    if totals is .Some(t) {
+        for l in t.lines { by_line.insert(l.id.clone(), l.clone()) }
+    }
+
+    let blockers: Vec<engine.Next> = []
+    if f.lines.len() == 0u64 { blockers.push(next_of(.CartEmpty, locale, .None)) }
+    if !f.checkout_open { blockers.push(next_of(.CheckoutClosed, locale, .None)) }
+    if !f.market_open { blockers.push(next_of(.MarketClosed, locale, .None)) }
+    if !f.currency_open || f.rules.currency_withdrawn { blockers.push(next_of(.CurrencyClosed, locale, .None)) }
+
+    // Stock is the variant's: lines of one variant draw on the same.
+    let held: Map<str, i64> = Map.new()
+    for line in f.lines {
+        if line.variant_id is .Some(variant) && f.goods.by_line.get_view_str(line.id) is .Some(found) {
+            let good: Good = found.to_owned()
+            if good.sellable { held.insert(variant.clone(), (held.lookup_str(variant) ?? 0).saturating_add(line.quantity)) }
+        }
+    }
+    let lines: Vec<cart.types.Line> = []
+    let ships = false
+    let exempt: bool = match f.company { .Some(c) => c.tax_exempt, .None => false }
+    let taxed_country: str = match facts.destination { .Some(to) => to.country.clone(), .None => facts.country.clone() }
+    let taxed_region: Option<str> = match facts.destination { .Some(to) => to.r#region.clone(), .None => .None }
+    let on_request = false
+    let needs_confirmation = false
+    let partial = false
+    let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
+    for line in f.lines {
+        let .Some(found) = f.goods.by_line.get_view_str(line.id) else { continue }
+        let good: Good = found.to_owned()
+        let problems: Vec<engine.Next> = []
+        let id: Option<str> = .Some(line.id.clone())
+        if !good.sellable {
+            problems.push(next_of(if line.source == "custom" { Trouble.LineLapsed } else { Trouble.Unavailable }, locale, id.clone()))
+        } else if good.unpriced {
+            problems.push(next_of(.Unpriced, locale, id.clone()))
+        }
+        let of_variant: i64 = match line.variant_id {
+            .Some(variant) => held.lookup_str(variant) ?? line.quantity,
+            .None => line.quantity,
+        }
+        if good.free is .Some(free) && of_variant > free { problems.push(next_of(.OutOfStock, locale, id.clone())) }
+        if good.configuration is .Some(c) {
+            if !c.valid || !c.complete {
+                for p in c.problems {
+                    let n = p.clone()
+                    n.line_id = id.clone()
+                    n.operation = "carts.update_line"
+                    problems.push(move n)
+                }
+                if c.problems.len() == 0u64 { problems.push(next_of(.ConfigurationInvalid, locale, id.clone())) }
+            }
+            if c.status is engine.ConfigurationStatus.NeedsConfirmation { needs_confirmation = true }
+        }
+        if good.on_request { on_request = true }
+        for p in problems { blockers.push(p.clone()) }
+        if good.ships { ships = true }
+        match (longest, good.lead_days) {
+            (.Some(so_far), .Some(lead)) => longest = .Some(engine.LeadRange.new(
+                if lead.min > so_far.min { lead.min } else { so_far.min },
+                if lead.max > so_far.max { lead.max } else { so_far.max },
+            )),
+            _ => {
+                // Stock on the shelf needs no lead time; anything else without one has no date.
+                let waits: bool = match good.availability {
+                    .Some(a) => a.status is cart.types.AvailabilityStatus.Backorder || a.status is cart.types.AvailabilityStatus.MadeToOrder,
+                    .None => true,
+                }
+                if waits && good.lead_days is .None { longest = .None }
+            },
+        }
+
+        // The rate whose tax is inside the price and not charged; 0 where the price is what is charged.
+        let inside: i64 = if exempt && f.tax_inclusive {
+            try { engine.tax_rate(facts.tax_rules.view_of(), taxed_country, taxed_region, good.tax_class)? } catch { _ => 0 }
+        } else {
+            0
+        }
+        let gross_unit: Option<i64> = either(line.fixed_unit, good.unit)
+        let gross_charge: Option<i64> = either(line.fixed_charge, good.line_charge)
+        let unit: Option<i64> = net_each(gross_unit, inside)
+        let charge: Option<i64> = net_each(gross_charge, inside)
+        let total: Option<engine.LineTotals> = match by_line.get_view_str(line.id) {
+            .Some(t) => .Some(t.to_owned()),
+            .None => .None,
+        }
+        let subtotal: Option<i64> = match total { .Some(t) => t.goods, .None => .None }
+        let seen_charge: i64 = line.seen_charge ?? 0
+        let now_charge: i64 = gross_charge ?? 0
+        let hidden = f.hidden
+        let was: Option<cart.types.Was> = match (line.seen_unit, gross_unit) {
+            (.Some(seen), .Some(now)) if !hidden && (seen != now || seen_charge != now_charge) => {
+                problems.push(next_of(.PriceChanged, locale, id.clone()))
+                let before: Option<i64> = try {
+                    .Some(engine.line_goods(net(seen, inside), net(seen_charge, inside), line.quantity)?)
+                } catch {
+                    _ => .None,
+                }
+                .Some(cart.types.Was { unit: ink.of(.Some(net(seen, inside))), subtotal: ink.of(before) })
+            },
+            _ => .None,
+        }
+        if total is .None || subtotal is .None { partial = true }
+
+        let configuration: Option<cart.types.Configuration> = match good.configuration {
+            .Some(c) => .Some(if f.hidden { unpriced_form(c.clone()) } else if inside > 0 { net_form(c.clone(), inside, line.quantity, ink.currency, ink.locale) } else { c.clone() }),
+            .None => .None,
+        }
+        let product: Option<cart.types.ProductRef> = if line.source == "custom" {
+            .None
+        } else {
+            .Some(cart.types.ProductRef { handle: good.handle.clone(), title: good.product_title.clone() })
+        }
+        lines.push(cart.types.Line {
+            id: line.id.clone(),
+            sku: good.sku.clone(),
+            variant: line.variant_id.clone(),
+            product,
+            title: good.title.clone(),
+            variant_title: good.variant_title.clone(),
+            options: good.options.clone(),
+            image: good.image.clone(),
+            quantity: line.quantity,
+            unit: ink.of(unit),
+            total: ink.of(match total { .Some(t) => t.total, .None => .None }),
+            subtotal: ink.of(subtotal),
+            discount: match total {
+                .Some(t) => ink.of(if (t.discount ?? 0) > 0 { t.discount } else { .None }),
+                .None => .None,
+            },
+            compare_at: ink.of(net_each(good.compare_at, inside)),
+            was,
+            configuration,
+            availability: good.availability.clone(),
+            reference: line.reference.clone(),
+            max_quantity: most(line.max_quantity, match good.free {
+                .Some(free) => .Some(free.saturating_sub(of_variant.saturating_sub(line.quantity))),
+                .None => .None,
+            }),
+            url: good.url.clone(),
+            problems,
+        })
+    }
+
+    if f.head.email is .None { blockers.push(next_of(.EmailMissing, locale, .None)) }
+    if ships {
+        match f.head.shipping_address {
+            .None => blockers.push(next_of(.AddressMissing, locale, .None)),
+            .Some(a) => {
+                for fault in cart.address.check(cart.words.Lang.of(locale), a.clone()) {
+                    let n = next_of(.AddressInvalid, locale, .None)
+                    n.field = .Some("shipping_address.${fault.path}")
+                    n.message = fault.message.clone()
+                    blockers.push(move n)
+                }
+            },
+        }
+    }
+    if tax_missing { blockers.push(next_of(.TaxRateMissing, locale, .None)) }
+    let company_ready = match f.company {
+        .Some(c) => c.status is cart.types.CompanyStatus.Approved,
+        .None => true,
+    }
+    if !company_ready { blockers.push(next_of(.CompanyNotApproved, locale, .None)) }
+
+    let options: Vec<cart.types.ShippingOption> = []
+    let discounts: Vec<cart.types.Discount> = []
+    let taxes: Vec<cart.types.Tax> = []
+    let sums = cart.types.Totals {}
+    let tax_estimated = f.head.shipping_address is .None
+    let applied_discounts: u64 = 0u64
+    let total_minor: i64 = 0
+    if totals is .Some(t) {
+        if t.not_deliverable { blockers.push(next_of(.NotDeliverable, locale, .None)) }
+        if ships && t.delivery_options.len() > 1u64 && t.selected_rate is .None { blockers.push(next_of(.ShippingOptionMissing, locale, .None)) }
+        partial = partial || t.total_is_partial || tax_missing
+        tax_estimated = t.tax_estimated
+        total_minor = t.total
+        if !f.hidden {
+            sums = cart.types.Totals {
+                subtotal: ink.of(.Some(t.subtotal)),
+                discount: ink.of(.Some(t.discount)),
+                shipping: ink.of(.Some(t.shipping)),
+                tax: ink.of(.Some(t.tax)),
+                total: ink.of(.Some(t.total)),
+                due: ink.of(.Some(t.total)),
+            }
+        }
+        let zone: Option<str> = match facts.destination {
+            .Some(to) => try { rules.serving_zone(f.rules.zones.view_of(), to.clone())? } catch { _ => .None },
+            .None => .None,
+        }
+        for o in t.delivery_options {
+            let name = o.code.clone()
+            let description: Option<str> = .None
+            let min_days: Option<i64> = .None
+            let max_days: Option<i64> = .None
+            for text in f.rules.rates {
+                if text.code != o.code || zone != .Some(text.zone.clone()) { continue }
+                name = text.name.clone()
+                if text.description.len() > 0u64 { description = .Some(text.description.clone()) }
+                min_days = text.min_days
+                max_days = text.max_days
+            }
+            let arrives: Option<cart.types.Arrives> = match f.dispatch {
+                .Some(week) => if on_request || needs_confirmation || o.amount is .None { .None } else {
+                    match engine.arrives(week.clone(), f.today, f.time, longest, min_days, max_days) {
+                        .Some(a) => .Some(cart.types.Arrives { from: a.from.clone(), to: a.to.clone() }),
+                        .None => .None,
+                    }
+                },
+                .None => .None,
+            }
+            options.push(cart.types.ShippingOption {
+                code: o.code.clone(),
+                name,
+                description,
+                status: if o.amount is .None && !f.hidden { cart.types.ShippingStatus.OnRequest } else { cart.types.ShippingStatus.Priced },
+                amount: ink.of(o.amount),
+                min_days,
+                max_days,
+                arrives,
+                selected: o.selected,
+            })
+        }
+
+        applied_discounts = t.discounts.len()
+        let discounted: Vec<str> = []
+        for l in t.lines {
+            if (l.discount ?? 0) > 0 { discounted.push(l.id.clone()) }
+        }
+        for d in t.discounts {
+            discounts.push(cart.types.Discount {
+                code: d.code.clone(),
+                title: d.title.clone(),
+                source: source_of(f.codes, d.code),
+                applied: true,
+                amount: ink.of(.Some(d.amount)),
+                // Known only when one discount took part: the engine does not say which lines each took.
+                line_ids: if applied_discounts == 1u64 && !f.hidden { discounted.clone() } else { [] },
+            })
+        }
+        for d in t.refused {
+            let least: Option<i64> = .None
+            for known in f.rules.discounts {
+                if d.id == .Some(known.id.clone()) && d.reason is engine.DiscountRefusal.BelowMinimum { least = known.min_subtotal }
+            }
+            let kept: Option<cart.types.Kept> = match d.kept {
+                .Some(id) => {
+                    let found: Option<cart.types.Kept> = .None
+                    for a in t.discounts {
+                        if a.id == id { found = .Some(cart.types.Kept { code: a.code.clone(), title: a.title.clone(), more: ink.of(d.more) }) }
+                    }
+                    found
+                },
+                .None => .None,
+            }
+            discounts.push(cart.types.Discount {
+                code: d.code.clone(),
+                title: (d.title ?? (d.code ?? "")).clone(),
+                source: source_of(f.codes, d.code),
+                applied: false,
+                reason: .Some(reason_of(d.reason)),
+                min_subtotal: ink.of(least),
+                missing: ink.of(d.missing),
+                kept,
+            })
+        }
+
+        if !f.hidden {
+            let by_rate: Map<i64, i64> = Map.new()
+            let order: Vec<i64> = []
+            let parts: Vec<(i64, i64)> = []
+            for l in t.lines { parts.push((l.tax_rate_ppm ?? 0, l.tax ?? 0)) }
+            parts.push((t.shipping_tax_rate_ppm, t.shipping_tax))
+            for (rate, amount) in parts {
+                if amount == 0 { continue }
+                if by_rate.lookup(rate) is .None { order.push(rate) }
+                by_rate.insert(rate, (by_rate.lookup(rate) ?? 0).saturating_add(amount))
+            }
+            for rate in order {
+                let name: str = match f.tax_names.get_view(rate) {
+                    .Some(n) => n.to_owned(),
+                    .None => "Tax",
+                }
+                taxes.push(cart.types.Tax { name, rate_ppm: rate, amount: ink.of(by_rate.lookup(rate)) })
+            }
+        }
+    } else {
+        partial = true
+    }
+
+    // The amount is checked where `invoice` is chosen; paying now is always open.
+    if f.company is .Some(c) && c.order_limit is .Some(limit) && limit.currency != currency {
+        blockers.push(next_of(.OrderLimit, locale, .None))
+    }
+
+    let duties_unpaid = false
+    if facts.destination is .Some(to) {
+        let zone: Option<str> = try { rules.serving_zone(f.rules.zones.view_of(), to.clone())? } catch { _ => .None }
+        if zone is .Some(z) { duties_unpaid = f.rules.duties_unpaid.contains(z) }
+    }
+
+    let customer: Option<cart.types.CustomerRef> = match f.head.customer_id {
+        .Some(id) => .Some(cart.types.CustomerRef { id: id.clone() }),
+        .None => .None,
+    }
+    let credit: Option<cart.types.CartCredit> = match f.credit_available {
+        .Some(a) => .Some(cart.types.CartCredit {
+            available: ink.of(.Some(a)),
+            applied: if f.head.use_credit { ink.of(.Some(spent_of(a, total_minor))) } else { .None },
+        }),
+        .None => .None,
+    }
+    if f.head.use_credit && f.credit_available is .Some(a) && totals is .Some(_) && !f.hidden {
+        sums.due = ink.of(.Some(total_minor - spent_of(a, total_minor)))
+    }
+    if f.hidden { blockers.push(next_of(.SignInRequired, locale, .None)) }
+    if totals is .None { blockers.push(next_of(.TooLarge, locale, .None)) }
+    let ready = blockers.len() == 0u64
+    // Shown as "from" while there is no address, and never part of a total.
+    let delivery_from: Option<cart.types.DeliveryFrom> = if ships && f.head.shipping_address is .None && !f.hidden && f.country.len() > 0u64 {
+        cheapest_delivery(facts.clone(), f.country.clone(), ink.currency.clone(), ink.locale.clone())
+    } else {
+        .None
+    }
+    let pricing: Option<cart.types.Pricing> = if f.with_pricing {
+        let ladders: Map<str, Vec<cart.types.PricingTier>> = Map.new()
+        for line in f.lines {
+            if f.goods.by_line.get_view_str(line.id) is .Some(found) {
+                let good: Good = found.to_owned()
+                ladders.insert(line.id.clone(), good.ladder.clone())
+            }
+        }
+        let serving: Option<str> = match facts.destination {
+            .Some(to) => try { rules.serving_zone(f.rules.zones.view_of(), to.clone())? } catch { _ => .None },
+            .None => .None,
+        }
+        .Some(pricing_of(facts, ladders, serving))
+    } else {
+        .None
+    }
+    let head = f.head
+    let view = cart.types.Cart {
+        id: head.id.clone(),
+        status: head.status,
+        version: head.version,
+        market: head.market.clone(),
+        currency: head.currency.clone(),
+        locale: head.locale.clone(),
+        storefront: head.storefront.clone(),
+        customer,
+        company: f.company.clone(),
+        email: head.email.clone(),
+        phone: head.phone.clone(),
+        first_name: head.first_name.clone(),
+        last_name: head.last_name.clone(),
+        shipping_address: head.shipping_address.clone(),
+        billing_address: head.billing_address.clone(),
+        po_number: head.po_number.clone(),
+        note: head.note.clone(),
+        marketing_consent: head.marketing_consent,
+        lines,
+        totals: sums,
+        tax_included: f.tax_inclusive,
+        prices_hidden: f.hidden,
+        taxes,
+        tax_estimated,
+        tax_exempt: match f.company { .Some(c) => c.tax_exempt, .None => false },
+        total_is_partial: partial && !f.hidden && f.lines.len() > 0u64,
+        needs_confirmation: needs_confirmation || on_request,
+        duties_unpaid,
+        use_credit: head.use_credit,
+        credit,
+        discounts,
+        shipping_options: options,
+        payment_methods: f.payment_methods.clone(),
+        blockers,
+        ready,
+        expires_at: head.expires_at.clone(),
+        pricing,
+        delivery_from,
+    }
+    with_order(move view, f.order)
+}

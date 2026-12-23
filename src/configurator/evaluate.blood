@@ -64,6 +64,17 @@ priv struct SetupRow {
     attributes: str,
 }
 
+@derive(sql.Row)
+priv struct VariantSetupRow {
+    variant_id: str,
+    product_id: str,
+    configurator_id: str,
+    version_id: Option<str>,
+    doc: str,
+    limits: Option<str>,
+    attributes: str,
+}
+
 priv fn attributes_of(text: str) -> Map<str, Vec<str>> fails { sql.Error } {
     try { std.json.decode<Map<str, Vec<str>>>(text)? } catch { _ => fail sql.Error.Decode }
 }
@@ -95,6 +106,34 @@ pub fn product_setup(store: str, product_id: str, variant_id: str) -> Option<Set
 priv struct VersionRow {
     configurator_id: str,
     doc: str,
+}
+
+/// [[product_setup]] of many variants in one query, keyed by variant ID. A variant without a live
+/// setup is left out.
+pub fn product_setups(store: str, variant_ids: Vec<str>) -> Map<str, Setup> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, Setup> = Map.new()
+    if variant_ids.len() == 0u64 { return out }
+    let ids = std.json.encode(variant_ids)
+    let rows = sql"select x.id as variant_id, x.product_id, coalesce(c.id, '') as configurator_id, v.id as version_id,
+            coalesce(v.doc::text, '') as doc,
+            p.configurator_limits::text as limits, price_attributes(p.attributes, x.attributes)::text as attributes
+        from variant x
+        join product p on p.store_id = x.store_id and p.id = x.product_id
+        left join configurator c on c.store_id = p.store_id and c.id = p.configurator_id and c.archived_at is null
+        left join configurator_version v on v.store_id = c.store_id and v.configurator_id = c.id and v.version = c.live_version
+        where x.store_id = $store and x.status = 'active' and x.id in (select jsonb_array_elements_text(${ids}::jsonb))
+            and (p.configurator_id is null or v.version is not null)".query_as<VariantSetupRow>()?
+    for r in rows {
+        out.insert(r.variant_id.clone(), Setup {
+            configurator_id: r.configurator_id.clone(),
+            version_id: r.version_id.clone(),
+            doc: r.doc.clone(),
+            product_id: r.product_id.clone(),
+            limits: r.limits.clone(),
+            attributes: attributes_of(r.attributes)?,
+        })
+    }
+    out
 }
 
 /// What a sold line is checked against: the version, limits and product facts it kept, whatever has
@@ -137,12 +176,61 @@ pub struct Ready {
     pub prices: engine.PriceMap,
 }
 
+/// What several setups share: their texts in the shopper's language and the price rows of their
+/// configurators, read in a fixed number of queries however many setups there are.
+pub struct Shelf {
+    words: text.Texts,
+    product_words: text.Texts,
+    /// Empty for a caller who may not see prices.
+    sources: Map<str, price.ConfigSource>,
+}
+
+priv fn limits_of(setup: Setup) -> Option<engine.ConfiguratorLimits> {
+    match setup.limits {
+        .Some(json) => try { .Some(engine.configure.parse_limits(json)?) } catch { _ => .None },
+        .None => .Some(engine.ConfiguratorLimits.new()),
+    }
+}
+
+/// Reads for these setups.
+pub fn shelf(ctx: price.Context, setups: Vec<Setup>) -> Shelf needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = []
+    let products: Vec<str> = []
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for setup in setups {
+        if setup.configurator_id.len() > 0u64 && !seen.contains(setup.configurator_id) {
+            seen.insert(setup.configurator_id.clone())
+            ids.push(setup.configurator_id.clone())
+        }
+        let .Some(limits) = limits_of(setup) else { continue }
+        let own = limit_paths(limits)
+        if own.len() == 0u64 { continue }
+        products.push(setup.product_id.clone())
+        for path in own { paths.push(path.clone()) }
+    }
+    let store = ctx.store_id.clone()
+    let words = text.overlay(store, text.Kind.Configurator, ids, ctx.locale)?
+    let product_words = text.overlay_paths(store, text.Kind.Product, products, ctx.locale, paths)?
+    let sources: Map<str, price.ConfigSource> = if ctx.sees { price.config_rows_many(ctx, ids)? } else { Map.new() }
+    Shelf { words, product_words, sources }
+}
+
 /// `base` is the variant's own price at this quantity (`price.key_price` of `price.rows`), and
 /// `files` the content type of every file the caller may name. A stored document or limits the
 /// engine refuses is `.None`.
 pub fn ready(
     ctx: price.Context, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
 ) -> Option<Ready> needs { sql.Db } fails { sql.Error } {
+    let one: Vec<Setup> = [setup.clone()]
+    let held = shelf(ctx, one)?
+    ready_on(ctx, held, setup, base, quantity, files)?
+}
+
+/// [[ready]] from a [[Shelf]] that was read for this setup: no query.
+pub fn ready_on(
+    ctx: price.Context, held: Shelf, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
+) -> Option<Ready> fails { sql.Error } {
     // The engine refuses a written document without steps, so the unconfigured one is made here.
     let doc: Option<engine.configure.Doc> = if setup.configurator_id.len() == 0u64 {
         .Some(engine.configure.Doc { steps: [], tables: [], fees: [], sides: .None })
@@ -150,20 +238,16 @@ pub fn ready(
         try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
     }
     let .Some(doc) = doc else { return .None }
-    let limits: Option<engine.ConfiguratorLimits> = match setup.limits {
-        .Some(json) => try { .Some(engine.configure.parse_limits(json)?) } catch { _ => .None },
-        .None => .Some(engine.ConfiguratorLimits.new()),
+    let .Some(limits) = limits_of(setup) else { return .None }
+    translate(mut doc, held.words, setup.configurator_id)
+    translate_limits(mut limits, held.product_words, setup.product_id)
+    let prices: engine.PriceMap = if !ctx.sees {
+        price.hidden_map(doc)
+    } else if held.sources.get_view_str(setup.configurator_id) is .Some(source) {
+        price.priced_from(mut doc, move source.to_owned())?
+    } else {
+        engine.PriceMap.new()
     }
-    let .Some(limits) = limits else { return .None }
-    let store = ctx.store_id.clone()
-    let ids: Vec<str> = [setup.configurator_id.clone()]
-    translate(mut doc, text.overlay(store, text.Kind.Configurator, ids, ctx.locale)?, setup.configurator_id)
-    let paths = limit_paths(limits)
-    if paths.len() > 0u64 {
-        let products: Vec<str> = [setup.product_id.clone()]
-        translate_limits(mut limits, text.overlay_paths(store, text.Kind.Product, products, ctx.locale, paths)?, setup.product_id)
-    }
-    let prices = price.configurator(ctx, setup.configurator_id, mut doc)?
     let facts = engine.ProductFacts.new(ctx.currency, base)
     facts.quantity = quantity
     setup.attributes.for_each { code, values => facts.attributes.insert(code.clone(), values.clone()) }
@@ -176,10 +260,20 @@ pub fn evaluate(
     ctx: price.Context, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
     answers: std.json.Value,
 ) -> Option<Evaluated> needs { sql.Db } fails { sql.Error } {
+    let one: Vec<Setup> = [setup.clone()]
+    let held = shelf(ctx, one)?
+    evaluate_on(ctx, held, setup, base, quantity, files, answers)?
+}
+
+/// [[evaluate]] from a [[Shelf]] that was read for this setup: no query.
+pub fn evaluate_on(
+    ctx: price.Context, held: Shelf, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
+    answers: std.json.Value,
+) -> Option<Evaluated> fails { sql.Error } {
     let version_id: Option<str> = setup.version_id.clone()
     let limits: Option<str> = setup.limits.clone()
     let facts: str = std.json.encode(StoredFacts { attributes: setup.attributes.clone() })
-    let .Some(r) = ready(ctx, setup, base, quantity, files)? else { return .None }
+    let .Some(r) = ready_on(ctx, held, setup, base, quantity, files)? else { return .None }
     // Stored as checked: axis 0 as 180, minus cylinder. Hidden values stay, for the cart.
     let answers: std.json.Value = engine.configure.normalize_answers(r.doc, answers)
     let split = split_answers(r.doc, answers)
