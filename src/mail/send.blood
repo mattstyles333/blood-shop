@@ -28,7 +28,8 @@ pub struct Transport {
 @derive(Copy, std.Eq)
 pub enum Delivery {
     Sent,
-    /// The receiver will not take this message however often it is asked.
+    /// The receiver will not take this recipient however often it is asked. A fault of the shop's
+    /// own settings or of its relay is never this: it is `Failed`, and tried again.
     Refused,
     /// Try again later. It may have arrived when only the answer was lost.
     Failed,
@@ -140,12 +141,21 @@ priv fn read_reply(fd: std.os.Fd, mut poll: std.sys.Poller, deadline: u64) -> (u
     }
 }
 
-/// Sends `command` and wants a reply of the class of `class` (2 or 3). A 5xx answer to a command
-/// about this message (`final`) means it will never be taken.
+/// Whether the reply to `RCPT TO` says that this recipient will never be taken. Not so for a
+/// refusal by policy (`5.7.x`: relaying, sign-in, an unverified sender) or of the sender
+/// (`5.1.7`, `5.1.8`), which the shop can put right.
+pub fn recipient_refused(reply: str) -> bool {
+    let code: u64 = reply_code(reply) ?? 0u64
+    (code == 550u64 || code == 551u64 || code == 553u64)
+        && !reply.contains(" 5.7.") && !reply.contains(" 5.1.7") && !reply.contains(" 5.1.8")
+}
+
+/// Sends `command` and wants a reply of the class of `class` (2 or 3). `final` marks the command
+/// that names the recipient.
 priv fn say_smtp(fd: std.os.Fd, mut poll: std.sys.Poller, command: str, class: u64, final: bool, deadline: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost } {
     write_all(fd, mut poll, command, deadline)?
     let (code, text) = read_reply(fd, mut poll, deadline)?
-    if code / 100u64 != class { fail Lost { refused: final && code / 100u64 == 5u64 } }
+    if code / 100u64 != class { fail Lost { refused: final && recipient_refused(text) } }
     text
 }
 
@@ -167,9 +177,9 @@ priv fn converse(fd: std.os.Fd, mut poll: std.sys.Poller, out: Outgoing, data: s
     let me: str = if ascii_only(out.from_address) { domain_of(out.from_address) } else { "localhost.localdomain" }
     let features: str = say_smtp(fd, mut poll, "EHLO $me\r\n", 2u64, false, deadline)?
     let utf8: str = ""
-    let foreign_reply = out.reply_to is .Some(r) && !ascii_only(r)
-    if !ascii_only(out.to) || !ascii_only(out.from_address) || foreign_reply {
-        if !features.contains("SMTPUTF8") { fail Lost { refused: true } }
+    if !ascii_only(out.to) || !ascii_only(out.from_address) {
+        // Without the extension, such a recipient cannot be reached; such a sender is ours to fix.
+        if !features.contains("SMTPUTF8") { fail Lost { refused: !ascii_only(out.to) } }
         utf8 = " SMTPUTF8"
     }
     let from: str = out.from_address.clone()
@@ -179,7 +189,7 @@ priv fn converse(fd: std.os.Fd, mut poll: std.sys.Poller, out: Outgoing, data: s
     let _ = say_smtp(fd, mut poll, "DATA\r\n", 3u64, false, deadline)?
     let body: str = dotted(data)
     body.push(".\r\n")
-    let _ = say_smtp(fd, mut poll, body, 2u64, true, deadline)?
+    let _ = say_smtp(fd, mut poll, body, 2u64, false, deadline)?
     // The message is taken; what happens to the goodbye changes nothing.
     try { write_all(fd, mut poll, "QUIT\r\n", deadline)? } catch { _ => () }
 }
@@ -193,7 +203,8 @@ priv fn ascii_only(text: str) -> bool {
 }
 
 priv fn smtp(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock } {
-    if !usable_address(out.to) || !usable_address(out.from_address) { return Delivery.Refused }
+    if !usable_address(out.to) { return Delivery.Refused }
+    if !usable_address(out.from_address) { return Delivery.Failed }
     let deadline: u64 = std.sys.Clock.now() + timeout_ms * 1000000u64
     let .Some(ip) = resolve_v4(t.smtp_host) else { return Delivery.Failed }
     let date: str = std.time.format_civil(now_utc(), "%a, %d %b %Y %H:%M:%S +0000")

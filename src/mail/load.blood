@@ -49,8 +49,9 @@ pub fn shop_of(tenant: str, storefront: Option<str>, locale: str) -> Option<Shop
 
 /// What reading a subject gave.
 pub enum Loaded {
-    Ready(Facts)
-    /// No longer true, or gone: the mail is not sent.
+    /// The facts, and the address the mail goes to (empty for a preview).
+    Ready(Facts, str)
+    /// No longer true, gone, or not for this person any more: the mail is not sent.
     Stale
     /// A kind whose facts no code reads yet.
     Unknown
@@ -69,39 +70,87 @@ priv struct CreditRow {
     balance: i64,
 }
 
-/// The facts of a queued message of `kind` about `subject`.
-pub fn load_facts(store: str, kind: str, subject: str) -> Loaded needs { sql.Db } fails { sql.Error } {
-    match kind {
-        "invite" => {
+/// Who a mail of `kind` about `subject`, queued for `to`, may go to as things are now; `.None`
+/// when nobody. No catch-all: a new kind has to answer this.
+///
+/// A mail about an order or a quote goes to the address on it now, so that one corrected by staff
+/// gets no order link at the old address. Every other mail goes where it was queued, or nowhere.
+priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let found: Option<str> = match kind {
+        // The invite is open, for this address, and the company has not been turned away.
+        Kind.Invite => sql"select $to::text from company_invite i join company c on c.store_id = i.store_id and c.id = i.company_id
+            where i.store_id = $store and i.id = $subject and i.email = $to::citext and i.accepted_at is null
+                and i.revoked_at is null and i.expires_at > now() and c.status not in ('suspended', 'rejected')".scalar_opt<str>()?,
+        // The warning to the old address is never held back from a person who is still there.
+        Kind.EmailChange => sql"select $to::text from customer where store_id = $store and id = $subject and status <> 'deleted'".scalar_opt<str>()?,
+        Kind.OrderPlaced | Kind.OrderPaid | Kind.AnswerNeeded =>
+            sql"select email::text from orders where store_id = $store and id = $subject and email <> ''".scalar_opt<str>()?,
+        Kind.Shipped => sql"select o.email::text from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+            where s.store_id = $store and s.id = $subject and o.email <> ''".scalar_opt<str>()?,
+        Kind.Refunded => sql"select o.email::text from refund r join orders o on o.store_id = r.store_id and o.id = r.order_id
+            where r.store_id = $store and r.id = $subject and o.email <> ''".scalar_opt<str>()?,
+        Kind.QuoteOffered => sql"select email::text from quote where store_id = $store and id = $subject and email <> ''".scalar_opt<str>()?,
+        // An active customer with this address still administers the company, which is approved.
+        Kind.CompanyApproved => sql"select $to::text where exists (select 1 from company c
+            join company_member m on m.store_id = c.store_id and m.company_id = c.id and m.role = 'admin'
+            join customer u on u.store_id = m.store_id and u.id = m.customer_id and u.status = 'active'
+            where c.store_id = $store and c.id = $subject and c.status = 'approved' and u.email = $to::citext)".scalar_opt<str>()?,
+        Kind.CreditIssued => sql"select $to::text from credit_entry e
+            join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+            join customer c on c.store_id = a.store_id and c.id = a.customer_id
+            where e.store_id = $store and e.id = $subject and c.status = 'active' and c.email = $to::citext".scalar_opt<str>()?,
+    }
+    found
+}
+
+/// The facts of a queued message of `kind` about `subject`, as they are now for `to`, the address
+/// it was queued for. `to` is `.None` for a preview, which has no recipient to check.
+pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let .Some(named) = kind_named(kind) else { return Loaded.Unknown }
+    let address: str = match to {
+        .Some(t) => match recipient(store, named.clone(), subject, t)? {
+            .Some(a) => a.clone(),
+            .None => return Loaded.Stale,
+        },
+        .None => "",
+    }
+    match named {
+        Kind.Invite => {
             let row = sql"select c.name as company, to_char(i.expires_at at time zone coalesce(s.settings->>'timezone', 'UTC'), 'YYYY-MM-DD') as expires
                 from company_invite i join company c on c.store_id = i.store_id and c.id = i.company_id join store s on s.id = i.store_id
                 where i.store_id = $store and i.id = $subject and i.accepted_at is null and i.revoked_at is null and i.expires_at > now()".query_opt<InviteRow>()?
             match row {
-                .Some(r) => Loaded.Ready(Facts.Invite { company: r.company.clone(), expires_at: r.expires.clone() }),
+                .Some(r) => Loaded.Ready(Facts.Invite { company: r.company.clone(), expires_at: r.expires.clone() }, address),
                 .None => Loaded.Stale,
             }
         },
-        "email_change" => {
-            let active = sql"select exists (select 1 from customer where store_id = $store and id = $subject and status = 'active')".scalar<bool>()?
-            if active { Loaded.Ready(Facts.EmailChange) } else { Loaded.Stale }
+        Kind.EmailChange => {
+            // Once the account has another address, the change has happened.
+            let changed = if address == "" { false } else {
+                sql"select email is distinct from $address::citext from customer where store_id = $store and id = $subject".scalar_opt<bool>()? ?? false
+            }
+            let known = sql"select exists (select 1 from customer where store_id = $store and id = $subject and status <> 'deleted')".scalar<bool>()?
+            if known { Loaded.Ready(Facts.EmailChange { changed }, address) } else { Loaded.Stale }
         },
-        "company_approved" => {
+        Kind.CompanyApproved => {
             let name = sql"select name from company where store_id = $store and id = $subject and status = 'approved'".scalar_opt<str>()?
             match name {
-                .Some(company) => Loaded.Ready(Facts.CompanyApproved { company }),
+                .Some(company) => Loaded.Ready(Facts.CompanyApproved { company }, address),
                 .None => Loaded.Stale,
             }
         },
-        "credit_issued" => {
+        Kind.CreditIssued => {
+            // Credit that is all used by now is no news.
             let row = sql"select a.currency, e.amount, a.balance from credit_entry e
                 join credit_account a on a.store_id = e.store_id and a.id = e.account_id
                 join customer c on c.store_id = a.store_id and c.id = a.customer_id and c.status = 'active'
-                where e.store_id = $store and e.id = $subject and e.kind = 'issue'".query_opt<CreditRow>()?
+                where e.store_id = $store and e.id = $subject and e.kind = 'issue' and a.balance > 0".query_opt<CreditRow>()?
             match row {
-                .Some(r) => Loaded.Ready(Facts.CreditIssued { currency: r.currency.clone(), amount: r.amount, balance: r.balance }),
+                .Some(r) => Loaded.Ready(Facts.CreditIssued { currency: r.currency.clone(), amount: r.amount, balance: r.balance }, address),
                 .None => Loaded.Stale,
             }
         },
-        _ => Loaded.Unknown,
+        // Nothing reads these yet. Whatever does gets its address from `recipient` above.
+        Kind.OrderPlaced | Kind.OrderPaid | Kind.AnswerNeeded | Kind.Shipped | Kind.Refunded | Kind.QuoteOffered => Loaded.Unknown,
     }
 }

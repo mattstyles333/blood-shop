@@ -323,12 +323,15 @@ server speaks plain SMTP, so it must be on a private network you control.
 
 The server looks up `SMTP_HOST` outside the 5 s limit of a sign-in mail: Blood's lookup takes no
 deadline, so the system resolver's applies (by default 5 s, two attempts for each name server).
-For `relay`, Docker answers the name itself.
+For `relay`, Docker answers the name itself. With `WORKERS=1` a sign-in mail waiting for a name
+server that is down makes the whole server wait.
 
 A sign-in mail is sent during the request, with 5 seconds for the receiver; at most half of
 `WORKERS` wait at once and further requests are told to try again. It is never stored or retried:
 the person asks again. All other mail waits in an outbox and is retried with growing pauses for
-three days, then `failed`: `GET /v1/admin/messages?status=failed`. A mail whose receiver took it
+three days, then `failed`: `GET /v1/admin/messages?status=failed`. Only a receiver that refuses
+the recipient makes a mail `failed` at once; a fault of your settings or relay is retried, and
+shows as `queued` with attempts above 0. A mail whose receiver took it
 but whose answer was lost goes twice, with the same `Message-ID`. A mail that is no longer true
 when its turn comes (a withdrawn invite) is `skipped`.
 

@@ -129,7 +129,8 @@ priv fn picture_address(shop: Shop, given: str) -> Option<str> {
     .Some(given.clone())
 }
 
-priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, items: Vec<Item>, priced: bool, most: u64) {
+/// `more` names the text for the lines that did not fit, which says where to see them.
+priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, items: Vec<Item>, priced: bool, most: u64, more: str) {
     let shown: u64 = std.num.min(items.len(), most)
     let pictured = false
     for i in 0u64..shown {
@@ -155,7 +156,9 @@ priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, item
         parts.push(Part.Goods(clean(item.title, 200u64), label, amount, picture))
     }
     if items.len() > shown {
-        parts.push(Part.Para(say(locale, "more_lines", [("n", "${items.len() - shown}")])))
+        let left: u64 = items.len() - shown
+        let form: str = if left == 1u64 { "one" } else { "other" }
+        parts.push(Part.Para(say(locale, "$more.$form", [("n", "$left")])))
     }
 }
 
@@ -163,7 +166,7 @@ priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, item
 priv fn listed(mut parts: Vec<Part>, shop: Shop, locale: str, key: str, currency: str, items: Vec<Item>, priced: bool, most: u64) {
     if items.len() == 0u64 { return }
     parts.push(Part.Heading(say(locale, key, [])))
-    goods(mut parts, shop, locale, currency, items, priced, most)
+    goods(mut parts, shop, locale, currency, items, priced, most, "more_lines")
 }
 
 priv fn sum(mut parts: Vec<Part>, locale: str, key: str, amount: Option<i64>, currency: str, strong: bool) {
@@ -188,7 +191,7 @@ priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums) 
 }
 
 priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderFacts, most: u64) {
-    goods(mut parts, shop, locale, order.currency, order.items, true, most)
+    goods(mut parts, shop, locale, order.currency, order.items, true, most, "more_lines")
     sum_parts(mut parts, locale, order.currency, order.sums)
     if order.credit_used is .Some(c) && c > 0 { sum(mut parts, locale, "credit_used", .Some(0 - c), order.currency, false) }
     if order.paid is .Some(p) && p > 0 { sum(mut parts, locale, "paid", .Some(p), order.currency, false) }
@@ -288,7 +291,12 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             parts.push(Part.Para(say(locale, "change_email.expires", [])))
             (say(locale, "change_email.subject", at_shop), parts, say(locale, "change_email.why", at_shop))
         },
-        Facts.EmailChange => {
+        Facts.EmailChange { changed } => if changed {
+            // The old address opens the account no longer: no button.
+            parts.push(Part.Title(say(locale, "email_changed.title", [])))
+            parts.push(Part.Para(say(locale, "email_changed.intro", [])))
+            (say(locale, "email_changed.subject", at_shop), parts, say(locale, "email_changed.why", at_shop))
+        } else {
             parts.push(Part.Title(say(locale, "email_change.title", [])))
             parts.push(Part.Para(say(locale, "email_change.intro", [])))
             parts.push(Part.Para(say(locale, "email_change.next", [])))
@@ -348,7 +356,7 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
             parts.push(Part.Title(say(locale, "shipped.title", [])))
             parts.push(Part.Para(say(locale, "shipped.intro", values)))
-            goods(mut parts, shop, locale, "", items, false, most)
+            goods(mut parts, shop, locale, "", items, false, most, "more_lines")
             parts.push(Part.Gap)
             if carrier is .Some(c) { parts.push(Part.Sum(say(locale, "shipped.carrier", []), clean(c, 100u64), false)) }
             if tracking_number is .Some(n) { parts.push(Part.Sum(say(locale, "shipped.tracking", []), clean(n, 100u64), false)) }
@@ -368,7 +376,7 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
             parts.push(Part.Title(say(locale, "quote_offered.title", [])))
             parts.push(Part.Para(say(locale, "quote_offered.intro", values)))
-            goods(mut parts, shop, locale, currency, items, true, most)
+            goods(mut parts, shop, locale, currency, items, true, most, "more_quote_lines")
             sum_parts(mut parts, locale, currency, sums)
             if expires_at is .Some(at) { parts.push(Part.Para(say(locale, "quote_offered.until", [("date", day(locale, at))]))) }
             button(mut parts, say(locale, "quote_button", []), address(shop, page))
@@ -535,6 +543,8 @@ priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: st
         "<span class=\"ink\" style=\"font-size:20px;font-weight:bold;color:$ink\">$name</span>"
     }
     row(mut out, "padding-top:24px", brand)
+    let greeting: str = escaped(say(locale, "greeting", []))
+    row(mut out, "padding-top:20px", "<p class=\"ink\" style=\"margin:0;font-size:16px;color:$ink\">$greeting</p>")
     for part in parts {
         match part {
             Part.Title(t) => {
