@@ -351,6 +351,16 @@ priv struct Seen {
     live: bool,
 }
 
+/// `orders.get`: a shopper's read of an order with a live payment asks the provider first, as
+/// `payments.get` does, so an order page that polls the order sees the money arrive.
+pub fn look_at_order(id: str) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let order = read_order(id)?
+    let .Some(payment) = order.payment else { return order }
+    if payment.poll_after_ms is .None { return order }
+    let _ = look_at_payment(payment.id.clone())?
+    read_order(id)?
+}
+
 /// `payments.get`: the provider is asked about a live payment, then the row is answered.
 pub fn look_at_payment(id: str) -> cart.types.Payment needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
@@ -380,7 +390,8 @@ pub fn look_at_payment(id: str) -> cart.types.Payment needs { sql.Db, sql.pg.Pg,
                 'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
                     'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end,
                 'action', case when p.status in ('created', 'requires_action', 'authorised')
-                    then coalesce(p.action, jsonb_build_object('kind', 'poll')) else jsonb_build_object('kind', 'none') end)::text
+                    then coalesce(p.action, jsonb_build_object('kind', 'poll')) else jsonb_build_object('kind', 'none') end,
+                'poll_after_ms', case when p.status in ('created', 'requires_action', 'authorised') then 3000 end)::text
             from payment p where p.store_id = $store and p.id = $id".scalar<str>()?
         match (try std.json.decode<cart.types.Payment>(row)) {
             .Ok(payment) => payment,

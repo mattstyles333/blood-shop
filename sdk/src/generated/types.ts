@@ -5492,6 +5492,11 @@ export interface Payment {
   method: PaymentCode | null;
   error_code: PaymentError | null;
   action: PaymentAction | null;
+  /**
+   * While the payment is not settled: read it, or its order, again after this many
+   * milliseconds. Null: nothing to wait for.
+   */
+  poll_after_ms: number | null;
 }
 
 /** The order view (contract section 19). */
