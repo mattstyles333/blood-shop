@@ -1,0 +1,113 @@
+/// Running an operation from inside the server, without HTTP: the import and MCP. `src/app/inside.blood`
+/// provides it; `docs/kit.md` has the rules.
+namespace kit
+
+/// One path or query parameter, as text, not encoded.
+pub struct Arg {
+    pub name: str,
+    pub value: str,
+}
+
+/// What would have come over HTTP, less the caller and the store: whoever provides `Operations`
+/// fixes those.
+pub struct Call {
+    /// The OpenAPI operation ID, `products.put`.
+    pub operation: str,
+    pub params: Vec<Arg> = [],
+    pub query: Vec<Arg> = [],
+    pub body: Vec<u8> = [],
+    pub idempotency_key: Option<str> = .None,
+    pub cart_token: str = "",
+    pub order_token: str = "",
+    pub quote_token: str = "",
+    pub customer_token: str = "",
+}
+
+/// Where the call stands. `Own` opens and ends its own transaction, as over HTTP, and the caller
+/// has none open. `Inside` runs under a savepoint of the caller's transaction: rolled back unless
+/// the answer is below 400, and the caller commits or rolls back.
+pub enum Txn {
+    Own,
+    Inside { tx: u64 },
+}
+
+pub struct Reply {
+    pub status: u16,
+    /// The JSON reply or problem body.
+    pub body: str,
+    /// Only with `Inside`: the database gave up on a deadlock or serialisation failure, so the
+    /// caller rolls back and runs its whole transaction again.
+    pub retry: bool,
+}
+
+@derive(std.Eq)
+pub enum Audience {
+    Admin,
+    /// Takes a cart, order, quote or customer token, or is about the signed-in person.
+    Shopper,
+    Storefront,
+}
+
+pub struct Operation {
+    pub id: str,
+    /// `GET`, `PUT`, ..
+    pub method: str,
+    /// The route pattern, `/v1/admin/products/{handle}`.
+    pub path: str,
+    /// The path's parameter names, in order.
+    pub params: Vec<str>,
+    pub summary: str,
+    pub reads_only: bool,
+    /// The scope a secret key needs: `read`, `write`, `private`; empty when none.
+    pub scope: str,
+    pub audience: Audience,
+    pub own_tx: bool,
+    /// The parameters' shapes, the ones `/openapi.json` is made from.
+    pub doc: kit.OpDoc,
+}
+
+pub service Operations {
+    fn run(call: kit.Call, txn: kit.Txn) -> kit.Reply
+    fn list() -> Vec<kit.Operation>
+}
+
+/// The operations whose handler asks for `private` itself.
+const PRIVATE: [str; 2] = ["files.get", "orders.private_answers"]
+
+pub fn asked_scope(operation: str, path: str, reads: bool) -> str {
+    for name in PRIVATE {
+        if name == operation { return "private" }
+    }
+    if kit.admin_path(path) { kit.admin_scope(reads) } else { "" }
+}
+
+/// The names between braces in a route pattern.
+pub fn path_params(pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in pattern.split("/") {
+        let bytes: [u8] = part
+        if bytes.len > 2u64 && bytes[0u64] == '{' && bytes[bytes.len - 1u64] == '}' {
+            out.push(std.bytes.to_str(bytes[1u64..bytes.len - 1u64]) ?? "")
+        }
+    }
+    out
+}
+
+/// Percent-encodes all but the unreserved characters, so a value stays in its segment.
+pub fn url_encoded(value: str) -> str {
+    let digits: [u8] = "0123456789ABCDEF"
+    let out: Vec<u8> = []
+    let bytes: [u8] = value
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~'
+        if plain {
+            out.push(c)
+        } else {
+            out.push('%')
+            out.push(digits[(c >> 4u8).to_u64()])
+            out.push(digits[(c & 15u8).to_u64()])
+        }
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}

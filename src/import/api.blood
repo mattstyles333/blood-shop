@@ -1,0 +1,81 @@
+/// The import domain: a file of admin `PUT`s, run by a job (docs/kit.md, "Running an operation
+/// from inside").
+namespace imports
+
+/// Imports.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Imports")
+pub service Api {
+    /// Takes a file of up to 50 MB, one `{"put":"products","key":"..","body":{..}}` a line, and
+    /// runs each line as that resource's own `PUT`, in any order. Poll the answer's import.
+    /// Refuses: conflict, invalid_input, payload_too_large, unavailable.
+    /// - `dry_run`: run every line and take it back: nothing is written.
+    /// - `wait`: hold the answer until the import ends or these seconds (1 to 20) are over.
+    @http.post(path: "/imports", max_body: 52428800, status: 202)
+    @http.request(req)
+    @http.query_params(dry_run: "dry_run", wait: "wait")
+    @http.raw_body(body)
+    fn imports_create(req: http.Request, dry_run: Option<bool>, wait: Option<u64>, body: [u8]) -> Import fails { http.Answered }
+
+    /// The store's imports, newest first.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/imports")
+    fn imports_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Import> fails { http.Answered }
+
+    /// One import and its counts.
+    /// - `id`: the import's ID.
+    @http.get(path: "/imports/{id}")
+    fn imports_get(id: str) -> Import fails { http.Answered }
+
+    /// What each line that has run came to, by line. Kept for 30 days.
+    /// - `id`: the import's ID.
+    /// - `status`: only `written`, `unchanged` or `failed`.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/imports/{id}/results")
+    fn imports_results(id: str, status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ImportResult> fails { http.Answered }
+
+    /// Stops an import; what is written stays. One that has ended is answered as it is.
+    /// - `id`: the import's ID.
+    @http.post(path: "/imports/{id}/cancel")
+    fn imports_cancel(id: str) -> Import fails { http.Answered }
+}
+
+/// An import.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct Import {
+    @kit.Shape(example: "imp_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub id: str,
+    /// `waiting`, `running`, `done` or `cancelled`.
+    @kit.Shape(example: "done")
+    pub status: str,
+    pub dry_run: bool,
+    /// Lines of the file, empty ones left out.
+    pub rows: i64,
+    pub written: i64,
+    /// Lines the store already held, and lines a later one replaces.
+    pub unchanged: i64,
+    pub failed: i64,
+    /// Why it stopped by itself.
+    pub reason: Option<str>,
+    @kit.Shape(example: "2026-12-23T10:00:00Z", format: "date-time")
+    pub created_at: str,
+    @kit.Shape(example: "2026-12-23T10:00:05Z", format: "date-time")
+    pub finished_at: Option<str>,
+}
+
+/// What one line came to.
+@derive(std.Json, kit.Shape)
+pub struct ImportResult {
+    /// The line's number in the file, from 1.
+    pub line: i64,
+    pub resource: str,
+    pub key: str,
+    /// `written`, `unchanged` or `failed`.
+    pub status: str,
+    /// The problem body the line's own `PUT` answered.
+    pub problem: Option<kit.Json>,
+    /// The failed line this one needs, when that is why it failed.
+    pub needs_line: Option<i64>,
+}

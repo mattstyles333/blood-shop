@@ -1,0 +1,265 @@
+/// The job: takes an import and runs its lines, each as its resource's own `PUT`, in a
+/// transaction of its own.
+namespace imports
+
+/// The lines of one turn: then other stores' imports get theirs.
+priv const TURN_LINES: u64 = 50u64
+
+/// A line that was begun this often without a result took the server down.
+priv const MAX_STARTS: i64 = 3
+
+/// The store's API as the import sees it.
+pub struct Table {
+    pub operations: Vec<kit.Operation>,
+}
+
+priv struct Put {
+    id: str,
+    params: Vec<str>,
+    /// The `GET` of the same path, to see whether a line changes anything; empty when none.
+    get: str,
+}
+
+priv fn put_of(table: Table, resource: str) -> Option<Put> {
+    for op in table.operations {
+        if op.method != "PUT" || op.audience != kit.Audience.Admin || !puts(op.path, resource) { continue }
+        let get: str = ""
+        for other in table.operations {
+            if other.method == "GET" && other.path == op.path { get = other.id.clone() }
+        }
+        return .Some(Put { id: op.id.clone(), params: op.params.clone(), get })
+    }
+    .None
+}
+
+/// What became of a line.
+priv struct Outcome {
+    status: str,
+    problem: str,
+    again: bool,
+    /// Why the whole import must stop.
+    stop: str,
+    /// The database could not do it now: the line stays.
+    later: bool,
+    /// The database gave up on a deadlock: the transaction is run again.
+    busy: bool,
+}
+
+priv fn outcome(status: str, problem: str) -> Outcome {
+    Outcome { status: status.clone(), problem: problem.clone(), again: false, stop: "", later: false, busy: false }
+}
+
+priv fn refused(why: str) -> Outcome {
+    outcome("failed", "{\"code\":\"invalid_input\",\"detail\":${std.json.encode(why)}}")
+}
+
+priv fn of_reply(reply: kit.Reply) -> Outcome {
+    let o = outcome("failed", reply.body)
+    o.busy = reply.retry
+    o.later = reply.status == 503u16 || reply.status == 429u16
+    if reply.status == 401u16 { o.stop = "The key this import was started with is revoked, or the store is closed." }
+    o.again = reply.status == 404u16 || reply.status == 409u16 || reply.status == 422u16
+    o
+}
+
+priv fn call(operation: str, row: Row, params: Vec<str>, move query: Vec<kit.Arg>, move body: Vec<u8>) -> kit.Call {
+    kit.Call { operation: operation.clone(), params: params_of(params, row.key, row.locale), query, body }
+}
+
+priv fn storefront_query(row: Row) -> Vec<kit.Arg> {
+    let out: Vec<kit.Arg> = []
+    if row.storefront.len() > 0u64 { out.push(kit.Arg { name: "storefront", value: row.storefront.clone() }) }
+    out
+}
+
+/// What the resource reads as now, every page of a list; nothing when it cannot be read.
+priv fn seen(put: Put, row: Row, tx: u64) -> Option<str> needs { kit.Operations } {
+    if put.get.len() == 0u64 { return .None }
+    let all: str = ""
+    let cursor: str = ""
+    loop {
+        let query = storefront_query(row)
+        if cursor.len() > 0u64 { query.push(kit.Arg { name: "cursor", value: cursor.clone() }) }
+        query.push(kit.Arg { name: "limit", value: "100" })
+        let reply = kit.Operations.run(call(put.get, row, put.params, query, []), kit.Txn.Inside { tx })
+        if reply.status == 404u16 { return .Some("") }
+        if reply.status != 200u16 { return .None }
+        let (part, next) = page_of(reply.body)
+        all.push(part)
+        if next.len() == 0u64 { return .Some(all) }
+        cursor = next
+    }
+}
+
+/// Runs one line under `tx`; a line that changes nothing is taken back.
+priv fn run_line(table: Table, row: Row, tx: u64) -> Outcome needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(put) = put_of(table, row.resource) else {
+        return refused("No admin PUT is named `${row.resource}`.")
+    }
+    provide { sql.InTx(tx) } { mark_line()? }
+    let before: Option<str> = seen(put, row, tx)
+    let bytes: [u8] = row.body
+    let reply = kit.Operations.run(call(put.id, row, put.params, storefront_query(row), bytes.to_vec()), kit.Txn.Inside { tx })
+    if reply.status >= 400u16 {
+        if !reply.retry { provide { sql.InTx(tx) } { undo_line()? } }
+        return of_reply(reply)
+    }
+    let same: bool = match before {
+        .Some(was) => match seen(put, row, tx) {
+            .Some(now) => was.len() > 0u64 && comparable(was) == comparable(now),
+            .None => false,
+        },
+        .None => false,
+    }
+    provide { sql.InTx(tx) } {
+        if same { undo_line()? } else { keep_line()? }
+    }
+    outcome(if same { "unchanged" } else { "written" }, "")
+}
+
+/// One line in the transaction `tx`: picks it, runs it, records it. False when none is left.
+priv fn step(table: Table, job: Job, tx: u64) -> (bool, Outcome) needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let found: Option<Row> = provide { sql.InTx(tx) } { next_row(job.id)? }
+    let .Some(row) = found else {
+        let back = provide { sql.InTx(tx) } { next_pass(job.id)? }
+        return (back > 0u64, outcome("", ""))
+    }
+    let out: Outcome = if row.starts > MAX_STARTS && !job.dry_run {
+        refused("The server stopped each time it ran this line.")
+    } else {
+        run_line(table, row, tx)?
+    }
+    if !out.busy && !out.later && out.stop.len() == 0u64 {
+        provide { sql.InTx(tx) } { settle_row(job.id, row.line, out.status, out.problem, out.again)? }
+    }
+    (true, move out)
+}
+
+/// Ends the import in one transaction with its event.
+priv fn finish(job: Job, reason: str) needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    provide { sql.InTx(tx) } {
+        name_needs(job.id)?
+        if close(job.id, reason)? { announce(job)? }
+    }
+    sql.Db.commit(tx)?
+    done = true
+}
+
+priv fn announce(job: Job) needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
+    let .Some(import) = find(job.store_id, job.id)? else { return }
+    let data = "{\"status\":${std.json.encode(import.status)},\"dry_run\":${import.dry_run},\"rows\":${import.rows},\"written\":${import.written},\"unchanged\":${import.unchanged},\"failed\":${import.failed}}"
+    if import.dry_run { return }
+    let who = kit.Caller { store_id: .Some(job.store_id.clone()) }
+    provide { kit.Request(who, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } {
+        kit.emit("import.finished", "import", job.id, kit.json(data))?
+    }
+}
+
+/// The lines of one turn, each committed by itself.
+priv fn real_turn(table: Table, job: Job, runner: str, stopping: || -> bool from { stopping }) -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio, kit.Operations } fails { sql.Error } {
+    let did: u64 = 0u64
+    let busy: u64 = 0u64
+    while did < TURN_LINES && !stopping() {
+        // Renews the claim and sees a cancel.
+        let .Some(held) = claim(runner)? else { return did }
+        if held.id != job.id { return did }
+        if held.status == "cancelled" {
+            finish(job, "")?
+            return did + 1u64
+        }
+        let .Some(row) = next_row(job.id)? else {
+            if next_pass(job.id)? == 0u64 {
+                finish(job, "")?
+                return did + 1u64
+            }
+            continue
+        }
+        // Counted first and by itself, so that a line that takes the server down is known.
+        count_start(job.id, row.line, 1)?
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        let done = false
+        defer {
+            if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        let mine: bool = provide { sql.InTx(tx) } { lock_import(job.id)? }
+        if !mine { return did }
+        let (_, out) = step(table, job, tx)?
+        if out.busy && busy < 3u64 {
+            busy += 1u64
+            count_start(job.id, row.line, -1)?
+            continue
+        }
+        if out.later || out.busy || out.stop.len() > 0u64 {
+            sql.Db.rollback(tx)?
+            done = true
+            count_start(job.id, row.line, -1)?
+            if out.stop.len() > 0u64 { finish(job, out.stop)? }
+            return 0u64
+        }
+        sql.Db.commit(tx)?
+        done = true
+        busy = 0u64
+        did += 1u64
+    }
+    did
+}
+
+/// A dry run: every line in one transaction, so that each sees what the ones before would have
+/// made, then all of it rolled back. Only the lines' results are kept.
+priv fn dry_run(table: Table, job: Job, stopping: || -> bool from { stopping }) -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio, kit.Operations } fails { sql.Error } {
+    if job.status == "cancelled" {
+        finish(job, "")?
+        return 1u64
+    }
+    if job.starts >= MAX_STARTS {
+        finish(job, "The server stopped each time it ran this dry run.")?
+        return 1u64
+    }
+    count_dry_start(job.id)?
+    let results: str = ""
+    let stop: str = ""
+    {
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        defer { let _ = (try sql.Db.rollback(tx)).ok() }
+        let mine: bool = provide { sql.InTx(tx) } {
+            statements_without_time_limit()?
+            lock_import(job.id)?
+        }
+        if !mine { return 0u64 }
+        let lines: u64 = 0u64
+        loop {
+            if stopping() { return 0u64 }
+            // Read outside the run's own rows, which nobody else sees.
+            if lines % TURN_LINES == 0u64 && !(provide { sql.InTx(tx) } { still_running(job.id)? }) { break }
+            let (more, out) = step(table, job, tx)?
+            if out.later || out.busy { return 0u64 }
+            if out.stop.len() > 0u64 {
+                stop = out.stop.clone()
+                break
+            }
+            if !more { break }
+            lines += 1u64
+        }
+        provide { sql.InTx(tx) } {
+            name_needs(job.id)?
+            results = dry_results(job.id)?
+        }
+    }
+    keep_dry_results(job.id, results)?
+    finish(job, stop)?
+    1u64
+}
+
+/// One turn of the runner: an import of one store, some of its lines. Returns how much it did.
+pub fn turn(table: Table, job: Job, runner: str, stopping: || -> bool from { stopping }) -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio, kit.Operations } fails { sql.Error } {
+    if job.dry_run {
+        dry_run(table, job) { => stopping() }?
+    } else {
+        real_turn(table, job, runner) { => stopping() }?
+    }
+}

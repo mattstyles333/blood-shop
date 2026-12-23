@@ -1,0 +1,164 @@
+/// Runs the import operations, and adds them to the server.
+namespace imports
+
+/// How many lines go into one `insert`, and about how many bytes.
+priv const BATCH_LINES: u64 = 500u64
+priv const BATCH_BYTES: u64 = 1048576u64
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, std.sys.Clock } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, std.sys.Clock } {
+    // Waiting for the runner happens outside the transaction that made the import.
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, ["imports_create"]) { mut at => answer(mut at) }
+}
+
+priv struct Upload {
+    store: str,
+    key: str,
+    dry_run: bool,
+}
+
+priv fn row_json(line: Line) -> str {
+    let problem: str = if line.fault.len() == 0u64 {
+        ""
+    } else {
+        "{\"code\":\"invalid_input\",\"detail\":${std.json.encode(line.fault)}}"
+    }
+    "{\"line\":${line.number},\"resource\":${std.json.encode(line.resource)},\"key\":${std.json.encode(line.key)},\"storefront\":${std.json.encode(line.storefront)},\"locale\":${std.json.encode(line.locale)},\"body\":${std.json.encode(line.body)},\"rank\":${rank(line.resource)},\"problem\":${std.json.encode(problem)}}"
+}
+
+/// The file into rows, a batch at a time.
+priv fn keep(upload: Upload, body: [u8]) -> str needs { sql.Db } fails { sql.Error } {
+    let id = insert_import(upload.store, upload.key, upload.dry_run)?
+    let at = first_line(body)
+    let number: i64 = 0
+    let kept: i64 = 0
+    let batch: str = "["
+    let held: u64 = 0u64
+    while at < body.len {
+        let (end, next) = next_line(body, at)
+        number += 1
+        if read_line(number, body[at..end]) is .Some(line) {
+            if held > 0u64 { batch.push(",") }
+            batch.push(row_json(line))
+            held += 1u64
+            kept += 1
+        }
+        at = next
+        if held >= BATCH_LINES || batch.len() >= BATCH_BYTES {
+            batch.push("]")
+            insert_rows(upload.store, id, batch)?
+            batch = "["
+            held = 0u64
+        }
+    }
+    if held > 0u64 {
+        batch.push("]")
+        insert_rows(upload.store, id, batch)?
+    }
+    supersede(id)?
+    count_lines(id, kept)?
+    id
+}
+
+priv fn need_import(store: str, id: str) -> Import needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { find(store, id)? } catch { e => fail kit.db_error(e) }
+    let .Some(import) = found else { fail kit.not_found() }
+    import
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, std.sys.Clock } {
+    fn imports_create(req: http.Request, dry_run: Option<bool>, wait: Option<u64>, body: [u8]) -> Import fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let token: str = kit.bearer(req.header("authorization") ?? "") ?? ""
+        let made: str = if kit.replay() is .Some(done) {
+            done.clone()
+        } else {
+            let found = try { key_id(store, token)? } catch { e => fail kit.db_error(e) }
+            let .Some(key) = found else { fail kit.refuse("invalid_key", "Send Authorization: Bearer with a secret key of this store.") }
+            let upload = Upload { store: store.clone(), key, dry_run: dry_run ?? false }
+            kit.tx { tx =>
+                provide { sql.InTx(tx) } {
+                    try {
+                        let id = keep(upload, body)?
+                        kit.Ctx.made(id)
+                        .Ok(id)
+                    } catch {
+                        e => .Err(kit.db_error(e)),
+                    }
+                }
+            }?
+        }
+        let seconds: u64 = std.num.min(wait ?? 0u64, 20u64)
+        let until: u64 = std.sys.Clock.now() + seconds * 1000000000u64
+        loop {
+            let import = need_import(store, made)?
+            if import.finished_at is .Some(_) || std.sys.Clock.now() >= until { return import }
+            std.sys.Clock.sleep(std.time.nanos(200000000u64))
+        }
+    }
+
+    fn imports_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Import> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let out: Vec<Import> = []
+            for id in ids(store, after, size + 1u64)? {
+                if find(store, id)? is .Some(import) { out.push(import.clone()) }
+            }
+            kit.page(move out, size, |i: Import| i.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn imports_get(id: str) -> Import fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        need_import(store, id)?
+    }
+
+    fn imports_results(id: str, status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ImportResult> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let key = kit.cursor_key(cursor)?
+        let after: i64 = if key.len() == 0u64 {
+            0
+        } else {
+            try { std.text.parse_u64(key)?.to_i64() } catch { _ => fail kit.refuse("bad_request", "The cursor is not one this list gave.") }
+        }
+        let wanted: str = (status ?? "").clone()
+        let _ = need_import(store, id)?
+        try {
+            let out: Vec<ImportResult> = []
+            for r in results(store, id, wanted, after, size + 1u64)? {
+                out.push(ImportResult {
+                    line: r.line,
+                    resource: r.resource.clone(),
+                    key: r.key.clone(),
+                    status: r.status.clone(),
+                    problem: match r.problem {
+                        .Some(p) => .Some(kit.json(p)),
+                        .None => .None,
+                    },
+                    needs_line: r.needs_line,
+                })
+            }
+            kit.page(move out, size, |r: ImportResult| "${r.line}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn imports_cancel(id: str) -> Import fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let _ = kit.replay()
+        let _ = need_import(store, id)?
+        try { ask_cancel(store, id)? } catch { e => fail kit.db_error(e) }
+        kit.Ctx.made(id)
+        need_import(store, id)?
+    }
+}

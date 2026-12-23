@@ -37,6 +37,16 @@ priv fn texts(json: str) -> Vec<str> fails { sql.Error } {
 /// disabled, gives no `session_id`: the server then refuses the request (`kit.dead_session`).
 /// Which store it is comes from the key alone.
 pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+    identify_by("", key, session, request_id)?
+}
+
+/// The caller of work the server does later under a key it no longer holds: by the key's ID.
+/// Nothing once the key is revoked.
+pub fn identify_key(key_id: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+    identify_by(key_id, "", "", request_id)?
+}
+
+priv fn identify_by(key_id: str, key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
     let row = sql"select k.store_id, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
             coalesce(m.company_id, '') as company_id, coalesce(m.role, '') as role, to_jsonb(now()) #>> '{}' as now,
@@ -55,7 +65,7 @@ pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> n
         left join lateral (select cm.company_id, cm.role from company_member cm
             join company co on co.store_id = cm.store_id and co.id = cm.company_id and co.status = 'approved'
             where cm.store_id = k.store_id and cm.customer_id = s.customer_id and cm.company_id = s.company_id) m on true
-        where k.token_hash = digest(${key}, 'sha256') and k.revoked_at is null".query_opt<Found>()?
+        where k.token_hash = coalesce((select token_hash from api_key where id = ${key_id}), digest(${key}, 'sha256')) and k.revoked_at is null".query_opt<Found>()?
     let .Some(f) = row else { return .None }
     let scopes = texts(f.scopes)?
     let company: Option<kit.Membership> = if f.company_id.len() == 0u64 {

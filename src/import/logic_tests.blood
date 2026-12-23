@@ -1,0 +1,37 @@
+namespace imports
+
+test "a resource comes after what it names, and an unknown one last" {
+    assert rank("markets") < rank("products")
+    assert rank("products") < rank("collections")
+    assert rank("configurators") < rank("products")
+    assert rank("webhooks") > rank("redirects")
+}
+
+test "lines with a fault have a fixed answer; empty ones are passed over" {
+    assert read_line(1, "  \r") is .None
+    assert (read_line(1, "{") ?? faulty(0, "")).fault == "The line is not valid JSON."
+    assert (read_line(1, "[1]") ?? faulty(0, "")).fault == "The line is not an object."
+    assert (read_line(1, "{\"put\":\"pages\"}") ?? faulty(0, "")).fault == "The line has no `body`."
+    assert (read_line(1, "{\"body\":{}}") ?? faulty(0, "")).fault == "The line has no `put`."
+    let good = read_line(7, "{\"put\":\"pages\",\"key\":\"a\",\"body\":{\"n\":1.50}}\r") ?? faulty(0, "")
+    assert good.fault == "" && good.number == 7 && good.key == "a" && good.body == "{\"n\":1.50}"
+}
+
+test "only the resource's own PUT matches" {
+    assert puts("/v1/admin/products/{handle}", "products")
+    assert puts("/v1/admin/settings", "settings")
+    assert puts("/v1/admin/translations/{resource}/{key}/{locale}", "translations")
+    assert !puts("/v1/admin/companies/{id}/terms", "companies")
+    assert !puts("/v1/admin/products_x/{handle}", "products")
+}
+
+test "the key fills the path's parameters" {
+    let three = params_of(["resource", "key", "locale"], "products/a/b", "fr")
+    assert three[0u64].value == "products" && three[1u64].value == "a/b" && three[2u64].value == "fr"
+    assert params_of(["key"], "a/b", "")[0u64].value == "a/b"
+    assert params_of([], "x", "").len() == 0u64
+}
+
+test "reads compare without version and updated_at" {
+    assert comparable("{\"a\":[{\"version\":2,\"b\":1}],\"updated_at\":\"x\"}") == comparable("{\"a\":[{\"version\":3,\"b\":1}]}")
+}
