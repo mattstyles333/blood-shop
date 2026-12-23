@@ -5270,9 +5270,12 @@ export interface Line {
   quantity: number;
   /** One unit. */
   unit: Money | null;
-  /** After discount; holds tax only where the market is exclusive. */
+  /**
+   * Unit times quantity plus the line charge, before discount, in the basis of `unit`:
+   * the lines add up to `totals.subtotal`.
+   */
   total: Money | null;
-  /** The tax on this line; `total` holds it only where prices include tax. */
+  /** The tax on this line, after discount. */
   tax: Money | null;
   /** Goods before discount, and before tax in an exclusive market. */
   subtotal: Money | null;
