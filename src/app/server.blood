@@ -394,6 +394,12 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
         if kit.dead_session(plan.path, session, who.session_id) {
             return Done { res: kit.problem_response(kit.problem("session_ended", "The customer session is not live.")), store }
         }
+        // `carts.reopen` takes no body at all: the cart knows its open order.
+        if plan.operation == "carts.reopen" && req.body_bytes().len == 0u64 {
+            let off: u32 = req.rx.len().to_u32()
+            req.rx.push_bytes(std.bytes.of_str("{}").view_of())
+            req.body_span = std.bytes.Span { off: off, len: 2u32 }
+        }
         // Before a handler, a claim of a key or an upload check sees what the client sent.
         let sent_path: str = std.bytes.to_str(req.path()) ?? ""
         let sent_query: str = std.bytes.to_str(req.query()) ?? ""
@@ -651,7 +657,7 @@ priv fn unmatched(routes: Vec<kit.Route>, req: http.Request, status: u16) -> htt
 priv const MCP_ROUTE: u64 = 5u64
 
 /// The checkout's routes, counted the same way: its pages, then `/checkout.css` and `/checkout.js`.
-priv const CHECKOUT_ROUTE: u64 = 8u64
+priv const CHECKOUT_ROUTE: u64 = 11u64
 priv const CHECKOUT_PATHS: [str; 3] = ["/checkout/{storefront_id}", "/checkout/{storefront_id}/cart", "/checkout/{storefront_id}/order"]
 
 priv fn is_checkout(at: u64, operations: u64) -> bool {
@@ -859,9 +865,9 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             engine_response(built.cart_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 3u32 {
             engine_response(built.configure_file(), req.header("accept-encoding") ?? "")
-        } else if meta.route_id == health + 14u32 {
+        } else if meta.route_id == health + 17u32 {
             checkout_asset(true)
-        } else if meta.route_id == health + 15u32 {
+        } else if meta.route_id == health + 18u32 {
             checkout_asset(false)
         } else if meta.route_id == health + 5u32 {
             script_response(built.script_file(), req.header("accept-encoding") ?? "")
