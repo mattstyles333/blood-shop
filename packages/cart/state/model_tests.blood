@@ -1,0 +1,350 @@
+/// A small model of the server and a network that delays, reorders, drops and repeats.
+/// Its arithmetic is its own: whole hundreds, so nothing rounds.
+namespace cart.state
+
+struct ModelLine {
+    id: str,
+    sku: str,
+    quantity: i64,
+}
+
+struct ModelCart {
+    id: str,
+    version: i64,
+    lines: Vec<ModelLine>,
+    code: bool,
+    note: Option<str>,
+    /// The order being paid; `paid` once it is.
+    order: Option<str>,
+    paid: bool,
+    credit: bool,
+    /// "post", or "fast" at 800 and never free.
+    rate: str,
+}
+
+struct ModelServer {
+    carts: Vec<ModelCart>,
+    /// Successful writes: the key, what was asked and the cart it made or changed.
+    keys: Vec<(str, Op, str)>,
+    /// Units of sku "a" cost this much more: a price change.
+    dearer: i64,
+    /// Quantity limit of sku "b"; 0 for none.
+    most: i64,
+    next: i64,
+    /// Reopens still to be answered `pending`.
+    unsure: i64,
+    /// Orders are made with nothing to pay now.
+    on_account: bool,
+}
+
+fn model_server(most: i64) -> ModelServer {
+    ModelServer { carts: [], keys: [], dearer: 0, most: most, next: 1, unsure: 0, on_account: false }
+}
+
+fn model_unit(sku: str, quantity: i64, dearer: i64) -> i64 {
+    if sku == "a" { return (if quantity >= 5 { 900 } else { 1000 }) + dearer }
+    if sku == "b" { return 300 }
+    200
+}
+
+/// Goods, less 10% with the code, plus delivery of 500, free from 5000.
+fn model_total(lines: Vec<(str, i64)>, code: bool, dearer: i64, rate: str) -> i64 {
+    let goods: i64 = 0
+    for line in lines {
+        if line.1 > 0 { goods += model_unit(line.0, line.1, dearer) * line.1 }
+    }
+    let after: i64 = if code { goods - goods / 10 } else { goods }
+    let delivery: i64 = if goods == 0 { 0 } else if rate == "fast" { 800 } else if after >= 5000 { 0 } else { 500 }
+    after + delivery
+}
+
+fn model_money(amount: i64) -> Option<cart.types.Money> {
+    .Some(cart.types.Money { amount: amount, currency: "GBP", display: "$amount" })
+}
+
+fn model_find(server: ModelServer, id: str) -> Option<u64> {
+    for i in 0..server.carts.len() {
+        if server.carts[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn model_pairs(c: ModelCart) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    for line in c.lines {
+        out.push((line.sku.clone(), line.quantity))
+    }
+    out
+}
+
+fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
+    let lines: Vec<cart.types.Line> = []
+    let facts: Vec<cart.types.PricingLine> = []
+    for line in server.carts[at].lines {
+        let unit: i64 = model_unit(line.sku, line.quantity, server.dearer)
+        let max: Option<i64> = if line.sku == "b" && server.most > 0 { .Some(server.most) } else { .None }
+        lines.push(cart.types.Line {
+            id: line.id.clone(),
+            sku: .Some(line.sku.clone()),
+            title: line.sku.clone(),
+            quantity: line.quantity,
+            unit: model_money(unit),
+            total: model_money(unit * line.quantity),
+            max_quantity: max,
+        })
+        let ladder: Vec<cart.types.PricingTier> = [cart.types.PricingTier { min_quantity: 1, unit_amount: .Some(model_unit(line.sku, 1, server.dearer)) }]
+        if line.sku == "a" { ladder.push(cart.types.PricingTier { min_quantity: 5, unit_amount: .Some(model_unit(line.sku, 5, server.dearer)) }) }
+        facts.push(cart.types.PricingLine {
+            id: line.id.clone(),
+            tax_class: "std",
+            unit_amount: .Some(unit),
+            line_charge: .Some(0),
+            quantity: line.quantity,
+            weight_g: 10,
+            ships: true,
+            ladder: ladder,
+        })
+    }
+    let code: bool = server.carts[at].code
+    let discounts: Vec<cart.types.PricingDiscount> = []
+    let shown: Vec<cart.types.Discount> = []
+    let codes: Vec<str> = []
+    if code {
+        discounts.push(cart.types.PricingDiscount { id: "d", code: .Some("TEN"), title: "Ten", kind: .Percent, value: 1000, combines: false, usable: true })
+        shown.push(cart.types.Discount { code: .Some("TEN"), title: "Ten", source: .Typed, applied: true })
+        codes.push("TEN")
+    }
+    let total: i64 = model_total(model_pairs(server.carts[at]), code, server.dearer, server.carts[at].rate)
+    let done: bool = server.carts[at].paid || server.carts[at].order.is_some()
+    let open: Option<cart.types.OpenOrder> = .None
+    if server.carts[at].order is .Some(order) && !server.carts[at].paid {
+        open = .Some(cart.types.OpenOrder { id: order.clone(), express: false })
+    }
+    let placed: Option<cart.types.CartPlaced> = .None
+    if server.carts[at].order is .Some(order) && server.carts[at].paid {
+        placed = .Some(cart.types.CartPlaced { order_id: order.clone(), number: .Some("100"), order_token: "ot" })
+    }
+    cart.types.Cart {
+        id: server.carts[at].id.clone(),
+        status: if done { .Completed } else { .Open },
+        version: server.carts[at].version,
+        market: "uk",
+        currency: "GBP",
+        locale: "en-GB",
+        storefront: "web",
+        note: server.carts[at].note.clone(),
+        marketing_consent: false,
+        lines: lines,
+        totals: cart.types.Totals { total: model_money(total), due: model_money(if server.carts[at].credit { total - 100 } else { total }) },
+        tax_included: true,
+        prices_hidden: false,
+        tax_estimated: false,
+        tax_exempt: false,
+        total_is_partial: false,
+        needs_confirmation: false,
+        duties_unpaid: false,
+        use_credit: server.carts[at].credit,
+        discounts: shown,
+        open_order: open,
+        placed: placed,
+        ready: true,
+        expires_at: "2027-01-01T00:00:00Z",
+        pricing: .Some(cart.types.Pricing {
+            tax_inclusive: true,
+            tax_exempt: false,
+            country: "GB",
+            destination: .Some(engine.Destination { country: "GB", r#region: .None, postcode: .None }),
+            delivery_tax_class: "std",
+            lines: facts,
+            discounts: discounts,
+            codes: codes,
+            now: 1000,
+            delivery_rates: [
+                engine.DeliveryRate { code: "post", currency: "GBP", amount: .Some(500), free_from: .Some(5000), min_weight_g: .None, max_weight_g: .None },
+                engine.DeliveryRate { code: "fast", currency: "GBP", amount: .Some(800), free_from: .None, min_weight_g: .None, max_weight_g: .None },
+            ],
+            selected_rate: .Some(server.carts[at].rate.clone()),
+        }),
+    }
+}
+
+fn model_problem(status: u16, code: str) -> Reply {
+    .Refused(cart.types.Problem { status: status, code: code.clone(), title: code.clone(), detail: code.clone(), fix: "" })
+}
+
+fn model_add(mut server: ModelServer, at: u64, lines: Vec<NewLine>) -> bool {
+    for wanted in lines {
+        let sku: str = wanted.sku ?? "?"
+        if sku == "x" { return false }
+        let found: bool = false
+        for i in 0..server.carts[at].lines.len() {
+            if server.carts[at].lines[i].sku == sku {
+                server.carts[at].lines[i].quantity += wanted.quantity
+                found = true
+            }
+        }
+        if !found {
+            let n: i64 = server.next
+            server.next = n + 1
+            server.carts[at].lines.push(ModelLine { id: "l$n", sku: sku.clone(), quantity: wanted.quantity })
+        }
+    }
+    true
+}
+
+fn model_new_cart(mut server: ModelServer) -> u64 {
+    let n: i64 = server.next
+    server.next = n + 1
+    server.carts.push(ModelCart { id: "c$n", version: 1, lines: [], code: false, note: .None, order: .None, paid: false, credit: false, rate: "post" })
+    server.carts.len() - 1
+}
+
+fn model_order(order: str, total: i64, action: str) -> cart.types.OrderReply {
+    let text: str = "{\"order\":{\"id\":\"$order\",\"status\":\"pending_payment\",\"payment_status\":\"unpaid\",\"fulfilment_status\":\"unfulfilled\",\"being_checked\":false,\"created_at\":\"t\",\"market\":\"uk\",\"currency\":\"GBP\",\"locale\":\"en\",\"email\":\"a@b.test\",\"totals\":{\"total\":{\"amount\":$total,\"currency\":\"GBP\",\"display\":\"\"}},\"tax_included\":true,\"prices_hidden\":false,\"tax_estimated\":false,\"tax_exempt\":false,\"total_is_partial\":false,\"duties_unpaid\":false},\"order_token\":\"ot\",\"payment\":{\"id\":\"p\",\"status\":\"created\",\"action\":{\"kind\":\"$action\"}}}"
+    let read: cart.types.OrderReply = try { std.json.decode(text)? } catch {
+        _ => model_order("bad", 0, action),
+    }
+    read
+}
+
+/// The cart an op names.
+fn model_target(op: Op) -> str {
+    match op {
+        .Read { cart } => cart.clone(),
+        .Create { .. } => "",
+        .AddLines { cart, .. } => cart.clone(),
+        .SetLine { cart, .. } => cart.clone(),
+        .RemoveLine { cart, .. } => cart.clone(),
+        .Update { cart, .. } => cart.clone(),
+        .Checkout { cart, .. } => cart.clone(),
+        .Reopen { cart, .. } => cart.clone(),
+    }
+}
+
+fn model_action(server: ModelServer) -> str {
+    if server.on_account { "none" } else { "widget" }
+}
+
+/// One request reaching the server: `pricing` only when it asked.
+fn model_serve(mut server: ModelServer, request: Request) -> Reply {
+    let reply = model_answer(mut server, request)
+    if request.include_pricing { return reply }
+    match reply {
+        .Cart(c) => {
+            let bare = c.clone()
+            bare.pricing = .None
+            .Cart(bare)
+        },
+        .Created { cart, token } => {
+            let bare = cart.clone()
+            bare.pricing = .None
+            .Created { cart: bare, token: token.clone() }
+        },
+        .Reopened { status, cart } => {
+            let bare = cart.clone()
+            if bare is .Some(c) {
+                let held = c.clone()
+                held.pricing = .None
+                bare = .Some(held)
+            }
+            .Reopened { status: status, cart: bare }
+        },
+        other => other,
+    }
+}
+
+fn model_answer(mut server: ModelServer, request: Request) -> Reply {
+    if request.key is .Some(key) {
+        for seen in server.keys {
+            if seen.0 != key { continue }
+            if seen.1 != request.op { return model_problem(409u16, "idempotency_mismatch") }
+            let .Some(at) = model_find(server, seen.2) else { return model_problem(404u16, "not_found") }
+            return match request.op {
+                .Create { .. } => .Created { cart: model_view(server, at), token: "t-${seen.2}" },
+                .Checkout { press, .. } => .Ordered(model_order(server.carts[at].order ?? "gone", press.shown_total, model_action(server))),
+                .Reopen { .. } => .Reopened { status: .Open, cart: .Some(model_view(server, at)) },
+                _ => .Cart(model_view(server, at)),
+            }
+        }
+    }
+    if request.op is .Create { lines } {
+        if lines.any({ l => (l.sku ?? "") == "x" }) { return model_problem(422u16, "out_of_stock") }
+        let at: u64 = model_new_cart(mut server)
+        let _ = model_add(mut server, at, lines.clone())
+        let id: str = server.carts[at].id.clone()
+        server.keys.push(((request.key ?? "").clone(), request.op.clone(), id.clone()))
+        return .Created { cart: model_view(server, at), token: "t-$id" }
+    }
+    let id: str = model_target(request.op)
+    let .Some(at) = model_find(server, id) else { return model_problem(404u16, "not_found") }
+    if request.op is .Read { .. } { return .Cart(model_view(server, at)) }
+    if request.op is .Reopen { order, .. } {
+        if server.carts[at].paid { return .Reopened { status: .Paid, cart: .None } }
+        if server.unsure > 0 {
+            server.unsure -= 1
+            return .Reopened { status: .Pending, cart: .None }
+        }
+        // Reopening is not a shopper's change: `version` stays.
+        if server.carts[at].order == .Some(order.clone()) { server.carts[at].order = .None }
+        server.keys.push(((request.key ?? "").clone(), request.op.clone(), id.clone()))
+        return .Reopened { status: .Open, cart: .Some(model_view(server, at)) }
+    }
+    if server.carts[at].paid || server.carts[at].order.is_some() { return model_problem(409u16, "cart_completed") }
+    let version: i64 = match request.op {
+        .AddLines { version, .. } => version,
+        .SetLine { version, .. } => version,
+        .RemoveLine { version, .. } => version,
+        .Update { version, .. } => version,
+        .Checkout { version, .. } => version,
+        _ => 0,
+    }
+    if version != server.carts[at].version { return model_problem(409u16, "version") }
+    match request.op {
+        .AddLines { lines, .. } => {
+            if !model_add(mut server, at, lines.clone()) { return model_problem(422u16, "out_of_stock") }
+        },
+        .SetLine { line, quantity, .. } => {
+            let found: bool = false
+            for i in 0..server.carts[at].lines.len() {
+                if server.carts[at].lines[i].id == line {
+                    let l_more: bool = quantity > server.carts[at].lines[i].quantity
+                    if server.carts[at].lines[i].sku == "b" && server.most > 0 && l_more && quantity > server.most {
+                        return model_problem(422u16, "max_quantity")
+                    }
+                    server.carts[at].lines[i].quantity = quantity
+                    found = true
+                }
+            }
+            if !found { return model_problem(404u16, "not_found") }
+        },
+        .RemoveLine { line, .. } => {
+            let before: u64 = server.carts[at].lines.len()
+            let kept: Vec<ModelLine> = []
+            for l in server.carts[at].lines {
+                if l.id != line { kept.push(ModelLine { id: l.id.clone(), sku: l.sku.clone(), quantity: l.quantity }) }
+            }
+            server.carts[at].lines = kept
+            if server.carts[at].lines.len() == before { return model_problem(404u16, "not_found") }
+        },
+        .Update { field, codes, .. } => {
+            if codes is .Some(typed) { server.carts[at].code = typed.any({ c => c.eq_ignore_ascii_case("TEN") }) }
+            if field is .UseCredit(on) { server.carts[at].credit = on }
+            if field is .ShippingOption(rate) { server.carts[at].rate = rate.clone() }
+            if field is .Note(text) { server.carts[at].note = .Some(text.clone()) }
+        },
+        .Checkout { press, .. } => {
+            let total: i64 = model_total(model_pairs(server.carts[at]), server.carts[at].code, server.dearer, server.carts[at].rate)
+            if server.carts[at].lines.len() == 0 { return model_problem(409u16, "cart_not_ready") }
+            if total != press.shown_total { return model_problem(409u16, "price_changed") }
+            let n: i64 = server.next
+            server.next = n + 1
+            server.carts[at].order = .Some("o$n")
+            server.keys.push(((request.key ?? "").clone(), request.op.clone(), id.clone()))
+            return .Ordered(model_order("o$n", total, model_action(server)))
+        },
+        _ => {},
+    }
+    server.carts[at].version += 1
+    server.keys.push(((request.key ?? "").clone(), request.op.clone(), id.clone()))
+    .Cart(model_view(server, at))
+}

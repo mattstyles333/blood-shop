@@ -104,3 +104,90 @@ The types are the contract (sections 2, 7, 15, 18, 19): change that first.
 
 `Need`, `Order`, `OrderReply` and `Reopened` have no `kit.Shape` yet: they need the one of
 `engine.configure.ResolvedStep`, which the operation `products.configurator` brings.
+
+## The cart's state
+
+`cart.state.step(state, event) -> (state, effects)` is the whole behaviour of a cart in the page
+(contract section 17, One frame). Whoever runs it sends what it is told to and feeds back what
+happens. Start with `State.new(nonce, cart_id, reloaded)` and a `Tick`, which reads the cart. The `nonce`
+is new on every page load (at least 16 random characters): it starts every `Idempotency-Key`.
+`reloaded` is `No`, or what the last `Reload` carried.
+
+| Event | When |
+|---|---|
+| `Tick(ms)` | before any other event, and every second while something waits |
+| `Online(bool)` | the connection came or went |
+| `Refresh` | the page was shown, or another tab changed the cart |
+| `SwitchCart(id?)` | sign-in, company change or sign-out gave another cart |
+| `Add(NewLine)` | "add to basket" |
+| `SetQuantity {line, quantity}` | the stepper; 0 asks before removing |
+| `TypedQuantity {line, text}` | a typed quantity field was left |
+| `Remove(line)` | "remove" |
+| `Change(Field)` | email, phone, names, addresses, delivery, codes, credit, market, currency, locale, PO, note, consent |
+| `Pay(PayPress)` | "pay", with the amounts on screen |
+| `CancelPay` | taken back before the checkout was sent |
+| `Sheet(open)` | a wallet sheet opened or closed |
+| `PaymentEnded` | the widget closed or its page came back; not needed when `action.kind` is `none` or `poll` |
+| `Reopen(order)` | "Change" on an unpaid order, or a payment given up |
+| `Reply {ticket, reply}` | a `Send` came back, did not (`Unreached`), or cannot be read (`Unreadable`) |
+
+| Effect | What to do |
+|---|---|
+| `Send(Request)` | make the request with its `Idempotency-Key`; answer with its `ticket` |
+| `Say(Notice)` | announce it; `State.notices` keeps it at its place |
+| `SaveCart {cart, token}` | keep the cart's id and token |
+| `ForgetCart` | drop them |
+| `ForgetSession` | drop the `Customer-Token` |
+| `Pay(OrderReply)` | keep the order token; open what `payment.action` says |
+| `ShowOrder {order, token}` | the order is paid, or can no longer be changed: show it; `token`, when set, opens it |
+| `Reload(why)` | keep `why`, load the page once more and pass it as `reloaded` |
+| `ShowHosted` | a reload did not help: link to the hosted cart |
+| `Readable` | what could not be read reads now: forget `why` |
+
+A request that gets no answer is `Unreached`, whatever the reason: the machine repeats it with the
+same key and body.
+
+A `Request.op` is the operation of the same name (`Read` is `carts.get`, `Create` `carts.create`,
+`AddLines` `carts.add_lines`, `SetLine` `carts.update_line`, `RemoveLine` `carts.remove_line`,
+`Update` `carts.update`, `Checkout` `carts.checkout`, `Reopen` `carts.reopen`). With
+`include_pricing` set the request carries `include=pricing`. Every write sends `version` as given;
+`PATCH` and `DELETE` send the key too. `Update` sends one field; with `codes` set they are
+`discount_codes`, and `RemoveCode` without `codes` is `link_code: null`. `Checkout` sends
+`press.shown_total` as `expected_total` and, with `use_credit`, `press.shown_due` as
+`expected_due`.
+
+`Create` carries only lines. The runner adds what the page knows: market, locale, the link code and
+attribution. A repeat of one key must send the same body, so it takes them once, when the key is
+first sent.
+
+### Paying
+
+`State.paying` other than `Idle` refuses edits. In `Confirming` show "confirming" and no way to
+pay: the machine reads at 1, 2, 4, 8, 15 and 30 s. It gives `ShowOrder` as soon as the order is
+paid or placed (with `ForgetCart`), and after 60 s in any case, keeping the basket.
+
+### A cart that became an order
+
+A `completed` cart carries `placed {order_id, number, order_token}`. A tab that was paying it, or
+knew its unpaid order, gives `ShowOrder` with the token, then `ForgetCart`. Any other tab forgets
+the cart and says `order_placed` at `Place::Placed`: draw the text `placed.see` as a link to
+`Notice.order`, and open nothing. That notice stays until sign-out. A server that sends no `placed`
+gets `ShowOrder` only when the tab knows the order's id.
+
+### Waiting and refusals
+
+After a sign-in refusal or a refused read nothing is sent until a press, a `Refresh` or
+`SwitchCart`. A write refused for sign-in is then sent again first, with the same key and body, because
+a copy of it may already have been applied. Send `Refresh` whenever another tab changed the cart or the page is shown again,
+also while a request is out.
+
+### What to draw
+
+`cart.state.shown(state)` gives every amount as `Is(minor units)`, `None` (the server gives none) or
+`Checking`. Never draw a number for `Checking`. At rest the amounts are the server's. While
+something waits they come from `Cart.pricing` through the engine, for quantities, removals,
+delivery choice, credit and code removal; anything else, facts 15 minutes old, a code that has
+started or ended since, or a refused version is `Checking`. Lines being added are in `adding`, with
+`pending_line(seq)` as the id to press on. A row's `aliases` are ids it had before: a focused row
+that carries one is that row, and presses with it still work. `saved(state)` is true when the
+server has everything.

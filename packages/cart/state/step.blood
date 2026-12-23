@@ -1,0 +1,101 @@
+namespace cart.state
+
+/// One thing happens: the state after it and what to do, in order.
+pub fn step(move state: State, move event: Event) -> (State, Vec<Effect>) {
+    let out: Vec<Effect> = []
+    if state.broken { return (state, out) }
+    match event {
+        .Tick(now) => { state.now = now },
+        .Online(online) => { connection(mut state, online) },
+        .Refresh => {
+            state.held = false
+            // With a request in the air, one read follows it.
+            if state.cart_id.is_some() { state.read_wanted = true }
+        },
+        .SwitchCart(id) => { switch_cart(mut state, id.clone(), mut out) },
+        .Add(item) => { if editable(mut state, .Item(item_name(item)), mut out) { press_add(mut state, item.clone(), mut out) } },
+        .SetQuantity { line, quantity } => {
+            let id: str = current_id(state, line)
+            if editable(mut state, .Line(id.clone()), mut out) { press_quantity(mut state, id, quantity, mut out) }
+        },
+        .TypedQuantity { line, text } => {
+            let id: str = current_id(state, line)
+            if editable(mut state, .Line(id.clone()), mut out) { press_typed(mut state, id, text, mut out) }
+        },
+        .Remove(line) => {
+            let id: str = current_id(state, line)
+            if editable(mut state, .Line(id.clone()), mut out) { press_remove(mut state, id, mut out) }
+        },
+        .Change(field) => { if editable(mut state, field_place(field), mut out) { press_change(mut state, field.clone(), mut out) } },
+        .Pay(press) => { press_pay(mut state, press.clone(), mut out) },
+        .CancelPay => { cancel_pay(mut state) },
+        .Sheet(open) => { sheet(mut state, open, mut out) },
+        .PaymentEnded => {
+            if state.paying is .Order(order) {
+                state.paying = .Confirming { order: order.clone(), since: state.now, reads: 0 }
+            }
+        },
+        .Reopen(order) => {
+            if !(state.paying is .Sent(_)) {
+                state.held = false
+                state.paying = .Idle
+                state.reopen_wanted = .Some(order.clone())
+            }
+        },
+        .Reply { ticket, reply } => { receive(mut state, ticket, reply, mut out) },
+    }
+    if !state.broken { pump(mut state, mut out) }
+    (state, out)
+}
+
+/// The id a row has now.
+priv fn current_id(s: State, id: str) -> str {
+    let now: str = id.clone()
+    // In the order they were made, so a chain is followed to its end.
+    for alias in s.aliases {
+        if alias.from == now { now = alias.to.clone() }
+    }
+    now
+}
+
+priv fn connection(mut s: State, online: bool) {
+    s.online = online
+    if !online { return }
+    let now: i64 = s.now
+    if s.flight is .Some(flight) && flight.retry_at.is_some() {
+        let again = flight_due(flight, now)
+        s.flight = .Some(again)
+    }
+}
+
+/// Puts a notice at its place, over what was there, and announces it.
+priv fn say(mut s: State, move place: Place, code: str, move message: Option<str>, mut out: Vec<Effect>) {
+    tell(mut s, Notice { place: place, code: code.clone(), message: message }, mut out)
+}
+
+/// A refusal, with all it says.
+priv fn say_problem(mut s: State, move place: Place, code: str, problem: cart.types.Problem, mut out: Vec<Effect>) {
+    tell(mut s, Notice { place: place, code: code.clone(), message: .Some(problem.detail.clone()), fields: problem.fields.clone(), price: problem.price.clone() }, mut out)
+}
+
+priv fn tell(mut s: State, move notice: Notice, mut out: Vec<Effect>) {
+    let place: Place = notice.place.clone()
+    forget_notice(mut s, place)
+    s.notices.push(notice.clone())
+    out.push(.Say(notice))
+}
+
+priv fn forget_notice(mut s: State, place: Place) {
+    s.notices.retain { n => n.place != place }
+}
+
+/// False while paying: the amount shown must stay the amount paid.
+priv fn editable(mut s: State, move place: Place, mut out: Vec<Effect>) -> bool {
+    if s.paying is .Idle {
+        s.held = false
+        forget_notice(mut s, place)
+        return true
+    }
+    say(mut s, .Pay, "busy_paying", .None, mut out)
+    false
+}
