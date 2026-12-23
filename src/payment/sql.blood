@@ -14,6 +14,8 @@ pub struct PaymentClaim {
     pub ref: str,
     /// Seconds since something was last sent; none when nothing ever was.
     pub sent_age: Option<i64>,
+    /// How many times a create was about to be sent.
+    pub sends: i64,
     pub age_s: i64,
 }
 
@@ -36,7 +38,8 @@ fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } f
     sql"update payment set leased_until = now() + interval '60 seconds'
         where store_id = $store and id = $id and (leased_until is null or leased_until < now())
         returning leased_until::text as until, order_id, provider, status, amount, currency, coalesce(provider_ref, '') as ref,
-            floor(extract(epoch from now() - sent_at))::bigint as sent_age, floor(extract(epoch from now() - created_at))::bigint as age_s".query_opt<PaymentClaim>()?
+            floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
+            floor(extract(epoch from now() - created_at))::bigint as age_s".query_opt<PaymentClaim>()?
 }
 
 fn claim_refund(store: str, id: str) -> Option<RefundClaim> needs { sql.Db } fails { sql.Error } {
@@ -51,7 +54,7 @@ fn claim_refund(store: str, id: str) -> Option<RefundClaim> needs { sql.Db } fai
 /// Records, before anything is sent, that it is about to be. False when the claim is gone or the
 /// row has ended: then nothing may be sent.
 fn mark_payment_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"update payment set sent_at = now() where store_id = $store and id = $id and leased_until = ${until}::timestamptz
+    sql"update payment set sent_at = now(), sends = sends + 1 where store_id = $store and id = $id and leased_until = ${until}::timestamptz
         and leased_until > now() and status in ('created', 'requires_action')".exec()? == 1
 }
 
@@ -88,11 +91,21 @@ fn refund_still(store: str, id: str, until: str) -> Option<str> needs { sql.Db }
     sql"select status from refund where store_id = $store and id = $id and leased_until = ${until}::timestamptz for no key update".scalar_opt<str>()?
 }
 
-/// Whether the payment is already paid through another order than `ref` at the provider. Under the
-/// payment's lock.
-fn paid_elsewhere(store: str, id: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select exists (select 1 from payment where store_id = $store and id = $id and status = 'paid'
-        and $ref <> '' and provider_ref <> $ref)".scalar<bool>()?
+@derive(sql.Row)
+pub struct StoredOrder {
+    pub ref: str,
+    pub paid: bool,
+}
+
+/// The order at the provider our row names. Under the payment's lock.
+fn stored_order(store: str, id: str) -> StoredOrder needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(provider_ref, '') as ref, status = 'paid' as paid from payment where store_id = $store and id = $id".query_opt<StoredOrder>()?
+        ?? StoredOrder { ref: "", paid: false }
+}
+
+/// Whether another payment row already stands for this order at the provider.
+fn on_another_row(store: str, id: str, provider: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment where store_id = $store and provider = $provider and provider_ref = $ref and id <> $id)".scalar<bool>()?
 }
 
 /// Writes what was heard and gives the claim back. The status only moves forward, and never to an

@@ -1181,16 +1181,20 @@ No code outside `src/payment` calls a provider. A domain uses three things:
   `payment.record_end` writes `Declined` and `Closed`. Every other answer is a ledger flow of
   `docs/data-model.md`. `Contradicts` writes nothing: log it for staff.
 
-`after` looks at `report.second_capture` before `decide`: money taken in a second provider order of a
-payment that is already paid. The call keeps the first reference and logs
-`payment_captured_twice`; nothing writes it into the ledger yet.
+**Money in other orders.** A provider that honours no key can hold two orders for one payment.
+The call keeps one as ours, closes every other one that could still take money, and hands each
+captured one to `after` in `report.others` (`ref`, `amount`, `currency`), logged as
+`payment_captured_twice`. `after` writes for each a `payment` row of its own with that
+`provider_ref` (`paid`, late, `hold = late_payment`), whatever `said` is. One that a row already
+stands for is not handed over again. `Look` works on a payment of any status and never moves it
+back; a payment with `sends > 1` is worth a `Look` for 24 hours whatever its status (index
+`payment_resent_idx`).
 
 `after` must run the flow that `decide` names in the same transaction: the call has already
 given its claim back there.
 
 A new provider is an arm in each method of `adapters.blood`. It ends every call within
-`DEADLINE_MS`, sends our ID as the idempotency key and as its reference, and looks up by either; where the provider holds more than one order under our ID, it answers a paid
-one first, then an open one.
+`DEADLINE_MS`, sends our ID as the idempotency key and as its reference, and reads one order by its reference; `find` answers EVERY order under our ID.
 
 `test` keeps its books in `test_order` and `test_refund`. With a way of paying named,
 `test_outcome` is `paid` (default), `redirect` (its page, `/v1/test_payments/{id}`), `declined`,

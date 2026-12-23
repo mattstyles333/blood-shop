@@ -1,0 +1,60 @@
+/// Which of a provider's orders for one payment is ours (contract section 7, "two orders at the
+/// provider for one payment"). Pure.
+namespace payment
+
+/// What the orders a provider holds under our ID mean.
+pub struct Sorted {
+    /// The position of our order in the list. None when the list does not hold it.
+    pub ours: Option<u64>,
+    /// The others that could still take money: closed as soon as they are seen.
+    pub close: Vec<str>,
+    /// The others that took money: each is a payment of its own.
+    pub others: Vec<Capture>,
+}
+
+/// Whether an order can still take money.
+pub fn is_open(said: Said) -> bool {
+    said is Said.Waits || said is Said.NeedsAction || said is Said.Authorised
+}
+
+priv fn took(said: Said) -> bool { said is Said.Captured { .. } }
+
+/// `stored` is the reference on our row, empty when there is none; `paid` says the row is `paid`.
+/// The stored order stays ours, unless another one is captured and ours is not. With none stored
+/// ours is a captured one, else an open one, else one not understood, else an ended one.
+pub fn sort_out(stored: str, paid: bool, seen: Vec<Found>) -> Sorted {
+    let at_stored: Option<u64> = .None
+    let captured: Option<u64> = .None
+    let open: Option<u64> = .None
+    let unknown: Option<u64> = .None
+    for i in 0u64..seen.len() {
+        if stored.len() > 0u64 && seen[i].ref == stored { at_stored = .Some(i) }
+        if captured is .None && took(seen[i].said) { captured = .Some(i) }
+        if open is .None && is_open(seen[i].said) { open = .Some(i) }
+        if unknown is .None && seen[i].said is Said.Unknown { unknown = .Some(i) }
+    }
+    let ours: Option<u64> = if stored.len() > 0u64 {
+        let ours_took: bool = paid || (at_stored is .Some(i) && took(seen[i].said))
+        if !ours_took && captured is .Some(_) { captured } else { at_stored }
+    } else if captured is .Some(_) {
+        captured
+    } else if open is .Some(_) {
+        open
+    } else if unknown is .Some(_) {
+        unknown
+    } else if seen.len() > 0u64 {
+        .Some(0u64)
+    } else {
+        .None
+    }
+    let close: Vec<str> = Vec.new()
+    let others: Vec<Capture> = Vec.new()
+    for i in 0u64..seen.len() {
+        if ours == .Some(i) { continue }
+        match seen[i].said {
+            Said.Captured { amount, currency } => others.push(Capture { ref: seen[i].ref.clone(), amount, currency: currency.clone() }),
+            said => { if is_open(said) { close.push(seen[i].ref.clone()) } },
+        }
+    }
+    Sorted { ours, close, others }
+}

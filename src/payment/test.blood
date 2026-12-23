@@ -105,12 +105,11 @@ priv fn found(settings: Settings, row: OrderRow) -> Found {
     Found { ref: row.id.clone(), said, action }
 }
 
-/// By `ref`, else by our ID: a paid order first, then an open one, then the newest ended one. One still lagging is not seen.
-priv fn lookup(store: str, payment_id: str, ref: str) -> Option<OrderRow> needs { sql.Db } fails { ProviderError } {
+/// One order by its reference. One still lagging is not seen.
+priv fn by_ref(store: str, ref: str) -> Option<OrderRow> needs { sql.Db } fails { ProviderError } {
     try {
         sql"select id, payment_id, amount, currency, state, error, page from test_order
-            where store_id = $store and visible_at <= now() and (id = $ref or ($ref = '' and payment_id = $payment_id))
-            order by (state = 'paid') desc, (state in ('waiting', 'authorised')) desc, id desc limit 1".query_opt<OrderRow>()?
+            where store_id = $store and id = $ref and visible_at <= now()".query_opt<OrderRow>()?
     } catch {
         _ => fail silent(),
     }
@@ -131,11 +130,13 @@ fn test_create(settings: Settings, ask: CreateAsk) -> Found needs { sql.Db, std.
     let back: Option<str> = ask.return_url.clone()
     let hidden: i64 = if outcome == .Some(TestOutcome.Timeout) && how.lag_s < TIMEOUT_LAG_S { TIMEOUT_LAG_S } else { how.lag_s }
     let row = try {
-        let _ = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, return_url, visible_at)
+        let new = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, return_url, visible_at)
             values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, $back, now() + make_interval(secs => $hidden))
-            on conflict (store_id, key) do nothing".exec()?
+            on conflict (store_id, key) do nothing returning id".scalar_opt<str>()?
+        // A key already used answers with the order it made then.
+        let made: str = new ?? ""
         sql"select id, payment_id, amount, currency, state, error, page from test_order
-            where store_id = ${ask.store_id} and payment_id = ${ask.payment_id} order by (state = 'paid') desc, (state in ('waiting', 'authorised')) desc, id desc limit 1".query_opt<OrderRow>()?
+            where store_id = ${ask.store_id} and (id = $made or ($made = '' and key = ${ask.payment_id}))".query_opt<OrderRow>()?
     } catch {
         _ => fail silent(),
     }
@@ -145,13 +146,27 @@ fn test_create(settings: Settings, ask: CreateAsk) -> Found needs { sql.Db, std.
     found(settings, made)
 }
 
-fn test_read(settings: Settings, store: str, payment_id: str, ref: str) -> Option<Found> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+fn test_read(settings: Settings, store: str, ref: str) -> Option<Found> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
     let how = proof(settings)?
     behave(how, how.read_ms, how.read_fault)?
-    match lookup(store, payment_id, ref)? {
+    match by_ref(store, ref)? {
         .Some(row) => .Some(found(settings, row)),
         .None => .None,
     }
+}
+
+fn test_find(settings: Settings, store: str, payment_id: str) -> Vec<Found> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.read_ms, how.read_fault)?
+    let rows = try {
+        sql"select id, payment_id, amount, currency, state, error, page from test_order
+            where store_id = $store and payment_id = $payment_id and visible_at <= now() order by id".query_as<OrderRow>()?
+    } catch {
+        _ => fail silent(),
+    }
+    let out: Vec<Found> = Vec.new()
+    for row in rows { out.push(found(settings, row)) }
+    out
 }
 
 fn test_close(settings: Settings, store: str, ref: str) -> Found needs { sql.Db, std.sys.Clock } fails { ProviderError } {
@@ -163,7 +178,7 @@ fn test_close(settings: Settings, store: str, ref: str) -> Found needs { sql.Db,
         _ => fail silent(),
     }
     if how.close_fault == "cut" { fail silent() }
-    let .Some(row) = lookup(store, "", ref)? else { fail silent() }
+    let .Some(row) = by_ref(store, ref)? else { fail silent() }
     found(settings, row)
 }
 

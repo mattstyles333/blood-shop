@@ -2,11 +2,14 @@
 ///
 /// 1. In one transaction: the caller's `before`, then the claim on the row (`leased_until`,
 ///    60 s). No claim: everything is rolled back and nobody is called.
-/// 2. Outside any transaction, holding no database connection: look up by our ID, and send only
-///    when the provider has nothing, after writing `sent_at`.
+/// 2. Outside any transaction, holding no database connection: look up the stored order, and by
+///    our ID every order when none is stored or a create was sent more than once. Send only when
+///    the provider has nothing, after writing `sent_at`. Close every order but ours that could
+///    still take money.
 /// 3. In one transaction: the locks, the claim checked again, what was heard written, then the
-///    caller's `after`. A caller whose claim is gone writes nothing, except that money taken is
-///    always passed to `after`: it is a fact, and `decide` answers it under the locks.
+///    caller's `after`. Which order is ours is decided again here, against the row as it is now.
+///    A caller whose claim is gone writes nothing, except that money taken is always passed to
+///    `after`: it is a fact, and `decide` answers it under the locks.
 ///
 /// `before` and `after` may run more than once (a deadlock), so they only touch the database.
 /// Run these from an `own_tx` operation or a job, never inside a transaction.
@@ -44,100 +47,179 @@ priv fn heard(payment_id: str, found: Found) -> Report {
     Report { payment_id: payment_id.clone(), ref: found.ref.clone(), said: found.said.clone(), method: found.method, action: found.action.clone() }
 }
 
-/// What the provider holds, read back after acting; `otherwise` when it cannot be read.
-priv fn read_back(provider: str, store: str, payment_id: str, ref: str) -> Option<Found> needs { Provider } {
-    try { Provider.read(provider, store, payment_id, ref)? } catch { _ => .None }
+/// What a provider was heard to hold.
+priv struct Asked {
+    seen: Vec<Found> = [],
+    /// What to say when no order is ours and our row names none.
+    otherwise: Said = .Unknown,
+    /// Whether nothing can still take money unnoticed: only then may `Close` say it is over.
+    whole: bool = true,
 }
 
-priv fn create_at(store: str, go: Go, claim: PaymentClaim, started_ns: u64) -> Report needs { sql.Db, Provider, std.sys.Clock } fails { sql.Error } {
+/// Adds an order, or replaces what was seen of it before.
+priv fn saw(seen: Vec<Found>, one: Found) -> Vec<Found> {
+    let out: Vec<Found> = Vec.new()
+    let known = false
+    for f in seen {
+        if f.ref == one.ref {
+            out.push(one.clone())
+            known = true
+        } else {
+            out.push(f.clone())
+        }
+    }
+    if !known { out.push(one.clone()) }
+    out
+}
+
+/// One order as it is now, when it can be read.
+priv fn read_back(provider: str, store: str, ref: str) -> Option<Found> needs { Provider } {
+    try { Provider.read(provider, store, ref)? } catch { _ => .None }
+}
+
+/// Closes one order and reads it again. One that cannot be read afterwards is `Unknown`.
+priv fn close_one(provider: str, store: str, ref: str) -> Found needs { Provider } {
+    let answer: Option<Found> = try { .Some(Provider.close(provider, store, ref)?) } catch { _ => .None }
+    match read_back(provider, store, ref) {
+        .Some(now) => now,
+        .None => answer ?? Found { ref: ref.clone(), said: .Unknown },
+    }
+}
+
+priv fn create_at(store: str, go: Go, claim: PaymentClaim, started_ns: u64) -> Asked needs { sql.Db, Provider, std.sys.Clock } fails { sql.Error } {
     let provider = claim.provider.clone()
     let lag = Provider.capabilities(provider).lookup_lag_s
-    if !send_create(claim.sent_age, lag) || !may_send(elapsed_ms(started_ns)) { return unsure(go.id, claim.ref) }
-    if !mark_payment_sent(store, go.id, claim.until)? { return unsure(go.id, claim.ref) }
+    if !send_create(claim.sent_age, lag) || !may_send(elapsed_ms(started_ns)) { return Asked {} }
+    if !mark_payment_sent(store, go.id, claim.until)? { return Asked {} }
     // The mark may have waited for a lock or a connection.
-    if !may_send(elapsed_ms(started_ns)) { return unsure(go.id, claim.ref) }
+    if !may_send(elapsed_ms(started_ns)) { return Asked {} }
     let ask = CreateAsk {
         store_id: store.clone(), payment_id: go.id.clone(), amount: claim.amount, currency: claim.currency.clone(),
         method: go.method, test_outcome: go.test_outcome, return_url: go.return_url.clone(),
     }
     try {
         let made = Provider.create(provider, ask)?
-        match read_back(provider, store, go.id, made.ref) {
-            .Some(now) => heard(go.id, now),
-            .None => heard(go.id, made),
+        let now: Found = read_back(provider, store, made.ref) ?? made
+        let seen: Vec<Found> = [now.clone()]
+        // A resend: an earlier one may have made an order too.
+        if claim.sends > 0i64 {
+            try {
+                for f in Provider.find(provider, store, go.id)? { seen = saw(seen, f) }
+            } catch {
+                _ => return Asked { seen, whole: false },
+            }
         }
+        Asked { seen }
     } catch {
         ProviderError { refused } => {
             // Sent or not, ask what is there before concluding anything.
             try {
-                match Provider.read(provider, store, go.id, "")? {
-                    .Some(now) => heard(go.id, now),
-                    // A refused resend says nothing about the send before it, which may not be visible yet.
-                    .None => if refused && claim.sent_age is .None {
-                        Report { payment_id: go.id.clone(), said: .Declined { error: .ProviderError } }
-                    } else {
-                        unsure(go.id, "")
-                    },
-                }
+                let seen = Provider.find(provider, store, go.id)?
+                // A refused resend says nothing about the send before it, which may not be visible yet.
+                let otherwise: Said = if refused && claim.sent_age is .None { .Declined { error: .ProviderError } } else { .Unknown }
+                Asked { seen, otherwise }
             } catch {
-                _ => unsure(go.id, ""),
+                _ => Asked { whole: false },
             }
         },
     }
 }
 
-priv fn close_at(store: str, go: Go, claim: PaymentClaim, found: Found, started_ns: u64) -> Report needs { Provider, std.sys.Clock } {
-    // Never a paid one, and nothing that has already ended.
-    match found.said {
-        Said.Captured { .. } | Said.Declined { .. } | Said.Closed | Said.Expired => return heard(go.id, found),
-        _ => {},
-    }
-    if !may_send(elapsed_ms(started_ns)) { return unsure(go.id, found.ref) }
+/// The stored order by its reference, and every order under our ID when none is stored or a create
+/// was sent more than once.
+priv fn look(store: str, payment_id: str, claim: PaymentClaim) -> Asked needs { Provider } fails { ProviderError } {
     let provider = claim.provider.clone()
-    let ref = found.ref.clone()
-    try {
-        let closed = Provider.close(provider, store, ref)?
-        match read_back(provider, store, go.id, ref) {
-            .Some(now) => heard(go.id, now),
-            .None => heard(go.id, closed),
-        }
-    } catch {
-        _ => match read_back(provider, store, go.id, ref) {
-            .Some(now) => heard(go.id, now),
-            .None => unsure(go.id, ref),
-        },
+    let seen: Vec<Found> = Vec.new()
+    if claim.ref.len() > 0u64 {
+        if Provider.read(provider, store, claim.ref)? is .Some(f) { seen.push(f) }
     }
+    if claim.ref.len() == 0u64 || claim.sends > 1i64 {
+        try {
+            for f in Provider.find(provider, store, payment_id)? { seen = saw(seen, f) }
+        } catch {
+            ProviderError { refused } => {
+                // With nothing stored the list is all there is.
+                if claim.ref.len() == 0u64 { fail ProviderError { refused } }
+                return Asked { seen, whole: false }
+            },
+        }
+    }
+    Asked { seen }
+}
+
+/// Closes every order but ours that could still take money, and ours too for `Close`.
+priv fn settle(store: str, want: Want, claim: PaymentClaim, asked: Asked, started_ns: u64) -> Asked needs { Provider, std.sys.Clock } {
+    let provider = claim.provider.clone()
+    let paid: bool = claim.status == "paid"
+    let seen: Vec<Found> = asked.seen.clone()
+    let whole: bool = asked.whole
+    let sorted = sort_out(claim.ref, paid, seen)
+    let targets: Vec<str> = sorted.close.clone()
+    if want == .Close && sorted.ours is .Some(i) {
+        if is_open(seen[i].said) { targets.push(seen[i].ref.clone()) }
+    }
+    for ref in targets {
+        if !may_send(elapsed_ms(started_ns)) {
+            whole = false
+            break
+        }
+        seen = saw(seen, close_one(provider, store, ref))
+    }
+    let after = sort_out(claim.ref, paid, seen)
+    // Another order that may still be payable.
+    for i in 0u64..seen.len() {
+        if after.ours != .Some(i) && (is_open(seen[i].said) || seen[i].said is Said.Unknown) { whole = false }
+    }
+    // After two sends a second order may still be hidden in the provider's list.
+    if want == .Close && claim.sends > 1i64 && (claim.sent_age ?? 0i64) < Provider.capabilities(provider).lookup_lag_s { whole = false }
+    Asked { seen, otherwise: asked.otherwise.clone(), whole }
 }
 
 /// Step 2 for a payment. Whatever fails, the answer is `Unknown`, never a guess.
-priv fn ask_payment(store: str, want: Want, go: Go, claim: PaymentClaim, started_ns: u64) -> Report needs { sql.Db, Provider, std.sys.Clock } {
-    let provider = claim.provider.clone()
+priv fn ask_payment(store: str, want: Want, go: Go, claim: PaymentClaim, started_ns: u64) -> Asked needs { sql.Db, Provider, std.sys.Clock } {
     let live: bool = is_live(status_of(claim.status))
-    let sent_before: bool = claim.sent_age is .Some(_) || claim.ref.len() > 0u64
+    let sent_before: bool = claim.sent_age is .Some(_) || claim.sends > 0i64 || claim.ref.len() > 0u64
     try {
         // Nothing was ever sent, so there is nothing to look up.
-        let there: Option<Found> = if sent_before { Provider.read(provider, store, go.id, claim.ref)? } else { .None }
-        match there {
-            .Some(found) => match want {
-                .Close => close_at(store, go, claim, found, started_ns),
-                _ => heard(go.id, found),
+        let asked: Asked = if sent_before { look(store, go.id, claim)? } else { Asked {} }
+        if asked.seen.len() > 0u64 { return settle(store, want, claim, asked, started_ns) }
+        // A stored reference proves there is an order: one that cannot be found is not gone.
+        if claim.ref.len() > 0u64 { return Asked { whole: false } }
+        match want {
+            .Create => if live { settle(store, want, claim, create_at(store, go, claim, started_ns)?, started_ns) } else { asked },
+            .Close => {
+                if !sent_before { return Asked { otherwise: .Closed } }
+                let lag = Provider.capabilities(claim.provider).lookup_lag_s
+                if (claim.sent_age ?? 0i64) < lag { return Asked { whole: false } }
+                Asked { otherwise: .Closed }
             },
-            // A stored reference proves there is an order: one that cannot be found is not gone.
-            .None if claim.ref.len() > 0u64 => unsure(go.id, claim.ref),
-            .None => match want {
-                .Create => if live { create_at(store, go, claim, started_ns)? } else { unsure(go.id, claim.ref) },
-                .Close => {
-                    if !sent_before { return Report { payment_id: go.id.clone(), said: .Closed } }
-                    let age = claim.sent_age ?? 0i64
-                    if age < Provider.capabilities(provider).lookup_lag_s { return unsure(go.id, claim.ref) }
-                    Report { payment_id: go.id.clone(), said: .Closed }
-                },
-                .Look => unsure(go.id, claim.ref),
-            },
+            .Look => asked,
         }
     } catch {
-        _ => unsure(go.id, claim.ref),
+        _ => Asked { whole: false },
     }
+}
+
+/// What to report, decided under the payment's lock against the row as it is now. Orders that
+/// another payment row stands for are already accounted for.
+priv fn tell(store: str, want: Want, payment_id: str, claim: PaymentClaim, asked: Asked) -> Report needs { sql.Db } fails { sql.Error } {
+    let stored = stored_order(store, payment_id)?
+    let seen: Vec<Found> = Vec.new()
+    for f in asked.seen {
+        if !on_another_row(store, payment_id, claim.provider, f.ref)? { seen.push(f.clone()) }
+    }
+    let sorted = sort_out(stored.ref, stored.paid, seen)
+    let report: Report = match sorted.ours {
+        .Some(i) => heard(payment_id, seen[i]),
+        .None => if stored.ref.len() == 0u64 && seen.len() == 0u64 && asked.otherwise != .Unknown {
+            Report { payment_id: payment_id.clone(), said: asked.otherwise.clone() }
+        } else {
+            unsure(payment_id, stored.ref)
+        },
+    }
+    let ended: bool = report.said is Said.Closed || report.said is Said.Declined { .. } || report.said is Said.Expired
+    let told: Report = if want == .Close && ended && !asked.whole { unsure(payment_id, report.ref) } else { report }
+    Report { others: sorted.others.clone(), ..told }
 }
 
 priv fn final_word(said: Said) -> bool {
@@ -171,18 +253,17 @@ priv fn claim_payment_step<T>(
 
 /// Step 3 for a payment: `None` when the claim was lost and nothing was to be written.
 priv fn finish_payment<T>(
-    tx: u64, store: str, claim: PaymentClaim, report: Report, mut twice: bool,
+    tx: u64, store: str, want: Want, payment_id: str, claim: PaymentClaim, asked: Asked, mut lost: bool,
     after: |u64, Report| -> Result<T, http.Answered> from { after },
 ) -> Result<Option<T>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    let go_on: Result<bool, http.Answered> = provide { sql.InTx(tx) } {
+    let go_on: Result<Option<Report>, http.Answered> = provide { sql.InTx(tx) } {
         try {
-            lock_for_result(store, claim.order_id, report.payment_id)?
-            let second: bool = report.said is Said.Captured { .. } && paid_elsewhere(store, report.payment_id, report.ref)?
-            if second {
-                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_captured_twice\",\"payment_id\":\"${report.payment_id}\",\"provider_ref\":\"${report.ref}\"}")
-                twice = true
+            lock_for_result(store, claim.order_id, payment_id)?
+            let report = tell(store, want, payment_id, claim, asked)?
+            for other in report.others {
+                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_captured_twice\",\"payment_id\":\"$payment_id\",\"provider_ref\":\"${other.ref}\"}")
             }
-            match payment_still(store, report.payment_id, claim.until)? {
+            match payment_still(store, payment_id, claim.until)? {
                 .Some(status) => {
                     let now = progressed(status_of(status), report.said)
                     // A final word takes the action away; an unsure one keeps what there was.
@@ -201,22 +282,27 @@ priv fn finish_payment<T>(
                         .None => "",
                     }
                     keep_payment(store, report.payment_id, report.ref, method, action, status_text(now), next_look(claim.age_s))?
-                    .Ok(true)
+                    .Ok(.Some(report.clone()))
                 },
                 .None => {
-                    let money: bool = report.said is Said.Captured { .. }
+                    lost = true
+                    let ours_took: bool = report.said is Said.Captured { .. }
                     // The order the money is in is the payment's, whichever was stored.
-                    if money { keep_payment_ref(store, report.payment_id, report.ref)? }
-                    .Ok(money)
+                    if ours_took { keep_payment_ref(store, payment_id, report.ref)? }
+                    if !ours_took && report.others.len() == 0u64 { return .Ok(.None) }
+                    // A stale reader concludes nothing: only the money is a fact.
+                    let told: Report = if ours_took { report.clone() } else {
+                        Report { others: report.others.clone(), ..unsure(payment_id, report.ref) }
+                    }
+                    .Ok(.Some(told))
                 },
             }
         } catch {
             e => .Err(kit.db_error(e)),
         }
     }
-    if !go_on? { return .Ok(.None) }
-    let told = report.clone()
-    .Ok(.Some(after(tx, Report { second_capture: twice, ..told })?))
+    let .Some(report) = go_on? else { return .Ok(.None) }
+    .Ok(.Some(after(tx, report)?))
 }
 
 /// Creates, reads or closes one payment at its provider.
@@ -252,25 +338,25 @@ pub fn with_payment<T>(
         .Ours(claim, go) => (claim, go),
     }
     provide { Adapters(Desk.settings()) } {
-        let report = ask_payment(store, want, go, claim, started)
-        let twice = false
+        let asked = ask_payment(store, want, go, claim, started)
+        let lost = false
         let finished: Result<Option<T>, http.Answered> = try {
-            .Ok(kit.tx { tx => finish_payment(tx, store, claim, report, mut twice, after) }?)
+            .Ok(kit.tx { tx => finish_payment(tx, store, want, go.id, claim, asked, mut lost, after) }?)
         } catch {
             http.Answered { answer } => .Err(http.Answered { answer: move answer }),
         }
+        // Made at the provider by a caller too late to keep it: close what nobody will read.
+        if lost && want == .Create {
+            for f in asked.seen {
+                if is_open(f.said) {
+                    let orphan: bool = try { is_orphan(store, go.id, f.ref)? } catch { _ => false }
+                    if orphan { let _ = close_one(claim.provider, store, f.ref) }
+                }
+            }
+        }
         match finished {
             .Ok(.Some(value)) => .Done(value),
-            .Ok(.None) => {
-                // Made at the provider for a payment that has ended meanwhile: close it there.
-                if want == .Create && report.ref.len() > 0u64 {
-                    let orphan: bool = try { is_orphan(store, report.payment_id, report.ref)? } catch { _ => false }
-                    if orphan {
-                        try { let _ = Provider.close(claim.provider, store, report.ref)? } catch { _ => () }
-                    }
-                }
-                .Lost
-            },
+            .Ok(.None) => .Lost,
             .Err(answered) => {
                 // Nothing was written; let the next caller in at once. What was sent is marked.
                 try { free_payment(store, go.id, claim.until)? } catch { _ => () }

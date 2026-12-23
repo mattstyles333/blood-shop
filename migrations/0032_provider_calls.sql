@@ -51,3 +51,18 @@ CREATE TABLE test_proof (
     read_fault text NOT NULL DEFAULT '',
     close_fault text NOT NULL DEFAULT ''
 );
+
+-- How many times a create was about to be sent. Above one, the provider may hold two orders, and
+-- they are looked up by our ID, not only by the stored reference. (`attempt` is the order's
+-- payment number, not this.) A payment sent before this column counts as sent once.
+ALTER TABLE payment ADD COLUMN sends integer NOT NULL DEFAULT 0 CONSTRAINT payment_sends_check CHECK (sends >= 0);
+UPDATE payment SET sends = 1 WHERE sent_at IS NOT NULL;
+-- Query: the runner's lookups of payments sent more than once, whatever their status.
+CREATE INDEX payment_resent_idx ON payment (next_at) WHERE sends > 1;
+
+-- One payment row for each order at a provider. No code before this migration could reach a
+-- provider, so a filled database holds no reference twice. Should one do, building the index
+-- fails, the whole migration is rolled back and names it: nothing is changed.
+-- `provider_ref` comes first for the webhook, which does not know the store yet.
+CREATE UNIQUE INDEX payment_provider_ref_key ON payment (provider_ref, provider, store_id) WHERE provider_ref IS NOT NULL;
+DROP INDEX payment_provider_ref_idx;

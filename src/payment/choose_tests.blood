@@ -1,0 +1,47 @@
+namespace payment
+
+priv fn at(ref: str, said: Said) -> Found { Found { ref: ref.clone(), said: said.clone() } }
+
+priv fn paid_of(ref: str) -> Found { at(ref, .Captured { amount: 10i64, currency: "GBP" }) }
+
+/// `ours|close,..|others,..`
+priv fn shape(stored: str, paid: bool, seen: Vec<Found>) -> str {
+    let s = sort_out(stored, paid, seen)
+    let out: str = match s.ours {
+        .Some(i) => seen[i].ref.clone(),
+        .None => "-",
+    }
+    out = "$out|"
+    for r in s.close { out = "$out$r," }
+    out = "$out|"
+    for c in s.others { out = "$out${c.ref}," }
+    out
+}
+
+test "the stored order stays ours over open and ended ones" {
+    assert shape("b", false, [at("a", .NeedsAction), at("b", .Closed), at("c", .Waits)]) == "b|a,c,|"
+    assert shape("a", false, [paid_of("a"), at("b", .Authorised)]) == "a|b,|"
+}
+
+test "a captured order replaces a stored one that took nothing" {
+    assert shape("a", false, [at("a", .NeedsAction), paid_of("b")]) == "b|a,|"
+    assert shape("a", false, [paid_of("b")]) == "b||"
+}
+
+test "a paid row or a captured stored order is never replaced" {
+    assert shape("a", true, [at("a", .Waits), paid_of("b")]) == "a||b,"
+    assert shape("a", true, [paid_of("b")]) == "-||b,"
+    assert shape("b", false, [paid_of("a"), paid_of("b"), paid_of("c")]) == "b||a,c,"
+}
+
+test "with none stored ours is captured then open then unknown then ended" {
+    assert shape("", false, [at("a", .Closed), at("b", .Waits), paid_of("c"), paid_of("d")]) == "c|b,|d,"
+    assert shape("", false, [at("a", .Closed), at("b", .Waits), at("c", .NeedsAction)]) == "b|c,|"
+    assert shape("", false, [at("a", .Expired), at("b", .Unknown)]) == "b||"
+    assert shape("", false, [at("a", .Declined { error: .Declined }), at("b", .Closed)]) == "a||"
+    assert shape("", false, []) == "-||"
+}
+
+test "a stored order that is not seen is not replaced by one that took nothing" {
+    assert shape("a", false, [at("b", .Waits)]) == "-|b,|"
+}
