@@ -2,7 +2,7 @@
 namespace engine.configure
 
 priv fn sent(form_when: str, file_when: str, answers: str) -> str {
-    let text: str = "{\"steps\":[{\"id\":\"how\",\"label\":\"How\",\"kind\":\"choice\",\"options\":[{\"id\":\"typed\",\"label\":\"T\"},{\"id\":\"photo\",\"label\":\"P\"}]},{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"required\":true,\"may_defer\":true,\"read_from\":\"file\"$form_when,\"fields\":[{\"id\":\"x\",\"label\":\"X\",\"kind\":\"text\",\"required\":true}]},{\"id\":\"file\",\"label\":\"File\",\"kind\":\"file\",\"required\":true,\"accept\":[\"application/pdf\"]$file_when}]}"
+    let text: str = "{\"steps\":[{\"id\":\"how\",\"label\":\"How\",\"kind\":\"choice\",\"options\":[{\"id\":\"typed\",\"label\":\"T\"},{\"id\":\"photo\",\"label\":\"P\"}]},{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"required\":true,\"may_defer\":true,\"read_from\":\"file\"$form_when,\"fields\":[{\"id\":\"x\",\"label\":\"X\",\"kind\":\"text\",\"required\":true}]},{\"id\":\"file\",\"label\":\"File\",\"kind\":\"file\",\"accept\":[\"application/pdf\"]$file_when}]}"
     let out: str = ""
     try {
         let doc: Doc = parse(text)?
@@ -18,25 +18,46 @@ priv fn sent(form_when: str, file_when: str, answers: str) -> str {
     out
 }
 
+priv fn needed() -> str { ",\"required\":true" }
 priv fn typed_when() -> str { ",\"when\":{\"is\":[\"how\",\"typed\"]}" }
 priv fn photo_when() -> str { ",\"when\":{\"is\":[\"how\",\"photo\"]}" }
 
 test "the file alone answers its form, which is typed in later" {
-    assert sent("", "", "{\"file\":\"f1\"}") == "ok later:rx"
-    assert sent("", "", "{\"rx\":{},\"file\":\"f1\"}") == "ok later:rx"
+    assert sent("", needed(), "{\"file\":\"f1\"}") == "ok later:rx"
+    assert sent("", needed(), "{\"rx\":{},\"file\":\"f1\"}") == "ok later:rx"
 }
 
 test "values typed need no file" {
-    assert sent("", "", "{\"rx\":{\"x\":\"a\"}}") == "ok"
+    assert sent("", needed(), "{\"rx\":{\"x\":\"a\"}}") == "ok"
 }
 
 test "the pair works where each shows for its own choice" {
-    assert sent(typed_when(), photo_when(), "{\"how\":\"photo\",\"file\":\"f1\"}") == "ok later:rx"
-    assert sent(typed_when(), photo_when(), "{\"how\":\"typed\",\"rx\":{\"x\":\"a\"}}") == "ok"
+    let both: str = "${photo_when()}${needed()}"
+    assert sent(typed_when(), both, "{\"how\":\"photo\",\"file\":\"f1\"}") == "ok later:rx"
+    assert sent(typed_when(), both, "{\"how\":\"typed\",\"rx\":{\"x\":\"a\"}}") == "ok"
     // After "send it later" the file is taken although its own choice was not made.
-    assert sent(typed_when(), photo_when(), "{\"how\":\"typed\",\"rx\":{\"defer\":true},\"file\":\"f1\"}") == "ok later:rx"
+    assert sent(typed_when(), both, "{\"how\":\"typed\",\"rx\":{\"defer\":true},\"file\":\"f1\"}") == "ok later:rx"
 }
 
 test "a file that does not exist answers nothing" {
-    assert sent("", "", "{\"file\":\"nope\"}").starts_with("no")
+    assert sent("", needed(), "{\"file\":\"nope\"}").starts_with("no")
+}
+
+test "the values are typed in although the form's own choice was not made" {
+    let file: str = "${photo_when()},\"may_defer\":true"
+    assert sent(typed_when(), file, "{\"how\":\"photo\",\"file\":\"f1\",\"rx\":{\"x\":\"a\"}}") == "ok"
+    assert sent(typed_when(), file, "{\"how\":\"photo\",\"file\":{\"defer\":true}}") == "ok later:rx later:file"
+    assert sent(typed_when(), file, "{\"how\":\"photo\",\"file\":{\"defer\":true},\"rx\":{\"x\":\"a\"}}") == "ok later:file"
+}
+
+test "a photo choice with nothing sent leaves the form open" {
+    assert sent(typed_when(), photo_when(), "{\"how\":\"photo\"}") == "ok later:rx"
+}
+
+test "a file step with no condition does not call for a hidden form" {
+    assert !sent(typed_when(), "", "{\"how\":\"photo\",\"file\":\"f1\"}").contains("later:rx")
+}
+
+test "a form left for later asks for no file" {
+    assert sent("", needed(), "{\"rx\":{\"defer\":true}}") == "ok later:rx"
 }
