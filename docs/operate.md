@@ -80,8 +80,8 @@ ports 8181, 8443 and 8025 free. Run all blocks from the folder of step 1.
 1. Get the code (use the address you got it from).
 
    ```sh
-   git clone https://github.com/mattstyles333/Bloodshop.git bloodshop
-   cd bloodshop
+   git clone https://github.com/mattstyles333/blood-shop.git
+   cd blood-shop
    ```
 
 2. Turn the developer's mailbox on.
