@@ -41,12 +41,13 @@ export interface Answer {
   body?: any;
 }
 
-export type Ask = (method: string, path: string, body?: string, key?: string | null) => Promise<Answer>;
+/** `token`: another cart's than the basket's; null for none. */
+export type Ask = (method: string, path: string, body?: string, key?: string | null, token?: string | null) => Promise<Answer>;
 
 export function asker(api: string, publishable: string, kept: Saved, locale: string): Ask {
-  return async (method, path, body, key) => {
+  return async (method, path, body, key, token) => {
     const headers: Record<string, string> = { Authorization: `Bearer ${publishable}` };
-    const cart = kept.get("token");
+    const cart = token === undefined ? kept.get("token") : token;
     if (cart) headers["Cart-Token"] = cart;
     const customer = kept.get("customer");
     if (customer) headers["Customer-Token"] = customer;

@@ -16,8 +16,8 @@ export interface Simple {
   push(job: Job): void;
   /** Nothing waits and nothing is in the air. */
   idle(): boolean;
-  /** Units pressed that no reply holds yet. */
-  pending(): number;
+  /** Adds no reply holds yet: `[id, earlier ids, sku, variant, quantity]`. */
+  pending(): [string, string[], string | null, string | null, number][];
 }
 
 export interface Carrier {
@@ -39,6 +39,8 @@ const WAITS = ["idempotency_in_flight", "rate_limited", "unavailable", "payment_
 export function simple(carrier: Carrier): Simple {
   const jobs: Job[] = [];
   let busy = false;
+  /** The job whose answer is in: it no longer counts as waiting. */
+  let answered: Job | undefined;
   let wake: (() => void) | undefined;
   addEventListener("online", () => wake?.());
 
@@ -72,7 +74,10 @@ export function simple(carrier: Carrier): Simple {
       const [method, path, body] = made;
       const answer: Answer = await carrier.ask(method, `${path}?include=pricing,drawer`, body, method === "GET" ? null : key);
       const code: string = answer.body?.code ?? "";
-      if (answer.status >= 200 && answer.status < 300 && answer.body) return carrier.took(answer.body, job);
+      if (answer.status >= 200 && answer.status < 300 && answer.body) {
+        answered = job;
+        return carrier.took(answer.body, job);
+      }
       if (answer.status === 409 && code === "version" && read++ < 3) {
         const now = await carrier.ask("GET", `/v1/carts/${carrier.id()}?include=pricing,drawer`);
         if (now.status === 200 && now.body) {
@@ -82,6 +87,7 @@ export function simple(carrier: Carrier): Simple {
           continue;
         }
       } else if (answer.status >= 400 && answer.status < 500 && !WAITS.includes(code)) {
+        answered = job;
         return carrier.refused(answer.body ?? { status: answer.status }, job);
       }
       carrier.waiting();
@@ -115,7 +121,12 @@ export function simple(carrier: Carrier): Simple {
       void run();
     },
     idle: () => !busy && jobs.length === 0,
-    pending: () => jobs.reduce((n, job) => n + (job.kind === "add" ? job.units : 0), 0),
+    pending: () =>
+      jobs.flatMap((job, i) =>
+        job.kind === "add" && job !== answered
+          ? [[`p${i}`, [], (job.line["sku"] as string) ?? null, (job.line["variant"] as string) ?? null, job.units] as [string, string[], string | null, string | null, number]]
+          : [],
+      ),
   };
 }
 

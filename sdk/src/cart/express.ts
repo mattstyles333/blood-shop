@@ -29,18 +29,8 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
   const held = (): Held | null => JSON.parse(kept.get("express") ?? "null");
   const keep = (value: Held | null) => kept.set("express", value && JSON.stringify(value));
 
-  /** Asked as this cart's holder, not the basket's. */
-  const as = async (token: string | undefined, method: string, path: string, body?: string, key?: string) => {
-    const basket = kept.get("token");
-    kept.set("token", token ?? null);
-    const reply = ask(method, path, body, key);
-    // `ask` has read the token by the time it returns its promise.
-    kept.set("token", basket);
-    return reply;
-  };
-
   const made = async (record: Held): Promise<Held | null> => {
-    const reply = await as(undefined, "POST", "/v1/carts", record.body, record.key);
+    const reply = await ask("POST", "/v1/carts", record.body, record.key, null);
     if (reply.status >= 400 && reply.status < 500) keep(null);
     if (!reply.body?.token) return null;
     const next = { ...record, id: (reply.body.cart ?? reply.body).id, token: reply.body.token };
@@ -56,7 +46,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
       record = await made(record);
       if (!record) return !held();
     }
-    const read = await as(record.token, "GET", `/v1/carts/${record.id}`);
+    const read = await ask("GET", `/v1/carts/${record.id}`, undefined, null, record.token);
     if (read.status === 404) {
       keep(null);
       return true;
@@ -66,7 +56,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     if (cart.status === "completed" && cart.placed) paid(cart.placed);
     else if (cart.open_order) {
       const body = JSON.stringify({ order_id: cart.open_order.id });
-      const reply = await as(record.token, "POST", `/v1/carts/${record.id}/reopen`, body, random());
+      const reply = await ask("POST", `/v1/carts/${record.id}/reopen`, body, random(), record.token);
       const status = reply.body?.status;
       if (status === "completed") paid(reply.body.cart?.placed ?? { order_id: cart.open_order.id });
       else if (status !== "open") return false;
@@ -75,29 +65,38 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     return true;
   };
 
+  /** One at a time: a second press while the first runs is the same purchase. */
+  let buying: Promise<any> | undefined;
+  let settling: Promise<boolean> | undefined;
+  const settled = () => (settling ??= settle().finally(() => (settling = undefined)));
+
+  const purchase = async (wanted: Purchase): Promise<any> => {
+    if (!(await settled())) throw { code: "unreached" };
+    const { lines, ...press } = wanted;
+    const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }) };
+    keep(first);
+    const record = await made(first);
+    if (!record) throw { code: "unreached" };
+    const read = await ask("GET", `/v1/carts/${record.id}`, undefined, null, record.token);
+    const version = (read.body?.cart ?? read.body)?.version;
+    const { email, phone, shipping_address, billing_address, shipping_option, payment_method, ...expected } = press;
+    const body = JSON.stringify({
+      version,
+      payment_method,
+      express: { email, phone, shipping_address, billing_address, shipping_option },
+      // Always compared: a new cart takes no credit, so what is due is the total.
+      expected_due: press.expected_total,
+      ...expected,
+    });
+    const reply = await ask("POST", `/v1/carts/${record.id}/checkout`, body, random(), record.token);
+    if (reply.status >= 200 && reply.status < 300) return reply.body;
+    throw reply.body ?? { code: "unreached" };
+  };
+
   return {
-    settle,
+    settle: settled,
     /** Makes the cart and checks it out. Throws the server's problem, or `unreached`. */
-    async buy(purchase: Purchase): Promise<any> {
-      if (!(await settle())) throw { code: "unreached" };
-      const { lines, ...press } = purchase;
-      const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }) };
-      keep(first);
-      const record = await made(first);
-      if (!record) throw { code: "unreached" };
-      const read = await as(record.token, "GET", `/v1/carts/${record.id}`);
-      const version = (read.body?.cart ?? read.body)?.version;
-      const { email, phone, shipping_address, billing_address, shipping_option, payment_method, ...expected } = press;
-      const body = JSON.stringify({
-        version,
-        payment_method,
-        express: { email, phone, shipping_address, billing_address, shipping_option },
-        ...expected,
-      });
-      const reply = await as(record.token, "POST", `/v1/carts/${record.id}/checkout`, body, random());
-      if (reply.status >= 200 && reply.status < 300) return reply.body;
-      throw reply.body ?? { code: "unreached" };
-    },
+    buy: (wanted: Purchase): Promise<any> => (buying ??= purchase(wanted).finally(() => (buying = undefined))),
     /** The order is placed or ended: nothing is left to settle. */
     done: () => keep(null),
   };

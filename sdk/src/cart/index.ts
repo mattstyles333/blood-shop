@@ -9,7 +9,7 @@
  * await shop.cart.add({ sku: "SKU" });
  * ```
  */
-import { type Effect, type Frame, type Step, load } from "./engine.ts";
+import { type Effect, type Frame, type Said, type Step, load } from "./engine.ts";
 import { express } from "./express.ts";
 import { asker, random, saved, split } from "./net.ts";
 import { type Job, simple } from "./simple.ts";
@@ -54,23 +54,56 @@ export function createCart(options: CartOptions) {
   const listeners = new Map<Event, Set<(detail: any) => void>>();
   const emit = (event: Event, detail: unknown) => listeners.get(event)?.forEach((fn) => fn(detail));
 
-  const host = document.querySelector("shop-cart") ?? document.body.appendChild(document.createElement("shop-cart"));
-  const drawer: Drawer = drawerIn(host);
-  if (!host.querySelector('[slot="express"]')) {
-    // Wallet buttons live in the page: an empty box until something fills it.
+  /** A tag this file put there, because the page had none yet. */
+  let own: Element | null = null;
+  const make = () => document.body.appendChild((own = document.createElement("shop-cart")));
+  /** Wallet buttons live in the page: an empty box until something fills it. */
+  const slotted = (at: Element) => {
+    if (at.querySelector('[slot="express"]')) return;
     const slot = document.createElement("div");
     slot.slot = "express";
     slot.style.cssText = "display:block;flex:1;min-height:48px";
-    host.append(slot);
+    at.append(slot);
+  };
+  let host = document.querySelector("shop-cart") ?? make();
+  const drawer: Drawer = drawerIn(host);
+  slotted(host);
+  const move = (to: Element) => {
+    const old = host;
+    host = to;
+    drawer.move(to);
+    slotted(to);
+    if (old === own) old.remove();
+  };
+  // A framework may draw its `<shop-cart>` after this ran, or draw it again.
+  if (!customElements.get("shop-cart")) {
+    customElements.define(
+      "shop-cart",
+      class extends HTMLElement {
+        connectedCallback() {
+          if (this !== host && this !== own && (host === own || !host.isConnected)) move(this);
+        }
+        disconnectedCallback() {
+          queueMicrotask(() => {
+            if (this !== host || this.isConnected) return;
+            move([...document.querySelectorAll("shop-cart")][0] ?? make());
+          });
+        }
+      },
+    );
   }
 
   let cart: any = null;
   let id = kept.get("id");
   let step: Step | null = null;
   let loading: Promise<void> | undefined;
+  /** Done once the drawer is here: opening it does not wait for the engine. */
+  let drawn = () => {};
+  const shell = new Promise<void>((done) => (drawn = done));
   let primed = false;
   let engine: { url: string; hash: string } | undefined;
   let last: Frame | null = null;
+  let ticked = 0;
   const names = new Map<string, Named>();
   const added: string[] = [];
 
@@ -94,9 +127,13 @@ export function createCart(options: CartOptions) {
     if (reply.drawer && !stale) drawer.draw(reply.drawer);
     return reply;
   };
+  /** The count and the waiting rows while there is no machine to paint them. */
   const count = () => {
     const units = (cart?.lines ?? []).reduce((n: number, l: any) => n + l.quantity, 0);
-    drawer.count(units + plain.pending());
+    const waiting = plain.pending();
+    drawer.count(waiting.reduce((n, row) => n + row[4], units));
+    drawer.adding(waiting, names);
+    if (waiting.length) drawer.note(navigator.onLine ? "sending" : "offline");
   };
   const keepToken = (body: any) => {
     if (typeof body?.token !== "string") return;
@@ -147,6 +184,7 @@ export function createCart(options: CartOptions) {
 
   function run(event: unknown[]) {
     if (!step) return;
+    if (event[0] === "tick") ticked = event[1] as number;
     const frame = step(event);
     if (!frame) return;
     last = frame;
@@ -158,7 +196,8 @@ export function createCart(options: CartOptions) {
   function paint() {
     // Before the first read the machine knows of no cart: the server's drawer stands.
     if (!last || (id && !cart)) return;
-    drawer.paint(last.screen, last.said, names);
+    const said = navigator.onLine ? last.said : [...last.said, ["cart", "", "offline", null] as Said];
+    drawer.paint(last.screen, said, names);
   }
 
   function carry([kind, a, b, c, d, e]: Effect) {
@@ -199,12 +238,14 @@ export function createCart(options: CartOptions) {
         if (method !== "GET") tell();
       }
     } else if (answer.status >= 400) reply = answer.body ? ["refused", answer.body] : ["unreached", null];
+    const html = drawn === undefined ? undefined : drawer.read(drawn);
+    if (html) await new Promise((next) => setTimeout(next));
     const adds = last?.screen.adding.length ?? 0;
     // The machine first, so what is painted over the new drawer is up to date.
     const frame = step!(["reply", ticket, ...reply]);
     if (!frame) return;
     last = frame;
-    if (drawn) drawer.draw(drawn);
+    if (html) drawer.draw(html);
     for (const effect of frame.effects) carry(effect);
     paint();
     if (reply[0] === "refused") emit("refused", reply[1]);
@@ -241,7 +282,7 @@ export function createCart(options: CartOptions) {
   function press(event: unknown[], job: Job) {
     void start();
     if (step && primed) {
-      run(["tick", Date.now()]);
+      if (Date.now() - ticked > 1000) run(["tick", Date.now()]);
       run(event);
     } else {
       plain.push(job);
@@ -265,7 +306,7 @@ export function createCart(options: CartOptions) {
   const quantity = (line: string, value: number) => press(["qty", line, value], { kind: "qty", line, quantity: value });
   const remove = (line: string) => press(["remove", line], { kind: "remove", line });
 
-  drawer.root.addEventListener("click", (event) => {
+  drawer.box.addEventListener("click", (event) => {
     const target = event.target as Element;
     if (target.closest("[data-checkout]")) {
       event.preventDefault();
@@ -291,12 +332,12 @@ export function createCart(options: CartOptions) {
     else if (/^[1-9]\d{0,3}$/.test(value)) quantity(line, Number(value));
     else input.value = input.getAttribute("value") ?? "";
   };
-  drawer.root.addEventListener("focusout", (event) => {
+  drawer.box.addEventListener("focusout", (event) => {
     const input = event.target as HTMLInputElement;
     if (input.name === "quantity") typed(input);
   });
 
-  drawer.root.addEventListener("submit", (event) => {
+  drawer.box.addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
     const button = (event as SubmitEvent).submitter as HTMLButtonElement | null;
@@ -318,14 +359,15 @@ export function createCart(options: CartOptions) {
   function start(): Promise<void> {
     return (loading ??= (async () => {
       const where = `?${new URLSearchParams({ ...(options.market && { market: options.market }), ...(locale && { locale }) })}`;
-      const shell = ask("GET", `/v1/cart_drawer${where}`).then((reply) => {
+      const asked = ask("GET", `/v1/cart_drawer${where}`).then((reply) => {
         const body = reply.body;
         if (reply.status !== 200 || !body) return;
         drawer.setUp(body.drawer, body.adding, body.css, body.texts);
         count();
+        drawn();
       });
       const store = ask("GET", `/v1/store${locale ? `?locale=${encodeURIComponent(locale)}` : ""}`);
-      await shell;
+      await asked;
       if (id && !cart) plain.push({ kind: "read" });
       engine = (await store).body?.engine?.cart;
       if (engine) {
@@ -376,7 +418,8 @@ export function createCart(options: CartOptions) {
         add(item);
       },
       async open() {
-        await start();
+        void start();
+        await shell;
         drawer.open();
       },
       close: () => drawer.close(),
@@ -418,6 +461,9 @@ export function boot(script: HTMLScriptElement | null = document.querySelector("
     } catch {
       return;
     }
+    // Shown on the pressed button at once: the drawer may still be on its way.
+    button.setAttribute("aria-busy", "true");
+    button.style.opacity = "0.6";
     shop.cart.add({
       sku: d["shopAdd"]!,
       quantity: Number(d["shopQuantity"]) || 1,
@@ -425,7 +471,10 @@ export function boot(script: HTMLScriptElement | null = document.querySelector("
       title: d["shopTitle"],
       image: d["shopImage"],
     });
-    void shop.cart.open();
+    void shop.cart.open().then(() => {
+      button.removeAttribute("aria-busy");
+      button.style.opacity = "";
+    });
   });
   return ((window as any).shop = shop);
 }

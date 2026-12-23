@@ -8,13 +8,21 @@ export interface Drawer {
   /** From `store.cart_drawer`. */
   setUp(drawer: string, adding: string, css: string, texts: { code: string; text: string }[]): void;
   /** A cart reply's `drawer`. */
-  draw(html: string): void;
+  draw(html: string | DocumentFragment): void;
+  /** Reads that HTML without putting it anywhere. */
+  read(html: string): DocumentFragment;
   paint(screen: Screen, said: Said[], names: Map<string, Named>): void;
   count(units: number): void;
+  /** Rows for what was pressed and no reply holds yet. */
+  adding(rows: Screen["adding"], names: Map<string, Named>): void;
   note(code: string, message?: string | null): void;
   open(): void;
   close(): void;
   readonly root: ShadowRoot;
+  /** Where the clicks and submits of the drawer are heard: it outlives a change of host. */
+  readonly box: HTMLElement;
+  /** Puts the drawer into another `<shop-cart>`. */
+  move(host: Element): void;
 }
 
 export interface Named {
@@ -31,7 +39,7 @@ const PARTS: [string, string][] = [
   [".go", "checkout"],
 ];
 const SUMS = ["subtotal", "discount", "shipping", "tax", "total", "due"];
-const HOST = ":host{display:inline-block;min-width:9em;min-height:44px}.d-body>.said:empty{display:none}.leaving{display:none}";
+const HOST = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}.leaving{display:none}";
 
 let policy: { createHTML(html: string): any } | undefined;
 /** The server's HTML as nodes, under a page that asks for Trusted Types too. */
@@ -100,7 +108,8 @@ function children(now: Node, next: Node, focused: Element | null): void {
       } else now.insertBefore(have, at);
     }
     at = have.nextSibling;
-    morph(have, want, focused);
+    // Most of what comes back is what is there already.
+    if (!have.isEqualNode(want)) morph(have, want, focused);
   }
   while (at) {
     const after: ChildNode | null = at.nextSibling;
@@ -120,7 +129,8 @@ function safe(address: string | undefined): string {
 }
 
 export function drawerIn(host: Element): Drawer {
-  const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+  const shadow = (of: Element) => of.shadowRoot ?? of.attachShadow({ mode: "open" });
+  let root = shadow(host);
   const box = document.createElement("div");
   box.className = "sc";
   const live = document.createElement("div");
@@ -136,15 +146,16 @@ export function drawerIn(host: Element): Drawer {
   const panel = () => $<HTMLElement>(".drawer");
   const pops = "popover" in HTMLElement.prototype;
 
+  let styles = "";
   const style = (css: string) => {
+    styles = css;
     try {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(css);
       root.adoptedStyleSheets = [sheet];
     } catch {
-      const element = document.createElement("style");
+      const element = root.querySelector("style") ?? root.appendChild(document.createElement("style"));
       element.textContent = css;
-      root.append(element);
     }
   };
   style(HOST);
@@ -196,7 +207,18 @@ export function drawerIn(host: Element): Drawer {
   };
 
   const drawer: Drawer = {
-    root,
+    get root() {
+      return root;
+    },
+    box,
+    move(to) {
+      const open = wanted;
+      root = shadow(to);
+      root.replaceChildren(box, live);
+      style(styles);
+      // Taking it out closed the popover.
+      if (open) drawer.open();
+    },
     setUp(html, template, css, list) {
       for (const { code, text } of list) texts.set(code, text);
       adding = parse(template).firstElementChild;
@@ -204,13 +226,18 @@ export function drawerIn(host: Element): Drawer {
       if (!box.childElementCount) box.append(parse(html));
       parts();
     },
+    read: parse,
     draw(html) {
       const focused = root.activeElement;
-      const next = parse(html);
+      const next = typeof html === "string" ? parse(html) : html;
       const open = next.querySelector(".drawer");
       if (open && !pops) (open as HTMLElement).hidden = !wanted;
       const scroll = $(".d-body")?.scrollTop;
       children(box, next, focused);
+      // A part left alone keeps what was typed or pressed into it: the server's number wins.
+      for (const input of box.querySelectorAll<HTMLInputElement>('input[name="quantity"]')) {
+        if (input !== focused) input.value = input.getAttribute("value") ?? "";
+      }
       parts();
       const body = $(".d-body");
       if (body && scroll) body.scrollTop = scroll;
@@ -221,27 +248,12 @@ export function drawerIn(host: Element): Drawer {
       const element = $("[data-count]");
       if (element && element.textContent !== String(units)) element.textContent = String(units);
     },
-    paint(screen, said, names) {
-      drawer.count(screen.units);
+    adding(rows, names) {
       const list = $(".lines");
-      for (const [id, quantity, aliases, , total] of screen.lines) {
-        const line = row(id, aliases);
-        if (!line) continue;
-        if (quantity === 0 && line.contains(root.activeElement)) {
-          const rows = [...box.querySelectorAll<HTMLElement>(".line:not(.leaving)")];
-          const other = rows[rows.indexOf(line) + 1] ?? rows[rows.indexOf(line) - 1];
-          (other?.querySelector("h3") ?? $<HTMLElement>(".d-head h2"))?.focus();
-        }
-        line.classList.toggle("leaving", quantity === 0);
-        set(line.querySelector('[data-amount="line"]'), total);
-        const input = line.querySelector<HTMLInputElement>('input[name="quantity"]');
-        if (input && quantity && !(input === root.activeElement && input.dataset["typed"])) input.value = String(quantity);
-        line.querySelector('[data-step="-1"]')?.toggleAttribute("aria-disabled", quantity <= 1);
-      }
       for (const old of box.querySelectorAll<HTMLElement>("[data-adding]")) {
-        if (!screen.adding.some(([id]) => id === old.dataset["line"])) old.remove();
+        if (!rows.some(([id]) => id === old.dataset["line"])) old.remove();
       }
-      for (const [id, , sku, variant, quantity] of screen.adding) {
+      for (const [id, , sku, variant, quantity] of rows) {
         let line = $<HTMLElement>(`[data-adding][data-line="${CSS.escape(id)}"]`);
         if (!line && adding && list) {
           line = adding.cloneNode(true) as HTMLElement;
@@ -262,6 +274,27 @@ export function drawerIn(host: Element): Drawer {
         const count = line?.querySelector("[data-qty]");
         if (count) count.textContent = String(quantity);
       }
+      const empty = $<HTMLElement>("[data-empty]");
+      if (empty && rows.length) empty.hidden = true;
+    },
+    paint(screen, said, names) {
+      drawer.count(screen.units);
+      const list = $(".lines");
+      for (const [id, quantity, aliases, , total] of screen.lines) {
+        const line = row(id, aliases);
+        if (!line) continue;
+        if (quantity === 0 && line.contains(root.activeElement)) {
+          const rows = [...box.querySelectorAll<HTMLElement>(".line:not(.leaving)")];
+          const other = rows[rows.indexOf(line) + 1] ?? rows[rows.indexOf(line) - 1];
+          (other?.querySelector("h3") ?? $<HTMLElement>(".d-head h2"))?.focus();
+        }
+        line.classList.toggle("leaving", quantity === 0);
+        set(line.querySelector('[data-amount="line"]'), total);
+        const input = line.querySelector<HTMLInputElement>('input[name="quantity"]');
+        if (input && quantity && !(input === root.activeElement && input.dataset["typed"])) input.value = String(quantity);
+        line.querySelector('[data-step="-1"]')?.toggleAttribute("aria-disabled", quantity <= 1);
+      }
+      drawer.adding(screen.adding, names);
       const empty = $<HTMLElement>("[data-empty]");
       if (empty) empty.hidden = screen.units > 0;
       screen.sums.forEach((amount, i) => {
