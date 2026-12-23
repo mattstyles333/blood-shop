@@ -19,6 +19,8 @@ priv fn make_change(tx: u64, store: str, customer: str, front: str, email: str, 
             drop_old_codes(store, email)?
             kit.Ctx.made(customer)
             // The limit holds for the person as well, so that one session cannot mail many strangers.
+            // It is counted under the lock on the person.
+            kit.hold_person(store, customer)?
             let by_person = sql"select count(*) from sign_in_code where store_id = $store and customer_id = $customer and created_at > now() - interval '1 hour'".scalar<i64>()?
             if !may_send(by_person) || !may_send(sent_in_the_hour(store, email)?) { return .None }
             let code = new_code()?
@@ -89,6 +91,7 @@ priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) 
                 order by created_at desc, id desc limit 1".query_opt<ChangeRow>()?
             let .Some(row) = found else { return Changed.Refused }
             lock_email(store, row.email)?
+            kit.hold_person(store, customer)?
             let used = sql"select used_at is not null from sign_in_code where store_id = $store and id = ${row.id} for update".scalar<bool>()?
             let attempts = sql"select attempts::bigint from sign_in_code where store_id = $store and id = ${row.id}".scalar<i64>()?
             if !code_open(CodeState { used, expired: row.expired, attempts, wrong_today: wrong_today(store, row.email)? }) { return Changed.Refused }
@@ -106,13 +109,14 @@ priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) 
             // Codes mailed to the old address must not sign in any more, and erasure could no longer find them.
             let _ = sql"delete from sign_in_code
                 where store_id = $store and email = (select email from customer where store_id = $store and id = $customer)".exec()?
-            let _ = sql"update customer set email = ${row.email}, updated_at = now() where store_id = $store and id = $customer and status = 'active'".exec()?
+            let _ = sql"update customer set email = ${row.email}, updated_at = now() where store_id = $store and id = $customer".exec()?
             let session: str = (kit.Ctx.caller().session_id ?? "").clone()
             let _ = sql"delete from customer_session where store_id = $store and customer_id = $customer and id <> $session".exec()?
             kit.emit("customer.updated", "customer", customer, kit.empty_object())?
             kit.Ctx.made(customer)
             Changed.Done
         } catch {
+            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }

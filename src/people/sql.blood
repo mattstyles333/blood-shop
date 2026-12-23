@@ -39,12 +39,28 @@ pub fn find_customer(store: str, id: str) -> Option<Customer> needs { sql.Db } f
 }
 
 /// Newest first; `after` is the last ID of the page before, empty for the first.
-pub fn customers_before(store: str, email: str, after: str, limit: u64) -> Vec<Customer> needs { sql.Db } fails { sql.Error } {
+pub fn customers_before(store: str, email: str, search: str, after: str, limit: u64) -> Vec<Customer> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select id, email::text as email, first_name, last_name, phone, marketing_consent, profile::text as profile, status,
-            to_jsonb(created_at) #>> '{}' as created_at
-        from customer where store_id = $store and (${email} = '' or email = ${email}::citext) and (${after} = '' or id < $after)
-        order by id desc limit $take".query_as<CustomerRow>()?
+    // Starts compare byte by byte, which the `text_pattern_ops` indexes answer in any plan.
+    let digits: str = phone_start(search)
+    let rows = if search.len() == 0u64 {
+        sql"select id, email::text as email, first_name, last_name, phone, marketing_consent, profile::text as profile, status,
+                to_jsonb(created_at) #>> '{}' as created_at
+            from customer where store_id = $store and (${email} = '' or email = ${email}::citext) and (${after} = '' or id < $after)
+            order by id desc limit $take".query_as<CustomerRow>()?
+    } else {
+        sql"select id, email::text as email, first_name, last_name, phone, marketing_consent, profile::text as profile, status,
+                to_jsonb(created_at) #>> '{}' as created_at
+            from customer where store_id = $store and (${email} = '' or email = ${email}::citext) and (${after} = '' or id < $after)
+                and id in (select id from customer where store_id = $store
+                        and lower(email::text) ~>=~ lower($search) and lower(email::text) ~<~ (lower($search) || chr(1114111))
+                    union select id from customer where store_id = $store
+                        and lower(last_name) ~>=~ lower($search) and lower(last_name) ~<~ (lower($search) || chr(1114111))
+                    union select id from customer where store_id = $store and $digits <> ''
+                        and regexp_replace(phone, '[^0-9+]', '', 'g') ~>=~ $digits
+                        and regexp_replace(phone, '[^0-9+]', '', 'g') ~<~ ($digits || chr(1114111)))
+            order by id desc limit $take".query_as<CustomerRow>()?
+    }
     let out: Vec<Customer> = []
     for r in rows { out.push(customer_of(r)) }
     out
@@ -102,4 +118,13 @@ pub fn code_hash(store: str, front: str, email: str, code: str) -> str needs { s
 /// Rows of an address that no count looks at any more.
 pub fn drop_old_codes(store: str, email: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"delete from sign_in_code where store_id = $store and email = ${email}::citext and created_at < now() - interval '1 day'".exec()?
+}
+
+/// The job: a sign-up form goes when its code expires, the row after a day.
+pub fn expire_sign_in_codes() -> u64 needs { sql.Db } fails { sql.Error } {
+    let emptied = sql"update sign_in_code set sign_up = null where id in (
+            select id from sign_in_code where sign_up is not null and expires_at <= now() limit 1000 for no key update skip locked)".exec()?
+    let dropped = sql"delete from sign_in_code where id in (
+            select id from sign_in_code where created_at < now() - interval '1 day' limit 1000 for update skip locked)".exec()?
+    std.num.max(emptied + dropped, 0i64).to_u64()
 }

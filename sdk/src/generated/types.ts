@@ -1187,7 +1187,7 @@ export interface CodeRequest {
   email: string;
   sign_up?: SignUp | null;
   /**
-   * The page of this storefront that the mailed link opens; no link without it.
+   * The page of this storefront that the mailed link opens; its `/sign-in` when left out.
    * @example "https://shop.example.com/signin"
    */
   return_url?: string | null;
@@ -1235,7 +1235,8 @@ export interface SignInInput {
    */
   link?: string | null;
   /**
-   * The `request_id` this browser kept; needed with `link`.
+   * The `request_id` this browser kept: needed with `link`, and with `code` for the sign-up form
+   * to count.
    * @example "sir_1f0c"
    */
   request_id?: string | null;

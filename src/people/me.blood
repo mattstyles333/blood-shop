@@ -40,6 +40,7 @@ pub fn change_me(store: str, id: str, input: ProfileChange) -> Me needs { sql.Db
     try {
         for f in profile_faults("profile", profile_fields(store)?, answers, true) { faults.push(f.clone()) }
         if faults.len() > 0u64 { fail kit.invalid(faults) }
+        kit.hold_person(store, id)?
         let _ = sql"update customer set first_name = coalesce(${input.first_name}, first_name), last_name = coalesce(${input.last_name}, last_name),
                 phone = case when ${input.phone}::text is null then phone else nullif(${input.phone}::text, '') end,
                 marketing_consent = coalesce(${input.marketing_consent}, marketing_consent),
@@ -106,7 +107,7 @@ pub fn save_address(store: str, customer: str, id: str, input: AddressBookEntry)
     let a = input.address
     let saved: str = try {
         // One default of each kind: writes of one person's addresses go one at a time.
-        let _ = sql"select id from customer where store_id = $store and id = $customer for no key update".scalar_opt<str>()?
+        kit.hold_person(store, customer)?
         let row: str = if id.len() == 0u64 {
             let count = sql"select count(*) from address where store_id = $store and customer_id = $customer".scalar<i64>()?
             if count >= 50i64 { fail kit.refuse("conflict", "An account keeps at most 50 addresses.") }
@@ -138,8 +139,10 @@ pub fn read_address(store: str, customer: str, id: str) -> SavedAddress needs { 
 
 pub fn remove_address(store: str, customer: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let changed = try {
+        kit.hold_person(store, customer)?
         sql"delete from address where store_id = $store and customer_id = $customer and id = $id".exec()?
     } catch {
+        http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
     }
     if changed != 1i64 { fail kit.not_found() }

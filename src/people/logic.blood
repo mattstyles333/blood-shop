@@ -47,16 +47,113 @@ pub fn usable_email(email: str) -> bool {
     ats == 1u64 && at > 0u64 && at + 1u64 < bytes.len
 }
 
-/// The return address a link may go to: on one of the storefront's origins.
-pub fn on_storefront(url: str, origins: Vec<str>) -> bool {
+priv fn base_of(origin: str) -> str {
+    let bytes: [u8] = origin
+    let end = bytes.len
+    if end > 0u64 && bytes[end - 1u64] == '/' { end -= 1u64 }
+    std.bytes.to_str(bytes[0u64..end]) ?? ""
+}
+
+/// No space and no control character, the C1 ones included: what goes into a mail as one link.
+priv fn one_word(text: str) -> bool {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        if bytes[i] <= ' ' || bytes[i] == 127u8 { return false }
+        if bytes[i] == 194u8 && i + 1u64 < bytes.len && bytes[i + 1u64] <= 160u8 { return false }
+    }
+    true
+}
+
+priv fn hex_of(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
+    .None
+}
+
+/// Whether a query has a `signin` parameter, its name percent-encoded or not.
+priv fn has_signin(url: str) -> bool {
+    let bytes: [u8] = url
+    let wanted: [u8] = "signin"
+    let in_query = false
+    let at_name = false
+    let matched: u64 = 0u64
+    let fits = false
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let b = bytes[i]
+        if b == '#' { break }
+        if !in_query {
+            if b == '?' {
+                in_query = true
+                at_name = true
+                matched = 0u64
+                fits = true
+            }
+            i += 1u64
+            continue
+        }
+        if b == '&' || b == ';' || b == '=' {
+            if at_name && fits && matched == wanted.len { return true }
+            at_name = b != '='
+            matched = 0u64
+            fits = true
+            i += 1u64
+            continue
+        }
+        let byte = b
+        if b == '%' && i + 2u64 < bytes.len {
+            if hex_of(bytes[i + 1u64]) is .Some(high) {
+                if hex_of(bytes[i + 2u64]) is .Some(low) {
+                    byte = high * 16u8 + low
+                    i += 2u64
+                }
+            }
+        }
+        if matched < wanted.len && wanted[matched] == byte {
+            matched += 1u64
+        } else {
+            fits = false
+        }
+        i += 1u64
+    }
+    in_query && at_name && fits && matched == wanted.len
+}
+
+/// The return address a link may go to: on one of the storefront's `urls`, at most 500 bytes,
+/// without space, control character or a `signin` parameter of its own.
+pub fn return_url_ok(url: str, origins: Vec<str>) -> bool {
+    if url.len() > 500u64 || !one_word(url) || has_signin(url) { return false }
     for origin in origins {
-        let bytes: [u8] = origin
-        let end = bytes.len
-        if end > 0u64 && bytes[end - 1u64] == '/' { end -= 1u64 }
-        let base: str = std.bytes.to_str(bytes[0u64..end]) ?? ""
-        if url == base || url.starts_with("$base/") || url.starts_with("$base?") { return true }
+        let base = base_of(origin)
+        if base.len() > 0u64 && (url == base || url.starts_with("$base/") || url.starts_with("$base?")) { return true }
     }
     false
+}
+
+/// Where the mailed link goes: the page asked for, else the storefront's `/sign-in`. None for a
+/// storefront with no address.
+pub fn link_page(asked: Option<str>, origins: Vec<str>) -> Option<str> {
+    if asked is .Some(url) { return .Some(url.clone()) }
+    for origin in origins {
+        let base = base_of(origin)
+        if base.len() > 0u64 { return .Some("$base/sign-in") }
+    }
+    .None
+}
+
+/// The sign-up form counts only when the code is used from the browser that sent it.
+pub fn form_counts(kept: str, sent: str) -> bool { kept.len() > 0u64 && sent == kept }
+
+/// The start of a name, address or phone number that staff search by: lower case, and for a phone
+/// its digits and `+`.
+pub fn phone_start(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        if (bytes[i] >= '0' && bytes[i] <= '9') || bytes[i] == '+' { out.push(bytes[i]) }
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
 }
 
 /// `url` with `signin=<token>` added to its query.

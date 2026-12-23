@@ -12,7 +12,7 @@ priv fn request_faults(input: CodeRequest) -> Vec<kit.FieldError> needs { sql.Db
     let faults: Vec<kit.FieldError> = []
     if !usable_email(input.email) { faults.push(kit.field_error("email", "invalid", "Give an email address.")) }
     if input.return_url is .Some(url) {
-        if !on_storefront(url, front.urls) { faults.push(kit.field_error("return_url", "not_allowed", "Use a page of this storefront.")) }
+        if !return_url_ok(url, front.urls) { faults.push(kit.field_error("return_url", "not_allowed", "Use a page of this storefront: at most 500 characters, no spaces, no signin parameter.")) }
     }
     if input.sign_up is .Some(form) {
         for f in name_faults("sign_up.", .Some(form.first_name.clone()), .Some(form.last_name.clone()), form.phone.clone()) { faults.push(f.clone()) }
@@ -51,7 +51,7 @@ priv fn make_code(tx: u64, store: str, front: str, input: CodeRequest, email: st
             }
             let _ = sql"insert into sign_in_code (store_id, email, code_hash, expires_at, sign_up, link_hash, request_id)
                 values ($store, $email, decode($hashed, 'hex'), now() + interval '10 minutes', ${form}::jsonb, decode($link_hash, 'hex'), $request_id)".exec()?
-            let link: Option<str> = match input.return_url {
+            let link: Option<str> = match link_page(input.return_url, kit.need_storefront()?.urls) {
                 .Some(url) => if turned_away { .None } else { .Some(with_link(url, token)) },
                 .None => .None,
             }
@@ -65,20 +65,18 @@ priv fn make_code(tx: u64, store: str, front: str, input: CodeRequest, email: st
                 link,
             })
         } catch {
+            http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
     }
 }
 
-/// The `signin` value of a link this module made.
+/// The `signin` value of a link this module made: it is the last thing in it.
 priv fn link_value(link: str) -> str {
-    match (try link.find("signin=")).ok() {
-        .Some(at) => {
-            let bytes: [u8] = link
-            std.bytes.to_str(bytes[at + 7u64..bytes.len]) ?? ""
-        },
-        .None => "",
-    }
+    let bytes: [u8] = link
+    let at = bytes.len
+    while at > 0u64 && bytes[at - 1u64] != '=' { at -= 1u64 }
+    std.bytes.to_str(bytes[at..bytes.len]) ?? ""
 }
 
 /// The reply, with the code and link only on a demo server.
@@ -243,20 +241,22 @@ priv fn cart_at_sign_in(store: str, front: str, customer: str, acting_for: Optio
 
 /// Orders and quotes made as a guest with an address its owner has now proved. d7 and d8 add no
 /// other way to join them.
-priv fn join_guest_records(store: str, email: str, customer: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update orders set customer_id = $customer where store_id = $store and email = ${email}::citext and customer_id is null and company_id is null".exec()?
+pub fn join_guest_records(store: str, email: str, customer: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update quote set customer_id = $customer where store_id = $store and email = ${email}::citext and customer_id is null and company_id is null".exec()?
+    let _ = sql"update orders set customer_id = $customer where store_id = $store and email = ${email}::citext and customer_id is null and company_id is null".exec()?
 }
 
 /// Everything after the address is proved, in the same transaction.
-priv fn open_session(store: str, front: str, row: CodeRow, cart_id: Option<str>) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn open_session(store: str, front: str, row: CodeRow, cart_id: Option<str>, request_id: str) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
         let _ = sql"update sign_in_code set used_at = now(), sign_up = null where store_id = $store and id = ${row.id}".exec()?
-        let form: Option<SignUp> = match row.sign_up {
-            .Some(text) => try { .Some(std.json.decode<SignUp>(text)?) } catch { _ => fail kit.refuse("internal", "The sign-up form cannot be read.") },
-            .None => .None,
+        let form: Option<SignUp> = .None
+        if row.sign_up is .Some(text) && form_counts(row.request_id, request_id) {
+            form = try { .Some(std.json.decode<SignUp>(text)?) } catch { _ => fail kit.refuse("internal", "The sign-up form cannot be read.") }
         }
         hold_for_sign_in(store, front, row.email, cart_id)?
+        // Company before customer (contract section 7): the cart may move to one of these below.
+        company.hold_memberships(store, row.email)?
         let .Some(who) = customer_for(store, front, row.email, form)? else { fail refused_code() }
         let (id, created) = who
         if form is .Some(f) && company.offered() && f.company is .Some(application) {
@@ -301,7 +301,7 @@ priv fn attempt(tx: u64, store: str, front: str, input: SignInInput) -> Outcome 
         let (row, elsewhere) = proved
         if elsewhere { return Outcome.OtherDevice }
         let .Some(r) = row else { return Outcome.Refused }
-        Outcome.Done(open_session(store, front, r, input.cart_id)?)
+        Outcome.Done(open_session(store, front, r, input.cart_id, input.request_id ?? "")?)
     }
 }
 

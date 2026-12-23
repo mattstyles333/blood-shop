@@ -261,8 +261,11 @@ export interface Shop {
     /**
      * Everything the shop holds about the signed-in person.
      *
+     * Five an hour for one person.
+     *
      * `GET /v1/me/export`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
      */
     export(options?: CallOptions): Promise<PersonalData>;
     /**
@@ -568,6 +571,8 @@ export interface Shop {
     list(query?: {
       /** only the customer with this address. */
       email?: string;
+      /** customers whose address, last name or phone number starts with this. */
+      search?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
