@@ -2087,7 +2087,8 @@ export interface Shop {
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
-     * Everything entered for a line, private values included, for the holder of the cart.
+     * Everything entered for a line, private values included, for the holder of the cart and members
+     * of its company who may order. Not for a secret key: staff read an order's with `orders.private_answers`, which is recorded.
      *
      * `GET /v1/carts/{id}/lines/{line_id}/answers`. Any key of the store. Needs the cart token. Also reads the customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.

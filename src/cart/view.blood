@@ -440,6 +440,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let taxed_country: str = match facts.destination { .Some(to) => to.country.clone(), .None => facts.country.clone() }
     let taxed_region: Option<str> = match facts.destination { .Some(to) => to.r#region.clone(), .None => .None }
     let on_request = false
+    let delivery_unpriced = false
     let needs_confirmation = false
     let partial = false
     let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
@@ -629,7 +630,10 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
                 .None => .None,
             }
             // Delivery nobody has priced yet: staff confirm the order before anything is paid.
-            if o.selected && o.amount is .None && !f.hidden { on_request = true }
+            if o.selected && o.amount is .None && !f.hidden {
+                on_request = true
+                delivery_unpriced = true
+            }
             options.push(cart.types.ShippingOption {
                 code: o.code.clone(),
                 name,
@@ -741,7 +745,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     if f.hidden { blockers.push(next_of(.SignInRequired, locale, .None)) }
     // A quote with every amount in it is settled: nothing is left for staff to confirm.
     let quoted: bool = f.head.status is cart.types.CartStatus.Quoted
-    let unsettled: bool = (needs_confirmation || on_request) && !(quoted && !partial)
+    let unsettled: bool = (needs_confirmation || on_request) && !(quoted && !partial && !delivery_unpriced)
     let methods: Vec<cart.types.PaymentMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
         let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
         payment.cart_methods(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
