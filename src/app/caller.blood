@@ -40,16 +40,22 @@ priv fn texts(json: str) -> Vec<str> fails { sql.Error } {
 /// disabled, gives no `session_id`: the server then refuses the request (`kit.dead_session`).
 /// Which store it is comes from the key alone.
 pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
-    identify_by("", key, session, request_id)?
+    identify_by("", key, session, request_id, true)?
+}
+
+/// `identify` for a call inside a transaction: it writes nothing, so that no row of the key is
+/// held until that transaction ends. The request it serves has noted the key's use.
+pub fn identify_unnoted(key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+    identify_by("", key, session, request_id, false)?
 }
 
 /// The caller of work the server does later under a key it no longer holds: by the key's ID.
 /// Nothing once the key is revoked.
 pub fn identify_key(key_id: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
-    identify_by(key_id, "", "", request_id)?
+    identify_by(key_id, "", "", request_id, false)?
 }
 
-priv fn identify_by(key_id: str, key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+priv fn identify_by(key_id: str, key: str, session: str, request_id: str, note: bool) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
     let row = sql"select k.store_id, k.id as key_id,
             (k.last_used_at is null or k.last_used_at < now() - interval '1 minute') as stale, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
@@ -72,7 +78,7 @@ priv fn identify_by(key_id: str, key: str, session: str, request_id: str) -> Opt
         where k.token_hash = coalesce((select token_hash from api_key where id = ${key_id}), digest(${key}, 'sha256')) and k.revoked_at is null".query_opt<Found>()?
     let .Some(f) = row else { return .None }
     // Once a minute at most, and never waiting for another request that is noting the same.
-    if f.stale {
+    if note && f.stale {
         let _ = sql"update api_key set last_used_at = now() where store_id = ${f.store_id} and id = (select id from api_key where store_id = ${f.store_id} and id = ${f.key_id}
                 and (last_used_at is null or last_used_at < now() - interval '1 minute') for no key update skip locked)".exec()?
     }

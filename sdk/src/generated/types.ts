@@ -4894,11 +4894,19 @@ export interface ImportList {
 
 /** What one line came to. */
 export interface ImportResult {
-  /** The line's number in the file, from 1. */
+  /**
+   * The line's number in the file, from 1.
+   * @example 7
+   */
   line: number;
+  /** @example "products" */
   resource: string;
+  /** @example "aviator" */
   key: string;
-  /** `written`, `unchanged` or `failed`. */
+  /**
+   * `written`, `unchanged` or `failed`.
+   * @example "written"
+   */
   status: string;
   /**
    * What the line's reply warned of, as the reply gives it: saved, though perhaps not as a

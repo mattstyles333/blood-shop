@@ -187,9 +187,18 @@ pub layer Operations.Live(routes: Vec<kit.Route>, plans: Vec<Plan>, acting: Acti
                 .Key { key } => key.clone(),
                 .KeyId { id: key_id } => key_id.clone(),
             }
-            let who: Option<kit.Caller> = match acting {
-                .Key { key } => identify(key, call.customer_token, id)?,
-                .KeyId { id: key_id } => identify_key(key_id, id)?,
+            // On the caller's own connection when it has a transaction: a job takes only one.
+            let who: Option<kit.Caller> = match txn {
+                .Inside { tx } => provide { sql.InTx(tx) } {
+                    match acting {
+                        .Key { key } => identify_unnoted(key, call.customer_token, id)?,
+                        .KeyId { id: key_id } => identify_key(key_id, id)?,
+                    }
+                },
+                .Own => match acting {
+                    .Key { key } => identify(key, call.customer_token, id)?,
+                    .KeyId { id: key_id } => identify_key(key_id, id)?,
+                },
             }
             let .Some(who) = who else { return refused_reply("invalid_key", "The key is missing, unknown or revoked.") }
             let done = serve_as(plans[at], mut req, who, key, txn, secret, false, counts, std.sys.Clock.now(), sending, .Some(client.clone()))?

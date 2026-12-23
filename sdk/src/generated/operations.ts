@@ -1606,6 +1606,7 @@ export interface Shop {
      * `sku@location` with the body of `POST /stock`, sets `on_hand` when it differs. Lines are
      * worked in file order; where nothing else orders a list, that is the order shown. Poll the
      * answer's import.
+     * requests can wait at a time; further ones are answered at once, to be polled.
      *
      * `POST /v1/admin/imports`. Needs the secret key.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
@@ -1616,7 +1617,7 @@ export interface Shop {
     create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query?: {
       /** run every line and take it back: nothing is written. */
       dry_run?: boolean;
-      /** hold the answer until the import ends or these seconds (1 to 20) are over. */
+      /** hold the answer until the import ends or these seconds (1 to 20) are over. Two */
       wait?: number;
     }, options?: CallOptions): Promise<Import>;
     /**
