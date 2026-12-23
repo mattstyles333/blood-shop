@@ -25,6 +25,8 @@ pub struct HeadRow {
     pub note: Option<str>,
     pub marketing_consent: bool,
     pub use_credit: bool,
+    /// The accounts of the gift cards put in, a JSON array.
+    pub gift_cards: str,
     pub shipping_rate_code: Option<str>,
     pub expires_at: str,
     pub base_currency: str,
@@ -44,7 +46,7 @@ pub fn head_of(store: str, id: str, now: str, zone: str, lock: bool) -> Option<H
     sql"select c.status, c.version::bigint as version, c.market_id, m.code as market, to_json(m.countries)::text as countries,
             m.tax_inclusive, c.currency, c.locale, c.storefront_id, f.code as storefront, c.customer_id, c.company_id,
             c.email::text as email, c.phone, c.first_name, c.last_name, c.shipping_address::text as shipping_address,
-            c.billing_address::text as billing_address, c.po_number, c.note, c.marketing_consent, c.use_credit, c.shipping_rate_code,
+            c.billing_address::text as billing_address, c.po_number, c.note, c.marketing_consent, c.use_credit, c.gift_cards::text as gift_cards, c.shipping_rate_code,
             to_char(c.expires_at at time zone ${zone}, 'YYYY-MM-DD\"T\"HH24:MI:SS')
                 || case when (c.expires_at at time zone ${zone}) < (c.expires_at at time zone 'UTC') then '-' else '+' end
                 || to_char(greatest((c.expires_at at time zone ${zone}) - (c.expires_at at time zone 'UTC'),
@@ -67,7 +69,7 @@ pub fn head_without_cart(store: str, market_id: str, storefront_id: str, currenc
             m.tax_inclusive, ${currency}::text as currency, ${locale}::text as locale, f.id as storefront_id, f.code as storefront,
             null::text as customer_id, null::text as company_id, null::text as email, null::text as phone, null::text as first_name,
             null::text as last_name, null::text as shipping_address, null::text as billing_address, null::text as po_number,
-            null::text as note, false as marketing_consent, false as use_credit, null::text as shipping_rate_code, '' as expires_at,
+            null::text as note, false as marketing_consent, false as use_credit, '[]' as gift_cards, null::text as shipping_rate_code, '' as expires_at,
             m.currency as base_currency,
             coalesce(f.settings->'checkout'->>'enabled', s.settings->'checkout'->>'enabled', 'true') <> 'false' as checkout_open,
             (s.settings->'dispatch')::text as dispatch,
@@ -104,13 +106,15 @@ priv struct StoredLine {
     custom_compare_at: Option<i64>,
     max_quantity: Option<i64>,
     lapsed: bool,
+    gift: str,
 }
 
 pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select id, source, variant_id, quantity::bigint as quantity, coalesce(answers::text, '') as answers, to_jsonb(check_steps)::text as check_steps, reference,
             seen_unit_amount as seen_unit, seen_line_charge as seen_charge, fixed_unit_amount as fixed_unit,
             fixed_line_charge as fixed_charge, custom::text as custom, custom_unit_amount as custom_unit, custom_compare_at,
-            max_quantity::bigint as max_quantity, coalesce(valid_until <= ${now}::timestamptz, false) as lapsed
+            max_quantity::bigint as max_quantity, coalesce(valid_until <= ${now}::timestamptz, false) as lapsed,
+            coalesce(gift::text, '') as gift
         from cart_line where store_id = $store and cart_id = $cart_id order by position, id".query_as<StoredLine>()?
     let out: Vec<LineRow> = []
     for r in rows {
@@ -118,7 +122,7 @@ pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.
             id: r.id.clone(), source: r.source.clone(), variant_id: r.variant_id.clone(), quantity: r.quantity,
             answers: r.answers.clone(), check: r.check_steps.clone(), reference: r.reference.clone(), seen_unit: r.seen_unit, seen_charge: r.seen_charge,
             fixed_unit: r.fixed_unit, fixed_charge: r.fixed_charge, custom: r.custom.clone(), custom_unit: r.custom_unit,
-            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed,
+            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed, gift: r.gift.clone(),
         })
     }
     out
@@ -239,6 +243,22 @@ pub fn insert_line(store: str, cart_id: str, variant: str, quantity: i64, answer
         returning id".scalar<str>()?
 }
 
+pub fn set_gift(store: str, line: str, gift: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line set gift = ${gift}::jsonb where store_id = $store and id = $line".exec()?
+}
+
+/// Whether the variant is a gift card, and the amounts that may be chosen for it.
+@derive(sql.Row)
+pub struct GiftVariant {
+    pub gift_card: bool,
+    pub amounts: str,
+}
+
+pub fn gift_variant(store: str, variant: str) -> Option<GiftVariant> needs { sql.Db } fails { sql.Error } {
+    sql"select p.kind = 'gift_card' as gift_card, p.gift_amounts::text as amounts from variant v
+        join product p on p.store_id = v.store_id and p.id = v.product_id where v.store_id = $store and v.id = $variant".query_opt<GiftVariant>()?
+}
+
 /// A line that is the same thing: variant, public answers and reference. The private answers are
 /// compared by the caller.
 @derive(sql.Row)
@@ -249,7 +269,7 @@ pub struct TwinRow {
 
 pub fn twins(store: str, cart_id: str, variant: str, answers: str, reference: Option<str>) -> Vec<TwinRow> needs { sql.Db } fails { sql.Error } {
     sql"select id, quantity::bigint as quantity from cart_line where store_id = $store and cart_id = $cart_id
-            and source = 'product' and variant_id = $variant and fixed_unit_amount is null
+            and source = 'product' and variant_id = $variant and fixed_unit_amount is null and gift is null
             and answers is not distinct from nullif($answers, '')::jsonb and reference is not distinct from $reference
         order by position, id".query_as<TwinRow>()?
 }
@@ -289,6 +309,10 @@ pub struct Fields {
     pub currency: Option<str> = .None,
     pub locale: Option<str> = .None,
     pub page_base: Option<str> = .None,
+}
+
+pub fn save_gift_cards(store: str, id: str, cards: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set gift_cards = ${cards}::jsonb where store_id = $store and id = $id".exec()?
 }
 
 pub fn update_fields(store: str, id: str, f: Fields) needs { sql.Db } fails { sql.Error } {
@@ -335,6 +359,8 @@ pub struct OrderRow {
     pub tax_total: i64,
     pub total: i64,
     pub credit: i64,
+    /// The gift cards that paid, `[{id, last4, applied}]`.
+    pub gifts: str,
     pub payment_due_at: Option<str>,
     pub discounts: str,
     pub taxes: str,
@@ -348,7 +374,14 @@ pub fn order_of(store: str, cart_id: str, zone: str) -> Option<OrderRow> needs {
             o.status = 'pending_payment' and o.placed_at is null and o.hold is null and o.quote_id is null as waiting,
             o.express, o.subtotal, o.discount_total, o.shipping_total, o.tax_total, o.total,
             (select coalesce(sum(p.amount), 0)::bigint from payment p
-                where p.store_id = o.store_id and p.order_id = o.id and p.provider = 'store_credit') as credit,
+                where p.store_id = o.store_id and p.order_id = o.id and p.provider = 'store_credit'
+                    and not exists (select 1 from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+                        where e.store_id = p.store_id and e.payment_id = p.id and a.kind = 'gift_card')) as credit,
+            (select coalesce(json_agg(json_build_object('id', a.id, 'last4', coalesce(a.last4, ''), 'applied', p.amount)
+                    order by p.created_at, p.id), '[]')::text
+                from payment p join credit_entry e on e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend'
+                join credit_account a on a.store_id = e.store_id and a.id = e.account_id and a.kind = 'gift_card'
+                where p.store_id = o.store_id and p.order_id = o.id) as gifts,
             to_char(o.payment_due_at at time zone ${zone}, 'YYYY-MM-DD\"T\"HH24:MI:SS')
                 || case when (o.payment_due_at at time zone ${zone}) < (o.payment_due_at at time zone 'UTC') then '-' else '+' end
                 || to_char(greatest((o.payment_due_at at time zone ${zone}) - (o.payment_due_at at time zone 'UTC'),
