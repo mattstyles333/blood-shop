@@ -6196,7 +6196,7 @@ export interface LineAnswers {
    * By step.
    * @example {"rx":{"right":{"sphere":-125}}}
    */
-  answers: JsonValue;
+  answers: Record<string, string | string[] | Record<string, JsonValue>>;
   /**
    * Steps whose private answer has been purged.
    * @example "rx"
