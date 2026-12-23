@@ -538,7 +538,7 @@ export function start(config) {
         // It was not reloaded by us.
       }
       const waiting = queue.splice(0);
-      const said = config.el ? { ...config.start, attrs: attributes() } : config.start;
+      const said = config.el || config.observed ? { ...config.start, attrs: attributes() } : config.start;
       send("start", { start: said, drawn: changed ? "" : (box.dataset.state ?? ""), lang: D.documentElement.lang, reloaded });
       for (const [type, more, done] of waiting) send(type, more, done);
     })();
