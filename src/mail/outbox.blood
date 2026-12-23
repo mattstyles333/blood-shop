@@ -95,7 +95,13 @@ pub fn send_next(transport: Transport, secret: str, public_url: str) -> u64 need
         return 1u64
     }
     shop.notes = store.mail_notes(c.store_id, c.kind, c.subject_id, c.locale)?
-    let out = outgoing(transport, shop, c.id, c.kind, c.store_id, c.locale, to, facts)
+    let .Some((told, stop)) = server_links(facts, public_url, secret, c.id)? else {
+        finish(c, "skipped", 0i64, to, .Some("no_public_url"))?
+        note(c, "skipped")
+        return 1u64
+    }
+    let out = outgoing(transport, shop, c.id, c.kind, c.store_id, c.locale, to, told)
+    out.unsubscribe = stop
     let delivery: Delivery = deliver(transport, out, SEND_MS)
     match delivery {
         Delivery.Sent => if transport.mode == Mode.Log { finish(c, "skipped", 0i64, to, .Some("mail_off"))? }

@@ -34,9 +34,20 @@ pub fn run_mailer(config: Config, public_url: str, server: http.ServerHandle) ne
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
     let down = false
+    let due_at: u64 = 0u64
     while !server.is_stopping() {
         let ok = ready_slot(slots, 0u64)
         down = events.note_ready(down, ok, "mailer")
+        // What a shop's own switches make due, looked for twice a minute.
+        if ok && std.sys.Clock.now() >= due_at {
+            due_at = std.sys.Clock.now() + 30000000000u64
+            provide { sql.pg.Pooled(slots.pools[0u64]) } {
+                match (try mail.queue_due()) {
+                    .Ok(_) => {},
+                    .Err(e) => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"mail_due\",\"error\":\"$e\"}"),
+                }
+            }
+        }
         let sent: u64 = if ok {
             provide { sql.pg.Pooled(slots.pools[0u64]) } {
                 match (try mail.send_next(config.mail, config.token_secret, public_url)) {

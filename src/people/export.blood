@@ -29,6 +29,14 @@ pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sq
                 union select id from message where store_id = $store and subject_type = 'customer' and subject_id = $customer
                 union select id from message where store_id = $store and subject_type = 'order' and subject_id in (select id from o)
                 union select id from message where store_id = $store and subject_type = 'quote' and subject_id in (select id from q)
+                union select m.id from message m where m.store_id = $store and (
+                    (m.subject_type = 'shipment' and m.subject_id in (select id from shipment where store_id = $store and order_id in (select id from o)))
+                    or (m.subject_type = 'refund' and m.subject_id in (select id from refund where store_id = $store and order_id in (select id from o)))
+                    or (m.subject_type = 'return_request' and m.subject_id in (select id from return_request where store_id = $store and order_id in (select id from o)))
+                    or (m.subject_type = 'intake' and m.subject_id in (select id from intake where store_id = $store and order_id in (select id from o)))
+                    or (m.subject_type = 'money_entry' and m.subject_id in (select id from money_entry where store_id = $store and order_id in (select id from o)))
+                    or (m.subject_type = 'cart' and m.subject_id in (select id from c))
+                    or (m.subject_type = 'stock_alert' and m.subject_id in (select id from stock_alert where store_id = $store and email = (select email from me))))
                 union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email
                     and m.created_at <= f.created_at + interval '10 minutes'),
             mine_s as (select id from sign_in_code where store_id = $store and customer_id = $customer
@@ -51,6 +59,7 @@ pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sq
             'company_orders', (select coalesce(jsonb_agg(jsonb_build_object('number', x.number, 'created_at', x.created_at)), '[]') from orders x where x.store_id = $store and x.id in (select id from mine_o) and x.company_id is not null),
             'company_quotes', (select coalesce(jsonb_agg(jsonb_build_object('number', x.number, 'created_at', x.created_at)), '[]') from quote x where x.store_id = $store and x.id in (select id from mine_q) and x.company_id is not null),
             'messages', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'leased_until'), '[]') from message x where x.store_id = $store and x.id in (select id from mine_m)),
+            'stock_alerts', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from stock_alert x where x.store_id = $store and x.email = (select email from me)),
             'carts', (select coalesce(jsonb_agg(to_jsonb(c) - 'store_id'), '[]') from c),
             'cart_lines', (select coalesce(jsonb_agg(to_jsonb(cl) - 'store_id'), '[]') from cl),
             'cart_discounts', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from cart_discount x where x.store_id = $store and x.cart_id in (select id from c)),

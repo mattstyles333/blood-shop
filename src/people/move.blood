@@ -321,9 +321,12 @@ priv fn put_customer(store: str, address: str, input: CustomerPut) -> CustomerRe
         }
     }
     try {
+        // A yes older than a press of unsubscribe stays a no.
         if input.marketing_consent is .Some(consent) {
             let _ = sql"update customer set marketing_consent = ${consent.given}, consented_at = ${consent.at}::timestamptz
-                where store_id = $store and id = $id and (consented_at is null or consented_at < ${consent.at}::timestamptz)".exec()?
+                where store_id = $store and id = $id and (consented_at is null or consented_at < ${consent.at}::timestamptz)
+                    and not (${consent.given} and exists (select 1 from mail_stop x where x.store_id = $store
+                        and x.email_hash = digest(lower(customer.email::text), 'sha256') and x.created_at > ${consent.at}::timestamptz))".exec()?
         }
         if input.company is .Some(place) {
             let name: str = place.name.trim().clone()

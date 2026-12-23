@@ -1175,6 +1175,58 @@ export interface InvoiceSettingsInput {
   terms?: string;
 }
 
+/** A mail about a basket left behind, to shoppers who agreed to marketing. */
+export interface CartReminder {
+  enabled: boolean;
+  /** Hours the basket has been left, 1 to 720. */
+  after_hours: number;
+}
+
+/** A mail about a basket left behind, to shoppers who agreed to marketing. */
+export interface CartReminderInput {
+  enabled?: boolean;
+  /** Hours the basket has been left, 1 to 720. */
+  after_hours?: number;
+}
+
+/** A mail asking for a review after delivery. */
+export interface ReviewRequest {
+  enabled: boolean;
+  /** Days after delivery, 0 to 90. */
+  after_days: number;
+}
+
+/** A mail asking for a review after delivery. */
+export interface ReviewRequestInput {
+  enabled?: boolean;
+  /** Days after delivery, 0 to 90. */
+  after_days?: number;
+}
+
+/** A mail to shoppers who asked to hear when a variant can be bought again. */
+export interface BackInStock {
+  enabled: boolean;
+}
+
+/** A mail to shoppers who asked to hear when a variant can be bought again. */
+export interface BackInStockInput {
+  enabled?: boolean;
+}
+
+/** The mails a shop may turn on. Each is off until it is. */
+export interface MailSettings {
+  cart_reminder: CartReminder;
+  review_request: ReviewRequest;
+  back_in_stock: BackInStock;
+}
+
+/** The mails a shop may turn on. Each is off until it is. */
+export interface MailSettingsInput {
+  cart_reminder?: CartReminderInput;
+  review_request?: ReviewRequestInput;
+  back_in_stock?: BackInStockInput;
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -1222,6 +1274,8 @@ export interface Settings {
   search: SearchSettings;
   /** Invoices and credit notes. */
   invoices: InvoiceSettings;
+  /** The mails that are off until the shop turns them on. */
+  mail: MailSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -1272,6 +1326,8 @@ export interface SettingsInput {
   search?: SearchSettingsInput;
   /** Invoices and credit notes; left out, they stay as they are. */
   invoices?: InvoiceSettingsInput | null;
+  /** Left out, what was set stays. */
+  mail?: MailSettingsInput | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -6274,6 +6330,8 @@ export interface Return {
   id: string;
   status: ReturnStatus;
   lines: Quantity[];
+  /** What the shop wrote for the buyer when it answered. */
+  message: string | null;
   /** What was paid back for it. */
   refunded: Money | null;
   /** What its units are worth of what was charged; for the shop only. */
@@ -6844,10 +6902,18 @@ export interface ReturnSummaryList {
   page: PageInfo;
 }
 
-/** A note for staff. */
-export interface ReturnNoteInput {
-  /** @example "Agreed by phone." */
+/** The answer to a return. */
+export interface ReturnAnswerInput {
+  /**
+   * For staff only: the buyer never sees it.
+   * @example "Agreed by phone."
+   */
   note?: string | null;
+  /**
+   * For the buyer: on their order page and in the mail. Plain text, at most 600 characters.
+   * @example "Use the label in the parcel."
+   */
+  message?: string | null;
 }
 
 /** What came back. */
@@ -6858,6 +6924,15 @@ export interface ReturnReceiveInput {
    */
   restock?: string[];
   /** @example "Box opened." */
+  note?: string | null;
+}
+
+/** A note for staff. */
+export interface ReturnNoteInput {
+  /**
+   * For staff only: the buyer never sees it.
+   * @example "Agreed by phone."
+   */
   note?: string | null;
 }
 
@@ -7112,6 +7187,23 @@ export interface Preview {
   text: string;
   /** @example "<!doctype html>..." */
   html: string;
+}
+
+/** Asks for stock mail. */
+export interface StockAlertInput {
+  /**
+   * The variant's ID or SKU.
+   * @example "var_01"
+   */
+  variant: string;
+  /** @example "sam@example.com" */
+  email: string;
+}
+
+/** The same whether the address had asked before or not. */
+export interface StockAlert {
+  /** @example "waiting" */
+  status: string;
 }
 
 /** An import. */
