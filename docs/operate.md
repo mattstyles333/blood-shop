@@ -231,6 +231,17 @@ revoked key stays in the list. `used` is noted to the minute.
 autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
 answer 503.
 
+**Moving customers and their orders in.** An import file takes, beside the catalogue:
+
+```json
+{"put":"customers","key":"sam@example.com","body":{"first_name":"Sam","marketing_consent":{"given":true,"at":"2025-03-01T10:00:00Z"},"company":{"name":"Reed Opticians","role":"admin"}}}
+{"put":"past_orders","key":"magento/100004512","body":{"email":"sam@example.com","placed_at":"2025-02-01T09:30:00Z","currency":"GBP","total":3000,"lines":[{"sku":"TEE-M","title":"Cotton tee","quantity":2,"total":3000}]}}
+```
+
+No mail is sent. Consent is left alone when the shopper has chosen since `at`. A past order is
+read in `me.orders?past=true` and on the customer in admin, never in the ledger, stock or
+reports; `orders.reorder` fills a cart with the lines whose SKU can still be bought.
+
 ## Upgrade
 
 ```sh
