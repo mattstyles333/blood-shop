@@ -1,0 +1,78 @@
+/// A `multipart/form-data` body: what a browser posts a photo in.
+namespace checkout
+
+/// The longest posted form with files: one upload of 15 MB and its fields.
+pub const UPLOAD_MAX: u64 = 15794176u64
+
+/// A file picked in a form.
+pub struct Upload {
+    /// The field it was picked in.
+    pub name: str,
+    pub filename: str,
+    pub data: Vec<u8>,
+}
+
+/// What a form posted.
+pub struct Form {
+    pub fields: Vec<(str, str)> = [],
+    pub files: Vec<Upload> = [],
+}
+
+priv fn text_of(bytes: [u8]) -> str { (std.bytes.to_str(bytes) ?? "").clone() }
+
+/// `name="…"` in a part's headers.
+priv fn quoted(head: str, key: str) -> str {
+    for part in head.split(";") {
+        let pair: str = part.trim().clone()
+        let start = "$key=\""
+        if !pair.starts_with(start) { continue }
+        let rest: str = pair.replace(start, "")
+        let cut: Vec<str> = rest.split("\"")
+        if !cut.is_empty() { return cut[0u64].clone() }
+    }
+    ""
+}
+
+/// The parts of a body, by the boundary its content type names.
+pub fn multipart(content_type: str, body: [u8]) -> Form {
+    let out = Form {}
+    let named: Vec<str> = content_type.split("boundary=")
+    if named.len() != 2u64 { return out }
+    let boundary: str = named[1u64].replace("\"", "").trim().clone()
+    if boundary.is_empty() { return out }
+    let delim: Vec<u8> = std.bytes.of_str("--$boundary")
+    let next: Vec<u8> = std.bytes.of_str("\r\n--$boundary")
+    let gap: Vec<u8> = std.bytes.of_str("\r\n\r\n")
+    let end: u64 = body.len
+    let at: u64 = std.bytes.find(body, 0u64, end, delim.view_of())
+    loop {
+        if at >= end { break }
+        let head_from: u64 = at + delim.len()
+        // Two dashes end the list; else a line break starts the part.
+        if head_from + 2u64 > end || body[head_from] == 45u8 { break }
+        let head_to: u64 = std.bytes.find(body, head_from, end, gap.view_of())
+        if head_to >= end { break }
+        let data_from: u64 = head_to + 4u64
+        let data_to: u64 = std.bytes.find(body, data_from, end, next.view_of())
+        if data_to >= end { break }
+        let head: str = text_of(body[head_from..head_to])
+        let name: str = ""
+        let filename: str = ""
+        let is_file: bool = false
+        for line in head.split("\r\n") {
+            if !std.text.ascii_lower_str(line.clone()).starts_with("content-disposition:") { continue }
+            name = quoted(line.clone(), "name")
+            is_file = line.contains("filename=\"")
+            filename = quoted(line.clone(), "filename")
+        }
+        if is_file {
+            let data: Vec<u8> = []
+            for i in data_from..data_to { data.push(body[i]) }
+            if !data.is_empty() { out.files.push(Upload { name: name.clone(), filename: filename.clone(), data }) }
+        } else if !name.is_empty() {
+            out.fields.push((name.clone(), text_of(body[data_from..data_to])))
+        }
+        at = data_to + 2u64
+    }
+    out
+}

@@ -1,0 +1,157 @@
+/// Which page is shown: the step the shopper asked for, never past what the cart still lacks.
+namespace checkout
+
+pub fn redirect(to: str) -> Reply { Reply { status: 303u16, location: to.clone() } }
+
+fn page_of(status: u16, html: str) -> Reply { Reply { status, html: html.clone() } }
+
+/// The frame of every page of this shop, with the form token.
+pub fn site(d: Desk) -> Option<cart.view.Site> needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(shop) = read<Shop>(call(d, "store.get", [], "", .None)) else { return .None }
+    let base = base_path(d.v.storefront_id)
+    .Some(cart.view.Site {
+        name: shop.name.clone(),
+        brand: .Some(shop.brand.clone()),
+        email: shop.contact.email.clone(),
+        policies: shop.policies.clone(),
+        css: "/checkout.css",
+        script: .Some("/checkout.js"),
+        cart_url: "$base/cart",
+        checkout_url: base,
+        shop_url: d.v.return_url.clone(),
+        hidden: [("t", sign(d.secret, "form:${d.v.id}")?)],
+        name_op: true,
+    })
+}
+
+/// The first step that is not filled in.
+fn needed(c: cart.types.Cart) -> u64 {
+    if c.email is .None { return 1u64 }
+    let at: u64 = 4u64
+    for b in c.blockers {
+        match b.code {
+            "shipping_address_missing" | "shipping_address_invalid" | "not_deliverable" | "tax_rate_missing" => { return 2u64 },
+            "shipping_option_missing" => { at = 3u64 },
+            _ => {},
+        }
+    }
+    at
+}
+
+fn unserved(c: cart.types.Cart) -> cart.view.Refusal {
+    for b in c.blockers {
+        if b.code != "shipping_option_missing" && b.field == .Some("shipping_address") { return cart.view.Refusal { detail: b.message.clone() } }
+    }
+    cart.view.Refusal {}
+}
+
+fn step_of(name: str) -> u64 {
+    match name { "contact" => 1u64, "address" => 2u64, "delivery" => 3u64, "pay" => 4u64, _ => 0u64 }
+}
+
+priv fn filled(typed: Vec<(str, str)>, name: str) -> Option<str> {
+    let v: str = value(typed, name)
+    if v.is_empty() { .None } else { .Some(v) }
+}
+
+/// An address page with what was typed, or what the cart holds.
+pub fn address_view(d: Desk, c: cart.types.Cart, typed: Vec<(str, str)>, refused: cart.view.Refusal) -> cart.view.AddressView needs { kit.Operations } {
+    let countries: Vec<str> = []
+    let list: Vec<CountryCode> = read<Vec<CountryCode>>(call(d, "countries.list", [], "", .None)) ?? []
+    for each in list { countries.push(each.code.clone()) }
+    let held: Option<cart.types.Address> = if sent(typed, "shipping_address.first_name") {
+        .Some(cart.types.Address {
+            first_name: value(typed, "shipping_address.first_name"),
+            last_name: value(typed, "shipping_address.last_name"),
+            company: filled(typed, "shipping_address.company"),
+            line1: value(typed, "shipping_address.line1"),
+            line2: filled(typed, "shipping_address.line2"),
+            city: value(typed, "shipping_address.city"),
+            r#region: filled(typed, "shipping_address.region"),
+            postcode: filled(typed, "shipping_address.postcode"),
+            country: value(typed, "shipping_address.country"),
+            phone: filled(typed, "shipping_address.phone"),
+        })
+    } else {
+        c.shipping_address.clone()
+    }
+    let country: str = value(typed, "shipping_address.country")
+    if country.is_empty() {
+        if held is .Some(a) { country = a.country.clone() }
+    }
+    if country.is_empty() {
+        let market: str = std.text.ascii_upper_str(c.market)
+        for each in countries {
+            if each == market { country = market.clone() }
+        }
+    }
+    // A market is not always named for a country (`uk`): the locale's region is (`en-GB`).
+    if country.is_empty() {
+        let parts: Vec<str> = c.locale.split("-")
+        for each in countries {
+            if !parts.is_empty() && each == parts[parts.len() - 1u64] { country = each.clone() }
+        }
+    }
+    if country.is_empty() && !countries.is_empty() { country = countries[0u64].clone() }
+    let saved: Vec<cart.types.SavedAddress> = if c.customer is .Some(_) {
+        read<Vec<cart.types.SavedAddress>>(call(d, "me.addresses", [], "", .None)) ?? []
+    } else {
+        []
+    }
+    cart.view.AddressView { cart: c.clone(), country, countries, address: held, saved, refusal: refused.clone() }
+}
+
+/// The checkout at `asked`, or at the first step not filled in.
+pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let base = base_path(d.v.storefront_id)
+    let held = cart_now(d)
+    let .Some(c) = held else {
+        return if d.v.order_id.len() > 0u64 { redirect("$base/order") } else { gone() }
+    }
+    if c.open_order is .Some(open) {
+        keep_order(d.v, open.id)?
+        return redirect("$base/order")
+    }
+    if c.placed is .Some(_) && d.v.order_id.len() > 0u64 { return redirect("$base/order") }
+    if c.lines.is_empty() { return redirect("$base/cart") }
+    let .Some(at) = site(d)? else { return gone() }
+    let lang = cart.words.Lang.of(c.locale)
+    let first: u64 = needed(c)
+    let want: u64 = step_of(asked)
+    let step: u64 = if want == 0u64 || want > first { first } else { want }
+    let step: u64 = if step == 3u64 && first == 4u64 && c.shipping_options.is_empty() { 4u64 } else { step }
+    // An address that was taken and still cannot be served says why.
+    let refused: cart.view.Refusal = if step == 2u64 && refused.detail.is_empty() && refused.fields.is_empty() && c.shipping_address is .Some(_) {
+        unserved(c)
+    } else {
+        refused.clone()
+    }
+    let html: str = match step {
+        1u64 => cart.view.contact_page(lang, at, cart.view.ContactView { cart: c.clone(), email: value(typed, "email"), refusal: refused.clone() }),
+        2u64 => cart.view.address_page(lang, at, address_view(d, c, typed, refused.clone())),
+        3u64 => cart.view.delivery_page(lang, at, cart.view.DeliveryView { cart: c.clone(), refusal: refused.clone() }),
+        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", refusal: refused.clone() }),
+    }
+    page_of(status, html)
+}
+
+pub fn basket(d: Desk, typed: str, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(c) = cart_now(d) else { return gone() }
+    let .Some(at) = site(d)? else { return gone() }
+    let error: Option<str> = if refused.detail.is_empty() { .None } else { .Some(refused.detail.clone()) }
+    let view = cart.view.BasketView { cart: c.clone(), typed: typed.clone(), code_error: error }
+    page_of(status, cart.view.basket_page(cart.words.Lang.of(c.locale), at, view))
+}
+
+pub fn order(d: Desk, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let .Some(o) = order_now(d) else { return gone() }
+    let .Some(at) = site(d)? else { return gone() }
+    let has: bool = o.status == .PendingPayment && d.cart_token.len() > 0u64
+    let view = cart.view.OrderView { order: o.clone(), has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order" }
+    page_of(status, cart.view.order_page(cart.words.Lang.of(o.locale), at, view))
+}
+
+/// A checkout that has ended, or a page opened without one.
+pub fn gone() -> Reply {
+    Reply { status: 410u16, html: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Checkout ended</title><link rel=\"stylesheet\" href=\"/checkout.css\"></head><body><div class=\"page solo\"><main><h1>This checkout has ended</h1><p>Go back to the shop and press Checkout again. Your basket is kept there.</p></main></div></body></html>" }
+}
