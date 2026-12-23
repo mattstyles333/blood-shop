@@ -1,0 +1,79 @@
+/// The public operations, called for the shopper at the checkout: everything the hosted pages do
+/// goes through these (contract section 16).
+namespace checkout
+
+/// The checkout of one request: who it is and what every page shows.
+pub struct Desk {
+    pub v: Visit,
+    pub secret: str,
+    pub cart_token: str,
+    pub order_token: str = "",
+}
+
+pub fn desk(secret: str, v: Visit) -> Desk needs { sql.Db } fails { sql.Error } {
+    let ct: str = if v.cart_id.len() == 0u64 { "" } else { cart_token(secret, v.cart_id)? }
+    let ot: str = if v.order_id.len() == 0u64 { "" } else { order_token(secret, v.order_id)? }
+    Desk { v: v.clone(), secret: secret.clone(), cart_token: ct, order_token: ot }
+}
+
+/// One operation on `id` (a path parameter named `id`, when there is one).
+pub fn call(d: Desk, operation: str, params: Vec<(str, str)>, body: str, key: Option<str>) -> kit.Reply needs { kit.Operations } {
+    send(d, operation, params, [], std.bytes.of_str(body), key)
+}
+
+/// The same with a query and a body of bytes.
+pub fn send(d: Desk, operation: str, params: Vec<(str, str)>, query: Vec<(str, str)>, move body: Vec<u8>, key: Option<str>) -> kit.Reply needs { kit.Operations } {
+    let args: Vec<kit.Arg> = []
+    for (name, v) in params { args.push(kit.Arg { name: name.clone(), value: v.clone() }) }
+    let asked: Vec<kit.Arg> = []
+    for (name, v) in query { asked.push(kit.Arg { name: name.clone(), value: v.clone() }) }
+    kit.Operations.run(kit.Call {
+        operation: operation.clone(),
+        params: args,
+        query: asked,
+        body: move body,
+        idempotency_key: key.clone(),
+        cart_token: d.cart_token.clone(),
+        order_token: d.order_token.clone(),
+    }, kit.Txn.Own)
+}
+
+pub fn ok(reply: kit.Reply) -> bool { reply.status < 300u16 }
+
+/// The reply as `T`, when it succeeded and reads as one.
+pub fn read<T: std.Json>(reply: kit.Reply) -> Option<T> {
+    if !ok(reply) { return .None }
+    try { .Some(std.json.decode<T>(reply.body)?) } catch { _ => .None }
+}
+
+/// What to say about a refused operation.
+pub fn refusal(reply: kit.Reply) -> cart.view.Refusal {
+    let problem: Option<cart.types.Problem> = try { .Some(std.json.decode<cart.types.Problem>(reply.body)?) } catch { _ => .None }
+    let .Some(p) = problem else { return cart.view.Refusal { detail: "Something went wrong. Please try again." } }
+    if p.fields.is_empty() { return cart.view.Refusal { detail: p.detail.clone(), title: p.title.clone() } }
+    cart.view.Refusal { fields: p.fields.clone(), title: p.title.clone() }
+}
+
+pub fn cart_now(d: Desk) -> Option<cart.types.Cart> needs { kit.Operations } {
+    if d.v.cart_id.len() == 0u64 { return .None }
+    read<cart.types.Cart>(call(d, "carts.get", [("id", d.v.cart_id.clone())], "", .None))
+}
+
+pub fn order_now(d: Desk) -> Option<cart.types.Order> needs { kit.Operations } {
+    if d.v.order_id.len() == 0u64 { return .None }
+    read<cart.types.Order>(call(d, "orders.get", [("id", d.v.order_id.clone())], "", .None))
+}
+
+/// What `store.get` says that a page shows.
+@derive(std.Json)
+pub struct Shop {
+    pub name: str,
+    pub brand: cart.types.Brand,
+    pub contact: cart.types.Contact,
+    pub policies: Vec<cart.types.Policy> = [],
+}
+
+@derive(std.Json)
+pub struct CountryCode {
+    pub code: str,
+}

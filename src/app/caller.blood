@@ -40,22 +40,27 @@ priv fn texts(json: str) -> Vec<str> fails { sql.Error } {
 /// disabled, gives no `session_id`: the server then refuses the request (`kit.dead_session`).
 /// Which store it is comes from the key alone.
 pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
-    identify_by("", key, session, request_id, true)?
+    identify_by("", key, session, "", request_id, true)?
 }
 
 /// `identify` for a call inside a transaction: it writes nothing, so that no row of the key is
 /// held until that transaction ends. The request it serves has noted the key's use.
 pub fn identify_unnoted(key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
-    identify_by("", key, session, request_id, false)?
+    identify_by("", key, session, "", request_id, false)?
 }
 
 /// The caller of work the server does later under a key it no longer holds: by the key's ID.
 /// Nothing once the key is revoked.
 pub fn identify_key(key_id: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
-    identify_by(key_id, "", "", request_id, false)?
+    identify_by(key_id, "", "", "", request_id, false)?
 }
 
-priv fn identify_by(key_id: str, key: str, session: str, request_id: str, note: bool) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+/// The caller of a key with the session of that ID, for a cookie that holds no token.
+pub fn identify_session(key_id: str, session_id: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
+    identify_by(key_id, "", "", session_id, request_id, false)?
+}
+
+priv fn identify_by(key_id: str, key: str, session: str, session_id: str, request_id: str, note: bool) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
     let row = sql"select k.store_id, k.id as key_id,
             (k.last_used_at is null or k.last_used_at < now() - interval '1 minute') as stale, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
@@ -71,7 +76,7 @@ priv fn identify_by(key_id: str, key: str, session: str, request_id: str, note: 
             and f.id = coalesce(k.storefront_id, (select id from storefront where store_id = k.store_id and code = 'main'))
         left join lateral (select cs.id, cs.customer_id, cs.company_id from customer_session cs
             join customer c on c.store_id = cs.store_id and c.id = cs.customer_id and c.status = 'active'
-            where cs.store_id = k.store_id and cs.token_hash = digest(${session}, 'sha256') and cs.expires_at > now()) s on true
+            where cs.store_id = k.store_id and (cs.token_hash = digest(${session}, 'sha256') or cs.id = ${session_id}) and cs.expires_at > now()) s on true
         left join lateral (select cm.company_id, cm.role from company_member cm
             join company co on co.store_id = cm.store_id and co.id = cm.company_id and co.status = 'approved'
             where cm.store_id = k.store_id and cm.customer_id = s.customer_id and cm.company_id = s.company_id) m on true
