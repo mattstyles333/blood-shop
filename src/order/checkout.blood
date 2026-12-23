@@ -165,12 +165,13 @@ priv fn first(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>) -
     if !view.ready {
         let p = kit.problem("cart_not_ready", "The cart cannot be ordered yet.")
         for b in view.blockers {
-            let at: str = match b.field {
-                .Some(f) => f.clone(),
-                .None => match b.line_id {
-                    .Some(line) => line.clone(),
-                    .None => "cart",
+            // A line's blocker names the line as well as the field: `lines.{id}.quantity`.
+            let at: str = match b.line_id {
+                .Some(line) => match b.field {
+                    .Some(f) => "lines.$line.$f",
+                    .None => "lines.$line",
                 },
+                .None => (b.field ?? "cart").clone(),
             }
             p.fields.push(kit.field_error(at, b.code, b.message))
         }
@@ -250,7 +251,8 @@ priv fn price_changed(total: i64, due: i64, currency: str) -> http.Answered need
 /// Lines' stock and the discounts' uses, taken or refused.
 priv fn take_or_refuse(store: str, order: str, uses: Vec<rules.RuleUse>) needs { sql.Db } fails { sql.Error, http.Answered } {
     keep_uses(store, order, uses)?
-    if !take_uses_and_stock(store, order)? { fail kit.refuse("conflict", "Not enough stock, or a discount is used up.") }
+    let short = take_uses_and_stock(store, order)?
+    if short.len() > 0u64 { fail short_refusal(short) }
     let cart_id = sql"select cart_id from orders where store_id = $store and id = $order".scalar<str>()?
     move_to_order(store, cart_id, order)?
 }
