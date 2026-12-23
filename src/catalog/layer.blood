@@ -1,0 +1,444 @@
+/// Runs the catalogue operations, and adds them to the server.
+namespace catalog
+
+priv fn answer(mut at: http.At<Catalog.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Catalog.Live } { Catalog.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Catalog.Routes>(mut w, { () -> http.ApiContract => Catalog.contract() }, { () -> Vec<kit.OpDoc> => Catalog.docs() }, []) { mut at => answer(mut at) }
+}
+
+priv fn missing(what: str) -> http.Answered { kit.refuse("not_found", "No $what has this handle or code here.") }
+
+priv fn clean(text: str) -> str {
+    let out: str = ""
+    let count: u64 = 0u64
+    for part in text.split("\0") {
+        out.push(part)
+        count += 1u64
+    }
+    out
+}
+
+/// At most 200 bytes, cut between words or letters.
+priv fn shortened(text: str) -> str {
+    let out: str = ""
+    for word in clean(text).split(" ") {
+        if out.len() + word.len() > 200u64 {
+            break
+        }
+        out.push(word)
+        out.push(" ")
+    }
+    if out.trim().len() == 0u64 && text.len() > 200u64 { return "?" }
+    out.trim().clone()
+}
+
+priv fn sort_of(sort: Option<str>, searching: bool, in_collection: bool) -> str fails { http.Answered } {
+    let asked: str = sort ?? (if searching { "relevance" } else if in_collection { "collection" } else { "rank" })
+    match asked {
+        "rank" | "newest" | "title" | "price_asc" | "price_desc" => asked.clone(),
+        "relevance" => if searching { asked.clone() } else { "rank" },
+        "collection" => if in_collection && !searching { asked.clone() } else { "rank" },
+        _ => fail kit.invalid([kit.field_error("sort", "unknown_value", "Use rank, relevance, newest, title, price_asc or price_desc.")]),
+    }
+}
+
+/// The sort key and product ID that a cursor of this sort stands for.
+priv fn cursor_parts(cursor: Option<str>, sort: str) -> (str, str) fails { http.Answered } {
+    let held = kit.cursor_key(cursor)?
+    if held.len() == 0u64 { return ("", "") }
+    let parts: Vec<str> = []
+    for part in held.split("\n") { parts.push(part.clone()) }
+    if parts.len() != 3u64 || parts[0u64] != sort {
+        fail kit.refuse("bad_request", "The cursor belongs to another list or sort: start again without it.")
+    }
+    (parts[1u64].clone(), parts[2u64].clone())
+}
+
+/// A price list `PUT` takes the store's price lock and then marks products, so a product write
+/// takes it before it locks any product row. The one place for it.
+priv fn lock_before_products(store: str) needs { sql.Db } fails { sql.Error } {
+    price.lock(store)?
+}
+
+/// Limits must fit the live version of their configurator, else they would narrow nothing.
+priv fn check_product_limits(store: str, configurator_id: str, limits: kit.Json) needs { sql.Db } fails { http.Answered, sql.Error } {
+    let live = sql"select v.doc::text from configurator c join configurator_version v
+            on v.store_id = $store and v.configurator_id = c.id and v.version = c.live_version
+        where c.store_id = $store and c.id = $configurator_id".scalar_opt<str>()?
+    let found: Vec<engine.ProblemField> = try {
+        let parsed = engine.configure.parse_limits(limits.text)?
+        match live {
+            .Some(json) => engine.configure.check_limits(engine.configure.parse(json)?, parsed),
+            .None => [],
+        }
+    } catch {
+        engine.configure.DocFault { faults } => faults,
+    }
+    if found.len() > 0u64 {
+        let out: Vec<engine.ProblemField> = []
+        for p in found { out.push(kit.field_error("configurator_limits.${p.path}", p.code.clone(), p.message.clone())) }
+        fail kit.invalid(out)
+    }
+}
+
+/// Writes a product and everything under it; emits an event only when something changed.
+priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProduct needs { sql.Db, kit.Ctx, sql.pg.Pg, std.sys.Stdio } fails { http.Answered, sql.Error } {
+    let defined = all_attributes(store)?
+    let faults = product_faults(handle, input, defined)
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let configurator: Option<str> = .None
+    if input.configurator is .Some(code) {
+        let .Some(found) = configurator_id(store, code)? else {
+            fail kit.invalid([kit.field_error("configurator", "unknown_value", "No configurator has this code. Publish it first.")])
+        }
+        configurator = .Some(found)
+    }
+    if input.configurator_limits is .Some(limits) {
+        let .Some(held) = configurator else {
+            fail kit.invalid([kit.field_error("configurator_limits", "invalid", "Limits narrow a configurator; name one.")])
+        }
+        check_product_limits(store, held, limits)?
+    }
+    let body = std.json.encode(input)
+    if input.storefronts is .Some(codes) {
+        let unknown = unknown_storefronts(store, std.json.encode(codes))?
+        if unknown != "[]" { fail kit.invalid([kit.field_error("storefronts", "unknown_value", "No storefront has these codes: $unknown.")]) }
+    }
+    lock_before_products(store)?
+    let before_id = lock_product(store, handle)?
+    let taken = taken_skus(store, handle, body)?
+    if taken != "[]" { fail kit.invalid([kit.field_error("variants", "duplicate", "Another product has these SKUs: $taken.")]) }
+    let before: str = match before_id {
+        .Some(id) => stored_json(store, id)?,
+        .None => "",
+    }
+    upsert_product_row(store, handle, body, configurator)?
+    let .Some(id) = lock_product(store, handle)? else { fail kit.refuse("internal", "The product was not saved.") }
+    write_options(store, id, body)?
+    write_variants(store, id, body)?
+    write_media(store, id, body)?
+    write_product_storefronts(store, id, body)?
+    let ids: Vec<str> = [id.clone()]
+    let after = product_docs(store, std.json.encode(ids))?
+    if after.len() != 1u64 { fail kit.refuse("internal", "The product was not saved.") }
+    if std.json.encode(after[0u64]) != before {
+        if before.len() > 0u64 { bump_revision(store, id)? }
+        reindex(store, id, .None)?
+        price.changed(store, [id.clone()])?
+        kit.emit("product.updated", "product", id, kit.empty_object())?
+    }
+    after[0u64].clone()
+}
+
+priv fn stored_json(store: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = [id.clone()]
+    let found = product_docs(store, std.json.encode(ids))?
+    if found.len() != 1u64 { return "" }
+    std.json.encode(found[0u64])
+}
+
+/// Translating a product refreshes its search document in that language, and no other.
+pub layer text.ProductSearch.Catalog: text.ProductSearch needs { sql.Db } {
+    fn translated(store: str, product_id: str, locale: str) fails { sql.Error } {
+        reindex(store, product_id, .Some(locale.clone()))?
+    }
+}
+
+pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn products_list(
+        market: Option<str>,
+        currency: Option<str>,
+        q: Option<str>,
+        collection: Option<str>,
+        brand: Option<str>,
+        price_min: Option<i64>,
+        price_max: Option<i64>,
+        in_stock: Option<bool>,
+        sort: Option<str>,
+        limit: Option<u64>,
+        cursor: Option<str>,
+        facets: Option<bool>,
+        req: http.Request,
+    ) -> ProductList fails { http.Answered } {
+        let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        let at = at_market(market, currency)?
+        let locale = kit.Ctx.locale()
+        let asked: Option<str> = .None
+        if q is .Some(text) {
+            let short = shortened(text)
+            if short.len() > 0u64 { asked = .Some(short) }
+        }
+        let order = sort_of(sort, asked is .Some(_), collection is .Some(_))?
+        if !at.sees && (price_min is .Some(_) || price_max is .Some(_) || order.starts_with("price")) {
+            fail kit.refuse("sign_in_required", "Sign in to filter or sort by price.")
+        }
+        let filters: Vec<(str, Vec<str>)> = []
+        for (code, values) in kit.filters(req)? {
+            if filters.len() == 12u64 || values.len() > 50u64 { fail kit.invalid([kit.field_error("filter", "too_many", "At most 12 codes with 50 values each.")]) }
+            if !is_key(code) { fail kit.invalid([kit.field_error("filter[$code]", "invalid", "This is no attribute or option code.")]) }
+            let kept: Vec<str> = []
+            for v in values { kept.push(clean(v)) }
+            filters.push((code.clone(), kept))
+        }
+        let after = cursor_parts(cursor, order)?
+        let size = kit.page_limit(limit)
+        let brand_asked: Option<str> = .None
+        if brand is .Some(b) { brand_asked = .Some(clean(b)) }
+        try {
+            let held: Option<AdminCollection> = .None
+            if collection is .Some(handle) {
+                let locale_free = shown_collections(store, front.id)?
+                for c in locale_free {
+                    if c.handle == handle { held = .Some(c.clone()) }
+                }
+                if held is .None { fail missing("collection") }
+            }
+            let ask = Ask {
+                q: asked,
+                locales: text.locale_chain(locale),
+                sort: order.clone(),
+                collection: held,
+                brand: brand_asked,
+                price_min,
+                price_max,
+                in_stock: in_stock ?? false,
+                filters,
+                facets: facets ?? false,
+                after_key: after.0.clone(),
+                after_id: after.1.clone(),
+                take: size.to_i64() + 1i64,
+            }
+            product_page(store, front.id, at, locale, ask, size)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn products_get(handle: str, market: Option<str>, currency: Option<str>) -> Product fails { http.Answered } {
+        let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        let at = at_market(market, currency)?
+        let locale = kit.Ctx.locale()
+        try {
+            let .Some(id) = shown_product_id(store, front.id, clean(handle))? else { fail missing("product") }
+            let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
+            p
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn collections_list() -> kit.List<Collection> fails { http.Answered } {
+        let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        let locale = kit.Ctx.locale()
+        try {
+            let data = collection_views(store, front.id, locale)?
+            kit.List { data, page: kit.PageInfo { has_more: false } }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn collections_get(handle: str) -> Collection fails { http.Answered } {
+        let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        let locale = kit.Ctx.locale()
+        try {
+            for c in collection_views(store, front.id, locale)? {
+                if c.handle == handle { return c.clone() }
+            }
+            fail missing("collection")
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn attributes_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Attribute> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = attributes_of(store, after, size + 1u64)?
+            kit.page(move rows, size, |a: Attribute| a.code.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn attributes_get(code: str) -> Attribute fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { attribute_of(store, clean(code))? } catch { e => fail kit.db_error(e) }
+        let .Some(a) = found else { fail missing("attribute") }
+        a
+    }
+
+    fn attributes_put(code: str, input: AttributeInput) -> Attribute fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = attribute_input_faults(code, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let changed = upsert_attribute(store, code, std.json.encode(input))?
+            let .Some(a) = attribute_of(store, code)? else { fail kit.refuse("internal", "The attribute was not saved.") }
+            if changed > 0i64 { kit.emit("attribute.updated", "attribute", a.id, kit.empty_object())? }
+            a
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn attributes_delete(code: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let .Some(id) = delete_attribute_row(store, clean(code))? else { fail missing("attribute") }
+            kit.emit("attribute.deleted", "attribute", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn products_admin_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminProduct> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = product_ids_after(store, after, size + 1u64)?
+            let more = rows.len() > size
+            let ids: Vec<str> = []
+            for i in 0u64..rows.len() {
+                if i < size { ids.push(rows[i].id.clone()) }
+            }
+            let data = product_docs(store, std.json.encode(ids))?
+            let next: Option<str> = .None
+            if more && data.len() > 0u64 { next = .Some(cursor_of_handle(data[data.len() - 1u64].handle)) }
+            kit.List { data, page: kit.PageInfo { next_cursor: next, has_more: more } }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn products_admin_get(handle: str) -> AdminProduct fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let .Some(id) = lookup_product(store, clean(handle))? else { fail missing("product") }
+            let ids: Vec<str> = [id]
+            let found = product_docs(store, std.json.encode(ids))?
+            if found.len() != 1u64 { fail missing("product") }
+            found[0u64].clone()
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn products_put(handle: str, input: ProductInput) -> AdminProduct fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            save_product(store, handle, input)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn products_delete(handle: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            lock_before_products(store)?
+            let .Some(id) = lock_product(store, clean(handle))? else { fail missing("product") }
+            remove_product(store, id)?
+            price.changed(store, [id.clone()])?
+            kit.emit("product.deleted", "product", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn collections_admin_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminCollection> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = collections_after(store, after, size + 1u64)?
+            kit.page(move rows, size, |c: AdminCollection| c.handle.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn collections_admin_get(handle: str) -> AdminCollection fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let found = try { collection_doc(store, clean(handle))? } catch { e => fail kit.db_error(e) }
+        let .Some(c) = found else { fail missing("collection") }
+        c
+    }
+
+    fn collections_put(handle: str, input: CollectionInput) -> AdminCollection fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = collection_faults(handle, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            // One collection write per store at a time, so that two moves cannot make a loop.
+            lock_store(store)?
+            let body = std.json.encode(input)
+            let unknown = unknown_products(store, body)?
+            if unknown != "[]" { fail kit.invalid([kit.field_error("products", "unknown_value", "No product has these handles: $unknown.")]) }
+            if input.storefronts is .Some(codes) {
+                let absent = unknown_storefronts(store, std.json.encode(codes))?
+                if absent != "[]" { fail kit.invalid([kit.field_error("storefronts", "unknown_value", "No storefront has these codes: $absent.")]) }
+            }
+            if input.parent is .Some(parent) {
+                if collection_doc(store, parent)? is .None { fail kit.invalid([kit.field_error("parent", "unknown_value", "No collection has this handle. Write it first.")]) }
+                if parent_loops(store, handle, parent)? { fail kit.invalid([kit.field_error("parent", "invalid", "A collection cannot lie under itself.")]) }
+            }
+            let before: str = match collection_doc(store, handle)? {
+                .Some(c) => std.json.encode(c),
+                .None => "",
+            }
+            upsert_collection_row(store, handle, body)?
+            write_collection_members(store, handle, body)?
+            let .Some(after) = collection_doc(store, handle)? else { fail kit.refuse("internal", "The collection was not saved.") }
+            if std.json.encode(after) != before { kit.emit("collection.updated", "collection", after.id, kit.empty_object())? }
+            after
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn collections_delete(handle: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let .Some(id) = delete_collection_row(store, clean(handle))? else { fail missing("collection") }
+            kit.emit("collection.deleted", "collection", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+priv fn cursor_of_handle(handle: str) -> str {
+    let rows: Vec<str> = [handle.clone(), ""]
+    let page = kit.page(move rows, 1u64, |h: str| h.clone())
+    page.page.next_cursor ?? ""
+}
+
+priv fn lookup_product(store: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from product where store_id = $store and handle = $handle".scalar_opt<str>()?
+}
+
+priv fn lock_store(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select id from store where id = $store for no key update".scalar_opt<str>()?
+}
