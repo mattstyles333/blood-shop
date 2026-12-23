@@ -6,7 +6,9 @@ namespace kit
 pub const OPTIONS_EXAMPLE: str = "[{\"code\":\"size\",\"label\":\"Size\",\"values\":[{\"code\":\"m\",\"label\":\"M\"}]}]"
 
 /// The rows of a price list, as the product's refusal shows them.
-priv const PRICES_EXAMPLE: str = "[{\"sku\":\"AV-100\",\"amount\":1500}]"
+/// A whole price list, as the product's refusal shows it.
+priv const LIST_EXAMPLE: str = "{\"name\":\"Retail\",\"market\":\"uk\",\"prices\":[{\"sku\":\"AV-100\",\"amount\":1500}]}"
+
 
 priv const PRICE_LIST_PUT: str = "PUT /v1/admin/price_lists/{code}"
 
@@ -34,9 +36,9 @@ pub fn elsewhere() -> Vec<Elsewhere> {
         Elsewhere {
             fields: ["price", "prices", "variants[].price", "variants[].prices"],
             to: "PUT /v1/admin/price_lists/{code}",
-            says: "Prices are set by `sku` in a price list's `prices`, as `$PRICES_EXAMPLE` (minor units), with",
+            says: "Prices are not on the product: they are in a price list, `$LIST_EXAMPLE` (minor units), sent with",
             words: ["price", "prices"],
-            then: " The list names a market: `PUT /v1/admin/markets/{code}`.",
+            then: " The market must exist first: `PUT /v1/admin/markets/{code}`.",
         },
         Elsewhere {
             fields: ["stock", "quantity", "on_hand", "inventory", "variants[].stock", "variants[].quantity", "variants[].on_hand", "variants[].inventory"],
@@ -107,6 +109,45 @@ pub fn show_rule(mut faults: Vec<engine.ProblemField>) {
     }
 }
 
+priv fn field_of(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    if value is std.json.Value.Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if keys[i] == key { return .Some(values[i].clone()) }
+        }
+    }
+    .None
+}
+
+priv fn is_empty_list(value: Option<std.json.Value>) -> bool {
+    match value {
+        .Some(std.json.Value.List { items }) => items.len() == 0u64,
+        .None => true,
+        _ => false,
+    }
+}
+
+/// What the domain would refuse on the next round, told now, beside the faults of shape: a rule
+/// with no term, and variants with options that the product does not declare.
+pub fn early_faults(at: str, value: std.json.Value, mut faults: Vec<engine.ProblemField>) {
+    if at == COLLECTION_PUT && field_of(value, "rule") is .Some(rule) && rule is std.json.Value.Object { keys: _, values: _ } {
+        let told = false
+        for fault in faults {
+            if fault.path.starts_with("rule") { told = true }
+        }
+        if !told && is_empty_list(field_of(rule, "all")) && is_empty_list(field_of(rule, "any")) {
+            faults.push(field_error("rule", "invalid", "A rule needs a term in `all` or `any`; send `null` for a collection filled by hand."))
+        }
+    }
+    if at == PRODUCT_PUT && is_empty_list(field_of(value, "options")) && field_of(value, "variants") is .Some(std.json.Value.List { items }) {
+        for i in 0u64..items.len() {
+            let .Some(std.json.Value.Object { keys, values: _ }) = field_of(items[i], "options") else { continue }
+            if keys.len() == 0u64 { continue }
+            faults.push(field_error("options", "required", "The variants name options, so declare them here, as in `$OPTIONS_EXAMPLE`."))
+            return
+        }
+    }
+}
+
 /// Whether `check` still has no place for `field`.
 priv fn refuses_field(check: BodyCheck, field: str) -> bool {
     let body: str = if field.starts_with("variants[].") { "{\"variants\":[{\"${field.replace("variants[].", "")}\":0}]}" } else { "{\"$field\":0}" }
@@ -133,8 +174,8 @@ pub fn stale_elsewhere(served: Vec<str>, bodies: Vec<BodyCheck>) -> Option<str> 
     }
     if !served.contains("PUT /v1/admin/markets/{code}") { return .Some("PUT /v1/admin/markets/{code} is not served") }
     for check in bodies {
-        if check.at == PRICE_LIST_PUT && !fits(check, "{\"name\":\"a\",\"market\":\"a\",\"prices\":$PRICES_EXAMPLE}") {
-            return .Some("the example price rows do not fit")
+        if check.at == PRICE_LIST_PUT && !fits(check, LIST_EXAMPLE) {
+            return .Some("the example price list does not fit")
         }
         if check.at == PRODUCT_PUT && !fits(check, "{\"title\":\"a\",\"options\":$OPTIONS_EXAMPLE}") {
             return .Some("the example options do not fit")
