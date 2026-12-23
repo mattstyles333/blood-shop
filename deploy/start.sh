@@ -4,6 +4,8 @@
 # On the first start it also makes the store and prints one publishable key.
 set -eu
 cd "$(dirname "$0")"
+demo=
+if [ "${1:-}" = --demo ]; then demo=yes; shift; fi
 STORE="${1:-demo}"
 . ./mail.sh
 
@@ -33,6 +35,7 @@ else
     esac
 fi
 docker compose ps
+[ -z "$demo" ] || ./demo.sh "$STORE"
 if [ "$stack" = failed ]; then
     echo "started: the server is serving, but another service is not healthy (docker compose ps)" >&2
     report_unhealthy
