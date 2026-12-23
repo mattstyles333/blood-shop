@@ -1,0 +1,334 @@
+/// Money going back.
+namespace order
+
+@derive(sql.Row)
+priv struct FlowCurrency {
+    captured_currency: str,
+}
+
+@derive(sql.Row)
+priv struct FlowRefund {
+    amount: i64,
+    currency: str,
+}
+
+@derive(sql.Row)
+priv struct FlowLeft {
+    currency: str,
+    remaining: i64,
+}
+
+@derive(sql.Row)
+priv struct FlowPaid {
+    id: str,
+    provider: str,
+    captured: i64,
+    refunded: i64,
+}
+
+/// The payments of an order in one currency, in the order money goes back: card and wallet, then
+/// `manual`, store credit last, the newest first within each. `only` is one payment's ID or "". On
+/// terms a payment marked late is passed over unless `only` names it: its money settles that payment
+/// and nothing else.
+priv fn payments_of(store: str, order: str, currency: str, only: str = "") -> Vec<FlowPaid> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id, p.provider, p.captured_amount as captured, coalesce((select sum(r.amount) from refund r
+            where r.store_id = p.store_id and r.payment_id = p.id and r.status <> 'failed'), 0)::bigint as refunded
+        from payment p where p.store_id = $store and p.order_id = $order and p.status = 'paid' and p.captured_currency = $currency
+            and ($only = '' or p.id = $only)
+            and ($only <> '' or not p.late or not exists (select 1 from orders o where o.store_id = p.store_id and o.id = p.order_id
+                and o.terms_due_at is not null and o.status <> 'cancelled'))
+        order by case p.provider when 'store_credit' then 2 when 'manual' then 1 else 0 end,
+            (select max(m.created_at) from money_entry m where m.store_id = p.store_id and m.payment_id = p.id
+                and m.kind = 'payment') desc nulls last, p.created_at desc, p.id".query_as<FlowPaid>()?
+}
+
+/// What each currency still holds: captured less refunds pending or done.
+priv fn captured_in(store: str, order: str, order_currency: str) -> Vec<FlowLeft> needs { sql.Db } fails { sql.Error } {
+    sql"select p.captured_currency as currency, sum(p.captured_amount - coalesce((select sum(r.amount) from refund r
+            where r.store_id = p.store_id and r.payment_id = p.id and r.status <> 'failed'), 0))::bigint as remaining
+        from payment p where p.store_id = $store and p.order_id = $order and p.status = 'paid'
+        group by p.captured_currency order by p.captured_currency <> $order_currency, 1".query_as<FlowLeft>()?
+}
+
+/// What the payments a call without `payment_id` may move still hold, in one currency.
+priv fn unmarked_left(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let left: i64 = 0
+    for p in payments_of(store, order, currency)? { left += p.captured - p.refunded }
+    left
+}
+
+/// Why goods never come from a late payment, and what to do instead.
+priv fn not_for_goods(late: str) -> str {
+    "Late payment $late is not for goods: keep it or send it back first, or `to: account` without `payment_id`."
+}
+
+/// The late payments that still hold money, as a refusal names them, in one currency or with "" in
+/// any; "" when none.
+priv fn late_held(store: str, order: str, currency: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(string_agg(p.id, ', ' order by p.id), '') from payment p
+        where p.store_id = $store and p.order_id = $order and p.status = 'paid' and p.late and ($currency = '' or p.captured_currency = $currency)
+            and p.captured_amount > coalesce((select sum(r.amount) from refund r
+                where r.store_id = p.store_id and r.payment_id = p.id and r.status <> 'failed'), 0)".scalar<str>()?
+}
+
+/// A refund that is `done` counts in `refunded_total` when it is of the order's currency.
+priv fn count_refunded(store: str, order: str, amount: i64, currency: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update orders set refunded_total = refunded_total + $amount
+        where store_id = $store and id = $order and currency = $currency".exec()?
+}
+
+priv fn book_refund(store: str, order: str, payment: str, refund: str, amount: i64, currency: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into money_entry (store_id, order_id, payment_id, refund_id, kind, amount, currency)
+        values ($store, $order, $payment, $refund, 'refund', $amount, $currency)".exec()?
+}
+
+/// The refund rows of `amount` out of the money captured in `currency`, under the order and
+/// payment locks. All of it is noted (`noted`: goods) or none of it (money
+/// owed back): one call never does both. `to` is `original`, `store_credit` or `manual`. With `settles` (a refund `for: payment`),
+/// what goes back from a payment not marked late lowers `refund_unsent`. A card part is inserted `pending`, free
+/// for the runner to claim; every other part is `done` here.
+priv fn send_back(store: str, order: str, order_currency: str, currency: str, amount: i64, noted: bool, to: str, key: str, only: str, reference: str, settles: bool = false) -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+    let paid: Vec<engine.CapturedPayment> = []
+    let by_staff: str = ""
+    for p in payments_of(store, order, currency, only)? {
+        let tender: engine.TenderKind = if p.provider == "store_credit" { .StoreCredit } else { .Provider }
+        if p.provider == "manual" { by_staff = "$by_staff ${p.id}" }
+        paid.push(engine.CapturedPayment { payment: p.id.clone(), tender, captured: p.captured, refunded: p.refunded })
+    }
+    let way: engine.RefundTo = if to == "store_credit" { .StoreCredit } else { .Original }
+    let parts = engine.split_refund(paid.view_of(), amount, way)?
+    // The account is locked only when a part touches credit: a card refund needs none, also for a
+    // guest, a company or a deleted customer.
+    let held: Option<credit.LockedAccount> = .None
+    for part in parts {
+        if part.route != .Provider && held is .None { held = .Some(credit.lock_order(store, order)?) }
+    }
+    let said: str = ""
+    for part in parts {
+        let payment = part.payment.clone()
+        let part_note: i64 = if noted { part.amount } else { 0 }
+        let row: str = ""
+        match part.route {
+            .Provider => {
+                let by_hand: bool = to == "manual"
+                // Staff send, or have sent, this money themselves: `done` at once.
+                if by_hand || by_staff.contains(payment) {
+                    row = sql"insert into refund (store_id, payment_id, order_id, amount, status, idempotency_key, by_hand, provider_ref, sent_at)
+                        values ($store, $payment, $order, ${part.amount}, 'done', $key, $by_hand, nullif($reference, ''), now()) returning id".scalar<str>()?
+                    book_refund(store, order, payment, row, part.amount, currency)?
+                } else {
+                    row = sql"insert into refund (store_id, payment_id, order_id, amount, idempotency_key)
+                        values ($store, $payment, $order, ${part.amount}, $key) returning id".scalar<str>()?
+                }
+            },
+            .IssueCredit => {
+                let .Some(h) = held else { fail kit.refuse("internal", "No account locked.") }
+                row = credit.issue_from_refund(h, payment, part.amount, key, "refund", "staff")?
+            },
+            .ReturnCredit => {
+                // Spent credit goes back to its account, never by hand.
+                if to == "manual" { fail kit.refuse("invalid_state", "Store credit is not sent by hand.") }
+                let .Some(h) = held else { fail kit.refuse("internal", "No account locked.") }
+                row = credit.give_back(h, payment, part.amount, key, "refund", "staff")?
+            },
+        }
+        let _ = sql"update refund set note = $part_note where store_id = $store and id = $row".exec()?
+        let done = sql"select exists (select 1 from refund where store_id = $store and id = $row and status = 'done')".scalar<bool>()?
+        if done { count_refunded(store, order, part.amount, currency)? }
+        if settles {
+            // Asked for is enough. Money of a late payment settles that payment, not this.
+            let _ = sql"update orders set refund_unsent = greatest(refund_unsent - ${part.amount}, 0) where store_id = $store and id = $order
+                and not exists (select 1 from payment where store_id = $store and id = $payment and late)".exec()?
+        }
+        said = "$said $payment ${part.amount} $currency note $part_note;"
+    }
+    said
+}
+
+/// What `orders.refund` was sent.
+pub struct RefundAsk {
+    /// Minor units; 0 with `lines`.
+    pub amount: i64 = 0,
+    /// `for`: `goods`, `payment` or "".
+    pub purpose: str = "",
+    /// One of `lines`: the order line and how many of its units.
+    pub line: str = "",
+    pub units: i64 = 0,
+    /// `amount` beside `lines`.
+    pub less: Option<i64> = .None,
+    pub money: bool = true,
+    /// `original`, `store_credit`, `manual`, `account` or "".
+    pub to: str = "",
+    pub payment_id: str = "",
+    /// ISO 4217, or "".
+    pub cur: str = "",
+    pub reference: str = "",
+    /// The request's idempotency key, written on the refund rows.
+    pub key: str = "",
+}
+
+/// d9a, `orders.refund {amount | lines, for?, to?, payment_id?, currency?, reference?, money?}`.
+/// `ask.purpose` is the request's `for`, `ask.line` and `ask.units` one of its `lines`. The credit
+/// note is written now; the refund entry when the refund is `done`.
+pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+    let o = lock_rows(store, order)?
+    if o.status == "pending_payment" { fail kit.refuse("invalid_state", "This order is not paid for: accept or cancel it.") }
+    let terms = on_terms(store, order)?
+    let lines: bool = ask.line != ""
+    let amount: i64 = ask.amount
+    let purpose: str = ask.purpose.clone()
+    if terms && ask.payment_id != "" && (lines || purpose == "goods") {
+        let named = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
+            and id = ${ask.payment_id} and late)".scalar<bool>()?
+        if named {
+            let text = not_for_goods(ask.payment_id)
+            fail kit.refuse("invalid_state", text)
+        }
+    }
+    if lines {
+        if ask.amount != 0 || ask.purpose == "payment" { fail kit.refuse("invalid_input", "`lines` are goods.") }
+        if o.status != "confirmed" { fail kit.refuse("invalid_state", "This order has no units to take off.") }
+        let price = take_units_off(store, order, ask.line, ask.units)?
+        // No more is noted, or sent, than is left of the charge; `amount` beside `lines` says less,
+        // for money given back before by amount. 0: the units still come off.
+        let cap = std.num.min(price, std.num.max(charge_left(store, order, o.currency)?, 0))
+        amount = ask.less ?? cap
+        if amount < 0 || amount > cap { fail kit.refuse("invalid_input", "`amount` is from 0 up to the price, and no more than is left of the charge.") }
+        purpose = "goods"
+    } else {
+        if !ask.money { fail kit.refuse("invalid_input", "`money: false` goes with `lines`.") }
+        if amount <= 0 { fail kit.refuse("invalid_input", "Say an amount above 0.") }
+        if purpose != "" && purpose != "goods" && purpose != "payment" { fail kit.refuse("invalid_input", "`for` is goods or payment.") }
+    }
+    let to: str = if ask.to != "" { ask.to.clone() } else if terms && ask.payment_id == "" && purpose != "payment" { "account" } else { "original" }
+    if to != "account" && to != "original" && to != "store_credit" && to != "manual" { fail kit.refuse("invalid_input", "Unknown `to`.") }
+    // While something is due, no call writes a further note without sending it: else a call repeated
+    // after a failed refund gives money off twice, or takes a second unit off.
+    let notes_only: bool = if lines { ask.money && (ask.less ?? 1) != 0 } else { purpose == "goods" || (to == "account" && purpose != "payment") }
+    // A need in another currency blocks nothing here.
+    let open_need: i64 = refund_due(store, order, o.currency)?
+    if notes_only && open_need > 0 {
+        let call = due_call(store, order, open_need, o.currency)?
+        fail kit.refuse("invalid_state", "First send what is due: $call.")
+    }
+    // No money moves: less to pay, and nothing else.
+    if !ask.money || to == "account" || amount == 0 {
+        if ask.money && to == "account" && (!terms || ask.payment_id != "" || purpose == "payment" || (ask.cur != "" && ask.cur != o.currency)) {
+            fail kit.refuse("invalid_input", "`to: account` is a note on an order on terms: no payment, and goods only.")
+        }
+        if amount > charge_left(store, order, o.currency)? { fail kit.refuse("invalid_input", "Above what is left of the charge.") }
+        ledger(store, order, "credit_note", amount, o.currency)?
+        after_ledger(store, order)?
+        return "noted $amount ${o.currency}"
+    }
+    if to == "manual" && ask.reference == "" { fail kit.refuse("invalid_input", "`to: manual` needs a reference.") }
+    if terms && purpose == "" { fail kit.refuse("invalid_input", "Say for: goods or for: payment.") }
+    // One call is one currency.
+    let currency: str = ""
+    if ask.payment_id != "" {
+        let found = sql"select captured_currency from payment where store_id = $store and order_id = $order
+            and id = ${ask.payment_id} and status = 'paid'".query_opt<FlowCurrency>()?
+        let .Some(p) = found else { fail kit.not_found() }
+        currency = p.captured_currency
+    }
+    if purpose == "goods" {
+        if currency != "" && currency != o.currency { fail kit.refuse("invalid_input", "Goods are charged in the order's currency.") }
+        currency = o.currency.clone()
+    } else if currency == "" {
+        if ask.cur != "" {
+            currency = ask.cur.clone()
+        } else {
+            let holding: Vec<str> = []
+            for c in captured_in(store, order, o.currency)? {
+                // On terms only the money not marked late counts.
+                let movable: bool = !terms || unmarked_left(store, order, c.currency)? > 0
+                if c.remaining > 0 && movable { holding.push(c.currency.clone()) }
+            }
+            if holding.len() > 1u64 { fail kit.refuse("invalid_input", "Money is held in more than one currency: say `currency`.") }
+            currency = holding.get(0u64) ?? o.currency.clone()
+        }
+    }
+    if ask.cur != "" && ask.cur != currency { fail kit.refuse("invalid_input", "That is not the payment's currency.") }
+    if terms && ask.payment_id == "" {
+        // With no currency named either, late money in any currency counts.
+        let late = late_held(store, order, ask.cur)?
+        if late != "" {
+            let only_late: bool = unmarked_left(store, order, currency)? <= 0
+            if only_late && purpose == "goods" {
+                let text = not_for_goods(late)
+                fail kit.refuse("invalid_state", text)
+            }
+            if only_late { fail kit.refuse("invalid_state", "Only late money is here, which moves only when named: payment_id $late.") }
+            // With a need open, the need decides. With none, staff say which money they mean.
+            if purpose == "payment" && refund_due(store, order, currency)? == 0 {
+                fail kit.refuse("invalid_state", "Nothing is due: say which money, by payment_id. Late: $late.")
+            }
+        }
+    }
+    // Without `for`: what is due when something is, and no more than that; else goods.
+    let meant = credit.refund_purpose(purpose, amount, open_need, currency == o.currency)
+    let .Some(one) = meant else {
+        let call = due_call(store, order, open_need, o.currency)?
+        fail kit.refuse("invalid_state", "Above what is due. Send that first: $call.")
+    }
+    let left: i64 = if currency == o.currency { charge_left(store, order, currency)? } else { 0 }
+    let due = credit.refund_note(one, amount, excess_in(store, order, currency)?, left, terms)
+    let .Some(note) = due else { fail kit.refuse("invalid_input", "Above what is left of the charge, or above what is owed back.") }
+    ledger(store, order, "credit_note", note, currency)?
+    let said = send_back(store, order, o.currency, currency, amount, note > 0, to, ask.key, ask.payment_id, ask.reference, ask.purpose == "payment")?
+    after_ledger(store, order)?
+    said
+}
+
+/// d9a, the provider says a pending refund is done (its reply, a webhook or the runner).
+pub fn flow_settle(store: str, order: str, refund: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let _ = lock_rows(store, order)?
+    let n = sql"update refund set status = 'done', leased_until = null
+        where store_id = $store and order_id = $order and id = $refund and status = 'pending'".exec()?
+    if n == 0 {
+        // d9a raises `refund.reversed` for "contradicts".
+        return if refund_is(store, order, refund, "failed")? { "contradicts failed" } else { "already settled" }
+    }
+    let rows = sql"select r.amount, p.captured_currency as currency from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
+        where r.store_id = $store and r.id = $refund".query_as<FlowRefund>()?
+    for r in rows {
+        let payment = sql"select payment_id from refund where store_id = $store and id = $refund".scalar<str>()?
+        book_refund(store, order, payment, refund, r.amount, r.currency)?
+        count_refunded(store, order, r.amount, r.currency)?
+    }
+    after_ledger(store, order)?
+    "done"
+}
+
+/// d9a, the provider says a pending refund failed. No entry: the note stays, so `owed` stays
+/// below 0.
+pub fn flow_fail(store: str, order: str, refund: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let _ = lock_rows(store, order)?
+    let n = sql"update refund set status = 'failed', leased_until = null
+        where store_id = $store and order_id = $order and id = $refund and status = 'pending'".exec()?
+    if n == 0 {
+        // d9a raises `refund.reversed` for this answer.
+        return if refund_is(store, order, refund, "done")? { "contradicts done" } else { "already settled" }
+    }
+    // Not for a late payment's money: there the hold speaks.
+    let _ = sql"update orders o set refund_unsent = o.refund_unsent + r.amount from refund r
+        join payment p on p.store_id = r.store_id and p.id = r.payment_id and not p.late
+        where o.store_id = $store and o.id = $order and r.store_id = o.store_id and r.id = $refund".exec()?
+    kit.emit("refund.failed", "order", order, kit.empty_object())?
+    after_ledger(store, order)?
+    "failed"
+}
+
+priv fn refund_is(store: str, order: str, refund: str, status: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from refund where store_id = $store and order_id = $order and id = $refund and status = $status)".scalar<bool>()?
+}
+
+/// d9a, `needs/refund_due/waive`, on terms: `refund_unsent` becomes 0. What failed to be sent back
+/// stays as the company's credit, or had gone another way meanwhile.
+pub fn flow_waive(store: str, order: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    if !on_terms(store, order)? || refund_due(store, order, o.currency)? == 0 { fail kit.refuse("invalid_state", "Nothing here can be waived.") }
+    let _ = sql"update orders set refund_unsent = 0 where store_id = $store and id = $order".exec()?
+    after_ledger(store, order)?
+    "waived"
+}

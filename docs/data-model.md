@@ -147,6 +147,9 @@ A custom line has no variant, so no stock row can name it: `stock_movement.varia
 null and is part of its key to the order line. A `store_credit` payment is inserted already paid,
 and its spend written before the commit; so is the return of a done refund of it.
 
+`orders.tax_exempt` and `orders.duties_unpaid` (`0040`) are written by checkout: the order view shows
+them as they were then.
+
 `orders.completed_at` is set by the statement that completes an order, `quote.ended_at` by the one
 that declines or expires a quote; `cancelled_at` goes with `cancelled`. A revival clears
 `cancelled_at`, or `ended_at` of an expired quote. The private data clock counts from them.

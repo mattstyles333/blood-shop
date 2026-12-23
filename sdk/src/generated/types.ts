@@ -5349,6 +5349,276 @@ export interface CartLinePatch {
   version?: number | null;
 }
 
+/** Where an order is (contract section 4). */
+export type OrderStatus = "pending_payment" | "awaiting_confirmation" | "confirmed" | "completed" | "cancelled";
+
+/** Why an order was cancelled (contract section 19). */
+export type CancelReason = "expired" | "shopper" | "staff" | "reopened";
+
+/** What has been paid on an order (contract section 4). */
+export type OrderPaymentStatus = "unpaid" | "paid" | "on_account" | "part_refunded" | "refunded";
+
+/** How much of an order was sent (contract section 4). */
+export type FulfilmentStatus = "unfulfilled" | "in_progress" | "part_shipped" | "shipped" | "delivered" | "returned";
+
+/** A company as orders and quotes name it (contract section 19). */
+export interface CompanyRef {
+  id: string;
+  name: string;
+}
+
+/** The delivery an order was placed with (contract section 19). */
+export interface ChosenShipping {
+  code: string;
+  name: string;
+  min_days: number | null;
+  max_days: number | null;
+  arrives: Arrives | null;
+}
+
+/** Store credit on an order or quote, for its owner only (contract section 19). */
+export interface OrderCredit {
+  available: Money | null;
+  applied: Money | null;
+  /** What `expected_due` must be with `use_credit`. */
+  due_with_credit: Money | null;
+}
+
+/** Where a refund goes (contract section 19, `refunds[]`). */
+export type RefundTarget = "original" | "store_credit";
+
+/** Whether a refund has arrived; a failed one is not shown. */
+export type RefundStatus = "pending" | "done";
+
+/** One refund of an order (contract section 19, `refunds[]`). */
+export interface Refund {
+  amount: Money | null;
+  to: RefundTarget;
+  status: RefundStatus;
+  /** RFC 3339 with the shop's offset. */
+  created_at: string;
+}
+
+/** Units of one line in a shipment or return (contract section 19). */
+export interface Quantity {
+  line_id: string;
+  quantity: number;
+}
+
+/** One parcel (contract section 19). */
+export interface Shipment {
+  carrier: string | null;
+  tracking_number: string | null;
+  tracking_url: string | null;
+  /** RFC 3339 with the shop's offset. */
+  shipped_at: string;
+  lines: Quantity[];
+}
+
+/** Where a return is (contract section 4). */
+export type ReturnStatus = "requested" | "approved" | "received" | "closed" | "rejected";
+
+/** A return of goods (contract section 19). */
+export interface Return {
+  id: string;
+  status: ReturnStatus;
+  lines: Quantity[];
+}
+
+/** Where the customer's own item is (contract section 4). */
+export type IntakeStatus = "awaiting_item" | "received" | "in_work" | "ready" | "returned";
+
+/** The customer's own item sent in for work (contract section 19). */
+export interface Intake {
+  line_id: string;
+  status: IntakeStatus;
+  /** Markdown. */
+  instructions: string;
+  carrier: string | null;
+  tracking_number: string | null;
+  tracking_url: string | null;
+  label_url: string | null;
+  /** RFC 3339 with the shop's offset. */
+  received_at: string | null;
+}
+
+/** Whose move a need is (contract section 19). */
+export type NeedStatus = "open" | "with_us" | "answered";
+
+/**
+ * Something still wanted after the order: a `Next` with its step (contract section 19).
+ * `input` is the step as it was sold, in the shape `products.configurator` gives.
+ */
+export interface Need {
+  code: string;
+  message: string;
+  field: string | null;
+  /** Null for the phone number. */
+  line_id: string | null;
+  operation: string;
+  status: NeedStatus;
+  input: ResolvedStep | null;
+}
+
+/** Where one payment is (contract section 4). */
+export type PaymentStatus = "created" | "requires_action" | "authorised" | "paid" | "failed" | "cancelled";
+
+/** Why a payment failed, in our words (contract section 19). */
+export type PaymentError = "declined" | "insufficient_funds" | "authentication_failed" | "card_expired" | "cancelled_by_shopper" | "timed_out" | "provider_error";
+
+/** What the browser must do next (contract sections 7 and 18). */
+export type ActionKind = "none" | "redirect" | "poll" | "widget";
+
+/** `payment.action`, one flat object (contract section 18). */
+export interface PaymentAction {
+  kind: ActionKind;
+  /** With `redirect`. */
+  url: string | null;
+  /** With `widget`, as the three below. */
+  provider: string | null;
+  mode: string | null;
+  public_key: string | null;
+  /** Opens the widget for this one payment. */
+  token: string | null;
+}
+
+/** A payment as a shopper sees it (contract section 19). */
+export interface Payment {
+  id: string;
+  status: PaymentStatus;
+  /** As the provider reports it. */
+  method: PaymentCode | null;
+  error_code: PaymentError | null;
+  action: PaymentAction | null;
+}
+
+/** The order view (contract section 19). */
+export interface Order {
+  id: string;
+  /** Null until the order is placed. */
+  number: string | null;
+  status: OrderStatus;
+  cancel_reason: CancelReason | null;
+  payment_status: OrderPaymentStatus;
+  fulfilment_status: FulfilmentStatus;
+  being_checked: boolean;
+  /** RFC 3339 with the shop's offset, as every time here. */
+  created_at: string;
+  placed_at: string | null;
+  payment_due_at: string | null;
+  terms_due_at: string | null;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  market: string;
+  currency: string;
+  locale: string;
+  email: string;
+  phone: string | null;
+  company: CompanyRef | null;
+  po_number: string | null;
+  note: string | null;
+  shipping_address: Address | null;
+  billing_address: Address | null;
+  shipping_option: ChosenShipping | null;
+  lines: Line[];
+  totals: Totals;
+  tax_included: boolean;
+  /**
+   * The market shows amounts only to someone signed in or approved and this caller is not:
+   * every amount is null. When false, a null amount is on request or not known yet.
+   */
+  prices_hidden: boolean;
+  taxes: Tax[];
+  tax_estimated: boolean;
+  tax_exempt: boolean;
+  total_is_partial: boolean;
+  duties_unpaid: boolean;
+  discounts: Discount[];
+  credit: OrderCredit | null;
+  refunded: Money | null;
+  refunds: Refund[];
+  shipments: Shipment[];
+  returns: Return[];
+  intakes: Intake[];
+  needs: Need[];
+  /** The newest one with a provider. */
+  payment: Payment | null;
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
+}
+
+export interface OrderList {
+  data: Order[];
+  page: PageInfo;
+}
+
+/** What `carts.checkout` sends (contract sections 7 and 15). */
+export interface CheckoutInput {
+  /** The cart `version` the shopper saw. */
+  version: number;
+  /** Left out: the first online method offered. */
+  payment_method?: PaymentCode | null;
+  /** The total the button showed, in minor units. */
+  expected_total: number;
+  /** Pay with store credit first. */
+  use_credit?: boolean | null;
+  /** What the button showed as left to pay; needed with `use_credit`. */
+  expected_due?: number | null;
+  /** Where the provider sends the shopper back to; a page of this storefront. */
+  return_url?: string | null;
+  /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
+  test_outcome?: string | null;
+}
+
+/** The reply of `carts.checkout` and `quotes.accept` (contract section 7). */
+export interface OrderReply {
+  order: Order;
+  order_token: string;
+  /** Null when nothing is paid now. */
+  payment: Payment | null;
+}
+
+/** What `orders.pay` sends. */
+export interface PayInput {
+  /** Left out: the first online method. */
+  payment_method?: PaymentCode | null;
+  /** Where the provider sends the shopper back to; a page of this storefront. */
+  return_url?: string | null;
+  /** Pay with store credit first. */
+  use_credit?: boolean;
+  /** What the button showed as left to pay. */
+  expected_due?: number | null;
+  /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
+  test_outcome?: string | null;
+}
+
+/** What `orders.cancel` sends. */
+export interface CancelInput {
+  /** `full` or `none`; needed once money was taken. */
+  refund?: string | null;
+}
+
+/** What `carts.reopen` sends. */
+export interface ReopenInput {
+  /**
+   * The cart's current order.
+   * @example "ord_06c3w8kqjz0000000000000000"
+   */
+  order: string;
+}
+
+/** What `carts.reopen` found (contract section 18). */
+export type ReopenStatus = "open" | "paid" | "pending";
+
+/** The reply of `carts.reopen` (contract section 18). */
+export interface Reopened {
+  status: ReopenStatus;
+  /** With `open`. */
+  cart: Cart | null;
+  /** With `paid`. */
+  order: Order | null;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */
@@ -5654,6 +5924,12 @@ export type ProblemCode =
   | "version"
   /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
   | "cart_completed"
+  /** 409 Cart not ready. Correct what `fields` lists, then check out again. */
+  | "cart_not_ready"
+  /** 409 Order fixed. Leave it and start a new cart. */
+  | "order_fixed"
+  /** 422 Payment method required. Send `payment_method`, one the cart offers. */
+  | "payment_method_required"
   /** 422 Too many codes. A cart takes at most 5 discount codes. */
   | "too_many_codes"
   /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */

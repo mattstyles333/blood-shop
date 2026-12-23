@@ -102,9 +102,6 @@ The types are the contract (sections 2, 7, 15, 18, 19): change that first.
 3. Add the field or variant to its sample in `packages/cart/types/wire_<file>_tests.blood`.
 4. Run `tools/generate.sh` and commit `sdk/`.
 
-`Need`, `Order`, `OrderReply` and `Reopened` have no `kit.Shape` yet: they need the one of
-`engine.configure.ResolvedStep`, which the operation `products.configurator` brings.
-
 ## The cart's state
 
 `cart.state.step(state, event) -> (state, effects)` is the whole behaviour of a cart in the page
