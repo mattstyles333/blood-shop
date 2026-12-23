@@ -152,6 +152,16 @@ it by trigger (`orders_revived`). `shop_time(at, zone)` writes a time for a stor
 
 `provider_domain`, `handoff`
 
+### Catalogue lists (`0022`)
+
+Kept by triggers in the writer's own transaction; nothing else writes the first four. `product_row`
+is a narrow copy of what lists filter and sort products by. `facet_value` holds each code and value
+a filter can name (rows nothing names any more stay) and `product_facet` which products have them.
+`catalog_version` is a number per store that every write to what an unfiltered list counts raises;
+`catalog_counts` holds the facet counts last made, with the number they were made at.
+
+`product_row`, `facet_value`, `product_facet`, `catalog_version`, `catalog_counts`
+
 ## Diagram
 
 Main relations only; every table also belongs to a `store`.

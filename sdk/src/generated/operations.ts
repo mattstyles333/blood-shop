@@ -114,12 +114,22 @@ export interface Shop {
      *
      * Follow `page.next_cursor` with the same parameters until `page.has_more` is false. Filter
      * by any attribute or option code: `filter[colour]=black,brown&filter[frame_shape]=round`.
-     * Values of one code are alternatives; codes must all hold.
+     * Values of one code are alternatives; codes must all hold. A code the shop never defined is
+     * refused, naming those this storefront shows; one it knows that nothing here has gives an
+     * empty list.
+     * Only the first 200 bytes and 12 words count.
+     * made to order.
+     * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
+     * case and accents second.
      * and the price sort are in it.
+     * currency (a title sort: the same `locale` too); with another, 400 `bad_request`.
      *
      * `GET /v1/products`. Any key of the store. Also reads the customer token.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     list(query?: {
       /** the market's code; left out, the storefront's default. */
@@ -136,13 +146,13 @@ export interface Shop {
       price_min?: number;
       /** highest price, in minor units of the reply's currency. */
       price_max?: number;
-      /** only what can be bought from stock now. */
+      /** only what the product page says is available: stock, backorder, service and */
       in_stock?: boolean;
       /** `rank` (default), `relevance` (default with `q`), `newest`, `title`, `price_asc` or `price_desc`. */
       sort?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
-      /** `page.next_cursor` of the page before. */
+      /** `page.next_cursor` of the page before. It holds for the same sort, market and */
       cursor?: string;
       /** `true` counts the values of every filter. */
       facets?: boolean;
@@ -156,6 +166,7 @@ export interface Shop {
      * @param handle the product's handle or ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     get(handle: string, query?: {
       /** the market's code; left out, the storefront's default. */
