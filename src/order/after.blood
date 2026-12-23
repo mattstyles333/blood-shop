@@ -65,7 +65,7 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
         resume(store, order, ask.payment_method, outcome, ask.return_url.clone())?
         return order_reply(order)?
     }
-    let way: cart.types.PaymentCode = ask.payment_method ?? cart.types.PaymentCode.Card
+    let way: cart.types.PaymentCode = ask.payment_method ?? payment.default_method(payment.Desk.settings())
     let settings = payment.Desk.settings()
     let on_account = way is cart.types.PaymentCode.Invoice
     // One payment serves every method of its provider.
@@ -83,7 +83,7 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
         kit.tx { tx => pay_on_account(tx, store, order, o.company_id ?? "") }?
     } else {
         let done = payment.with_payment<str>(store, payment.Want.Create,
-            { tx => pay_step(tx, store, ask, closed, outcome, provider) },
+            { tx => pay_step(tx, store, ask, way, closed, outcome, provider) },
             { tx, verdict => after_step(tx, store, verdict) })?
         if done is .Busy { fail being_paid() }
     }
@@ -104,7 +104,7 @@ priv fn pay_check(store: str, ask: Pay) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.
     }
 }
 
-priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<payment.TestOutcome>, provider: str) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn pay_step(tx: u64, store: str, ask: Pay, way: cart.types.PaymentCode, closed: str, outcome: Option<payment.TestOutcome>, provider: str) -> Result<payment.Step<str>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             let order: str = ask.order_id.clone()
@@ -115,7 +115,7 @@ priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<pay
             kit.Ctx.made(order)
             match live_payment(store, order)? {
                 .Some(id) => .Ok(payment.Step.Call(payment.Go {
-                    id, method: .Some(ask.payment_method ?? cart.types.PaymentCode.Card), test_outcome: outcome, return_url: ask.return_url.clone(),
+                    id, method: .Some(way), test_outcome: outcome, return_url: ask.return_url.clone(),
                 })),
                 .None => .Ok(payment.Step.Stop(order)),
             }
