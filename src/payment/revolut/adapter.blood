@@ -1,0 +1,158 @@
+/// The `revolut` adapter: the Merchant API, hosted checkout page. Every operation ends within
+/// `DEADLINE_MS`, however many requests it takes.
+namespace payment
+
+/// Revolut keeps at most this many of one reference's orders in one answer; a full one may be cut.
+priv const LIST_LIMIT: u64 = 100u64
+
+@derive(std.Json)
+priv struct Failure {
+    code: str = "",
+}
+
+@derive(std.Json)
+priv struct NewOrder {
+    amount: i64,
+    currency: str,
+    merchant_order_data: RevolutReference,
+    redirect_url: Option<str> = .None,
+    expire_pending_after: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct NewRefund {
+    amount: i64,
+    currency: str,
+    merchant_order_data: RevolutReference,
+}
+
+priv fn unsure_of(status: u16) -> ProviderError { ProviderError { refused: false, status } }
+
+priv fn remaining(started_ns: u64) -> u64 needs { std.sys.Clock } fails { ProviderError } {
+    let spent: u64 = elapsed_ms(started_ns)
+    if spent + 500u64 >= DEADLINE_MS { fail unsure_of(0u16) }
+    DEADLINE_MS - spent
+}
+
+/// One request. A refusal is one only in Revolut's own format with a listed code.
+priv fn ask_revolut(method: str, path: str, body: str, key: str, refund: bool, started_ns: u64) -> str needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let call = WireCall { method: method.clone(), path: path.clone(), body: body.clone(), key: key.clone(), timeout_ms: remaining(started_ns)? }
+    let .Some(reply) = Desk.send(call) else { fail unsure_of(0u16) }
+    if reply.status >= 200u16 && reply.status < 300u16 { return reply.body.clone() }
+    let code: str = try { std.json.decode<Failure>(reply.body)?.code } catch { _ => "" }
+    fail ProviderError { refused: refusal(reply.status, code.len() > 0u64, revolut_listed(code, refund)), status: reply.status }
+}
+
+priv fn order_of(text: str) -> RevolutOrder fails { ProviderError } {
+    let order: RevolutOrder = try { std.json.decode<RevolutOrder>(text)? } catch { _ => fail unsure_of(200u16) }
+    if !is_ref(order.id) { fail unsure_of(200u16) }
+    order
+}
+
+/// `None`: Revolut has no order with this ID.
+priv fn get_order(ref: str, started_ns: u64) -> Option<RevolutOrder> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    // Ours are ID characters; anything else would change the path.
+    if !is_ref(ref) { return .None }
+    try {
+        .Some(order_of(ask_revolut("GET", "/api/orders/$ref", "", "", false, started_ns)?)?)
+    } catch {
+        ProviderError { refused, status } => {
+            if status == 404u16 { return .None }
+            fail ProviderError { refused, status }
+        },
+    }
+}
+
+/// Every order and refund that carries our ID as its reference, each read whole.
+priv fn by_reference(ours: str, started_ns: u64) -> Vec<RevolutOrder> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(ours) { fail unsure_of(0u16) }
+    let text = ask_revolut("GET", "/api/orders?merchant_order_data_reference=$ours&limit=$LIST_LIMIT", "", "", false, started_ns)?
+    let list: RevolutList = try { std.json.decode<RevolutList>(text)? } catch { _ => fail unsure_of(200u16) }
+    if list.orders.len() >= LIST_LIMIT { fail unsure_of(200u16) }
+    let out: Vec<RevolutOrder> = Vec.new()
+    for brief in list.orders {
+        let .Some(order) = get_order(brief.id, started_ns)? else { fail unsure_of(404u16) }
+        out.push(order)
+    }
+    out
+}
+
+/// Seconds from now to `due`, by the database's clock.
+priv fn until_due(due: str) -> Option<i64> needs { sql.Db } {
+    try { .Some(sql"select floor(extract(epoch from ${due}::timestamptz - now()))::bigint".scalar<i64>()?) } catch { _ => .None }
+}
+
+fn revolut_create(ask: CreateAsk) -> Found needs { sql.Db, Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    let expiry: Option<str> = match ask.due_at {
+        .Some(due) => match until_due(due) {
+            .Some(seconds) => .Some(revolut_expiry(seconds)),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let body = std.json.encode(NewOrder {
+        amount: ask.amount, currency: ask.currency.clone(), redirect_url: ask.return_url.clone(), expire_pending_after: expiry,
+        merchant_order_data: RevolutReference { reference: .Some(ask.payment_id.clone()) },
+    })
+    revolut_found(order_of(ask_revolut("POST", "/api/orders", body, "", false, started)?)?)
+}
+
+fn revolut_read(ref: str) -> Option<Found> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    match get_order(ref, std.sys.Clock.now())? {
+        .Some(order) => .Some(revolut_found(order)),
+        .None => .None,
+    }
+}
+
+fn revolut_find(payment_id: str) -> Vec<Found> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let out: Vec<Found> = Vec.new()
+    for order in by_reference(payment_id, std.sys.Clock.now())? {
+        if order.kind != "refund" { out.push(revolut_found(order)) }
+    }
+    out
+}
+
+/// Cancels, then answers with the order as it is: a cancel that was refused because it is paid
+/// answers `Captured`; one that left it open is an error.
+fn revolut_close(ref: str) -> Found needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(ref) { fail unsure_of(0u16) }
+    let started = std.sys.Clock.now()
+    let status: u16 = 0u16
+    try {
+        let _ = ask_revolut("POST", "/api/orders/$ref/cancel", "", "", false, started)?
+    } catch {
+        ProviderError { status: said } => { status = said },
+    }
+    let .Some(order) = get_order(ref, started)? else { fail unsure_of(404u16) }
+    let found = revolut_found(order)
+    if found.said == .NeedsAction { fail unsure_of(status) }
+    found
+}
+
+/// Revolut takes the key for refunds, so a resend does not give money back twice.
+fn revolut_refund(ask: RefundAsk) -> RefundFound needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !is_ref(ask.payment_ref) { fail unsure_of(0u16) }
+    let body = std.json.encode(NewRefund {
+        amount: ask.amount, currency: ask.currency.clone(),
+        merchant_order_data: RevolutReference { reference: .Some(ask.refund_id.clone()) },
+    })
+    let text = ask_revolut("POST", "/api/orders/${ask.payment_ref}/refund", body, ask.refund_id, true, std.sys.Clock.now())?
+    revolut_refund_found(order_of(text)?)
+}
+
+fn revolut_read_refund(payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    let started = std.sys.Clock.now()
+    let out: Vec<RefundFound> = Vec.new()
+    let seen = false
+    for order in by_reference(refund_id, started)? {
+        let theirs: str = (order.related_order_id ?? "").clone()
+        if order.kind != "refund" || theirs != payment_ref { continue }
+        if order.id == ref { seen = true }
+        out.push(revolut_refund_found(order))
+    }
+    if !seen && ref.len() > 0u64 {
+        if get_order(ref, started)? is .Some(order) { out.push(revolut_refund_found(order)) }
+    }
+    out
+}

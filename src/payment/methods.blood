@@ -6,10 +6,21 @@ priv fn entry(code: cart.types.PaymentCode, provider: Option<str>, kind: cart.ty
     cart.types.PaymentMethod { code, provider: provider.clone(), kind, express: false, label: cart.words.word(cart.words.Lang.of(locale), label) }
 }
 
+/// The provider a new payment is made with.
+pub fn online_provider(settings: Settings) -> str {
+    if settings.revolut_key.len() > 0u64 && offered("revolut", settings.mode, true) { "revolut" } else { "test" }
+}
+
 /// What `payment.offered` allows in this mode. `test` sends the shopper to a page of this server
 /// or settles at once, so the page only follows `payment.action`.
 pub fn online_methods(settings: Settings, locale: str) -> Vec<cart.types.PaymentMethod> {
     let out: Vec<cart.types.PaymentMethod> = []
+    // A server with Revolut set up offers it and nothing else: two ways to pay by card would
+    // confuse, and `test` takes no money.
+    if online_provider(settings) == "revolut" {
+        out.push(entry(cart.types.PaymentCode.Card, .Some("revolut"), cart.types.PaymentKind.Page, cart.words.Key.MethodCard, locale))
+        return out
+    }
     if offered("test", settings.mode, real_keys(settings)) {
         for (code, label) in [(cart.types.PaymentCode.ApplePay, cart.words.Key.WApple), (cart.types.PaymentCode.GooglePay, cart.words.Key.WGoogle)] {
             let wallet = entry(code, .Some("test"), cart.types.PaymentKind.Wallet, label, locale)
@@ -32,6 +43,8 @@ pub fn setups(methods: Vec<cart.types.PaymentMethod>) -> Vec<cart.types.PaymentS
     for m in methods {
         let .Some(provider) = m.provider else { continue }
         if out.any({ s => s.provider == provider }) { continue }
+        // A hosted page needs nothing in the browser.
+        if provider != "test" { continue }
         out.push(cart.types.PaymentSetup { provider: provider.clone(), mode: "test" })
     }
     out
