@@ -8,7 +8,7 @@ const PRESS_LIFE: i64 = 120000i64
 /// The machine may want to read again this long after a reply.
 const WATCH: i64 = 70000i64
 const HEAD: str = ".d-head h2"
-const HOST_CSS: str = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}:host([data-nowallet=gone]) div.express{display:none}:host([data-nowallet=kept]) div.express{visibility:hidden;max-height:0;margin:0;overflow:hidden;transition:max-height .25s,margin .25s}div.express{max-height:8em}@media(prefers-reduced-motion:reduce){div.express{transition:none!important}}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}"
+const HOST_CSS: str = ":host{display:inline-block;min-width:10em;min-height:48px}.d-body>.said:empty{display:none}:host([data-nowallet=gone]) div.express{display:none}div.express{display:grid;grid-template-rows:1fr;transition:grid-template-rows .25s,margin .25s}div.express>div{min-height:0}:host([data-nowallet=kept]) div.express{visibility:hidden;grid-template-rows:0fr;margin:0}:host([data-nowallet=kept]) div.express>div{overflow:hidden}@media(prefers-reduced-motion:reduce){div.express{transition:none!important}}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}"
 
 /// Codes the machine answers by reading or sending again: no refusal to the page.
 priv fn retried(code: str) -> bool {
@@ -76,9 +76,9 @@ pub fn App.write(a: App) -> str {
         "${bit(a.ordered)}${bit(a.broken)}${bit(a.leaving)}${bit(a.unsaid)}${bit(a.open)}${bit(a.making)}",
         a.asked.clone(), a.wallet.clone(), a.entered.clone(), a.base.clone(),
     ]
-    // The marks of this text and of the lists inside it are never a shop's words.
+    // The marks of this text and of the lists inside it are never a shop's words, and it is one line.
     let bare: Vec<str> = []
-    for i in 0u64..parts.len() { bare.push(parts[i].replace("\u{1}", "")) }
+    for i in 0u64..parts.len() { bare.push(parts[i].replace("\u{1}", "").replace("\n", " ")) }
     std.text.join(bare, "\u{1}")
 }
 
@@ -735,6 +735,8 @@ priv fn machine_reply(mut a: App, mut t: Turn, id: str, status: i64, text: str) 
 
     // The page follows the machine: a cart it has not saved, or has left, is not this page's.
     if got is .Some(c) && !stale && c.id == t.id {
+        // What was entered may have changed with it: asked for again when opened.
+        if a.cart != json { a.entered = "" }
         a.cart = json.clone()
         if !html.is_empty() { a.html = html }
         for line in c.lines {
@@ -980,9 +982,13 @@ priv fn ask_link(a: App, mut t: Turn) {
 }
 
 /// Only a change is sent: it moves the cart's version on, which an approval asked for would see.
-priv fn base_reply(a: App, mut t: Turn, id: str, status: i64) {
+priv fn base_reply(mut a: App, mut t: Turn, id: str, status: i64) {
     let asked: str = id.split(" ")[1u64].clone()
-    if t.id != asked { return }
+    // Another basket meanwhile: the press is over, and the next one is heard.
+    if t.id != asked {
+        a.leaving = false
+        return
+    }
     if status >= 200i64 && status < 300i64 { keep_base(a, mut t) }
     ask_link(a, mut t)
 }
@@ -1038,7 +1044,7 @@ pub fn update(state: str, m: web.Message) -> str {
             if id == "drawer" { drawer_reply(mut a, mut t, status, body) }
             else if id.starts_with("ans ") { answers_reply(mut a, id, status, body) }
             else if id == "new" { made(mut a, mut t, status, body) }
-            else if id.starts_with("base ") { base_reply(a, mut t, id, status) }
+            else if id.starts_with("base ") { base_reply(mut a, mut t, id, status) }
             else if id.starts_with("link ") { link_reply(mut a, mut t, id, status, body) }
             else if id.starts_with("m ") { machine_reply(mut a, mut t, id, status, body) }
         },

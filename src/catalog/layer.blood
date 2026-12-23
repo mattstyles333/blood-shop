@@ -1,12 +1,12 @@
 /// Runs the catalogue operations, and adds them to the server.
 namespace catalog
 
-priv fn answer(mut at: http.At<Catalog.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<Catalog.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { Catalog.Live } { Catalog.handle(mut at) }
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<Catalog.Routes>(mut w, { () -> http.ApiContract => Catalog.contract() }, { () -> Vec<kit.OpDoc> => Catalog.docs() }, []) { mut at => answer(mut at) }
 }
 
@@ -136,6 +136,8 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
         let unknown = unknown_storefronts(store, std.json.encode(codes))?
         if unknown != "[]" { fail kit.invalid([kit.field_error("storefronts", "unknown_value", "No storefront has these codes: $unknown.")]) }
     }
+    let unknown = unknown_links(store, handle, body)?
+    if unknown != "[]" { fail kit.invalid([kit.field_error("links", "unknown_value", "No other product has these handles: $unknown.")]) }
     let before_id = lock_product(store, handle)?
     let taken = taken_skus(store, handle, body)?
     if taken != "[]" { fail kit.invalid([kit.field_error("variants", "duplicate", "Another product has these SKUs: $taken.")]) }
@@ -150,6 +152,7 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     write_media(store, id, body)?
     link_media(store, id)?
     write_product_storefronts(store, id, body)?
+    write_links(store, id, body)?
     let ids: Vec<str> = [id.clone()]
     let after = product_docs(store, std.json.encode(ids))?
     if after.len() != 1u64 { fail kit.refuse("internal", "The product was not saved.") }
@@ -178,7 +181,7 @@ pub layer text.ProductSearch.Catalog: text.ProductSearch needs { sql.Db } {
     }
 }
 
-pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn products_list(
         market: Option<str>,
         currency: Option<str>,
@@ -193,6 +196,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         cursor: Option<str>,
         facets: Option<bool>,
         include: Option<str>,
+        updated_since: Option<str>,
         req: http.Request,
     ) -> ProductList fails { http.Answered } {
         let store = kit.need_store()?
@@ -204,6 +208,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             let short = shortened(text)
             if short.len() > 0u64 { asked = .Some(short) }
         }
+        if kit.moment_fault("updated_since", updated_since) is .Some(f) { fail kit.invalid([f]) }
         let order = sort_of(sort, asked is .Some(_), collection is .Some(_))?
         if !at.sees && (price_min is .Some(_) || price_max is .Some(_) || order.starts_with("price")) {
             fail kit.refuse("sign_in_required", "Sign in to filter or sort by price.")
@@ -250,6 +255,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
                 attributes: (include ?? "") == "attributes",
                 after_key: after.0.clone(),
                 after_id: after.1.clone(),
+                updated_since: updated_since.clone(),
                 take: size.to_i64() + 1i64,
             }
             let found = product_page(store, front.id, at, locale, ask, size)?
@@ -268,9 +274,13 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let at = at_market(market, currency)?
         let locale = kit.Ctx.locale()
         try {
-            let .Some(id) = shown_product_id(store, front.id, handle)? else { fail missing("product") }
+            let shown: Option<str> = match shown_product_id(store, front.id, handle)? {
+                .Some(found) => .Some(found),
+                .None => successor_id(store, front.id, handle)?,
+            }
+            let .Some(id) = shown else { fail missing("product") }
             let .Some(p) = product_of(store, front.id, at, locale, id)? else { fail missing("product") }
-            noted_product(store, front.id, locale, move p)?
+            noted_product(store, front.id, locale, dated(front.id, at, move p)?)?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -358,12 +368,13 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         }
     }
 
-    fn products_admin_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminProduct> fails { http.Answered } {
+    fn products_admin_list(limit: Option<u64>, cursor: Option<str>, updated_since: Option<str>) -> kit.List<AdminProduct> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
+        if kit.moment_fault("updated_since", updated_since) is .Some(f) { fail kit.invalid([f]) }
         try {
-            let rows = product_ids_after(store, after, size + 1u64)?
+            let rows = product_ids_after(store, after, updated_since, size + 1u64)?
             let more = rows.len() > size
             let ids: Vec<str> = []
             for i in 0u64..rows.len() {
@@ -497,6 +508,34 @@ priv fn lock_store(store: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// The product with the shop's notes that belong on its page.
+/// `p` with the delivery dates of each variant. Variants that weigh, cost and are stocked alike
+/// share one answer.
+priv fn dated(front: str, at: price.Context, move p: Product) -> Product needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if p.requires_configuration || p.intake_required { return p }
+    let known: Map<str, Option<Delivery>> = Map.new()
+    let variants: Vec<ShownVariant> = []
+    for v in p.variants {
+        let shown = v.clone()
+        let alike: str = "${v.weight_g ?? 0} ${std.json.encode(v.price)} ${std.json.encode(v.availability)}"
+        if known.get_view_str(alike) is .Some(found) {
+            shown.delivery = found.to_owned()
+        } else {
+            let fresh: Option<Delivery> = match cart.promised(front, cart.Buying {
+                market_id: at.market_id.clone(), currency: at.currency.clone(), locale: at.locale.clone(),
+                now: at.now.clone(), company: at.company.clone(),
+            }, v.id.clone())? {
+                .Some(d) => .Some(Delivery { arrives: d.arrives.clone(), order_by: d.order_by.clone() }),
+                .None => .None,
+            }
+            shown.delivery = fresh.clone()
+            known.insert(alike, fresh)
+        }
+        variants.push(move shown)
+    }
+    p.variants = move variants
+    p
+}
+
 priv fn noted_product(shop: str, front: str, locale: str, move p: Product) -> Product needs { sql.Db } fails { sql.Error } {
     let facts: store.NoteFacts = store.NoteFacts { configured: p.configurable }
     if p.intake_required { facts.posts_in = true }

@@ -293,6 +293,13 @@ pub fn adding_line(lang: cart.words.Lang) -> cart.html.Html {
     ])
 }
 
+priv fn noted(c: cart.types.Cart) -> bool {
+    for n in c.notes {
+        if n.place is cart.types.NotePlace.Pay { return true }
+    }
+    false
+}
+
 /// The place in the drawer for wallet buttons. The shop's page holds them, as providers' scripts
 /// do not work inside a shadow root, and they show through the `express` slot.
 priv fn wallet_slot(lang: cart.words.Lang, c: cart.types.Cart) -> Option<cart.html.Html> {
@@ -315,12 +322,13 @@ priv fn wallet_slot(lang: cart.words.Lang, c: cart.types.Cart) -> Option<cart.ht
     match slot {
         .Absent => .None,
         .Blocked => .Some(drawer_part("pay", [cart.html.el("p", [cart.html.attr("class", "nowallet express")], [cart.html.text(cart.words.word(lang, .XBlocked))])])),
-        _ => .Some(drawer_part("pay", [cart.html.el("div", [cart.html.attr("class", "express")], [
+        // The one box inside folds away at any height when there is no wallet after all.
+        _ => .Some(drawer_part("pay", [cart.html.el("div", [cart.html.attr("class", "express")], [cart.html.el("div", [], [
             // A wallet pays without the pay step.
             shop_notes(c.notes.clone(), cart.types.NotePlace.Pay),
             cart.html.el("div", [cart.html.attr("class", "wallets")], [cart.html.el("slot", [cart.html.attr("name", "express"), cart.html.attr("data-key", key), cart.html.attr("data-due", due), cart.html.attr("data-declined", cart.words.word(lang, .PayEDeclined))], [])]),
             cart.html.el("p", [cart.html.attr("class", "or")], [cart.html.text(cart.words.word(lang, .XOr))]),
-        ])])),
+        ])])])),
     }
 }
 
@@ -337,7 +345,11 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
         for part in unpaid(lang, site, open_order.clone(), c) { body.push(part.clone()) }
     } else {
         if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
-        if !v.closed && wallet_slot(lang, c) is .Some(pay) { parts.push(pay.clone()) }
+        // With a note above the wallets the two scroll with the lines: a long one fixed at the top
+        // would leave the lines a strip.
+        if !v.closed && wallet_slot(lang, c) is .Some(pay) {
+            if noted(c) { body.push(pay.clone()) } else { parts.push(pay.clone()) }
+        }
         body.push(sync_note(lang, v.sync.clone()))
         body.push(blocked(lang, c))
         body.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Basket))

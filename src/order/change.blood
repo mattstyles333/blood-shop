@@ -1,0 +1,492 @@
+/// `orders.change`: staff change an order before it is sent. Units taken off are priced as sold;
+/// more units and new products are new lines at today's price, so no line already sold is ever
+/// rewritten and the documents follow the ledger. A dry run makes the change and takes it back.
+namespace order
+
+/// How many units of one line the order should still have.
+@derive(std.Json, kit.Shape)
+pub struct ChangeQuantity {
+    /// The order line.
+    @kit.Shape(example: "oln_0123456789abcdef")
+    pub line: str,
+    /// Units to keep, from 0. Fewer takes units off; more adds them as a new line at today's price.
+    pub quantity: i64,
+}
+
+/// What `orders.change` takes.
+@derive(std.Json, kit.Shape)
+pub struct ChangeInput {
+    /// The `version` of the order as you read it.
+    pub expected_version: i64,
+    /// A new delivery address. Delivery is priced again.
+    pub shipping_address: Option<cart.types.Address> = .None,
+    /// The code of another delivery option, such as `standard`. Delivery is priced again.
+    pub shipping_option: Option<str> = .None,
+    /// Products to add, at today's price.
+    pub add: Option<Vec<cart.CartLineInput>> = .None,
+    /// IDs of lines to take off altogether.
+    pub remove: Option<Vec<str>> = .None,
+    /// New quantities of lines.
+    pub quantity: Option<Vec<ChangeQuantity>> = .None,
+    /// Why, for the record. Required.
+    @kit.Shape(example: "Buyer phoned: one mug, not two")
+    pub note: str,
+    /// Answer with what would happen and change nothing.
+    pub dry_run: bool = false,
+}
+
+/// What happens to one discount of the order.
+@derive(std.Json, kit.Shape)
+pub struct ChangeDiscount {
+    @kit.Shape(example: "Discounts on the order's lines")
+    pub title: str,
+    pub before: i64,
+    pub after: i64,
+}
+
+/// The difference a change makes. Sums are minor units in the order's currency.
+@derive(std.Json, kit.Shape)
+pub struct ChangeSummary {
+    /// What the order was worth: its lines still wanted, and delivery.
+    pub before: i64,
+    pub after: i64,
+    pub delivery_before: i64,
+    pub delivery_after: i64,
+    /// What the buyer still has to pay after the change.
+    pub to_pay: i64,
+    /// What the shop has to give back after the change.
+    pub to_refund: i64,
+    /// What was added and taken off, one sentence each.
+    @kit.Shape(example: "Taken off: 1 x Mug")
+    pub lines: Vec<str>,
+    pub discounts: Vec<ChangeDiscount>,
+    /// What happens to a company's credit and to an approval, one sentence each.
+    @kit.Shape(example: "The approval still covers the order.")
+    pub terms: Vec<str>,
+}
+
+/// `orders.change` answered: the difference, and the order as it is, or would be on a dry run.
+@derive(std.Json, kit.Shape)
+pub struct OrderChange {
+    pub dry_run: bool,
+    pub change: ChangeSummary,
+    pub order: StaffOrder,
+}
+
+@derive(sql.Row)
+priv struct ChangeHead {
+    version: i64,
+    inclusive: bool,
+    exempt: bool,
+    locale: str,
+    storefront_id: str,
+    address: Option<str>,
+    rate_code: Option<str>,
+    shipping: i64,
+    shipping_tax: i64,
+    taxes: str,
+    on_terms: bool,
+}
+
+@derive(sql.Row)
+priv struct ChangeLine {
+    id: str,
+    cart_line_id: Option<str>,
+    variant_id: Option<str>,
+    title: str,
+    quantity: i64,
+    shipped: i64,
+    cancelled: i64,
+    unit: Option<i64>,
+    charge: i64,
+    discount: i64,
+    tax: i64,
+    rate: i64,
+    total: i64,
+    configured: bool,
+}
+
+/// A line that is to be taken off in part or whole.
+priv struct Off {
+    line: str,
+    units: i64,
+    value: i64,
+    title: str,
+}
+
+priv fn refuse(detail: str) -> http.Answered { kit.refuse("invalid_state", detail) }
+
+priv fn change_head(store: str, order: str) -> ChangeHead needs { sql.Db } fails { sql.Error } {
+    sql"select version::bigint as version, tax_inclusive as inclusive, tax_exempt as exempt, locale,
+            coalesce(storefront_id, '') as storefront_id, shipping_address::text as address,
+            shipping_rate->>'code' as rate_code, shipping_total as shipping, shipping_tax, taxes::text as taxes,
+            terms_due_at is not null as on_terms
+        from orders where store_id = $store and id = $order".query_one<ChangeHead>()?
+}
+
+priv fn change_lines(store: str, order: str) -> Vec<ChangeLine> needs { sql.Db } fails { sql.Error } {
+    sql"select id, cart_line_id, variant_id, case when coalesce(variant_title, '') = '' then title else title || ', ' || variant_title end as title,
+            quantity::bigint as quantity, shipped_quantity::bigint as shipped, cancelled_quantity::bigint as cancelled,
+            unit_amount as unit, line_charge_amount as charge, discount_amount as discount, tax_amount as tax,
+            tax_rate_ppm::bigint as rate, total, configuration is not null as configured
+        from order_line where store_id = $store and order_id = $order order by position, id".query_as<ChangeLine>()?
+}
+
+/// The order's value now: what its wanted units cost, and delivery.
+priv fn worth(lines: Vec<ChangeLine>, delivery: i64) -> i64 {
+    let sum: i64 = delivery
+    for l in lines { sum += l.total - unit_share(l.total, l.quantity, 0, l.cancelled) }
+    sum
+}
+
+/// The units each line should lose, and the lines to buy for those that should have more.
+priv fn asked_change(lines: Vec<ChangeLine>, input: ChangeInput) -> (Vec<Off>, Vec<cart.CartLineInput>) fails { http.Answered } {
+    let wanted: Vec<(str, i64)> = []
+    for id in input.remove ?? [] { wanted.push((id.clone(), 0)) }
+    for q in input.quantity ?? [] { wanted.push((q.line.clone(), q.quantity)) }
+    let off: Vec<Off> = []
+    let more: Vec<cart.CartLineInput> = []
+    let seen: Vec<str> = []
+    for (id, quantity) in wanted {
+        if seen.contains(id) { fail kit.refuse("invalid_input", "Name each line once.") }
+        seen.push(id.clone())
+        if quantity < 0 || quantity > 9999 { fail kit.refuse("invalid_input", "Use a quantity from 0 to 9999.") }
+        let found = false
+        for l in lines {
+            if l.id != id { continue }
+            found = true
+            let live: i64 = l.quantity - l.cancelled
+            if quantity < live {
+                if quantity < l.shipped { fail refuse("Units that have been sent cannot be taken off.") }
+                let units: i64 = live - quantity
+                off.push(Off {
+                    line: l.id.clone(), units, title: l.title.clone(),
+                    value: unit_share(l.total, l.quantity, l.quantity - l.cancelled - units, units),
+                })
+            } else if quantity > live {
+                if l.configured || l.variant_id is .None { fail refuse("This line was made to order. Add the product again with its choices instead.") }
+                more.push(cart.CartLineInput { variant: l.variant_id.clone(), quantity: quantity - live })
+            }
+        }
+        if !found { fail kit.refuse("invalid_input", "This order has no such line.") }
+    }
+    for a in input.add ?? [] { more.push(a.clone()) }
+    (off, more)
+}
+
+/// Puts new lines on the order's cart, which `write_lines` copies from. No merging with the lines
+/// already sold.
+priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, more: Vec<cart.CartLineInput>) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let out: Vec<str> = []
+    if more.len() == 0u64 { return out }
+    let wishes: Vec<cart.Wish> = []
+    for i in 0u64..more.len() {
+        let line = more[i].clone()
+        if line.quantity < 1 || line.quantity > 9999 { fail kit.refuse("invalid_input", "Use a quantity from 1 to 9999.") }
+        let answers: str = match line.answers { .Some(a) => a.text.clone(), .None => "" }
+        wishes.push(cart.Wish { variant_id: line.variant.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: "add[$i]" })
+    }
+    let picks = cart.pick(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), o.cart_id, wishes)?
+    if picks.faults.len() > 0u64 { fail kit.invalid(picks.faults.clone()) }
+    for i in 0u64..more.len() {
+        let picked = picks.lines[i].clone()
+        let id = cart.insert_line(store, o.cart_id, picked.variant_id, more[i].quantity, picked.public, picked.version_id.clone(), more[i].reference.clone())?
+        if picked.private.len() > 0u64 { files.write_cart_answers(store, id, picked.private.clone(), false)? }
+        out.push(id)
+    }
+    out
+}
+
+/// The order's cart as it would be bought today: the lines still wanted and the new ones, sent to
+/// the order's address by its delivery option.
+priv fn priced_change(store: str, o: OrderNow, head: cart.HeadRow, lines: Vec<ChangeLine>, off: Vec<Off>, added: Vec<str>) -> (cart.types.Cart, engine.CartTotals) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let now = kit.Ctx.caller().now.clone()
+    let rows: Vec<cart.LineRow> = []
+    for row in cart.lines_of(store, o.cart_id, now)? {
+        if added.contains(row.id) {
+            rows.push(row.clone())
+            continue
+        }
+        let live: i64 = 0
+        for l in lines {
+            if (l.cart_line_id ?? "") != row.id { continue }
+            let left: i64 = l.quantity - l.cancelled
+            for f in off { if f.line == l.id { left -= f.units } }
+            live += left
+        }
+        if live <= 0 { continue }
+        let kept = row.clone()
+        kept.quantity = live
+        rows.push(kept)
+    }
+    let codes = cart.codes_of(store, o.cart_id)?
+    let facts = cart.gather(o.cart_id, head, rows, codes, false, true)?
+    let .Some(totals) = cart.totals_of(facts) else { fail refuse("This order cannot be priced today. Check tax rates and delivery options.") }
+    (cart.cart_view(move facts), totals)
+}
+
+/// The new lines as rows of the order: today's price, no discount.
+priv fn added_lines(view: cart.types.Cart, totals: engine.CartTotals, added: Vec<str>, inclusive: bool) -> Vec<NewLine> fails { http.Answered, engine.BadMoneyInput, std.Overflow } {
+    let out: Vec<NewLine> = []
+    for line in view.lines {
+        if !added.contains(line.id) { continue }
+        // Stock is not read here: what this order holds is out of the free figure. Reserving decides.
+        for p in line.problems {
+            if p.code != "out_of_stock" { fail refuse("${line.title}: ${p.message}") }
+        }
+    }
+    for n in new_lines(view, totals) {
+        if !added.contains(n.id) { continue }
+        let .Some(unit) = n.unit else { fail refuse("${n.title} has its price on request and cannot be added here.") }
+        let taxed = engine.tax(unit * n.quantity + n.charge, n.rate, inclusive)?
+        let line = n.clone()
+        line.discount = 0
+        line.tax = taxed.tax
+        line.total = taxed.gross
+        out.push(line)
+    }
+    if out.len() != added.len() { fail refuse("A product to add cannot be priced today.") }
+    out
+}
+
+/// Each discount before and after: a unit taken off takes its share with it. Refused when what is
+/// left no longer meets a discount's minimum.
+priv fn discounts_after(store: str, order: str, lines: Vec<ChangeLine>, off: Vec<Off>) -> Vec<ChangeDiscount> needs { sql.Db } fails { sql.Error, http.Answered } {
+    let before: i64 = 0
+    let after: i64 = 0
+    let goods: i64 = 0
+    let units: i64 = 0
+    for l in lines {
+        let gone: i64 = l.cancelled
+        before += l.discount - unit_share(l.discount, l.quantity, 0, gone)
+        for f in off { if f.line == l.id { gone += f.units } }
+        after += l.discount - unit_share(l.discount, l.quantity, 0, gone)
+        let left: i64 = l.quantity - gone
+        goods += (l.unit ?? 0) * left
+        units += left
+    }
+    let out: Vec<ChangeDiscount> = []
+    if off.len() == 0u64 { return out }
+    for d in sql"select d.title, d.min_subtotal, d.min_quantity::bigint as min_quantity from discount_use u
+            join discount d on d.store_id = u.store_id and d.id = u.discount_id
+            where u.store_id = $store and u.order_id = $order order by d.title".query_as<Minimum>()? {
+        if !minimum_met(d.min_subtotal, d.min_quantity, goods, units) {
+            fail refuse("The discount ${d.title} needs more than would be left. Cancel the order and place it again.")
+        }
+    }
+    if before > 0 { out.push(ChangeDiscount { title: "Discounts on the order's lines", before, after }) }
+    out
+}
+
+@derive(sql.Row)
+priv struct Minimum {
+    title: str,
+    min_subtotal: Option<i64>,
+    min_quantity: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct Limits {
+    approved: Option<i64>,
+    order_limit: Option<i64>,
+}
+
+/// A company order that grows: its approval and the buyer's limit, then the company's credit.
+priv fn check_company(store: str, order: str, o: OrderNow, on_terms: bool, before: i64, after: i64) -> Vec<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    let said: Vec<str> = []
+    let .Some(company_id) = o.company_id else { return said }
+    if after <= before { return said }
+    let limits = sql"select (select a.total from cart_approval a where a.store_id = o.store_id and a.order_id = o.id
+                and a.status = 'placed' limit 1) as approved,
+            (select m.order_limit from company_member m where m.store_id = o.store_id and m.company_id = o.company_id
+                and m.customer_id = o.customer_id) as order_limit
+        from orders o where o.store_id = $store and o.id = $order".query_one<Limits>()?
+    if approval_refusal(before, after, limits.approved, limits.order_limit) is .Some(why) { fail refuse(why) }
+    if limits.approved is .Some(_) { said.push("The approval still covers the order.") }
+    if on_terms {
+        let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
+        let _ = company.check_terms(locked, company.Orderer.Confirming(o.customer_id.clone()), after - before, o.currency)?
+        said.push("The extra amount goes on the company's account, within its credit limit.")
+    }
+    said
+}
+
+/// Makes the change on the locked order and answers the difference. The caller takes it back for a
+/// dry run.
+pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeSummary) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, std.Overflow, files.MoveRefused } {
+    let note: str = input.note.trim().clone()
+    if note.len() == 0u64 || note.len() > 1000u64 { fail kit.invalid([kit.field_error("note", "required", "Say why, in up to 1000 characters.")]) }
+    let o = lock_rows(store, order)?
+    let paying = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
+        and status in ('created', 'requires_action', 'authorised'))".scalar<bool>()?
+    if change_refusal(o.status, o.hold != .None, paying) is .Some(why) { fail refuse(why) }
+    let head = change_head(store, order)?
+    if head.version != input.expected_version { fail kit.refuse("version", "The order changed since you read it.") }
+    let lines = change_lines(store, order)?
+    let moving: bool = input.shipping_address is .Some(_) || input.shipping_option is .Some(_)
+    if moving && lines.any({ l => l.shipped > 0 }) { fail refuse("Part of this order has been sent: its address and delivery can no longer change.") }
+    let (off, more) = asked_change(lines.clone(), input)?
+    if !moving && off.len() == 0u64 && more.len() == 0u64 { fail kit.refuse("invalid_input", "Say what to change.") }
+    let gone: i64 = 0
+    for f in off { gone += f.units }
+    let live: i64 = 0
+    for l in lines { live += l.quantity - l.cancelled }
+    if live == gone && more.len() == 0u64 { fail refuse("This would leave nothing on the order. Cancel it instead.") }
+    let discounts = discounts_after(store, order, lines.clone(), off.clone())?
+
+    let delivery_tax: i64 = head.shipping_tax
+    let delivery: i64 = head.shipping
+    let delivery_gross_before: i64 = if head.inclusive { delivery } else { delivery + delivery_tax }
+    let before: i64 = worth(lines.clone(), delivery_gross_before)
+
+    let carried = sql"select exists (select 1 from discount_use u join discount d on d.store_id = u.store_id
+            and d.id = u.discount_id where u.store_id = $store and u.order_id = $order and d.kind = 'free_shipping')".scalar<bool>()?
+    if carried && input.shipping_option is .Some(code) && code != (head.rate_code ?? "") {
+        fail refuse("This order had free delivery: its delivery option cannot change. Cancel the order and place it again.")
+    }
+    let added: Vec<str> = []
+    let new: Vec<NewLine> = []
+    let rate_json: Option<str> = .None
+    let address: Option<str> = .None
+    if moving || more.len() > 0u64 {
+        kit.adopt_storefront(.None, .Some(head.storefront_id.clone()))?
+        let now = kit.Ctx.caller().now.clone()
+        let .Some(found) = cart.head_of(store, o.cart_id, now, kit.Ctx.zone(), false)? else { fail kit.not_found() }
+        let _ = kit.need_market(.None, .Some(found.market_id.clone()))?
+        let _ = kit.need_locale(.None, .Some(found.locale.clone()))
+        let _ = kit.need_cart_currency(.None, found.currency.clone())?
+        added = cart_lines_for(store, o, order, found.clone(), more)?
+        let at = found.clone()
+        at.status = "open"
+        if input.shipping_address is .Some(a) { address = cart.address_text(.Some(a.clone()), "shipping_address", head.locale)? }
+        at.shipping_address = match address { .Some(text) => .Some(text.clone()), .None => head.address.clone() }
+        at.shipping_rate_code = match input.shipping_option { .Some(code) => .Some(code.clone()), .None => head.rate_code.clone() }
+        let (view, totals) = priced_change(store, o, at, lines.clone(), off.clone(), added.clone())?
+        new = added_lines(view, totals, added.clone(), head.inclusive)?
+        if address is .Some(_) { check_same_tax(lines.clone(), view, totals)? }
+        if moving {
+            let codes: Vec<str> = []
+            for option in view.shipping_options {
+                codes.push(option.code.clone())
+                if !carried && option.selected && option.amount is .Some(_) { rate_json = .Some(std.json.encode(option)) }
+            }
+            if !carried && view.shipping_options.len() > 0u64 && rate_json is .None {
+                let offered: str = std.text.join(codes, ", ")
+                fail refuse("Choose a delivery option that goes there: $offered.")
+            }
+            if view.shipping_options.len() == 0u64 && head.rate_code is .Some(_) { fail refuse("Nothing delivers to this address.") }
+            if !carried {
+                delivery = totals.shipping
+                delivery_tax = totals.shipping_tax
+            }
+        }
+    }
+    let delivery_gross: i64 = if head.inclusive { delivery } else { delivery + delivery_tax }
+
+    let summary_lines: Vec<str> = []
+    let taken: i64 = 0
+    for f in off {
+        let _ = sql"update order_line set cancelled_quantity = cancelled_quantity + ${f.units}::int
+            where store_id = $store and order_id = $order and id = ${f.line}".exec()?
+        stock.release_line(store, f.line, f.units)?
+        let _ = sql"delete from order_need n using order_line l where n.store_id = $store and n.order_id = $order
+            and n.line_id = ${f.line} and n.status = 'open' and l.store_id = n.store_id and l.id = n.line_id
+            and l.cancelled_quantity = l.quantity".exec()?
+        taken += f.value
+        summary_lines.push("Taken off: ${f.units} x ${f.title}")
+    }
+    let subtotal: i64 = 0
+    let added_tax: i64 = 0
+    let added_total: i64 = 0
+    for n in new {
+        subtotal += (n.unit ?? 0) * n.quantity + n.charge
+        added_tax += n.tax
+        added_total += n.total
+        summary_lines.push("Added: ${n.quantity} x ${n.title}")
+    }
+
+    let after: i64 = before - taken + added_total + delivery_gross - delivery_gross_before
+    let terms = check_company(store, order, o, head.on_terms, before, after)?
+
+    if new.len() > 0u64 {
+        let last = sql"select coalesce(max(position), 0)::bigint + 1 from order_line where store_id = $store and order_id = $order".scalar<i64>()?
+        let placed: Vec<NewLine> = []
+        for i in 0u64..new.len() {
+            let line = new[i].clone()
+            line.position = last + i.to_i64()
+            placed.push(line)
+        }
+        write_lines(store, order, std.json.encode(placed))?
+        write_asked_for(store, order, std.json.encode(added))?
+        files.to_order(store, o.cart_id, order)?
+        let held: Vec<stock.StockLine> = []
+        for line in stock_lines(store, order)? {
+            let fresh = sql"select cart_line_id = any(array(select jsonb_array_elements_text(${std.json.encode(added)}::jsonb)))
+                from order_line where store_id = $store and id = ${line.order_line_id}".scalar<bool>()?
+            if fresh { held.push(line.clone()) }
+        }
+        if stock.reserve(store, order, held)?.len() > 0u64 { fail kit.refuse("conflict", "There is not enough stock for what you add.") }
+    }
+
+    // The order's sums grow by what is new and follow delivery; units taken off stay in them, as
+    // for any units taken off, and the ledger's credit note says what they were worth.
+    let by_rate: Vec<(i64, i64)> = []
+    for l in change_lines(store, order)? { by_rate.push((l.rate, l.tax)) }
+    if delivery_tax > 0 { by_rate.push((delivery_rate_of(store, order, head.address, address, delivery, delivery_tax, head.inclusive)?, delivery_tax)) }
+    let taxes = std.json.encode(tax_rows(head.taxes, by_rate, o.currency, head.locale)?)
+    let tax_more: i64 = added_tax + delivery_tax - head.shipping_tax
+    let total_more: i64 = added_total + delivery_gross - delivery_gross_before
+    let _ = sql"update orders set subtotal = subtotal + $subtotal, shipping_total = $delivery, shipping_tax = $delivery_tax,
+            tax_total = tax_total + $tax_more, total = total + $total_more, taxes = ${taxes}::jsonb,
+            shipping_address = coalesce(${address}::jsonb, shipping_address),
+            shipping_rate = coalesce(${rate_json}::jsonb, shipping_rate), version = version + 1
+        where store_id = $store and id = $order".exec()?
+
+    let carriage_up: i64 = std.num.max(delivery_gross - delivery_gross_before, 0)
+    let carriage_down: i64 = std.num.max(delivery_gross_before - delivery_gross, 0)
+    ledger(store, order, "charge", added_total + carriage_up, o.currency)?
+    let note_value: i64 = std.num.min(taken + carriage_down, std.num.max(charge_left(store, order, o.currency)?, 0))
+    ledger(store, order, "credit_note", note_value, o.currency)?
+
+    let owed = credit.owed(store, order, o.currency)?
+    let summary = ChangeSummary {
+        before, after, delivery_before: delivery_gross_before, delivery_after: delivery_gross,
+        to_pay: if head.on_terms { 0 } else { std.num.max(owed, 0) },
+        // Less what is already on its way back.
+        to_refund: excess_in(store, order, o.currency)?,
+        lines: summary_lines, discounts, terms,
+    }
+    let kept = std.json.encode(summary)
+    let id = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $note, ${kept}::jsonb) returning id".scalar<str>()?
+    if o.status == "pending_payment" && !head.on_terms && owed <= 0 { confirm_paid(store, order)? }
+    after_ledger(store, order)?
+    kit.emit("order.changed", "order", order, kit.empty_object())?
+    tell_buyer(store, order, mail.Kind.OrderChanged, order)?
+    (id, summary)
+}
+
+/// Kept lines keep their tax, so an address taxed differently is refused.
+priv fn check_same_tax(lines: Vec<ChangeLine>, view: cart.types.Cart, totals: engine.CartTotals) fails { http.Answered } {
+    for t in totals.lines {
+        for l in lines {
+            if (l.cart_line_id ?? "") != t.id { continue }
+            if t.tax_rate_ppm is .Some(rate) && rate != l.rate {
+                fail refuse("This address is taxed differently. Cancel the order and place it again.")
+            }
+        }
+    }
+}
+
+/// The rate the delivery's tax line goes under: the one of the order's named rates that fits it.
+priv fn delivery_rate_of(store: str, order: str, before: Option<str>, after: Option<str>, delivery: i64, tax: i64, inclusive: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    let gross: i64 = if inclusive { delivery } else { delivery + tax }
+    sql"select coalesce((select t.rate_ppm from orders o, jsonb_to_recordset(o.taxes) as t(rate_ppm bigint)
+        where o.store_id = $store and o.id = $order
+        order by abs($gross * t.rate_ppm / (1000000 + t.rate_ppm) - $tax), t.rate_ppm desc limit 1), 0)::bigint".scalar<i64>()?
+}
+
+/// The sums a change answered with, for a repeat of the same request.
+pub fn change_made(store: str, id: str) -> ChangeSummary needs { sql.Db } fails { sql.Error } {
+    let kept = sql"select summary::text from order_change where store_id = $store and id = $id".scalar<str>()?
+    try { std.json.decode<ChangeSummary>(kept)? } catch { _ => fail sql.Error.Decode }
+}

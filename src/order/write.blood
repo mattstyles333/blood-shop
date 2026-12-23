@@ -3,26 +3,26 @@
 namespace order
 
 @derive(std.Json)
-priv struct NewLine {
-    id: str,
-    title: str,
-    variant_title: Option<str> = .None,
-    image_url: Option<str> = .None,
-    quantity: i64,
-    unit: Option<i64> = .None,
-    charge: i64,
-    discount: i64,
-    tax: i64,
-    rate: i64,
-    total: i64,
-    configuration: Option<cart.types.Configuration> = .None,
-    shown: Shown,
-    position: i64,
+pub struct NewLine {
+    pub id: str,
+    pub title: str,
+    pub variant_title: Option<str> = .None,
+    pub image_url: Option<str> = .None,
+    pub quantity: i64,
+    pub unit: Option<i64> = .None,
+    pub charge: i64,
+    pub discount: i64,
+    pub tax: i64,
+    pub rate: i64,
+    pub total: i64,
+    pub configuration: Option<cart.types.Configuration> = .None,
+    pub shown: Shown,
+    pub position: i64,
 }
 
 /// One row for each line of the view, with the sums the totals give it. A line without sums (on
 /// request) has no unit price and totals 0.
-priv fn new_lines(view: cart.types.Cart, totals: engine.CartTotals) -> Vec<NewLine> {
+fn new_lines(view: cart.types.Cart, totals: engine.CartTotals) -> Vec<NewLine> {
     let sums: Map<str, engine.LineTotals> = Map.new()
     for l in totals.lines { sums.insert(l.id.clone(), l.clone()) }
     let out: Vec<NewLine> = []
@@ -69,6 +69,8 @@ priv fn new_lines(view: cart.types.Cart, totals: engine.CartTotals) -> Vec<NewLi
                 title: line.title.clone(), variant_title: line.variant_title.clone(), product_title,
                 options: line.options.clone(), image: line.image.clone(), url: line.url.clone(),
                 lead_days: match configured { .Some(lead) => .Some(lead), .None => stocked },
+                no_date: engine.line_lead(match configured { .Some(lead) => .Some(lead), .None => stocked }, cart.made(line.availability), false).is_none(),
+                untaxed: view.tax_words.total.is_empty(),
             },
             position,
         })
@@ -137,7 +139,7 @@ pub fn write_order(store: str, new: NewOrder) -> str needs { sql.Db } fails { sq
 
 /// What a custom line has no column of the catalogue for stays null. `product_facts` has the shape
 /// `configurator.sold_setup` reads, the variant's attributes over the product's as when priced.
-priv fn write_lines(store: str, order: str, lines: str) needs { sql.Db } fails { sql.Error } {
+fn write_lines(store: str, order: str, lines: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"insert into order_line (store_id, order_id, cart_id, cart_line_id, variant_id, sku, title, variant_title,
             handle, image_url, kind, quantity, unit_amount, line_charge_amount, discount_amount, tax_amount,
             tax_rate_ppm, total, configuration, configurator_version_id, configurator_limits, product_facts, reference,
@@ -171,6 +173,23 @@ priv fn write_asked(store: str, order: str) needs { sql.Db } fails { sql.Error }
         from order_line l join variant v on v.store_id = l.store_id and v.id = l.variant_id
         join product p on p.store_id = v.store_id and p.id = v.product_id
         where l.store_id = $store and l.order_id = $order and p.intake_required".exec()?
+}
+
+/// `write_asked` for lines added to an order already written: those of these cart lines.
+fn write_asked_for(store: str, order: str, cart_lines: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into order_need (store_id, order_id, line_id, field, kind, label)
+        select l.store_id, l.order_id, l.id, s ->> 'step', case when (s ->> 'deferred')::boolean then 'deferred' else 'confirm_pd' end,
+            coalesce(s ->> 'label', s ->> 'step')
+        from order_line l cross join jsonb_array_elements(coalesce(l.configuration -> 'summary', '[]')) s
+        where l.store_id = $store and l.order_id = $order
+            and l.cart_line_id in (select jsonb_array_elements_text(${cart_lines}::jsonb))
+            and ((s ->> 'deferred')::boolean or coalesce(l.configuration -> 'confirm_pd', '[]') ? (s ->> 'step'))".exec()?
+    let _ = sql"insert into intake (store_id, order_id, line_id, instructions)
+        select l.store_id, l.order_id, l.id, p.content ->> 'intake_instructions'
+        from order_line l join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        join product p on p.store_id = v.store_id and p.id = v.product_id
+        where l.store_id = $store and l.order_id = $order and p.intake_required
+            and l.cart_line_id in (select jsonb_array_elements_text(${cart_lines}::jsonb))".exec()?
 }
 
 /// The lines stock is held for: a custom line has no variant and holds none.
