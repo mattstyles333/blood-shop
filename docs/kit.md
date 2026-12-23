@@ -784,6 +784,9 @@ product's own price is `price.key_price(found)`, and the `attributes` of its fac
 `price_attributes(product.attributes, variant.attributes)` (SQL), which the stored `from` of a
 configurable product also uses.
 
+**`typical`:** a document may name number answers by field id (`{"right_add": "2.00"}`), used only
+for the "from" price, where the search would otherwise fill the field with 0 or its minimum.
+
 **No rate, no conversion:** an amount written in the market's currency is never shown in another
 one without that currency's rate; it is left unpriced.
 
