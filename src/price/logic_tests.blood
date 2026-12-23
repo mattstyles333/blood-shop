@@ -1,0 +1,181 @@
+/// Choosing and converting prices: the rules that need no database.
+namespace price.tests
+
+fn row(move currency: str, amount: i64) -> price.SourceRow {
+    price.SourceRow {
+        item: "coat.basic", list: "base", priority: 0, for_companies: false, currency: currency,
+        min_quantity: 1, amount: .Some(amount), compare_at: .None, on_request: false,
+    }
+}
+
+fn money(move wanted: str, move rate: Option<engine.ExchangeRate>) -> price.Exchange {
+    price.Exchange { wanted: wanted, base: "GBP", rate: rate, rounding: engine.Rounding { round_to: 1, ending: 0 } }
+}
+
+fn listed(rows: Vec<price.SourceRow>, exchange: price.Exchange) -> str {
+    try {
+        match price.key_prices(["coat.basic"], rows, exchange)?.lookup("coat.basic") {
+            .Some(engine.KeyPrice.Amount(a)) => "$a",
+            .Some(_) => "other",
+            .None => "none",
+        }
+    } catch {
+        _ => "fault",
+    }
+}
+
+fn document(exchange: price.Exchange) -> str {
+    try {
+        let doc = engine.configure.parse(r#"{"steps":[{"id":"coat","label":"Coating","kind":"choice","options":[{"id":"basic","label":"Basic","price":{"GBP":10000}}]}]}"#)?
+        price.convert_document(mut doc, exchange)?
+        match doc.steps[0u64].options[0u64].price {
+            .Some(p) => match p.amounts.lookup("EUR") {
+                .Some(a) => "$a",
+                .None => "none",
+            },
+            .None => "none",
+        }
+    } catch {
+        _ => "fault",
+    }
+}
+
+fn rate(text: str) -> Option<engine.ExchangeRate> {
+    try { .Some(engine.ExchangeRate.parse(text)?) } catch { _ => .None }
+}
+
+test "a currency without a rate gets no amount from the base one, never the same number" {
+    assert listed([row("GBP", 10000)], money("EUR", .None)) == "none"
+    assert document(money("EUR", .None)) == "none"
+}
+
+test "a rate converts the base amount, and an amount written in the currency wins without one" {
+    assert listed([row("GBP", 10000)], money("EUR", rate("1.2"))) == "12000"
+    assert document(money("EUR", rate("1.2"))) == "12000"
+    assert listed([row("GBP", 10000), row("EUR", 11000)], money("EUR", .None)) == "11000"
+}
+
+test "the market's own currency needs no rate" {
+    assert listed([row("GBP", 10000)], money("GBP", .None)) == "10000"
+}
+
+test "who may see amounts" {
+    assert price.may_see(kit.Access.Public, false, false)
+    assert !price.may_see(kit.Access.SignedIn, false, false)
+    assert !price.may_see(kit.Access.ApprovedCompany, true, false)
+    assert price.may_see(kit.Access.ApprovedCompany, true, true)
+}
+
+test "a window includes its start and not its end, and each later change is listed once" {
+    let window = price.Window { starts: .Some(10), ends: .Some(20) }
+    assert !price.open_at(window, 9)
+    assert price.open_at(window, 10)
+    assert !price.open_at(window, 20)
+    let cuts = price.boundaries([window, price.Window { starts: .Some(20), ends: .None }], 10)
+    assert cuts.len() == 1u64 && cuts[0u64] == 20
+}
+
+const DOC: str = r#"{"steps":[{"id":"coat","label":"Coating","kind":"choice","required":true,"options":[{"id":"a","label":"A","price":{"GBP":5000}}]}]}"#
+
+fn rounded(round_to: i64, ending: i64) -> price.Exchange {
+    price.Exchange { wanted: "EUR", base: "GBP", rate: rate("1.17"), rounding: engine.Rounding { round_to, ending } }
+}
+
+fn source(move list: str, move item: str, priority: i64, companies: bool, move currency: str, amount: i64, starts: Option<i64>, ends: Option<i64>, min_quantity: i64) -> price.ListedSource {
+    price.ListedSource {
+        product_id: "p", list_id: list.clone(), window: price.Window { starts, ends },
+        row: price.SourceRow {
+            item, list, priority, for_companies: companies, currency, min_quantity,
+            amount: .Some(amount), compare_at: .None, on_request: false,
+        },
+    }
+}
+
+fn product(configurable: bool, move variant_ids: Vec<str>) -> price.Priceable {
+    price.Priceable { id: "p", requires_configuration: configurable, variant_ids }
+}
+
+fn setup(move doc: str, variants: u64) -> price.Configured {
+    let attributes: Vec<str> = []
+    for _ in 0u64..variants { attributes.push("{}") }
+    price.Configured { setup: price.Setup { configurator_id: "c", doc, limits: .None, attributes }, rows: [] }
+}
+
+fn shown(rows: Vec<price.FromRow>, book: str) -> str {
+    let out: str = ""
+    for r in rows {
+        if r.book == book { out = "$out${r.status}:${r.amount ?? -1}:${r.min_quantity};" }
+    }
+    out
+}
+
+test "two markets with one currency and different rounding each get their own configured price" {
+    try {
+        let retail = price.Worked.new(rounded(100, 1))
+        let trade = price.Worked.new(rounded(1, 0))
+        for round in 0u64..2u64 {
+            let base: Vec<price.ListedSource> = [source("base", "v", 0, false, "EUR", 0, .None, .None, 1)]
+            let a = price.product_from(product(true, ["v"]), base, .Some(setup(DOC.clone(), 1)), [], "uk", 0, mut retail)?
+            assert shown(a, "") == "from:5899:1;"
+            let again: Vec<price.ListedSource> = [source("base", "v", 0, false, "EUR", 0, .None, .None, 1)]
+            let b = price.product_from(product(true, ["v"]), again, .Some(setup(DOC.clone(), 1)), [], "ie", 0, mut trade)?
+            assert shown(b, "") == "from:5850:1;"
+        }
+    } catch {
+        _ => assert false,
+    }
+}
+
+test "a company's book is cut only at the dates of its own lists" {
+    try {
+        let sources: Vec<price.ListedSource> = [
+            source("base", "v", 0, false, "GBP", 1000, .None, .None, 1),
+            source("la", "v", 1, true, "GBP", 800, .None, .Some(100), 1),
+            source("lb", "v", 1, true, "GBP", 900, .None, .Some(200), 1),
+        ]
+        let worked = price.Worked.new(money("GBP", .None))
+        let out = price.product_from(product(false, ["v"]), sources, .None, ["la", "lb"], "uk", 0, mut worked)?
+        assert out.len() == 5u64
+        assert shown(out, "") == "priced:1000:1;"
+        assert shown(out, "la") == "priced:800:1;priced:1000:1;"
+        assert shown(out, "lb") == "priced:900:1;priced:1000:1;"
+    } catch {
+        _ => assert false,
+    }
+}
+
+test "one variant sold from ten and one unpriced give a from at ten" {
+    try {
+        let sources: Vec<price.ListedSource> = [source("base", "v", 0, false, "GBP", 500, .None, .None, 10)]
+        let worked = price.Worked.new(money("GBP", .None))
+        let out = price.product_from(product(false, ["v", "w"]), sources, .None, [], "uk", 0, mut worked)?
+        assert shown(out, "") == "from:500:10;"
+    } catch {
+        _ => assert false,
+    }
+}
+
+fn key_row(move key: str, move currency: str) -> price.ConfiguratorPrice {
+    price.ConfiguratorPrice { configurator: "c", key, currency: .Some(currency), amount: .Some(100), on_request: false }
+}
+
+test "an option priced in GBP whose price_when key has only a EUR row is refused" {
+    let doc: str = r#"{"steps":[{"id":"coat","label":"Coating","kind":"choice","options":[{"id":"b","label":"B","price":{"GBP":2000},"price_when":[{"id":"sport","when":{"product":["shape","sport"]},"price":{"GBP":900}}]}]}]}"#
+    let faults = price.document_faults("c", doc, [key_row("coat.b", "GBP"), key_row("coat.b.sport", "EUR")], "GBP")
+    assert faults.len() == 1u64 && faults[0u64].code == "uncovered_price_when"
+}
+
+test "a key the document does not have is a warning naming the nearest one" {
+    let found = price.unknown_keys("c", DOC, [key_row("coat.a", "GBP"), key_row("coat.aa", "GBP")])
+    assert found.len() == 1u64 && found[0u64].path == "configurator_prices[1].key"
+    assert found[0u64].message.contains("`coat.a`?")
+}
+
+test "every unknown key warns, the first twenty with a hint" {
+    let rows: Vec<price.ConfiguratorPrice> = []
+    for i in 0u64..22u64 { rows.push(key_row("coat.x$i", "GBP")) }
+    let found = price.unknown_keys("c", DOC, rows)
+    assert found.len() == 22u64
+    assert found[19u64].message.contains("Did you mean")
+    assert !found[20u64].message.contains("Did you mean") && !found[21u64].message.contains("Did you mean")
+}

@@ -954,6 +954,254 @@ export interface SettingsInput {
   dispatch?: DispatchSettingsInput | null;
 }
 
+/** Who may use a list. */
+export type Audience = "everyone" | "companies";
+
+/** Only an active list prices anything. */
+export type PriceListStatus = "draft" | "active" | "archived";
+
+/** A price list without its rows. */
+export interface PriceListSummary {
+  /** @example "trade" */
+  code: string;
+  /** @example "Trade" */
+  name: string;
+  /** @example "uk" */
+  market: string;
+  /** @example 10 */
+  priority: number;
+  audience: Audience;
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at: string | null;
+  status: PriceListStatus;
+}
+
+export interface PriceListSummaryList {
+  data: PriceListSummary[];
+  page: PageInfo;
+}
+
+/** A product whose `from` price could not be worked out. */
+export interface PriceProblem {
+  /** @example "prod_01j9z8x7w6v5u4t3s2r1q0p9n8" */
+  product_id: string;
+  /** @example "A price in EUR cannot be worked out: check its amounts and the rate." */
+  cause: string;
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  failed_at: DateTime;
+}
+
+export interface PriceProblemList {
+  data: PriceProblem[];
+  page: PageInfo;
+}
+
+/** One price of a variant. */
+export interface VariantPrice {
+  /**
+   * The variant's SKU.
+   * @example "MUG-BLUE"
+   */
+  sku: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /**
+   * From this many units.
+   * @example 1
+   */
+  min_quantity: number;
+  /**
+   * Price of one unit in minor units; left out only with `on_request`.
+   * @example 1250
+   */
+  amount: number | null;
+  /**
+   * Former or recommended price of one unit, in minor units.
+   * @example 1500
+   */
+  compare_at: number | null;
+  /** Priced by a quote or a confirmed order. */
+  on_request: boolean;
+}
+
+/** One price of a variant. */
+export interface VariantPriceInput {
+  /**
+   * The variant's SKU.
+   * @example "MUG-BLUE"
+   */
+  sku: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * From this many units.
+   * @example 1
+   */
+  min_quantity?: number;
+  /**
+   * Price of one unit in minor units; left out only with `on_request`.
+   * @example 1250
+   */
+  amount?: number | null;
+  /**
+   * Former or recommended price of one unit, in minor units.
+   * @example 1500
+   */
+  compare_at?: number | null;
+  /** Priced by a quote or a confirmed order. */
+  on_request?: boolean;
+}
+
+/** One price of a configurator key. */
+export interface ConfiguratorPrice {
+  /**
+   * The configurator's code.
+   * @example "lenses"
+   */
+  configurator: string;
+  /**
+   * `step.option`, `step`, `step.option.<id>`, `fees.<id>` or `tables.<id>.<a>.<b>`.
+   * @example "coating.premium"
+   */
+  key: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /**
+   * Price in minor units; left out only with `on_request`.
+   * @example 500
+   */
+  amount: number | null;
+  on_request: boolean;
+}
+
+/** One price of a configurator key. */
+export interface ConfiguratorPriceInput {
+  /**
+   * The configurator's code.
+   * @example "lenses"
+   */
+  configurator: string;
+  /**
+   * `step.option`, `step`, `step.option.<id>`, `fees.<id>` or `tables.<id>.<a>.<b>`.
+   * @example "coating.premium"
+   */
+  key: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * Price in minor units; left out only with `on_request`.
+   * @example 500
+   */
+  amount?: number | null;
+  on_request?: boolean;
+}
+
+/** A row of a price list that is kept but never used. */
+export interface PriceWarning {
+  /** @example "configurator_prices[0].key" */
+  path: string;
+  /** @example "unknown_key" */
+  code: string;
+  /** @example "The configurator `lenses` has no key `coating.premum`, so this price is never used." */
+  message: string;
+}
+
+/** A price list as stored. */
+export interface PriceListDetail {
+  /** @example "trade" */
+  code: string;
+  /** @example "Trade" */
+  name: string;
+  /** @example "uk" */
+  market: string;
+  /** @example 10 */
+  priority: number;
+  audience: Audience;
+  /** @example [] */
+  companies: string[];
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at: string | null;
+  status: PriceListStatus;
+  prices: VariantPrice[];
+  configurator_prices: ConfiguratorPrice[];
+  /** Only in the reply of `PUT`, and only when there are some: rows that are kept but never used. */
+  warnings: PriceWarning[];
+}
+
+/**
+ * The body of `PUT /v1/admin/price_lists/{code}`. The whole list: what is left out takes its
+ * default.
+ */
+export interface PriceListInput {
+  /**
+   * The store's own name for the list.
+   * @example "Trade"
+   */
+  name: string;
+  /**
+   * The market's code.
+   * @example "uk"
+   */
+  market: string;
+  /**
+   * The higher wins.
+   * @example 10
+   */
+  priority?: number;
+  audience?: Audience;
+  /**
+   * Company IDs, for `companies`.
+   * @example []
+   */
+  companies?: string[];
+  /**
+   * First moment the list applies, RFC 3339.
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at?: string | null;
+  /**
+   * The list no longer applies from this moment, RFC 3339.
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at?: string | null;
+  status?: PriceListStatus;
+  prices?: VariantPriceInput[];
+  configurator_prices?: ConfiguratorPriceInput[];
+}
+
 /** A file, without its content. */
 export interface FileInfo {
   /**
