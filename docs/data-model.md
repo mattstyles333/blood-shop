@@ -48,6 +48,9 @@ or one company.
 
 `customer`, `sign_in_code`, `customer_session`, `company`, `company_member`, `address`
 
+`company.storefront_id` (`0020`) is the storefront a company applied on, which mail about it
+names; none when staff made it.
+
 ### Prices and stock (`0005`)
 
 A price list belongs to a market. A price is an amount or "on request", never both. Stock is a
