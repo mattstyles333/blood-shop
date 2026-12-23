@@ -142,6 +142,8 @@ and its spend written before the commit; so is the return of a done refund of it
 `orders.completed_at` is set by the statement that completes an order, `quote.ended_at` by the one
 that declines or expires a quote; `cancelled_at` goes with `cancelled`. A revival clears
 `cancelled_at`, or `ended_at` of an expired quote. The private data clock counts from them.
+`cancel_reason` (`expired`, `shopper`, `staff`, `reopened`) is set with `cancelled_at`; a revival drops
+it by trigger (`orders_revived`). `shop_time(at, zone)` writes a time for a storefront reply.
 `file.content` is stored uncompressed (`EXTERNAL`): uploads are compressed formats.
 
 `provider_domain`, `handoff`
@@ -249,6 +251,7 @@ erDiagram
 | An offered quote has a total and an expiry; one quote per quote cart | `quote_offered_check`, `quote_cart_key` |
 | `created_at` and `placed_at` of an order, `completed_at`, never change | `refuse_fixed` triggers |
 | Completed orders have `completed_at`; cancelled orders, and only they, `cancelled_at` | `orders_completed_at_check`, `orders_cancelled_at_check` |
+| Only a cancelled order has a `cancel_reason`, one of four | `orders_cancel_reason_check`, trigger `orders_revived` |
 | Declined and expired quotes, and only they, have `ended_at` | `quote_ended_at_check`, trigger `quote_ended_at_fixed`; a declined quote keeps its status |
 | A handoff is for a cart or an order, and with both the order is that cart's | `handoff_target_check`, `handoff_order_cart_fkey` |
 | A storefront's default market is one of its markets | `storefront_default_market_fkey` |
