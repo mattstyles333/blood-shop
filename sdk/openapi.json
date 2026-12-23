@@ -129,6 +129,14 @@
   {
    "name": "auth",
    "description": "auth"
+  },
+  {
+   "name": "messages",
+   "description": "messages"
+  },
+  {
+   "name": "mail",
+   "description": "mail"
   }
  ],
  "x-problem-codes": {
@@ -13542,6 +13550,178 @@
      }
     }
    }
+  },
+  "/v1/admin/messages": {
+   "get": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "messages.list",
+    "summary": "The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.",
+    "description": "The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.",
+    "tags": [
+     "messages"
+    ],
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "`queued`, `sent`, `failed` or `skipped`; left out, all."
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "description": "page size, 1 to 100, default 20."
+     },
+     {
+      "name": "cursor",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "`page.next_cursor` of the page before."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/MessageViewList"
+        },
+        "example": {
+         "data": [
+          {
+           "id": "msg_2f9c1a",
+           "kind": "company_approved",
+           "to": "buyer@example.com",
+           "locale": "en-GB",
+           "subject_type": "company",
+           "subject_id": "comp_2f9c1a",
+           "status": "failed",
+           "attempt": 3,
+           "last_error": "connect",
+           "created_at": "2026-07-01T15:04:00Z",
+           "sent_at": null
+          }
+         ],
+         "page": {
+          "next_cursor": null,
+          "has_more": false,
+          "total": null
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/mail_previews": {
+   "post": {
+    "x-problem-codes": [
+     "not_found",
+     "invalid_input"
+    ],
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "mail.preview",
+    "summary": "The mail that would go out now for one subject. Sends nothing and stores nothing.",
+    "description": "The mail that would go out now for one subject. Sends nothing and stores nothing.\nReads only.",
+    "tags": [
+     "mail"
+    ],
+    "parameters": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PreviewInput"
+       },
+       "example": {
+        "kind": "company_approved",
+        "subject_id": "comp_2f9c1a",
+        "storefront": "main",
+        "locale": "de"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Preview"
+        },
+        "example": {
+         "subject": "Example Trading Ltd is approved at Acme Supplies",
+         "text": "Hello, ...",
+         "html": "<!doctype html>..."
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -25424,6 +25604,174 @@
       "description": "Erase although store credit is left; it is removed."
      }
     }
+   },
+   "MessageView": {
+    "type": "object",
+    "description": "One message of the outbox.",
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string",
+      "example": "msg_2f9c1a"
+     },
+     "kind": {
+      "type": "string",
+      "example": "company_approved"
+     },
+     "to": {
+      "type": "string",
+      "example": "buyer@example.com",
+      "description": "Empty once the person has been erased."
+     },
+     "locale": {
+      "type": "string",
+      "example": "en-GB"
+     },
+     "subject_type": {
+      "type": "string",
+      "example": "company"
+     },
+     "subject_id": {
+      "type": "string",
+      "example": "comp_2f9c1a"
+     },
+     "status": {
+      "type": "string",
+      "example": "failed"
+     },
+     "attempt": {
+      "type": "integer",
+      "format": "int64",
+      "example": 3,
+      "description": "Attempts made."
+     },
+     "last_error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "connect",
+      "description": "Why the last attempt did not send it, as a short code (the list in `docs/operate.md`);\nnone once sent. `interrupted`: an attempt that is under way or never ended."
+     },
+     "created_at": {
+      "type": "string",
+      "example": "2026-07-01T15:04:00Z"
+     },
+     "sent_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "kind",
+     "to",
+     "locale",
+     "subject_type",
+     "subject_id",
+     "status",
+     "attempt",
+     "last_error",
+     "created_at",
+     "sent_at"
+    ]
+   },
+   "MessageViewList": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "data": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/MessageView"
+      }
+     },
+     "page": {
+      "$ref": "#/components/schemas/PageInfo"
+     }
+    },
+    "required": [
+     "data",
+     "page"
+    ]
+   },
+   "PreviewInput": {
+    "type": "object",
+    "description": "The body of `POST /v1/admin/mail_previews`.",
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "type": "string",
+      "example": "company_approved"
+     },
+     "subject_id": {
+      "type": "string",
+      "example": "comp_2f9c1a",
+      "description": "The ID of what the mail tells: the invite, customer, company or credit entry."
+     },
+     "storefront": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "main",
+      "description": "The storefront's code; left out, `main`."
+     },
+     "locale": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "example": "de",
+      "description": "BCP 47; left out, the store's."
+     }
+    },
+    "required": [
+     "kind",
+     "subject_id"
+    ]
+   },
+   "Preview": {
+    "type": "object",
+    "description": "A rendered mail.",
+    "additionalProperties": false,
+    "properties": {
+     "subject": {
+      "type": "string",
+      "example": "Example Trading Ltd is approved at Acme Supplies"
+     },
+     "text": {
+      "type": "string",
+      "example": "Hello, ..."
+     },
+     "html": {
+      "type": "string",
+      "example": "<!doctype html>..."
+     }
+    },
+    "required": [
+     "subject",
+     "text",
+     "html"
+    ]
    }
   }
  }
