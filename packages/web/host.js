@@ -31,8 +31,8 @@ function patch(old, next, focused) {
     if (old.nodeValue != next.nodeValue) old.nodeValue = next.nodeValue;
     return;
   }
-  // `open` is the shopper's on a <details>, and `data-typed` is ours.
-  const mine = (name) => (name == "open" && old.nodeName == "DETAILS") || name == "data-typed";
+  // `open` is the shopper's on a <details> and `show`'s on a <dialog>; `data-typed` is ours.
+  const mine = (name) => (name == "open" && /^(DETAILS|DIALOG)$/.test(old.nodeName)) || name == "data-typed" || name == "data-quiet";
   const was = attr(old, "value");
   for (const { name, value } of next.attributes) if (!mine(name) && attr(old, name) !== value) old.setAttribute(name, value);
   for (const { name } of [...old.attributes]) if (!mine(name) && !next.hasAttribute(name)) old.removeAttribute(name);
@@ -50,7 +50,10 @@ function patch(old, next, focused) {
     return;
   }
   // What is inside a payment box is its provider's.
-  if (!old.hasAttribute("data-pay-box")) morph(old, next, focused);
+  if (old.hasAttribute("data-pay-box")) return;
+  morph(old, next, focused);
+  // The attribute alone does not move a choice the user has made.
+  if (old.nodeName == "SELECT") for (const option of old.options) option.selected = option.defaultSelected;
 }
 
 /** Makes the children of `now` those of `next`, keeping the nodes it can: focus and scroll stay. */
@@ -90,25 +93,25 @@ function morph(now, next, focused) {
 
 // ---- the app ----
 
-/** `localStorage` under one prefix; memory for what the browser refuses to keep. */
-function store(prefix) {
+/** One of the browser's storages under a prefix; memory for what it refuses to keep. */
+function store(area, prefix) {
   const held = new Map();
   return {
     set(key, value) {
       try {
-        if (value === null) localStorage.removeItem(prefix + key);
-        else localStorage.setItem(prefix + key, value);
+        if (value === null) window[area].removeItem(prefix + key);
+        else window[area].setItem(prefix + key, value);
         held.delete(key);
       } catch {
         held.set(key, value);
       }
     },
-    all() {
-      const out = {};
+    into(out) {
       try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const name = localStorage.key(i);
-          if (name.startsWith(prefix)) out[name.slice(prefix.length)] = localStorage.getItem(name);
+        const from = window[area];
+        for (let i = 0; i < from.length; i++) {
+          const name = from.key(i);
+          if (name.startsWith(prefix)) out[name.slice(prefix.length)] = from.getItem(name);
         }
       } catch {
         // Only what is in memory.
@@ -166,7 +169,8 @@ async function engine(url, hash) {
  * - `lost(element)`: the address to go to for a press when wasm cannot run here
  */
 export function start(config) {
-  const kept = store(config.prefix);
+  const kept = store("localStorage", config.prefix);
+  const stashed = store("sessionStorage", config.prefix);
   const listeners = {};
   const waits = {};
   const queue = [];
@@ -211,7 +215,14 @@ export function start(config) {
   function show(at, on) {
     const el = box.querySelector(at);
     if (!el) return;
-    if (el.showPopover) el.matches(":popover-open") !== on && el.togglePopover();
+    if (el.localName === "dialog") {
+      if (!on) el.close();
+      // One that was taken out of the page and put back is open but no longer modal.
+      else if (!el.matches(":modal")) {
+        el.close();
+        el.showModal();
+      }
+    } else if (el.popover != null) el.matches(":popover-open") !== on && el.togglePopover();
     else el.hidden = !on;
   }
 
@@ -222,7 +233,7 @@ export function start(config) {
       queue.push([type, more, done]);
       return load();
     }
-    const message = { ...more, type, now: Date.now(), online: navigator.onLine, seed: hex(crypto.getRandomValues(new Uint8Array(16))), kept: kept.all() };
+    const message = { ...more, type, now: Date.now(), online: navigator.onLine, seed: hex(crypto.getRandomValues(new Uint8Array(16))), kept: stashed.into(kept.into({})) };
     const answer = run(state + "\n" + JSON.stringify(message));
     done?.();
     if (answer == null) return;
@@ -247,7 +258,12 @@ export function start(config) {
 
   function carry([kind, a, b, c, d, e, f]) {
     if (kind === "fetch") void request(a, b, c, d, e, f);
-    else if (kind === "keep") kept.set(a, b);
+    else if (kind === "keep") {
+      kept.set(a, b);
+      if (b === null) stashed.set(a, b);
+    } else if (kind === "stash") stashed.set(a, b);
+    else if (kind === "title") D.title = a;
+    else if (kind === "download") void download(a, b, c, d);
     else if (kind === "wait") {
       clearTimeout(waits[a]);
       waits[a] = setTimeout(() => send("timer", { name: a }), b);
@@ -263,7 +279,7 @@ export function start(config) {
     else if (kind === "reload") {
       // A reload that cannot be remembered could go on for ever.
       try {
-        sessionStorage.setItem(config.prefix + "reloaded", "1");
+        sessionStorage.setItem(config.prefix + "reloaded", a);
         location.reload();
       } catch {
         send("call", { name: "noreload" });
@@ -271,6 +287,9 @@ export function start(config) {
     } else if (kind === "go") {
       if (/^https?:|^[/#?]/.test(a)) location.assign(a);
     } else if (kind === "focus") {
+      // Never taken from the page: only from the app, or from nowhere.
+      const at = D.activeElement;
+      if (at && at !== D.body && at !== host && !host.contains(at)) return;
       const el = box.querySelector(a);
       el?.toggleAttribute("data-quiet", !keyed);
       el?.focus({ preventScroll: !el.matches("h3,a") });
@@ -306,6 +325,25 @@ export function start(config) {
     send("reply", { id, status, body: text });
   }
 
+  async function download(id, url, headers, name) {
+    let status = 0;
+    let body = "";
+    try {
+      const reply = await fetch(url, { headers });
+      if (reply.ok) {
+        const link = D.createElement("a");
+        link.href = URL.createObjectURL(await reply.blob());
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      } else body = await reply.text();
+      status = reply.status;
+    } catch {
+      // Nothing came back.
+    }
+    send("reply", { id, status, body });
+  }
+
   /** What an element and those around it say: `data-*`, the nearest winning. */
   function about(el) {
     const data = {};
@@ -315,7 +353,7 @@ export function start(config) {
     const form = el.closest("form");
     const fields = {};
     if (form) for (const [name, value] of new FormData(form)) fields[name] = value;
-    return { data, fields, name: el.name ?? "", value: el.value ?? "", form: !!form, key: keyed };
+    return { data, fields, name: el.name ?? "", value: el.value ?? "", href: el.getAttribute("href") ?? "", form: !!form, key: keyed };
   }
 
   const busy = (el) => {
@@ -331,6 +369,9 @@ export function start(config) {
       );
   };
 
+  // A select, checkbox or radio: told by `change`, never by `input` or `leave`.
+  const choice = (el) => el.matches("select,[type=checkbox],[type=radio]");
+
   function listen(at) {
     at.addEventListener("click", (event) => {
       const el = event.target.closest("button,a[href^='#'],[data-on]");
@@ -341,17 +382,28 @@ export function start(config) {
       send("press", about(el), run ? undefined : busy(el));
     });
     at.addEventListener("submit", (event) => {
-      event.preventDefault();
       const by = event.submitter;
+      // Closing its dialog is the browser's work.
+      if ((by?.getAttribute("formmethod") ?? attr(event.target, "method")) === "dialog") return;
+      event.preventDefault();
       send("submit", about(by ?? event.target), run || !by ? undefined : busy(by));
     });
-    at.addEventListener("input", (event) => (event.target.dataset.typed = "1"));
+    at.addEventListener("input", (event) => {
+      const el = event.target;
+      if (choice(el)) return;
+      el.dataset.typed = "1";
+      if (el.hasAttribute("data-live")) send("input", about(el));
+    });
+    at.addEventListener("change", (event) => {
+      const el = event.target;
+      if (choice(el)) send("change", { ...about(el), checked: !!el.checked });
+    });
     at.addEventListener("focusout", (event) => {
       const el = event.target;
       if (!el.dataset.typed) return;
       const told = about(el);
       delete el.dataset.typed;
-      send("leave", told);
+      if (!el.hasAttribute("data-live")) send("leave", told);
     });
     at.addEventListener(
       "toggle",
@@ -362,6 +414,17 @@ export function start(config) {
         const id = "#" + el.id;
         open = on ? [id] : open.filter((each) => each !== id);
         send("toggle", { ...about(el), open: on });
+      },
+      true,
+    );
+    // A dialog closed by Escape, a form or `show`. `close` does not bubble.
+    at.addEventListener(
+      "close",
+      (event) => {
+        const el = event.target;
+        if (el.localName !== "dialog" || el.open) return;
+        open = open.filter((each) => !el.matches(each));
+        send("toggle", { ...about(el), open: false });
       },
       true,
     );
@@ -386,9 +449,9 @@ export function start(config) {
         if (dead) for (const [, more] of queue.splice(0)) lost(more);
         return;
       }
-      let reloaded = false;
+      let reloaded = 0;
       try {
-        reloaded = sessionStorage.getItem(config.prefix + "reloaded") === "1";
+        reloaded = Number(sessionStorage.getItem(config.prefix + "reloaded"));
         sessionStorage.removeItem(config.prefix + "reloaded");
       } catch {
         // It was not reloaded by us.
@@ -410,6 +473,7 @@ export function start(config) {
   addEventListener("online", () => send("online"));
   addEventListener("offline", () => run && send("offline"));
   addEventListener("pageshow", (event) => event.persisted && run && send("back"));
+  addEventListener("hashchange", () => run && send("url", { url: location.href }));
   addEventListener("keydown", () => (keyed = true), true);
   addEventListener("pointerdown", () => (keyed = false), true);
 
