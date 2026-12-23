@@ -234,6 +234,7 @@ pub fn public_answers(store: str, order: str, line: str) -> Option<str> needs { 
 @derive(sql.Row)
 pub struct StartRow {
     pub day: Option<str>,
+    pub time: Option<str>,
     pub dispatch: Option<str>,
 }
 
@@ -244,11 +245,16 @@ pub fn dispatch_start(store: str, order: str, zone: str) -> Option<StartRow> nee
                 (select max(n.answered_at) from order_need n where n.store_id = o.store_id and n.order_id = o.id),
                 (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id)
             ) at time zone ${zone}, 'YYYY-MM-DD') as day,
+            to_char(greatest(o.placed_at,
+                (select max(n.answered_at) from order_need n where n.store_id = o.store_id and n.order_id = o.id),
+                (select max(i.received_at) from intake i where i.store_id = o.store_id and i.order_id = o.id)
+            ) at time zone ${zone}, 'HH24:MI') as time,
             (s.settings->'dispatch')::text as dispatch
         from orders o join store s on s.id = o.store_id
         where o.store_id = $store and o.id = $order and o.status = 'confirmed'
             and o.fulfilment_status in ('unfulfilled', 'in_progress', 'part_shipped')
             and not exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open')
             and not exists (select 1 from intake i where i.store_id = o.store_id and i.order_id = o.id and i.status = 'awaiting_item')
+            and not exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.shown->>'no_date' = 'true')
         ".query_opt<StartRow>()?
 }

@@ -123,9 +123,9 @@ priv fn open_on(number: i64, days: [i64], closed: [str]) -> bool {
     true
 }
 
-/// The day a parcel leaves and then arrives: ready after `lead` working days of the shop (counted as
-/// `dispatch_date` counts them), sent on that day or the next dispatch day, then `transit` delivery days later.
-priv fn arrival_day(dispatch: Dispatch, today: i64, late: bool, lead: i64, transit: i64) -> Option<i64> {
+/// The day a parcel leaves: ready after `lead` working days of the shop, sent on that day or the
+/// next dispatch day. With no lead, one ordered `late` waits for the next day.
+priv fn sending_day(dispatch: Dispatch, today: i64, late: bool, lead: i64) -> Option<i64> {
     let day = today
     if lead == 0 && late { day += 1 }
     let ahead = lead
@@ -139,6 +139,12 @@ priv fn arrival_day(dispatch: Dispatch, today: i64, late: bool, lead: i64, trans
         }
         if tries >= ARRIVAL_SEARCH { return .None }
     }
+    .Some(day)
+}
+
+/// The day a parcel arrives: `transit` delivery days after it leaves.
+priv fn arrival_day(dispatch: Dispatch, today: i64, late: bool, lead: i64, transit: i64) -> Option<i64> {
+    let .Some(day) = sending_day(dispatch, today, late, lead) else { return .None }
     let left = transit
     let passed: i64 = 0
     while left > 0 {
@@ -179,20 +185,44 @@ pub fn arrives(dispatch: Dispatch, today: str, time: str, lead: Option<LeadRange
 }
 
 /// The day an order should leave: `lead` working days of the shop after `start` (`YYYY-MM-DD`),
-/// counting from the next one. With no lead it is `start` itself, or the next dispatch day.
-pub fn dispatch_date(dispatch: Dispatch, start: str, lead: i64) -> Option<str> {
-    if !dispatch_faults(dispatch).is_empty() || lead < 0 || lead > 3650 { return .None }
+/// counting from the next one. With no lead it is `start` itself, or the next dispatch day, and
+/// from `cutoff` on (`time` is `HH:MM`) today's parcels have left.
+pub fn dispatch_date(dispatch: Dispatch, start: str, time: str, lead: i64) -> Option<str> {
+    if !dispatch_faults(dispatch).is_empty() || !time_ok(time) || lead < 0 || lead > 3650 { return .None }
     let .Some(day) = day_number(start) else { return .None }
-    let left = lead
-    let passed: i64 = 0
-    while left > 0 || !open_on(day, dispatch.days.view_of(), dispatch.closed.view_of()) {
-        day += 1
-        passed += 1
-        if open_on(day, dispatch.days.view_of(), dispatch.closed.view_of()) {
-            if left > 0 { left -= 1 }
-            passed = 0
-        }
-        if passed >= ARRIVAL_SEARCH { return .None }
+    let .Some(sent) = sending_day(dispatch, day, time >= dispatch.cutoff, lead) else { return .None }
+    .Some(date_text(sent))
+}
+
+/// The last local moment, `YYYY-MM-DDTHH:MM`, an order still gets the dates of one placed at
+/// `today` `time`: the next cut-off for what leaves at once, else the end of the day before the
+/// shop's next working day.
+pub fn order_by(dispatch: Dispatch, today: str, time: str, lead: LeadRange) -> Option<str> {
+    if !dispatch_faults(dispatch).is_empty() || !time_ok(time) { return .None }
+    let .Some(now) = day_number(today) else { return .None }
+    if lead.min == 0u32 {
+        let .Some(day) = sending_day(dispatch, now, time >= dispatch.cutoff, 0) else { return .None }
+        return .Some("${date_text(day)}T${dispatch.cutoff}")
     }
-    .Some(date_text(day))
+    let .Some(next) = sending_day(dispatch, now + 1, false, 0) else { return .None }
+    .Some("${date_text(next - 1)}T23:59")
+}
+
+/// The lead time one line adds to a promise, or none when nothing can be promised for it: an
+/// answer put off until later, or a line `made` (to order, or on backorder) without a lead time.
+/// Stock on the shelf needs none. The cart's arrival dates and the order's `expected_dispatch`
+/// both go by this.
+pub fn line_lead(lead: Option<LeadRange>, made: bool, put_off: bool) -> Option<LeadRange> {
+    if put_off { return .None }
+    match lead {
+        .Some(range) => .Some(range),
+        .None => if made { .None } else { .Some(LeadRange.new(0u32, 0u32)) },
+    }
+}
+
+/// The longer of two lead times; none when either is not known.
+pub fn longest_lead(a: Option<LeadRange>, b: Option<LeadRange>) -> Option<LeadRange> {
+    let .Some(x) = a else { return .None }
+    let .Some(y) = b else { return .None }
+    .Some(LeadRange.new(if x.min > y.min { x.min } else { y.min }, if x.max > y.max { x.max } else { y.max }))
 }
