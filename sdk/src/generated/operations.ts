@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1588,6 +1588,68 @@ export interface Shop {
      */
     preview(body: PreviewInput, options?: CallOptions): Promise<Preview>;
   };
+  imports: {
+    /**
+     * Takes a file of up to 50 MB, one `{"put":"products","key":"..","body":{..}}` a line, and
+     * runs each line as that resource's own `PUT`, in any order. A `stock` line, keyed
+     * `sku@location` with the body of `POST /stock`, sets `on_hand` when it differs. Lines are
+     * worked in file order; where nothing else orders a list, that is the order shown. Poll the
+     * answer's import.
+     *
+     * `POST /v1/admin/imports`. Needs the secret key.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query?: {
+      /** run every line and take it back: nothing is written. */
+      dry_run?: boolean;
+      /** hold the answer until the import ends or these seconds (1 to 20) are over. */
+      wait?: number;
+    }, options?: CallOptions): Promise<Import>;
+    /**
+     * The store's imports, newest first.
+     *
+     * `GET /v1/admin/imports`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ImportList>;
+    /**
+     * One import and its counts.
+     *
+     * `GET /v1/admin/imports/{id}`. Needs the secret key.
+     * @param id the import's ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Import>;
+    /**
+     * What each line that has run came to, by line. Kept for 30 days. A line that changes nothing
+     * is `unchanged` and records no warnings: sending a file again does not settle the earlier
+     * ones.
+     *
+     * `GET /v1/admin/imports/{id}/results`. Needs the secret key.
+     * @param id the import's ID.
+     */
+    results(id: string, query?: {
+      /** only `written`, `unchanged`, `failed`, or `warned`: written with warnings. */
+      status?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ImportResultList>;
+    /**
+     * Stops an import; what is written stays. One that has ended is answered as it is.
+     *
+     * `POST /v1/admin/imports/{id}/cancel`. Needs the secret key.
+     * @param id the import's ID.
+     */
+    cancel(id: string, options?: CallOptions): Promise<Import>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -1793,5 +1855,12 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   mail: {
     preview: {"method":"POST","path":"/v1/admin/mail_previews","body":"json"},
+  },
+  imports: {
+    create: {"method":"POST","path":"/v1/admin/imports","body":"raw","query":true,"idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/imports","query":true},
+    get: {"method":"GET","path":"/v1/admin/imports/{id}"},
+    results: {"method":"GET","path":"/v1/admin/imports/{id}/results","query":true},
+    cancel: {"method":"POST","path":"/v1/admin/imports/{id}/cancel","idempotent":true},
   },
 };
