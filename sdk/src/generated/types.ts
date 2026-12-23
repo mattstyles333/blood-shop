@@ -7,26 +7,57 @@ export type DateTime = string;
 /** A calendar day, `2026-01-31`. */
 export type IsoDate = string;
 
-/** One field that was refused. */
-export interface FieldError {
-  /**
-   * Where, for example `lines[0].answers.sphere`.
-   * @example "currency"
-   */
+/** One refused input: an item of the `fields` list in an error reply. */
+export interface ProblemField {
+  /** Path of the input, for example `lines[0].answers.width`. */
   path: string;
-  /**
-   * A stable machine-readable value, for example `required`.
-   * @example "invalid_input"
-   */
+  /** Stable machine code, for example `out_of_range`. */
   code: string;
-  /**
-   * Why, in words for a person.
-   * @example "Use an ISO 4217 code."
-   */
+  /** Plain sentence for a person. Never repeats a private answer. */
   message: string;
 }
 
-/** `application/problem+json`. */
+/** An amount with the text a shopper reads (contract section 2). */
+export interface Money {
+  /** Minor units: 1999 is 19.99 in GBP, 1999 yen in JPY. */
+  amount: number;
+  /** ISO 4217. */
+  currency: string;
+  /** The amount written for a shopper; show it as it is. */
+  display: string;
+}
+
+/** The sums of a cart, order or quote (contract sections 7 and 15). */
+export interface Totals {
+  subtotal: Money | null;
+  discount: Money | null;
+  shipping: Money | null;
+  tax: Money | null;
+  /** What the goods cost. */
+  total: Money | null;
+  /** What is left to pay; on an order, what is owed now. */
+  due: Money | null;
+}
+
+/** One line of a `price_changed` refusal: unit amounts (contract section 19). */
+export interface LinePriceChange {
+  line_id: string;
+  /** What the shopper last saw. */
+  was: Money | null;
+  now: Money | null;
+}
+
+/** The `price` member of a `price_changed` problem (contract section 19). */
+export interface PriceChange {
+  /** What the caller sent. */
+  expected_total: Money | null;
+  expected_due: Money | null;
+  totals: Totals;
+  currency: string;
+  lines: LinePriceChange[];
+}
+
+/** The one refusal object, `application/problem+json` (contract sections 2 and 19). */
 export interface Problem {
   /** The HTTP status. */
   status: number;
@@ -39,9 +70,11 @@ export interface Problem {
   /** What the caller can do about it. */
   fix: string;
   /** The refused fields; empty when the refusal is not about a field. */
-  fields: FieldError[];
+  fields: ProblemField[];
   /** Quote it when asking for help; also the `X-Request-Id` header. */
   request_id: string;
+  /** With `price_changed` only. */
+  price: PriceChange | null;
 }
 
 export type StorefrontKind = "retail" | "trade" | "both";
@@ -56,266 +89,89 @@ export interface StorefrontRef {
   kind: StorefrontKind;
 }
 
+/** The shop's logo (contract section 19, Brand). */
 export interface Logo {
-  /**
-   * An `https` address, or a path of the storefront starting with `/`.
-   * @example "https://shop.example.com/logo.svg"
-   */
   url: string;
-  /**
-   * What a screen reader says.
-   * @example "Example Shop"
-   */
   alt: string;
-  /**
-   * Pixels.
-   * @example 160
-   */
+  /** Pixels. */
   width: number;
-  /**
-   * Pixels.
-   * @example 40
-   */
+  /** Pixels. */
   height: number;
 }
 
-/** A font the device has, or a WOFF2 of the storefront's own. */
+/** A WOFF2 of the shop's own, or a font the device has (contract section 19, Brand). */
 export interface Font {
-  /**
-   * CSS family names.
-   * @example "Inter, system-ui"
-   */
   family: string;
-  /**
-   * A `.woff2` on one of the storefront's `urls`.
-   * @example "https://shop.example.com/inter.woff2"
-   */
   url: string | null;
 }
 
-/** A font the device has, or a WOFF2 of the storefront's own. */
+/** A WOFF2 of the shop's own, or a font the device has (contract section 19, Brand). */
 export interface FontInput {
-  /**
-   * CSS family names.
-   * @example "Inter, system-ui"
-   */
   family: string;
-  /**
-   * A `.woff2` on one of the storefront's `urls`.
-   * @example "https://shop.example.com/inter.woff2"
-   */
   url?: string | null;
 }
 
-export type CaseHead = "none" | "uppercase";
+/** How headings are cased (contract section 19, Brand). */
+export type HeadCase = "none" | "uppercase";
 
-/**
- * The look of the pages. The names are the CSS variables; what is left out takes the page's
- * default. Colours are `#rgb` or `#rrggbb`.
- */
+/** How the pages look; the field names are the CSS variables (contract section 19, Brand). */
 export interface Brand {
   logo: Logo | null;
-  /**
-   * Links and buttons.
-   * @example "#0f5c63"
-   */
-  accent: string | null;
-  /**
-   * Text on the accent colour.
-   * @example "#ffffff"
-   */
-  on_accent: string | null;
-  /**
-   * Text.
-   * @example "#1c2430"
-   */
-  ink: string | null;
-  /**
-   * Quieter text.
-   * @example "#535c6b"
-   */
-  muted: string | null;
-  /**
-   * The page.
-   * @example "#ffffff"
-   */
-  paper: string | null;
-  /**
-   * Panels on the page.
-   * @example "#f4f2ee"
-   */
-  wash: string | null;
-  /**
-   * Dividing lines.
-   * @example "#d5d1c9"
-   */
-  line: string | null;
-  /**
-   * Edges of fields.
-   * @example "#767d89"
-   */
-  edge: string | null;
-  /**
-   * The header.
-   * @example "#ffffff"
-   */
-  head_bg: string | null;
-  /**
-   * Text of the header.
-   * @example "#1c2430"
-   */
-  head_ink: string | null;
-  /**
-   * Corner radius.
-   * @example 4
-   */
-  radius_px: number | null;
-  font: Font | null;
-  font_head: Font | null;
-  /**
-   * CSS weight of headings.
-   * @example 700
-   */
-  weight_head: number | null;
-  case_head: CaseHead | null;
+  /** A CSS colour, as each colour here. */
+  accent: string;
+  on_accent: string;
+  ink: string;
+  muted: string;
+  paper: string;
+  wash: string;
+  line: string;
+  edge: string;
+  head_bg: string;
+  head_ink: string;
+  radius_px: number;
+  font: Font;
+  font_head: Font;
+  weight_head: number;
+  case_head: HeadCase;
 }
 
-/**
- * The look of the pages. The names are the CSS variables; what is left out takes the page's
- * default. Colours are `#rgb` or `#rrggbb`.
- */
-export interface BrandInput {
-  logo?: Logo | null;
-  /**
-   * Links and buttons.
-   * @example "#0f5c63"
-   */
-  accent?: string | null;
-  /**
-   * Text on the accent colour.
-   * @example "#ffffff"
-   */
-  on_accent?: string | null;
-  /**
-   * Text.
-   * @example "#1c2430"
-   */
-  ink?: string | null;
-  /**
-   * Quieter text.
-   * @example "#535c6b"
-   */
-  muted?: string | null;
-  /**
-   * The page.
-   * @example "#ffffff"
-   */
-  paper?: string | null;
-  /**
-   * Panels on the page.
-   * @example "#f4f2ee"
-   */
-  wash?: string | null;
-  /**
-   * Dividing lines.
-   * @example "#d5d1c9"
-   */
-  line?: string | null;
-  /**
-   * Edges of fields.
-   * @example "#767d89"
-   */
-  edge?: string | null;
-  /**
-   * The header.
-   * @example "#ffffff"
-   */
-  head_bg?: string | null;
-  /**
-   * Text of the header.
-   * @example "#1c2430"
-   */
-  head_ink?: string | null;
-  /**
-   * Corner radius.
-   * @example 4
-   */
-  radius_px?: number | null;
-  font?: FontInput | null;
-  font_head?: FontInput | null;
-  /**
-   * CSS weight of headings.
-   * @example 700
-   */
-  weight_head?: number | null;
-  case_head?: CaseHead | null;
-}
-
-/** How to reach the store. */
+/** How to reach the store (contract section 19, Store). */
 export interface Contact {
   /**
    * Where shoppers write.
    * Format: email.
-   * @example "hello@example.com"
    */
   email: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone: string | null;
-  /**
-   * Opening hours, as text.
-   * @example "Monday to Friday, 9 to 5"
-   */
+  /** When someone answers, as it should be shown. */
   hours: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** Postal address as one line. */
   address: string | null;
 }
 
-/** How to reach the store. */
+/** How to reach the store (contract section 19, Store). */
 export interface ContactInput {
   /**
    * Where shoppers write.
    * Format: email.
-   * @example "hello@example.com"
    */
   email?: string | null;
-  /**
-   * As it should be shown.
-   * @example "+44 20 7946 0000"
-   */
+  /** As it should be shown. */
   phone?: string | null;
-  /**
-   * Opening hours, as text.
-   * @example "Monday to Friday, 9 to 5"
-   */
+  /** When someone answers, as it should be shown. */
   hours?: string | null;
-  /**
-   * Postal address as one line.
-   * @example "1 Example Street, London"
-   */
+  /** Postal address as one line. */
   address?: string | null;
 }
 
+/** Which policy (contract section 19, Store). */
 export type PolicyCode = "returns" | "delivery" | "privacy" | "terms" | "other";
 
-/** A link to one of the store's policy pages. */
+/** A link to one of the shop's policies (contract section 19, Store). */
 export interface Policy {
-  /** Which policy it is. */
   code: PolicyCode;
-  /**
-   * Text of the link.
-   * @example "Returns"
-   */
   title: string;
-  /**
-   * An `https` address, or a path of the storefront starting with `/`.
-   * @example "/pages/returns"
-   */
   url: string;
 }
 
@@ -430,11 +286,20 @@ export interface Store {
    * @example "Europe/London"
    */
   timezone: string;
-  /** The look of the pages. */
+  /**
+   * The look of the pages, every value filled in.
+   * @example {"accent":"#0f5c63","on_accent":"#ffffff","ink":"#1c2430","muted":"#535c6b","paper":"#ffffff","wash":"#f4f2ee","line":"#d5d1c9","edge":"#767d89","head_bg":"#ffffff","head_ink":"#1c2430","radius_px":4,"font":{"family":"Inter, system-ui"},"font_head":{"family":"Inter, system-ui"},"weight_head":700,"case_head":"none"}
+   */
   brand: Brand;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact: Contact;
-  /** Links to terms, returns, privacy and the like. */
+  /**
+   * Links to terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies: Policy[];
   /** The storefront's open markets, in its order. */
   markets: StoreMarket[];
@@ -460,12 +325,164 @@ export type StorefrontStatus = "active" | "disabled";
 
 export type SignUp = "open" | "invite_only";
 
+/**
+ * The look of the pages. The names are the CSS variables; what is left out takes the page's
+ * default. Colours are `#rgb` or `#rrggbb`.
+ */
+export interface BrandSettings {
+  /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
+  logo: Logo | null;
+  /**
+   * Links and buttons.
+   * @example "#0f5c63"
+   */
+  accent: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#ffffff"
+   */
+  on_accent: string | null;
+  /**
+   * Text.
+   * @example "#1c2430"
+   */
+  ink: string | null;
+  /**
+   * Quieter text.
+   * @example "#535c6b"
+   */
+  muted: string | null;
+  /**
+   * The page.
+   * @example "#ffffff"
+   */
+  paper: string | null;
+  /**
+   * Panels on the page.
+   * @example "#f4f2ee"
+   */
+  wash: string | null;
+  /**
+   * Dividing lines.
+   * @example "#d5d1c9"
+   */
+  line: string | null;
+  /**
+   * Edges of fields.
+   * @example "#767d89"
+   */
+  edge: string | null;
+  /**
+   * The header.
+   * @example "#ffffff"
+   */
+  head_bg: string | null;
+  /**
+   * Text of the header.
+   * @example "#1c2430"
+   */
+  head_ink: string | null;
+  /**
+   * Corner radius.
+   * @example 4
+   */
+  radius_px: number | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font: Font | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font_head: Font | null;
+  /**
+   * CSS weight of headings.
+   * @example 700
+   */
+  weight_head: number | null;
+  case_head: HeadCase | null;
+}
+
+/**
+ * The look of the pages. The names are the CSS variables; what is left out takes the page's
+ * default. Colours are `#rgb` or `#rrggbb`.
+ */
+export interface BrandSettingsInput {
+  /** @example {"url":"https://shop.example.com/logo.svg","alt":"Example Shop","width":160,"height":40} */
+  logo?: Logo | null;
+  /**
+   * Links and buttons.
+   * @example "#0f5c63"
+   */
+  accent?: string | null;
+  /**
+   * Text on the accent colour.
+   * @example "#ffffff"
+   */
+  on_accent?: string | null;
+  /**
+   * Text.
+   * @example "#1c2430"
+   */
+  ink?: string | null;
+  /**
+   * Quieter text.
+   * @example "#535c6b"
+   */
+  muted?: string | null;
+  /**
+   * The page.
+   * @example "#ffffff"
+   */
+  paper?: string | null;
+  /**
+   * Panels on the page.
+   * @example "#f4f2ee"
+   */
+  wash?: string | null;
+  /**
+   * Dividing lines.
+   * @example "#d5d1c9"
+   */
+  line?: string | null;
+  /**
+   * Edges of fields.
+   * @example "#767d89"
+   */
+  edge?: string | null;
+  /**
+   * The header.
+   * @example "#ffffff"
+   */
+  head_bg?: string | null;
+  /**
+   * Text of the header.
+   * @example "#1c2430"
+   */
+  head_ink?: string | null;
+  /**
+   * Corner radius.
+   * @example 4
+   */
+  radius_px?: number | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font?: FontInput | null;
+  /** @example {"family":"Inter, system-ui","url":"https://shop.example.com/inter.woff2"} */
+  font_head?: FontInput | null;
+  /**
+   * CSS weight of headings.
+   * @example 700
+   */
+  weight_head?: number | null;
+  case_head?: HeadCase | null;
+}
+
 /** What a storefront says differently from the store's settings, field by field. */
 export interface StorefrontSettings {
+  /** @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"} */
   contact: Contact | null;
-  /** Replaces the store's links when not empty. */
+  /**
+   * Replaces the store's links when not empty.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies: Policy[];
-  brand: Brand | null;
+  brand: BrandSettings | null;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}
@@ -475,10 +492,14 @@ export interface StorefrontSettings {
 
 /** What a storefront says differently from the store's settings, field by field. */
 export interface StorefrontSettingsInput {
+  /** @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"} */
   contact?: ContactInput | null;
-  /** Replaces the store's links when not empty. */
+  /**
+   * Replaces the store's links when not empty.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies?: Policy[];
-  brand?: BrandInput | null;
+  brand?: BrandSettingsInput | null;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}
@@ -527,8 +548,9 @@ export interface Storefront {
   /**
    * What the pages do otherwise than asked, such as a store-wide web font that is not on this
    * storefront's `urls`.
+   * @example [{"path":"settings.brand.font","code":"font_fallback","message":"The pages use the device font of that family."}]
    */
-  warnings: FieldError[];
+  warnings: ProblemField[];
 }
 
 export interface PageInfo {
@@ -735,12 +757,18 @@ export interface Settings {
    * @example "Europe/London"
    */
   timezone: string;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact: Contact;
-  /** Links to terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies: Policy[];
-  /** The look of the pages. */
-  brand: Brand;
+  /** The look as it was set; what is left out takes its default in `store.get`. */
+  brand: BrandSettings;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}
@@ -760,17 +788,188 @@ export interface SettingsInput {
    * @example "Europe/London"
    */
   timezone?: string | null;
-  /** How to reach the store. */
+  /**
+   * How to reach the store.
+   * @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"}
+   */
   contact?: ContactInput;
-  /** Links to terms, returns, privacy and the like. */
+  /**
+   * Terms, returns, privacy and the like.
+   * @example [{"code":"returns","title":"Returns","url":"/pages/returns"}]
+   */
   policies?: Policy[];
   /** The look of the pages. */
-  brand?: BrandInput | null;
+  brand?: BrandSettingsInput | null;
   /**
    * Free-form checkout switches.
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
+}
+
+/** Something that happened. `data` holds IDs and statuses only. */
+export interface Event {
+  /**
+   * The event's own number; a webhook body carries the same one.
+   * @example 41
+   */
+  id: number;
+  /**
+   * Its place in the log. Page and resume by this.
+   * @example 57
+   */
+  seq: number;
+  /**
+   * For example `market.updated`.
+   * @example "market.updated"
+   */
+  kind: string;
+  /**
+   * What it is about.
+   * @example "market"
+   */
+  subject_type: string;
+  /**
+   * The ID of what it is about.
+   * @example "uk"
+   */
+  subject_id: string;
+  /**
+   * IDs and statuses.
+   * @example {}
+   */
+  data: JsonValue;
+  /**
+   * When it was recorded.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface EventList {
+  data: Event[];
+  page: PageInfo;
+}
+
+export type WebhookStatus = "active" | "disabled";
+
+/** A webhook endpoint. */
+export interface Webhook {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** A disabled endpoint is sent nothing; what is waiting stays until it is enabled. */
+  status: WebhookStatus;
+}
+
+export interface WebhookList {
+  data: Webhook[];
+  page: PageInfo;
+}
+
+/** A webhook endpoint and how it is doing. */
+export interface WebhookDetail {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * The first of the unanswered sends it is in now; `null` while it answers.
+   * Format: date-time.
+   * @example "2026-01-31T09:30:00Z"
+   */
+  failing_since: string | null;
+  /**
+   * The status it last answered with; `null` when nothing answered or nothing was sent.
+   * @example 500
+   */
+  last_response_code: number | null;
+  /**
+   * Deliveries still to be sent.
+   * @example 3
+   */
+  waiting: number;
+  /**
+   * Deliveries given up in the last 30 days.
+   * @example 0
+   */
+  failed: number;
+  /**
+   * Of those, how many were given up because they waited three days, not after six attempts.
+   * Catch up on them through `GET /v1/admin/events`.
+   * @example 0
+   */
+  expired: number;
+}
+
+/** The body of `PUT /v1/admin/webhooks/{id}`. */
+export interface WebhookInput {
+  /**
+   * An `https` address on a public host, port 443.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types to send; empty means all.
+   * @example ["market.updated"]
+   */
+  types?: string[];
+  /** Whether it is sent anything. */
+  status?: WebhookStatus;
+  /** Make a new signing secret; what waits is signed with it. */
+  rotate_secret?: boolean;
+}
+
+/** The answer of `PUT`: the endpoint and the secret that signs its deliveries. */
+export interface WebhookWithSecret {
+  /**
+   * The endpoint's ID.
+   * @example "whk_orders_sync"
+   */
+  id: string;
+  /**
+   * Where deliveries are sent.
+   * @example "https://example.com/hooks/shop"
+   */
+  url: string;
+  /**
+   * The event types it receives; empty means all.
+   * @example ["market.updated"]
+   */
+  types: string[];
+  /** Whether it is sent anything. */
+  status: WebhookStatus;
+  /**
+   * Checks `Bloodshop-Signature`. Made when the endpoint is created; `rotate_secret` replaces it.
+   * @example "whsec_0123456789abcdef"
+   */
+  secret: string;
 }
 
 /** Where a text stands. */

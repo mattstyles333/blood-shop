@@ -1,0 +1,215 @@
+/// Pricing checked answers.
+///
+/// `unit` is the product's base price plus the `unit` parts, plus the `side` parts times the
+/// number of sides (2 unless the sides step says 1). `line_charge` is the sum of the `line` parts.
+/// `line_total` is `unit` times quantity plus `line_charge`. All three are `null` as soon as any
+/// part is not known: hidden, on request, a missing combination or no base price.
+namespace engine.configure
+
+priv fn summary_of(step: Step, answer: Answer) -> Option<engine.SummaryRow> {
+    let value: str = ""
+    let deferred: bool = false
+    match answer {
+        .Absent => return .None,
+        .Pending => return .None,
+        .Deferred => deferred = true,
+        .Attached => value = "File attached",
+        .Written(text) => value = text.clone(),
+        .Picked(picked) => {
+            let labels: Vec<str> = []
+            for option in step.options {
+                if holds(picked, option.id) { labels.push(option.label.clone()) }
+            }
+            value = std.text.join(labels, ", ")
+        },
+        .Filled(values) => {
+            let parts: Vec<str> = []
+            for field in step.fields {
+                let .Some(x) = values.get_view(field.id) else { continue }
+                let text: str = match x {
+                    .Number(n) => decimal_text(n),
+                    .Text(t) => {
+                        let shown: str = t.clone()
+                        for o in field.options {
+                            if o.id == t { shown = o.label.clone() }
+                        }
+                        shown
+                    },
+                }
+                parts.push("${field.label}: $text")
+            }
+            value = std.text.join(parts, "; ")
+        },
+    }
+    .Some(engine.SummaryRow {
+        step: step.id.clone(),
+        label: step.label.clone(),
+        value: if step.private || deferred || value.is_empty() { .None } else { .Some(value) },
+        private: step.private,
+        deferred: deferred,
+    })
+}
+
+/// `unit`, `line_charge` and `line_total`, or `.None` on overflow.
+priv fn totals(s: Sum, base: i64, sides: i64, quantity: i64) -> Option<(i64, i64, i64)> {
+    try {
+        let per_side: i64 = s.side.checked_mul(sides)?
+        let unit: i64 = base.checked_add(s.unit)?.checked_add(per_side)?
+        let total: i64 = unit.checked_mul(quantity)?.checked_add(s.line)?
+        .Some((unit, s.line, total))
+    } catch {
+        std.Overflow { .. } => .None,
+    }
+}
+
+/// The answer to limits that do not fit the document: nothing can be bought.
+priv fn refused(faults: Vec<engine.ProblemField>) -> engine.Configuration {
+    let problems: Vec<engine.Next> = []
+    for fault in faults {
+        problems.push(engine.Next {
+            code: "invalid_limits",
+            message: fault.message.clone(),
+            field: .Some(fault.path.clone()),
+            line_id: .None,
+            operation: "products.configure",
+        })
+    }
+    engine.Configuration {
+        complete: false, valid: false, status: .Unavailable, visible_steps: [], problems: problems,
+        summary: [], price_lines: [], unit: .None, line_charge: .None, line_total: .None,
+        lead_days: .None,
+    }
+}
+
+/// Checks one set of answers and prices them. A price table whose key steps are all answered adds a
+/// line or makes the status `unavailable`, `needs_confirmation`, `on_request` or `sign_in`; limits
+/// that [[check_limits]] faults make it `unavailable` with an `invalid_limits` problem for each.
+///
+/// Never fails and never traps: whatever is wrong is
+/// in `problems`, an amount too large to hold included (`amount_too_large`).
+///
+/// `status` is the first that applies of `unavailable`, `sign_in`, `needs_confirmation`,
+/// `on_request` and `priced`. When any price used is hidden every amount is `null`, whatever the
+/// status. A configuration can be bought as it stands only when `complete`, `valid` and `priced`.
+pub fn configure(
+    doc: Doc, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
+    answers: std.json.Value,
+) -> engine.Configuration {
+    let faults: Vec<engine.ProblemField> = check_limits(doc, limits)
+    if !faults.is_empty() { return refused(faults) }
+    let checked: Checked = check(doc, limits, facts, prices, answers)
+    let s: Sum = Sum {
+        lines: [], unit: 0, side: 0, line: 0, hidden: false, on_request: false,
+        needs_confirmation: false, unavailable: false, overflow: false, lead: .None, problems: [],
+    }
+    let base: Option<i64> = match facts.base {
+        .Some(price) => match price {
+            .Amount(n) => if n < 0 {
+                s.unavailable = true
+                trouble(mut s, "invalid_price", "A price is below zero.", "answers")
+                .None
+            } else {
+                .Some(n)
+            },
+            .OnRequest => {
+                s.on_request = true
+                .None
+            },
+            .Hidden => {
+                s.hidden = true
+                .None
+            },
+        },
+        .None => {
+            s.unavailable = true
+            trouble(mut s, "unpriced", "This product has no price.", "variant")
+            .None
+        },
+    }
+    if facts.quantity == 0 {
+        s.unavailable = true
+        trouble(mut s, "out_of_range", "Quantity must be at least 1.", "quantity")
+    }
+
+    let summary: Vec<engine.SummaryRow> = []
+    for step in doc.steps {
+        price_step(mut s, step, checked, facts, prices)
+        if checked.known.answers.get_view(step.id) is .Some(state) {
+            // Hidden until a value arrives, or answered only because it is not there yet: the
+            // second counts even when free, since other conditions read the answer.
+            let open: bool = match state {
+                // Waiting for one that is needed is [[Checked]]'s `awaiting_needed`.
+                .Pending => false,
+                .Absent => false,
+                _ => awaits(step.when, checked.known, facts),
+            }
+            if open {
+                wait_for_staff(mut s, "answers.${step.id}")
+            }
+        }
+        if checked.known.answers.get_view(step.id) is .Some(answer) {
+            if summary_of(step, answer) is .Some(row) { summary.push(move row) }
+        }
+    }
+    for id in checked.awaiting_needed { wait_for_staff(mut s, "answers.$id") }
+    for table in doc.tables { price_table(mut s, doc, table, checked, facts, prices) }
+    price_fees(mut s, doc, checked, facts, prices)
+
+    let (left, right) = sides_in_job(doc, checked.known)
+    let sides: i64 = if left && right { 2 } else { 1 }
+    let known: Option<(i64, i64, i64)> = match base {
+        .Some(b) => if s.hidden || s.on_request || s.needs_confirmation || s.unavailable || s.overflow {
+            .None
+        } else {
+            let all: Option<(i64, i64, i64)> = totals(s, b, sides, facts.quantity.to_i64())
+            if all.is_none() { s.overflow = true }
+            all
+        },
+        .None => .None,
+    }
+    if s.overflow {
+        s.unavailable = true
+        trouble(mut s, "amount_too_large", "The price is too large to work out.", "quantity")
+    }
+    if s.hidden {
+        for row in mut s.lines { row.amount = .None }
+    }
+
+    let status: engine.ConfigurationStatus = if s.unavailable {
+        .Unavailable
+    } else if s.hidden {
+        .SignIn
+    } else if s.needs_confirmation {
+        .NeedsConfirmation
+    } else if s.on_request {
+        .OnRequest
+    } else {
+        .Priced
+    }
+    let problems: Vec<engine.Next> = []
+    for p in checked.problems { problems.push(p.clone()) }
+    for p in s.problems { problems.push(p.clone()) }
+    let (unit, line_charge, line_total) = match known {
+        .Some(all) => (
+            Option.Some(engine.Money.new(all.0, facts.currency)),
+            Option.Some(engine.Money.new(all.1, facts.currency)),
+            Option.Some(engine.Money.new(all.2, facts.currency)),
+        ),
+        .None => (Option<engine.Money>.None, Option<engine.Money>.None, Option<engine.Money>.None),
+    }
+    let visible: Vec<str> = []
+    for id in checked.visible { visible.push(id.clone()) }
+    engine.Configuration {
+        complete: checked.complete,
+        valid: checked.valid,
+        status: status,
+        visible_steps: visible,
+        problems: problems,
+        summary: summary,
+        price_lines: s.lines.clone(),
+        unit: unit,
+        line_charge: line_charge,
+        line_total: line_total,
+        lead_days: s.lead,
+    }
+}

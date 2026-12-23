@@ -3,8 +3,8 @@ namespace store
 
 /// What is refused in a storefront. `store_look` is the store's brand, which the storefront's lies
 /// over. Whether its markets exist is checked against the database.
-pub fn storefront_faults(code: str, input: StorefrontInput, store_look: Brand) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn storefront_faults(code: str, input: StorefrontInput, store_look: BrandSettings) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if !code_text(code) { faults.push(kit.field_error("code", "invalid", "Use up to 32 of a-z, 0-9, - and _.")) }
     if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the storefront a name.")) }
     let origins: Vec<str> = []
@@ -31,7 +31,7 @@ pub fn storefront_faults(code: str, input: StorefrontInput, store_look: Brand) -
     if input.default_market is .Some(chosen) {
         if !listed.contains(chosen) { faults.push(kit.field_error("default_market", "invalid", "Use one of `markets`.")) }
     }
-    let own: Brand = input.settings.brand.clone() ?? Brand {}
+    let own: BrandSettings = input.settings.brand.clone() ?? BrandSettings {}
     let look = brand_over(store_look, own)
     // A font the storefront only inherits is never refused: the pages fall back (`font_warnings`).
     look.font = own.font.clone()
@@ -42,10 +42,10 @@ pub fn storefront_faults(code: str, input: StorefrontInput, store_look: Brand) -
 }
 
 /// What is refused in the store's settings. `origins` are those of its storefronts.
-pub fn section19_faults(input: SettingsInput, origins: Vec<str>) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn section19_faults(input: SettingsInput, origins: Vec<str>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the store a name.")) }
-    for fault in brand_faults("brand", input.brand.clone() ?? Brand {}, origins) { faults.push(fault.clone()) }
+    for fault in brand_faults("brand", input.brand.clone() ?? BrandSettings {}, origins) { faults.push(fault.clone()) }
     for fault in policy_faults("policies", input.policies) { faults.push(fault.clone()) }
     faults
 }
@@ -118,7 +118,7 @@ pub fn lost(before: Vec<str>, after: Vec<str>) -> Vec<str> {
 }
 
 /// Whether a font's file can be loaded on these `urls`. A font without a file always can.
-priv fn loads(font: Font, urls: Vec<str>) -> bool {
+priv fn loads(font: cart.types.Font, urls: Vec<str>) -> bool {
     let .Some(url) = font.url else { return true }
     match origin_of(url) {
         .Some(origin) => urls.contains(origin),
@@ -126,25 +126,25 @@ priv fn loads(font: Font, urls: Vec<str>) -> bool {
     }
 }
 
-priv fn fitted_font(font: Option<Font>, urls: Vec<str>) -> Option<Font> {
+priv fn fitted_font(font: Option<cart.types.Font>, urls: Vec<str>) -> Option<cart.types.Font> {
     let .Some(chosen) = font else { return .None }
-    if loads(chosen, urls) { .Some(chosen.clone()) } else { .Some(Font { family: chosen.family.clone() }) }
+    if loads(chosen, urls) { .Some(chosen.clone()) } else { .Some(cart.types.Font { family: chosen.family.clone() }) }
 }
 
 /// `look` as pages on `urls` can show it: a font file of another origin is left out, so the device
 /// font of that family is used.
-pub fn fitted(look: Brand, urls: Vec<str>) -> Brand {
-    let out: Brand = look.clone()
+pub fn fitted(look: BrandSettings, urls: Vec<str>) -> BrandSettings {
+    let out: BrandSettings = look.clone()
     out.font = fitted_font(look.font, urls)
     out.font_head = fitted_font(look.font_head, urls)
     out
 }
 
 /// What a storefront is told about the store's fonts that its pages cannot load.
-pub fn font_warnings(front: Storefront, store_look: Brand) -> Vec<kit.FieldError> {
-    let own: Brand = front.settings.brand.clone() ?? Brand {}
-    let out: Vec<kit.FieldError> = []
-    let fonts: Vec<(str, Option<Font>, Option<Font>)> = [("font", own.font.clone(), store_look.font.clone()), ("font_head", own.font_head.clone(), store_look.font_head.clone())]
+pub fn font_warnings(front: Storefront, store_look: BrandSettings) -> Vec<engine.ProblemField> {
+    let own: BrandSettings = front.settings.brand.clone() ?? BrandSettings {}
+    let out: Vec<engine.ProblemField> = []
+    let fonts: Vec<(str, Option<cart.types.Font>, Option<cart.types.Font>)> = [("font", own.font.clone(), store_look.font.clone()), ("font_head", own.font_head.clone(), store_look.font_head.clone())]
     for (name, mine, inherited) in fonts {
         if mine is .Some(_) { continue }
         let .Some(font) = inherited else { continue }
@@ -156,8 +156,8 @@ pub fn font_warnings(front: Storefront, store_look: Brand) -> Vec<kit.FieldError
 }
 
 /// What the store's brand would break on a storefront that lays its own colours over it.
-pub fn override_faults(look: Brand, fronts: Vec<Storefront>) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn override_faults(look: BrandSettings, fronts: Vec<Storefront>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     for front in fronts {
         let .Some(own) = front.settings.brand else { continue }
         let both = brand_over(look, own)

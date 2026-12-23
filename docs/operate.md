@@ -190,19 +190,24 @@ The server:
 | Variable | Default | Meaning |
 |---|---|---|
 | `TOKEN_SECRET` | made on first start | signs cart, order and quote tokens; 32 characters or more, or the server does not start |
-| `WORKERS` | `8` | request threads, each with up to 2 database connections |
+| `WORKERS` | `8` | request threads, each with up to 2 database connections; the job threads and webhook senders add up to 6 threads of the same |
 | `STATEMENT_TIMEOUT_MS` | `10000` | longest database statement |
 | `LOCK_TIMEOUT_MS` | `3000` | longest wait for a lock |
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
-| `WEBHOOKS_ENABLED` | `false` | send webhooks |
+| `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | allow real payment providers |
 
-`PUBLIC_URL`, `WEBHOOKS_ENABLED` and `PAYMENTS_LIVE` are passed on, but the server does not read
-them yet: it has no webhooks or live payments.
+A webhook delivery that has waited three days is given up (`failed`); `GET
+/v1/admin/webhooks/{id}` counts these as `expired`. The events themselves stay: the receiver
+reads what it missed from `GET /v1/admin/events`. After repairing a receiver, `PUT` its endpoint
+again to send at once.
+
+`PUBLIC_URL` and `PAYMENTS_LIVE` are passed on, but the server does not read them yet: it has no
+live payments.
 
 Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
-`MIGRATIONS_DIR`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
+`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
 password is made once and is not a setting.
 
 ## What you still do yourself
@@ -210,3 +215,5 @@ password is made once and is not a setting.
 - Copy backups and the secrets off the machine.
 - Watch that the services are healthy and the disk is not full.
 - Update the base images (their digests are pinned in `deploy/`) and the machine.
+
+`configure::cheapest`, release build on the dev host (2026-12-22): 0.6 ms on the largest frame shop seed document (23.7 KB) and 0.1 ms on the largest example (`prescription-eyewear.json`). The largest seed document of all, FSD surfaced single vision (41 KB), takes 35-39 ms.

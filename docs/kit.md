@@ -144,8 +144,8 @@ server: a test that touches a database, network or clock is never cached.
 ```blood
 namespace note
 
-pub fn note_faults(input: NoteInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn note_faults(input: NoteInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     if input.text.len() == 0u64 { faults.push(kit.field_error("text", "required", "Write something.")) }
     faults
 }
@@ -189,7 +189,7 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.Ctx.currency()` | `Option<str>`: none until `need_market` or `need_currency` | |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, storefront, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
-| `kit.adopt_store(id)` | keyless operations only: the store of the row they found | 404 |
+| `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
   same.
@@ -401,6 +401,138 @@ answers 503. So a wrapped handler, and every `kit.tx` body, **must not do anythi
 does not undo**: no outside calls, mail, files or counters in memory. Such work goes between two
 `kit.tx` calls. Every `sql.Error` must reach `kit.db_error`, or there is no retry.
 
+## Background jobs
+
+Beside the request workers each server runs one thread for jobs that only use the database
+(`events.Lane.Database`: numbering, expiry, purges) and one for jobs that call somebody
+(`events.Lane.Calls`: payment reads, refunds, mail), so a slow provider holds up only other
+calls. **A job is a lane, a name, how often, and a function that claims a batch, works on it and
+returns how many rows it did.** It is one line in `run_jobs` (`src/events/jobs.blood`):
+
+```blood
+    every(mut s, Lane.Database, "send_reminders", 60u64, server, { => ready() }, { => try send_reminders() })
+```
+
+The function is called again while it returns more than 0, for at most 5 s, then the lane's other
+jobs have their turn. An `Err` is logged with the job's name and tried at the next interval. A job
+that emits events takes one transaction per row:
+
+```blood
+namespace events
+
+@derive(sql.Row)
+priv struct DueReminder {
+    store_id: str,
+    id: str,
+    attempt: i64,
+}
+
+/// Does one reminder that is due. A row that fails waits and is tried again, five times in all.
+pub fn send_reminders() -> u64 needs { sql.Db, sql.pg.Pg, std.sys.Stdio } fails { sql.Error } {
+    // Claiming commits by itself: the attempt counts even if what follows kills the process.
+    let due = sql"with due as materialized (
+            select store_id, id from reminder where status = 'pending' and next_at <= now()
+            order by next_at limit 1 for no key update skip locked)
+        update reminder r set attempt = r.attempt + 1, next_at = now() + make_interval(mins => 5 * (r.attempt + 1))
+        from due where r.store_id = due.store_id and r.id = due.id
+        returning r.store_id, r.id, r.attempt::bigint as attempt".query_opt<DueReminder>()?
+    let .Some(row) = due else { return 0u64 }
+    if row.attempt > 5i64 {
+        let _ = sql"update reminder set status = 'failed' where store_id = ${row.store_id} and id = ${row.id}".exec()?
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"reminder_failed\",\"id\":\"${row.id}\"}")
+    } else if (try finish_reminder(row)) is .Err(e) {
+        // Left pending with a later next_at; the next call takes the next row.
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"reminder\",\"id\":\"${row.id}\",\"error\":\"$e\"}")
+    }
+    1u64
+}
+
+priv fn finish_reminder(row: DueReminder) needs { sql.Db } fails { sql.Error } {
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    provide { sql.InTx(tx) } {
+        let _ = sql"update reminder set status = 'sent' where store_id = ${row.store_id} and id = ${row.id}".exec()?
+        provide { kit.Request(kit.Caller { store_id: .Some(row.store_id.clone()) }, kit.Held {}, "") } {
+            kit.emit("reminder.sent", "reminder", row.id, kit.empty_object())?
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+}
+```
+
+The rules:
+
+- **Two servers run every job.** Claim with `for no key update skip locked` (never `for update`,
+  except to delete).
+- **One row, one transaction.** A batch in one transaction is rolled back by its worst row, and
+  that row is claimed again at every turn. Count the attempt, or move `next_at` on, before the work.
+- **A call outside is claimed, made and recorded** in three steps with no transaction open during
+  the call: a lease (`leased_until`) or a later `next_at` in a statement that commits, the call,
+  then the result.
+- **One outside call per claim.** The runner looks for SIGTERM between calls of your function, not
+  inside it, and the server has 30 s to stop.
+- **Never panic on a row.** A panic stops the server, and the row is there again at the next
+  start. Mark it failed past the last attempt, log its ID, and return 1 so that the rest go on.
+- A job has no caller: its query takes rows of every store, and everything after works by the
+  `store_id` of the row. `kit.emit` needs the caller's store, hence the `provide` above.
+- Outside calls only to hosts the egress proxy lists (`EGRESS_HOSTS`).
+
+## Webhooks
+
+`kit.emit` queues the deliveries in the statement that writes the event; a domain does nothing.
+It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they carry
+`bloodshop.webhooks = on`), so a command line tool that writes queues none.
+
+| Setting | Default | |
+|---|---|---|
+| `WEBHOOKS_ENABLED` | `false` | queue and send |
+| `WEBHOOK_PROXY` | empty | for example `http://egress:3128`: sent as `$WEBHOOK_PROXY/<host><path>` |
+| `WEBHOOKS_ALLOW_PRIVATE` | `false` | development only: `http`, any port and private addresses; no proxy |
+
+Each server has four senders, each on its own thread and connections, and one send in flight per
+endpoint, so a slow receiver holds up only its own queue (while at most three are slow at once on
+a server). After an unanswered send the whole endpoint is left alone for 1, 5, 30, 120, then 720
+minutes; a delivery counts an attempt when a sender takes it to send, also one given back unsent
+at shutdown, and is `failed` after six. A delivery still waiting after three days is `failed` too
+(within ten minutes if it was never sent; one being retried, at its next failure or within about
+four days), so a dead endpoint's queue does not grow without limit.
+
+What a receiver is told:
+
+- A delivery is a `POST` of `{"id","type","created_at","subject":{"type","id"},"data"}`. A 2xx
+  answer within 10 s delivers; anything else, a redirect included, is retried.
+- **At least once, in no order.** Drop an `id` you have already handled, and read the resource
+  again rather than trust the order of arrival.
+- A body has no `seq`: an event may not have its number yet when it is sent.
+- **Check the signature** `Bloodshop-Signature: t=<unix seconds>,v1=<hex>`: the HMAC-SHA256 of
+  `<t>.<raw body>`, the bytes as received and not re-encoded, keyed with the whole `whsec_…`
+  string. Compare in constant time and refuse a `t` more than 5 minutes old.
+- `PUT` with `rotate_secret: true` makes a new secret and returns it; what is queued is signed
+  with the new one. Every such call makes another.
+- A changed address applies to what is already queued.
+- **Nothing is queued for an endpoint while it is disabled**, so what happens then is never sent;
+  what was queued before waits, for three days at most, and is sent when it is enabled.
+- Every `PUT`, an unchanged one too, ends the backoff: send one when a receiver is repaired.
+- With `WEBHOOKS_ENABLED` turned off nothing is queued or sent; what was queued waits and is sent
+  when it is on again, unless it is three days old by then. What happened in between is never
+  queued.
+- **To catch up**, keep the highest `seq` you have read from `GET /v1/admin/events` (not from
+  webhooks) and page `?after=<that>`, dropping the `id`s already handled: the log has every
+  event, whatever webhooks did.
+- `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait,
+  failed and, of those, `expired` by age. Finished deliveries are dropped after 30 days.
+- `DELETE` removes the queue in batches. If it does not finish, send it again.
+
+**Through the proxy** a host that is not in `EGRESS_HOSTS` is answered 403, and counts as a failed
+send. The server cannot resolve outside names there, so the guards against reaching something
+private are `EGRESS_HOSTS` and the proxy's certificate check; the server's own refusal covers
+literal addresses and inside-looking names. Without a proxy the HTTP client refuses a private
+address as it dials.
+
 ## Refusing
 
 - `fail kit.refuse("not_found", "No note has this ID.")`
@@ -503,7 +635,11 @@ validate, so check the value in `logic`.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
-- Money: `kit.money(1999, "GBP")`, or `kit.money_of(engine_money)`.
+- Money: `kit.money(1999, "GBP", locale)`, or `kit.money_of(engine_money, locale)`, with the shopper's
+  language. The text is `engine.money_display`, from CLDR (`node tools/money.mjs` rewrites its data).
+- Times: an admin reply or event is UTC, `to_jsonb(col) #>> '{}'`. A storefront reply carries the
+  shop's own offset: `shop_time(col, ${zone})` in the query, with `let zone = kit.Ctx.zone()`. It
+  gives `2026-07-01T15:04:00+01:00` and null for null.
 - A `jsonb` column or free-form field: `kit.Json`; select `col::text`, bind `${value}::jsonb`.
 - Lists: `kit.List<T>` with `kit.page_limit`, `kit.cursor_key` and `kit.page`, as above. Query
   `size + 1` rows ordered by the cursor's key.
@@ -564,6 +700,27 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 `src/text/en.blood`, `fr.blood` and `de.blood`. `text.say(locale, key) -> Option<str>` gives the
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
+
+## Names that changed with the `engine` and `cart` packages
+
+For a branch written before them. After merging `main`, run
+
+```sh
+git grep -lE 'kit\.(FieldError|Problem)\b' -- '*.blood' | xargs -r sed -i -E 's/\bkit\.FieldError\b/engine.ProblemField/g; s/\bkit\.Problem\b/cart.types.Problem/g'
+```
+
+then `blood check`, which finds the rest.
+
+| Old | New |
+|---|---|
+| `kit.FieldError` | `engine.ProblemField` (`kit.field_error` is unchanged) |
+| `kit.Problem` | `cart.types.Problem` |
+| `kit.money(amount, currency)` | `kit.money(amount, currency, locale)`; `kit.money_of(m, locale)` |
+| the `locale` to pass | the shopper's: what `kit.need_locale(asked, cart_locale)` settled (or `kit.Ctx.locale()`), never the market's own `locale` |
+| a time in a storefront reply | `shop_time(col, ${zone})`, `let zone = kit.Ctx.zone()`; admin replies and events stay UTC |
+| `kit.adopt_store(id)` | the same call; it now `needs { sql.Db }` and may fail `sql.Error` |
+| `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
+| `src/engine/…` | `packages/engine/src/…` |
 
 ## Traps
 
@@ -626,8 +783,4 @@ kit.Ctx.made(id)                                       // in the transaction tha
 
 ### Purge
 
-Rows older than 24 hours are no longer used. The runner (slice d12) deletes them:
-
-```sql
-DELETE FROM idempotency WHERE created_at < now() - interval '24 hours';
-```
+Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.

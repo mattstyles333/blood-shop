@@ -1,85 +1,12 @@
 /// Contract section 19: how a store is reached, its policies and its look, and what a `PUT` checks.
 namespace store
 
-/// How to reach the store.
-@derive(std.Json, kit.Shape)
-pub struct Contact {
-    /// Where shoppers write.
-    @kit.Shape(example: "hello@example.com", format: "email")
-    pub email: Option<str> = .None,
-    /// As it should be shown.
-    @kit.Shape(example: "+44 20 7946 0000")
-    pub phone: Option<str> = .None,
-    /// Opening hours, as text.
-    @kit.Shape(example: "Monday to Friday, 9 to 5")
-    pub hours: Option<str> = .None,
-    /// Postal address as one line.
-    @kit.Shape(example: "1 Example Street, London")
-    pub address: Option<str> = .None,
-}
-
-@derive(std.Json, kit.Shape, Eq)
-@std.Json(rename_all: "snake_case")
-pub enum PolicyCode {
-    Returns,
-    Delivery,
-    Privacy,
-    Terms,
-    Other,
-}
-
-/// A link to one of the store's policy pages.
-@derive(std.Json, kit.Shape)
-pub struct Policy {
-    /// Which policy it is.
-    pub code: PolicyCode,
-    /// Text of the link.
-    @kit.Shape(example: "Returns")
-    pub title: str,
-    /// An `https` address, or a path of the storefront starting with `/`.
-    @kit.Shape(example: "/pages/returns")
-    pub url: str,
-}
-
-@derive(std.Json, kit.Shape)
-pub struct Logo {
-    /// An `https` address, or a path of the storefront starting with `/`.
-    @kit.Shape(example: "https://shop.example.com/logo.svg")
-    pub url: str,
-    /// What a screen reader says.
-    @kit.Shape(example: "Example Shop")
-    pub alt: str,
-    /// Pixels.
-    @kit.Shape(example: "160")
-    pub width: u32,
-    /// Pixels.
-    @kit.Shape(example: "40")
-    pub height: u32,
-}
-
-/// A font the device has, or a WOFF2 of the storefront's own.
-@derive(std.Json, kit.Shape)
-pub struct Font {
-    /// CSS family names.
-    @kit.Shape(example: "Inter, system-ui")
-    pub family: str,
-    /// A `.woff2` on one of the storefront's `urls`.
-    @kit.Shape(example: "https://shop.example.com/inter.woff2")
-    pub url: Option<str> = .None,
-}
-
-@derive(std.Json, kit.Shape, Eq)
-@std.Json(rename_all: "snake_case")
-pub enum CaseHead {
-    None,
-    Uppercase,
-}
-
 /// The look of the pages. The names are the CSS variables; what is left out takes the page's
 /// default. Colours are `#rgb` or `#rrggbb`.
 @derive(std.Json, kit.Shape)
-pub struct Brand {
-    pub logo: Option<Logo> = .None,
+pub struct BrandSettings {
+    @kit.Shape(example: "{\"url\":\"https://shop.example.com/logo.svg\",\"alt\":\"Example Shop\",\"width\":160,\"height\":40}")
+    pub logo: Option<cart.types.Logo> = .None,
     /// Links and buttons.
     @kit.Shape(example: "#0f5c63")
     pub accent: Option<str> = .None,
@@ -113,12 +40,14 @@ pub struct Brand {
     /// Corner radius.
     @kit.Shape(example: "4")
     pub radius_px: Option<u32> = .None,
-    pub font: Option<Font> = .None,
-    pub font_head: Option<Font> = .None,
+    @kit.Shape(example: "{\"family\":\"Inter, system-ui\",\"url\":\"https://shop.example.com/inter.woff2\"}")
+    pub font: Option<cart.types.Font> = .None,
+    @kit.Shape(example: "{\"family\":\"Inter, system-ui\",\"url\":\"https://shop.example.com/inter.woff2\"}")
+    pub font_head: Option<cart.types.Font> = .None,
     /// CSS weight of headings.
     @kit.Shape(example: "700")
     pub weight_head: Option<u32> = .None,
-    pub case_head: Option<CaseHead> = .None,
+    pub case_head: Option<cart.types.HeadCase> = .None,
 }
 
 priv fn first(top: Option<str>, base: Option<str>) -> Option<str> {
@@ -129,8 +58,8 @@ priv fn first(top: Option<str>, base: Option<str>) -> Option<str> {
 }
 
 /// `top` over `base`, field by field.
-pub fn brand_over(base: Brand, top: Brand) -> Brand {
-    Brand {
+pub fn brand_over(base: BrandSettings, top: BrandSettings) -> BrandSettings {
+    BrandSettings {
         logo: match top.logo { .Some(v) => .Some(v.clone()), .None => base.logo.clone() },
         accent: first(top.accent, base.accent),
         on_accent: first(top.on_accent, base.on_accent),
@@ -282,7 +211,7 @@ pub fn origin_of(url: str) -> Option<str> {
     .Some(out)
 }
 
-priv fn font_faults(path: str, font: Font, origins: Vec<str>, mut faults: Vec<kit.FieldError>) {
+priv fn font_faults(path: str, font: cart.types.Font, origins: Vec<str>, mut faults: Vec<engine.ProblemField>) {
     let b: [u8] = font.family
     let named = b.len > 0u64 && b.len <= 200u64
     let clean = true
@@ -314,15 +243,15 @@ priv fn shown(colour: Option<str>, fallback: str) -> str {
     }
 }
 
-priv fn needs_contrast(path: str, name: str, on: str, ratio: str, better: str) -> kit.FieldError {
+priv fn needs_contrast(path: str, name: str, on: str, ratio: str, better: str) -> engine.ProblemField {
     kit.field_error("$path.$name", "contrast", "$name needs a contrast of $ratio:1 on $on; the nearest colour that passes is $better.")
 }
 
 /// Text needs 4.5:1, the edge of a field 3:1 (contract section 19). Each colour named is given the
 /// nearest shade that passes, and all the shades given pass together. `colours` are in the order
 /// `brand_faults` lists them.
-priv fn contrast_faults(path: str, colours: Vec<(str, str)>) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+priv fn contrast_faults(path: str, colours: Vec<(str, str)>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     let accent: str = colours[0u64].1.clone()
     let paper: str = colours[4u64].1.clone()
     let wash: str = colours[5u64].1.clone()
@@ -365,8 +294,8 @@ priv fn contrast_faults(path: str, colours: Vec<(str, str)>) -> Vec<kit.FieldErr
 
 /// What is refused in `look`, the brand as a page will show it. `origins` are those a font may be
 /// loaded from; `path` is where the brand stands in the body.
-pub fn brand_faults(path: str, look: Brand, origins: Vec<str>) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn brand_faults(path: str, look: BrandSettings, origins: Vec<str>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     let colours: Vec<(str, str)> = [
         ("accent", shown(look.accent, "#0f5c63")),
         ("on_accent", shown(look.on_accent, "#ffffff")),
@@ -388,6 +317,7 @@ pub fn brand_faults(path: str, look: Brand, origins: Vec<str>) -> Vec<kit.FieldE
         for fault in contrast_faults(path, colours) { faults.push(fault.clone()) }
     }
     if look.logo is .Some(logo) {
+        if logo.width <= 0 || logo.height <= 0 { faults.push(kit.field_error("$path.logo", "invalid", "Give the size in pixels, above 0.")) }
         if !link_ok(logo.url) { faults.push(kit.field_error("$path.logo.url", "invalid", "Use an https address or a path.")) }
     }
     if look.font is .Some(font) { font_faults("$path.font", font, origins, mut faults) }
@@ -396,8 +326,8 @@ pub fn brand_faults(path: str, look: Brand, origins: Vec<str>) -> Vec<kit.FieldE
 }
 
 /// What is refused in the policy links.
-pub fn policy_faults(path: str, policies: Vec<Policy>) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn policy_faults(path: str, policies: Vec<cart.types.Policy>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     let i: u64 = 0u64
     for policy in policies {
         if policy.title.len() == 0u64 { faults.push(kit.field_error("$path[$i].title", "required", "Give the link a text.")) }
@@ -405,4 +335,31 @@ pub fn policy_faults(path: str, policies: Vec<Policy>) -> Vec<kit.FieldError> {
         i += 1u64
     }
     faults
+}
+
+/// `look` with every value a page needs: what was left out takes its default, and headings the
+/// body's font.
+pub fn resolved(look: BrandSettings) -> cart.types.Brand {
+    let font: cart.types.Font = match look.font {
+        .Some(f) => f.clone(),
+        .None => cart.types.Font { family: "system-ui, sans-serif" },
+    }
+    cart.types.Brand {
+        logo: match look.logo { .Some(v) => .Some(v.clone()), .None => .None },
+        accent: shown(look.accent, "#0f5c63"),
+        on_accent: shown(look.on_accent, "#ffffff"),
+        ink: shown(look.ink, "#1c2430"),
+        muted: shown(look.muted, "#535c6b"),
+        paper: shown(look.paper, "#ffffff"),
+        wash: shown(look.wash, "#f4f2ee"),
+        line: shown(look.line, "#d5d1c9"),
+        edge: shown(look.edge, "#767d89"),
+        head_bg: shown(look.head_bg, "#ffffff"),
+        head_ink: shown(look.head_ink, "#1c2430"),
+        radius_px: (look.radius_px ?? 4u32).to_i64(),
+        font_head: match look.font_head { .Some(f) => f.clone(), .None => font.clone() },
+        font,
+        weight_head: (look.weight_head ?? 700u32).to_i64(),
+        case_head: match look.case_head { .Some(v) => v.clone(), .None => cart.types.HeadCase.AsWritten },
+    }
 }

@@ -1,65 +1,9 @@
 /// Money as it goes over the wire.
 namespace kit
 
-/// `{"amount":1999,"currency":"GBP","display":"£19.99"}`. `amount` is always minor units.
-@derive(std.Json, kit.Shape)
-pub struct Money {
-    /// Minor units: pence or cents, so 1999 is 19.99. Whole yen for JPY.
-    @kit.Shape(example: "1999")
-    pub amount: i64,
-    /// ISO 4217.
-    @kit.Shape(example: "GBP")
-    pub currency: str,
-    /// The amount written for a shopper; show it as it is.
-    @kit.Shape(example: "£19.99")
-    pub display: str,
+/// An amount with its text in the language of `locale`, the shopper's.
+pub fn money(amount: i64, currency: str, locale: str) -> cart.types.Money {
+    cart.types.Money { amount, currency: currency.clone(), display: engine.money_display(amount, currency, locale) }
 }
 
-pub fn money(amount: i64, currency: str) -> Money {
-    Money { amount, currency: currency.clone(), display: money_display(amount, currency) }
-}
-
-pub fn money_of(m: engine.Money) -> Money { money(m.amount, m.currency) }
-
-/// The one table of decimals is the engine's; what is no currency code is written with two.
-priv fn minor_digits(currency: str) -> u64 {
-    let digits: i64 = try { engine.currency_decimals(currency)? } catch { _ => 2 }
-    digits.to_u64()
-}
-
-/// `£1,234.50`. A currency without a known symbol is written `CHF 19.99`.
-pub fn money_display(amount: i64, currency: str) -> str {
-    let digits = minor_digits(currency)
-    let negative = amount < 0
-    // The magnitude of the smallest i64 does not fit an i64.
-    let size: u64 = if negative { (-(amount + 1)).to_u64() + 1u64 } else { amount.to_u64() }
-    let scale: u64 = match digits { 0u64 => 1u64, 3u64 => 1000u64, 4u64 => 10000u64, _ => 100u64 }
-    let whole: u64 = size / scale
-    let part: u64 = size % scale
-    let number: str = grouped(whole)
-    if digits > 0u64 {
-        number.push(".")
-        let text = "$part"
-        for _ in text.len()..digits { number.push("0") }
-        number.push(text)
-    }
-    let symbol: str = match currency {
-        "GBP" => "£",
-        "EUR" => "€",
-        "USD" => "$$",
-        "AUD" => "A$$",
-        "JPY" => "¥",
-        _ => "$currency ",
-    }
-    let sign: str = if negative { "-" } else { "" }
-    "$sign$symbol$number"
-}
-
-priv fn grouped(n: u64) -> str {
-    if n < 1000u64 { return "$n" }
-    let head = grouped(n / 1000u64)
-    let tail = "${n % 1000u64}"
-    let zeros: str = ""
-    for _ in tail.len()..3u64 { zeros.push("0") }
-    "$head,$zeros$tail"
-}
+pub fn money_of(m: engine.Money, locale: str) -> cart.types.Money { money(m.amount, m.currency, locale) }
