@@ -35,7 +35,7 @@ priv fn pairs_of(query: str) -> Vec<(str, str)> {
 }
 
 /// The refusal of a query with names the operation does not take.
-pub fn refused_query(query: str, names: Vec<QueryName>, see: str) -> Option<http.Response> {
+pub fn refused_query(query: str, names: Vec<QueryName>, body: Option<BodyCheck>, see: str) -> Option<http.Response> {
     if query.len() == 0u64 { return .None }
     let known: Vec<str> = []
     for n in names { known.push(n.name.clone()) }
@@ -43,7 +43,14 @@ pub fn refused_query(query: str, names: Vec<QueryName>, see: str) -> Option<http
     for (name, _) in pairs_of(query) {
         if name.len() == 0u64 || anywhere(name) || known.contains(name) { continue }
         if name.starts_with("filter[") && name.ends_with("]") && known.contains("filter") { continue }
-        unknown_name(mut lesson, short_name(name), name, "query parameter", known, see)
+        if body is .Some(check) && body_fields(check).contains(name) {
+            lesson.faults.push(field_error(name, "unknown_field", "Not a query parameter here: send `$name` in the JSON body."))
+            lesson.unknown = true
+            let moved: str = "Send `$name` in the JSON body, not in the query."
+            lesson.hint = moved.clone()
+        } else {
+            unknown_name(mut lesson, short_name(name), name, "query parameter", known, see)
+        }
         if lesson.faults.len() >= MOST_FAULTS { break }
     }
     if lesson.faults.len() == 0u64 { return .None }
