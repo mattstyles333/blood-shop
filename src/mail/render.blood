@@ -1,0 +1,622 @@
+/// The words and the look of every mail, pure: the same facts give the same bytes.
+///
+/// A mail is a list of parts, written twice: as plain text, and as HTML that Outlook, Gmail and
+/// Apple Mail show alike (tables, inline styles, no web font, no picture that carries meaning, no
+/// tracking). Every word from outside is cleaned of control characters and escaped.
+namespace mail
+
+/// Gmail clips a message above 102 KB; the HTML stays under this by showing fewer lines.
+pub const HTML_LIMIT: u64 = 90000u64
+
+/// The picture cell of a line: a list shows one for every line or for none.
+priv enum Picture {
+    None
+    Empty
+    At(str)
+}
+
+priv enum Part {
+    Title(str)
+    Para(str)
+    Code(str)
+    /// A button in HTML, the address on its own line in text.
+    Action(str, str)
+    Heading(str)
+    /// A line of goods: name, what was chosen, amount or empty, picture.
+    Goods(str, str, str, Picture)
+    /// A label and an amount; the last flag makes it stand out.
+    Sum(str, str, bool)
+    /// An address shown as a plain link.
+    Link(str, str)
+    /// Room between the lines and their sums.
+    Gap
+    Quiet(str)
+}
+
+/// Outside text as one line: control characters become spaces and direction overrides go, so it
+/// can neither start a new header or paragraph nor turn the words around it. At most `most` bytes.
+pub fn clean(text: str, most: u64) -> str {
+    let out: str = ""
+    let b: [u8] = text
+    let i: u64 = 0u64
+    while i < b.len {
+        let c = b[i]
+        let width: u64 = if c < 128u8 { 1u64 } else if c < 224u8 { 2u64 } else if c < 240u8 { 3u64 } else { 4u64 }
+        if i + width > b.len || out.len() + width > most { break }
+        if c < 32u8 || c == 127u8 {
+            out.push(" ")
+        } else if c == 0xc2u8 && b[i + 1u64] < 0xa0u8 {
+            // C1 controls, U+0080 to U+009F.
+            out.push(" ")
+        } else if c == 0xe2u8 && overrides(b[i + 1u64], b[i + 2u64]) {
+            // U+202A to U+202E and U+2066 to U+2069; U+2028 and U+2029 break lines.
+            out.push(" ")
+        } else {
+            out.push(text[i..(i + width)])
+        }
+        i += width
+    }
+    out
+}
+
+priv fn overrides(second: u8, third: u8) -> bool {
+    (second == 0x80u8 && third >= 0xa8u8 && third <= 0xaeu8) || (second == 0x81u8 && third >= 0xa6u8 && third <= 0xa9u8)
+}
+
+/// HTML text and attribute values.
+pub fn escaped(text: str) -> str {
+    let b: [u8] = text
+    let out: str = ""
+    // Whole runs are copied, so that a character of several bytes is never cut.
+    let from: u64 = 0u64
+    for i in 0u64..b.len {
+        let c = b[i]
+        let entity: str = if c == '&' { "&amp;" }
+            else if c == '<' { "&lt;" }
+            else if c == '>' { "&gt;" }
+            else if c == '"' { "&quot;" }
+            else if c == '\'' { "&#39;" }
+            else { "" }
+        if entity.len() > 0u64 {
+            out.push(text[from..i])
+            out.push(entity)
+            from = i + 1u64
+        }
+    }
+    out.push(text[from..b.len])
+    out
+}
+
+priv fn say(locale: str, key: str, values: Vec<(str, str)>) -> str {
+    let out: str = text.say(locale, "mail.$key") ?? ""
+    // Holes are filled from the template only: a value is never read for further holes.
+    let filled: str = ""
+    let pieces = out.split("{")
+    for i in 0u64..pieces.len() {
+        if i == 0u64 {
+            filled.push(pieces[i])
+            continue
+        }
+        let halves = pieces[i].split("}")
+        let name: str = halves[0u64].clone()
+        for (n, v) in values {
+            if n == name { filled.push(v) }
+        }
+        for j in 1u64..halves.len() {
+            if j > 1u64 { filled.push("}") }
+            filled.push(halves[j])
+        }
+    }
+    filled
+}
+
+/// The address of `path` on the storefront, or `.None` when it has none or the path is not one.
+priv fn address(shop: Shop, path: str) -> Option<str> {
+    if shop.origin.len() == 0u64 || !store.link_ok(path) || !path.starts_with("/") { return .None }
+    let out: str = shop.origin.clone()
+    out.push(path)
+    .Some(out)
+}
+
+priv fn button(mut parts: Vec<Part>, label: str, url: Option<str>) {
+    if url is .Some(u) { parts.push(Part.Action(label.clone(), u.clone())) }
+}
+
+/// Where a picture is fetched from: an `https` address, or a path of the storefront.
+priv fn picture_address(shop: Shop, given: str) -> Option<str> {
+    if given.starts_with("/") { return address(shop, given) }
+    if !store.link_ok(given) || !given.starts_with("https://") { return .None }
+    .Some(given.clone())
+}
+
+/// `more` names the text for the lines that did not fit, which says where to see them.
+priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, items: Vec<Item>, priced: bool, most: u64, more: str) {
+    let shown: u64 = std.num.min(items.len(), most)
+    let pictured = false
+    for i in 0u64..shown {
+        if items[i].picture is .Some(p) && picture_address(shop, p) is .Some(_) { pictured = true }
+    }
+    for i in 0u64..shown {
+        let item = items[i].clone()
+        let chosen: str = ""
+        for j in 0u64..std.num.min(item.details.len(), 12u64) {
+            if j > 0u64 { chosen.push(", ") }
+            chosen.push(clean(item.details[j], 120u64))
+        }
+        let label: str = say(locale, "quantity", [("n", "${item.quantity}")])
+        if chosen.len() > 0u64 { label.push(" · ") }
+        label.push(chosen)
+        let picture: Picture = if !pictured { Picture.None } else {
+            match item.picture {
+                .Some(p) => match picture_address(shop, p) { .Some(u) => Picture.At(u.clone()), .None => Picture.Empty },
+                .None => Picture.Empty,
+            }
+        }
+        let amount: str = if priced { engine.money_display(item.total, currency, locale) } else { "" }
+        parts.push(Part.Goods(clean(item.title, 200u64), label, amount, picture))
+    }
+    if items.len() > shown {
+        let left: u64 = items.len() - shown
+        let form: str = if left == 1u64 { "one" } else { "other" }
+        parts.push(Part.Para(say(locale, "$more.$form", [("n", "$left")])))
+    }
+}
+
+/// A heading and its lines, when there are any.
+priv fn listed(mut parts: Vec<Part>, shop: Shop, locale: str, key: str, currency: str, items: Vec<Item>, priced: bool, most: u64) {
+    if items.len() == 0u64 { return }
+    parts.push(Part.Heading(say(locale, key, [])))
+    goods(mut parts, shop, locale, currency, items, priced, most, "more_lines")
+}
+
+priv fn sum(mut parts: Vec<Part>, locale: str, key: str, amount: Option<i64>, currency: str, strong: bool) {
+    if amount is .Some(a) {
+        parts.push(Part.Sum(say(locale, key, []), engine.money_display(a, currency, locale), strong))
+    }
+}
+
+priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums) {
+    parts.push(Part.Gap)
+    sum(mut parts, locale, "subtotal", sums.subtotal, currency, false)
+    if sums.discount is .Some(d) && d > 0 { sum(mut parts, locale, "discount", .Some(0 - d), currency, false) }
+    sum(mut parts, locale, "delivery", sums.delivery, currency, false)
+    let tax_name: str = match sums.tax_name { .Some(n) => clean(n, 60u64), .None => say(locale, "tax_name", []) }
+    if !sums.tax_included && sums.tax is .Some(t) {
+        parts.push(Part.Sum(tax_name.clone(), engine.money_display(t, currency, locale), false))
+    }
+    sum(mut parts, locale, "total", .Some(sums.total), currency, true)
+    if sums.tax_included && sums.tax is .Some(t) && t > 0 {
+        parts.push(Part.Sum(say(locale, "tax_included", [("tax", tax_name)]), engine.money_display(t, currency, locale), false))
+    }
+}
+
+priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderFacts, most: u64) {
+    goods(mut parts, shop, locale, order.currency, order.items, true, most, "more_lines")
+    sum_parts(mut parts, locale, order.currency, order.sums)
+    if order.credit_used is .Some(c) && c > 0 { sum(mut parts, locale, "credit_used", .Some(0 - c), order.currency, false) }
+    if order.paid is .Some(p) && p > 0 { sum(mut parts, locale, "paid", .Some(p), order.currency, false) }
+    if order.due is .Some(d) && d > 0 { sum(mut parts, locale, "due", .Some(d), order.currency, true) }
+    if order.ship_to.len() > 0u64 {
+        parts.push(Part.Heading(say(locale, "ship_to", [])))
+        for i in 0u64..std.num.min(order.ship_to.len(), 8u64) {
+            parts.push(Part.Quiet(clean(order.ship_to[i], 200u64)))
+        }
+    }
+    button(mut parts, say(locale, "order_button", []), address(shop, order.page))
+}
+
+priv fn refund_key(to: RefundTo) -> str {
+    match to {
+        RefundTo.Card => "to.card",
+        RefundTo.ByHand => "to.by_hand",
+        RefundTo.StoreCredit => "to.store_credit",
+        RefundTo.Invoice => "to.invoice",
+    }
+}
+
+/// The subject, parts and reason of money going back. Money only taken off an invoice is never
+/// called a refund.
+priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (str, Vec<Part>, str) {
+    let total: i64 = 0
+    let only_invoice = r.parts.len() > 0u64
+    for (to, amount) in r.parts {
+        total += amount
+        if to != RefundTo.Invoice { only_invoice = false }
+    }
+    // What came off an invoice was never paid, so it is not counted as refunded.
+    let refunded: i64 = total
+    for (to, amount) in r.parts {
+        if to == RefundTo.Invoice && !only_invoice { refunded -= amount }
+    }
+    let name: str = clean(shop.name, 100u64)
+    let values: Vec<(str, str)> = [("shop", name), ("number", clean(r.number, 40u64)), ("amount", engine.money_display(refunded, r.currency, locale))]
+    let kind: str = if r.parts.len() == 0u64 { "changed" } else if only_invoice { "invoice" } else { "refunded" }
+    let intro: str = if r.parts.len() == 0u64 { "changed.intro" }
+        else if only_invoice { "invoice.intro" }
+        else if r.parts.len() > 1u64 { "refunded.split" }
+        else {
+            match r.parts[0u64].0 {
+                RefundTo.StoreCredit => "refunded.as_credit",
+                RefundTo.ByHand => "refunded.by_hand",
+                _ => "refunded.intro",
+            }
+        }
+    let parts: Vec<Part> = []
+    parts.push(Part.Title(say(locale, "$kind.title", [])))
+    parts.push(Part.Para(say(locale, intro, values)))
+    listed(mut parts, shop, locale, "taken_off", r.currency, r.taken_off, true, most)
+    listed(mut parts, shop, locale, "returned", r.currency, r.returned, true, most)
+    if r.parts.len() > 0u64 {
+        parts.push(Part.Gap)
+        sum(mut parts, locale, "delivery", r.delivery, r.currency, false)
+        for (to, amount) in r.parts {
+            sum(mut parts, locale, refund_key(to), .Some(amount), r.currency, r.parts.len() == 1u64)
+        }
+        if r.parts.len() > 1u64 { sum(mut parts, locale, "to.sum", .Some(total), r.currency, true) }
+    }
+    listed(mut parts, shop, locale, "to_come", r.currency, r.to_come, false, most)
+    button(mut parts, say(locale, "order_button", []), address(shop, r.page))
+    (say(locale, "$kind.subject", values), parts, say(locale, "order.why", values))
+}
+
+priv fn day(locale: str, at: str) -> str { cart.words.date(cart.words.Lang.of(locale), at, .None) }
+
+/// The subject, the parts and why the person gets it.
+priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<Part>, str) {
+    let name: str = clean(shop.name, 100u64)
+    let parts: Vec<Part> = []
+    let at_shop: Vec<(str, str)> = [("shop", name.clone())]
+    match facts {
+        Facts.SignIn { code, link } => {
+            parts.push(Part.Title(say(locale, "sign_in.title", [])))
+            parts.push(Part.Para(say(locale, "sign_in.intro", [])))
+            parts.push(Part.Code(clean(code, 20u64)))
+            if link is .Some(url) {
+                parts.push(Part.Para(say(locale, "sign_in.or", [])))
+                parts.push(Part.Action(say(locale, "sign_in.button", []), url.clone()))
+            }
+            parts.push(Part.Para(say(locale, "sign_in.expires", [])))
+            (say(locale, "sign_in.subject", at_shop), parts, say(locale, "sign_in.why", at_shop))
+        },
+        Facts.SignUpClosed => {
+            parts.push(Part.Title(say(locale, "sign_up_closed.title", [])))
+            parts.push(Part.Para(say(locale, "sign_up_closed.intro", at_shop)))
+            parts.push(Part.Para(say(locale, "sign_up_closed.next", [])))
+            (say(locale, "sign_up_closed.subject", at_shop), parts, say(locale, "sign_up_closed.why", at_shop))
+        },
+        Facts.ChangeEmail { code } => {
+            parts.push(Part.Title(say(locale, "change_email.title", [])))
+            parts.push(Part.Para(say(locale, "change_email.intro", [])))
+            parts.push(Part.Code(clean(code, 20u64)))
+            parts.push(Part.Para(say(locale, "change_email.expires", [])))
+            (say(locale, "change_email.subject", at_shop), parts, say(locale, "change_email.why", at_shop))
+        },
+        Facts.EmailChange { changed } => if changed {
+            // The old address opens the account no longer: no button.
+            parts.push(Part.Title(say(locale, "email_changed.title", [])))
+            parts.push(Part.Para(say(locale, "email_changed.intro", [])))
+            (say(locale, "email_changed.subject", at_shop), parts, say(locale, "email_changed.why", at_shop))
+        } else {
+            parts.push(Part.Title(say(locale, "email_change.title", [])))
+            parts.push(Part.Para(say(locale, "email_change.intro", [])))
+            parts.push(Part.Para(say(locale, "email_change.next", [])))
+            button(mut parts, say(locale, "account_button", []), address(shop, "/account"))
+            (say(locale, "email_change.subject", at_shop), parts, say(locale, "email_change.why", at_shop))
+        },
+        Facts.Invite { company, expires_at } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("company", clean(company, 100u64)), ("date", day(locale, expires_at))]
+            parts.push(Part.Title(say(locale, "invite.title", [])))
+            parts.push(Part.Para(say(locale, "invite.intro", values)))
+            parts.push(Part.Para(say(locale, "invite.next", values)))
+            button(mut parts, say(locale, "invite.button", []), address(shop, "/sign-in"))
+            (say(locale, "invite.subject", values), parts, say(locale, "invite.why", values))
+        },
+        Facts.CompanyApproved { company } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("company", clean(company, 100u64))]
+            parts.push(Part.Title(say(locale, "company_approved.title", [])))
+            parts.push(Part.Para(say(locale, "company_approved.intro", values)))
+            button(mut parts, say(locale, "account_button", []), address(shop, "/account"))
+            (say(locale, "company_approved.subject", values), parts, say(locale, "company_approved.why", values))
+        },
+        Facts.CreditIssued { currency, amount, balance } => {
+            parts.push(Part.Title(say(locale, "credit_issued.title", [])))
+            parts.push(Part.Para(say(locale, "credit_issued.intro", [("amount", engine.money_display(amount, currency, locale))])))
+            parts.push(Part.Para(say(locale, "credit_issued.balance", [("amount", engine.money_display(balance, currency, locale))])))
+            button(mut parts, say(locale, "account_button", []), address(shop, "/account"))
+            (say(locale, "credit_issued.subject", at_shop), parts, say(locale, "credit_issued.why", at_shop))
+        },
+        Facts.OrderPlaced { order } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(order.number, 40u64))]
+            parts.push(Part.Title(say(locale, "order_placed.title", [])))
+            parts.push(Part.Para(say(locale, "order_placed.intro", values)))
+            order_parts(mut parts, shop, locale, order, most)
+            (say(locale, "order_placed.subject", values), parts, say(locale, "order.why", values))
+        },
+        Facts.OrderPaid { order } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(order.number, 40u64))]
+            parts.push(Part.Title(say(locale, "order_paid.title", [])))
+            let part_paid = order.due is .Some(d) && d > 0
+            parts.push(Part.Para(say(locale, if part_paid { "order_paid.part" } else { "order_paid.intro" }, values)))
+            order_parts(mut parts, shop, locale, order, most)
+            (say(locale, "order_paid.subject", values), parts, say(locale, "order.why", values))
+        },
+        Facts.AnswerNeeded { number, page, asked } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
+            parts.push(Part.Title(say(locale, "answer_needed.title", [])))
+            parts.push(Part.Para(say(locale, "answer_needed.intro", values)))
+            for i in 0u64..std.num.min(asked.len(), 30u64) {
+                let line: str = "• "
+                line.push(clean(asked[i], 200u64))
+                parts.push(Part.Para(line))
+            }
+            button(mut parts, say(locale, "order_button", []), address(shop, page))
+            (say(locale, "answer_needed.subject", values), parts, say(locale, "order.why", values))
+        },
+        Facts.Shipped { number, page, items, to_come, carrier, tracking_number, tracking_url } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
+            parts.push(Part.Title(say(locale, "shipped.title", [])))
+            parts.push(Part.Para(say(locale, "shipped.intro", values)))
+            goods(mut parts, shop, locale, "", items, false, most, "more_lines")
+            parts.push(Part.Gap)
+            if carrier is .Some(c) { parts.push(Part.Sum(say(locale, "shipped.carrier", []), clean(c, 100u64), false)) }
+            if tracking_number is .Some(n) { parts.push(Part.Sum(say(locale, "shipped.tracking", []), clean(n, 100u64), false)) }
+            // One button: the parcel when it can be tracked, else the order.
+            let tracked = tracking_url is .Some(u) && store.link_ok(u) && u.starts_with("https://")
+            if tracked && tracking_url is .Some(u) {
+                parts.push(Part.Action(say(locale, "shipped.button", []), u.clone()))
+                if address(shop, page) is .Some(o) { parts.push(Part.Link(say(locale, "order_link", []), o.clone())) }
+            } else {
+                button(mut parts, say(locale, "order_button", []), address(shop, page))
+            }
+            listed(mut parts, shop, locale, "to_come", "", to_come, false, most)
+            (say(locale, "shipped.subject", values), parts, say(locale, "order.why", values))
+        },
+        Facts.Refunded { refund } => refund_content(shop, locale, refund, most),
+        Facts.QuoteOffered { number, page, currency, items, sums, expires_at } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
+            parts.push(Part.Title(say(locale, "quote_offered.title", [])))
+            parts.push(Part.Para(say(locale, "quote_offered.intro", values)))
+            goods(mut parts, shop, locale, currency, items, true, most, "more_quote_lines")
+            sum_parts(mut parts, locale, currency, sums)
+            if expires_at is .Some(at) { parts.push(Part.Para(say(locale, "quote_offered.until", [("date", day(locale, at))]))) }
+            button(mut parts, say(locale, "quote_button", []), address(shop, page))
+            (say(locale, "quote_offered.subject", values), parts, say(locale, "quote_offered.why", at_shop))
+        },
+    }
+}
+
+/// `html`, already escaped, with each number of `keep` held on one line.
+priv fn unbroken(html: str, keep: str) -> str {
+    if keep.len() == 0u64 { return html.clone() }
+    let pieces = html.split(keep)
+    let out: str = pieces[0u64].clone()
+    for i in 1u64..pieces.len() {
+        out.push("<span style=\"white-space:nowrap\">$keep</span>")
+        out.push(pieces[i])
+    }
+    out
+}
+
+/// The order or quote number of the facts, empty when they have none.
+priv fn number_of(facts: Facts) -> str {
+    match facts {
+        Facts.OrderPlaced { order } => order.number.clone(),
+        Facts.OrderPaid { order } => order.number.clone(),
+        Facts.AnswerNeeded { number, .. } => number.clone(),
+        Facts.Shipped { number, .. } => number.clone(),
+        Facts.Refunded { refund } => refund.number.clone(),
+        Facts.QuoteOffered { number, .. } => number.clone(),
+        _ => "",
+    }
+}
+
+/// The mail of `facts` in the language of `locale` (a BCP 47 tag), for this storefront.
+pub fn render(shop: Shop, locale: str, facts: Facts) -> Mail {
+    let most: u64 = 100u64
+    loop {
+        let (subject, parts, why) = content(shop, locale, facts.clone(), most)
+        let html: str = html_of(shop, locale, subject, parts, why, escaped(clean(number_of(facts), 40u64)))
+        if html.len() <= HTML_LIMIT || most == 0u64 {
+            return Mail { subject: clean(subject, 250u64), text: text_of(shop, locale, parts, why), html }
+        }
+        most /= 2u64
+    }
+}
+
+priv fn contact_lines(shop: Shop) -> Vec<str> {
+    let out: Vec<str> = []
+    if shop.contact.email is .Some(e) { out.push(clean(e, 254u64)) }
+    if shop.contact.phone is .Some(p) { out.push(clean(p, 60u64)) }
+    if shop.contact.hours is .Some(h) { out.push(clean(h, 120u64)) }
+    if shop.contact.address is .Some(a) { out.push(clean(a, 250u64)) }
+    out
+}
+
+priv fn text_of(shop: Shop, locale: str, parts: Vec<Part>, why: str) -> str {
+    let name: str = clean(shop.name, 100u64)
+    let out: str = say(locale, "greeting", [])
+    out.push("\n")
+    // French sets a space before a colon.
+    let colon: str = if cart.words.Lang.of(locale) == cart.words.Lang.Fr { " :" } else { ":" }
+    for part in parts {
+        match part {
+            Part.Title(t) => out.push("\n$t\n"),
+            Part.Para(t) => out.push("\n$t\n"),
+            Part.Code(c) => out.push("\n    $c\n"),
+            Part.Action(label, url) => out.push("\n$label$colon\n$url\n"),
+            Part.Heading(t) => out.push("\n$t$colon\n"),
+            Part.Goods(title, chosen, amount, _) => {
+                out.push("\n$title\n  $chosen\n")
+                if amount.len() > 0u64 { out.push("  $amount\n") }
+            },
+            Part.Link(label, url) => out.push("\n$label$colon\n$url\n"),
+            Part.Gap => out.push("\n"),
+            Part.Sum(label, value, _) => out.push("$label$colon $value\n"),
+            Part.Quiet(t) => out.push("$t\n"),
+        }
+    }
+    let signoff: str = say(locale, "signoff", [("shop", name)])
+    out.push("\n$signoff\n")
+    let lines = contact_lines(shop)
+    if lines.len() > 0u64 {
+        let ask: str = say(locale, "contact", [])
+        out.push("\n$ask\n")
+        for l in lines { out.push("$l\n") }
+    }
+    out.push("\n-- \n$why\n")
+    out
+}
+
+/// `given` when it is a colour, so nothing else reaches a style.
+priv fn colour(given: Option<str>, fallback: str) -> str {
+    if given is .Some(c) && store.luminance(c) is .Some(_) { return c.clone() }
+    fallback.clone()
+}
+
+priv struct Look {
+    ink: str,
+    muted: str,
+    paper: str,
+    wash: str,
+    line: str,
+    accent: str,
+    on_accent: str,
+}
+
+priv fn look_of(shop: Shop) -> Look {
+    Look {
+        ink: colour(shop.ink, "#1c2430"),
+        muted: colour(shop.muted, "#535c6b"),
+        paper: colour(shop.paper, "#ffffff"),
+        wash: colour(shop.wash, "#f4f2ee"),
+        line: colour(shop.line, "#d5d1c9"),
+        accent: colour(shop.accent, "#0f5c63"),
+        on_accent: colour(shop.on_accent, "#ffffff"),
+    }
+}
+
+priv const FONT: str = "font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+
+/// Where the logo is fetched from: an `https` address, or a path of the storefront.
+priv fn logo_address(shop: Shop) -> Option<(str, str, i64)> {
+    let .Some(logo) = shop.logo else { return .None }
+    let url: str = if logo.url.starts_with("/") {
+        let .Some(u) = address(shop, logo.url) else { return .None }
+        u
+    } else {
+        if !store.link_ok(logo.url) { return .None }
+        logo.url.clone()
+    }
+    let width: i64 = if logo.width <= 0 { 160 } else { std.num.min(logo.width, 280) }
+    let alt: str = logo.alt.clone()
+    .Some((url, alt, width))
+}
+
+priv fn row(mut out: str, style: str, inner: str) {
+    out.push("<tr><td class=\"pad\" style=\"padding:0 32px;$style\">$inner</td></tr>")
+}
+
+priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: str, number: str) -> str {
+    let k = look_of(shop)
+    let lang: str = escaped(clean(locale, 35u64))
+    let title: str = escaped(subject)
+    let name: str = escaped(clean(shop.name, 100u64))
+    let ink: str = k.ink.clone()
+    let muted: str = k.muted.clone()
+    let paper: str = k.paper.clone()
+    let wash: str = k.wash.clone()
+    let line: str = k.line.clone()
+    let accent: str = k.accent.clone()
+    let on_accent: str = k.on_accent.clone()
+    let out: str = "<!doctype html>\n<html lang=\"$lang\" xmlns=\"http://www.w3.org/1999/xhtml\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><meta name=\"supported-color-schemes\" content=\"light dark\"><title>$title</title>"
+    out.push("<style>@media (max-width:480px){.pad{padding-left:16px!important;padding-right:16px!important}}@media (prefers-color-scheme:dark){.page{background-color:#14171c!important}.card{background-color:#1e232b!important;border-color:#3a414d!important}.ink{color:#eceef2!important}.muted{color:#b4bcc9!important}.rule{border-color:#3a414d!important}.logo{background-color:#ffffff!important}}</style></head>")
+    out.push("<body class=\"page\" style=\"margin:0;padding:0;background-color:$wash;-webkit-text-size-adjust:100%\">")
+    out.push("<table role=\"presentation\" class=\"page\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background-color:$wash\"><tr><td align=\"center\" style=\"padding:16px 8px\">")
+    out.push("<!--[if mso]><table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td><![endif]-->")
+    out.push("<table role=\"presentation\" class=\"card\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"max-width:600px;table-layout:fixed;background-color:$paper;border:1px solid $line;word-wrap:break-word;overflow-wrap:anywhere;$FONT\">")
+    let brand: str = if logo_address(shop) is .Some(logo) {
+        let (url, alt, width) = logo
+        let src: str = escaped(url)
+        let said: str = escaped(clean(if alt.len() > 0u64 { alt } else { shop.name.clone() }, 100u64))
+        "<span class=\"logo\" style=\"display:inline-block;border-radius:4px;padding:4px\"><img src=\"$src\" width=\"$width\" alt=\"$said\" style=\"display:block;border:0;max-width:100%;height:auto;font-size:20px;font-weight:bold;color:#1c2430\"></span>"
+    } else {
+        "<span class=\"ink\" style=\"font-size:20px;font-weight:bold;color:$ink\">$name</span>"
+    }
+    row(mut out, "padding-top:24px", brand)
+    let greeting: str = escaped(say(locale, "greeting", []))
+    row(mut out, "padding-top:20px", "<p class=\"ink\" style=\"margin:0;font-size:16px;color:$ink\">$greeting</p>")
+    for part in parts {
+        match part {
+            Part.Title(t) => {
+                let t: str = unbroken(escaped(t), number)
+                row(mut out, "padding-top:20px", "<h1 class=\"ink\" style=\"margin:0;font-size:24px;line-height:1.3;color:$ink\">$t</h1>")
+            },
+            Part.Para(t) => {
+                let t: str = unbroken(escaped(t), number)
+                row(mut out, "padding-top:14px", "<p class=\"ink\" style=\"margin:0;font-size:16px;line-height:1.5;color:$ink\">$t</p>")
+            },
+            Part.Code(c) => {
+                let c: str = escaped(c)
+                row(mut out, "padding-top:14px", "<p class=\"ink\" style=\"margin:0;font-size:32px;line-height:1.2;font-weight:bold;letter-spacing:6px;font-family:Consolas,Menlo,monospace;color:$ink\">$c</p>")
+            },
+            Part.Action(label, url) => {
+                let label: str = escaped(label)
+                let url: str = escaped(url)
+                row(mut out, "padding-top:20px", "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td bgcolor=\"$accent\" style=\"background-color:$accent;border-radius:6px;padding:12px 20px\"><a href=\"$url\" style=\"display:inline-block;color:$on_accent;font-size:16px;font-weight:bold;text-decoration:none\"><span style=\"color:$on_accent\">$label</span></a></td></tr></table>")
+            },
+            Part.Heading(t) => {
+                let t: str = escaped(t)
+                row(mut out, "padding-top:20px", "<h2 class=\"ink\" style=\"margin:0;font-size:17px;color:$ink\">$t</h2>")
+            },
+            Part.Goods(goods_title, chosen, amount, picture) => {
+                let t: str = escaped(goods_title)
+                let c: str = escaped(chosen)
+                let a: str = escaped(amount)
+                let cells: str = match picture {
+                    Picture.None => "",
+                    Picture.Empty => "<td width=\"76\" valign=\"top\" style=\"width:76px\"></td>",
+                    Picture.At(u) => {
+                        let src: str = escaped(u)
+                        "<td width=\"76\" valign=\"top\" style=\"width:76px\"><img src=\"$src\" width=\"64\" height=\"64\" alt=\"\" style=\"display:block;width:64px;height:64px;border:0\"></td>"
+                    },
+                }
+                let price: str = if a.len() > 0u64 { "<td class=\"ink\" align=\"right\" valign=\"top\" style=\"font-size:16px;line-height:1.4;color:$ink;padding-left:12px;white-space:nowrap\">$a</td>" } else { "" }
+                row(mut out, "padding-top:14px", "<table role=\"presentation\" class=\"rule\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"border-top:1px solid $line\"><tr><td style=\"padding-top:12px\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>$cells<td class=\"ink\" valign=\"top\" style=\"font-size:16px;line-height:1.4;color:$ink\"><strong>$t</strong><br><span class=\"muted\" style=\"font-size:14px;color:$muted\">$c</span></td>$price</tr></table></td></tr></table>")
+            },
+            Part.Link(label, url) => {
+                let label: str = escaped(label)
+                let url: str = escaped(url)
+                row(mut out, "padding-top:14px", "<p class=\"ink\" style=\"margin:0;font-size:16px\"><a class=\"ink\" href=\"$url\" style=\"color:$ink;text-decoration:underline\">$label</a></p>")
+            },
+            Part.Gap => row(mut out, "padding-top:14px", ""),
+            Part.Sum(label, value, strong) => {
+                let label: str = escaped(label)
+                let value: str = escaped(value)
+                let weight: str = if strong { "bold" } else { "normal" }
+                row(mut out, "padding-top:6px", "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td class=\"ink\" style=\"font-size:16px;font-weight:$weight;color:$ink\">$label</td><td class=\"ink\" align=\"right\" style=\"font-size:16px;font-weight:$weight;color:$ink;padding-left:12px\">$value</td></tr></table>")
+            },
+            Part.Quiet(t) => {
+                let t: str = escaped(t)
+                row(mut out, "padding-top:2px", "<div class=\"ink\" style=\"font-size:15px;line-height:1.4;color:$ink\">$t</div>")
+            },
+        }
+    }
+    let signoff: str = escaped(say(locale, "signoff", [("shop", clean(shop.name, 100u64))]))
+    row(mut out, "padding-top:24px;padding-bottom:20px", "<p class=\"ink\" style=\"margin:0;font-size:16px;color:$ink\">$signoff</p>")
+    let foot: str = ""
+    let lines = contact_lines(shop)
+    if lines.len() > 0u64 {
+        let ask: str = escaped(say(locale, "contact", []))
+        foot.push(ask)
+        for l in lines {
+            let l: str = escaped(l)
+            foot.push("<br>$l")
+        }
+        foot.push("<br><br>")
+    }
+    let because: str = unbroken(escaped(why), number)
+    foot.push(because)
+    row(mut out, "padding-bottom:24px", "<div class=\"rule muted\" style=\"border-top:1px solid $line;padding-top:14px;font-size:13px;line-height:1.5;color:$muted\">$foot</div>")
+    out.push("</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>\n")
+    out
+}

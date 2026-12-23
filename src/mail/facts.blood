@@ -1,0 +1,143 @@
+/// What a mail is made from. Every kind is one pure step from the shop's look and these facts
+/// ([[render]]). None of them may hold a private answer: titles and chosen options only.
+namespace mail
+
+/// The storefront a mail speaks for, as it is when the mail is sent.
+pub struct Shop {
+    pub name: str,
+    /// The storefront's first address, no trailing slash; empty when it has none, and then the
+    /// mail has no links.
+    pub origin: str,
+    pub logo: Option<cart.types.Logo>,
+    /// Brand colours; `.None` takes the default.
+    pub accent: Option<str>,
+    pub on_accent: Option<str>,
+    pub ink: Option<str>,
+    pub muted: Option<str>,
+    pub paper: Option<str>,
+    pub wash: Option<str>,
+    pub line: Option<str>,
+    pub contact: cart.types.Contact,
+    /// IANA name; dates in facts are already written in it.
+    pub timezone: str,
+}
+
+/// One line of goods.
+pub struct Item {
+    pub title: str,
+    /// Chosen options, as the shopper read them.
+    pub details: Vec<str>,
+    pub quantity: i64,
+    /// Minor units of the order's currency, the whole line.
+    pub total: i64,
+    /// The line's picture: an `https` address or a path of the storefront.
+    pub picture: Option<str> = .None,
+}
+
+/// What goods cost. Amounts are minor units of the order's or quote's currency.
+pub struct Sums {
+    pub subtotal: Option<i64> = .None,
+    pub discount: Option<i64> = .None,
+    pub delivery: Option<i64> = .None,
+    pub tax: Option<i64> = .None,
+    /// What the tax is called (`VAT`, `TVA`), when the order has one name for it.
+    pub tax_name: Option<str> = .None,
+    /// Whether the prices hold the tax; when not, the tax is a row above the total.
+    pub tax_included: bool = true,
+    pub total: i64,
+}
+
+/// An order as a mail shows it. What was paid and what is owed are separate facts.
+pub struct OrderFacts {
+    pub number: str,
+    /// Where the order page is, from the storefront's root: `/orders/ord_1`, with whatever query
+    /// opens it for a guest.
+    pub page: str,
+    pub currency: str,
+    pub items: Vec<Item>,
+    pub sums: Sums,
+    /// Store credit used.
+    pub credit_used: Option<i64> = .None,
+    /// Money received by card, wallet, bank or hand; not store credit.
+    pub paid: Option<i64> = .None,
+    /// The ledger's `owed`; shown only above 0.
+    pub due: Option<i64> = .None,
+    /// The delivery address, a line each.
+    pub ship_to: Vec<str>,
+}
+
+/// Where money went.
+@derive(Copy, std.Eq)
+pub enum RefundTo {
+    /// The card or wallet it came from.
+    Card,
+    /// Money taken by hand (a bank transfer), paid back the same way.
+    ByHand,
+    StoreCredit,
+    /// `to: account`: less on the invoice; nothing is paid out.
+    Invoice,
+}
+
+/// Money going back, and the goods it was for.
+pub struct RefundFacts {
+    pub number: str,
+    pub page: str,
+    pub currency: str,
+    /// Units not shipped that left the order.
+    pub taken_off: Vec<Item> = [],
+    /// Units sent back.
+    pub returned: Vec<Item> = [],
+    /// The delivery charge given back.
+    pub delivery: Option<i64> = .None,
+    /// Where the money went, and how much to each. Empty when units left the order without money.
+    pub parts: Vec<(RefundTo, i64)>,
+    /// What is still to be sent.
+    pub to_come: Vec<Item> = [],
+}
+
+/// What one mail tells. Times are RFC 3339 with the shop's own offset.
+pub enum Facts {
+    /// The code and link are secrets: they are in the mail and nowhere else.
+    SignIn { code: str, link: Option<str> },
+    SignUpClosed,
+    ChangeEmail { code: str },
+    /// To the old address; `changed` once the account has the new one.
+    EmailChange { changed: bool },
+    Invite { company: str, expires_at: str },
+    CompanyApproved { company: str },
+    CreditIssued { currency: str, amount: i64, balance: i64 },
+    OrderPlaced { order: OrderFacts },
+    OrderPaid { order: OrderFacts },
+    /// `asked`: what is missing, by its label. Never an answer.
+    AnswerNeeded { number: str, page: str, asked: Vec<str> },
+    /// `items` are in this parcel, `to_come` still to be sent; neither shows a price.
+    Shipped { number: str, page: str, items: Vec<Item>, to_come: Vec<Item>, carrier: Option<str>, tracking_number: Option<str>, tracking_url: Option<str> },
+    Refunded { refund: RefundFacts },
+    QuoteOffered { number: str, page: str, currency: str, items: Vec<Item>, sums: Sums, expires_at: Option<str> },
+}
+
+/// A mail ready to send.
+pub struct Mail {
+    pub subject: str,
+    pub text: str,
+    pub html: str,
+}
+
+/// The `message.kind` of the facts, and the sign-in mails' own.
+pub fn facts_kind(f: Facts) -> str {
+    match f {
+        Facts.SignIn { .. } => "sign_in",
+        Facts.SignUpClosed => "sign_up_closed",
+        Facts.ChangeEmail { .. } => "change_email",
+        Facts.EmailChange { .. } => "email_change",
+        Facts.Invite { .. } => "invite",
+        Facts.CompanyApproved { .. } => "company_approved",
+        Facts.CreditIssued { .. } => "credit_issued",
+        Facts.OrderPlaced { .. } => "order_placed",
+        Facts.OrderPaid { .. } => "order_paid",
+        Facts.AnswerNeeded { .. } => "answer_needed",
+        Facts.Shipped { .. } => "shipped",
+        Facts.Refunded { .. } => "refunded",
+        Facts.QuoteOffered { .. } => "quote_offered",
+    }
+}

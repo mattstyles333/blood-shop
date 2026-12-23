@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Cart, CartAdd, CartCreate, CartCreated, CartLinePatch, CartPatch, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Cart, CartAdd, CartCreate, CartCreated, CartLinePatch, CartPatch, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -602,7 +602,8 @@ export interface Shop {
      */
     export(options?: CallOptions): Promise<PersonalData>;
     /**
-     * The saved addresses, the default ones first.
+     * The saved addresses, the default ones first. A session that acts for a company gets that
+     * company's addresses before its own, each with `company_id`; those are changed by the shop.
      *
      * `GET /v1/me/addresses`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
@@ -707,12 +708,22 @@ export interface Shop {
      */
     create(body: CompanyApplication, options?: CallOptions): Promise<CompanyRecord>;
     /**
-     * One company with its members, invites and what it owes on account.
+     * One company with its members, invites, addresses, needs and what it owes on account.
      *
      * `GET /v1/admin/companies/{id}`. Needs the secret key.
      * @param id the company.
      */
     get(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * Changes a company's name, VAT number, company number or website; only what is sent changes,
+     * and an empty number or website is removed. Placed orders, invoices and quotes keep what they
+     * said, and the company keeps its prices and terms.
+     *
+     * `PATCH /v1/admin/companies/{id}`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    update(id: string, body: CompanyChange, options?: CallOptions): Promise<CompanyRecord>;
     /**
      * Invites an email address into any company. An open invite to the same address is replaced.
      *
@@ -733,6 +744,17 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     set_member(id: string, customer: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    /**
+     * Takes a member out of a company, its last admin too: the company then needs one
+     * (`no_admin`). The member's sessions stop acting for it; its carts, quotes and orders stay
+     * with it.
+     *
+     * `DELETE /v1/admin/companies/{id}/members/{customer}`. Needs the secret key.
+     * @param id the company.
+     * @param customer the member's customer ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    remove_member(id: string, customer: string, options?: CallOptions): Promise<void>;
     /**
      * Approves a company; its admins are mailed. Its members get its prices from their next call.
      *
@@ -767,6 +789,51 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     terms(id: string, body: CompanyTermsInput, options?: CallOptions): Promise<CompanyRecord>;
+    /**
+     * The company's addresses, the default ones first.
+     *
+     * `GET /v1/admin/companies/{id}/addresses`. Needs the secret key.
+     * @param id the company.
+     */
+    addresses(id: string, options?: CallOptions): Promise<SavedAddress[]>;
+    /**
+     * Adds an address to a company. Its members see it. At most 50.
+     *
+     * `POST /v1/admin/companies/{id}/addresses`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    add_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Replaces a company's address.
+     *
+     * `PUT /v1/admin/companies/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the company.
+     * @param address the address ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    set_address(id: string, address: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    /**
+     * Removes a company's address. A default it held passes to another of its addresses.
+     *
+     * `DELETE /v1/admin/companies/{id}/addresses/{address}`. Needs the secret key.
+     * @param id the company.
+     * @param address the address ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    remove_address(id: string, address: string, options?: CallOptions): Promise<void>;
+    /**
+     * Takes back an invite that has not been accepted; taking it back again changes nothing.
+     *
+     * `DELETE /v1/admin/companies/{id}/invites/{invite}`. Needs the secret key.
+     * @param id the company.
+     * @param invite the invite ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    revoke_invite(id: string, invite: string, options?: CallOptions): Promise<void>;
   };
   locations: {
     /**
@@ -1611,6 +1678,32 @@ export interface Shop {
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
   };
+  messages: {
+    /**
+     * The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
+     *
+     * `GET /v1/admin/messages`. Needs the secret key.
+     */
+    list(query?: {
+      /** `queued`, `sent`, `failed` or `skipped`; left out, all. */
+      status?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<MessageViewList>;
+  };
+  mail: {
+    /**
+     * The mail that would go out now for one subject. Sends nothing and stores nothing.
+     * Reads only.
+     *
+     * `POST /v1/admin/mail_previews`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    preview(body: PreviewInput, options?: CallOptions): Promise<Preview>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -1700,12 +1793,19 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/admin/companies","query":true},
     create: {"method":"POST","path":"/v1/admin/companies","body":"json","idempotent":true},
     get: {"method":"GET","path":"/v1/admin/companies/{id}"},
+    update: {"method":"PATCH","path":"/v1/admin/companies/{id}","body":"json"},
     invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","idempotent":true},
     set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer}","body":"json"},
+    remove_member: {"method":"DELETE","path":"/v1/admin/companies/{id}/members/{customer}","response":"none"},
     approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","idempotent":true},
     reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","idempotent":true},
     suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","idempotent":true},
     terms: {"method":"PUT","path":"/v1/admin/companies/{id}/terms","body":"json"},
+    addresses: {"method":"GET","path":"/v1/admin/companies/{id}/addresses"},
+    add_address: {"method":"POST","path":"/v1/admin/companies/{id}/addresses","body":"json","idempotent":true},
+    set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address}","body":"json"},
+    remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address}","response":"none"},
+    revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite}","response":"none"},
   },
   locations: {
     list: {"method":"GET","path":"/v1/admin/locations","query":true},
@@ -1814,5 +1914,11 @@ export const operations: Record<string, Record<string, Operation>> = {
     add_lines: {"method":"POST","path":"/v1/carts/{id}/lines","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     update_line: {"method":"PATCH","path":"/v1/carts/{id}/lines/{line_id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     remove_line: {"method":"DELETE","path":"/v1/carts/{id}/lines/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+  },
+  messages: {
+    list: {"method":"GET","path":"/v1/admin/messages","query":true},
+  },
+  mail: {
+    preview: {"method":"POST","path":"/v1/admin/mail_previews","body":"json"},
   },
 };

@@ -34,7 +34,6 @@ priv fn make_change(tx: u64, store: str, customer: str, front: str, email: str, 
                     to: old.clone(),
                     locale: kit.Ctx.locale(),
                     storefront_id: .Some(front.clone()),
-                    subject_type: "customer",
                     subject_id: customer.clone(),
                 })?
             }
@@ -63,8 +62,10 @@ pub fn change_email(input: EmailChange) -> CodeSent needs { sql.Db, sql.pg.Pg, k
     let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
     // A repeat of the request sends no second mail.
     if kit.replay() is .Some(_) { return CodeSent { request_id, code: .None, link: .None } }
-    limit_code_mail()?
     let email: str = input.email.clone()
+    reserve_send()?
+    defer mail.Mailer.release()
+    limit_code_mail()?
     let letter: Option<mail.Letter> = kit.tx { tx => try make_change(tx, store, customer, front, email, request_id) }?
     sent_reply(request_id, letter)
 }
@@ -84,6 +85,17 @@ priv enum Changed {
     Taken,
 }
 
+/// Locks what a change of address writes, before the customer row and in the order of contract
+/// section 7: the person's quotes, their carts, their orders, each by ID.
+priv fn hold_their_records(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(*) from (select id from quote where store_id = $store and customer_id = $customer
+            order by id for no key update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from cart where store_id = $store and customer_id = $customer and status = 'open'
+            order by id for no key update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from orders where store_id = $store and customer_id = $customer
+            order by id for no key update) x".scalar<i64>()?
+}
+
 priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) -> Changed needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
         try {
@@ -92,6 +104,7 @@ priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) 
                 order by created_at desc, id desc limit 1".query_opt<ChangeRow>()?
             let .Some(row) = found else { return Changed.Refused }
             lock_email(store, row.email)?
+            hold_their_records(store, customer)?
             kit.hold_person(store, customer)?
             let used = sql"select used_at is not null from sign_in_code where store_id = $store and id = ${row.id} for update".scalar<bool>()?
             let attempts = sql"select attempts::bigint from sign_in_code where store_id = $store and id = ${row.id}".scalar<i64>()?
@@ -110,6 +123,15 @@ priv fn apply_change(tx: u64, store: str, customer: str, front: str, code: str) 
             // Codes mailed to the old address must not sign in any more, and erasure could no longer find them.
             let _ = sql"delete from sign_in_code
                 where store_id = $store and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+            // Their own quotes, open carts and orders that carry the old address take the new
+            // one, so that their mail follows; one made out to another address keeps it.
+            let _ = sql"update quote set email = ${row.email}, updated_at = now() where store_id = $store and customer_id = $customer
+                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+            let _ = sql"update cart set email = ${row.email}, version = version + 1, updated_at = now()
+                where store_id = $store and customer_id = $customer and status = 'open'
+                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
+            let _ = sql"update orders set email = ${row.email}, updated_at = now() where store_id = $store and customer_id = $customer
+                and email = (select email from customer where store_id = $store and id = $customer)".exec()?
             let _ = sql"update customer set email = ${row.email}, updated_at = now() where store_id = $store and id = $customer".exec()?
             let session: str = (kit.Ctx.caller().session_id ?? "").clone()
             let _ = sql"delete from customer_session where store_id = $store and customer_id = $customer and id <> $session".exec()?

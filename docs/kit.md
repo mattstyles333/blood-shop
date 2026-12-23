@@ -126,6 +126,13 @@ The table needs a `store_id` column, and its constraints names.
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
 - A JSON field the request type does not have is refused (422 `unknown_field`, with its path).
+- **A refusal teaches**, made in one place from the shapes and routes (`src/kit/teach.blood`,
+  `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one
+  and what the object takes; a wrong kind or word says what is expected; a missing field gives its
+  kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
+  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
+  message repeats a value the caller sent. Work happens only for a request already refused. The
+  first round of `tools/hostile.mjs` checks these promises for every operation of the spec.
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
@@ -1055,7 +1062,7 @@ caller's transaction.
 |---|---|
 | `company.memberships(store, customer_id)` | `Vec<company.Company>`: `companies[]` of `me.get`, every status |
 | `company.apply_from_sign_up(store, customer_id, application)` | the company ID; 409 `not_offered` on a retail storefront |
-| `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
+| `company.application_faults(lang, "sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
 | `company.offered()` | whether this storefront takes applications |
 | `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
 | `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule (buyer or admin, `use_credit` off), after you checked the `Cart-Token` |
@@ -1088,6 +1095,23 @@ row:
 `application` is `company.CompanyApplication { name, vat_number, registration_number, website,
 address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
 contract's `Address`.
+
+### As staff keeps it
+
+`PATCH /admin/companies/{id}` changes only what is sent. There is no `version`: every change takes
+the company row, so two people changing different fields both keep theirs, and `company.updated`
+(`before`, `after`) tells what each did. Orders keep their own copy of their addresses; nothing
+copies the company's name afterwards.
+
+Company addresses and a person's are one book: `people.owned_addresses`, `save_owned_address` and
+`remove_owned_address` take an `AddressOwner`, and `people.postal_faults` is the only set of address
+rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
+default passes to another address. `me.addresses` of a session acting for a company lists the
+company's first, with `company_id`; `me` operations cannot change them.
+
+Staff may take the last admin out (`companies.remove_member`); `CompanyRecord.needs` then says
+`no_admin`. As with leaving, the company keeps its carts, quotes and orders, and once nobody is left
+its addresses lose the contact's name and phone.
 
 ### Ordering on account
 
@@ -1201,14 +1225,54 @@ never a code, link or private answer; the words are made when it is sent.
         to: email.clone(),
         locale: kit.Ctx.locale(),
         storefront_id: .Some(front.id.clone()),
-        subject_type: "company_invite",
         subject_id: invite_id.clone(),
     })?
 ```
 
 `kit.Ctx.locale()` is right for a mail about the request; a mail about a cart or order takes that
-row's `locale`. A new kind of mail is one variant in `mail.Kind`.
+row's `locale`. `subject_id` is the row named on the variant of `mail.Kind`.
 
-The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
-after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
-`MAIL_MODE=log`.
+The runner (`mail.send_next`) reads what the mail tells when its turn comes, in
+`mail.load_facts` (`src/mail/load.blood`). The words and the look of every kind are built and
+tested already (`mail.Facts` in `facts.blood`, a filled example of each in `samples.blood`), but
+**a kind without an arm in `load_facts` is marked `failed`**. Whoever first queues a kind adds its
+arm, in the same change:
+
+| Kind | Queued by | `subject_id` | Facts to read |
+|---|---|---|---|
+| `OrderPlaced` | d8 | the order | `OrderFacts`, with what was paid by then |
+| `OrderPaid` | d9a | the order | `OrderFacts` |
+| `AnswerNeeded` | d8 | the order | labels of what is missing, never an answer |
+| `Shipped` | d9b | the shipment | its lines, carrier, tracking, what is still to come |
+| `Refunded` | d9a, d9b | the refund | `RefundFacts` |
+| `QuoteOffered` | d10 | the quote | lines, sums and expiry |
+| `CreditIssued` | d3b | the `credit_entry` of kind `issue` | written; nothing queues it yet |
+
+**One moment, one mail.** An order that is paid as it is placed (card, wallet, store credit) gets
+one mail: d8 queues `OrderPlaced`, and it shows the paid row. It does not also queue `OrderPaid`.
+`OrderPaid` is only for money that comes later, after that mail went without it: an invoice, a
+bank transfer, an order staff confirmed first (d9a). When a provider confirms a checkout's payment
+a moment after the order exists, queue `OrderPlaced` with the confirmation, not before it.
+
+`OrderFacts` keeps paid and owed apart: `credit_used` is store credit, `paid` is money received by
+card, wallet, bank or hand, `due` is the ledger's `owed` (shown only above 0). `RefundFacts` lists
+the units `taken_off` (not shipped) or `returned` with their amounts, `delivery`, what is still
+`to_come`, and in `parts` where the money went: `Card`, `ByHand`, `StoreCredit` or `Invoice`
+(`to: account`, which is never worded as a refund). Units taken off with `money: false` have no
+parts; if that leaves no `refund` row, d9a picks the row that names them (the `order_event`) as
+`subject_id`, and the loader tells the two apart by the ID's prefix.
+
+An `Item.picture` is the line's picture, a path of the storefront or an `https` address; the mail
+shows it 64 px square. `Sums.tax_name` is the order's name for its tax when it has one, and
+`tax_included` false puts the tax above the total.
+
+Return `Loaded.Stale` when what the mail tells is no longer true (a cancelled order sends no
+"order placed"), and filter every read by the store. `page` is the storefront path of the page the
+mail links to; for a guest it carries whatever opens it, and is then a secret: make it at send
+time and never store it. Amounts are minor units; dates are `YYYY-MM-DD` in the store's time
+zone. A new kind is a variant in `Kind` and `Facts`, its texts in `src/text/mail.blood` (all
+three languages) and a sample.
+
+The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(shop, mail.Letter { … })`
+sends it after the commit, between `Mailer.reserve()` and `release()`; only `src/people` does
+that. `mail.Sender` is the server's implementation, `mail.LogMailer` the one for tools.
