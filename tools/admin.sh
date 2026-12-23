@@ -21,13 +21,16 @@ if [ -z "${BLOOD_CC:-}" ]; then
     export BLOOD_CC BLOOD_WASM_LD
 fi
 "${BLOOD:-blood}" build admin.bk_app --emit cdylib --target wasm32-unknown-unknown --opt z -o "$out/app.wasm"
-# The script is the host and three lines that start the app.
+# The script is the host and a few lines that start the app and do what it cannot: rewrite the
+# address and reach the clipboard.
 cp packages/web/host.js "$work/host.js"
 hash=$(sha256sum "$out/app.wasm" | cut -d' ' -f1)
 cat >"$work/main.js" <<EOF
 import { start } from "./host.js";
 const css = await (await fetch("/admin/app.css")).text();
-start({ tag: "shop-admin", prefix: "bs.admin.", wasm: "/admin/app.wasm", hash: "$hash", css });
+const app = start({ tag: "shop-admin", prefix: "bs.admin.", wasm: "/admin/app.wasm", hash: "$hash", css });
+app.on("scrub", () => history.replaceState(null, "", location.pathname + location.hash));
+app.on("copy", () => navigator.clipboard.writeText(document.querySelector("shop-admin").shadowRoot.querySelector("[data-secret]").textContent));
 EOF
 "$ESBUILD" "$work/main.js" --bundle --format=esm --minify --target=es2022 --log-level=warning --outfile="$out/app.js"
 cp admin/index.html admin/app.css "$out/"

@@ -1,0 +1,144 @@
+/// The people who run the shop and the keys programs use.
+namespace admin
+
+const ROLES: str = "owner,manager,staff,viewer"
+
+fn role_options() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for r in ROLES.split(",") { out.push((r.clone(), words(r))) }
+    out
+}
+
+fn person_fields(email: str, name: str, role: str) -> Vec<Field> {
+    let out: Vec<Field> = []
+    if email.is_empty() { out.push(Field { name: "email", label: "Email", kind: "email", hint: "They sign in with this address. No mail is sent now.", required: true }) }
+    out.push(Field { name: "name", label: "Name", value: name.clone() })
+    out.push(Field { name: "role", label: "Role", kind: "select", options: role_options(), value: role.clone() })
+    out
+}
+
+pub fn staff_screen(mut a: App, mut turn: Turn) -> Screen {
+    let rows: Vec<std.json.Value> = []
+    match read_rows(mut a, mut turn, "/v1/admin/staff", [], 1000u64) {
+        .Refused(p) => return failed(p),
+        .Wait => return loading("Staff"),
+        .Ok(got) => for i in 0u64..got.rows.len() { rows.push(got.rows[i].clone()) },
+    }
+    let lines: Vec<Vec<cart.html.Html>> = []
+    let shown: cart.html.Html = none()
+    let parts = a.dialog.split(":")
+    let at: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
+    for i in 0u64..rows.len() {
+        let email: str = text_of(rows[i], "email")
+        let status: str = text_of(rows[i], "status")
+        let acts: Vec<cart.html.Html> = [action("Change", "person:$email", "")]
+        if status == "active" { acts.push(action("Disable", "disable:$email", "")) }
+        lines.push([t(email), t(text_of(rows[i], "name")), t(words(text_of(rows[i], "role"))), state(status), t(when(text_of(rows[i], "last_seen_at"))), el("span", [cls("row")], acts)])
+        if at == email && a.dialog.starts_with("person:") {
+            shown = dialog("Change $email", [form(a, a.dialog, person_fields(email, text_of(rows[i], "name"), text_of(rows[i], "role")), "Save", false, [])])
+        }
+    }
+    if a.dialog == "person" { shown = dialog("Add a member of staff", [form(a, "person", person_fields("", "", "staff"), "Add", false, [])]) }
+    if a.dialog.starts_with("disable:") {
+        shown = dialog("Disable $at", [form(a, a.dialog, [], "Disable", true, [tag("p", "They are signed out at once and cannot sign in.")])])
+    }
+    Screen { title: "Staff", body: [
+        heading("Staff"),
+        el("div", [cls("actions")], [action("Add a member of staff", "person", "primary")]),
+        table("Staff", [Column { head: "Email" }, Column { head: "Name" }, Column { head: "Role" }, Column { head: "Status" }, Column { head: "Last seen" }, Column { head: "Action" }], lines, "Nobody yet. A secret key adds the first person."),
+        shown,
+    ] }
+}
+
+fn key_fields() -> Vec<Field> {
+    [
+        Field { name: "name", label: "Name", hint: "What the key is for.", required: true },
+        Field { name: "kind", label: "Kind", kind: "select", options: [("secret", "Secret"), ("publishable", "Publishable")], value: "secret" },
+        Field { name: "scopes", label: "Scopes", hint: "For a secret key: read, write, private, manage, with commas. Empty gives all you hold." },
+        Field { name: "storefront", label: "Storefront", hint: "For a publishable key. Empty means main." },
+    ]
+}
+
+pub fn keys_screen(mut a: App, mut turn: Turn) -> Screen {
+    let rows: Vec<std.json.Value> = []
+    match read_rows(mut a, mut turn, "/v1/admin/keys", [], 1000u64) {
+        .Refused(p) => return failed(p),
+        .Wait => return loading("Keys"),
+        .Ok(got) => for i in 0u64..got.rows.len() { rows.push(got.rows[i].clone()) },
+    }
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..rows.len() {
+        let id: str = text_of(rows[i], "id")
+        let revoked: str = text_of(rows[i], "revoked_at")
+        let scopes: Vec<str> = []
+        for s in list_of(member_of(rows[i], "scopes")) {
+            if s.as_str() is .Some(v) { scopes.push(v.clone()) }
+        }
+        lines.push([t(text_of(rows[i], "name")), t(words(text_of(rows[i], "kind"))), tag("code", "…${text_of(rows[i], "last4")}"), t(std.text.join(scopes, ", ")),
+            t(when(text_of(rows[i], "created_at"))), t(when(text_of(rows[i], "last_used_at"))),
+            if revoked.is_empty() { action("Revoke", "revoke:$id", "") } else { t("Revoked ${when(revoked)}") }])
+    }
+    let shown: cart.html.Html = none()
+    if a.dialog == "key" { shown = dialog("New key", [form(a, "key", key_fields(), "Make the key", false, [])]) }
+    if a.dialog.starts_with("revoke:") {
+        shown = dialog("Revoke this key", [form(a, a.dialog, [], "Revoke", true, [tag("p", "Every program that uses it is refused from now on.")])])
+    }
+    if a.dialog == "newkey" {
+        shown = dialog("Your new key", [
+            tag("p", "Copy it now. It is not shown again."),
+            el("p", [], [el("code", [a_("data-secret", "")], [t(a.secret.clone())])]),
+            el("button", [a_("type", "button"), a_("data-do", "copy")], [t("Copy the key")]),
+        ])
+    }
+    Screen { title: "Keys", body: [
+        heading("Keys"),
+        el("div", [cls("actions")], [action("New key", "key", "primary")]),
+        table("Keys", [Column { head: "Name" }, Column { head: "Kind" }, Column { head: "Ends" }, Column { head: "Scopes" }, Column { head: "Made" }, Column { head: "Last used" }, Column { head: "Action" }], lines, "No key yet."),
+        shown,
+    ] }
+}
+
+/// The body of `POST /v1/admin/keys`. Scopes go with a secret key, a storefront with a publishable one.
+pub fn key_body(name: str, kind: str, scopes: str, storefront: str) -> str {
+    let out: Vec<str> = ["\"name\":${std.json.encode(name)}", "\"kind\":${std.json.encode(kind)}"]
+    if kind == "secret" && !scopes.is_empty() {
+        let list: Vec<str> = []
+        for s in scopes.split(",") {
+            if !s.trim().is_empty() { list.push(std.json.encode(s.trim().clone())) }
+        }
+        out.push("\"scopes\":[${std.text.join(list, ",")}]")
+    }
+    if kind == "publishable" && !storefront.is_empty() { out.push("\"storefront\":${std.json.encode(storefront)}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// The submits of these two pages. False when `name` is none of them.
+pub fn people_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bool {
+    let parts = name.split(":")
+    let what: str = parts[0u64].clone()
+    let at: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
+    match what {
+        "person" => {
+            let email: str = if at.is_empty() { field(m, "email") } else { at }
+            if email.is_empty() {
+                complain(mut a, name, "email", "Give their email address.")
+                return true
+            }
+            // An empty name is sent, so that a name can be cleared.
+            write(mut a, mut turn, name, "PUT", "/v1/admin/staff/${seg(email)}", "{\"name\":${std.json.encode(field(m, "name"))},\"role\":${std.json.encode(field(m, "role"))}}", "Saved.")
+        },
+        "disable" => write(mut a, mut turn, name, "POST", "/v1/admin/staff/${seg(at)}/disable", "", "Disabled."),
+        "key" => write(mut a, mut turn, name, "POST", "/v1/admin/keys", key_body(field(m, "name"), field(m, "kind"), field(m, "scopes"), field(m, "storefront")), ""),
+        "revoke" => write(mut a, mut turn, name, "DELETE", "/v1/admin/keys/${seg(at)}", "", "Revoked."),
+        _ => return false,
+    }
+    true
+}
+
+/// A new key is shown, once.
+pub fn people_written(mut a: App, mut turn: Turn, form_: str, body: str) {
+    if form_ != "key" { return }
+    a.secret = web.part(parsed(body), "key")
+    a.dialog = "newkey"
+    turn.work.push(.Show { at: "dialog", open: true })
+}
