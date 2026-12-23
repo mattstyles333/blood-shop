@@ -1,0 +1,98 @@
+namespace admin
+
+priv fn row(status: str, hold: Option<str>, fulfilment: str) -> OrderRow {
+    OrderRow { id: "o", email: "a@b.c", status: status.clone(), payment_status: "paid", fulfilment_status: fulfilment.clone(), hold: hold.clone(), currency: "GBP", total: 100i64, created_at: "2026-01-05T10:00:00Z" }
+}
+
+test "a held order is listed for attention, a confirmed one that can ship too" {
+    let held = reasons("attention", row("confirmed", .Some("stock_short"), "unfulfilled"), [], 0i64)
+    assert held.is_some()
+    let ready = reasons("attention", row("confirmed", .None, "unfulfilled"), [], 0i64)
+    assert ready.is_some()
+    let done = reasons("attention", row("completed", .None, "shipped"), [], 0i64)
+    assert done.is_none()
+}
+
+test "money is typed and shown in the currency's own places" {
+    assert minor("1,234.5", "GBP") == .Some(123450i64)
+    assert minor("12.345", "GBP") == .None
+    assert minor("12", "JPY") == .Some(12i64)
+    assert money(123450i64, "GBP") == "£1,234.50"
+    assert when("2026-01-05T10:00:00Z") == "5 Jan 2026, 10:00"
+}
+
+test "a lost reply keeps the key, an answer lets it go" {
+    assert !settled(0i64, "")
+    assert !settled(500i64, "")
+    assert !settled(429i64, "")
+    assert !settled(409i64, "idempotency_in_flight")
+    assert settled(201i64, "")
+    assert settled(422i64, "invalid")
+}
+
+test "a second press sends nothing while the first is on its way" {
+    let a = App { key: "sk_x" }
+    let turn = Turn { seed: "s" }
+    write(mut a, mut turn, "ship", "POST", "/v1/x", "{}", "")
+    write(mut a, mut turn, "ship", "POST", "/v1/x", "{}", "")
+    assert turn.work.len() == 1u64
+}
+
+test "an address keeps its filters" {
+    assert with_query("/orders", [("view", "all"), ("email", "a@b.c"), ("hold", "")]) == "/orders?view=all&email=a%40b.c"
+    assert param(query_of("/orders?view=all&email=a%40b.c"), "email") == "a@b.c"
+}
+
+const SPEC: str = "{\"components\":{\"schemas\":{\"Thing\":{\"type\":\"object\",\"required\":[\"title\"],\"properties\":{\"title\":{\"type\":\"string\"},\"note\":{\"type\":[\"string\",\"null\"]},\"on\":{\"type\":\"boolean\"},\"count\":{\"type\":\"integer\"},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"enum\":[\"a\",\"b\"],\"type\":\"string\"},\"rows\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/components/schemas/Row\"}},\"extra\":{}}},\"Row\":{\"type\":\"object\",\"properties\":{\"sku\":{\"type\":\"string\"}}}}}}"
+
+const HAD: str = "{\"title\":\"Cup\",\"note\":null,\"on\":true,\"count\":3,\"tags\":[\"x\",\"y\"],\"kind\":\"a\",\"rows\":[{\"sku\":\"s1\"}],\"extra\":{\"k\":[1,2]},\"id\":\"9\"}"
+
+priv fn thing() -> std.json.Value { parsed("{\"$$ref\":\"#/components/schemas/Thing\"}") }
+
+priv fn sent_as_drawn(n: Node, mut out: Vec<Typed>) {
+    if n.kind == "check" {
+        if n.text == "true" { out.push(Typed { name: n.path.clone(), value: "on" }) }
+    } else if n.kind != "object" && n.kind != "items" {
+        out.push(Typed { name: n.path.clone(), value: n.text.clone() })
+    }
+    if n.kind == "object" || n.kind == "items" {
+        for i in 0u64..n.kids.len() { sent_as_drawn(n.kids[i], mut out) }
+    }
+}
+
+test "an untouched form sends back what was read" {
+    let f = Forms { spec: parsed(SPEC), lists: Lists {} }
+    let had: str = project(f.spec, thing(), .Some(parsed(HAD))) ?? ""
+    assert !had.contains("\"id\"")
+    let root = build(f, thing(), .Some(parsed(had)), "", "", true, 0u64, top_env(f.lists))
+    let fields: Vec<Typed> = []
+    sent_as_drawn(root, mut fields)
+    let wrong: Vec<Complaint> = []
+    let got: str = read_node(f, root, fields, mut wrong) ?? ""
+    assert wrong.is_empty()
+    assert diff(had, got).is_empty()
+}
+
+test "what was changed is what differs" {
+    let changes = diff("{\"a\":1,\"b\":\"x\"}", "{\"a\":2,\"c\":true}")
+    assert changes.len() == 3u64
+}
+
+test "a list is added to and removed from at its path" {
+    let v = parsed("{\"rows\":[{\"sku\":\"a\"},{\"sku\":\"b\"}]}")
+    assert changed(v, steps("rows"), 0u64, "drop", 0u64) == "{\"rows\":[{\"sku\":\"b\"}]}"
+    assert changed(v, steps("rows"), 0u64, "add", 0u64) == "{\"rows\":[{\"sku\":\"a\"},{\"sku\":\"b\"},{}]}"
+}
+
+test "a percentage is typed as a percentage" {
+    assert scale_up("12.5", 2u64) == .Some(1250i64)
+    assert scale_up("1.234", 2u64) == .None
+    assert scale_down(1250i64, 2u64, false) == "12.5"
+    assert unit_of("RuleDiscountInput.value", "amount") == "money"
+}
+
+test "only the server's own fields are refused at their field" {
+    let p = problem_of(422i64, "{\"detail\":\"No\",\"fields\":[{\"path\":\"name\",\"code\":\"taken\",\"message\":\"Taken\"}]}")
+    assert at_field(p, "name") == "Taken"
+    assert at_field(p, "other") == ""
+}
