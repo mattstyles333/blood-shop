@@ -45,6 +45,8 @@ pub fn find_front(store: str, front: str) -> Option<Front> needs { sql.Db } fail
 priv struct FrontMarketRow {
     delivery_from: Option<i64>,
     free_from: Option<i64>,
+    min_days: Option<i64>,
+    max_days: Option<i64>,
     code: str,
     name: str,
     currency: str,
@@ -61,20 +63,28 @@ priv fn strings(json: str) -> Vec<str> fails { sql.Error } {
     try { std.json.decode<Vec<str>>(json)? } catch { _ => fail sql.Error.Decode }
 }
 
+/// Delivery prices are shown where a visitor may see prices.
+priv fn seen_from(access: str, from: Option<i64>) -> Option<i64> {
+    if access == "public" { from } else { .None }
+}
+
 /// The open markets of a storefront, in its order.
 pub fn front_markets(store: str, front: str) -> Vec<StoreMarket> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select m.code, m.name, m.currency, m.locale, to_json(m.countries)::text as countries, m.tax_inclusive, m.price_access, price_shows_lowest(m.countries, m.show_lowest_price) as show_lowest_price,
             (f.default_market_id = m.id) is true as is_default,
             (select coalesce(json_agg(c.currency order by c.currency), '[]') from market_currency c
                 where c.store_id = m.store_id and c.market_id = m.id and c.status = 'active')::text as currencies,
-            d.delivery_from, d.free_from
+            d.delivery_from, d.free_from, d.min_days, d.max_days
         from storefront f
         join storefront_market sm on sm.store_id = f.store_id and sm.storefront_id = f.id
         join market m on m.store_id = sm.store_id and m.id = sm.market_id
-        left join lateral (select min(r.amount) as delivery_from, min(r.free_from) as free_from
-            from shipping_zone z join shipping_rate r on r.store_id = z.store_id and r.zone_id = z.id
-            where z.store_id = m.store_id and z.countries && m.countries and r.currency = m.currency
-                and not r.on_request and coalesce(r.min_weight_g, 0) = 0) d on true
+        left join lateral (select min(x.amount) as delivery_from, min(x.free_from) as free_from,
+                (case when bool_and(x.min_days is not null) filter (where x.amount = x.least) then min(x.min_days) filter (where x.amount = x.least) end)::bigint as min_days,
+                (case when bool_and(x.max_days is not null) filter (where x.amount = x.least) then max(x.max_days) filter (where x.amount = x.least) end)::bigint as max_days
+            from (select r.amount, r.free_from, r.min_days, r.max_days, min(r.amount) over () as least
+                from shipping_zone z join shipping_rate r on r.store_id = z.store_id and r.zone_id = z.id
+                where z.store_id = m.store_id and z.countries && m.countries and r.currency = m.currency
+                    and not r.on_request and coalesce(r.min_weight_g, 0) = 0) x) d on true
         where f.store_id = $store and f.id = $front and m.status = 'active'
         order by sm.position, m.code".query_as<FrontMarketRow>()?
     let out: Vec<StoreMarket> = []
@@ -92,9 +102,11 @@ pub fn front_markets(store: str, front: str) -> Vec<StoreMarket> needs { sql.Db 
             price_access: access_of(r.price_access),
             show_lowest_price: r.show_lowest_price,
             is_default: r.is_default,
-            delivery: match r.delivery_from {
+            delivery: match seen_from(r.price_access, r.delivery_from) {
                 .Some(amount) => .Some(MarketDelivery {
                     from: kit.money_of(engine.Money { amount, currency: r.currency.clone() }, r.locale),
+                    min_days: r.min_days,
+                    max_days: r.max_days,
                     free_from: match r.free_from {
                         .Some(from) => .Some(kit.money_of(engine.Money { amount: from, currency: r.currency.clone() }, r.locale)),
                         .None => .None,

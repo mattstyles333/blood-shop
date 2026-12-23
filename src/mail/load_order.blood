@@ -89,6 +89,8 @@ priv struct Placed {
     subtotal: i64,
     discount: i64,
     delivery: i64,
+    /// The rate chosen has no price yet: the stored 0 is not "free".
+    rate_on_request: bool,
     tax: i64,
     total: i64,
     credit_used: i64,
@@ -123,6 +125,7 @@ priv fn known(partial: bool, amount: i64) -> Option<i64> {
 pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let found = sql"select coalesce(o.number::text, '') as number, o.currency, o.tax_inclusive as tax_included, o.subtotal,
             o.discount_total as discount, o.shipping_total as delivery, o.tax_total as tax, o.total,
+            (o.total_is_partial and o.shipping_rate is not null and o.shipping_total = 0) as rate_on_request,
             (select coalesce(sum(p.amount), 0)::bigint from payment p where p.store_id = o.store_id and p.order_id = o.id
                 and p.provider = 'store_credit') as credit_used,
             (select coalesce(sum(m.amount), 0)::bigint from money_entry m left join payment p on p.store_id = m.store_id and p.id = m.payment_id
@@ -157,7 +160,7 @@ pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded
     let sums = Sums {
         subtotal: known(o.partial, o.subtotal),
         discount: if o.discount > 0 { .Some(o.discount) } else { .None },
-        delivery: if ship_to.len() > 0u64 { known(o.partial, o.delivery) } else { .None },
+        delivery: if ship_to.len() > 0u64 && !o.rate_on_request { .Some(o.delivery) } else { .None },
         tax: if o.tax > 0 { .Some(o.tax) } else { .None },
         tax_included: o.tax_included,
         partial: o.partial,

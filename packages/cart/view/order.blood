@@ -51,7 +51,7 @@ priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpr
 priv fn order_aside(lang: cart.words.Lang, list: Vec<cart.types.Line>, s: Sums, why: Unpriced) -> cart.html.Html {
     cart.html.el("aside", [cart.html.attr("id", "summary"), cart.html.attr("aria-labelledby", "sum-h")], [
         cart.html.el("h2", [cart.html.attr("id", "sum-h")], [cart.html.text(cart.words.word(lang, .YourOrder))]),
-        mini_lines(lang, list, why),
+        mini_lines(lang, list, why, []),
         totals(lang, s),
     ])
 }
@@ -212,6 +212,15 @@ priv fn cancelled(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.h
 
 /// Pending: a payment nobody can act on yet, so no way of paying is shown (contract section 18).
 /// One the shopper still has to finish, in the widget or on the provider's page, is not pending.
+/// Whether nothing is left for the shopper to do on this page, so that a shop with an order page of
+/// its own takes over: placed, or a payment that is being checked. Paying again stays here.
+pub fn done_paying(status: cart.types.OrderStatus, payment: Option<cart.types.Payment>) -> bool {
+    if status == .Cancelled { return false }
+    if status != .PendingPayment { return true }
+    if payment is .Some(p) { return pending(p) }
+    false
+}
+
 priv fn pending(p: cart.types.Payment) -> bool {
     if p.error_code is .Some(_) { return false }
     match p.status {
@@ -234,6 +243,44 @@ priv fn left_at(p: Option<cart.types.Payment>) -> Option<str> {
     let .Some(a) = x.action else { return .None }
     if a.kind != .Redirect { return .None }
     a.url.clone()
+}
+
+/// Where the card fields of a payment that waits in the page are drawn, with what the provider's
+/// adapter needs for it. Nothing to draw: an empty box.
+priv fn card_box(o: cart.types.Order) -> cart.html.Html {
+    let attrs: Vec<cart.html.Attr> = [cart.html.flag("data-widget")]
+    if card_of(o) is .Some((payment, action, provider)) {
+        attrs.push(cart.html.attr("data-card", provider.clone()))
+        attrs.push(cart.html.attr("data-payment", payment))
+        for (name, value) in [("data-token", action.token.clone()), ("data-mode", action.mode.clone()), ("data-key", action.public_key.clone())] {
+            if value is .Some(v) { attrs.push(cart.html.attr(name, v)) }
+        }
+        let setups: Vec<cart.types.PaymentSetup> = o.payment_setup.clone()
+        for s in setups {
+            if s.provider == provider && s.script is .Some(url) { attrs.push(cart.html.attr("data-script", url)) }
+        }
+        if o.totals.due is .Some(m) {
+            attrs.push(cart.html.attr("data-amount", "${m.amount}"))
+            attrs.push(cart.html.attr("data-currency", m.currency))
+            attrs.push(cart.html.attr("data-due", m.display))
+        }
+        attrs.push(cart.html.attr("data-declined", cart.words.word(cart.words.Lang.of(o.locale), .PayEDeclined)))
+        attrs.push(cart.html.attr("data-waiting", "${cart.words.word(cart.words.Lang.of(o.locale), .PendMsg)} ${cart.words.word(cart.words.Lang.of(o.locale), .PendDont)}"))
+    }
+    cart.html.el("div", attrs, [])
+}
+
+priv fn card_of(o: cart.types.Order) -> Option<(str, cart.types.PaymentAction, str)> {
+    let fields: bool = false
+    let methods: Vec<cart.types.PaymentMethod> = o.payment_methods.clone()
+    for m in methods {
+        if m.kind is cart.types.PaymentKind.Fields { fields = true }
+    }
+    let .Some(p) = o.payment.clone() else { return .None }
+    let .Some(action) = p.action.clone() else { return .None }
+    let .Some(provider) = action.provider.clone() else { return .None }
+    if !fields || !(action.kind is cart.types.ActionKind.Widget) { return .None }
+    .Some((p.id.clone(), action, provider))
 }
 
 priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.html.Html> {
@@ -264,11 +311,13 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
     // Without JavaScript only the provider's own page can take the money.
     let sends: Option<(str, str)> = page_field(o.payment_methods.clone()).map({ move code => ("payment_method", code.clone()) })
-    out.push(form(post, "", [
-        cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [cart.html.el("div", [cart.html.flag("data-widget")], [])]),
+    let inside: Vec<cart.html.Html> = [
+        cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [card_box(o)]),
         recap(lang, order_sums(o)),
-        button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }),
-    ]))
+    ]
+    if test_choice(lang, o.payment_methods.clone()) is .Some(choice) { inside.push(choice) }
+    inside.push(button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }))
+    out.push(form(post, "", inside))
     out
 }
 
