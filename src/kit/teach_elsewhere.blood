@@ -2,6 +2,14 @@
 /// server starts, so it cannot name one that is gone or a field that is now taken.
 namespace kit
 
+/// A product's `options`, shown with a variant value that names none.
+pub const OPTIONS_EXAMPLE: str = "[{\"code\":\"size\",\"label\":\"Size\",\"values\":[{\"code\":\"m\",\"label\":\"M\"}]}]"
+
+/// The rows of a price list, as the product's refusal shows them.
+priv const PRICES_EXAMPLE: str = "[{\"sku\":\"AV-100\",\"amount\":1500}]"
+
+priv const PRICE_LIST_PUT: str = "PUT /v1/admin/price_lists/{code}"
+
 /// A whole collection rule, shown with every refusal of a rule.
 pub const RULE_EXAMPLE: str = "{\"all\":[{\"kind\":[\"goods\"]}],\"any\":[{\"brand\":[\"Acme\"]}]}"
 
@@ -14,6 +22,8 @@ pub struct Elsewhere {
     /// The operation that does take them.
     pub to: str,
     pub says: str,
+    /// What else that operation needs first.
+    pub then: str = "",
     /// The same for a path: the word after `/v1` or `/v1/admin`.
     pub words: Vec<str> = [],
 }
@@ -24,8 +34,9 @@ pub fn elsewhere() -> Vec<Elsewhere> {
         Elsewhere {
             fields: ["price", "prices", "variants[].price", "variants[].prices"],
             to: "PUT /v1/admin/price_lists/{code}",
-            says: "Prices are set in a price list's `prices`, by `sku`, with",
+            says: "Prices are set by `sku` in a price list's `prices`, as `$PRICES_EXAMPLE` (minor units), with",
             words: ["price", "prices"],
+            then: " The list names a market: `PUT /v1/admin/markets/{code}`.",
         },
         Elsewhere {
             fields: ["stock", "quantity", "on_hand", "inventory", "variants[].stock", "variants[].quantity", "variants[].on_hand", "variants[].inventory"],
@@ -73,7 +84,7 @@ pub fn lives_elsewhere(at: str, path: str) -> Option<str> {
     if at != PRODUCT_PUT { return .None }
     let plain = without_positions(path)
     for row in elsewhere() {
-        if row.fields.contains(plain) { return .Some("${row.says} `${row.to}`.") }
+        if row.fields.contains(plain) { return .Some("${row.says} `${row.to}`.${row.then}") }
     }
     .None
 }
@@ -81,7 +92,7 @@ pub fn lives_elsewhere(at: str, path: str) -> Option<str> {
 /// The same for a path nothing answers, such as `/v1/admin/prices`.
 pub fn word_elsewhere(word: str) -> Option<str> {
     for row in elsewhere() {
-        if row.words.contains(word) { return .Some("${row.says} `${row.to}`.") }
+        if row.words.contains(word) { return .Some("${row.says} `${row.to}`.${row.then}") }
     }
     .None
 }
@@ -106,6 +117,11 @@ priv fn refuses_field(check: BodyCheck, field: str) -> bool {
     false
 }
 
+priv fn fits(check: BodyCheck, body: str) -> bool {
+    let value: std.json.Value = try { std.json.decode<std.json.Value>(body)? } catch { _ => return false }
+    body_lesson(value, check, check.see).faults.len() == 0u64
+}
+
 /// What is out of date in the table, against the operations served (`METHOD /path`) and their
 /// bodies.
 pub fn stale_elsewhere(served: Vec<str>, bodies: Vec<BodyCheck>) -> Option<str> {
@@ -115,7 +131,14 @@ pub fn stale_elsewhere(served: Vec<str>, bodies: Vec<BodyCheck>) -> Option<str> 
     for at in [PRODUCT_PUT, COLLECTION_PUT] {
         if !served.contains(at) { return .Some("$at is not served") }
     }
+    if !served.contains("PUT /v1/admin/markets/{code}") { return .Some("PUT /v1/admin/markets/{code} is not served") }
     for check in bodies {
+        if check.at == PRICE_LIST_PUT && !fits(check, "{\"name\":\"a\",\"market\":\"a\",\"prices\":$PRICES_EXAMPLE}") {
+            return .Some("the example price rows do not fit")
+        }
+        if check.at == PRODUCT_PUT && !fits(check, "{\"title\":\"a\",\"options\":$OPTIONS_EXAMPLE}") {
+            return .Some("the example options do not fit")
+        }
         if check.at == PRODUCT_PUT {
             for row in elsewhere() {
                 for field in row.fields {
@@ -124,9 +147,7 @@ pub fn stale_elsewhere(served: Vec<str>, bodies: Vec<BodyCheck>) -> Option<str> 
             }
         }
         if check.at == COLLECTION_PUT {
-            let body: str = "{\"title\":\"a\",\"rule\":$RULE_EXAMPLE}"
-            let value: std.json.Value = try { std.json.decode<std.json.Value>(body)? } catch { _ => std.json.Value.Null }
-            if body_lesson(value, check, check.see).faults.len() > 0u64 { return .Some("the example rule does not fit") }
+            if !fits(check, "{\"title\":\"a\",\"rule\":$RULE_EXAMPLE}") { return .Some("the example rule does not fit") }
         }
     }
     .None
