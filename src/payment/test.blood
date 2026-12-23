@@ -24,6 +24,9 @@ priv fn honest() -> Proof {
     Proof { create_ms: 0i64, read_ms: 0i64, close_ms: 0i64, refund_ms: 0i64, overrun: false, ignore_key: false, lag_s: 0i64, create_fault: "", refund_fault: "", read_fault: "", close_fault: "" }
 }
 
+/// How long the order of a `timeout` stays out of a lookup, so that the caller sees `poll`.
+priv const TIMEOUT_LAG_S: i64 = 5i64
+
 priv fn silent() -> ProviderError { ProviderError { refused: false } }
 priv fn refused() -> ProviderError { ProviderError { refused: true } }
 
@@ -52,7 +55,7 @@ fn test_capabilities(settings: Settings) -> Capabilities needs { sql.Db } {
     Capabilities {
         closes_for_certain: true,
         honours_key: !how.ignore_key,
-        lookup_lag_s: how.lag_s,
+        lookup_lag_s: if how.lag_s > TIMEOUT_LAG_S { how.lag_s } else { TIMEOUT_LAG_S },
         page: true,
         widget: true,
         wallets: [],
@@ -102,12 +105,12 @@ priv fn found(settings: Settings, row: OrderRow) -> Found {
     Found { ref: row.id.clone(), said, action }
 }
 
-/// By `ref`, else by our ID: a paid order first, then the newest. One still lagging is not seen.
+/// By `ref`, else by our ID: a paid order first, then an open one, then the newest ended one. One still lagging is not seen.
 priv fn lookup(store: str, payment_id: str, ref: str) -> Option<OrderRow> needs { sql.Db } fails { ProviderError } {
     try {
         sql"select id, payment_id, amount, currency, state, error, page from test_order
             where store_id = $store and visible_at <= now() and (id = $ref or ($ref = '' and payment_id = $payment_id))
-            order by (state = 'paid') desc, id desc limit 1".query_opt<OrderRow>()?
+            order by (state = 'paid') desc, (state in ('waiting', 'authorised')) desc, id desc limit 1".query_opt<OrderRow>()?
     } catch {
         _ => fail silent(),
     }
@@ -126,17 +129,18 @@ fn test_create(settings: Settings, ask: CreateAsk) -> Found needs { sql.Db, std.
     let page: bool = outcome == .Some(TestOutcome.Redirect)
     let key: Option<str> = if how.ignore_key { .None } else { .Some(ask.payment_id.clone()) }
     let back: Option<str> = ask.return_url.clone()
+    let hidden: i64 = if outcome == .Some(TestOutcome.Timeout) && how.lag_s < TIMEOUT_LAG_S { TIMEOUT_LAG_S } else { how.lag_s }
     let row = try {
         let _ = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, return_url, visible_at)
-            values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, $back, now() + make_interval(secs => ${how.lag_s}))
+            values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, $back, now() + make_interval(secs => $hidden))
             on conflict (store_id, key) do nothing".exec()?
         sql"select id, payment_id, amount, currency, state, error, page from test_order
-            where store_id = ${ask.store_id} and payment_id = ${ask.payment_id} order by id desc limit 1".query_opt<OrderRow>()?
+            where store_id = ${ask.store_id} and payment_id = ${ask.payment_id} order by (state = 'paid') desc, (state in ('waiting', 'authorised')) desc, id desc limit 1".query_opt<OrderRow>()?
     } catch {
         _ => fail silent(),
     }
     let .Some(made) = row else { fail silent() }
-    // `timeout`: the order is made and paid, and the answer never arrives.
+    // `timeout`: the order is made and paid, the answer never arrives, and a lookup sees it later.
     if outcome == .Some(TestOutcome.Timeout) || how.create_fault == "cut" { fail silent() }
     found(settings, made)
 }

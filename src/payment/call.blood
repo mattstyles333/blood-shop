@@ -166,12 +166,17 @@ priv fn claim_payment_step<T>(
 
 /// Step 3 for a payment: `None` when the claim was lost and nothing was to be written.
 priv fn finish_payment<T>(
-    tx: u64, store: str, claim: PaymentClaim, report: Report,
+    tx: u64, store: str, claim: PaymentClaim, report: Report, mut twice: bool,
     after: |u64, Report| -> Result<T, http.Answered> from { after },
 ) -> Result<Option<T>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     let go_on: Result<bool, http.Answered> = provide { sql.InTx(tx) } {
         try {
             lock_for_result(store, claim.order_id, report.payment_id)?
+            let second: bool = report.said is Said.Captured { .. } && paid_elsewhere(store, report.payment_id, report.ref)?
+            if second {
+                std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_captured_twice\",\"payment_id\":\"${report.payment_id}\",\"provider_ref\":\"${report.ref}\"}")
+                twice = true
+            }
             match payment_still(store, report.payment_id, claim.until)? {
                 .Some(status) => {
                     let now = progressed(status_of(status), report.said)
@@ -193,14 +198,20 @@ priv fn finish_payment<T>(
                     keep_payment(store, report.payment_id, report.ref, method, action, status_text(now), next_look(claim.age_s))?
                     .Ok(true)
                 },
-                .None => .Ok(report.said is Said.Captured { .. }),
+                .None => {
+                    let money: bool = report.said is Said.Captured { .. }
+                    // The order the money is in is the payment's, whichever was stored.
+                    if money { keep_payment_ref(store, report.payment_id, report.ref)? }
+                    .Ok(money)
+                },
             }
         } catch {
             e => .Err(kit.db_error(e)),
         }
     }
     if !go_on? { return .Ok(.None) }
-    .Ok(.Some(after(tx, report.clone())?))
+    let told = report.clone()
+    .Ok(.Some(after(tx, Report { second_capture: twice, ..told })?))
 }
 
 /// Creates, reads or closes one payment at its provider.
@@ -237,8 +248,9 @@ pub fn with_payment<T>(
     }
     provide { Adapters(Desk.settings()) } {
         let report = ask_payment(store, want, go, claim, started)
+        let twice = false
         let finished: Result<Option<T>, http.Answered> = try {
-            .Ok(kit.tx { tx => finish_payment(tx, store, claim, report, after) }?)
+            .Ok(kit.tx { tx => finish_payment(tx, store, claim, report, mut twice, after) }?)
         } catch {
             http.Answered { answer } => .Err(http.Answered { answer: move answer }),
         }

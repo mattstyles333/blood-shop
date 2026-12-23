@@ -88,11 +88,18 @@ fn refund_still(store: str, id: str, until: str) -> Option<str> needs { sql.Db }
     sql"select status from refund where store_id = $store and id = $id and leased_until = ${until}::timestamptz for no key update".scalar_opt<str>()?
 }
 
+/// Whether the payment is already paid through another order than `ref` at the provider. Under the
+/// payment's lock.
+fn paid_elsewhere(store: str, id: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment where store_id = $store and id = $id and status = 'paid'
+        and $ref <> '' and provider_ref <> $ref)".scalar<bool>()?
+}
+
 /// Writes what was heard and gives the claim back. The status only moves forward, and never to an
 /// end or to `paid`: the caller's flows do that.
 fn keep_payment(store: str, id: str, ref: str, method: str, action: str, status: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update payment set leased_until = null, next_at = now() + make_interval(secs => $seconds),
-        provider_ref = coalesce(nullif($ref, ''), provider_ref), method = coalesce(nullif($method, ''), method),
+        provider_ref = case when status = 'paid' then provider_ref else coalesce(nullif($ref, ''), provider_ref) end, method = coalesce(nullif($method, ''), method),
         action = case when $status in ('created', 'requires_action', 'authorised') then coalesce(nullif($action, '')::jsonb, action) else action end,
         status = $status
         where store_id = $store and id = $id".exec()?
@@ -106,6 +113,16 @@ fn keep_refund(store: str, id: str, ref: str, seconds: i64) needs { sql.Db } fai
     let _ = sql"update refund set leased_until = null where store_id = $store and id = $id and status <> 'pending'".exec()?
 }
 
+/// For a caller whose claim is gone and who heard that money moved: keeps where it is, and leaves
+/// the claim alone.
+fn keep_payment_ref(store: str, id: str, ref: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set provider_ref = $ref where store_id = $store and id = $id and $ref <> '' and status <> 'paid'".exec()?
+}
+
+fn keep_refund_ref(store: str, id: str, ref: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update refund set provider_ref = $ref where store_id = $store and id = $id and $ref <> '' and status = 'pending'".exec()?
+}
+
 /// Whether the order made at the provider belongs to nothing: its payment has ended or has
 /// another order, or the order it pays is cancelled.
 fn is_orphan(store: str, payment_id: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -114,9 +131,12 @@ fn is_orphan(store: str, payment_id: str, ref: str) -> bool needs { sql.Db } fai
             and (p.status in ('failed', 'cancelled') or coalesce(p.provider_ref, $ref) <> $ref or o.status = 'cancelled'))".scalar<bool>()?
 }
 
-/// Whether this statement runs inside a transaction somebody opened.
+/// Whether statements run inside a transaction somebody opened: only there do two of them see the
+/// same `now()`.
 fn in_a_transaction() -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select now() <> statement_timestamp()".scalar<bool>()?
+    let first = sql"select now()::text".scalar<str>()?
+    let second = sql"select now()::text".scalar<str>()?
+    first == second
 }
 
 fn status_of(text: str) -> cart.types.PaymentStatus {

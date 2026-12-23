@@ -1181,15 +1181,20 @@ No code outside `src/payment` calls a provider. A domain uses three things:
   `payment.record_end` writes `Declined` and `Closed`. Every other answer is a ledger flow of
   `docs/data-model.md`. `Contradicts` writes nothing: log it for staff.
 
+`after` looks at `report.second_capture` before `decide`: money taken in a second provider order of a
+payment that is already paid. The call keeps the first reference and logs
+`payment_captured_twice`; nothing writes it into the ledger yet.
+
 `after` must run the flow that `decide` names in the same transaction: the call has already
 given its claim back there.
 
 A new provider is an arm in each method of `adapters.blood`. It ends every call within
-`DEADLINE_MS`, sends our ID as the idempotency key and as its reference, and looks up by either.
+`DEADLINE_MS`, sends our ID as the idempotency key and as its reference, and looks up by either; where the provider holds more than one order under our ID, it answers a paid
+one first, then an open one.
 
 `test` keeps its books in `test_order` and `test_refund`. With a way of paying named,
 `test_outcome` is `paid` (default), `redirect` (its page, `/v1/test_payments/{id}`), `declined`,
-or `timeout` (the order is made and paid, the answer is lost); without one the payment waits in a
+or `timeout` (the order is made and paid, the answer is lost, and a lookup sees it 5 s later: the caller gets `poll`); without one the payment waits in a
 widget. `PAYMENTS_MODE` is `off` (default), `sandbox` or `live`; `payment.offered` says which
 providers take new payments. `PAYMENTS_PROOF=true`, allowed only with `PAYMENTS_MODE=off`, makes
 `test` follow its `test_proof` row (delays, lost answers, an ignored key, a lagging lookup).
