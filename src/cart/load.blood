@@ -1,0 +1,235 @@
+/// Reads every fact of one cart in a fixed number of queries, whatever the number of lines.
+namespace cart
+
+priv fn address_of(text: Option<str>) -> Option<cart.types.Address> fails { sql.Error } {
+    let .Some(found) = text else { return .None }
+    .Some(try { std.json.decode<cart.types.Address>(found)? } catch { _ => fail sql.Error.Decode })
+}
+
+priv fn status_of(text: str) -> cart.types.CartStatus {
+    match text {
+        "quoted" => cart.types.CartStatus.Quoted,
+        "completed" => cart.types.CartStatus.Completed,
+        "expired" => cart.types.CartStatus.Expired,
+        _ => cart.types.CartStatus.Open,
+    }
+}
+
+priv fn company_view(row: CompanyRow, currency: str, locale: str) -> cart.types.Company {
+    let limit: Option<cart.types.Money> = match row.order_limit {
+        .Some(a) => .Some(kit.money(a, (row.currency ?? currency).clone(), locale)),
+        .None => .None,
+    }
+    cart.types.Company {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        status: match row.status {
+            "approved" => cart.types.CompanyStatus.Approved,
+            "suspended" => cart.types.CompanyStatus.Suspended,
+            "rejected" => cart.types.CompanyStatus.Rejected,
+            _ => cart.types.CompanyStatus.Applied,
+        },
+        role: match row.role {
+            "admin" => cart.types.CompanyRole.Admin,
+            "buyer" => cart.types.CompanyRole.Buyer,
+            _ => cart.types.CompanyRole.Viewer,
+        },
+        currency: row.currency.clone(),
+        terms_days: row.terms_days,
+        order_limit: limit,
+        tax_exempt: row.tax_exempt,
+    }
+}
+
+/// Fails 404 unless this request may see the cart. `write` also holds its row and refuses a
+/// company's viewer.
+pub fn open_cart(id: str, write: bool) -> HeadRow needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let now = kit.Ctx.caller().now.clone()
+    let zone = kit.Ctx.zone()
+    if !kit.id_fits(kit.Holder.Cart, id) { fail kit.not_found() }
+    let found = try { head_of(store, id, now, zone, write)? } catch { e => fail kit.db_error(e) }
+    let .Some(head) = found else { fail kit.not_found() }
+    let who = kit.Ctx.caller()
+    if who.kind == kit.Kind.Secret { kit.adopt_storefront(.None, .Some(head.storefront_id.clone()))? }
+    if !(who.kind == kit.Kind.Secret && who.scopes.contains(if write { "write" } else { "read" })) {
+        kit.need_open(kit.Holder.Cart, .Some(id.clone()), head.customer_id.clone(), head.company_id.clone())?
+        if write && head.company_id is .Some(company) {
+            if who.company is .Some(m) && m.company_id == company && m.role is kit.Role.Viewer {
+                fail kit.refuse("forbidden", "A viewer of the company cannot change this.")
+            }
+        }
+    }
+    head
+}
+
+/// A stored value of an order that is not in the shape checkout writes: logged, never silent.
+priv fn unread<T>(column: str, of: str, id: str) -> Option<T> needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"cart_order\",\"error\":\"cannot read $column\",\"$of\":${std.json.encode(id)}}")
+    .None
+}
+
+/// The order a cart that is not open became. Its token goes to the cart's holder, not to a
+/// secret key, which reads orders as itself.
+priv fn became(store: str, head: HeadRow, id: str) -> Option<Became> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    if head.status == "open" { return .None }
+    let zone = kit.Ctx.zone()
+    let .Some(o) = order_of(store, id, zone)? else { return .None }
+    let lines: Vec<Sold> = []
+    for r in sold_lines(store, o.id)? {
+        let configuration: Option<cart.types.Configuration> = match r.configuration {
+            .Some(text) => try { .Some(std.json.decode<cart.types.Configuration>(text)?) } catch { _ => unread("order_line.configuration", "cart_line", r.cart_line_id) },
+            .None => .None,
+        }
+        lines.push(Sold { cart_line_id: r.cart_line_id.clone(), unit: r.unit, line_charge: r.line_charge, discount: r.discount, total: r.total, configuration })
+    }
+    // What checkout wrote, in the reply's own shapes.
+    let shipping: Option<cart.types.ShippingOption> = match o.shipping_rate {
+        .Some(text) => try { .Some(std.json.decode<cart.types.ShippingOption>(text)?) } catch { _ => unread("orders.shipping_rate", "order", o.id) },
+        .None => .None,
+    }
+    let discounts: Vec<cart.types.Discount> = try { std.json.decode<Vec<cart.types.Discount>>(o.discounts)? } catch {
+        _ => unread<Vec<cart.types.Discount>>("orders.discounts", "order", o.id) ?? []
+    }
+    let taxes: Vec<cart.types.Tax> = try { std.json.decode<Vec<cart.types.Tax>>(o.taxes)? } catch {
+        _ => unread<Vec<cart.types.Tax>>("orders.taxes", "order", o.id) ?? []
+    }
+    // The token pays and cancels, so a company's viewer, who may only read, gets none.
+    let who = kit.Ctx.caller()
+    let viewer = who.company is .Some(m) && head.company_id == .Some(m.company_id.clone()) && m.role is kit.Role.Viewer
+    let token: Option<str> = if who.kind == kit.Kind.Secret || viewer { .None } else { .Some(kit.holder_token(kit.Holder.Order, o.id)?) }
+    .Some(Became {
+        id: o.id.clone(), number: o.number.clone(), waiting: o.waiting, express: o.express, subtotal: o.subtotal,
+        discount_total: o.discount_total, shipping_total: o.shipping_total, tax_total: o.tax_total, total: o.total,
+        credit: o.credit, payment_due_at: o.payment_due_at.clone(), discounts, taxes, lines, token,
+        shipping, total_is_partial: o.total_is_partial,
+    })
+}
+
+/// The facts [[cart_view]] reads, for a cart the caller has been let into with [[open_cart]].
+pub fn load(id: str, head: HeadRow, pricing: bool) -> Facts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let market = kit.need_market(.None, .Some(head.market_id.clone()))?
+    let locale = kit.need_locale(.None, .Some(head.locale.clone()))
+    let currency = kit.need_cart_currency(.None, head.currency.clone())?
+    let now = kit.Ctx.caller().now.clone()
+    try {
+        let lines = lines_of(store, id, now)?
+        let codes: Vec<(str, cart.types.DiscountSource)> = []
+        let entered: Vec<str> = []
+        for row in codes_of(store, id)? {
+            entered.push(row.code.clone())
+            codes.push((row.code.clone(), if row.source == "link" { cart.types.DiscountSource.Link } else { cart.types.DiscountSource.Typed }))
+        }
+        let countries: Vec<str> = try { std.json.decode<Vec<str>>(head.countries)? } catch { _ => fail sql.Error.Decode }
+        let country: str = match (try countries.get(0u64)).ok() {
+            .Some(c) => c.clone(),
+            .None => "",
+        }
+        let address = address_of(head.shipping_address.clone())?
+        let (at, r#region): (str, Option<str>) = match address {
+            .Some(a) => (a.country.clone(), a.r#region.clone()),
+            .None => (country.clone(), .None),
+        }
+        let facts = rules.load_rules(rules.RuleAsk {
+            store: store.clone(),
+            storefront_id: .Some(head.storefront_id.clone()),
+            market_id: head.market_id.clone(),
+            base_currency: head.base_currency.clone(),
+            currency: head.currency.clone(),
+            locale: locale.clone(),
+            codes: entered,
+            email: head.email.clone(),
+            now: now.clone(),
+            country: at.clone(),
+            r#region,
+        })?
+        let limited_to: Set<str> = Set.new()
+        for d in facts.discounts {
+            for held in d.applies_to { limited_to.insert(held.clone()) }
+        }
+        let goods = read(head.company_id.clone(), head.currency.clone(), head.storefront_id.clone(), id, lines, pricing, limited_to)?
+        let tax_names: Map<i64, str> = Map.new()
+        let taxed: Vec<str> = [at.clone()]
+        for row in cart.tax_names(store, taxed)? { tax_names.insert(row.rate_ppm, row.name.clone()) }
+        let company: Option<cart.types.Company> = match head.company_id {
+            .None => .None,
+            .Some(company_id) => {
+                let member: str = (kit.Ctx.caller().customer_id ?? "").clone()
+                match company_of(store, company_id, member)? {
+                    .Some(row) => .Some(company_view(row, head.currency, locale)),
+                    .None => .None,
+                }
+            },
+        }
+        let credit_available: Option<i64> = match kit.signed_in() {
+            .Some(who) => {
+                let own: str = who.id()
+                if (head.customer_id ?? "") == own && head.company_id is .None {
+                    let balance = credit.available(store, who, head.customer_id.clone(), head.company_id.clone(), head.currency.clone())?
+                    if balance > 0 { .Some(balance) } else { .None }
+                } else {
+                    .None
+                }
+            },
+            .None => .None,
+        }
+        let dispatch: Option<engine.Dispatch> = match head.dispatch {
+            .Some(text) => try {
+                let kept: store.DispatchSettings = std.json.decode<store.DispatchSettings>(text)?
+                .Some(engine.Dispatch { cutoff: kept.cutoff.clone(), days: kept.days.clone(), delivery_days: kept.delivery_days.clone(), closed: kept.closed.clone() })
+            } catch {
+                _ => .None,
+            },
+            .None => .None,
+        }
+        let row_head = Head {
+            id: id.clone(),
+            status: status_of(head.status),
+            version: head.version,
+            market: head.market.clone(),
+            currency: head.currency.clone(),
+            locale: locale.clone(),
+            storefront: head.storefront.clone(),
+            customer_id: head.customer_id.clone(),
+            email: head.email.clone(),
+            phone: head.phone.clone(),
+            first_name: head.first_name.clone(),
+            last_name: head.last_name.clone(),
+            shipping_address: address,
+            billing_address: address_of(head.billing_address.clone())?,
+            po_number: head.po_number.clone(),
+            note: head.note.clone(),
+            marketing_consent: head.marketing_consent,
+            use_credit: head.use_credit,
+            shipping_rate_code: head.shipping_rate_code.clone(),
+            expires_at: head.expires_at.clone(),
+        }
+        let hidden = !goods.sees
+        Facts {
+            head: row_head,
+            country,
+            tax_inclusive: head.tax_inclusive,
+            market_open: market.open,
+            currency_open: currency.open,
+            checkout_open: head.checkout_open,
+            hidden,
+            company,
+            lines,
+            goods,
+            rules: facts,
+            codes,
+            tax_names,
+            credit_available,
+            payment_methods: [],
+            dispatch,
+            today: head.today.clone(),
+            time: head.time.clone(),
+            with_pricing: pricing,
+            order: became(store, head, id)?,
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
