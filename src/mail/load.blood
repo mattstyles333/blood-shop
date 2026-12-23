@@ -126,11 +126,18 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
                 and i.revoked_at is null and i.expires_at > now() and c.status not in ('suspended', 'rejected')".scalar_opt<str>()?,
         // The warning to the old address is never held back from a person who is still there.
         Kind.EmailChange => sql"select $to::text from customer where store_id = $store and id = $subject and status <> 'deleted'".scalar_opt<str>()?,
-        Kind.OrderPlaced | Kind.OrderPaid | Kind.UnitsOff | Kind.AnswerNeeded =>
+        Kind.OrderPlaced | Kind.OrderPaid | Kind.UnitsOff | Kind.AnswerNeeded | Kind.OrderCancelled =>
             sql"select email::text from orders where store_id = $store and id = $subject and email <> ''".scalar_opt<str>()?,
-        Kind.Shipped => sql"select o.email::text from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+        Kind.Shipped | Kind.Delivered => sql"select o.email::text from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
             where s.store_id = $store and s.id = $subject and o.email <> ''".scalar_opt<str>()?,
         Kind.Refunded => sql"select o.email::text from refund r join orders o on o.store_id = r.store_id and o.id = r.order_id
+            where r.store_id = $store and r.id = $subject and o.email <> ''".scalar_opt<str>()?,
+        Kind.ItemReceived => sql"select o.email::text from intake i join orders o on o.store_id = i.store_id and o.id = i.order_id
+            where i.store_id = $store and i.id = $subject and o.email <> ''".scalar_opt<str>()?,
+        Kind.AccountCredited => sql"select o.email::text from money_entry e join orders o on o.store_id = e.store_id and o.id = e.order_id
+            where e.store_id = $store and e.id = $subject and o.email <> ''".scalar_opt<str>()?,
+        Kind.ReturnAnswered | Kind.ReturnReceived => sql"select o.email::text from return_request r
+            join orders o on o.store_id = r.store_id and o.id = r.order_id
             where r.store_id = $store and r.id = $subject and o.email <> ''".scalar_opt<str>()?,
         Kind.QuoteOffered => sql"select email::text from quote where store_id = $store and id = $subject and email <> ''".scalar_opt<str>()?,
         // An active customer with this address still administers the company, which is approved.
@@ -214,6 +221,12 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>, secret: 
         Kind.ApprovalAsked => asked_facts(store, subject, address)?,
         Kind.ApprovalDeclined => declined_facts(store, subject, address)?,
         Kind.ApprovalPlaced => approved_facts(store, subject, address, secret)?,
+        Kind.ItemReceived => item_received_facts(store, subject, address, secret)?,
+        Kind.AccountCredited => account_credited_facts(store, subject, address, secret)?,
+        Kind.ReturnAnswered => return_facts(store, subject, false, address, secret)?,
+        Kind.ReturnReceived => return_facts(store, subject, true, address, secret)?,
+        Kind.OrderCancelled => cancelled_facts(store, subject, address, secret)?,
+        Kind.Delivered => delivered_facts(store, subject, address, secret)?,
     }
 }
 
