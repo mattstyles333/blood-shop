@@ -1,3 +1,4 @@
+SET LOCAL lock_timeout = '5s';
 -- The stored "from" price of each product, and what has to be worked out again.
 --
 -- A book is what one kind of buyer sees: '' for everyone, else the sorted IDs of the active company
@@ -30,10 +31,14 @@ CREATE INDEX price_from_sort_idx ON price_from (store_id, market_id, currency, b
 CREATE INDEX price_from_product_idx ON price_from (store_id, product_id);
 
 -- Products whose rows in price_from are out of date. They are hidden from price_listed until the
--- server has worked them out again. A row may name a product that no longer exists.
+-- server has worked them out again. A row may name a product that no longer exists. One that could
+-- not be worked out keeps its row with the cause, and is tried again at retry_at.
 CREATE TABLE price_stale (
     store_id text NOT NULL CONSTRAINT price_stale_store_fkey REFERENCES store (id),
     product_id text NOT NULL,
+    cause text,
+    failed_at timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT '-infinity',
     CONSTRAINT price_stale_pkey PRIMARY KEY (store_id, product_id)
 );
 
@@ -42,7 +47,7 @@ CREATE TABLE price_stale (
 CREATE FUNCTION price_mark(p_stores text[], p_products text[]) RETURNS void LANGUAGE sql AS $$
     INSERT INTO price_stale (store_id, product_id)
     SELECT DISTINCT t.s, t.p FROM unnest(p_stores, p_products) AS t(s, p) ORDER BY 1, 2
-    ON CONFLICT (store_id, product_id) DO UPDATE SET product_id = excluded.product_id
+    ON CONFLICT (store_id, product_id) DO UPDATE SET cause = NULL, failed_at = NULL, retry_at = '-infinity'
 $$;
 
 -- Price rows: the products of their variants.
@@ -71,35 +76,35 @@ CREATE TRIGGER config_price_stale_insert AFTER INSERT ON config_price REFERENCIN
 CREATE TRIGGER config_price_stale_update AFTER UPDATE ON config_price REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION config_price_rows_changed();
 CREATE TRIGGER config_price_stale_delete AFTER DELETE ON config_price REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION config_price_rows_changed();
 
--- Every product one list prices.
-CREATE FUNCTION price_mark_list(p_store text, p_list text) RETURNS void LANGUAGE sql AS $$
+-- Every product any of these lists prices, each marked once.
+CREATE FUNCTION price_mark_lists(p_store text, p_lists text[]) RETURNS void LANGUAGE sql AS $$
     SELECT price_mark(array_agg(t.s), array_agg(t.p)) FROM (
         SELECT v.store_id AS s, v.product_id AS p FROM price x
             JOIN variant v ON v.store_id = x.store_id AND v.id = x.variant_id
-            WHERE x.store_id = p_store AND x.price_list_id = p_list
+            WHERE x.store_id = p_store AND x.price_list_id = ANY (p_lists)
         UNION
         SELECT pr.store_id, pr.id FROM config_price x
             JOIN product pr ON pr.store_id = x.store_id AND pr.configurator_id = x.configurator_id
-            WHERE x.store_id = p_store AND x.price_list_id = p_list
+            WHERE x.store_id = p_store AND x.price_list_id = ANY (p_lists)
     ) t
 $$;
 
--- A book is a set of lists, so a change in who is on what moves every product of every list that
--- shares a company with the changed one, and of the other lists of the company that joined or left.
-CREATE FUNCTION price_mark_books(p_store text, p_list text, p_company text) RETURNS void LANGUAGE sql AS $$
-    SELECT price_mark_list(p_store, t.id) FROM (
-        SELECT p_list AS id
+-- A book is a set of lists, so a change in who is on what moves every product of the changed lists,
+-- of every list that shares a company with one, and of the other lists of a company that joined or
+-- left.
+CREATE FUNCTION price_mark_books(p_store text, p_lists text[], p_companies text[]) RETURNS void LANGUAGE sql AS $$
+    SELECT price_mark_lists(p_store, ARRAY(
+        SELECT unnest(p_lists)
         UNION
         SELECT b.price_list_id FROM price_list_company b
-            WHERE b.store_id = p_store AND (b.company_id = p_company OR b.company_id IN
-                (SELECT a.company_id FROM price_list_company a WHERE a.store_id = p_store AND a.price_list_id = p_list))
-    ) t
+            WHERE b.store_id = p_store AND (b.company_id = ANY (p_companies) OR b.company_id IN
+                (SELECT a.company_id FROM price_list_company a WHERE a.store_id = p_store AND a.price_list_id = ANY (p_lists)))))
 $$;
 
 -- A list's market, priority, audience, dates or status. Its rows mark for themselves.
 CREATE FUNCTION price_list_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM price_mark_books(NEW.store_id, NEW.id, NULL);
+    PERFORM price_mark_books(NEW.store_id, ARRAY[NEW.id], '{}');
     RETURN NULL;
 END
 $$;
@@ -108,18 +113,18 @@ CREATE TRIGGER price_list_stale AFTER UPDATE ON price_list FOR EACH ROW
         IS DISTINCT FROM (NEW.market_id, NEW.priority, NEW.audience, NEW.starts_at, NEW.ends_at, NEW.status, NEW.code))
     EXECUTE FUNCTION price_list_changed();
 
+-- Companies joining and leaving: once per statement, however many there are.
 CREATE FUNCTION price_list_company_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        PERFORM price_mark_books(OLD.store_id, OLD.price_list_id, OLD.company_id);
-    ELSE
-        PERFORM price_mark_books(NEW.store_id, NEW.price_list_id, NEW.company_id);
-    END IF;
+    PERFORM price_mark_books(c.store_id, array_agg(DISTINCT c.price_list_id), array_agg(DISTINCT c.company_id))
+    FROM changed_rows c GROUP BY c.store_id;
     RETURN NULL;
 END
 $$;
-CREATE TRIGGER price_list_company_stale AFTER INSERT OR DELETE ON price_list_company
-    FOR EACH ROW EXECUTE FUNCTION price_list_company_changed();
+CREATE TRIGGER price_list_company_stale_insert AFTER INSERT ON price_list_company
+    REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION price_list_company_changed();
+CREATE TRIGGER price_list_company_stale_delete AFTER DELETE ON price_list_company
+    REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION price_list_company_changed();
 
 -- A market's currency or a rate: any product of the store may move.
 CREATE FUNCTION price_currency_changed() RETURNS trigger LANGUAGE plpgsql AS $$

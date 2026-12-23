@@ -604,11 +604,14 @@ Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_mark
 ```blood
 let ctx = price.context()?                       // this request: market, currency, company, time
 // A cart or order: its own company's lists and its own currency, both required.
-let ctx = price.cart_context(ctx, cart_company, kit.need_cart_currency(asked, cart.currency)?)
+let ctx = price.cart_context(ctx, cart_company, kit.need_cart_currency(asked, cart.currency)?.code)
 let found: Vec<kit.Price> = price.rows(ctx, wanted)          // [price.Wanted { variant_id, quantity }], one query
 let cards: Vec<kit.Price> = price.products(ctx, product_ids) // each product's `from`, one query
 let none: kit.Price = price.hidden(ctx)                      // what a caller who may not see prices gets
 ```
+
+`need_market` already sets the market's own currency, so a missing `need_currency` is not noticed:
+the caller's choice is then ignored. Call it in every operation that shows a price.
 
 Answers come in the order asked. `ctx.sees` false (the market's `price_access`) gives `sign_in`
 with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
@@ -630,9 +633,18 @@ where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
 order by f.amount nulls last, p.id
 ```
 
-**After writing a product** (variants, limits or configurator), in the same transaction:
-`price.changed(store_id, product_ids)`. After publishing a configurator or changing a market's
-currencies or rates: `price.settle(store_id)`. A product marked but not yet settled has no row; the `settle_prices` job settles within seconds what nobody else did.
+**Writing a product** (variants, limits or configurator): `price.lock(store_id)` first in the
+transaction, then write, then `price.changed(store_id, product_ids)`. The lock keeps two writers
+from deadlocking on each other's marks. After publishing a configurator or changing a market's
+currencies or rates: `price.settle(store_id)`.
+
+`changed` works out only the products it is given; `settle` every marked one. A product marked but
+not yet settled has no row; the `settle_prices` job works through what nobody else did, 500 products
+of one store a second or so. A price list `PUT` settles everything it moved before it answers
+(SETTLE_TIME). A product that cannot be worked out keeps no row, is logged, listed in
+`GET /v1/admin/price_problems` and tried again ten minutes later.
+
+`price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
 
 **Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
 before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The

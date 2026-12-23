@@ -41,6 +41,55 @@ pub fn document_faults(configurator: str, doc: str, rows: Vec<ConfiguratorPrice>
     out
 }
 
+/// A warning for every row whose key one configurator's live document does not have, so nothing
+/// ever reads it, with the nearest key it does have.
+pub fn unknown_keys(configurator: str, doc: str, rows: Vec<ConfiguratorPrice>) -> Vec<kit.FieldError> {
+    let parsed = try { engine.configure.parse(doc)? } catch { _ => return [] }
+    let known = document_keys(parsed)
+    let out: Vec<kit.FieldError> = []
+    for i in 0u64..rows.len() {
+        if rows[i].configurator != configurator || known.contains(rows[i].key) { continue }
+        let hint: str = match nearest(rows[i].key, known) {
+            .Some(k) => " Did you mean `$k`?",
+            .None => "",
+        }
+        out.push(kit.field_error("configurator_prices[$i].key", "unknown_key",
+            "The configurator `$configurator` has no key `${rows[i].key}`, so this price is never used.$hint"))
+    }
+    out
+}
+
+/// The known key fewest single-byte edits away.
+pub fn nearest(wanted: str, known: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    let distance: u64 = 0u64
+    for k in known {
+        let d = edits(wanted, k)
+        if best.is_none() || d < distance {
+            best = .Some(k.clone())
+            distance = d
+        }
+    }
+    best
+}
+
+priv fn edits(a: str, b: str) -> u64 {
+    let row: Vec<u64> = []
+    for j in 0u64..(b.len() + 1u64) { row.push(j) }
+    for i in 0u64..a.len() {
+        let diagonal = row[0u64]
+        row[0u64] = i + 1u64
+        for j in 0u64..b.len() {
+            let above = row[j + 1u64]
+            let changed: u64 = diagonal + (if a.byte(i) == b.byte(j) { 0u64 } else { 1u64 })
+            let added: u64 = (if row[j] < above { row[j] } else { above }) + 1u64
+            row[j + 1u64] = if changed < added { changed } else { added }
+            diagonal = above
+        }
+    }
+    row[b.len()]
+}
+
 priv fn option_row(at: Map<str, u64>, entry: str) -> Option<u64> {
     let parts: Vec<str> = []
     for part in entry.split(".") { parts.push(part.clone()) }

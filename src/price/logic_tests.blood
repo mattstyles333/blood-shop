@@ -74,3 +74,99 @@ test "a window includes its start and not its end, and each later change is list
     let cuts = price.boundaries([window, price.Window { starts: .Some(20), ends: .None }], 10)
     assert cuts.len() == 1u64 && cuts[0u64] == 20
 }
+
+const DOC: str = r#"{"steps":[{"id":"coat","label":"Coating","kind":"choice","required":true,"options":[{"id":"a","label":"A","price":{"GBP":5000}}]}]}"#
+
+fn rounded(round_to: i64, ending: i64) -> price.Exchange {
+    price.Exchange { wanted: "EUR", base: "GBP", rate: rate("1.17"), rounding: engine.Rounding { round_to, ending } }
+}
+
+fn source(move list: str, move item: str, priority: i64, companies: bool, move currency: str, amount: i64, starts: Option<i64>, ends: Option<i64>, min_quantity: i64) -> price.ListedSource {
+    price.ListedSource {
+        product_id: "p", list_id: list.clone(), window: price.Window { starts, ends },
+        row: price.SourceRow {
+            item, list, priority, for_companies: companies, currency, min_quantity,
+            amount: .Some(amount), compare_at: .None, on_request: false,
+        },
+    }
+}
+
+fn product(configurable: bool, move variant_ids: Vec<str>) -> price.Priceable {
+    price.Priceable { id: "p", requires_configuration: configurable, variant_ids }
+}
+
+fn setup(move doc: str, variants: u64) -> price.Configured {
+    let attributes: Vec<str> = []
+    for _ in 0u64..variants { attributes.push("{}") }
+    price.Configured { setup: price.Setup { configurator_id: "c", doc, limits: .None, attributes }, rows: [] }
+}
+
+fn shown(rows: Vec<price.FromRow>, book: str) -> str {
+    let out: str = ""
+    for r in rows {
+        if r.book == book { out = "$out${r.status}:${r.amount ?? -1}:${r.min_quantity};" }
+    }
+    out
+}
+
+test "two markets with one currency and different rounding each get their own configured price" {
+    try {
+        let retail = price.Worked.new(rounded(100, 1))
+        let trade = price.Worked.new(rounded(1, 0))
+        for round in 0u64..2u64 {
+            let base: Vec<price.ListedSource> = [source("base", "v", 0, false, "EUR", 0, .None, .None, 1)]
+            let a = price.product_from(product(true, ["v"]), base, .Some(setup(DOC.clone(), 1)), [], "uk", 0, mut retail)?
+            assert shown(a, "") == "from:5899:1;"
+            let again: Vec<price.ListedSource> = [source("base", "v", 0, false, "EUR", 0, .None, .None, 1)]
+            let b = price.product_from(product(true, ["v"]), again, .Some(setup(DOC.clone(), 1)), [], "ie", 0, mut trade)?
+            assert shown(b, "") == "from:5850:1;"
+        }
+    } catch {
+        _ => assert false,
+    }
+}
+
+test "a company's book is cut only at the dates of its own lists" {
+    try {
+        let sources: Vec<price.ListedSource> = [
+            source("base", "v", 0, false, "GBP", 1000, .None, .None, 1),
+            source("la", "v", 1, true, "GBP", 800, .None, .Some(100), 1),
+            source("lb", "v", 1, true, "GBP", 900, .None, .Some(200), 1),
+        ]
+        let worked = price.Worked.new(money("GBP", .None))
+        let out = price.product_from(product(false, ["v"]), sources, .None, ["la", "lb"], "uk", 0, mut worked)?
+        assert out.len() == 5u64
+        assert shown(out, "") == "priced:1000:1;"
+        assert shown(out, "la") == "priced:800:1;priced:1000:1;"
+        assert shown(out, "lb") == "priced:900:1;priced:1000:1;"
+    } catch {
+        _ => assert false,
+    }
+}
+
+test "one variant sold from ten and one unpriced give a from at ten" {
+    try {
+        let sources: Vec<price.ListedSource> = [source("base", "v", 0, false, "GBP", 500, .None, .None, 10)]
+        let worked = price.Worked.new(money("GBP", .None))
+        let out = price.product_from(product(false, ["v", "w"]), sources, .None, [], "uk", 0, mut worked)?
+        assert shown(out, "") == "from:500:10;"
+    } catch {
+        _ => assert false,
+    }
+}
+
+fn key_row(move key: str, move currency: str) -> price.ConfiguratorPrice {
+    price.ConfiguratorPrice { configurator: "c", key, currency: .Some(currency), amount: .Some(100), on_request: false }
+}
+
+test "an option priced in GBP whose price_when key has only a EUR row is refused" {
+    let doc: str = r#"{"steps":[{"id":"coat","label":"Coating","kind":"choice","options":[{"id":"b","label":"B","price":{"GBP":2000},"price_when":[{"id":"sport","when":{"product":["shape","sport"]},"price":{"GBP":900}}]}]}]}"#
+    let faults = price.document_faults("c", doc, [key_row("coat.b", "GBP"), key_row("coat.b.sport", "EUR")], "GBP")
+    assert faults.len() == 1u64 && faults[0u64].code == "uncovered_price_when"
+}
+
+test "a key the document does not have is a warning naming the nearest one" {
+    let found = price.unknown_keys("c", DOC, [key_row("coat.a", "GBP"), key_row("coat.aa", "GBP")])
+    assert found.len() == 1u64 && found[0u64].path == "configurator_prices[1].key"
+    assert found[0u64].message.contains("`coat.a`?")
+}

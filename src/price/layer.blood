@@ -12,6 +12,8 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 
 /// A list holds at most this many rows of each kind.
 priv const MAX_ROWS: u64 = 100000u64
+/// A list names at most this many companies.
+priv const MAX_COMPANIES: u64 = 1000u64
 
 /// Faults seen in the body alone.
 pub fn list_faults(code: str, input: PriceListInput) -> Vec<kit.FieldError> {
@@ -22,6 +24,7 @@ pub fn list_faults(code: str, input: PriceListInput) -> Vec<kit.FieldError> {
     if input.audience == Audience.Everyone && input.companies.len() > 0u64 {
         out.push(kit.field_error("companies", "invalid", "A list for everyone names no company."))
     }
+    if input.companies.len() > MAX_COMPANIES { out.push(kit.field_error("companies", "too_many", "Use at most 1000 companies.")) }
     if input.prices.len() > MAX_ROWS { out.push(kit.field_error("prices", "too_many", "Use at most 100000 rows.")) }
     if input.configurator_prices.len() > MAX_ROWS { out.push(kit.field_error("configurator_prices", "too_many", "Use at most 100000 rows.")) }
     let seen: Map<str, bool> = Map.new()
@@ -33,7 +36,13 @@ pub fn list_faults(code: str, input: PriceListInput) -> Vec<kit.FieldError> {
         if row.min_quantity < 1 || row.min_quantity > 1000000000 {
             out.push(kit.field_error("$at.min_quantity", "invalid", "Use 1 to 1000000000."))
         }
-        if row.compare_at is .Some(c) && c < 0 { out.push(kit.field_error("$at.compare_at", "invalid", "Use 0 or more.")) }
+        if row.compare_at is .Some(c) {
+            if c < 0 || c > 1000000000000 {
+                out.push(kit.field_error("$at.compare_at", "invalid", "Use 0 to 1000000000000."))
+            } else if row.amount is .Some(a) && c <= a {
+                out.push(kit.field_error("$at.compare_at", "invalid", "Use more than the amount, or leave it out."))
+            }
+        }
         let key = "${row.min_quantity} ${row.currency ?? ""} ${row.sku}"
         if seen.contains(key) { out.push(kit.field_error(at, "duplicate", "Two rows for one SKU, currency and quantity.")) }
         seen.insert(key, true)
@@ -93,6 +102,18 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
     }
 
+    fn price_problems_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<PriceProblem> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = problems_after(store, after, size + 1u64)?
+            kit.page(move rows, size, |p: PriceProblem| p.product_id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
     fn price_lists_get(code: str) -> PriceListDetail fails { http.Answered } {
         let store = kit.need_scope("read")?
         let found = try { find_list(store, code)? } catch { e => fail kit.db_error(e) }
@@ -120,8 +141,10 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 if !codes.contains(r.configurator) { codes.push(r.configurator.clone()) }
             }
             let refused: Vec<kit.FieldError> = []
+            let warnings: Vec<kit.FieldError> = []
             for d in live_documents(store, codes)? {
                 for f in document_faults(d.code, d.doc, body.configurator_prices, own) { refused.push(f.clone()) }
+                for w in unknown_keys(d.code, d.doc, body.configurator_prices) { warnings.push(w.clone()) }
             }
             if refused.len() > 0u64 { fail kit.invalid(refused) }
             if write_list(store, code, body)? > 0i64 {
@@ -129,6 +152,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 kit.emit("price_list.updated", "price_list", code, kit.empty_object())?
             }
             let .Some(list) = find_list(store, code)? else { fail kit.refuse("internal", "The list was not saved.") }
+            list.warnings = warnings
             list
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
