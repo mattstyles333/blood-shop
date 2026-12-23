@@ -756,7 +756,8 @@ price. Only a product or currency that never had a `from` is unpriced meanwhile.
 transaction or lock open, and writes only those whose claim still stands: a price written meanwhile
 marks the product again. Any number of servers may run it, and a killed one loses nothing. A
 configurable product with more than 1,000 different calculations per currency, or one that cannot
-be worked out, is listed in `GET /v1/admin/price_problems` and tried again ten minutes later.
+be worked out, is listed in `GET /v1/admin/price_problems` and tried again ten minutes later, or at
+once by `POST /v1/admin/price_problems/retry`.
 
 **A product that ends the server.** A panic is not caught in Blood, so a product whose working out
 panics would take the process with it. None is known. So that one could not loop: the job's claim
@@ -765,7 +766,8 @@ an attempt without a result are taken one at a time, and after three the product
 price, is in `GET /v1/admin/price_problems`, and is left alone until it is marked again. A write
 notes the product in hand in a sequence, which a rollback does not undo; the next write of the store
 finds it, works nothing out itself and leaves that product to the job (`price_try`). The product page
-works a waiting product's price out live, except for one in `price_try`. A product page, `configure` or a cart that reaches such
+works a waiting product's price out live, except for one in `price_try` and one that takes more than
+10 calculations, which show the stored price. A product page, `configure` or a cart that reaches such
 a product still ends the process for that request.
 
 `price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.

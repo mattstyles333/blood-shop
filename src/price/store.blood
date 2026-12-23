@@ -9,7 +9,7 @@ pub fn mark(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Erro
 }
 
 /// Held to the end of the transaction. Take it before writing anything that marks a price. It waits
-/// for the writer in front instead of giving up after the usual lock timeout.
+/// for the writer in front past the usual lock timeout, up to `STATEMENT_TIMEOUT_MS`.
 pub fn lock_prices(store: str) needs { sql.Db } fails { sql.Error } {
     let before = sql"select current_setting('lock_timeout')".scalar<str>()?
     let _ = sql"select set_config('lock_timeout', '30s', true)".scalar<str>()?
@@ -155,6 +155,14 @@ pub fn unmark(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Er
     let ids = std.json.encode(product_ids)
     let _ = sql"delete from price_stale where store_id = $store
         and product_id = any(array(select jsonb_array_elements_text(${ids}::jsonb)))".exec()?
+}
+
+/// Takes up every product in `price_problems` again, now.
+pub fn retry_problems(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from price_try t using price_stale s where t.store_id = $store and s.store_id = t.store_id
+        and s.product_id = t.product_id and s.tries >= 3 and s.retry_at <= now()".exec()?
+    let _ = sql"update price_stale set cause = null, failed_at = null, retry_at = '-infinity', tries = 0
+        where store_id = $store and (cause is not null or (tries >= 3 and retry_at <= now()))".exec()?
 }
 
 /// Gives claims back: another round takes them at once.

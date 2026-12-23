@@ -374,6 +374,13 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<PriceProblemList>;
     /**
+     * Takes up every product in `price_problems` again, now: for when what stood in the way was
+     * put right without changing the product or its prices. Answers how many are waiting.
+     *
+     * `POST /v1/admin/price_problems/retry`. Needs the secret key.
+     */
+    problems_retry(options?: CallOptions): Promise<PriceStatusNow>;
+    /**
      * One price list with its companies and every row.
      *
      * `GET /v1/admin/price_lists/{code}`. Needs the secret key.
@@ -1644,6 +1651,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
     status_get: {"method":"GET","path":"/v1/admin/price_status"},
     problems_list: {"method":"GET","path":"/v1/admin/price_problems","query":true},
+    problems_retry: {"method":"POST","path":"/v1/admin/price_problems/retry","idempotent":true},
     lists_get: {"method":"GET","path":"/v1/admin/price_lists/{code}"},
     lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
     lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},

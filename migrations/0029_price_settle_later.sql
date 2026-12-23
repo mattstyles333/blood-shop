@@ -1,4 +1,8 @@
 SET LOCAL lock_timeout = '5s';
+-- Both at once and first, the marks before the rows as the server takes them: a lock is never
+-- raised later, where it could deadlock with the job of the server still running. Lists wait until
+-- this file is done.
+LOCK TABLE price_stale, price_from IN ACCESS EXCLUSIVE MODE;
 -- Big price writes no longer work everything out before they answer.
 --
 -- A stored "from" stays listed while its product waits to be worked out. Each row names the lists
@@ -17,6 +21,12 @@ ALTER TABLE price_from ADD COLUMN lists text[] NOT NULL DEFAULT '{old}';
 CREATE INDEX price_from_old_idx ON price_from (store_id, market_id) WHERE lists = '{old}';
 CREATE FUNCTION price_drop_old() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    -- Marked first, or nothing would ever work them out again (after a rollback these are all the
+    -- release before writes). One mark each, not `price_stale_list`, which that release never
+    -- reads. And marks before rows, the order the job locks them in.
+    PERFORM price_mark(array_agg(OLD.store_id), array_agg(t.product_id))
+    FROM (SELECT DISTINCT product_id FROM price_from
+        WHERE store_id = OLD.store_id AND market_id = OLD.market_id AND lists = '{old}') t;
     DELETE FROM price_from WHERE store_id = OLD.store_id AND market_id = OLD.market_id AND lists = '{old}';
     RETURN NULL;
 END
@@ -27,9 +37,6 @@ CREATE TRIGGER price_list_drop_old AFTER UPDATE ON price_list FOR EACH ROW
     EXECUTE FUNCTION price_drop_old();
 CREATE TRIGGER price_list_drop_old_delete AFTER DELETE ON price_list
     FOR EACH ROW EXECUTE FUNCTION price_drop_old();
--- The product's key already names the store, and checking both for every row is slow.
-ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;
-
 -- A server can end while working a product out (a fault is not caught). `tries` counts the claims
 -- that brought no result since the product last changed; at 3 it is left alone and reported.
 ALTER TABLE price_stale ADD COLUMN tries integer NOT NULL DEFAULT 0;
@@ -62,7 +69,7 @@ $$;
 -- `what` is a price list's ID, or '' for every product. `after` is the last product ID done;
 -- `again` says it was marked once more on the way, so one more pass follows this one.
 CREATE TABLE price_stale_list (
-    store_id text NOT NULL CONSTRAINT price_stale_list_store_fkey REFERENCES store (id),
+    store_id text NOT NULL,
     what text NOT NULL,
     after text NOT NULL DEFAULT '',
     again boolean NOT NULL DEFAULT false,
@@ -71,9 +78,6 @@ CREATE TABLE price_stale_list (
 -- Every product, in the table the release before reads too: a rollback fills the prices again.
 INSERT INTO price_stale (store_id, product_id) SELECT store_id, id FROM product
     ON CONFLICT (store_id, product_id) DO UPDATE SET cause = NULL, failed_at = NULL, retry_at = '-infinity';
--- And a mark per store, which only this release reads: the release before keeps working the marks
--- above while the new server starts, and writes rows that name no lists. Those are done again.
-INSERT INTO price_stale_list (store_id, what) SELECT id, '' FROM store;
 
 -- Marking again does not start over, or writes in a row would keep the last products from ever
 -- being reached. The server locks the row before it reads `after`, so one of the two waits.
@@ -230,3 +234,11 @@ LANGUAGE sql STABLE AS $$
         AND f.book = (SELECT nullif(book, '') FROM buyer)
         AND f.starts_at <= p_now AND p_now < f.ends_at
 $$;
+
+-- Last, because both lock `store`, which every request reads: held only until the commit.
+-- A mark per store, which only this release reads: the release before keeps working the marks
+-- above while the new server starts, and writes rows that name no lists. Those are done again.
+INSERT INTO price_stale_list (store_id, what) SELECT id, '' FROM store;
+ALTER TABLE price_stale_list ADD CONSTRAINT price_stale_list_store_fkey FOREIGN KEY (store_id) REFERENCES store (id);
+-- The product's key already names the store, and checking both for every row is slow.
+ALTER TABLE price_from DROP CONSTRAINT price_from_store_fkey;
