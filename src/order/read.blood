@@ -101,6 +101,50 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
     out
 }
 
+/// Without its file a form that may be read from one asks for either: the file is offered as a
+/// need of its own, which is not stored (contract section 6).
+priv fn offered_file(need: cart.types.Need, steps: Vec<SoldStep>, rows: Vec<NeedRow>) -> Option<cart.types.Need> {
+    if need.status != cart.types.NeedStatus.Open { return .None }
+    let .Some(form) = need.input else { return .None }
+    let .Some(name) = form.read_from else { return .None }
+    let line: str = need.line_id ?? ""
+    // A form that lacks only its PD takes no file; a file step left for later has a need already.
+    if rows.any({ row => row.line_id == line && (row.field == name || row.field == form.id && row.kind == "confirm_pd") }) { return .None }
+    for sold in steps {
+        if sold.line_id != line || sold.step.id != name { continue }
+        return .Some(cart.types.Need {
+            code: "file_needed",
+            message: sold.step.label.clone(),
+            field: .Some(name.clone()),
+            line_id: need.line_id.clone(),
+            operation: "orders.answer",
+            status: cart.types.NeedStatus.Open,
+            input: .Some(sold.step.clone()),
+        })
+    }
+    .None
+}
+
+/// The form of a need, cut by what its line has answered already (`cut_to`).
+priv fn still_asked(need: cart.types.Need, steps: Vec<SoldStep>, lines: Vec<cart.types.Line>) -> Option<engine.configure.ResolvedStep> {
+    let .Some(step) = need.input else { return .None }
+    let id: str = need.line_id ?? ""
+    let private: Vec<str> = []
+    for sold in steps {
+        if sold.line_id == id && sold.step.private { private.push(sold.step.id.clone()) }
+    }
+    for line in lines {
+        if line.id != id { continue }
+        let .Some(held) = line.configuration else { break }
+        let answers: std.json.Value = match line.answers {
+            .Some(o) => try { std.json.Value.parse(o.text)? } catch { std.json.Bad { .. } => std.json.Value.Null },
+            .None => std.json.Value.Null,
+        }
+        return .Some(cut_to(step, held.hidden_fields, held.hidden_options, answers, private))
+    }
+    .Some(step.clone())
+}
+
 /// The notes kept from the pay button, then the shop's for the order as it is now.
 priv fn notes_shown(shop: str, order: str, out: cart.types.Order) -> Vec<cart.types.ShopNote> needs { sql.Db } fails { sql.Error } {
     let row = sql"select coalesce(storefront_id, '') as storefront, notes::text as notes from orders where store_id = $shop and id = $order".query_opt<KeptNotes>()?
@@ -198,7 +242,14 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         out.payment = .Some(told(decoded<cart.types.Payment>(text)?, locale))
     }
     let needs: Vec<cart.types.Need> = []
-    for row in need_rows(store, out.id)? { needs.push(need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)) }
+    let rows = need_rows(store, out.id)?
+    for row in rows {
+        let need = need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)
+        need.input = still_asked(need, steps, out.lines)
+        let file = offered_file(need, steps, rows)
+        needs.push(move need)
+        if file is .Some(other) { needs.push(move other) }
+    }
     out.needs = move needs
     out.notes = notes_shown(store, head.id, out)?
     out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
