@@ -55,17 +55,21 @@ pub fn route_of(url: str) -> str {
 
 fn move_to(mut a: App, route: str) {
     if a.route == route { return }
+    // A new thing's secret is shown once, on the page it leads to.
+    let secret_stays: bool = a.dialog == "secret" && route == a.probe_then
     a.route = route.clone()
     a.refused_at = ""
     a.refused = ""
-    a.dialog = ""
+    if !secret_stays {
+        a.dialog = ""
+        a.secret = ""
+    }
     a.notice = ""
     a.private_of = ""
     a.draft_form = ""
     a.draft = ""
     a.search = ""
     a.probe = ""
-    a.secret = ""
     a.typed_form = ""
     a.typed = []
     a.stale()
@@ -117,8 +121,11 @@ fn change(mut a: App, mut turn: Turn, m: web.Message) {
 fn submit(mut a: App, mut turn: Turn, m: web.Message) {
     let name = web.of(m.body, "data", "form")
     if sign_in_submit(mut a, mut turn, name, m) { return }
-    a.typed_form = name.clone()
-    a.typed = fields_of(m)
+    // "Save" of the review dialog keeps what was typed in the form behind it.
+    if name != "s:save" {
+        a.typed_form = name.clone()
+        a.typed = fields_of(m)
+    }
     if name == "filters" {
         let q: Vec<(str, str)> = [("view", "all")]
         for field in ["email", "status", "payment_status", "fulfilment_status", "hold"] { q.push((field.clone(), web.of(m.body, "fields", field).trim().clone())) }
@@ -193,7 +200,7 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
             a.refused = body.clone()
             // What the review dialog was refused is shown on the form itself.
             if form == "s:save" {
-                a.refused_at = "s:edit"
+                a.refused_at = if a.draft_form == "translate" { "translate" } else { "s:edit" }
                 a.dialog = ""
             }
         }

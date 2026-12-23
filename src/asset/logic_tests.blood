@@ -1,0 +1,39 @@
+/// Rules of pictures.
+namespace asset
+
+priv const URL: str = "https://shop.example/media/store_1/0123456789abcdef/frame.jpg"
+
+test "a small picture is offered at the smaller widths and as itself" {
+    let got = srcset(URL, .Some(700)) ?? ""
+    assert got == "https://shop.example/media/store_1/0123456789abcdef/frame.jpg/320 320w, https://shop.example/media/store_1/0123456789abcdef/frame.jpg/640 640w, $URL 700w"
+}
+
+test "a picture wider than the widest is not offered whole" {
+    let got = srcset(URL, .Some(4000)) ?? ""
+    assert got.ends_with("/frame.jpg/1920 1920w")
+    assert !got.contains("4000w")
+}
+
+test "an outside picture or one of unknown width has no srcset" {
+    assert srcset("https://cdn.example.com/a.jpg", .Some(900)) == .None
+    assert srcset(URL, .None) == .None
+}
+
+priv fn jpeg_turned(value: u8) -> Vec<u8> {
+    [0xFFu8, 0xD8u8, 0xFFu8, 0xE1u8, 0u8, 34u8, 'E', 'x', 'i', 'f', 0u8, 0u8,
+        'M', 'M', 0u8, 42u8, 0u8, 0u8, 0u8, 8u8, 0u8, 1u8,
+        1u8, 18u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, value, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+}
+
+test "the camera's turn is read, and nonsense reads as upright" {
+    assert orientation(jpeg_turned(6u8).view_of()) == 6u64
+    assert orientation(jpeg_turned(9u8).view_of()) == 1u64
+    assert orientation([0xFFu8, 0xD8u8, 0xFFu8, 0xE1u8]) == 1u64
+}
+
+test "a quarter turn to the right takes the left column, bottom up, as the top row" {
+    // Stored 3 by 2, upright 2 by 3: its top left is the stored bottom left.
+    assert source_of(6u64, 0u64, 0u64, 3u64, 2u64) == (0u64, 1u64)
+    assert source_of(6u64, 1u64, 2u64, 3u64, 2u64) == (2u64, 0u64)
+    assert source_of(8u64, 0u64, 0u64, 3u64, 2u64) == (2u64, 0u64)
+}

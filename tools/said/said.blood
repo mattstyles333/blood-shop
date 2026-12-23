@@ -1,0 +1,102 @@
+/// What the configurator can say to a shopper, found in its sources.
+namespace tools.said
+
+priv fn ends_run(b: u8) -> bool { b == '"' || b == '\\' || b == '\n' }
+
+priv fn word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// `code` without its comment lines.
+pub fn without_comments(code: str) -> str {
+    let kept: Vec<str> = []
+    for line in code.split("\n") {
+        kept.push(if line.trim_start().starts_with("//") { "" } else { line.clone() })
+    }
+    std.text.join(kept, "\n")
+}
+
+/// `$$name` and `$${…}` as `{n}`.
+pub fn filled(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    let from: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) != '$' || i + 1u64 >= s.len() {
+            i += 1u64
+            continue
+        }
+        let end: u64 = i + 1u64
+        if s.byte(end) == '{' {
+            end = s.find_from("}", end) ?? i
+            if end > i { end += 1u64 }
+        } else {
+            while end < s.len() && (std.text.is_ascii_lower(s.byte(end)) || s.byte(end) == '_') { end += 1u64 }
+        }
+        if end <= i + 1u64 {
+            i += 1u64
+            continue
+        }
+        out.push(s[from..i])
+        out.push("{n}")
+        i = end
+        from = end
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The sentences of `code` — a literal with a capital, a space and a full stop — and the values
+/// set as `value = "…"`, which have no stop.
+pub fn sentences(code: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let n: u64 = code.len()
+    let i: u64 = 0u64
+    while i < n {
+        if code.byte(i) == '"' && i + 1u64 < n && std.text.is_ascii_upper(code.byte(i + 1u64)) {
+            let end: u64 = i + 1u64
+            let spaced: bool = false
+            while end < n && !ends_run(code.byte(end)) {
+                if code.byte(end) == ' ' { spaced = true }
+                end += 1u64
+            }
+            let close: u64 = if end < n && code.byte(end) == '\\' { end + 1u64 } else { end }
+            if spaced && code.byte(end - 1u64) == '.' && close < n && code.byte(close) == '"' {
+                found.push(filled(code[i + 1u64..end].clone()))
+                i = close + 1u64
+                continue
+            }
+        }
+        if std.text.matches_at(code, i, "value = \"") && (i == 0u64 || !word_byte(code.byte(i - 1u64))) {
+            let start: u64 = i + 9u64
+            let end: u64 = start
+            while end < n && code.byte(end) != '"' && code.byte(end) != '\n' { end += 1u64 }
+            if end > start && end < n && code.byte(end) == '"' {
+                found.push(filled(code[start..end].clone()))
+                i = end + 1u64
+                continue
+            }
+        }
+        i += 1u64
+    }
+    found
+}
+
+/// The sentences of every `said: […],` line of the words table.
+pub fn rows(table: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in table.split("\n") {
+        let t = line.trim_start()
+        if !t.starts_with("said: [") || !t.ends_with("],") { continue }
+        let cells = t[7u64..t.len() - 2u64].clone().split("\"")
+        for i in 0u64..cells.len() {
+            if i % 2u64 == 1u64 && i + 1u64 < cells.len() { out.push(cells[i].clone()) }
+        }
+    }
+    out
+}
+
+/// Sources that speak to staff: the parser, the limit and wait checks, and tests.
+pub fn for_staff(name: str) -> bool {
+    if name.ends_with("_tests.blood") { return true }
+    if !name.ends_with(".blood") { return false }
+    name.starts_with("parse") || name == "read.blood" || name == "limits.blood" || name == "waits.blood" || name == "doc.blood"
+}

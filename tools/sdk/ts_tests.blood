@@ -1,0 +1,31 @@
+namespace tools.sdk
+
+priv fn typed(schema: str, mut used: Vec<str>) -> str fails { std.json.Bad } {
+    type_of(tools.json.parse(schema)?, mut used)
+}
+
+test "a union keeps each member once, and a list of a union is bracketed" {
+    let used: Vec<str> = []
+    let got = typed("{\"type\":\"array\",\"items\":{\"anyOf\":[{\"$$ref\":\"#/c/Money\"},{\"type\":\"null\"},{\"type\":\"null\"}]}}", mut used)?
+    assert got == "(Money | null)[]"
+    assert used == ["Money"]
+}
+
+test "a date is named, and an object without properties is a record of any value" {
+    let used: Vec<str> = []
+    assert typed("{\"type\":\"string\",\"format\":\"date\"}", mut used)? == "IsoDate"
+    assert typed("{\"type\":\"object\",\"additionalProperties\":true}", mut used)? == "Record<string, JsonValue>"
+    assert used == ["IsoDate", "JsonValue"]
+}
+
+test "a name that is no identifier is quoted" {
+    assert key("a_1$$") == "a_1$$"
+    assert key("1a") == "\"1a\""
+    assert key("set-cookie") == "\"set-cookie\""
+}
+
+test "a comment cannot close itself, and one line stays one line" {
+    assert comment([], "  ") == ""
+    assert comment(["a */ b"], "  ") == "  /** a *\\/ b */\n"
+    assert comment(["a", "", "c"], "") == "/**\n * a\n *\n * c\n */\n"
+}

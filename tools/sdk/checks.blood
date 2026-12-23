@@ -1,0 +1,84 @@
+/// What the document must hold besides matching the code.
+namespace tools.sdk
+
+/// The codes `src/kit/problem.blood` gives a row: lines like `"code" => row(`.
+pub fn declared_codes(source: str) -> Vec<str> {
+    let codes: Vec<str> = []
+    for line in source.split("\n") {
+        let t = line.trim_start()
+        if t.len() == line.len() || !t.starts_with("\"") { continue }
+        let end: u64 = try { t.find_from("\"", 1u64)? } catch { NotFound => { continue } }
+        let code: str = t[1u64..end].clone()
+        let rest: str = t[end + 1u64..t.len()].clone()
+        if !(rest.starts_with(" => row(") || rest.starts_with(" | _ => row(")) { continue }
+        let plain: bool = !code.is_empty()
+        for i in 0u64..code.len() {
+            let b = code.byte(i)
+            if !(std.text.is_ascii_lower(b) || b == '_') { plain = false }
+        }
+        if plain { codes.push(code) }
+    }
+    codes
+}
+
+/// The places of an example that hold only the placeholder `"string"`.
+pub fn placeholders(value: tools.json.Json, at: str, mut found: Vec<str>) {
+    match value {
+        tools.json.Json.Str(s) => {
+            if s == "string" { found.push(if at.is_empty() { "the body" } else { at.clone() }) }
+        },
+        tools.json.Json.Arr(all) => {
+            for i in 0u64..all.len() {
+                let here: str = if at.is_empty() { "$i" } else { "$at.$i" }
+                placeholders(all[i], here, mut found)
+            }
+        },
+        tools.json.Json.Obj(all) => {
+            for m in all {
+                let name: str = m.key.clone()
+                let here: str = if at.is_empty() { name } else { "$at.$name" }
+                placeholders(m.value, here, mut found)
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn entry(value: tools.json.Json, key: str) -> tools.json.Json { tools.json.get(value, key) ?? tools.json.Json.Null }
+
+/// Every operation has examples without placeholders, and every refusal code is listed. Each
+/// fault once.
+pub fn check_document(doc: tools.json.Json, problem_source: str) -> Vec<str> {
+    let problems: Vec<str> = []
+    let codes = entry(doc, "x-problem-codes")
+    for at in tools.json.members(entry(doc, "paths")) {
+        for m in tools.json.members(at.value) {
+            let verb = std.text.ascii_upper_str(m.key)
+            let path: str = at.key.clone()
+            for c in tools.json.items(entry(m.value, "x-problem-codes")) {
+                let code = tools.json.text(.Some(c.clone()))
+                if tools.json.get(codes, code).is_none() {
+                    add_once(mut problems, "$verb $path: `Refuses: $code` is not a code of src/kit/problem.blood")
+                }
+            }
+            let bodies: Vec<tools.json.Json> = [entry(m.value, "requestBody")]
+            for r in tools.json.members(entry(m.value, "responses")) { bodies.push(r.value.clone()) }
+            for body in bodies {
+                let json = entry(entry(body, "content"), "application/json")
+                let found: Vec<str> = []
+                placeholders(entry(json, "example"), "", mut found)
+                for place in found {
+                    add_once(mut problems, "$verb $path: the example has no value at `$place`: add @kit.Shape(example: \"…\") on that field")
+                }
+            }
+        }
+    }
+    for code in declared_codes(problem_source) {
+        if tools.json.get(codes, code).is_none() { add_once(mut problems, "add \"$code\" to kit.code_names() in src/kit/problem.blood") }
+    }
+    problems
+}
+
+priv fn add_once(mut all: Vec<str>, one: str) {
+    if !all.contains(one) { all.push(one.clone()) }
+}

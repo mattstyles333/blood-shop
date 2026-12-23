@@ -1,0 +1,274 @@
+/// The tables and columns the migrations leave.
+namespace tools.privacy
+
+priv fn space(b: u8) -> bool { std.text.is_ascii_space(b) }
+
+priv fn word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// Whether a column may hold a person.
+pub fn holds_person(column: str) -> bool {
+    for end in ["customer_id", "email", "phone", "address", "answers"] {
+        if column == end || column.ends_with("_$end") { return true }
+    }
+    let exact: Vec<str> = ["first_name", "last_name", "line1", "postcode", "order_id", "note", "po_number", "attribution", "profile", "reference", "actor", "author", "reason", "subject", "invited_by", "customer_session_id", "sign_up", "value", "body", "filename"]
+    exact.contains(column)
+}
+
+/// A list split at the commas outside brackets and quotes.
+pub fn parts(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: i64 = 0
+    let quoted: bool = false
+    let from: u64 = 0u64
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        if c == '\'' { quoted = !quoted }
+        else if quoted { continue }
+        else if c == '(' { depth += 1i64 }
+        else if c == ')' { depth -= 1i64 }
+        else if c == ',' && depth == 0i64 {
+            out.push(text[from..i].trim())
+            from = i + 1u64
+        }
+    }
+    out.push(text[from..text.len()].trim())
+    out
+}
+
+/// A file's statements without comments, and the same text with strings emptied, to count in.
+pub struct Sql {
+    pub statements: Vec<str>,
+    pub bare: str,
+}
+
+/// The end of the token that starts at `at`, past its closing mark; `.None` when it has none.
+priv fn closed(sql: str, from: u64, mark: str) -> Option<u64> {
+    let end: u64 = try { sql.find_from(mark, from)? } catch { NotFound => { return .None } }
+    .Some(end + mark.len())
+}
+
+priv fn quoted_end(sql: str, at: u64) -> Option<u64> {
+    let i: u64 = at + 1u64
+    while i < sql.len() {
+        if sql.byte(i) == '\'' {
+            if i + 1u64 < sql.len() && sql.byte(i + 1u64) == '\'' {
+                i += 2u64
+                continue
+            }
+            return .Some(i + 1u64)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// The end of a `$$tag$$…$$tag$$` string.
+priv fn dollar_end(sql: str, at: u64) -> Option<u64> {
+    let i: u64 = at + 1u64
+    while i < sql.len() && word_byte(sql.byte(i)) { i += 1u64 }
+    if i >= sql.len() || sql.byte(i) != '$' { return .None }
+    let tag: str = sql[at..i + 1u64].clone()
+    closed(sql, i + 1u64, tag)
+}
+
+pub fn split(sql: str) -> Sql {
+    let statements: Vec<str> = []
+    let text: str = ""
+    let bare: str = ""
+    let at: u64 = 0u64
+    let plain: u64 = 0u64
+    while at < sql.len() {
+        let b = sql.byte(at)
+        let comment: Option<u64> = if std.text.matches_at(sql, at, "--") {
+            .Some(sql.find_from("\n", at) ?? sql.len())
+        } else if std.text.matches_at(sql, at, "/*") {
+            closed(sql, at + 2u64, "*/")
+        } else { .None }
+        let string: Option<u64> = if b == '\'' { quoted_end(sql, at) } else if b == '$' { dollar_end(sql, at) } else { .None }
+        if comment is .None && string is .None && b != ';' {
+            at += 1u64
+            continue
+        }
+        text.push(sql[plain..at])
+        bare.push(sql[plain..at])
+        if comment is .Some(end) {
+            text.push(" ")
+            bare.push(" ")
+            at = end
+        } else if string is .Some(end) {
+            text.push(sql[at..end])
+            if b == '\'' { bare.push("''") } else { bare.push(sql[at..end]) }
+            at = end
+        } else {
+            statements.push(text.trim())
+            text = ""
+            bare.push(";")
+            at += 1u64
+        }
+        plain = at
+    }
+    text.push(sql[plain..sql.len()])
+    bare.push(sql[plain..sql.len()])
+    statements.push(text.trim())
+    Sql { statements, bare }
+}
+
+/// The words of a text, each with whether only white space lies between it and the one before.
+priv fn words(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let i: u64 = 0u64
+    let joined: bool = false
+    while i < text.len() {
+        if word_byte(text.byte(i)) {
+            let from = i
+            while i < text.len() && word_byte(text.byte(i)) { i += 1u64 }
+            out.push((std.text.ascii_upper_str(text[from..i].clone()), joined))
+            joined = true
+            continue
+        }
+        if !space(text.byte(i)) { joined = false }
+        i += 1u64
+    }
+    out
+}
+
+/// How many `CREATE TABLE` and `ALTER TABLE` a text writes.
+pub fn table_statements(bare: str) -> u64 {
+    let all = words(bare)
+    let count: u64 = 0u64
+    for i in 0u64..all.len() {
+        let (first, _) = all[i].clone()
+        let create: bool = first == "CREATE"
+        if !create && first != "ALTER" { continue }
+        let j: u64 = i + 1u64
+        while j < all.len() {
+            let (word, joined) = all[j].clone()
+            if !joined { break }
+            if word == "TABLE" {
+                count += 1u64
+                break
+            }
+            let between: bool = if create {
+                word == "GLOBAL" || word == "LOCAL" || word == "TEMP" || word == "TEMPORARY" || word == "UNLOGGED" || word == "FOREIGN"
+            } else {
+                word == "FOREIGN" && j == i + 1u64
+            }
+            if !between { break }
+            j += 1u64
+        }
+    }
+    count
+}
+
+/// Reads a statement word by word, in any case.
+struct Reader {
+    text: str,
+    at: u64,
+}
+
+priv fn skip_space(mut r: Reader) {
+    while r.at < r.text.len() && space(r.text.byte(r.at)) { r.at += 1u64 }
+}
+
+/// The next word, or empty when something else comes next.
+priv fn word(mut r: Reader) -> str {
+    skip_space(mut r)
+    let from = r.at
+    while r.at < r.text.len() && word_byte(r.text.byte(r.at)) { r.at += 1u64 }
+    r.text[from..r.at].clone()
+}
+
+/// Takes `keywords` when they come next, all of them or none.
+priv fn take(mut r: Reader, keywords: str) -> bool {
+    let start = r.at
+    for k in keywords.split(" ") {
+        let got = word(mut r)
+        if std.text.ascii_upper_str(got) != k || r.at >= r.text.len() || !space(r.text.byte(r.at)) {
+            r.at = start
+            return false
+        }
+    }
+    true
+}
+
+priv fn rest(r: Reader) -> str { r.text[r.at..r.text.len()].clone() }
+
+priv fn one_of(word: str, list: str) -> bool { list.split(" ").contains(std.text.ascii_upper_str(word)) }
+
+priv fn without(mut columns: Vec<str>, name: str) -> Vec<str> {
+    columns.filter { c => c != name }
+}
+
+priv fn create(statement: str, mut tables: Map<str, Vec<str>>) -> bool {
+    let r = Reader { text: statement.clone(), at: 0u64 }
+    if !(take(mut r, "CREATE TABLE") || take(mut r, "CREATE UNLOGGED TABLE")) { return false }
+    let _ = take(mut r, "IF NOT EXISTS")
+    let name = word(mut r)
+    skip_space(mut r)
+    let close: u64 = try { statement.rfind(")")? } catch { NotFound => { return false } }
+    if name.is_empty() || r.at >= close || statement.byte(r.at) != '(' { return false }
+    let columns: Vec<str> = []
+    for p in parts(statement[r.at + 1u64..close].clone()) {
+        let end: u64 = 0u64
+        while end < p.len() && !space(p.byte(end)) { end += 1u64 }
+        let first: str = p[0u64..end].clone()
+        if !one_of(first, "CONSTRAINT PRIMARY UNIQUE FOREIGN CHECK EXCLUDE LIKE") { columns.push(first) }
+    }
+    tables.insert(name, columns)
+    true
+}
+
+priv fn alter(statement: str, mut tables: Map<str, Vec<str>>) -> bool {
+    let r = Reader { text: statement.clone(), at: 0u64 }
+    if !take(mut r, "ALTER TABLE") { return false }
+    let _ = take(mut r, "IF EXISTS")
+    let _ = take(mut r, "ONLY")
+    let table = word(mut r)
+    if table.is_empty() || r.at >= statement.len() || !space(statement.byte(r.at)) { return false }
+    let columns: Vec<str> = tables.lookup(table) ?? []
+    let name: str = table.clone()
+    for change in parts(rest(r).trim()) {
+        let c = Reader { text: change.clone(), at: 0u64 }
+        if take(mut c, "RENAME TO") {
+            let _ = tables.remove(name)
+            name = word(mut c)
+            tables.insert(name.clone(), columns.clone())
+        } else if take(mut c, "RENAME") {
+            let _ = take(mut c, "COLUMN")
+            let from = word(mut c)
+            if take(mut c, "TO") {
+                columns = without(mut columns, from)
+                columns.push(word(mut c))
+                if tables.contains(name) { tables.insert(name.clone(), columns.clone()) }
+            }
+        } else if take(mut c, "ADD") {
+            let _ = take(mut c, "COLUMN")
+            let _ = take(mut c, "IF NOT EXISTS")
+            let added = word(mut c)
+            if !added.is_empty() && !one_of(added, "CONSTRAINT PRIMARY UNIQUE FOREIGN CHECK EXCLUDE") {
+                columns.push(added)
+                if tables.contains(name) { tables.insert(name.clone(), columns.clone()) }
+            }
+        } else if take(mut c, "DROP") {
+            let _ = take(mut c, "COLUMN")
+            let _ = take(mut c, "IF EXISTS")
+            let gone = word(mut c)
+            if !gone.is_empty() && !one_of(gone, "CONSTRAINT") {
+                columns = without(mut columns, gone)
+                if tables.contains(name) { tables.insert(name.clone(), columns.clone()) }
+            }
+        }
+    }
+    true
+}
+
+/// Applies a statement to `tables`. True for one that makes or changes a table and was read.
+pub fn apply(statement: str, mut tables: Map<str, Vec<str>>) -> bool {
+    if create(statement, mut tables) || alter(statement, mut tables) { return true }
+    let r = Reader { text: statement.clone(), at: 0u64 }
+    if take(mut r, "DROP TABLE") {
+        let _ = take(mut r, "IF EXISTS")
+        let _ = tables.remove(word(mut r))
+    }
+    false
+}

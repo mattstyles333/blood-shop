@@ -170,6 +170,7 @@ function make_(options: CartOptions) {
 
   const changed = () => {
     emit("change", cart);
+    wallets();
   };
   const tell = () => {
     // Other tabs read again.
@@ -341,7 +342,10 @@ function make_(options: CartOptions) {
   }
 
   function carry([kind, a, b, c, d, e]: Effect) {
-    if (kind === "send") void send(a, b, c, d, e);
+    if (kind === "send") {
+      if (waiting && d.split("?")[0].endsWith("/checkout")) waiting.sent = true;
+      void send(a, b, c, d, e);
+    }
     else if (kind === "save") {
       id = a;
       kept.set("id", a);
@@ -368,6 +372,10 @@ function make_(options: CartOptions) {
     }
     const answer = await ask(method, path, body || undefined, key);
     const ok = answer.status >= 200 && answer.status < 300;
+    if (waiting && path.split("?")[0]!.endsWith("/checkout") && (ok || (answer.status >= 400 && answer.status < 500))) {
+      waiting.answer(ok, answer.body);
+      waiting = undefined;
+    }
     let reply: [string, unknown] = ["unreached", null];
     let parts: ReturnType<typeof split> | undefined;
     if (ok) {
@@ -668,6 +676,74 @@ function make_(options: CartOptions) {
 
   const buy = express(ask, kept, session, create, (order) => emit("paid", order), (code) => drawer.text(code));
   void buy.settle();
+
+  /** The press of a wallet that waits for its order. */
+  let waiting: { sent: boolean; answer(ok: boolean, body: any): void } | undefined;
+  /** A wallet's sheet in the drawer, told to the machine, which pays and follows the order. */
+  const sheet = {
+    open: () => void run(["sheet", true]),
+    pay: (press: Record<string, unknown>) =>
+      new Promise<any>((done, failed) => {
+        const mine = { sent: false, answer: (ok: boolean, body: any) => (ok ? done(body) : failed(body)) };
+        waiting = mine;
+        run(["pay", press]);
+        // Nothing went out: the machine refused the press and said why.
+        if (!mine.sent) {
+          waiting = undefined;
+          run(["cancelpay"]);
+          failed({});
+        }
+      }),
+    ended(ending: string, order: string | undefined) {
+      if (!order) run(["sheet", false]);
+      else if (ending === "approved" || ending === "waiting") run(["ended"]);
+      else run(["reopen", order]);
+    },
+  };
+
+  /** `pay.js` draws the wallets; it is fetched only where one can show (contract section 18). */
+  let pay: Promise<{ update(): void }> | undefined;
+  function wallets() {
+    if (!pay && !document.querySelector("shop-express") && !cart?.payment_methods?.some((each: any) => each.express)) return;
+    const lent = {
+      api,
+      locale,
+      market: options.market,
+      ask,
+      attempts: buy,
+      cart: () => cart,
+      drawn: () => {
+        const at = drawer.box.querySelector<HTMLElement>('slot[name="express"]');
+        const box = host.querySelector<HTMLElement>('[slot="express"]');
+        return at && box ? { box, key: at.dataset["key"] ?? "", due: at.dataset["due"] ?? "", declined: at.dataset["declined"] ?? "" } : null;
+      },
+      sheet,
+      /** The drawer is on screen: what is in it does not move. */
+      shown: () => !!drawer.box.querySelector(".drawer")?.matches(":popover-open, [open]"),
+      text: (code: string) => drawer.text(code),
+      placed,
+      refresh: () => press(["refresh"], { kind: "read" }),
+      ready: start,
+    };
+    (pay ??= import(`${api}/pay.js`).then((file) => file.shop(lent))).then(
+      (each) => each.update(),
+      () => {
+        pay = undefined;
+        host.setAttribute("data-nowallet", lent.shown() ? "kept" : "gone");
+      },
+    );
+  }
+  // A page's own `<shop-express>`, also one a framework draws later.
+  if (!customElements.get("shop-express"))
+    customElements.define(
+      "shop-express",
+      class extends HTMLElement {
+        connectedCallback() {
+          this.style.cssText ||= "display:block;min-height:48px";
+          queueMicrotask(wallets);
+        }
+      },
+    );
 
   if ("requestIdleCallback" in window) requestIdleCallback(() => void start(), { timeout: 3000 });
   else setTimeout(() => void start(), 200);

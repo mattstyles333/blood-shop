@@ -202,7 +202,7 @@ priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
         let access: str = if market.price_access == "public" { "prices public" } else { "prices only ${market.price_access.replace("_", " ")}" }
         let tax: str = if market.tax_inclusive { "with tax" } else { "without tax" }
         let chosen: str = if market.is_default { ", default" } else { "" }
-        line(mut out, "- Market `${market.code}`$chosen: ${comma(market.currencies, 6u64)}, $tax, $access, countries ${comma(market.countries, 8u64)}")
+        line(mut out, "- Market `${market.code}`$chosen: ${comma(market.currencies, 6u64)}, $tax, $access${if market.show_lowest_price { ", show `price.price_label` beside reduced prices" } else { "" }}, countries ${comma(market.countries, 8u64)}")
     }
     if facts.store.markets.len() > 1u64 { line(mut out, "- Send `market=<code>` (and `currency=`) on reads and on the basket. `GET /v1/store?country=FR` suggests one for a visitor.") }
     if facts.store.markets.len() > 1u64 { line(mut out, "- First visit: take the market whose `countries` has the region of the browser's language (`fr-FR` is `FR`), else the default. Keep a switch on every page.") }
@@ -243,8 +243,8 @@ priv fn browse(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "\n## 1. List and product\n")
     line(mut out, "1. `GET /v1/products?limit=24&facets=true`, plus `collection=<handle>`, `q=<words>` (typos, joined words and model numbers forgiven; when the reply has `searched_for`, say \"Showing results for …\"; words the shop calls the same go in `settings.search.same_words`), `sort=price_asc|price_desc|newest|title`, `price_min`/`price_max`, `in_stock=true`, `filter[<code>]=a,b` with codes and values from `facets`. Next page: same parameters with `cursor=<page.next_cursor>`.")
     let handle: str = if facts.products.len() > 0u64 { facts.products[0u64].handle.clone() } else { "<handle>" }
-    line(mut out, "2. `GET /v1/products/$handle`: `variants[]` (each `id`, `sku`, `options`, `price`, `availability`), `media`, `configurable`, `requires_configuration`, `intake_required` (the shopper posts in their own item after ordering).")
-    line(mut out, "3. `price.status`: `priced` show `unit.display`; `from` show \"from …\"; `sign_in` show \"sign in for prices\"; `on_request` or `unpriced` no price, not buyable online. `availability.status` `out_of_stock` or `unavailable`: not buyable.")
+    line(mut out, "2. `GET /v1/products/$handle`: `variants[]` (each `id`, `sku`, `options`, `price`, `availability`), `media` (put `srcset` straight on the `<img>` with `sizes`; `null` for outside pictures), `configurable`, `requires_configuration`, `intake_required` (the shopper posts in their own item after ordering).")
+    line(mut out, "3. `price.status`: `priced` show `unit.display`; `from` show \"from …\"; `sign_in` show \"sign in for prices\"; `on_request` or `unpriced` no price, not buyable online. `availability.status` `out_of_stock` or `unavailable`: not buyable. The law asks for two more things, show them unasked: `price.per_unit.display` beside the price wherever it is there (card, product), and `price.price_label` beside a struck-through `compare_at` where the market's `show_lowest_price` is true.")
 }
 
 priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
@@ -353,6 +353,15 @@ priv fn account(mut out: str, facts: Facts, served: Vec<Served>) {
     if has(served, "me.company") && facts.store.storefront.kind != "retail" { line(mut out, "3. Business buyers: `GET /v1/me/company`; `needs` with `choose_company` means `POST /v1/me/company/select`. Prices and terms follow the company.") }
 }
 
+priv fn trade(mut out: str, facts: Facts, served: Vec<Served>) {
+    if !has(served, "me.company") || facts.store.storefront.kind == "retail" { return }
+    line(mut out, "\n## For trade buyers `/account/orders`\n")
+    if has(served, "me.approvals") { line(mut out, "- Waiting for approval: `GET /v1/me/approvals`. A basket over the buyer's limit is sent with `POST /v1/carts/<id>/approval`; an admin checks it out, or declines with `…/approval/decline`.") }
+    if has(served, "me.quotes") { line(mut out, "- Quotes: `GET /v1/me/quotes?status=offered`, then the quote's page.") }
+    if has(served, "me.orders") { line(mut out, "- Orders: `GET /v1/me/orders?q=&status=&from=&to=`; `q` finds by number, PO number, a line's job `reference` or a product title. Show `po_number`, each line's `reference` and what is in `needs`.") }
+    if has(served, "orders.reorder") { line(mut out, "- Repeat: `POST /v1/orders/<id>/reorder` gives a new basket. A line with `check` holds values copied from last time: show them (`GET /v1/carts/<id>/lines/<line>/answers`) and ask whether they still hold. Job references are not copied; ask for new ones.") }
+}
+
 priv fn rest(mut out: str, facts: Facts, served: Vec<Served>) {
     if has(served, "carts.request_quote") && capabilities(facts, served).contains("quotes") && facts.store.storefront.kind != "retail" {
         line(mut out, "\n## Quotes `/quotes/{id}`\n")
@@ -403,6 +412,7 @@ priv fn write_guide(mut out: str, keyed: bool, known: Facts, served: Vec<Served>
     basket(mut out, known, served)
     checkout(mut out, known, served, parts.hosted)
     account(mut out, known, served)
+    trade(mut out, known, served)
     rest(mut out, known, served)
     ending(mut out, served)
 }
