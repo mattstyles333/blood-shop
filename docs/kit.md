@@ -134,7 +134,10 @@ The table needs a `store_id` column, and its constraints names.
   and what the object takes; a wrong kind or word says what is expected; a missing field gives its
   kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
   `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
-  message repeats a value the caller sent. Work happens only for a request already refused. The
+  message repeats a value the caller sent. A
+  field a product leaves to another operation says which (`src/kit/teach_elsewhere.blood`; the
+  server does not start when a row of that table is out of date), and a wrong rule shows a whole
+  one. Work happens only for a request already refused. The
   first round of `tools/hostile.mjs` checks these promises for every operation of the spec.
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
