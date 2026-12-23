@@ -101,6 +101,26 @@ priv fn sold_steps(store: str, head: HeadRow, sees: bool) -> Vec<SoldStep> needs
     out
 }
 
+/// The form of a need, cut by what its line has answered already (`cut_to`).
+priv fn still_asked(need: cart.types.Need, steps: Vec<SoldStep>, lines: Vec<cart.types.Line>) -> Option<engine.configure.ResolvedStep> {
+    let .Some(step) = need.input else { return .None }
+    let id: str = need.line_id ?? ""
+    let private: Vec<str> = []
+    for sold in steps {
+        if sold.line_id == id && sold.step.private { private.push(sold.step.id.clone()) }
+    }
+    for line in lines {
+        if line.id != id { continue }
+        let .Some(held) = line.configuration else { break }
+        let answers: std.json.Value = match line.answers {
+            .Some(o) => try { std.json.Value.parse(o.text)? } catch { std.json.Bad { .. } => std.json.Value.Null },
+            .None => std.json.Value.Null,
+        }
+        return .Some(cut_to(step, held.hidden_fields, held.hidden_options, answers, private))
+    }
+    .Some(step.clone())
+}
+
 /// When what is left should leave: the longest lead of the lines, in the shop's working days.
 priv fn expected_dispatch(store: str, order: str, zone: str, lines: Vec<cart.types.Line>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let .Some(row) = dispatch_start(store, order, zone)? else { return .None }
@@ -163,7 +183,11 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         out.payment = .Some(told(decoded<cart.types.Payment>(text)?, locale))
     }
     let needs: Vec<cart.types.Need> = []
-    for row in need_rows(store, out.id)? { needs.push(need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)) }
+    for row in need_rows(store, out.id)? {
+        let need = need_of(row, steps, row.label, text.say(locale, "need.pd") ?? row.label)
+        need.input = still_asked(need, steps, out.lines)
+        needs.push(move need)
+    }
     out.needs = move needs
     out.expected_dispatch = expected_dispatch(store, out.id, zone, out.lines)?
     if head.company_id is .Some(_) {
