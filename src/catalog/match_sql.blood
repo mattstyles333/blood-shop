@@ -141,3 +141,24 @@ pub fn collections_holding(store: str, product_id: str, collections: Vec<AdminCo
     }
     sql.join_queries(parts.view_of(), " union all ").query_as<CountRow>()?
 }
+
+/// One product held by one collection.
+@derive(sql.Row)
+pub struct HeldProduct {
+    pub id: str,
+    pub product_id: str,
+}
+
+/// [[collections_holding]] of many products in one statement.
+pub fn collections_of_products(store: str, product_ids: Vec<str>, collections: Vec<AdminCollection>) -> Vec<HeldProduct> needs { sql.Db } fails { sql.Error } {
+    if collections.len() == 0u64 || product_ids.len() == 0u64 { return [] }
+    let wanted = std.json.encode(product_ids)
+    let parts: Vec<sql.Query> = []
+    for c in collections {
+        let id = c.id.clone()
+        let member = member_condition(store, c)
+        parts.push(sql"select ${id}::text as id, p.id as product_id from product p
+            where p.store_id = $store and p.id in (select jsonb_array_elements_text(${wanted}::jsonb)) and $member")
+    }
+    sql.join_queries(parts.view_of(), " union all ").query_as<HeldProduct>()?
+}

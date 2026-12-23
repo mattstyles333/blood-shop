@@ -1,0 +1,379 @@
+/// THE one way from the cart to the catalogue, configurators, prices and stock (contract section
+/// 17). No other file of `src/cart` may name them: `tools/cart_goods.sh` refuses the push.
+///
+/// [[read]] takes every line of a cart at once, in a fixed number of queries. Nothing it answers
+/// is stored: a price or a stock level is read again on every request.
+namespace cart
+
+/// What a line row holds, whatever its source.
+pub struct LineRow {
+    pub id: str,
+    pub source: str,
+    pub variant_id: Option<str>,
+    pub quantity: i64,
+    /// The public answers as JSON, empty for none.
+    pub answers: str,
+    pub reference: Option<str>,
+    pub seen_unit: Option<i64>,
+    pub seen_charge: Option<i64>,
+    pub fixed_unit: Option<i64>,
+    pub fixed_charge: Option<i64>,
+    /// The custom line's `title`, `tax_class` and the rest, as JSON.
+    pub custom: Option<str>,
+    pub custom_unit: Option<i64>,
+    pub custom_compare_at: Option<i64>,
+    pub max_quantity: Option<i64>,
+    /// A custom line past its `valid_until`.
+    pub lapsed: bool,
+}
+
+/// What can be said about the thing a line buys.
+pub struct Good {
+    /// False when it can no longer be bought here: archived, off this storefront, or without a
+    /// published configurator.
+    pub sellable: bool,
+    pub sku: Option<str>,
+    pub product_id: str,
+    pub handle: str,
+    pub product_title: str,
+    pub title: str,
+    pub variant_title: Option<str>,
+    pub options: Vec<cart.types.LineOption>,
+    pub image: Option<cart.types.Media>,
+    pub url: Option<str>,
+    pub collection_ids: Vec<str>,
+    pub custom_groups: Vec<str>,
+    pub tax_class: str,
+    pub weight_g: i64,
+    pub ships: bool,
+    /// Price of one unit and the once-per-line charge, minor units; none when hidden or unknown.
+    pub unit: Option<i64>,
+    pub line_charge: Option<i64>,
+    pub compare_at: Option<i64>,
+    /// No list prices it: staff do.
+    pub on_request: bool,
+    /// It has no price at all and cannot be bought.
+    pub unpriced: bool,
+    pub configuration: Option<cart.types.Configuration>,
+    pub availability: Option<cart.types.Availability>,
+    /// Units that can be had now; none where stock sets no limit.
+    pub free: Option<i64>,
+    pub lead_days: Option<engine.LeadRange>,
+}
+
+/// The goods of a cart, keyed by line ID.
+pub struct Goods {
+    pub by_line: Map<str, Good>,
+}
+
+@derive(sql.Row)
+priv struct VariantRow {
+    id: str,
+    sku: str,
+    title: str,
+    options: str,
+    weight_g: Option<i64>,
+    stock_policy: str,
+    product_id: str,
+    handle: str,
+    product_title: str,
+    kind: str,
+    tax_class: str,
+    requires_configuration: bool,
+    lead_min_days: Option<i64>,
+    lead_max_days: Option<i64>,
+    shown: bool,
+    image_id: Option<str>,
+    image_url: Option<str>,
+    image_alt: Option<str>,
+    image_kind: Option<str>,
+    image_role: Option<str>,
+    image_width: Option<i64>,
+    image_height: Option<i64>,
+    free: i64,
+}
+
+/// The request's price context, turned into the cart's (its company and currency). Call
+/// `kit.need_market`, `kit.need_locale` and `kit.need_cart_currency` first.
+pub fn price_context(move company: Option<str>, move currency: str) -> price.Context needs { kit.Ctx } fails { http.Answered } {
+    price.cart_context(price.context()?, company, currency)
+}
+
+priv fn variants(store: str, storefront: str, ids: Vec<str>) -> Map<str, VariantRow> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, VariantRow> = Map.new()
+    if ids.len() == 0u64 { return out }
+    let wanted = std.json.encode(ids)
+    let rows = sql"select v.id, v.sku::text as sku, v.title, v.options::text as options, v.weight_g::bigint as weight_g, v.stock_policy,
+            p.id as product_id, p.handle, p.title as product_title, p.kind, p.tax_class, p.requires_configuration,
+            p.lead_min_days::bigint as lead_min_days, p.lead_max_days::bigint as lead_max_days,
+            (v.status = 'active' and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
+                where ps.store_id = v.store_id and ps.product_id = p.id and ps.storefront_id = $storefront))) as shown,
+            m.id as image_id, m.url as image_url, m.alt as image_alt, m.kind as image_kind, m.role as image_role,
+            m.width::bigint as image_width, m.height::bigint as image_height,
+            coalesce((select sum(s.on_hand - s.reserved) from stock s where s.store_id = v.store_id and s.variant_id = v.id), 0)::bigint as free
+        from variant v
+        join product p on p.store_id = v.store_id and p.id = v.product_id
+        left join lateral (select * from media m where m.store_id = v.store_id and m.product_id = p.id and m.kind = 'image'
+                and (m.variant_id is null or m.variant_id = v.id)
+            order by (m.variant_id is null), m.position, m.id limit 1) m on true
+        where v.store_id = $store and v.id in (select jsonb_array_elements_text(${wanted}::jsonb))".query_as<VariantRow>()?
+    for r in rows { out.insert(r.id.clone(), r.clone()) }
+    out
+}
+
+/// The collections of the storefront that hold each product.
+priv fn collections_of(store: str, storefront: str, product_ids: Vec<str>) -> Map<str, Vec<str>> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, Vec<str>> = Map.new()
+    if product_ids.len() == 0u64 { return out }
+    let held = catalog.shown_collections(store, storefront)?
+    for row in catalog.collections_of_products(store, product_ids, held)? {
+        let list: Vec<str> = []
+        if out.get_view_str(row.product_id) is .Some(found) {
+            for id in found.to_owned() { list.push(id.clone()) }
+        }
+        list.push(row.id.clone())
+        out.insert(row.product_id.clone(), move list)
+    }
+    out
+}
+
+priv fn lead_of(min: Option<i64>, max: Option<i64>) -> Option<engine.LeadRange> {
+    let (low, high) = match (min, max) {
+        (.Some(a), .Some(b)) => (a, b),
+        (.Some(a), .None) => (a, a),
+        (.None, .Some(b)) => (b, b),
+        _ => return .None,
+    }
+    if low < 0 || high < 0 || low > 100000 || high > 100000 { return .None }
+    .Some(engine.LeadRange.new(low.to_u32(), high.to_u32()))
+}
+
+priv fn kind_of_product(text: str) -> catalog.ProductKind {
+    match text {
+        "made_to_order" => catalog.ProductKind.MadeToOrder,
+        "service" => catalog.ProductKind.Service,
+        _ => catalog.ProductKind.Goods,
+    }
+}
+
+priv fn policy_of(text: str) -> catalog.StockPolicy {
+    match text {
+        "untracked" => catalog.StockPolicy.Untracked,
+        "backorder" => catalog.StockPolicy.Backorder,
+        _ => catalog.StockPolicy.Tracked,
+    }
+}
+
+priv fn availability_status(name: str) -> cart.types.AvailabilityStatus {
+    match name {
+        "in_stock" => cart.types.AvailabilityStatus.InStock,
+        "low_stock" => cart.types.AvailabilityStatus.LowStock,
+        "made_to_order" => cart.types.AvailabilityStatus.MadeToOrder,
+        "backorder" => cart.types.AvailabilityStatus.Backorder,
+        "out_of_stock" => cart.types.AvailabilityStatus.OutOfStock,
+        _ => cart.types.AvailabilityStatus.Unavailable,
+    }
+}
+
+@derive(std.Json)
+priv struct CustomFields {
+    title: str = "",
+    tax_class: str = "standard",
+    ships: bool = true,
+    weight_g: i64 = 0,
+    image: Option<str> = .None,
+    url: Option<str> = .None,
+    options: Vec<cart.types.LineOption> = [],
+    groups: Vec<str> = [],
+}
+
+priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
+    let text: str = (row.custom ?? "{}").clone()
+    let fields: CustomFields = try { std.json.decode<CustomFields>(text)? } catch { _ => fail sql.Error.Decode }
+    let image: Option<cart.types.Media> = match fields.image {
+        .Some(url) => .Some(cart.types.Media { url: url.clone(), alt: fields.title.clone(), kind: cart.types.MediaKind.Image }),
+        .None => .None,
+    }
+    Good {
+        sellable: !row.lapsed,
+        sku: .None,
+        product_id: "",
+        handle: "",
+        product_title: "",
+        title: fields.title.clone(),
+        variant_title: .None,
+        options: fields.options.clone(),
+        image,
+        url: fields.url.clone(),
+        collection_ids: [],
+        custom_groups: fields.groups.clone(),
+        tax_class: fields.tax_class.clone(),
+        weight_g: fields.weight_g,
+        ships: fields.ships,
+        unit: if sees { row.custom_unit } else { .None },
+        line_charge: if sees { .Some(0) } else { .None },
+        compare_at: if sees { row.custom_compare_at } else { .None },
+        on_request: false,
+        unpriced: false,
+        configuration: .None,
+        availability: .None,
+        free: .None,
+        lead_days: .None,
+    }
+}
+
+priv fn amount_of(money: Option<cart.types.Money>) -> Option<i64> {
+    match money {
+        .Some(m) => .Some(m.amount),
+        .None => .None,
+    }
+}
+
+/// The public answers of a line with its private ones, as one object.
+priv fn answers_of(public: str, private: Vec<files.Answer>) -> std.json.Value fails { sql.Error } {
+    let members: Vec<str> = []
+    if public.len() > 0u64 {
+        let kept: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(public)? } catch { _ => fail sql.Error.Decode }
+        kept.for_each { key, value => members.push("${std.json.encode(key)}:${value.text}") }
+    }
+    for a in private { members.push("${std.json.encode(a.field)}:${a.value.text}") }
+    let text: str = "{${std.text.join(members, ",")}}"
+    try { std.json.decode<std.json.Value>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// Every line of a cart. The caller has let the holder in and holds the cart's row.
+pub fn read(ctx: price.Context, storefront: str, cart_id: str, lines: Vec<LineRow>) -> Goods needs { sql.Db } fails { sql.Error } {
+    let store = ctx.store_id.clone()
+    let ids: Vec<str> = []
+    for line in lines {
+        if line.variant_id is .Some(id) { ids.push(id.clone()) }
+    }
+    let found = variants(store, storefront, ids)?
+
+    let wanted: Vec<price.Wanted> = []
+    let priced: Vec<str> = []
+    let products: Vec<str> = []
+    for line in lines {
+        let .Some(id) = line.variant_id else { continue }
+        let .Some(v) = found.get_view_str(id) else { continue }
+        wanted.push(price.Wanted { variant_id: id.clone(), quantity: line.quantity })
+        priced.push(line.id.clone())
+        products.push(v.product_id.to_owned())
+    }
+    let rows = price.rows(ctx, wanted)?
+    let prices: Map<str, kit.Price> = Map.new()
+    for i in 0u64..priced.len() { prices.insert(priced[i].clone(), rows[i].clone()) }
+
+    let setups = configurator.product_setups(store, ids)?
+    let used: Vec<configurator.Setup> = []
+    for id in ids {
+        if setups.get_view_str(id) is .Some(s) { used.push(s.to_owned()) }
+    }
+    let held = configurator.shelf(ctx, used)?
+    let files: Map<str, str> = Map.new()
+    for f in configurator.cart_files_of(store, cart_id)? { files.insert(f.id.clone(), f.content_type.clone()) }
+    let private = files.read_cart_answers(store, cart_id)?
+    let product_words = text.overlay(store, text.Kind.Product, products, ctx.locale)?
+    let collections = collections_of(store, storefront, products)?
+
+    let by_line: Map<str, Good> = Map.new()
+    for line in lines {
+        if line.source == "custom" {
+            by_line.insert(line.id.clone(), custom_good(line, ctx.sees)?)
+            continue
+        }
+        let .Some(id) = line.variant_id else { continue }
+        let .Some(v) = found.get_view_str(id) else { continue }
+        let v: VariantRow = v.to_owned()
+        let .Some(price) = prices.get_view_str(line.id) else { continue }
+        let price: kit.Price = price.to_owned()
+        let chosen: Map<str, str> = try { std.json.decode<Map<str, str>>(v.options)? } catch { _ => Map.new() }
+        let options: Vec<cart.types.LineOption> = []
+        chosen.for_each { code, value =>
+            options.push(cart.types.LineOption {
+                label: product_words.pick(v.product_id, "options.$code.label", code),
+                value: product_words.pick(v.product_id, "options.$code.values.$value.label", value),
+            })
+        }
+        let kind = kind_of_product(v.kind)
+        let policy = policy_of(v.stock_policy)
+        let lead = lead_of(v.lead_min_days, v.lead_max_days)
+        let shelf = catalog.availability(kind, policy, v.free, .None)
+        let free: Option<i64> = if policy == catalog.StockPolicy.Tracked { .Some(if v.free > 0 { v.free } else { 0 }) } else { .None }
+        let image: Option<cart.types.Media> = match v.image_url {
+            .Some(url) => {
+                let image_id: str = (v.image_id ?? "").clone()
+                .Some(cart.types.Media {
+                    url: url.clone(),
+                    alt: product_words.pick(v.product_id, "media.$image_id.alt", (v.image_alt ?? "").clone()),
+                    width: v.image_width,
+                    height: v.image_height,
+                    kind: cart.types.MediaKind.Image,
+                    role: v.image_role.clone(),
+                })
+            },
+            .None => .None,
+        }
+        let holding: Vec<str> = []
+        if collections.get_view_str(v.product_id) is .Some(list) {
+            for c in list.to_owned() { holding.push(c.clone()) }
+        }
+        let title = product_words.pick(v.product_id, "title", v.product_title)
+        let good = Good {
+            sellable: v.shown,
+            sku: .Some(v.sku.clone()),
+            product_id: v.product_id.clone(),
+            handle: v.handle.clone(),
+            product_title: title.clone(),
+            title,
+            variant_title: .Some(v.title.clone()),
+            options,
+            image,
+            url: .None,
+            collection_ids: holding,
+            custom_groups: [],
+            tax_class: v.tax_class.clone(),
+            weight_g: v.weight_g ?? 0,
+            ships: kind != catalog.ProductKind.Service,
+            unit: amount_of(price.unit.clone()),
+            line_charge: if price.unit is .Some(_) { .Some(0) } else { .None },
+            compare_at: amount_of(price.compare_at.clone()),
+            on_request: price.status is kit.PriceStatus.OnRequest,
+            unpriced: price.status is kit.PriceStatus.Unpriced,
+            configuration: .None,
+            availability: .Some(cart.types.Availability { status: availability_status(shelf.status), quantity: shelf.quantity, lead_days: lead }),
+            free,
+            lead_days: lead,
+        }
+
+        let .Some(setup) = setups.get_view_str(id) else {
+            good.sellable = false
+            by_line.insert(line.id.clone(), move good)
+            continue
+        }
+        let setup: configurator.Setup = setup.to_owned()
+        if setup.configurator_id.len() > 0u64 {
+            let secret: Vec<files.Answer> = []
+            if private.get_view_str(line.id) is .Some(list) {
+                for a in list.to_owned() { secret.push(files.Answer { field: a.field.clone(), value: kit.json(a.value.text.clone()) }) }
+            }
+            let answers = answers_of(line.answers, secret)?
+            if line.quantity < 1 || line.quantity > 4000000000 { fail sql.Error.Decode }
+            let base = price.key_price(price)
+            match configurator.evaluate_on(ctx, held, setup, base, line.quantity.to_u32(), files, answers)? {
+                .Some(done) => {
+                    let c = done.configuration.clone()
+                    good.unit = amount_of(c.unit.clone())
+                    good.line_charge = amount_of(c.line_charge.clone())
+                    good.on_request = c.status is engine.ConfigurationStatus.OnRequest
+                    good.unpriced = false
+                    if c.lead_days is .Some(range) { good.lead_days = .Some(range) }
+                    good.configuration = .Some(move c)
+                },
+                .None => good.sellable = false,
+            }
+        }
+        by_line.insert(line.id.clone(), move good)
+    }
+    Goods { by_line }
+}
