@@ -4,17 +4,37 @@ namespace price
 
 /// How many products are worked out per round.
 priv const BATCH: i64 = 500
+/// The background job takes fewer: it holds the store's lock for its batch, and writers wait for it.
+priv const JOB_BATCH: i64 = 100
 
-/// Call after writing products (their variants, limits or configurator): marks them and works out
-/// every marked product of the store. Run it in the writing transaction.
-pub fn changed(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
-    if product_ids.len() > 0u64 { mark(store, product_ids)? }
-    settle(store)?
+/// Take this first in a transaction that writes anything a price depends on (a product, variant,
+/// configurator, currency): it keeps two such writers from blocking each other.
+pub fn lock(store: str) needs { sql.Db } fails { sql.Error } {
+    lock_prices(store)?
 }
 
-/// Works out every marked product of the store. Call it after any other write that moves a price
-/// (a published configurator version, a market's currencies); the database has marked what moved.
-pub fn settle(store: str) needs { sql.Db } fails { sql.Error } {
+/// Call after writing products (their variants, limits or configurator): works these out again,
+/// and no others. Run it in the writing transaction, which took `price.lock` before writing.
+pub fn changed(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    if product_ids.len() == 0u64 { return }
+    lock_prices(store)?
+    mark(store, product_ids)?
+    let ids = take_these(store, product_ids)?
+    let part: Vec<str> = []
+    for id in ids {
+        part.push(id.clone())
+        if part.len() == BATCH.to_u64() {
+            store_from(store, part)?
+            part = []
+        }
+    }
+    if part.len() > 0u64 { store_from(store, part)? }
+}
+
+/// Works out every marked product of the store that is due. Call it after any other write that
+/// moves a price (a published configurator version, a market's currencies); the database has marked
+/// what moved.
+pub fn settle(store: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     // One at a time per store: two writers would each work from what the other has not committed.
     lock_prices(store)?
     loop {
@@ -22,4 +42,29 @@ pub fn settle(store: str) needs { sql.Db } fails { sql.Error } {
         if ids.len() == 0u64 { break }
         store_from(store, ids)?
     }
+}
+
+/// The background job: settles one batch of one store's marked products in its own transaction,
+/// for writes nothing else settled (a market's currency, an upgrade). Returns how many it did.
+pub fn settle_pending() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let marked = sql"select store_id from price_stale where retry_at <= now() order by random() limit 1".scalar_opt<str>()?
+    let .Some(store) = marked else { return 0u64 }
+    let tx = sql.Db.begin(sql.TxMode.Immediate)?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+    }
+    let worked: u64 = 0u64
+    provide { sql.InTx(tx) } {
+        // Another server, or a request, is on this store: leave it to them.
+        let free = sql"select pg_try_advisory_xact_lock(hashtextextended('price:' || $store, 0))".scalar<bool>()?
+        if free {
+            let ids = take_marks(store, JOB_BATCH)?
+            worked = ids.len()
+            if worked > 0u64 { store_from(store, ids)? }
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+    worked
 }

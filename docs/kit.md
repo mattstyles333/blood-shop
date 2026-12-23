@@ -190,6 +190,8 @@ alone. A handler never reads it, or a token, from the request.
 | `kit.Ctx.currency()` | `Option<str>`: none until `need_market` or `need_currency` | |
 | `kit.Ctx.caller()` | `kit.Caller`: `store_id, request_id, kind, scopes, customer_id, session_id, company, storefront, now` | |
 | `kit.Ctx.market()` | the market `need_market` chose | |
+| `kit.Ctx.client()` | `str`: whose request it is, for limits (below); may be empty | |
+| `kit.within(name, who, limit, seconds)` | `bool`: false once `who` did `name` `limit` times in the window; true for an empty `who` | |
 | `kit.adopt_store(id)` | keyless operations only: the store of the row they found, and its time zone for `kit.Ctx.zone()` | 404 |
 
 - **A missing row is `fail kit.not_found()`**, so that a wrong token and an unknown ID read the
@@ -224,6 +226,26 @@ alone. A handler never reads it, or a token, from the request.
 Storefront routes answer any origin (`Access-Control-Allow-Origin: *`, `X-Request-Id` and `Retry-After` exposed) and
 a preflight needs no key. The server's own 503 under overload carries the origin header too. Admin routes send no CORS headers. The server logs one line per request:
 ID, method, operation, status, time and store, never a path, header or body.
+
+### Limits per person or client
+
+`kit.Ctx.client()` is the address our own proxy names (an IPv6 one as its /64, only with
+`BEHIND_PROXY=1`). With a secret key it is instead the `Shopper-Address` the shop's server sends, and
+empty without one. With a publishable key that header is ignored. Never log or store it.
+
+```blood
+if !kit.within("auth.login", kit.Ctx.client(), 10u64, 600u64) {
+    fail kit.refuse("rate_limited", "Too many attempts. Try again later.")
+}
+```
+
+Every call counts. The window is fixed and opens with the first call. Counts are in one server's
+memory (two servers count apart); at most 8192 are kept, and the oldest is forgotten for a new one.
+`who` is a person or a client, never a store. A handler run again after a deadlock counts once.
+
+A limit counts per server: a restart empties it, and someone with many addresses (a /48 is 65536
+of them) can push counts out. So a limit that guards the guessing of codes is also kept in the
+database.
 
 ## Storefront, language, currency
 
@@ -652,6 +674,69 @@ validate, so check the value in `logic`.
   `size + 1` rows ordered by the cursor's key.
 - Tokens: `kit.new_token("sk")`, stored only as `kit.hash(token)`; signatures: `kit.hmac`.
 
+## Prices
+
+Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_market`,
+`kit.need_locale` and `kit.need_currency` first, then:
+
+```blood
+let ctx = price.context()?                       // this request: market, currency, company, time
+// A cart or order: its own company's lists and its own currency, both required.
+let ctx = price.cart_context(ctx, cart_company, kit.need_cart_currency(asked, cart.currency)?.code)
+let found: Vec<kit.Price> = price.rows(ctx, wanted)          // [price.Wanted { variant_id, quantity }], one query
+let cards: Vec<kit.Price> = price.products(ctx, product_ids) // each product's `from`, one query
+let none: kit.Price = price.hidden(ctx)                      // what a caller who may not see prices gets
+```
+
+`need_market` already sets the market's own currency, so a missing `need_currency` is not noticed:
+the caller's choice is then ignored. Call it in every operation that shows a price.
+
+Answers come in the order asked. `ctx.sees` false (the market's `price_access`) gives `sign_in`
+with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
+
+**Sort and filter a product list** by the same stored value `price.products` returns, through
+`price_listed(store, market, currency, company, sees, now)`. A product without a row is unpriced
+(or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
+order and filters cannot leak one. Never read `price_from` itself.
+
+Join it only to sort or filter a whole list (20,000 products: 70-100 ms here). For the prices of
+products you already have, call `price.products`; in your own SQL restrict with
+`product_id = any(array(...))`, which uses the index, not `in (select ...)`, which does not.
+
+```sql
+select p.id, f.status, f.amount from product p
+left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
+    on f.product_id = p.id
+where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
+order by f.amount nulls last, p.id
+```
+
+**Writing a product** (variants, limits or configurator): `price.lock(store_id)` first in the
+transaction, then write, then `price.changed(store_id, product_ids)`. The lock keeps two writers
+from deadlocking on each other's marks. After publishing a configurator or changing a market's
+currencies or rates: `price.settle(store_id)`.
+
+`changed` works out only the products it is given; `settle` every marked one. A product marked but
+not yet settled has no row, so it lists as unpriced. A price list `PUT` settles everything it moved
+before it answers, holding the store's price lock: a `PUT` of 20,000 prices took 20 s here (2 s for
+the same body again), and other price writes of that store answer 503 after `LOCK_TIMEOUT_MS`
+meanwhile. What nobody settled (a currency rate, rows written outside `price`) the `settle_prices`
+job does, 100 products to a transaction; with 50 company lists that each price 20,000
+products (4 million rows) the job needed 12 minutes.
+A product that cannot be worked out keeps no row, is logged, listed in
+`GET /v1/admin/price_problems` and tried again ten minutes later.
+
+`price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
+
+**Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
+before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The
+product's own price is `price.key_price(found)`, and the `attributes` of its facts are
+`price_attributes(product.attributes, variant.attributes)` (SQL), which the stored `from` of a
+configurable product also uses.
+
+**No rate, no conversion:** an amount written in the market's currency is never shown in another
+one without that currency's rate; it is left unpriced.
+
 ## Texts in other languages
 
 Every text a shopper reads goes through one overlay (contract section 14). Read the rows in the
@@ -707,42 +792,6 @@ What the shop itself says to a shopper is not a translation: it comes from the c
 `src/text/en.blood`, `fr.blood` and `de.blood`. `text.say(locale, key) -> Option<str>` gives the
 closest one, else English; a `Next.message` uses its `code` as the key. Add a new key to all three:
 `blood test` names what a catalogue lacks.
-## Prices
-
-Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_market` and
-`kit.need_currency` first, then:
-
-```blood
-let ctx = price.context()?                       // this request: market, currency, company, time
-let ctx = price.cart_context(ctx, cart_company)  // a cart or order: its own company's lists
-let found: Vec<kit.Price> = price.rows(ctx, wanted)          // [price.Wanted { variant_id, quantity }], one query
-let cards: Vec<kit.Price> = price.products(ctx, product_ids) // each product's `from`, one query
-let none: kit.Price = price.hidden(ctx)                      // what a caller who may not see prices gets
-```
-
-Answers come in the order asked. `ctx.sees` false (the market's `price_access`) gives `sign_in`
-with no number from every call, and `engine.KeyPrice.Hidden` for every configurator key.
-
-**Sort and filter a product list** by the same stored value `price.products` returns, through
-`price_listed(store, market, currency, company, sees, now)`. A product without a row is unpriced
-(or `sign_in` when `ctx.sees` is false). It gives no amount to a caller who may not see prices, so
-order and filters cannot leak one. Never read `price_from` itself.
-
-```sql
-select p.id, f.status, f.amount from product p
-left join price_listed($store, $market, $currency, ${ctx.company}, ${ctx.sees}, ${ctx.now}::timestamptz) f
-    on f.product_id = p.id
-where p.store_id = $store and (f.amount >= $min or $min::bigint is null)
-order by f.amount nulls last, p.id
-```
-
-**After writing a product** (variants, limits or configurator), in the same transaction:
-`price.changed(store_id, product_ids)`. After publishing a configurator or changing a market's
-currencies or rates: `price.settle(store_id)`. A product marked but not yet settled has no row.
-
-**Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
-before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The
-product's own price is `price.key_price(found)`.
 
 The configurator engine speaks English, and it also runs in the shopper's browser, so its own
 messages are translated inside it: pass every `problems[].message` and `summary[].value` of a
@@ -771,6 +820,79 @@ then `blood check`, which finds the rest.
 | `store.Policy` (`body_markdown`) | `cart.types.Policy` (`code`, `title`, `url`) |
 | `src/engine/…` | `packages/engine/src/…` |
 
+## Stock, delivery, tax and discounts in a checkout
+
+Call these inside the order's own transaction, with the order's rows locked in the order of
+contract section 7:
+
+**quote, cart, order, payment, company, customer, credit account, discounts by ID, discount codes
+by ID, stock by (variant, location)**, and the order number counter last.
+
+`count_uses` locks discounts and codes; `reserve`, `release`, `ship` and `restock` lock stock.
+
+```blood
+pub fn rules.load_rules(ask: rules.RuleAsk) -> rules.RuleFacts needs { sql.Db } fails { sql.Error }
+pub fn rules.cart_facts(facts: rules.RuleFacts, cart: rules.RuleCart) -> engine.CartFacts
+pub fn rules.count_uses(store: str, order_id: str, email: str, uses: Vec<rules.RuleUse>) -> Vec<str>
+pub fn rules.give_back_uses(store: str, order_id: str)
+pub fn stock.reserve(store: str, order_id: str, lines: Vec<stock.StockLine>) -> Vec<stock.StockShort>
+pub fn stock.release(store: str, order_id: str)
+pub fn stock.ship(store: str, takes: Vec<stock.StockTake>) -> stock.StockShipped
+pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.StockShort>
+```
+
+| When | Calls, in this order |
+|---|---|
+| Pricing a cart | `load_rules`, then `cart_facts`; they only read |
+| Placing an order | lock the cart; insert the order and its lines; credit account; `count_uses`, `reserve` |
+| Cancel and expiry | lock quote, cart, order; `give_back_uses`, `release` |
+| Dispatch | lock the order, `ship` |
+| Return received | lock the order, `restock` |
+| Late payment | below |
+
+- **The order number** is taken only when the order is placed (awaiting confirmation, confirmed,
+  on account, or provider money recorded), last in that transaction. Never for `pending_payment`.
+- **`cart_facts` needs everything about the shopper and the lines** that rules cannot read: none of
+  `RuleCart`'s fields has a default. `RuleAsk.country` and `region` are the destination's, else the
+  market's first country.
+- **`RuleFacts.currency_withdrawn` means a cart's checkout refuses.** Reading the cart still works,
+  with what needs a conversion unknown. `quotes.accept` does not refuse: it runs the checkout
+  transaction with the amounts stored in the offer (contract section 7, *A withdrawn currency*), and
+  takes none from `load_rules`, which gives converted rates as unknown.
+- **A non-empty answer means refuse the request.** `count_uses` answers the discounts that are used
+  up and `reserve`, `ship.short` and `restock` the lines that cannot be done. Each then wrote nothing
+  of its own, but what ran before it in the transaction has, so fail the request. A late payment is
+  the exception.
+- `ship.not_held` names lines of tracked variants that never held stock. The rest is shipped; put
+  them on the order for staff.
+- **Call each once per transaction with all its lines.** Two calls start the lock order over and
+  can deadlock.
+- Serving zone and `duties_unpaid`: `rules.serving_zone(facts.zones.view_of(), to)` names the
+  zone. A part of a postcode: show no price when `rules.zone_undecided(zones, country, part)`.
+- Arrival dates: `engine.arrives(dispatch, today, time, lead, min_days, max_days)` with the store's
+  local date and time from Postgres; `lead` is none whenever the start is not known.
+
+### A late payment
+
+The full script is flow 5, *A late payment*, in `docs/data-model.md` (arrives with `feat/s1`): one
+transaction, a savepoint around the revival, the payment committed whether or not the order
+revives. The request must **never** fail on a shortage: a rollback would lose the payment, and the
+webhook's retries would fail the same way for ever. What these functions do in it:
+
+- Inside the savepoint, in this order: the credit account (`credit.lock_order`, only when the order
+  had spent credit), `count_uses`, `reserve`, then the order number from the store's `counter`, then
+  `confirmed` (the database refuses it without a number) and the rest.
+- **Every failure inside the savepoint ends the same way**: a non-empty answer of `count_uses` or
+  `reserve`, a refusal from `credit` (a deleted customer's account is one) or anything else, except
+  a deadlock or serialisation error. That way is `rollback to savepoint`, which undoes uses, stock
+  and the number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
+  cancelled order.
+- Then `hold = late_payment` where no hold is set (one that is set stays), event `payment.late`, the
+  order number (provider money is recorded) and commit.
+- **The same for every payment that may not revive its order at all**: cancelled by staff or the
+  shopper, cart changed since, quote gone, the cart has another order by now, or a second capture on
+  a confirmed order (which keeps its status). It never returns silently.
+- A deadlock or serialisation error stays an error: `kit.tx` runs the whole transaction again.
 
 ## Traps
 
@@ -787,6 +909,188 @@ then `blood check`, which finds the rest.
 - A body over eight times the limit is refused by the transport, in plain text.
 - An unmatched path under load, and the transport's own 400 and 408, are not all written by the
   kit.
+
+## Files and private answers
+
+Prescriptions and photos of faces are medical data. Never put a private answer or a file's content
+in a reply, a log, an error, an event or a list. Call `src/files/`; do not query its tables.
+
+All of these work inside the caller's transaction (a POST already has one).
+
+Those a shopper or staff reach through you check the caller themselves: a secret key with `write`,
+or whoever `kit.need_open` lets in; for a company's cart a member of that company, and a `viewer`
+changes nothing. They need `{ sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio }` and fail
+`{ http.Answered }`.
+
+```blood
+files.put_answers(line: files.Line, answers: Vec<files.Answer>)   // upsert by field
+files.clear_answers(line: files.Line)                             // before a new set
+files.read_answers(line: files.Line) -> Vec<files.Answer>         // to evaluate, never to return
+files.attached(parent: files.Parent) -> Vec<files.FileInfo>       // for engine `facts.files`
+files.copy_to_quote(from_cart: str, to_cart_id: str, lines: Vec<(str, str)>) -> Vec<(str, str)>
+files.erase_customer(customer: str) -> Vec<files.KeptOrder>      // `me.delete`: {order, until, unread}
+files.export_customer(customer: str, staff_key: str) -> files.CustomerData   // `me.export`
+```
+
+These do not check the caller, and need `{ sql.Db }`:
+
+```blood
+files.to_order(store: str, cart_id: str, order_id: str)   // fails { sql.Error, files.MoveRefused }
+files.to_cart(store: str, order_id: str) -> bool          // fails { sql.Error }
+files.purge_due(limit: u64) -> files.Purged               // fails { sql.Error }
+files.swap_ids(json: str, pairs: Vec<(str, str)>) -> str  // pure
+files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
+```
+
+`Line` is `Cart(line_id)` or `Order(line_id)`; `Parent` is `Cart(id)` or `Order(id)`;
+`Answer { field: str, value: kit.Json }`.
+
+- `put_answers` does not check that a file ID in a value is one of `attached`; the engine does.
+  `put_answers` and `clear_answers` answer 409 for a cart that is not open and for a cancelled
+  order.
+- `attached` leaves purged files out: a purged answer is no answer, so the cart shows the question
+  open again.
+- Deleting a cart line or cart deletes its private rows.
+- `to_order`: checkout, quote accept, late payment. Call it **after** the order lines are
+  inserted, **each with its `cart_line_id`**. Private answers follow that ID; only files that an
+  answer on those lines names go to the order, the rest stay with the cart and its clock. It fails
+  with `MoveRefused { reason }`, having moved nothing: `NotThisCart`; `Purged` (a file or answer it
+  would take has expired: the shopper gives it again); `LeftBehind` (a line with a private answer, or
+  that names a file, has no order line). Turn it into the reply with `catch { files.MoveRefused { reason } => fail
+  files.move_answer(files.MoveRefused { reason }), ... }` so the transaction rolls back.
+  Take the cart out of `open` in the same transaction, or a waiting write lands on the cart line.
+- `to_cart`: reopen and expiry. Set the order `cancelled` **first**: false, with nothing moved,
+  otherwise. Gives answers and files back and restarts the cart's clock. Restart `expires_at` in
+  the same transaction.
+- A move replaces what the target line already holds for the same field.
+- `copy_to_quote`: the quote cart must be `quoted`, of the same customer and company, and its
+  `quote` row must already name `from_cart` as `source_cart_id`. `lines` pairs old and new cart
+  line IDs, inserted before the call. It copies the files those lines' answers name, returns old
+  and new file IDs (rewrite the new lines' `cart_line.answers` with `swap_ids`), answers 409 when
+  one has expired or the quotes of this cart would hold more than `uploads.mb_per_cart`, and 429
+  over the store's hourly bytes.
+- `erase_customer` and `export_customer` cover the person's carts, orders and quotes. The customer
+  themself, or a secret key (`write` to erase, `private` to export). For a staff export pass the
+  request's API key text: the read is recorded first, in the same transaction. Each exported file
+  has `url` (`/v1/me/files/{id}`, or the admin address in a staff export), `null` once purged.
+- `erase_customer` refuses with 409 `open_orders` while an order of theirs is neither completed nor
+  cancelled, staff too. It empties what is on carts and quotes and every file never given as an
+  answer. On finished orders it follows the store setting `private_on_delete`: `keep` (default)
+  leaves the answers and the files given, and returns each such order with `until`. What stays is
+  anonymous: a file is renamed `file.<ext>` with purpose `file`, and text steps and text fields of
+  forms are emptied (`orders.note`, `cart_line.answers`, `order_line.configuration` and other order text are
+  the caller's to blank; `unread` marks an order whose answer stayed whole because its configurator
+  could not be read); `erase` empties
+  them and returns nothing. Call it before anything else in `me.delete` that a refusal should stop.
+- `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
+  `bloodshop purge` calls it.
+
+A repeated copy of bytes: each quote request stores its files again. Sharing them would need the
+bytes in their own table, counted by the rows that point at them, and a purge that empties them
+only when the last of those is due.
+
+The purge clock: a cart's data 30 days after the cart's or the row's last write (`cart.updated_at`:
+touch the cart when you change its lines), or as soon as the cart expires; a quote cart's, 30 days
+after the later of `quote.ended_at` and the cart's last write, never while `requested` or
+`offered`; an order's `private_retention_days` (store setting, 730) after `cancelled_at` or
+`completed_at`.
+
+## Companies
+
+`src/company/` owns every company table (`company`, `company_member`, `company_invite`, company
+addresses). Other domains call these, never a query of their own. Every one works inside the
+caller's transaction.
+
+| Call | Gives |
+|---|---|
+| `company.memberships(store, customer_id)` | `Vec<company.Company>`: `companies[]` of `me.get`, every status |
+| `company.apply_from_sign_up(store, customer_id, application)` | the company ID; 409 `not_offered` on a retail storefront |
+| `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
+| `company.offered()` | whether this storefront takes applications |
+| `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
+| `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule (buyer or admin, `use_credit` off), after you checked the `Cart-Token` |
+| `company.account(store, company_id)` | `Option<company.CompanyAccount>`: name, status, currency, terms days, tax exempt |
+| `company.on_terms(account, currency)` | whether an order in this currency goes on account |
+| `company.leave_companies(store, customer_id)` | `me.delete`: 409 `last_admin`; closes and blanks their invites |
+
+`auth.request_code` refuses a sign-up form with a company when `!company.offered()` (409
+`not_offered`), and checks it with `application_faults`, before any code is sent.
+
+Sign-in (after the code proved the address, `store` from the key). Lock the cart in hand first,
+then apply (it locks the company, then the customer), and only then write to an existing customer
+row:
+
+```blood
+    // 1. `for no key update` on the cart in hand, if there is one.
+    // 2. A form kept from another storefront must not fail the sign-in, so ask again:
+    if sign_up.company is .Some(form) {
+        if company.offered() { let _ = company.apply_from_sign_up(store, customer, form)? }
+    }
+    // 3.
+    let companies = company.memberships(store, customer)?
+    let invites = company.invites_for(store, email)?
+    // The session acts for a company when exactly one membership is approved
+    // (`customer_session.company_id`); then `take_cart` on the cart in hand.
+```
+
+`me.delete` calls `leave_companies` before it locks the customer row.
+
+`application` is `company.CompanyApplication { name, vat_number, registration_number, website,
+address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
+contract's `Address`.
+
+### Ordering on account
+
+Lock in this order (contract section 7): quote, cart, order, payment, **company**, customer, credit
+account, discounts by ID, codes by ID, stock. An order's charge entry is written **once**, at
+checkout or by `confirm`, so there are two checks:
+
+| Operation | Check | Then, in the same transaction |
+|---|---|---|
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
+
+The database refuses `confirmed` without a number (`orders_number_needed_check`), so the number comes
+before it or in the same statement.
+
+`orders.pay` with `invoice`, in this order (contract section 12):
+
+1. In the transaction that takes the lease, lock the order, then the company, and run
+   `check_terms_to_pay`: a refusal then closes nothing.
+2. Close a live payment (section 7, second attempt).
+3. In the next transaction, check the order as section 7 says and run `check_terms_to_pay` again.
+4. In one statement give the number and set `status`, `payment_status` and `terms_due_at`.
+5. The rest of `place_order()`: `placed_at`, `order.placed`.
+
+An order left `pending_payment` would be cancelled by expiry although the buyer was told it is on
+account. The buyer is always `kit.need_customer()`, at checkout and `quotes.accept` too, never
+`quote.customer_id` or `order.customer_id`: `Orderer.Buyer` and `check_terms_to_pay` read it
+themselves, so a viewer or somebody with only a link cannot order on account in the buyer's name.
+
+```blood
+    // 1. the quote / cart / order / payment locks, then:
+    let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
+    // 2. BEFORE writing anything about the charge or the terms:
+    let terms = company.check_terms(locked, company.Orderer.Buyer, total, currency)?
+    // 3. `terms_due_at = now() + terms.days`, and the rest of the row's "Then".
+    //    (`orders.pay`: `company.check_terms_to_pay(locked, order_id)?` in step 2.)
+```
+
+- `total` is the order total, in minor units of the order's currency.
+- `check_terms_to_pay` reads what the order owes itself. It answers 409 `conflict` for an order
+  already on account, not waiting for payment, held, or not charged yet.
+- `confirm` chooses between `on_account` and `pending_payment` without provoking a refusal: after
+  `lock_company`, `company.account` and `company.on_terms(account, order.currency)`. A company on
+  terms over its limit is still refused by `check_terms`.
+- `lock_company` outside a transaction, or a lock kept past it, is refused by the checks (500), so
+  it cannot pass a limit unnoticed.
+- `company.company_exposure(locked)` is what the company owes on account. It counts orders with
+  `terms_due_at` or `payment_status = 'on_account'`, so **set one of them when an order goes on
+  account and never clear `terms_due_at`**.
+- Paying now needs no check: `order_limit` and the credit limit cover orders on account only. That a
+  member with an `order_limit` orders in the company's currency only (contract section 12) is the
+  cart's and checkout's to enforce: `memberships` gives `order_limit` and `currency`.
 
 ## Idempotency keys
 
@@ -834,3 +1138,26 @@ kit.Ctx.made(id)                                       // in the transaction tha
 ### Purge
 
 Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
+
+## Mail
+
+A mail that tells of a change is queued in the transaction that makes the change. It holds IDs,
+never a code, link or private answer; the words are made when it is sent.
+
+```blood
+    let _ = mail.queue(store, mail.Notice {
+        kind: mail.Kind.Invite,
+        to: email.clone(),
+        locale: kit.Ctx.locale(),
+        storefront_id: .Some(front.id.clone()),
+        subject_type: "company_invite",
+        subject_id: invite_id.clone(),
+    })?
+```
+
+`kit.Ctx.locale()` is right for a mail about the request; a mail about a cart or order takes that
+row's `locale`. A new kind of mail is one variant in `mail.Kind`.
+
+The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
+after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
+`MAIL_MODE=log`.

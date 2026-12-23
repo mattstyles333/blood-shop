@@ -1,0 +1,100 @@
+/// What `engine.check_prices` refuses in the configurator rows of one price list.
+namespace price
+
+/// Faults of `rows` (currencies filled in) against one configurator's live document. A base
+/// currency row also prices the other currencies, so each currency is checked with both.
+pub fn document_faults(configurator: str, doc: str, rows: Vec<ConfiguratorPrice>, base: str) -> Vec<engine.ProblemField> {
+    let parsed = try { engine.configure.parse(doc)? } catch { _ => return [] }
+    let currencies: Vec<str> = []
+    for r in rows {
+        if r.configurator != configurator { continue }
+        let own: str = r.currency.clone() ?? base.clone()
+        if !currencies.contains(own) { currencies.push(own) }
+    }
+    let out: Vec<engine.ProblemField> = []
+    let seen: Map<str, bool> = Map.new()
+    for currency in currencies {
+        let keys: Vec<str> = []
+        let at: Map<str, u64> = Map.new()
+        for i in 0u64..rows.len() {
+            let own: str = rows[i].currency.clone() ?? base.clone()
+            if rows[i].configurator != configurator || (own != currency && own != base) { continue }
+            keys.push(rows[i].key.clone())
+            at.insert(rows[i].key.clone(), i)
+        }
+        for fault in engine.configure.check_prices(parsed, keys) {
+            let mark = "${fault.code} ${fault.path}"
+            if seen.contains(mark) { continue }
+            seen.insert(mark, true)
+            // A missing `price_when` key has no row: point at its option's.
+            let row: Option<u64> = match at.lookup(fault.path) {
+                .Some(i) => .Some(i),
+                .None => option_row(at, fault.path),
+            }
+            let path: str = match row {
+                .Some(i) => "configurator_prices[$i].key",
+                .None => "configurator_prices",
+            }
+            out.push(kit.field_error(path, fault.code, "${fault.path}: ${fault.message}"))
+        }
+    }
+    out
+}
+
+/// A warning for every row whose key one configurator's live document does not have, so nothing
+/// ever reads it; the first 20 also name the nearest key it does have.
+pub fn unknown_keys(configurator: str, doc: str, rows: Vec<ConfiguratorPrice>) -> Vec<engine.ProblemField> {
+    let parsed = try { engine.configure.parse(doc)? } catch { _ => return [] }
+    let known = document_keys(parsed)
+    let out: Vec<engine.ProblemField> = []
+    for i in 0u64..rows.len() {
+        if rows[i].configurator != configurator || known.contains(rows[i].key) { continue }
+        // Edit distance against every key is dear and runs under the store's price lock.
+        let near: Option<str> = if out.len() < 20u64 { nearest(rows[i].key, known) } else { .None }
+        let hint: str = match near {
+            .Some(k) => " Did you mean `$k`?",
+            .None => "",
+        }
+        out.push(kit.field_error("configurator_prices[$i].key", "unknown_key",
+            "The configurator `$configurator` has no key `${rows[i].key}`, so this price is never used.$hint"))
+    }
+    out
+}
+
+/// The known key fewest single-byte edits away.
+pub fn nearest(wanted: str, known: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    let distance: u64 = 0u64
+    for k in known {
+        let d = edits(wanted, k)
+        if best.is_none() || d < distance {
+            best = .Some(k.clone())
+            distance = d
+        }
+    }
+    best
+}
+
+priv fn edits(a: str, b: str) -> u64 {
+    let row: Vec<u64> = []
+    for j in 0u64..(b.len() + 1u64) { row.push(j) }
+    for i in 0u64..a.len() {
+        let diagonal = row[0u64]
+        row[0u64] = i + 1u64
+        for j in 0u64..b.len() {
+            let above = row[j + 1u64]
+            let changed: u64 = diagonal + (if a.byte(i) == b.byte(j) { 0u64 } else { 1u64 })
+            let added: u64 = (if row[j] < above { row[j] } else { above }) + 1u64
+            row[j + 1u64] = if changed < added { changed } else { added }
+            diagonal = above
+        }
+    }
+    row[b.len()]
+}
+
+priv fn option_row(at: Map<str, u64>, entry: str) -> Option<u64> {
+    let parts: Vec<str> = []
+    for part in entry.split(".") { parts.push(part.clone()) }
+    if parts.len() < 3u64 { return .None }
+    at.lookup("${parts[0u64]}.${parts[1u64]}")
+}

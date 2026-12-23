@@ -11,6 +11,7 @@ pub fn may_see(access: kit.Access, signed_in: bool, in_company: bool) -> bool {
 }
 
 /// One `price` or `config_price` row with its list.
+@derive(std.Json)
 pub struct SourceRow {
     /// Variant ID, or configurator price key.
     pub item: str,
@@ -29,7 +30,8 @@ pub struct SourceRow {
 pub struct Exchange {
     pub wanted: str,
     pub base: str,
-    pub rate: engine.ExchangeRate,
+    /// `.None` when there is no rate: nothing in the base currency then counts in the wanted one.
+    pub rate: Option<engine.ExchangeRate>,
     pub rounding: engine.Rounding,
 }
 
@@ -50,6 +52,8 @@ pub fn price_lists(rows: Vec<SourceRow>, money: Exchange) -> Vec<engine.PriceLis
     let heads: Vec<u64> = []
     let held: Vec<Vec<engine.CurrencyPrice>> = []
     for i in 0u64..rows.len() {
+        // Without a rate, only what was written in the wanted currency is a price in it.
+        if money.rate.is_none() && rows[i].currency != money.wanted { continue }
         let slot: u64 = match slots.lookup(rows[i].list) {
             .Some(s) => s,
             .None => {
@@ -70,6 +74,8 @@ pub fn price_lists(rows: Vec<SourceRow>, money: Exchange) -> Vec<engine.PriceLis
             },
         })
     }
+    // Without a rate every row left is in the wanted currency and `ladder` converts none.
+    let rate: engine.ExchangeRate = money.rate ?? engine.ExchangeRate.one()
     let out: Vec<engine.PriceList> = []
     for slot in 0u64..held.len() {
         let head = heads[slot]
@@ -81,7 +87,7 @@ pub fn price_lists(rows: Vec<SourceRow>, money: Exchange) -> Vec<engine.PriceLis
             companies: if rows[head].for_companies { .Some([COMPANY]) } else { .None },
             starts_at: .None,
             ends_at: .None,
-            rows: engine.ladder(held[slot].view_of(), money.wanted, money.base, money.rate, money.rounding)?,
+            rows: engine.ladder(held[slot].view_of(), money.wanted, money.base, rate, money.rounding)?,
         })
     }
     out
@@ -113,7 +119,7 @@ pub fn bare_price(move status: kit.PriceStatus, tax_inclusive: bool) -> kit.Pric
 }
 
 /// What the engine found, as it goes over the wire.
-pub fn wire_price(found: engine.ListPrice, currency: str, tax_inclusive: bool, locale: str) -> kit.Price {
+pub fn wire_price(found: engine.ListPrice, currency: str, locale: str, tax_inclusive: bool) -> kit.Price {
     let breaks: Vec<kit.PriceStep> = []
     for b in found.breaks {
         breaks.push(kit.PriceStep { min_quantity: b.min_quantity, status: status_of(b.status), unit: money_in(b.unit, currency, locale) })

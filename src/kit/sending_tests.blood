@@ -1,0 +1,74 @@
+/// The budgets of downloads.
+namespace kit
+
+priv const FULL: u64 = kit.MAX_UPLOAD_BYTES
+
+priv fn ask(mut held: Vec<Sending>, request: u64, slot: u32, client: str, staff: bool) {
+    expect_download(mut held, Sending { request, slot, client: client.clone(), staff, until_ms: 100u64 }, 0u64)
+}
+
+test "a client has two files and half a budget, and one client never fills it" {
+    let held: Vec<Sending> = []
+    ask(mut held, 1u64, 1u32, "a", false)
+    ask(mut held, 2u64, 2u32, "a", false)
+    ask(mut held, 3u64, 3u32, "a", false)
+    assert reserve(mut held, 1u64, FULL, 0u64)
+    assert reserve(mut held, 1u64, FULL, 0u64)
+    assert !reserve(mut held, 2u64, FULL, 0u64)
+    assert reserve(mut held, 2u64, 1000u64, 0u64)
+    assert !reserve(mut held, 3u64, 1u64, 0u64)
+    ask(mut held, 4u64, 4u32, "b", false)
+    assert reserve(mut held, 4u64, FULL, 0u64)
+    ask(mut held, 5u64, 5u32, "c", false)
+    assert !reserve(mut held, 5u64, FULL, 0u64)
+    ask(mut held, 6u64, 6u32, "c", true)
+    assert reserve(mut held, 6u64, FULL, 0u64)
+    assert !reserve(mut held, 9u64, 1u64, 0u64)
+}
+
+test "a cancelled download stays counted until its worker lets go" {
+    let held: Vec<Sending> = []
+    ask(mut held, 1u64, 1u32, "a", false)
+    assert reserve(mut held, 1u64, FULL, 0u64)
+    hang_up(mut held, 1u64)
+    forget_download(mut held, 1u32)
+    ask(mut held, 2u64, 1u32, "a", false)
+    assert !reserve(mut held, 2u64, FULL, 200u64)
+    assert !load(mut held, 1u64, [])
+    finish(mut held, 1u64)
+    ask(mut held, 3u64, 1u32, "a", false)
+    assert reserve(mut held, 3u64, FULL, 0u64)
+}
+
+test "a connection that closes or is used again gives back what the front holds" {
+    let held: Vec<Sending> = []
+    ask(mut held, 1u64, 1u32, "a", false)
+    hang_up(mut held, 1u64)
+    assert held.len() == 0u64
+    ask(mut held, 2u64, 1u32, "a", false)
+    assert reserve(mut held, 2u64, 3u64, 0u64)
+    assert load(mut held, 2u64, [1u8, 2u8, 3u8])
+    hang_up(mut held, 2u64)
+    assert held.len() == 0u64
+    ask(mut held, 3u64, 1u32, "a", false)
+    assert reserve(mut held, 3u64, 1u64, 0u64)
+    assert load(mut held, 3u64, [1u8])
+    forget_download(mut held, 1u32)
+    assert held.len() == 0u64
+}
+
+test "a file goes out in pieces, whole and once, and one that is over its time is cut" {
+    let held: Vec<Sending> = []
+    ask(mut held, 1u64, 1u32, "", false)
+    let data: Vec<u8> = []
+    for _ in 0u64..(PIECE + 3u64) { data.push(7u8) }
+    assert reserve(mut held, 1u64, data.len(), 0u64)
+    assert load(mut held, 1u64, move data)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert next_piece(mut held, 1u64, 0u64, mut out) is Piece.More
+    assert next_piece(mut held, 1u64, 0u64, mut out) is Piece.Done
+    assert out.len() == PIECE + 3u64
+    assert next_piece(mut held, 1u64, 100u64, mut out) is Piece.Gone
+    assert next_piece(mut held, 1u64, 0u64, mut out) is Piece.Gone
+    assert !load(mut held, 1u64, [])
+}

@@ -96,6 +96,15 @@ pub service Ctx {
     fn adopt_store(store_id: str, zone: str) -> bool
     /// For `kit.holds` and the idempotency key.
     fn held() -> Held
+    /// Whose request it is, for limits: the address our proxy names (IPv6 as its /64), or with a
+    /// secret key the `Shopper-Address` the shop's server sends. Empty when neither says. Never log
+    /// or store it.
+    fn client() -> str
+    /// Whether this request may hold a file of `bytes` in memory to send it. Ask once the reader
+    /// is checked and before the file is read.
+    fn room(bytes: u64) -> bool
+    /// For `kit.within`.
+    fn count(name: str, who: str, limit: u64, seconds: u64) -> bool
     /// `TOKEN_SECRET`, for `src/kit` only (a push hook refuses a call elsewhere). Never log it.
     fn token_secret() -> str
     /// For `kit.replay()`.
@@ -121,7 +130,15 @@ pub service Ctx {
     fn clear_busy()
 }
 
-pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
+pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: u64, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): Ctx {
+    defer kit.close_counts(move counts)
+    defer kit.close_sending(move sending)
+
+    // What `count` answered, so that a handler run again counts once.
+    let counted: std.sync.Mutex<Vec<kit.Counted>> = std.sync.Mutex.new(Vec.new())
+
+    let cursor: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+
     let resource: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     let busy: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
@@ -178,9 +195,11 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
         out
     }
     fn clear_busy() {
+        std.sync.Mutex.with<u64, ()>(cursor, |mut next: u64| { next = 0u64 })
         std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = false })
     }
     fn reset() {
+        std.sync.Mutex.with<u64, ()>(cursor, |mut next: u64| { next = 0u64 })
         std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = false })
         std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = "" })
         std.sync.Mutex.with<bool, ()>(looked, |mut held: bool| { held = false })
@@ -276,6 +295,27 @@ pub layer Request(who: Caller, tokens: Held, secret: str): Ctx {
     }
     fn held() -> Held { tokens.clone() }
     fn token_secret() -> str { secret.clone() }
+    fn client() -> str { address.clone() }
+    fn room(bytes: u64) -> bool {
+        std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.reserve(mut list, request, bytes, now_ms) })
+    }
+    fn count(name: str, who: str, limit: u64, seconds: u64) -> bool {
+        let at: u64 = 0u64
+        std.sync.Mutex.with<u64, ()>(cursor, |mut next: u64| {
+            at = next
+            next += 1u64
+        })
+        let before: Option<bool> = .None
+        std.sync.Mutex.with<Vec<kit.Counted>, ()>(counted, |mut log: Vec<kit.Counted>| {
+            if at < log.len() && log[at].name == name && log[at].who == who { before = .Some(log[at].within) }
+        })
+        if before is .Some(within) { return within }
+        let within: bool = std.sync.Shared.with_mutex(counts, |mut table: Vec<kit.Window>| -> bool { kit.count_in(mut table, name, who, limit, seconds, now_ms) })
+        std.sync.Mutex.with<Vec<kit.Counted>, ()>(counted, |mut log: Vec<kit.Counted>| {
+            log.push(kit.Counted { name: name.clone(), who: who.clone(), within })
+        })
+        within
+    }
     fn made(resource_id: str) {
         std.sync.Mutex.with<str, ()>(resource, |mut held: str| { held = resource_id.clone() })
     }

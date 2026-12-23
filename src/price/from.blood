@@ -49,15 +49,18 @@ pub fn in_book(book: str, list_id: str) -> bool {
 }
 
 /// The rows of one product in one market and currency: the public book, and every company book
-/// whose lists price it, each cut where a window of one of its lists opens or closes.
+/// whose lists price it. A book is cut only where a list open to it opens or closes, and
+/// neighbouring stretches with the same price are one row, so other companies' dates add nothing.
 pub fn product_from(
-    product: Priceable, sources: Vec<ListedSource>, books: Vec<str>, market_id: str, money: Exchange, now: i64,
+    product: Priceable, sources: Vec<ListedSource>, configured: Option<Configured>, books: Vec<str>, market_id: str,
+    now: i64, mut worked: Worked,
 ) -> Vec<FromRow> fails { std.Overflow, engine.BadMoneyInput } {
-    let windows: Vec<Window> = []
-    for s in sources { windows.push(Window { starts: s.window.starts, ends: s.window.ends }) }
-    let cuts = boundaries(windows, now)
     let wanted: Vec<engine.PriceWanted> = []
     for id in product.variant_ids { wanted.push(engine.PriceWanted { item: id.clone(), quantity: 1 }) }
+    let extras: Vec<ListedSource> = []
+    if configured is .Some(c) {
+        for s in c.rows { extras.push(copy_of(s)) }
+    }
 
     let all: Vec<str> = [""]
     for book in books {
@@ -65,42 +68,81 @@ pub fn product_from(
         for s in sources {
             if s.row.for_companies && in_book(book, s.list_id) { touched = true }
         }
+        for s in extras {
+            if s.row.for_companies && in_book(book, s.list_id) { touched = true }
+        }
         if touched { all.push(book.clone()) }
     }
 
     let out: Vec<FromRow> = []
     for book in all {
+        let mine: Vec<ListedSource> = open_to(sources, book)
+        let settings: Vec<ListedSource> = open_to(extras, book)
+        let windows: Vec<Window> = []
+        for s in mine { windows.push(Window { starts: s.window.starts, ends: s.window.ends }) }
+        for s in settings { windows.push(Window { starts: s.window.starts, ends: s.window.ends }) }
+        let cuts = boundaries(windows, now)
+        let first = out.len()
         for i in 0u64..(cuts.len() + 1u64) {
             let starts: Option<i64> = if i == 0u64 { .None } else { .Some(cuts[i - 1u64]) }
             let ends: Option<i64> = if i == cuts.len() { .None } else { .Some(cuts[i]) }
             let at: i64 = starts ?? now
-            let open: Vec<SourceRow> = []
-            for s in sources {
-                if !open_at(s.window, at) { continue }
-                if s.row.for_companies && !in_book(book, s.list_id) { continue }
-                open.push(s.row.clone())
-            }
-            let lists = price_lists(open, money)?
+            let lists = price_lists(rows_at(mine, at), worked.money)?
             let found = engine.price_lines(lists.view_of(), engine.PriceAccess.Public, shopper(), wanted.view_of())?
-            // A product that must be configured has no price from its variants alone.
-            let from: FromPrice = if product.requires_configuration {
-                FromPrice { status: kit.PriceStatus.Unpriced, amount: .None, compare_at: .None, min_quantity: 1 }
-            } else {
+            // A product that must be configured costs what its cheapest configuration costs.
+            let from: FromPrice = if !product.requires_configuration {
                 lowest(found)
+            } else if configured is .Some(c) {
+                cheapest_from(c.setup, found, rows_at(settings, at), mut worked)
+            } else {
+                FromPrice { status: kit.PriceStatus.Unpriced, amount: .None, compare_at: .None, min_quantity: 1 }
+            }
+            let status: str = status_text(from.status)
+            if out.len() > first {
+                let last = out.len() - 1u64
+                if out[last].status == status && out[last].amount == from.amount
+                    && out[last].compare_at == from.compare_at && out[last].min_quantity == from.min_quantity {
+                    out[last].ends_us = ends
+                    continue
+                }
             }
             out.push(FromRow {
                 market_id: market_id.clone(),
-                currency: money.wanted.clone(),
+                currency: worked.money.wanted.clone(),
                 book: book.clone(),
                 product_id: product.id.clone(),
                 starts_us: starts,
                 ends_us: ends,
-                status: status_text(from.status),
+                status: status,
                 amount: from.amount,
                 compare_at: from.compare_at,
                 min_quantity: from.min_quantity,
             })
         }
+    }
+    out
+}
+
+priv fn copy_of(s: ListedSource) -> ListedSource {
+    ListedSource {
+        product_id: s.product_id.clone(), list_id: s.list_id.clone(),
+        window: Window { starts: s.window.starts, ends: s.window.ends }, row: s.row.clone(),
+    }
+}
+
+/// The sources of the lists a book may use: every list for everyone, and the book's own.
+priv fn open_to(sources: Vec<ListedSource>, book: str) -> Vec<ListedSource> {
+    let out: Vec<ListedSource> = []
+    for s in sources {
+        if !s.row.for_companies || in_book(book, s.list_id) { out.push(copy_of(s)) }
+    }
+    out
+}
+
+priv fn rows_at(sources: Vec<ListedSource>, at: i64) -> Vec<SourceRow> {
+    let out: Vec<SourceRow> = []
+    for s in sources {
+        if open_at(s.window, at) { out.push(s.row.clone()) }
     }
     out
 }

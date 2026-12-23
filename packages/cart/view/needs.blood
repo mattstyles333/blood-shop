@@ -1,0 +1,144 @@
+/// What an order still wants, drawn from the step it was sold with (`Order.needs`).
+namespace cart.view
+
+priv fn text_of(v: std.json.Value) -> str {
+    match v {
+        .Number { value } => value.text.clone(),
+        _ => "",
+    }
+}
+
+priv fn input_field(lang: cart.words.Lang, f: engine.configure.ResolvedField, id: str, name: str, error: Option<str>) -> cart.html.Html {
+    let hint: str = f.help.clone()
+    if f.kind == .Number {
+        let least: str = text_of(f.min)
+        let most: str = text_of(f.max)
+        if !least.is_empty() && !most.is_empty() { hint = if hint.is_empty() { "$least – $most" } else { "$hint $least – $most" } }
+    }
+    let control: Control = match f.kind {
+        .Choice => {
+            let options: Vec<(str, str)> = [("", "—")]
+            for o in f.options { options.push((o.id.clone(), o.label.clone())) }
+            Control.Select { options: options }
+        },
+        .Number => Control.Input { kind: "text", inputmode: .Some("decimal") },
+        .Text => Control.Input { kind: "text", inputmode: .None },
+    }
+    let said: Option<str> = if hint.is_empty() { .None } else { Option<str>.Some(hint) }
+    field(lang, Field { id: id.clone(), name: name.clone(), label: f.label.clone(), control: control, hint: said, required: f.required, width: "half", max_length: f.max_length.to_i64(), error: error.clone() })
+}
+
+priv fn side_is(f: engine.configure.ResolvedField, side: Option<engine.configure.Side>) -> bool {
+    match (f.side, side) {
+        (.None, .None) => true,
+        (.Some(a), .Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// A form step's fields: the right eye's, then the left's, then the rest.
+priv fn form_fields(lang: cart.words.Lang, step: engine.configure.ResolvedStep, prefix: str, refusal: Refusal) -> Vec<cart.html.Html> {
+    let out: Vec<cart.html.Html> = []
+    let sides: Vec<Option<engine.configure.Side>> = [.Some(.Right), .Some(.Left), .None]
+    for side in sides {
+        let grid: Vec<cart.html.Html> = []
+        for f in step.fields {
+            if !side_is(f, side) { continue }
+            let path: str = "answers.${step.id}.${f.id}"
+            grid.push(input_field(lang, f, "$prefix-${f.id}", path, refusal.of("${step.id}.${f.id}")))
+        }
+        if grid.is_empty() { continue }
+        let inside = cart.html.el("div", [cart.html.attr("class", "grid")], grid)
+        match side {
+            .Some(s) => {
+                let name: str = cart.words.word(lang, if s == .Right { .RxRight } else { .RxLeft })
+                out.push(cart.html.el("fieldset", [cart.html.attr("class", "eye")], [cart.html.el("legend", [], [cart.html.text(name)]), inside]))
+            },
+            .None => out.push(inside),
+        }
+    }
+    out
+}
+
+priv fn option_list(step: engine.configure.ResolvedStep, name: str, multiple: bool) -> Vec<Choice> {
+    let list: Vec<Choice> = []
+    for o in step.options {
+        if !o.available { continue }
+        let sub: Option<str> = if o.help.is_empty() { .None } else { Option<str>.Some(o.help.clone()) }
+        list.push(Choice { name: name.clone(), value: o.id.clone(), title: o.label.clone(), sub: sub, multiple: multiple })
+    }
+    list
+}
+
+/// The step asks one thing under its own name, which the heading already says.
+priv fn named_once(input: Option<engine.configure.ResolvedStep>) -> bool {
+    let .Some(step) = input else { return false }
+    match step.kind {
+        .Choice => true,
+        .MultiChoice => true,
+        .Text => true,
+        .File => false,
+        .Form => {
+            let same: bool = step.fields.len() == 1u64
+            for f in step.fields {
+                if f.label != step.label { same = false }
+            }
+            same
+        },
+    }
+}
+
+/// One thing wanted: its message, and a form that sends the answer. `with us` and `answered` say
+/// so and ask nothing.
+pub fn need(lang: cart.words.Lang, post: Post, n: cart.types.Need, index: u64, refusal: Refusal) -> cart.html.Html {
+    let id: str = "need-$index"
+    let title: str = match n.input { .Some(s) => s.label.clone(), .None => cart.words.word(lang, .PhoneNeedH) }
+    let head = cart.html.el("h3", [cart.html.attr("id", "$id-h")], [cart.html.text(title)])
+    let out: Vec<cart.html.Html> = [head]
+    if n.status == .WithUs {
+        out.push(notice(.Good, .Some(cart.words.word(lang, .WithusH)), [para(cart.words.word(lang, .WithusMsg))]))
+    } else if n.status == .Answered {
+        out.push(notice(.Good, .None, [para(cart.words.word(lang, .SavedMsg))]))
+    } else {
+        out.push(para(n.message))
+        let send = Post { action: post.action.clone(), operation: post.operation.clone() }
+        for h in post.hidden { send.hidden.push(h.clone()) }
+        if n.line_id is .Some(l) { send.hidden.push(("line", l.clone())) }
+        let inside: Vec<cart.html.Html> = []
+        let label: cart.words.Key = .Save
+        match n.input {
+            .None => {
+                label = .PhoneSave
+                inside.push(field(lang, Field { id: "$id-phone", name: "answers.phone", label: cart.words.word(lang, .Phone), control: .Input { kind: "tel", inputmode: .Some("tel") }, autocomplete: "shipping tel", hint: .Some(cart.words.word(lang, .PhoneNeed)), error: refusal.of("phone") }))
+            },
+            .Some(step) => {
+                if !step.help.is_empty() { inside.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(step.help)])) }
+                let name: str = "answers.${step.id}"
+                match step.kind {
+                    .Choice => inside.push(choices("$id-o", step.label, refusal.of(step.id), option_list(step, name, false))),
+                    .MultiChoice => inside.push(choices("$id-o", step.label, refusal.of(step.id), option_list(step, name, true))),
+                    .Text => inside.push(field(lang, Field { id: "$id-t", name: name, label: step.label.clone(), error: refusal.of(step.id) })),
+                    .Form => {
+                        for part in form_fields(lang, step, id, refusal) { inside.push(part.clone()) }
+                    },
+                    .File => {
+                        send.files = true
+                        label = .PhotoSend
+                        let types: str = if step.accept.is_empty() { "image/jpeg,image/png,image/webp,image/heic,application/pdf" } else { std.text.join(step.accept.clone(), ",") }
+                        let file: Vec<cart.html.Attr> = [cart.html.attr("id", "$id-f"), cart.html.attr("name", name), cart.html.attr("type", "file"), cart.html.attr("accept", types), cart.html.attr("aria-describedby", "$id-f-h"), cart.html.flag("required")]
+                        if step.max_bytes is .Some(most) { file.push(cart.html.attr("data-max-bytes", "$most")) }
+                        inside.push(cart.html.el("div", [cart.html.attr("class", "f")], [
+                            cart.html.el("label", [cart.html.attr("for", "$id-f")], [cart.html.text(cart.words.word(lang, .PhotoLabel))]),
+                            cart.html.el("p", [cart.html.attr("class", "hint"), cart.html.attr("id", "$id-f-h")], [cart.html.text(cart.words.word(lang, .PhotoTypes))]),
+                            cart.html.el("input", file, []),
+                        ]))
+                    },
+                }
+            },
+        }
+        inside.push(button(Button { label: cart.words.word(lang, label), look: .Quiet, object: title.clone() }))
+        out.push(form(send, "", inside))
+    }
+    let class: str = if n.status == .Open && named_once(n.input.clone()) { "need one" } else { "need" }
+    cart.html.el("section", [cart.html.attr("class", class), cart.html.attr("id", id), cart.html.attr("aria-labelledby", "$id-h")], out)
+}
