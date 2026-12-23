@@ -10,20 +10,6 @@ running=$(docker compose ps -q app)
 image=$(docker inspect -f '{{.Config.Image}}' "$running")
 previous="${image%:*}:previous"
 
-# A container that was made but never started has no health yet.
-health_of() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1"; }
-
-# A server's health once it is decided. A crash loop stays `starting`, so 3 restarts end the wait.
-settled() {
-    n=0
-    while [ "$(health_of "$1")" = starting ] && [ "$n" -lt 120 ] &&
-        [ "$(docker inspect -f '{{.RestartCount}}' "$1")" -lt 3 ]; do
-        sleep 1
-        n=$((n + 1))
-    done
-    health_of "$1"
-}
-
 # Starts everything, then says what the server runs (`app_image`), how it is (`state`), and
 # whether Compose was content with the whole stack (`stack`).
 start_all() {
@@ -48,8 +34,16 @@ if docker compose config --services | grep -qx relay; then
     relay=relay
     docker compose build relay
 fi
-# Without the switch a plain `up` would leave an earlier relay running.
+# Without the switch a plain `up` would leave an earlier relay or mailbox running.
+docker compose config --services | grep -qx mailpit || docker compose --profile dev rm -sf mailpit >/dev/null 2>&1 || true
 [ -n "$relay" ] || docker compose --profile mail rm -sf relay >/dev/null 2>&1 || true
+# The mailbox first, on its own: when its port is taken, a full `up` gives up after it has removed
+# the old server.
+if docker compose config --services | grep -qx mailpit && ! docker compose up -d --no-deps mailpit; then
+    docker tag "$running_id" "$image"
+    echo "upgrade stopped: the developer's mailbox cannot start (is MAILPIT_PORT free?); the old server is still running" >&2
+    exit 1
+fi
 new_id=$(docker image inspect -f '{{.Id}}' "$image")
 # `previous` is the last healthy version that differs from the one just built, so running this
 # again, or after a version that came up broken, keeps the way back.
@@ -99,13 +93,13 @@ if [ "$state" != healthy ]; then
     exit 1
 fi
 # Compose does not notice that a mounted file changed; these read theirs when they start.
-docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup $relay || stack=failed
+# How they come up decides what is said below, not what an earlier `up` saw.
+stack=ok
+mailpit=
+! docker compose config --services | grep -qx mailpit || mailpit=mailpit
+docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup $relay $mailpit || stack=failed
 if [ "$stack" = failed ]; then
     echo "upgraded: the new server is serving, but another service is not healthy (docker compose ps)" >&2
-    for id in $(docker compose ps -aq); do
-        [ "$(health_of "$id")" = unhealthy ] || continue
-        why=$(docker inspect -f '{{range .State.Health.Log}}{{println .Output}}{{end}}' "$id" | grep . | tail -n 1)
-        echo "  $(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id"): $why" >&2
-    done
-    exit 1
+    report_unhealthy
+    exit 3
 fi
