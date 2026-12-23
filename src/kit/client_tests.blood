@@ -1,0 +1,44 @@
+/// Who a request counts as.
+namespace kit
+
+test "an IPv6 client is its /64, however the address is written" {
+    assert client_address("2001:db8:1:2::1") == "2001:db8:1:2:"
+    assert client_address("2001:0DB8:0001:0002:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2:"
+    assert client_address("2001:db8::1") == "2001:db8:0:0:"
+    assert client_address("::1") == "0:0:0:0:"
+    assert client_address("1.2.3.4, ::ffff:10.0.0.1") == "10.0.0.1"
+}
+
+test "a secret key is the shopper it names or nobody; anyone else is who the proxy names" {
+    assert client_of(true, "2001:db8::1", "10.0.0.1", true) == "2001:db8:0:0:"
+    assert client_of(true, "10.0.0.9", "", false) == "10.0.0.9"
+    assert client_of(true, "", "10.0.0.1", true) == ""
+    assert client_of(true, "not an address", "10.0.0.1", true) == ""
+    assert client_of(false, "10.0.0.9", "1.1.1.1, 10.0.0.1", true) == "10.0.0.1"
+    assert client_of(false, "10.0.0.9", "10.0.0.1", false) == ""
+}
+
+test "the client is the address the proxy added last" {
+    assert client_address("10.0.0.1") == "10.0.0.1"
+    assert client_address("1.2.3.4, 10.0.0.1") == "10.0.0.1"
+    assert client_address("") == UNKNOWN_CLIENT
+}
+
+test "a port is dropped, so a new connection is no new client" {
+    assert client_address("1.2.3.4:5678") == "1.2.3.4"
+    assert client_address("1.2.3.4:61000") == "1.2.3.4"
+    assert client_address("[2001:db8::1]:5678") == "2001:db8:0:0:"
+    assert client_address("[2001:db8::1]") == "2001:db8:0:0:"
+    assert client_address("9.9.9.9, [::ffff:10.0.0.1]:80") == "10.0.0.1"
+    assert client_of(true, "10.0.0.9:443", "", false) == "10.0.0.9"
+}
+
+test "what is no address is one shared client" {
+    for junk in ["unknown", "_hidden", "300.1.1.1", "1.2.3", "1.2.3.4:", "1.2.3.4:x", ":::", "1:2", "2001:db8:::1", "12345::", "[1.2.3.4]:80", "[2001:db8::1", "[2001:db8::1]80", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", "a.b.c.d", "1.2.3.4, "] {
+        assert client_address(junk) == UNKNOWN_CLIENT
+        assert shopper_address(junk) == ""
+    }
+    assert client_address("1:2:3:4:5:6:7:8") == "1:2:3:4:"
+    assert client_address("64:ff9b::1.2.3.4") == "1.2.3.4"
+    assert client_address("fe80::") == "fe80:0:0:0:"
+}
