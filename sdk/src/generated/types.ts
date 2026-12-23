@@ -6297,6 +6297,25 @@ export interface ImportResultList {
   page: PageInfo;
 }
 
+/** A part a page gets ready-made. */
+export interface BlueprintPart {
+  /**
+   * What it is.
+   * @example "<shop-cart>"
+   */
+  name: string;
+  /**
+   * What to put on the page, or the call to make.
+   * @example "<shop-cart></shop-cart>"
+   */
+  html: string;
+  /**
+   * What it takes off your hands.
+   * @example "The basket button and drawer."
+   */
+  does: string;
+}
+
 /** One page to build. */
 export interface BlueprintPage {
   /** @example "product" */
@@ -6356,6 +6375,8 @@ export interface Blueprint {
    * @example "shop"
    */
   kind: string;
+  /** Ready-made parts, the first choice for what they cover. */
+  parts: BlueprintPart[];
   /**
    * What this shop can do.
    * @example ["configurators"]
