@@ -129,6 +129,7 @@ outgoing mail queue.
 A market may offer currencies beside its own; a price row names its currency. Carts record
 storefront, market, currency and language. Texts in other languages lie in `translation`;
 `product_search` holds one search document per translated locale, written by the server.
+`search_term` (labels of filter values, collection titles, configurator choices) and `search_word` (the words a shop uses, for spelling) are kept by triggers and matched when asked, so changing a label rewrites no product.
 
 `market_currency`, `translation`, `product_search`
 

@@ -160,6 +160,7 @@ export interface Shop {
      * Values of one code are alternatives; codes must all hold. A code the shop never defined is
      * refused, naming those this storefront shows; one it knows that nothing here has gives an
      * empty list.
+     * `searched_for` in the reply says what was searched instead.
      * Only the first 200 bytes and 12 words count.
      * `filter[brand]=A,B`.
      * made to order.
@@ -180,7 +181,7 @@ export interface Shop {
       market?: string;
       /** one the market offers; its own when left out. Prices, `price_min`, `price_max` */
       currency?: string;
-      /** words to search for; the last one may be unfinished. Typos in titles are forgiven. */
+      /** words to search for; the last one may be unfinished. A word that finds nothing is compared with the shop's own words, and */
       q?: string;
       /** a collection's handle; its own order is the default sort. */
       collection?: string;
