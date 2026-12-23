@@ -35,8 +35,8 @@ pub fn summaries_after(store: str, after: str, limit: u64) -> Vec<PriceListSumma
 pub fn problems_after(store: str, after: str, limit: u64) -> Vec<PriceProblem> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let text = sql"select coalesce(json_agg(x order by x.product_id), '[]')::text from (
-            select product_id, cause, to_char(failed_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as failed_at
-            from price_stale where store_id = $store and cause is not null and product_id > $after
+            select product_id, coalesce(cause, 'Working this product out was started three times and never finished. It has no listed price and is left alone until its product, prices or configurator change, or you call POST /v1/admin/price_problems/retry.') as cause, to_char(coalesce(failed_at, retry_at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as failed_at
+            from price_stale where store_id = $store and (cause is not null or (tries >= 3 and retry_at <= now())) and product_id > $after
             order by product_id limit $take
         ) x".scalar<str>()?
     decoded<Vec<PriceProblem>>(text)?

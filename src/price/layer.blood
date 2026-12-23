@@ -12,6 +12,8 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 
 /// A list holds at most this many rows of each kind.
 priv const MAX_ROWS: u64 = 100000u64
+/// A configurator key is at most this long: an unknown one is compared with every key of its document.
+priv const MAX_KEY: u64 = 200u64
 /// A list names at most this many companies.
 priv const MAX_COMPANIES: u64 = 1000u64
 
@@ -53,6 +55,7 @@ pub fn list_faults(code: str, input: PriceListInput) -> Vec<engine.ProblemField>
         let at = "configurator_prices[$i]"
         check_amount(mut out, at, row.amount, row.on_request)
         check_currency(mut out, at, row.currency.clone())
+        if row.key.len() > MAX_KEY { out.push(kit.field_error("$at.key", "invalid", "Use at most 200 characters.")) }
         let parts: Vec<str> = [row.configurator.clone(), row.key.clone(), row.currency ?? ""]
         let key = std.json.encode(parts)
         if keys.contains(key) { out.push(kit.field_error(at, "duplicate", "Two rows for one key and currency.")) }
@@ -116,6 +119,22 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
     }
 
+    fn price_problems_retry() -> PriceStatusNow fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            lock_prices(store)?
+            retry_problems(store)?
+            PriceStatusNow { waiting: waiting(store)? }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn price_status_get() -> PriceStatusNow fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { PriceStatusNow { waiting: waiting(store)? } } catch { e => fail kit.db_error(e) }
+    }
+
     fn price_lists_get(code: str) -> PriceListDetail fails { http.Answered } {
         let store = kit.need_scope("read")?
         let found = try { find_list(store, code)? } catch { e => fail kit.db_error(e) }
@@ -128,7 +147,6 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let faults = list_faults(code, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         try {
-            lock_prices(store)?
             let unknown = unknown_names(store, input)?
             if unknown.len() > 0u64 {
                 let fields: Vec<engine.ProblemField> = []
@@ -149,12 +167,16 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 for w in unknown_keys(d.code, d.doc, body.configurator_prices) { warnings.push(PriceWarning { path: w.path.clone(), code: w.code.clone(), message: w.message.clone() }) }
             }
             if refused.len() > 0u64 { fail kit.invalid(refused) }
+            // Held from here on only: the checks above need no lock.
+            lock_prices(store)?
             if write_list(store, code, body)? > 0i64 {
                 settle(store)?
                 kit.emit("price_list.updated", "price_list", code, kit.empty_object())?
             }
             let .Some(list) = find_list(store, code)? else { fail kit.refuse("internal", "The list was not saved.") }
             list.warnings = warnings
+            let left = waiting(store)?
+            if left > 0i64 { list.waiting = .Some(left) }
             list
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

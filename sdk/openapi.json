@@ -3575,6 +3575,57 @@
     }
    }
   },
+  "/v1/admin/price_status": {
+   "get": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "price.status_get",
+    "summary": "How many products are still to be worked out after a big write.",
+    "description": "How many products are still to be worked out after a big write.",
+    "tags": [
+     "price"
+    ],
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PriceStatusNow"
+        },
+        "example": {
+         "waiting": 1
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/v1/admin/price_problems": {
    "get": {
     "security": [
@@ -3584,7 +3635,7 @@
     ],
     "operationId": "price.problems_list",
     "summary": "Products whose `from` price could not be worked out, by product ID. None of theirs is listed",
-    "description": "Products whose `from` price could not be worked out, by product ID. None of theirs is listed\nuntil it works; each is tried again ten minutes after it failed, and at once when a price of\nits changes.",
+    "description": "Products whose `from` price could not be worked out, by product ID. None of theirs is listed\nuntil it works; each is tried again ten minutes after it failed, and at once when a price of\nits changes. One whose working out never finished three times is left until it changes.",
     "tags": [
      "price"
     ],
@@ -3630,6 +3681,69 @@
           "has_more": false,
           "total": null
          }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Refused.",
+      "content": {
+       "application/problem+json": {
+        "schema": {
+         "$ref": "#/components/schemas/Problem"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/admin/price_problems/retry": {
+   "post": {
+    "security": [
+     {
+      "secretKey": []
+     }
+    ],
+    "operationId": "price.problems_retry",
+    "summary": "Takes up every product in `price_problems` again, now: for when what stood in the way was",
+    "description": "Takes up every product in `price_problems` again, now: for when what stood in the way was\nput right without changing the product or its prices. Answers how many are waiting.",
+    "tags": [
+     "price"
+    ],
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "minLength": 16,
+       "maxLength": 200
+      },
+      "description": "Send the same key again to repeat a call without doing it twice. A random key of 16 to 200 visible ASCII characters."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PriceStatusNow"
+        },
+        "example": {
+         "waiting": 1
         }
        }
       }
@@ -3724,7 +3838,8 @@
            "code": "unknown_key",
            "message": "The configurator `lenses` has no key `coating.premum`, so this price is never used."
           }
-         ]
+         ],
+         "waiting": null
         }
        }
       }
@@ -3838,7 +3953,8 @@
            "code": "unknown_key",
            "message": "The configurator `lenses` has no key `coating.premum`, so this price is never used."
           }
-         ]
+         ],
+         "waiting": null
         }
        }
       }
@@ -21473,6 +21589,21 @@
      "page"
     ]
    },
+   "PriceStatusNow": {
+    "type": "object",
+    "description": "How far the server is with working prices out.",
+    "additionalProperties": false,
+    "properties": {
+     "waiting": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Products still to be worked out, at most. Their lists show the price from before."
+     }
+    },
+    "required": [
+     "waiting"
+    ]
+   },
    "PriceProblem": {
     "type": "object",
     "description": "A product whose `from` price could not be worked out.",
@@ -21850,6 +21981,18 @@
        "$ref": "#/components/schemas/PriceWarning"
       },
       "description": "Only in the reply of `PUT`, and only when there are some: rows that are kept but never used."
+     },
+     "waiting": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "format": "int64"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Only in the reply of `PUT`, and only when not everything is worked out yet: how many\nproducts, at most, still list their price from before."
      }
     },
     "required": [
@@ -21864,7 +22007,8 @@
      "status",
      "prices",
      "configurator_prices",
-     "warnings"
+     "warnings",
+     "waiting"
     ]
    },
    "PriceListInput": {
