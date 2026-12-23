@@ -48,8 +48,34 @@ export const adapter: PayAdapter = {
     box.append(button);
     return { remove: () => button.remove() };
   },
-  async card() {
-    throw new Error("no card fields");
+  async card(box, payment, page) {
+    // What is typed is never sent: the choice on the page decides how the payment ends.
+    const fields = document.createElement("div");
+    fields.className = "grid";
+    fields.innerHTML = [
+      ["", "Card number", "4242 4242 4242 4242"],
+      [" half", "Expiry (MM/YY)", "12/34"],
+      [" half", "Security code", "123"],
+    ]
+      .map(([width, label, shown], at) => `<div class="f${width}"><label for="test-card-${at}">${label}</label><input id="test-card-${at}" inputmode="numeric" autocomplete="off" placeholder="${shown}"></div>`)
+      .join("");
+    box.append(fields);
+    const at = `${page.api}/v1/test_payments/${encodeURIComponent(payment.id)}`;
+    const tell = (outcome: string) => fetch(`${at}?outcome=${outcome}`, { method: "POST", mode: "no-cors" });
+    return {
+      async submit() {
+        const chosen = page.outcome?.() || "paid";
+        if (chosen === "redirect") {
+          location.assign(at);
+          return "closed";
+        }
+        // `timeout`: nothing is told, so nothing is known.
+        if (chosen === "timeout") return "waiting";
+        await tell(chosen === "declined" ? "decline" : "approve");
+        return chosen === "declined" ? "declined" : "approved";
+      },
+      remove: () => fields.remove(),
+    };
   },
   confirm: (payment, page) => dialog(page, "Test payment", payment),
 };

@@ -84,6 +84,8 @@ export interface PayPage {
   email?: string;
   name?: string;
   billing?: Record<string, string>;
+  /** The `test` provider only: how the shopper chose that the payment ends. */
+  outcome?: () => string;
 }
 
 export interface CardField {
