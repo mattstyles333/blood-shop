@@ -1,0 +1,30 @@
+/// One normal form of a postcode, by hand.
+namespace engine
+
+test "every way of typing a postcode is one for the zones" {
+    for (country, typed, one) in [
+        ("GB", "sw1a1aa", "SW1A1AA"), ("GB", "SW1A 1AA", "SW1A1AA"), ("SI", "SI-1000", "1000"), ("SI", "si 1000", "1000"),
+        ("SI", "1000", "1000"), ("LV", "lv-1050", "1050"), ("LU", "L-1855", "1855"), ("HU", "H-1055", "1055"),
+        ("HU", "HU 1055", "1055"), ("PL", "00-001", "00001"), ("GB", "L1 8JQ", "L18JQ"), ("GB", "HR1 2AB", "HR12AB"),
+        ("GR", "GR", "GR"),
+    ] {
+        assert postcode_normal(country, typed) == one
+    }
+}
+
+test "a zone's prefix meets a postcode typed with the country's letters" {
+    let rate = DeliveryRate { code: "r", currency: "EUR", amount: .Some(1), free_from: .None, min_weight_g: .None, max_weight_g: .None }
+    let zones: [DeliveryZone] = [DeliveryZone { name: "city", countries: ["SI"], postcode_include: ["10"], postcode_exclude: [], position: 0, rates: [rate] }]
+    for typed in ["SI-1000", "si 1000", "1000"] {
+        let to = Destination { country: "SI", r#region: .None, postcode: .Some(typed.clone()) }
+        let open: u64 = try { shipping(zones, to, "EUR", 0)?.len() } catch { _ => 0u64 }
+        assert open == 1u64
+    }
+}
+
+test "a British prefix in a zone with Hungary does not swallow Budapest" {
+    let zone = DeliveryZone { name: "wide", countries: ["GB", "HU"], postcode_include: [], postcode_exclude: ["HU1"], position: 0, rates: [] }
+    assert prefix_normal(zone, "HU", "HU1") == "HU1" && prefix_normal(zone, "GB", "HU1") == "HU1"
+    let own = DeliveryZone { name: "hu", countries: ["HU"], postcode_include: ["HU-10"], postcode_exclude: [], position: 0, rates: [] }
+    assert prefix_normal(own, "HU", "HU-10") == "10"
+}
