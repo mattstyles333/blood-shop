@@ -15,10 +15,52 @@ struct Words {
 priv fn table() -> Vec<Words> {
     [
         Words {
-            said: ["An answer is still needed."],
-            en: "Answer this question.",
-            fr: "Répondez à cette question.",
-            de: "Bitte beantworten Sie diese Frage.",
+            said: ["enter a value."],
+            en: "enter a value.",
+            fr: "saisissez une valeur.",
+            de: "Bitte geben Sie einen Wert ein.",
+        },
+        Words {
+            said: ["choose one."],
+            en: "choose one.",
+            fr: "faites un choix.",
+            de: "Bitte wählen Sie eine Option.",
+        },
+        Words {
+            said: ["enter a number."],
+            en: "enter a number.",
+            fr: "saisissez un nombre.",
+            de: "Bitte geben Sie eine Zahl ein.",
+        },
+        Words {
+            said: ["add a file."],
+            en: "add a file.",
+            fr: "ajoutez un fichier.",
+            de: "Bitte laden Sie eine Datei hoch.",
+        },
+        Words {
+            said: ["enter the values for both eyes, or choose to send it later."],
+            en: "enter the values for both eyes, or choose to send it later.",
+            fr: "saisissez les valeurs des deux yeux, ou choisissez de les envoyer plus tard.",
+            de: "Bitte geben Sie die Werte für beide Augen ein oder reichen Sie sie später nach.",
+        },
+        Words {
+            said: ["enter the values for both eyes."],
+            en: "enter the values for both eyes.",
+            fr: "saisissez les valeurs des deux yeux.",
+            de: "Bitte geben Sie die Werte für beide Augen ein.",
+        },
+        Words {
+            said: ["between {n} and {n}, in steps of {n}."],
+            en: "between {n} and {n}, in steps of {n}.",
+            fr: "entre {n} et {n}, par pas de {n}.",
+            de: "zwischen {n} und {n}, in Schritten von {n}.",
+        },
+        Words {
+            said: ["enter a value in steps of {n}."],
+            en: "enter a value in steps of {n}.",
+            fr: "saisissez une valeur par pas de {n}.",
+            de: "Bitte geben Sie einen Wert in Schritten von {n} ein.",
         },
         Words {
             said: ["This product does not offer that option."],
@@ -51,22 +93,10 @@ priv fn table() -> Vec<Words> {
             de: "Diese Angabe konnte nicht gelesen werden. Bitte geben Sie sie noch einmal ein.",
         },
         Words {
-            said: ["Must be a number with at most 4 decimal places."],
-            en: "Enter a number with at most 4 decimal places.",
-            fr: "Saisissez un nombre avec 4 décimales au maximum.",
-            de: "Bitte geben Sie eine Zahl mit höchstens 4 Nachkommastellen ein.",
-        },
-        Words {
             said: ["Outside the allowed range."],
             en: "This value is too low or too high. Check it and enter it again.",
             fr: "Cette valeur est trop basse ou trop élevée. Vérifiez-la et saisissez-la de nouveau.",
             de: "Dieser Wert ist zu niedrig oder zu hoch. Bitte prüfen Sie ihn und geben Sie ihn erneut ein.",
-        },
-        Words {
-            said: ["Not one of the allowed increments of {n}."],
-            en: "Enter a value in steps of {n}.",
-            fr: "Saisissez une valeur par pas de {n}.",
-            de: "Bitte geben Sie einen Wert in Schritten von {n} ein.",
         },
         Words {
             said: ["Sphere and cylinder together are outside the allowed range."],
@@ -226,46 +256,72 @@ priv fn language(locale: str) -> str {
     }
 }
 
-/// The value `{n}` stands for in `message`, empty without one; `None` when the message is another.
-priv fn value_in(pattern: str, message: str) -> Option<str> {
-    let p: [u8] = pattern
-    let m: [u8] = message
-    let at: u64 = 0u64
-    while at < p.len && p[at] != '{' { at += 1u64 }
-    if at == p.len {
-        if pattern != message { return .None }
-        return .Some("")
+/// Whether `part` stands in `whole` at `at`.
+priv fn stands(whole: [u8], at: u64, part: [u8]) -> bool {
+    if at + part.len > whole.len { return false }
+    for i in 0u64..part.len {
+        if whole[at + i] != part[i] { return false }
     }
-    let tail: u64 = p.len - at - 3u64
-    if m.len <= at + tail { return .None }
-    for i in 0u64..at {
-        if m[i] != p[i] { return .None }
-    }
-    for i in 0u64..tail {
-        if m[m.len - tail + i] != p[at + 3u64 + i] { return .None }
-    }
-    .Some(std.bytes.to_str(m[at..(m.len - tail)]) ?? "")
+    true
 }
 
-/// `text` with `{n}` replaced by `value`, its decimal point written as `mark`. By hand: the
-/// general `replace` weighs several kilobytes of the browser's download.
-priv fn filled(text: str, value: str, mark: str) -> str {
-    let number: Vec<u8> = []
-    let digits: [u8] = value
-    for c in digits {
-        if c == 46u8 {
-            let m: [u8] = mark
-            for b in m { number.push(b) }
-        } else {
-            number.push(c)
+/// The values the `{n}`s of `pattern` stand for in `message`; `None` when the message is another.
+priv fn values_in(pattern: str, message: str) -> Option<Vec<str>> {
+    let p: [u8] = pattern
+    let m: [u8] = message
+    let values: Vec<str> = []
+    let done: u64 = 0u64
+    let at: u64 = 0u64
+    let from: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= p.len {
+        if i < p.len && !(p[i] == '{' && i + 2u64 < p.len && p[i + 1u64] == 'n') {
+            i += 1u64
+            continue
         }
+        let part: [u8] = p[done..i]
+        if done == 0u64 {
+            if !stands(m, 0u64, part) { return .None }
+            at = part.len
+        } else {
+            let end: u64 = from + 1u64
+            if i == p.len {
+                if m.len < part.len { return .None }
+                end = m.len - part.len
+            }
+            while end < m.len && !stands(m, end, part) { end += 1u64 }
+            if end <= from || !stands(m, end, part) { return .None }
+            values.push(std.bytes.to_str(m[from..end]) ?? "")
+            at = end + part.len
+        }
+        if i == p.len { break }
+        from = at
+        i += 3u64
+        done = i
     }
+    if at != m.len { return .None }
+    .Some(values)
+}
+
+/// `text` with each `{n}` replaced by the next of `values`, decimal points written as `mark`. By
+/// hand: the general `replace` weighs several kilobytes of the browser's download.
+priv fn filled(text: str, values: Vec<str>, mark: str) -> str {
+    let next: u64 = 0u64
     let out: Vec<u8> = []
     let t: [u8] = text
     let i: u64 = 0u64
     while i < t.len {
         if i + 3u64 <= t.len && t[i] == 123u8 && t[i + 1u64] == 110u8 && t[i + 2u64] == 125u8 {
-            for b in number { out.push(b) }
+            let digits: [u8] = values[next]
+            for c in digits {
+                if c == 46u8 {
+                    let m: [u8] = mark
+                    for b in m { out.push(b) }
+                } else {
+                    out.push(c)
+                }
+            }
+            next += 1u64
             i += 3u64
         } else {
             out.push(t[i])
@@ -281,32 +337,55 @@ priv fn filled(text: str, value: str, mark: str) -> str {
 pub fn say(locale: str, message: str) -> str {
     if locale.len() == 0u64 { return message.clone() }
     let lang = language(locale)
-    for (named, fr, de) in [("Right eye: ", "Œil droit : ", "Rechtes Auge: "), ("Left eye: ", "Œil gauche : ", "Linkes Auge: ")] {
-        if !message.starts_with(named) || message.len() == named.len() { continue }
-        let after: str = message[named.len()..message.len()].clone()
+    // "Right eye: a CYL …" is a whole sentence about an eye; "Right eye, SPH: …" goes on to a label.
+    for (named, fr, de) in [("Right eye", "Œil droit", "Rechtes Auge"), ("Left eye", "Œil gauche", "Linkes Auge")] {
+        if !message.starts_with(named) || message.len() < named.len() + 3u64 { continue }
+        let mark: u8 = message.byte(named.len())
+        if mark != ':' && mark != ',' { continue }
+        // In English the sentence stays as it was written.
+        if lang == "en" { return message.clone() }
+        let after: str = message[(named.len() + 2u64)..message.len()].clone()
         // Only an ASCII small letter is cut off: a slice through "Ü" would trap.
-        let whole: str = if after.byte(0) >= 'a' && after.byte(0) <= 'z' {
+        let whole: str = if mark == ':' && after.byte(0) >= 'a' && after.byte(0) <= 'z' {
             let first: str = std.text.ascii_upper_str(after[0u64..1u64].clone())
             "$first${after[1u64..after.len()]}"
         } else {
             after.clone()
         }
-        let eye: str = match lang { "fr" => fr, "de" => de, _ => named }
-        let said: str = say(locale, whole)
-        // In English the sentence stays as it was written.
-        return if lang == "en" { message.clone() } else { "$eye$said" }
+        let eye: str = if lang == "fr" { fr.clone() } else { de.clone() }
+        let between: str = if mark == ',' { ", " } else if lang == "fr" { " : " } else { ": " }
+        return "$eye$between${say(locale, whole)}"
     }
+    if translated(lang, locale, message) is .Some(found) { return found }
+    // "SPH: enter a value.": the label is the document's, already in the shopper's language.
+    let bytes: [u8] = message
+    let i: u64 = bytes.len
+    while i > 2u64 {
+        i -= 1u64
+        if bytes[i - 1u64] != ':' || bytes[i] != ' ' { continue }
+        let label: str = std.bytes.to_str(bytes[0u64..(i - 1u64)]) ?? ""
+        let sentence: str = std.bytes.to_str(bytes[(i + 1u64)..bytes.len]) ?? ""
+        if translated(lang, locale, sentence) is .Some(found) {
+            if lang == "en" { break }
+            let colon: str = if lang == "fr" { " : " } else { ": " }
+            return "$label$colon$found"
+        }
+    }
+    message.clone()
+}
+
+priv fn translated(lang: str, locale: str, message: str) -> Option<str> {
     for w in table() {
         for said in w.said {
-            let .Some(value) = value_in(said, message) else { continue }
+            let .Some(values) = values_in(said, message) else { continue }
             let text: str = match lang {
                 "fr" => w.fr.clone(),
                 "de" => w.de.clone(),
                 _ => w.en.clone(),
             }
             let mark = engine.decimal_mark(if lang == "en" { "en" } else { locale })
-            return filled(text, value, mark)
+            return .Some(filled(text, values, mark))
         }
     }
-    message.clone()
+    .None
 }
