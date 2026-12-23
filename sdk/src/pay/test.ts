@@ -61,7 +61,8 @@ export const adapter: PayAdapter = {
       .join("");
     box.append(fields);
     const at = `${page.api}/v1/test_payments/${encodeURIComponent(payment.id)}`;
-    const tell = (outcome: string) => fetch(`${at}?outcome=${outcome}`, { method: "POST", mode: "no-cors" });
+    // The answer redirects to the order's page, which this page may not be allowed to read: the payment is already told.
+    const tell = (outcome: string) => fetch(`${at}?outcome=${outcome}`, { method: "POST", mode: "no-cors" }).catch(() => undefined);
     return {
       async submit() {
         const chosen = page.outcome?.() || "paid";
