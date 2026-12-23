@@ -121,7 +121,10 @@ The table needs a `store_id` column, and its constraints names.
 - Every operation runs on a worker thread. You cannot forget it.
 - Every method but GET runs in one transaction, committed only when the answer is below 400. Never
   begin, commit or roll back in such a handler. A GET runs without one: it must not write. Both
-  change for an operation named in `own_tx`.
+  change for an operation named in `own_tx`. The one exception is `products.list`, which remembers
+  the facet counts of an unfiltered list (`catalog_counts`). That is safe: one statement, a cache
+  that any server can make again, written under the number read before counting, and replaced only
+  by a newer number.
 - A statement, a lock wait and an idle transaction are each cut off (`STATEMENT_TIMEOUT_MS` 10000,
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
