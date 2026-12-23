@@ -40,16 +40,18 @@ priv fn attributes_of(text: str) -> Map<str, Vec<str>> fails { sql.Error } {
     try { std.json.decode<Map<str, Vec<str>>>(text)? } catch { _ => fail sql.Error.Decode }
 }
 
-/// The live setup of an active variant of a product; `.None` when the product has no published
-/// configurator. That the caller may see the product is the caller's to check.
+/// The live setup of an active variant of a product. A product that names no configurator gets an
+/// empty document under an empty `configurator_id`: it is priced on its own. `.None` when the one
+/// it names has nothing published. That the caller may see the product is the caller's to check.
 pub fn product_setup(store: str, product_id: str, variant_id: str) -> Option<Setup> needs { sql.Db } fails { sql.Error } {
-    let row = sql"select c.id as configurator_id, v.version::bigint as version, v.doc::text as doc,
+    let row = sql"select coalesce(c.id, '') as configurator_id, coalesce(v.version, 0)::bigint as version,
+            coalesce(v.doc, jsonb_build_object('steps', jsonb_build_array()))::text as doc,
             p.configurator_limits::text as limits, price_attributes(p.attributes, x.attributes)::text as attributes
         from product p
         join variant x on x.store_id = p.store_id and x.product_id = p.id and x.id = $variant_id and x.status = 'active'
-        join configurator c on c.store_id = p.store_id and c.id = p.configurator_id and c.archived_at is null
-        join configurator_version v on v.store_id = c.store_id and v.configurator_id = c.id and v.version = c.live_version
-        where p.store_id = $store and p.id = $product_id".query_opt<SetupRow>()?
+        left join configurator c on c.store_id = p.store_id and c.id = p.configurator_id and c.archived_at is null
+        left join configurator_version v on v.store_id = c.store_id and v.configurator_id = c.id and v.version = c.live_version
+        where p.store_id = $store and p.id = $product_id and (p.configurator_id is null or v.version is not null)".query_opt<SetupRow>()?
     let .Some(r) = row else { return .None }
     .Some(Setup {
         configurator_id: r.configurator_id.clone(),
