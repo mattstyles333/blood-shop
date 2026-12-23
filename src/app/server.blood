@@ -678,9 +678,11 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         let first: u32 = routes.len().to_u32() + CHECKOUT_ROUTE.to_u32()
         let form = http.BodyPlan.Worker { max_bytes: .Some(transport_cap(CHECKOUT_BODY)) }
         let n: u32 = 0u32
+        // The order page takes a photo.
+        let photo = http.BodyPlan.Worker { max_bytes: .Some(transport_cap(checkout.UPLOAD_MAX)) }
         for path in CHECKOUT_PATHS {
             b.add_with_plan(http.Method.Get, path, first + n, form)?
-            b.add_with_plan(http.Method.Post, path, first + n + 1u32, form)?
+            b.add_with_plan(http.Method.Post, path, first + n + 1u32, if n == 4u32 { photo } else { form })?
             n += 2u32
         }
         b.add_with_plan(http.Method.Get, "/checkout/{storefront_id}/go", first + 6u32, form)?
@@ -747,8 +749,18 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
         if meta.match_status == 200u16 && is_checkout(at, routes.len()) {
-            if !chunked && declared <= CHECKOUT_BODY { return http.ExchangeHeadVerdict.Proceed }
-            let res = kit.problem_response(kit.problem("payload_too_large", "Send a form of at most $CHECKOUT_BODY bytes, with its length."))
+            // The sixth of these routes is the order page's post, the one that carries a photo.
+            let photo: bool = at == routes.len() + CHECKOUT_ROUTE + 5u64
+            let most: u64 = if photo { checkout.UPLOAD_MAX } else { CHECKOUT_BODY }
+            if chunked || declared > most {
+                let res = kit.problem_response(kit.problem("payload_too_large", "Send a form of at most $most bytes, with its length."))
+                return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+            }
+            if declared <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes: declared, until_ms: now + REQUEST_MS + 5000u64, upload: true, client, import: false }
+            if std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) }) { return http.ExchangeHeadVerdict.Proceed }
+            let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
         if meta.match_status != 200u16 || at >= routes.len() {
