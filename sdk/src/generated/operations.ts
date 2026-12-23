@@ -201,6 +201,8 @@ export interface Shop {
       cursor?: string;
       /** `true` counts the values of every filter. */
       facets?: boolean;
+      /** `attributes` puts each product's attributes on its card. */
+      include?: string;
       /** attributes and options. Sent as filter[code]=a,b. */
       filter?: Record<string, string[]>;
     }, options?: CallOptions): Promise<ProductList>;
@@ -760,8 +762,17 @@ export interface Shop {
      * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     orders(query?: {
+      /** the order's number, or part of its PO number, of a line's reference or of a product title. */
+      q?: string;
+      /** only orders of this status. */
+      status?: string;
+      /** placed or begun on or after this day (`2026-03-01`, the shop's time zone). */
+      from?: string;
+      /** on or before this day. */
+      to?: string;
       /** 1 to 100, 20 by default. */
       limit?: number;
       /** `page.next_cursor` of the page before. */

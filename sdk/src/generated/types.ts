@@ -1130,6 +1130,22 @@ export interface ShownOption {
   values: ShownOptionValue[];
 }
 
+/** One attribute of a product or variant, ready to show. */
+export interface ShownAttribute {
+  /** @example "frame_width" */
+  code: string;
+  /** @example "Frame width" */
+  label: string;
+  /** @example "mm" */
+  unit: string | null;
+  /**
+   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
+   * value. Show `label`, filter by `value`.
+   * @example {"value":"round","label":"Round"}
+   */
+  value: JsonValue;
+}
+
 /** A product in a list. */
 export interface ProductCard {
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
@@ -1149,6 +1165,8 @@ export interface ProductCard {
   options: ShownOption[];
   configurable: boolean;
   requires_configuration: boolean;
+  /** Only with `include=attributes`. */
+  attributes: ShownAttribute[];
 }
 
 export interface FacetValue {
@@ -1181,22 +1199,6 @@ export interface ProductList {
    * @example "swimming goggles"
    */
   searched_for: string | null;
-}
-
-/** One attribute of a product or variant, ready to show. */
-export interface ShownAttribute {
-  /** @example "frame_width" */
-  code: string;
-  /** @example "Frame width" */
-  label: string;
-  /** @example "mm" */
-  unit: string | null;
-  /**
-   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
-   * value. Show `label`, filter by `value`.
-   * @example {"value":"round","label":"Round"}
-   */
-  value: JsonValue;
 }
 
 export interface ShownVariant {
@@ -3862,6 +3864,12 @@ export interface PriceLine {
   included: boolean;
 }
 
+/** Why something has no price yet. */
+export interface PriceReason {
+  /** A sentence for the shopper, in the reply's language. */
+  reason: string;
+}
+
 /** The answers on a line and their price; never holds a private answer (contract section 6). */
 export interface Configuration {
   /** `products.configure` only: the market's code the answers were priced for. */
@@ -3894,6 +3902,8 @@ export interface Configuration {
    * shown. Send these to the cart.
    */
   answers: JsonValue;
+  /** Only while `status` is `on_request`: why there is no price. */
+  price: PriceReason | null;
 }
 
 /** A configurator in a list. */
