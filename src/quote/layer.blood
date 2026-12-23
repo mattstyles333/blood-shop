@@ -46,7 +46,7 @@ priv fn facts_of(row: QuoteRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx
     let .Some(head) = found else { fail kit.not_found() }
     // An offer is made to be read, and staff price what the market hides.
     let who = kit.Ctx.caller()
-    let shown: bool = row.status != "requested" || who.kind == kit.Kind.Secret
+    let shown: bool = row.offered_total.is_some() || who.kind == kit.Kind.Secret
     let facts = cart.load_shown(row.cart_id, head, false, shown)?
     let prices: Vec<Price> = []
     try {
@@ -304,11 +304,8 @@ pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
 
     fn quotes_accept(id: str, input: QuoteAcceptance) -> cart.types.OrderReply fails { http.Answered } {
         // `order.place` handles the repeat and opens the transaction.
-        let row = opened(id, false, false)?
-        let who = kit.Ctx.caller()
-        if row.company_id is .Some(company) && who.company is .Some(m) && m.company_id == company && m.role is kit.Role.Viewer {
-            fail kit.refuse("forbidden", "A viewer of the company cannot accept a quote.")
-        }
+        // As a write: a viewer and a read-only key cannot accept.
+        let row = opened(id, true, false)?
         match row.status {
             "requested" => fail kit.refuse("conflict", "The shop has not made its offer yet."),
             "declined" => fail kit.refuse("conflict", "This quote was declined."),
