@@ -1,0 +1,99 @@
+/// Reading, turning, shrinking and writing pictures. Bytes in, bytes out.
+namespace asset
+
+/// A picture as it is kept.
+pub struct Kept {
+    pub content_type: str,
+    pub width: i64,
+    pub height: i64,
+    pub bytes: Vec<u8>,
+}
+
+/// Why a picture is not taken.
+pub enum Unfit {
+    /// More pixels or a longer side than the limit.
+    Big,
+    /// Broken, or a kind of file inside its container that is not read.
+    Broken,
+}
+
+priv const QUALITY: u32 = 90u32
+
+/// The header alone says whether the picture may be decoded.
+pub fn measure(bytes: [u8]) -> Result<image.Header, Unfit> {
+    try {
+        let header = image.inspect(bytes, image.Caps { max_pixels: MAX_PIXELS })?
+        if header.w > MAX_SIDE || header.h > MAX_SIDE { .Err(Unfit.Big) } else { .Ok(header) }
+    } catch {
+        image.Error.PixelLimit { w, h } => .Err(Unfit.Big),
+        image.Error.Malformed => .Err(Unfit.Broken),
+        image.Error.Unsupported => .Err(Unfit.Broken),
+    }
+}
+
+priv fn opaque(pixels: [u8]) -> bool {
+    let at: u64 = 3u64
+    while at < pixels.len {
+        if pixels[at] != 255u8 { return false }
+        at += 4u64
+    }
+    true
+}
+
+priv fn turned(move source: image.Image, turn: u64) -> image.Image {
+    if turn <= 1u64 { return move source }
+    let w: u64 = source.w.to_u64()
+    let h: u64 = source.h.to_u64()
+    let across: u64 = if turn >= 5u64 { h } else { w }
+    let down: u64 = if turn >= 5u64 { w } else { h }
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4u64)
+    let pixels: [u8] = source.pixels.view_of()
+    for y in 0u64..down {
+        for x in 0u64..across {
+            let (sx, sy) = source_of(turn, x, y, w, h)
+            let at: u64 = (sy * w + sx) * 4u64
+            out.push(pixels[at])
+            out.push(pixels[at + 1u64])
+            out.push(pixels[at + 2u64])
+            out.push(pixels[at + 3u64])
+        }
+    }
+    image.Image { w: across.to_u32(), h: down.to_u32(), pixels: move out }
+}
+
+/// Lossless, as the smaller of PNG and WebP: transparency and sharp edges stay.
+priv fn lossless(picture: image.Image) -> Kept fails { image.Error } {
+    let png = image.png_encode(picture)?
+    let webp = image.webp_encode(picture)?
+    let width: i64 = picture.w.to_i64()
+    let height: i64 = picture.h.to_i64()
+    if webp.len() < png.len() {
+        Kept { content_type: "image/webp", width, height, bytes: move webp }
+    } else {
+        Kept { content_type: "image/png", width, height, bytes: move png }
+    }
+}
+
+priv fn photograph(picture: image.Image) -> Kept fails { image.Error } {
+    let bytes = image.jpeg_encode_420(picture, QUALITY)?
+    Kept { content_type: "image/jpeg", width: picture.w.to_i64(), height: picture.h.to_i64(), bytes: move bytes }
+}
+
+/// The picture as it is kept: upright, and written anew, so that nothing of the file but its
+/// pixels stays. A JPEG or a lossy opaque WebP becomes a JPEG; everything else stays lossless.
+pub fn keep(bytes: [u8], content_type: str) -> Result<Kept, Unfit> {
+    try {
+        let decoded = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS })?
+        let upright = turned(move decoded, orientation(bytes))
+        let lossy_webp: bool = content_type == "image/webp" && !(bytes.len > 16u64 && std.bytes.eq(bytes[12u64..16u64], b"VP8L"))
+        if content_type == "image/jpeg" || (lossy_webp && opaque(upright.pixels.view_of())) {
+            .Ok(photograph(upright)?)
+        } else {
+            .Ok(lossless(upright)?)
+        }
+    } catch {
+        image.Error.PixelLimit { w, h } => .Err(Unfit.Big),
+        image.Error.Malformed => .Err(Unfit.Broken),
+        image.Error.Unsupported => .Err(Unfit.Broken),
+    }
+}
