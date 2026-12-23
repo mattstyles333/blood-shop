@@ -1,0 +1,90 @@
+/** Requests of the drop-in cart: headers, kept tokens and what a reply was. */
+
+export interface Saved {
+  get(name: string): string | null;
+  set(name: string, value: string | null): void;
+}
+
+/** `localStorage` under the key's own prefix; memory when the browser refuses it. */
+export function saved(key: string, box: () => Storage = () => localStorage): Saved {
+  const prefix = `bs.${key.slice(-12)}.`;
+  const held = new Map<string, string>();
+  return {
+    get(name) {
+      try {
+        return box().getItem(prefix + name);
+      } catch {
+        return held.get(name) ?? null;
+      }
+    },
+    set(name, value) {
+      if (value === null) held.delete(name);
+      else held.set(name, value);
+      try {
+        if (value === null) box().removeItem(prefix + name);
+        else box().setItem(prefix + name, value);
+      } catch {
+        // Kept in memory.
+      }
+    },
+  };
+}
+
+export function random(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export interface Answer {
+  /** 0 when nothing came back. */
+  status: number;
+  /** The reply's JSON; undefined when it cannot be read. */
+  body?: any;
+}
+
+export type Ask = (method: string, path: string, body?: string, key?: string | null) => Promise<Answer>;
+
+export function asker(api: string, publishable: string, kept: Saved, locale: string): Ask {
+  return async (method, path, body, key) => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${publishable}` };
+    const cart = kept.get("token");
+    if (cart) headers["Cart-Token"] = cart;
+    const customer = kept.get("customer");
+    if (customer) headers["Customer-Token"] = customer;
+    if (locale) headers["Accept-Language"] = locale;
+    if (key) headers["Idempotency-Key"] = key;
+    const init: RequestInit = { method, headers };
+    if (body) {
+      headers["Content-Type"] = "application/json";
+      init.body = body;
+    }
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 20000);
+    init.signal = stop.signal;
+    try {
+      const reply = await fetch(api + path, init);
+      if (reply.status >= 500) return { status: reply.status };
+      const text = await reply.text();
+      try {
+        return { status: reply.status, body: text ? JSON.parse(text) : null };
+      } catch {
+        return { status: reply.status };
+      }
+    } catch {
+      return { status: 0 };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+/** Takes the drawer's HTML out of a reply that answers with a cart. */
+export function split(body: any): { cart: any; drawer: string | undefined; rest: any } {
+  if (!body || typeof body !== "object") return { cart: null, drawer: undefined, rest: body };
+  const holds = body.cart && typeof body.cart === "object";
+  const { drawer: inner, ...cart } = holds ? body.cart : body;
+  if (holds) {
+    const { drawer: outer, ...rest } = body;
+    return { cart, drawer: inner ?? outer, rest: { ...rest, cart } };
+  }
+  return { cart: typeof cart.version === "number" ? cart : null, drawer: inner, rest: cart };
+}

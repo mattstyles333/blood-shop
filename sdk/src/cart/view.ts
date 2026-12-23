@@ -1,0 +1,324 @@
+/**
+ * The drawer in its shadow root. The server draws it; this puts its HTML in place without
+ * disturbing what has focus, and paints over it what the machine says is shown.
+ */
+import type { Amount, Said, Screen } from "./engine.ts";
+
+export interface Drawer {
+  /** From `store.cart_drawer`. */
+  setUp(drawer: string, adding: string, css: string, texts: { code: string; text: string }[]): void;
+  /** A cart reply's `drawer`. */
+  draw(html: string): void;
+  paint(screen: Screen, said: Said[], names: Map<string, Named>): void;
+  count(units: number): void;
+  note(code: string, message?: string | null): void;
+  open(): void;
+  close(): void;
+  readonly root: ShadowRoot;
+}
+
+export interface Named {
+  title?: string | undefined;
+  image?: string | undefined;
+}
+
+const PARTS: [string, string][] = [
+  ["[data-basket]", "button"],
+  [".drawer", "drawer"],
+  [".d-head", "head"],
+  [".d-body", "body"],
+  [".d-foot", "foot"],
+  [".go", "checkout"],
+];
+const SUMS = ["subtotal", "discount", "shipping", "tax", "total", "due"];
+const HOST = ":host{display:inline-block;min-width:9em;min-height:44px}.d-body>.said:empty{display:none}.leaving{display:none}";
+
+let policy: { createHTML(html: string): any } | undefined;
+/** The server's HTML as nodes, under a page that asks for Trusted Types too. */
+function parse(html: string): DocumentFragment {
+  const types = (globalThis as any).trustedTypes;
+  policy ??= types ? types.createPolicy("bloodshop", { createHTML: (s: string) => s }) : { createHTML: (s: string) => s };
+  const template = document.createElement("template");
+  template.innerHTML = policy!.createHTML(html);
+  return template.content;
+}
+
+function keyOf(node: Node): string {
+  if (!(node instanceof Element)) return "";
+  const at = node.getAttribute("data-part") ?? node.getAttribute("data-line") ?? node.getAttribute("data-op") ?? node.id;
+  return at ? `${node.tagName}:${at}` : "";
+}
+
+/** Makes `now` the same as `next`, keeping the nodes it can, so focus and scroll stay. */
+function morph(now: Node, next: Node, focused: Element | null): void {
+  if (now.nodeType !== next.nodeType || (now as Element).tagName !== (next as Element).tagName) {
+    if (!focused || !now.contains(focused)) now.parentNode!.replaceChild(next, now);
+    return;
+  }
+  if (!(now instanceof Element)) {
+    if (now.nodeValue !== next.nodeValue) now.nodeValue = next.nodeValue;
+    return;
+  }
+  const want = next as Element;
+  for (const { name } of Array.from(now.attributes)) {
+    // What the browser or this file put there stays.
+    if (name !== "open" && name !== "part" && !want.hasAttribute(name)) now.removeAttribute(name);
+  }
+  for (const { name, value } of Array.from(want.attributes)) {
+    if (now.getAttribute(name) !== value) now.setAttribute(name, value);
+  }
+  if (now instanceof HTMLInputElement) {
+    if (now !== focused) now.value = now.getAttribute("value") ?? "";
+    return;
+  }
+  children(now, want, focused);
+}
+
+function children(now: Node, next: Node, focused: Element | null): void {
+  const byKey = new Map<string, Node>();
+  for (const child of Array.from(now.childNodes)) {
+    const key = keyOf(child);
+    if (key) byKey.set(key, child);
+  }
+  let at: ChildNode | null = now.firstChild;
+  for (const want of Array.from(next.childNodes)) {
+    const key = keyOf(want);
+    let have: Node | null = key ? (byKey.get(key) ?? null) : at && !keyOf(at) && at.nodeName === want.nodeName ? at : null;
+    if (!have) {
+      now.insertBefore(want, at);
+      continue;
+    }
+    byKey.delete(key);
+    if (have !== at) {
+      // Move the others rather than the focused node: moving it would drop focus.
+      if (focused && have.contains(focused)) {
+        while (at && at !== have) {
+          const after: ChildNode | null = at.nextSibling;
+          now.appendChild(at);
+          at = after;
+        }
+      } else now.insertBefore(have, at);
+    }
+    at = have.nextSibling;
+    morph(have, want, focused);
+  }
+  while (at) {
+    const after: ChildNode | null = at.nextSibling;
+    now.removeChild(at);
+    at = after;
+  }
+}
+
+function safe(address: string | undefined): string {
+  if (!address) return "";
+  try {
+    const url = new URL(address, location.href);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+export function drawerIn(host: Element): Drawer {
+  const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+  const box = document.createElement("div");
+  box.className = "sc";
+  const live = document.createElement("div");
+  live.setAttribute("role", "status");
+  live.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
+  root.replaceChildren(box, live);
+  let adding: Element | null = null;
+  const texts = new Map<string, string>();
+  let announced = "";
+  let wanted = false;
+
+  const $ = <T extends Element = HTMLElement>(at: string) => box.querySelector<T>(at);
+  const panel = () => $<HTMLElement>(".drawer");
+  const pops = "popover" in HTMLElement.prototype;
+
+  const style = (css: string) => {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+      root.adoptedStyleSheets = [sheet];
+    } catch {
+      const element = document.createElement("style");
+      element.textContent = css;
+      root.append(element);
+    }
+  };
+  style(HOST);
+
+  const parts = () => {
+    for (const [at, name] of PARTS) $(at)?.setAttribute("part", name);
+    if (!pops) {
+      const p = panel();
+      if (p) p.hidden = !wanted;
+    }
+  };
+
+  const set = (element: Element | null, amount: Amount) => {
+    if (!element) return;
+    if (amount === false) {
+      element.setAttribute("data-checking", "");
+      element.textContent = "…";
+      return;
+    }
+    element.removeAttribute("data-checking");
+    const text = amount ?? texts.get("on_request") ?? "";
+    if (element.textContent !== text) element.textContent = text;
+  };
+
+  const row = (id: string, aliases: string[]): HTMLElement | null => {
+    for (const each of [id, ...aliases]) {
+      const found = $<HTMLElement>(`[data-line="${CSS.escape(each)}"]`);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const say = (said: Said[]) => {
+    for (const old of box.querySelectorAll(".said")) old.remove();
+    const body = $(".d-body");
+    let spoken = "";
+    for (const [place, id, code, message] of said) {
+      const text = message ?? texts.get(code);
+      if (!text) continue;
+      spoken += `${text} `;
+      const line = place === "line" ? row(id, []) : null;
+      const note = document.createElement("p");
+      note.className = line ? "said flag" : "said box warn";
+      note.textContent = text;
+      if (line) (line.querySelector(".more") ?? line).prepend(note);
+      else body?.prepend(note);
+    }
+    if (spoken !== announced) live.textContent = announced = spoken;
+  };
+
+  const drawer: Drawer = {
+    root,
+    setUp(html, template, css, list) {
+      for (const { code, text } of list) texts.set(code, text);
+      adding = parse(template).firstElementChild;
+      style(css + HOST);
+      if (!box.childElementCount) box.append(parse(html));
+      parts();
+    },
+    draw(html) {
+      const focused = root.activeElement;
+      const next = parse(html);
+      const open = next.querySelector(".drawer");
+      if (open && !pops) (open as HTMLElement).hidden = !wanted;
+      const scroll = $(".d-body")?.scrollTop;
+      children(box, next, focused);
+      parts();
+      const body = $(".d-body");
+      if (body && scroll) body.scrollTop = scroll;
+      // The focused thing went: stay in the drawer.
+      if (focused && !focused.isConnected) $<HTMLElement>(".d-head h2")?.focus({ preventScroll: true });
+    },
+    count(units) {
+      const element = $("[data-count]");
+      if (element && element.textContent !== String(units)) element.textContent = String(units);
+    },
+    paint(screen, said, names) {
+      drawer.count(screen.units);
+      const list = $(".lines");
+      for (const [id, quantity, aliases, , total] of screen.lines) {
+        const line = row(id, aliases);
+        if (!line) continue;
+        if (quantity === 0 && line.contains(root.activeElement)) {
+          const rows = [...box.querySelectorAll<HTMLElement>(".line:not(.leaving)")];
+          const other = rows[rows.indexOf(line) + 1] ?? rows[rows.indexOf(line) - 1];
+          (other?.querySelector("h3") ?? $<HTMLElement>(".d-head h2"))?.focus();
+        }
+        line.classList.toggle("leaving", quantity === 0);
+        set(line.querySelector('[data-amount="line"]'), total);
+        const input = line.querySelector<HTMLInputElement>('input[name="quantity"]');
+        if (input && quantity && !(input === root.activeElement && input.dataset["typed"])) input.value = String(quantity);
+        line.querySelector('[data-step="-1"]')?.toggleAttribute("aria-disabled", quantity <= 1);
+      }
+      for (const old of box.querySelectorAll<HTMLElement>("[data-adding]")) {
+        if (!screen.adding.some(([id]) => id === old.dataset["line"])) old.remove();
+      }
+      for (const [id, , sku, variant, quantity] of screen.adding) {
+        let line = $<HTMLElement>(`[data-adding][data-line="${CSS.escape(id)}"]`);
+        if (!line && adding && list) {
+          line = adding.cloneNode(true) as HTMLElement;
+          line.dataset["line"] = id;
+          const named = names.get(sku ?? variant ?? "");
+          const title = line.querySelector("[data-title]");
+          if (title) title.textContent = named?.title ?? "";
+          const src = safe(named?.image);
+          if (src) {
+            const picture = document.createElement("img");
+            picture.className = "pic";
+            picture.alt = "";
+            picture.src = src;
+            line.querySelector(".pic")?.replaceWith(picture);
+          }
+          list.append(line);
+        }
+        const count = line?.querySelector("[data-qty]");
+        if (count) count.textContent = String(quantity);
+      }
+      const empty = $<HTMLElement>("[data-empty]");
+      if (empty) empty.hidden = screen.units > 0;
+      screen.sums.forEach((amount, i) => {
+        const name = SUMS[i]!;
+        const cells = box.querySelectorAll(`[data-amount="${name}"]`);
+        if (name === "discount") {
+          // Named rows are the server's; one total cannot be split between them.
+          if (cells.length === 1 && amount !== null) set(cells[0]!, amount && `−${amount}`);
+          return;
+        }
+        if (name === "shipping" && typeof amount !== "string") return;
+        const free = name === "shipping" && /^\D*0([.,]0+)?\D*$/.test(amount as string);
+        cells.forEach((cell) => set(cell, free ? (texts.get("free") ?? amount) : amount));
+      });
+      set($('[data-amount="recap"]'), screen.sums[box.querySelector('[data-amount="due"]') ? 5 : 4]!);
+      say(said);
+    },
+    note(code, message) {
+      say([["cart", "", code, message ?? null]]);
+    },
+    open() {
+      wanted = true;
+      const p = panel();
+      if (!p) return;
+      if (!pops) p.hidden = false;
+      else if (!p.matches(":popover-open")) p.showPopover();
+      $<HTMLElement>(".d-head h2")?.focus({ preventScroll: true });
+    },
+    close() {
+      wanted = false;
+      const p = panel();
+      if (!p) return;
+      if (!pops) p.hidden = true;
+      else if (p.matches(":popover-open")) p.hidePopover();
+      $<HTMLElement>("[data-basket]")?.focus({ preventScroll: true });
+    },
+  };
+
+  // The basket button and Close work by `popovertarget`; focus follows them.
+  box.addEventListener(
+    "toggle",
+    (event) => {
+      const p = event.target as HTMLElement;
+      if (!p.classList.contains("drawer")) return;
+      wanted = p.matches(":popover-open");
+      if (wanted) $<HTMLElement>(".d-head h2")?.focus({ preventScroll: true });
+      else if (!root.activeElement || p.contains(root.activeElement)) $<HTMLElement>("[data-basket]")?.focus({ preventScroll: true });
+    },
+    true,
+  );
+  box.addEventListener("click", (event) => {
+    if (pops) return;
+    const button = (event.target as Element).closest("[popovertarget]");
+    if (button) wanted && button.closest(".drawer") ? drawer.close() : drawer.open();
+  });
+  box.addEventListener("input", (event) => {
+    (event.target as HTMLElement).dataset["typed"] = "1";
+  });
+  return drawer;
+}

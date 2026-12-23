@@ -1,0 +1,431 @@
+/**
+ * The drop-in cart (contract section 17). The server draws it, the engine's machine decides what
+ * is sent and shown, and this carries it out. While there is no engine, changes go one by one to
+ * the server and its drawer is shown.
+ *
+ * ```ts
+ * import { createCart } from "@bloodshop/sdk/cart";
+ * const shop = createCart({ url: "https://shop.example", key: "pk_…" });
+ * await shop.cart.add({ sku: "SKU" });
+ * ```
+ */
+import { type Effect, type Frame, type Step, load } from "./engine.ts";
+import { express } from "./express.ts";
+import { asker, random, saved, split } from "./net.ts";
+import { type Job, simple } from "./simple.ts";
+import { type Drawer, type Named, drawerIn } from "./view.ts";
+
+export interface CartOptions {
+  url: string;
+  key: string;
+  market?: string;
+  locale?: string;
+}
+
+export interface Item {
+  sku?: string;
+  variant?: string;
+  quantity?: number;
+  configuration?: unknown;
+  reference?: string;
+  /** Shown while the server answers; never sent. */
+  title?: string | undefined;
+  image?: string | undefined;
+}
+
+export type Event = "change" | "added" | "refused" | "checkout" | "paid";
+
+export function createCart(options: CartOptions) {
+  const api = options.url.replace(/\/+$/, "");
+  const kept = saved(options.key);
+  const session = saved(options.key, () => sessionStorage);
+  const locale = options.locale ?? document.documentElement.lang;
+  const ask = asker(api, options.key, kept, locale);
+
+  // What `carts.create` carries: where the shopper is and where they came from.
+  const query = new URLSearchParams(location.search);
+  const came = JSON.parse(kept.get("campaign") ?? "{}") as { link_code?: string; attribution?: Record<string, string> };
+  const discount = query.get("discount");
+  if (discount) came.link_code = discount;
+  for (const [name, value] of query) if (name.startsWith("utm_")) (came.attribution ??= {})[name] = value;
+  if (discount || came.attribution) kept.set("campaign", JSON.stringify(came));
+  const create = (lines: unknown[]) => ({ market: options.market, locale: locale || undefined, ...came, lines });
+
+  const listeners = new Map<Event, Set<(detail: any) => void>>();
+  const emit = (event: Event, detail: unknown) => listeners.get(event)?.forEach((fn) => fn(detail));
+
+  const host = document.querySelector("shop-cart") ?? document.body.appendChild(document.createElement("shop-cart"));
+  const drawer: Drawer = drawerIn(host);
+  if (!host.querySelector('[slot="express"]')) {
+    // Wallet buttons live in the page: an empty box until something fills it.
+    const slot = document.createElement("div");
+    slot.slot = "express";
+    slot.style.cssText = "display:block;flex:1;min-height:48px";
+    host.append(slot);
+  }
+
+  let cart: any = null;
+  let id = kept.get("id");
+  let step: Step | null = null;
+  let loading: Promise<void> | undefined;
+  let primed = false;
+  let engine: { url: string; hash: string } | undefined;
+  let last: Frame | null = null;
+  const names = new Map<string, Named>();
+  const added: string[] = [];
+
+  const changed = () => {
+    emit("change", cart);
+  };
+  const tell = () => {
+    // Other tabs read again.
+    kept.set("changed", random());
+  };
+  const holds = (next: any) => {
+    if (!next) return;
+    if (cart && next.id === cart.id && next.version < cart.version) return;
+    cart = next;
+    id = next.id;
+  };
+  const show = (body: any) => {
+    const reply = split(body);
+    const stale = reply.cart && cart && reply.cart.id === cart.id && reply.cart.version < cart.version;
+    holds(reply.cart);
+    if (reply.drawer && !stale) drawer.draw(reply.drawer);
+    return reply;
+  };
+  const count = () => {
+    const units = (cart?.lines ?? []).reduce((n: number, l: any) => n + l.quantity, 0);
+    drawer.count(units + plain.pending());
+  };
+  const keepToken = (body: any) => {
+    if (typeof body?.token !== "string") return;
+    const made = (body.cart ?? body).id;
+    kept.set("id", made);
+    kept.set("token", body.token);
+  };
+
+  const plain = simple({
+    ask,
+    cart: () => cart,
+    id: () => id,
+    create,
+    took(body, job) {
+      keepToken(body);
+      show(body);
+      count();
+      changed();
+      if (job.kind !== "read") tell();
+      if (job.kind === "add") emit("added", job.line);
+    },
+    refused(problem, job) {
+      if (problem.status === 404 && job.kind === "read") forget();
+      drawer.note("check_basket", problem.detail);
+      count();
+      emit("refused", problem);
+    },
+    waiting: () => drawer.note(navigator.onLine ? "sending" : "offline"),
+    drained: () => void prime(),
+  });
+
+  function forget() {
+    cart = null;
+    id = null;
+    for (const name of ["id", "token"]) kept.set(name, null);
+    drawer.count(0);
+  }
+
+  /** Hands over to the machine, once nothing of the plain way is left. */
+  function prime() {
+    if (!step || primed || !plain.idle()) return;
+    const reloaded = Number(session.get("reloaded") ?? 0);
+    step(["new", random(), id, reloaded]);
+    primed = true;
+    run(["tick", Date.now()]);
+    if (!navigator.onLine) run(["online", false]);
+  }
+
+  function run(event: unknown[]) {
+    if (!step) return;
+    const frame = step(event);
+    if (!frame) return;
+    last = frame;
+    for (const effect of frame.effects) carry(effect);
+    paint();
+    if (frame.saved && checkout) void leave();
+  }
+
+  function paint() {
+    // Before the first read the machine knows of no cart: the server's drawer stands.
+    if (!last || (id && !cart)) return;
+    drawer.paint(last.screen, last.said, names);
+  }
+
+  function carry([kind, a, b, c, d, e]: Effect) {
+    if (kind === "send") void send(a, b, c, d, e);
+    else if (kind === "save") {
+      id = a;
+      kept.set("id", a);
+      kept.set("token", b);
+    } else if (kind === "forget") forget();
+    else if (kind === "signout") kept.set("customer", null);
+    else if (kind === "pay") emit("checkout", { order: a, order_token: b });
+    else if (kind === "order") {
+      drawer.note("order_placed");
+      emit("paid", { order_id: a, order_token: b });
+    } else if (kind === "reload") {
+      session.set("reloaded", String(a));
+      location.reload();
+    } else if (kind === "hosted") hosted();
+    else if (kind === "readable") session.set("reloaded", null);
+  }
+
+  async function send(ticket: number, key: string | null, method: string, path: string, body: string) {
+    if (body && method === "POST" && path.startsWith("/v1/carts?")) {
+      const { lines, ...rest } = JSON.parse(body);
+      body = JSON.stringify({ ...create(lines), ...rest });
+    }
+    const answer = await ask(method, path, body || undefined, key);
+    let reply: [string, unknown] = ["unreached", null];
+    let drawn: string | undefined;
+    if (answer.status >= 200 && answer.status < 300) {
+      const parts = split(answer.body);
+      drawn = parts.drawer;
+      const route = path.split("?")[0]!;
+      const name = route.endsWith("/checkout") ? "ordered" : route.endsWith("/reopen") ? "reopened" : method === "POST" && route === "/v1/carts" ? "created" : "cart";
+      reply = answer.body ? [name, parts.rest] : ["unreadable", null];
+      if (answer.body) {
+        holds(parts.cart);
+        if (method !== "GET") tell();
+      }
+    } else if (answer.status >= 400) reply = answer.body ? ["refused", answer.body] : ["unreached", null];
+    const adds = last?.screen.adding.length ?? 0;
+    // The machine first, so what is painted over the new drawer is up to date.
+    const frame = step!(["reply", ticket, ...reply]);
+    if (!frame) return;
+    last = frame;
+    if (drawn) drawer.draw(drawn);
+    for (const effect of frame.effects) carry(effect);
+    paint();
+    if (reply[0] === "refused") emit("refused", reply[1]);
+    else if (frame.screen.adding.length < adds) added.splice(0).forEach((line) => emit("added", line));
+    if (reply[0] !== "unreached") changed();
+    if (frame.saved && checkout) void leave();
+  }
+
+  /** The way to the hosted checkout, once all is saved. */
+  let checkout = false;
+  async function leave() {
+    checkout = false;
+    const reply = await ask("POST", `/v1/carts/${id}/checkout_link`, JSON.stringify({ return_url: location.href.split("#")[0] }), random());
+    if (reply.status < 300 && typeof reply.body?.url === "string" && /^https?:/.test(reply.body.url)) location.assign(reply.body.url);
+    else drawer.note("check_basket", reply.body?.detail);
+  }
+  function toCheckout() {
+    emit("checkout", cart);
+    checkout = true;
+    if (step && primed ? last?.saved : plain.idle()) void leave();
+    else drawer.note(navigator.onLine ? "sending" : "offline");
+  }
+  const hosted = () => {
+    drawer.note("hosted");
+    const note = drawer.root.querySelector(".said");
+    const link = document.createElement("a");
+    link.href = "#checkout";
+    link.dataset["checkout"] = "";
+    link.textContent = note?.textContent ?? "";
+    note?.replaceChildren(link);
+  };
+
+  /** One change, the machine's way when it can, else one by one. */
+  function press(event: unknown[], job: Job) {
+    void start();
+    if (step && primed) {
+      run(["tick", Date.now()]);
+      run(event);
+    } else {
+      plain.push(job);
+      count();
+    }
+  }
+
+  function add(item: Item) {
+    const quantity = item.quantity ?? 1;
+    const answers = item.configuration === undefined ? undefined : item.configuration;
+    const line = { sku: item.sku, variant: item.variant, quantity, reference: item.reference };
+    names.set(item.sku ?? item.variant ?? "", { title: item.title, image: item.image });
+    added.push(JSON.parse(JSON.stringify(line)));
+    press(["add", { ...line, answers: answers === undefined ? undefined : JSON.stringify(answers) }], {
+      kind: "add",
+      line: { ...line, answers },
+      units: quantity,
+    });
+  }
+
+  const quantity = (line: string, value: number) => press(["qty", line, value], { kind: "qty", line, quantity: value });
+  const remove = (line: string) => press(["remove", line], { kind: "remove", line });
+
+  drawer.root.addEventListener("click", (event) => {
+    const target = event.target as Element;
+    if (target.closest("[data-checkout]")) {
+      event.preventDefault();
+      return toCheckout();
+    }
+    const button = target.closest<HTMLButtonElement>("button[data-step]");
+    if (!button) return;
+    const row = button.closest<HTMLElement>("[data-line]")!;
+    const input = row.querySelector<HTMLInputElement>('input[name="quantity"]')!;
+    const next = Number(input.value) + Number(button.dataset["step"]);
+    if (!(next >= 1)) return;
+    delete input.dataset["typed"];
+    input.value = String(next);
+    quantity(row.dataset["line"]!, next);
+  });
+
+  const typed = (input: HTMLInputElement) => {
+    if (!input.dataset["typed"]) return;
+    delete input.dataset["typed"];
+    const line = input.closest<HTMLElement>("[data-line]")!.dataset["line"]!;
+    const value = input.value.trim();
+    if (step && primed) press(["typed", line, value], { kind: "read" });
+    else if (/^[1-9]\d{0,3}$/.test(value)) quantity(line, Number(value));
+    else input.value = input.getAttribute("value") ?? "";
+  };
+  drawer.root.addEventListener("focusout", (event) => {
+    const input = event.target as HTMLInputElement;
+    if (input.name === "quantity") typed(input);
+  });
+
+  drawer.root.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.target as HTMLFormElement;
+    const button = (event as SubmitEvent).submitter as HTMLButtonElement | null;
+    const row = form.closest<HTMLElement>("[data-line]");
+    if (row) {
+      if (button?.value === "remove") return remove(row.dataset["line"]!);
+      return typed(form.querySelector('input[name="quantity"]')!);
+    }
+    if (button?.name === "use_credit") {
+      const on = button.value === "true";
+      return press(["field", "use_credit", on], { kind: "credit", on });
+    }
+    if (button?.name === "remove_code") return press(["field", "remove_code", button.value], { kind: "code", remove: button.value });
+    const code = form.querySelector<HTMLInputElement>('input[name="discount_codes"]')?.value.trim();
+    if (code) press(["field", "add_code", code], { kind: "code", add: code });
+  });
+
+  /** Fetches the drawer and the engine: when the page is idle, or at the first press. */
+  function start(): Promise<void> {
+    return (loading ??= (async () => {
+      const where = `?${new URLSearchParams({ ...(options.market && { market: options.market }), ...(locale && { locale }) })}`;
+      const shell = ask("GET", `/v1/cart_drawer${where}`).then((reply) => {
+        const body = reply.body;
+        if (reply.status !== 200 || !body) return;
+        drawer.setUp(body.drawer, body.adding, body.css, body.texts);
+        count();
+      });
+      const store = ask("GET", `/v1/store${locale ? `?locale=${encodeURIComponent(locale)}` : ""}`);
+      await shell;
+      if (id && !cart) plain.push({ kind: "read" });
+      engine = (await store).body?.engine?.cart;
+      if (engine) {
+        try {
+          step = await load(new URL(engine.url, api + "/").href, engine.hash);
+          prime();
+        } catch {
+          // The server's drawer does all of it, one reply at a time.
+        }
+      }
+    })());
+  }
+
+  addEventListener("online", () => run(["online", true]));
+  addEventListener("offline", () => run(["online", false]));
+  setInterval(() => {
+    if (step && primed && last && !last.saved) run(["tick", Date.now()]);
+  }, 1000);
+  const again = () => {
+    const now = kept.get("id");
+    if (step && primed) {
+      if (now !== id) {
+        id = now;
+        cart = null;
+        run(["switch", now]);
+      } else run(["refresh"]);
+    } else if (loading) {
+      id = now;
+      plain.push({ kind: "read" });
+    }
+  };
+  addEventListener("storage", (event) => {
+    if (event.key?.endsWith(".changed")) again();
+  });
+  addEventListener("pageshow", (event) => {
+    if (event.persisted) again();
+  });
+
+  const buy = express(ask, kept, create, (order) => emit("paid", order));
+  void buy.settle();
+
+  if ("requestIdleCallback" in window) requestIdleCallback(() => void start(), { timeout: 3000 });
+  else setTimeout(() => void start(), 200);
+
+  return {
+    cart: {
+      add(item: Item) {
+        add(item);
+      },
+      async open() {
+        await start();
+        drawer.open();
+      },
+      close: () => drawer.close(),
+      /** The cart as the API gave it last. */
+      get state(): any {
+        return cart;
+      },
+      on(event: Event, fn: (detail: any) => void): () => void {
+        const set = listeners.get(event) ?? new Set();
+        listeners.set(event, set.add(fn));
+        return () => void set.delete(fn);
+      },
+    },
+    express: buy,
+    /** Loads what a press needs, ahead of it. */
+    ready: start,
+  };
+}
+
+export type Shop = ReturnType<typeof createCart>;
+
+/** `<script type="module" src="…/cart.js" data-key="pk_…">`: the tag alone is a cart. */
+export function boot(script: HTMLScriptElement | null = document.querySelector("script[data-key]")): Shop | undefined {
+  if (!script?.dataset["key"]) return;
+  const shop = createCart({
+    url: script.dataset["api"] ?? new URL(script.src, location.href).origin,
+    key: script.dataset["key"],
+    ...(script.dataset["market"] && { market: script.dataset["market"] }),
+    ...(script.dataset["locale"] && { locale: script.dataset["locale"] }),
+  });
+  document.addEventListener("click", (event) => {
+    const button = (event.target as Element).closest?.<HTMLElement>("[data-shop-add]");
+    if (!button || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    const d = button.dataset;
+    let configuration: unknown;
+    try {
+      configuration = d["shopConfiguration"] ? JSON.parse(d["shopConfiguration"]) : undefined;
+    } catch {
+      return;
+    }
+    shop.cart.add({
+      sku: d["shopAdd"]!,
+      quantity: Number(d["shopQuantity"]) || 1,
+      configuration,
+      title: d["shopTitle"],
+      image: d["shopImage"],
+    });
+    void shop.cart.open();
+  });
+  return ((window as any).shop = shop);
+}
