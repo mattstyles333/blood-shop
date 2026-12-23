@@ -5238,6 +5238,8 @@ export interface OpenOrder {
   payment_due_at: string | null;
   /** True when only "Change" may be offered. */
   express: boolean;
+  /** For the holder of the cart, who can pay it with this and nothing else (`orders.pay`). */
+  order_token: string | null;
 }
 
 /** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
@@ -6160,6 +6162,11 @@ export interface StaffPayment {
   currency: string;
   /** Arrived when the order no longer waited for it. */
   late: boolean;
+  /**
+   * A dispute (chargeback) on this payment as the provider has it: `needs_response`,
+   * `under_review`, `won` or `lost`. Nothing is written in the money records for it.
+   */
+  dispute: string | null;
 }
 
 /** One refund, failed ones included. */

@@ -116,7 +116,7 @@ function moneyView(staff: StaffOrder): Child {
       { head: 'State', cell: (e) => [state(e.status), e.note ? ` ${e.note}` : ''] },
       { head: 'Amount', cell: (e) => money(e.amount, e.currency), num: true },
     ], [
-      ...staff.payments.map((p) => ({ kind: `Payment (${words(p.provider).toLowerCase()})`, status: p.status, note: p.late ? 'arrived late' : '', amount: p.captured ?? p.amount, currency: p.currency })),
+      ...staff.payments.map((p) => ({ kind: `Payment (${words(p.provider).toLowerCase()})`, status: p.status, note: [p.late ? 'arrived late' : '', p.dispute ? `disputed: ${words(p.dispute).toLowerCase()}` : ''].filter(Boolean).join(', '), amount: p.captured ?? p.amount, currency: p.currency })),
       ...staff.refunds.map((r) => ({ kind: r.by_hand ? 'Refund sent by hand' : 'Refund', status: r.status, note: '', amount: -r.amount, currency: c })),
     ], 'No money has moved.'),
   ];
