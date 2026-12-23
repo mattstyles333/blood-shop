@@ -3,6 +3,10 @@ namespace engine.configure
 
 /// The value of a condition. `Unknown` means an answer it reads is still to come.
 ///
+/// `present` of a deferred form is unknown, so nothing is charged on a guess: a fee `when`
+/// `{"present":"rx"}` waits and the line needs confirmation, while `{"answered":"rx"}` charges it
+/// at once. [[deferred_reads]] names such places in a document.
+///
 /// | a       | not a   |
 /// |---------|---------|
 /// | True    | False   |
@@ -36,8 +40,8 @@ namespace engine.configure
 /// field that is compared is either required or says `"blank":"zero"`, and a form left out reads
 /// exactly as one sent empty.
 ///
-/// `Moot` is a part of a rule that does not apply: a comparison with nothing to compare, or
-/// `present` on a side that is not in the job. `not` keeps it, `all` and `any` leave such parts
+/// `Moot` is a part of a rule that does not apply: a comparison with nothing to compare, or, in a
+/// `require`, `present` on a side that is not in the job (elsewhere that is `False`). `not` keeps it, `all` and `any` leave such parts
 /// out, and are `Moot` when nothing else is left.
 ///
 /// Only `True` shows a step or option, includes an option at no cost or charges a fee. A rule
@@ -246,7 +250,11 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
             .None => .False,
         },
         .Present { step, field } => {
-            if reading != .Guard && holds(known.off_side, "$step.$field") { return .Moot }
+            // In a condition a field nobody is asked for is not there; a rule's `require` about it
+            // does not apply.
+            if holds(known.off_side, "$step.$field") {
+                return if reading == .Requirement { .Moot } else { .False }
+            }
             let .Some(answer) = known.answers.get_view(step) else { return .False }
             match answer {
                 .Absent => .False,
