@@ -71,12 +71,11 @@ pub service RuleApi {
     @http.get(path: "/admin/discounts/{key}")
     fn discounts_admin_get(key: str) -> RuleDiscount fails { http.Answered }
 
-    /// Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:
-    /// for one that needs a code, send `codes` here, or make it `disabled` until codes are made.
-    /// A discount that has had a code never applies by itself again: codes are switched off, never
-    /// removed, and a `PUT` that leaves codes out keeps them.
+    /// Creates or replaces a discount. Idempotent. An `active` one has codes or `automatic: true`,
+    /// never both: for one that needs a code, send `codes` here, or make it `disabled` until codes
+    /// are made. Codes are switched off, never removed, and a `PUT` that leaves them out keeps them.
     /// - `key`: its key.
-    /// Refuses: invalid_input, conflict.
+    /// Refuses: invalid_input, conflict, codes_or_automatic.
     @http.put(path: "/admin/discounts/{key}")
     fn discounts_put(key: str, input: RuleDiscountInput) -> RuleDiscount fails { http.Answered }
 
@@ -96,11 +95,11 @@ pub service RuleApi {
 
     /// Makes new codes, each usable once unless `usage_limit` says otherwise.
     /// - `key`: the discount's key.
-    /// Refuses: not_found, invalid_input.
+    /// Refuses: not_found, invalid_input, codes_or_automatic.
     @http.post(path: "/admin/discounts/{key}/codes")
     fn discount_codes_create(key: str, input: RuleCodeBatch) -> RuleCodesMade fails { http.Answered }
 
-    /// Switches one code off. It stays, so that the discount never starts applying by itself.
+    /// Switches one code off. It stays.
     /// - `key`: the discount's key.
     /// - `code`: the code.
     /// Refuses: not_found.
@@ -304,11 +303,20 @@ pub struct RuleDiscount {
     /// `active` or `disabled`.
     @kit.Shape(example: "active")
     pub status: str,
+    /// Applies by itself, with no code.
+    @kit.Shape(example: "false")
+    pub automatic: bool,
+    /// How many codes it has, switched off ones included.
+    @kit.Shape(example: "1")
+    pub code_count: i64,
 }
 
 /// The body of `PUT /v1/admin/discounts/{key}`.
 @derive(std.Json, kit.Shape)
 pub struct RuleDiscountInput {
+    /// Applies by itself, with no code. A discount with codes cannot.
+    @kit.Shape(example: "false")
+    pub automatic: bool = false,
     /// The only storefront it is for; left out for all.
     @kit.Shape(example: "main")
     pub storefront: Option<str> = .None,

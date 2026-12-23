@@ -1434,6 +1434,16 @@ export interface RuleDiscount {
    * @example "active"
    */
   status: string;
+  /**
+   * Applies by itself, with no code.
+   * @example false
+   */
+  automatic: boolean;
+  /**
+   * How many codes it has, switched off ones included.
+   * @example 1
+   */
+  code_count: number;
 }
 
 export interface RuleDiscountList {
@@ -1443,6 +1453,11 @@ export interface RuleDiscountList {
 
 /** The body of `PUT /v1/admin/discounts/{key}`. */
 export interface RuleDiscountInput {
+  /**
+   * Applies by itself, with no code. A discount with codes cannot.
+   * @example false
+   */
+  automatic?: boolean;
   /**
    * The only storefront it is for; left out for all.
    * @example "main"
@@ -1858,6 +1873,8 @@ export type ProblemCode =
   | "unknown_field"
   /** 422 Invalid input. Correct the listed fields and send again. */
   | "invalid_input"
+  /** 422 Codes or automatic. Give the discount codes or automatic: true, not both. */
+  | "codes_or_automatic"
   /** 429 Too many requests. Wait, then retry. */
   | "rate_limited"
   /** 503 Unavailable. Retry shortly. */

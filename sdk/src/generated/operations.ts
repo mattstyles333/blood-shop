@@ -227,15 +227,15 @@ export interface Shop {
      */
     admin_get(key: string, options?: CallOptions): Promise<RuleDiscount>;
     /**
-     * Creates or replaces a discount. Idempotent. **A discount with no code applies by itself**:
-     * for one that needs a code, send `codes` here, or make it `disabled` until codes are made.
-     * A discount that has had a code never applies by itself again: codes are switched off, never
-     * removed, and a `PUT` that leaves codes out keeps them.
+     * Creates or replaces a discount. Idempotent. An `active` one has codes or `automatic: true`,
+     * never both: for one that needs a code, send `codes` here, or make it `disabled` until codes
+     * are made. Codes are switched off, never removed, and a `PUT` that leaves them out keeps them.
      *
      * `PUT /v1/admin/discounts/{key}`. Needs the secret key.
      * @param key its key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `codes_or_automatic` (422 Codes or automatic). Give the discount codes or automatic: true, not both.
      */
     put(key: string, body: RuleDiscountInput, options?: CallOptions): Promise<RuleDiscount>;
     /**
@@ -343,10 +343,11 @@ export interface Shop {
      * @param key the discount's key.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `codes_or_automatic` (422 Codes or automatic). Give the discount codes or automatic: true, not both.
      */
     codes_create(key: string, body: RuleCodeBatch, options?: CallOptions): Promise<RuleCodesMade>;
     /**
-     * Switches one code off. It stays, so that the discount never starts applying by itself.
+     * Switches one code off. It stays.
      *
      * `DELETE /v1/admin/discounts/{key}/codes/{code}`. Needs the secret key.
      * @param key the discount's key.
