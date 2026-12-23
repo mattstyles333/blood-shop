@@ -1,0 +1,240 @@
+/// The pricing facts, paying, and the replies that are not a cart.
+namespace cart.read
+
+pub fn pricing(v: std.json.Value) -> cart.types.Pricing fails { Bad } {
+    let destination: Option<engine.Destination> = .None
+    if opt(v, "destination") is .Some(d) {
+        destination = .Some(engine.Destination { country: text(d, "country")?, r#region: opt_text(d, "region")?, postcode: opt_text(d, "postcode")? })
+    }
+    let tax_rules: Vec<engine.TaxRule> = []
+    for i in 0u64..count(v, "tax_rules")? {
+        let r = item(v, "tax_rules", i)?
+        tax_rules.push(engine.TaxRule { country: text(r, "country")?, r#region: opt_text(r, "region")?, tax_class: text(r, "tax_class")?, rate_ppm: whole(r, "rate_ppm")? })
+    }
+    let lines: Vec<cart.types.PricingLine> = []
+    for i in 0u64..count(v, "lines")? {
+        let l = item(v, "lines", i)?
+        let ladder: Vec<cart.types.PricingTier> = []
+        for j in 0u64..count(l, "ladder")? {
+            let t = item(l, "ladder", j)?
+            ladder.push(cart.types.PricingTier { min_quantity: whole(t, "min_quantity")?, unit_amount: opt_whole(t, "unit_amount")? })
+        }
+        lines.push(cart.types.PricingLine {
+            id: text(l, "id")?, groups: texts(l, "groups")?, tax_class: text(l, "tax_class")?,
+            unit_amount: opt_whole(l, "unit_amount")?, line_charge: opt_whole(l, "line_charge")?,
+            quantity: whole(l, "quantity")?, weight_g: whole(l, "weight_g")?, ships: flag(l, "ships")?,
+            ladder: ladder,
+        })
+    }
+    let discounts: Vec<cart.types.PricingDiscount> = []
+    for i in 0u64..count(v, "discounts")? {
+        let d = item(v, "discounts", i)?
+        let kind: engine.DiscountKind = match text(d, "kind")? {
+            "percent" => .Percent,
+            "amount" => .Amount,
+            "free_shipping" => .FreeShipping,
+            "quantity_free" => .QuantityFree,
+            _ => fail Bad { at: "kind" },
+        }
+        discounts.push(cart.types.PricingDiscount {
+            id: text(d, "id")?, code: opt_text(d, "code")?, title: text(d, "title")?, kind: kind,
+            value: whole(d, "value")?, currency: opt_text(d, "currency")?,
+            applies_to: texts(d, "applies_to")?, min_subtotal: opt_whole(d, "min_subtotal")?,
+            min_quantity: opt_whole(d, "min_quantity")?, starts_at: opt_whole(d, "starts_at")?,
+            ends_at: opt_whole(d, "ends_at")?, combines: flag(d, "combines")?, usable: flag(d, "usable")?,
+        })
+    }
+    let delivery_rates: Vec<engine.DeliveryRate> = []
+    for i in 0u64..count(v, "delivery_rates")? {
+        let r = item(v, "delivery_rates", i)?
+        delivery_rates.push(engine.DeliveryRate {
+            code: text(r, "code")?, currency: text(r, "currency")?, amount: opt_whole(r, "amount")?,
+            free_from: opt_whole(r, "free_from")?, min_weight_g: opt_whole(r, "min_weight_g")?,
+            max_weight_g: opt_whole(r, "max_weight_g")?,
+        })
+    }
+    cart.types.Pricing {
+        tax_inclusive: flag(v, "tax_inclusive")?, tax_exempt: flag(v, "tax_exempt")?,
+        country: text(v, "country")?, destination: move destination, tax_rules: tax_rules,
+        delivery_tax_class: text(v, "delivery_tax_class")?, lines: lines, discounts: discounts,
+        codes: texts(v, "codes")?, now: whole(v, "now")?, delivery_rates: delivery_rates,
+        selected_rate: opt_text(v, "selected_rate")?,
+    }
+}
+
+fn code(word: str) -> cart.types.PaymentCode fails { Bad } {
+    match word {
+        "apple_pay" => .ApplePay,
+        "google_pay" => .GooglePay,
+        "revolut_pay" => .RevolutPay,
+        "link" => .Link,
+        "card" => .Card,
+        "page" => .Page,
+        "invoice" => .Invoice,
+        "none" => .NoPayment,
+        _ => fail Bad { at: "method" },
+    }
+}
+
+fn methods(v: std.json.Value) -> Vec<cart.types.PaymentMethod> fails { Bad } {
+    let out: Vec<cart.types.PaymentMethod> = []
+    for i in 0u64..count(v, "payment_methods")? {
+        let m = item(v, "payment_methods", i)?
+        let kind: cart.types.PaymentKind = match text(m, "kind")? {
+            "wallet" => .Wallet,
+            "button" => .Button,
+            "fields" => .Fields,
+            "page" => .Page,
+            "none" => .NoPayment,
+            _ => fail Bad { at: "kind" },
+        }
+        out.push(cart.types.PaymentMethod {
+            code: code(text(m, "code")?)?, provider: opt_text(m, "provider")?, kind: kind,
+            express: flag(m, "express")?, smallest: opt_money(m, "smallest")?,
+        })
+    }
+    out
+}
+
+fn setups(v: std.json.Value) -> Vec<cart.types.PaymentSetup> fails { Bad } {
+    let out: Vec<cart.types.PaymentSetup> = []
+    for i in 0u64..count(v, "payment_setup")? {
+        let s = item(v, "payment_setup", i)?
+        out.push(cart.types.PaymentSetup {
+            provider: text(s, "provider")?, mode: text(s, "mode")?,
+            public_key: opt_text(s, "public_key")?, script: opt_text(s, "script")?,
+        })
+    }
+    out
+}
+
+fn payment(v: std.json.Value) -> Option<cart.types.Payment> fails { Bad } {
+    let .Some(p) = opt(v, "payment") else { return .None }
+    let status: cart.types.PaymentStatus = match text(p, "status")? {
+        "created" => .Created,
+        "requires_action" => .RequiresAction,
+        "authorised" => .Authorised,
+        "paid" => .Paid,
+        "failed" => .Failed,
+        "cancelled" => .Cancelled,
+        _ => fail Bad { at: "status" },
+    }
+    let method: Option<cart.types.PaymentCode> = .None
+    if opt_text(p, "method")? is .Some(word) { method = .Some(code(word)?) }
+    let error_code: Option<cart.types.PaymentError> = .None
+    if opt_text(p, "error_code")? is .Some(word) {
+        let known: cart.types.PaymentError = match word {
+            "declined" => .Declined,
+            "insufficient_funds" => .InsufficientFunds,
+            "authentication_failed" => .AuthenticationFailed,
+            "card_expired" => .CardExpired,
+            "cancelled_by_shopper" => .CancelledByShopper,
+            "timed_out" => .TimedOut,
+            "provider_error" => .ProviderError,
+            _ => fail Bad { at: "error_code" },
+        }
+        error_code = .Some(known)
+    }
+    let action: Option<cart.types.PaymentAction> = .None
+    if opt(p, "action") is .Some(a) {
+        let kind: cart.types.ActionKind = match text(a, "kind")? {
+            "none" => .NoAction,
+            "redirect" => .Redirect,
+            "poll" => .Poll,
+            "widget" => .Widget,
+            _ => fail Bad { at: "kind" },
+        }
+        action = .Some(cart.types.PaymentAction {
+            kind: kind, url: opt_text(a, "url")?, provider: opt_text(a, "provider")?,
+            mode: opt_text(a, "mode")?, public_key: opt_text(a, "public_key")?, token: opt_text(a, "token")?,
+        })
+    }
+    .Some(cart.types.Payment { id: text(p, "id")?, status: status, method: move method, error_code: move error_code, action: move action })
+}
+
+/// `carts.checkout`. Of the order only what is always there is read: the machine needs its id,
+/// and the page that shows it is loaded by itself.
+pub fn order_reply(v: std.json.Value) -> cart.types.OrderReply fails { Bad } {
+    let o = need(v, "order")?
+    let status: cart.types.OrderStatus = match text(o, "status")? {
+        "pending_payment" => .PendingPayment,
+        "awaiting_confirmation" => .AwaitingConfirmation,
+        "confirmed" => .Confirmed,
+        "completed" => .Completed,
+        "cancelled" => .Cancelled,
+        _ => fail Bad { at: "status" },
+    }
+    let paid: cart.types.OrderPaymentStatus = match text(o, "payment_status")? {
+        "unpaid" => .Unpaid,
+        "paid" => .Paid,
+        "on_account" => .OnAccount,
+        "part_refunded" => .PartRefunded,
+        "refunded" => .Refunded,
+        _ => fail Bad { at: "payment_status" },
+    }
+    let sent: cart.types.FulfilmentStatus = match text(o, "fulfilment_status")? {
+        "unfulfilled" => .Unfulfilled,
+        "in_progress" => .InProgress,
+        "part_shipped" => .PartShipped,
+        "shipped" => .Shipped,
+        "delivered" => .Delivered,
+        "returned" => .Returned,
+        _ => fail Bad { at: "fulfilment_status" },
+    }
+    cart.types.OrderReply {
+        order: cart.types.Order {
+            id: text(o, "id")?, number: opt_text(o, "number")?, status: status,
+            payment_status: paid, fulfilment_status: sent, being_checked: flag(o, "being_checked")?,
+            created_at: text(o, "created_at")?, market: text(o, "market")?,
+            currency: text(o, "currency")?, locale: text(o, "locale")?, email: text(o, "email")?,
+            totals: totals(o)?, tax_included: flag(o, "tax_included")?,
+            prices_hidden: flag(o, "prices_hidden")?, tax_estimated: flag(o, "tax_estimated")?,
+            tax_exempt: flag(o, "tax_exempt")?, total_is_partial: flag(o, "total_is_partial")?,
+            duties_unpaid: flag(o, "duties_unpaid")?,
+        },
+        order_token: text(v, "order_token")?,
+        payment: payment(v)?,
+    }
+}
+
+/// `carts.reopen`, as the machine takes it: what was found, and the cart when it is open again.
+pub fn reopened(v: std.json.Value) -> (cart.types.ReopenStatus, Option<cart.types.Cart>) fails { Bad } {
+    let status: cart.types.ReopenStatus = match text(v, "status")? {
+        "open" => .Open,
+        "paid" => .Paid,
+        "pending" => .Pending,
+        _ => fail Bad { at: "status" },
+    }
+    let found: Option<cart.types.Cart> = .None
+    if opt(v, "cart") is .Some(c) { found = .Some(cart(c)?) }
+    (status, move found)
+}
+
+/// A refusal, `application/problem+json`.
+pub fn problem(v: std.json.Value) -> cart.types.Problem fails { Bad } {
+    let status: i64 = whole(v, "status")?
+    if status < 0 || status > 65535 { fail Bad { at: "status" } }
+    let fields: Vec<engine.ProblemField> = []
+    for i in 0u64..count(v, "fields")? {
+        let f = item(v, "fields", i)?
+        fields.push(engine.ProblemField { path: text(f, "path")?, code: text(f, "code")?, message: text(f, "message")? })
+    }
+    let price: Option<cart.types.PriceChange> = .None
+    if opt(v, "price") is .Some(p) {
+        let lines: Vec<cart.types.LinePriceChange> = []
+        for i in 0u64..count(p, "lines")? {
+            let l = item(p, "lines", i)?
+            lines.push(cart.types.LinePriceChange { line_id: text(l, "line_id")?, was: opt_money(l, "was")?, now: opt_money(l, "now")? })
+        }
+        price = .Some(cart.types.PriceChange {
+            expected_total: opt_money(p, "expected_total")?, expected_due: opt_money(p, "expected_due")?,
+            totals: totals(p)?, currency: text(p, "currency")?, lines: lines,
+        })
+    }
+    let request_id: str = match opt_text(v, "request_id")? { .Some(s) => s, .None => "" }
+    cart.types.Problem {
+        status: status.to_u16(), code: text(v, "code")?, title: text(v, "title")?,
+        detail: text(v, "detail")?, fix: text(v, "fix")?, fields: fields, request_id: request_id,
+        price: move price,
+    }
+}

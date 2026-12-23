@@ -1,0 +1,320 @@
+/// The hand-written readers against the derived ones: random values written by the server's own
+/// writer, read by both, equal. Every member the writer emits must also have been filled once, so a
+/// field added to `cart.types` cannot stay empty here and so go unread.
+namespace cart.read
+
+struct Dice {
+    state: u64,
+}
+
+fn roll(mut d: Dice, below: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    (d.state >> 33u64) % below
+}
+
+fn some(mut d: Dice) -> bool { roll(mut d, 4u64) != 0u64 }
+
+fn yes(mut d: Dice) -> bool { roll(mut d, 2u64) == 0u64 }
+
+fn word(mut d: Dice) -> str {
+    let words: [str; 6] = ["", "a", "Ärmel \"q\" <b> & é", "line\nbreak \\ slash", "x-1", "日本 🎁"]
+    words[roll(mut d, 6u64)].clone()
+}
+
+fn num(mut d: Dice) -> i64 {
+    let n: i64 = roll(mut d, 2000000u64).to_i64()
+    if roll(mut d, 8u64) == 0u64 { 0 - n } else { n }
+}
+
+fn many(mut d: Dice) -> u64 { roll(mut d, 3u64) }
+
+fn otext(mut d: Dice) -> Option<str> { if some(mut d) { .Some(word(mut d)) } else { .None } }
+
+fn onum(mut d: Dice) -> Option<i64> { if some(mut d) { .Some(num(mut d)) } else { .None } }
+
+fn a_money(mut d: Dice) -> cart.types.Money {
+    cart.types.Money { amount: num(mut d), currency: word(mut d), display: word(mut d) }
+}
+
+fn omoney(mut d: Dice) -> Option<cart.types.Money> { if some(mut d) { .Some(a_money(mut d)) } else { .None } }
+
+fn words_of(mut d: Dice) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0u64..many(mut d) { out.push(word(mut d)) }
+    out
+}
+
+fn a_lead(mut d: Dice) -> Option<engine.LeadDays> {
+    if !some(mut d) { return .None }
+    .Some(engine.LeadDays { min: roll(mut d, 40u64).to_u32(), max: roll(mut d, 90u64).to_u32() })
+}
+
+fn a_next(mut d: Dice) -> engine.Next {
+    engine.Next { code: word(mut d), message: word(mut d), field: otext(mut d), line_id: otext(mut d), operation: word(mut d) }
+}
+
+fn nexts_of(mut d: Dice) -> Vec<engine.Next> {
+    let out: Vec<engine.Next> = []
+    for _ in 0u64..many(mut d) { out.push(a_next(mut d)) }
+    out
+}
+
+fn an_address(mut d: Dice) -> Option<cart.types.Address> {
+    if !some(mut d) { return .None }
+    .Some(cart.types.Address {
+        first_name: word(mut d), last_name: word(mut d), company: otext(mut d), line1: word(mut d),
+        line2: otext(mut d), city: word(mut d), r#region: otext(mut d), postcode: otext(mut d),
+        country: word(mut d), phone: otext(mut d),
+    })
+}
+
+fn a_line(mut d: Dice) -> cart.types.Line {
+    let product: Option<cart.types.ProductRef> = .None
+    if some(mut d) { product = .Some(cart.types.ProductRef { handle: word(mut d), title: word(mut d) }) }
+    let options: Vec<cart.types.LineOption> = []
+    for _ in 0u64..many(mut d) { options.push(cart.types.LineOption { label: word(mut d), value: word(mut d) }) }
+    let image: Option<cart.types.Media> = .None
+    if some(mut d) {
+        let kinds: [cart.types.MediaKind; 3] = [.Image, .Video, .Model]
+        image = .Some(cart.types.Media { url: word(mut d), alt: word(mut d), width: onum(mut d), height: onum(mut d), kind: kinds[roll(mut d, 3u64)], role: otext(mut d) })
+    }
+    let was: Option<cart.types.Was> = .None
+    if some(mut d) { was = .Some(cart.types.Was { unit: omoney(mut d), subtotal: omoney(mut d) }) }
+    let configuration: Option<cart.types.Configuration> = .None
+    if some(mut d) {
+        let statuses: [engine.ConfigurationStatus; 5] = [.Priced, .OnRequest, .NeedsConfirmation, .Unavailable, .SignIn]
+        let charges: [engine.Charge; 3] = [.Line, .Unit, .Side]
+        let summary: Vec<engine.SummaryRow> = []
+        for _ in 0u64..many(mut d) { summary.push(engine.SummaryRow { step: word(mut d), label: word(mut d), value: otext(mut d), private: yes(mut d), deferred: yes(mut d) }) }
+        let price_lines: Vec<cart.types.PriceLine> = []
+        for _ in 0u64..many(mut d) { price_lines.push(cart.types.PriceLine { id: word(mut d), label: word(mut d), charge: charges[roll(mut d, 3u64)], amount: omoney(mut d), included: yes(mut d) }) }
+        configuration = .Some(cart.types.Configuration {
+            complete: yes(mut d), valid: yes(mut d), status: statuses[roll(mut d, 5u64)],
+            visible_steps: words_of(mut d), problems: nexts_of(mut d), summary: summary,
+            price_lines: price_lines, unit: omoney(mut d), line_charge: omoney(mut d),
+            line_total: omoney(mut d), lead_days: a_lead(mut d),
+        })
+    }
+    let availability: Option<cart.types.Availability> = .None
+    if some(mut d) {
+        let had: [cart.types.AvailabilityStatus; 6] = [.InStock, .LowStock, .MadeToOrder, .Backorder, .OutOfStock, .Unavailable]
+        availability = .Some(cart.types.Availability { status: had[roll(mut d, 6u64)], quantity: onum(mut d), lead_days: a_lead(mut d) })
+    }
+    cart.types.Line {
+        id: word(mut d), sku: otext(mut d), variant: otext(mut d), product: move product,
+        title: word(mut d), variant_title: otext(mut d), options: options, image: move image,
+        quantity: num(mut d), unit: omoney(mut d), total: omoney(mut d), subtotal: omoney(mut d),
+        discount: omoney(mut d), compare_at: omoney(mut d), was: move was,
+        configuration: move configuration, availability: move availability, reference: otext(mut d),
+        max_quantity: onum(mut d), url: otext(mut d), problems: nexts_of(mut d),
+        shipped: onum(mut d), returned: onum(mut d),
+    }
+}
+
+fn some_totals(mut d: Dice) -> cart.types.Totals {
+    cart.types.Totals { subtotal: omoney(mut d), discount: omoney(mut d), shipping: omoney(mut d), tax: omoney(mut d), total: omoney(mut d), due: omoney(mut d) }
+}
+
+fn a_discount(mut d: Dice) -> cart.types.Discount {
+    let sources: [cart.types.DiscountSource; 3] = [.Typed, .Link, .Automatic]
+    let reasons: [cart.types.DiscountReason; 10] = [.NotFound, .NotActive, .UsedUp, .WrongCurrency, .NoMatchingLines, .BelowMinimum, .NotCombinable, .WouldCostMore, .NoSaving, .EmailNeeded]
+    let reason: Option<cart.types.DiscountReason> = .None
+    if some(mut d) { reason = .Some(reasons[roll(mut d, 10u64)]) }
+    let kept: Option<cart.types.Kept> = .None
+    if some(mut d) { kept = .Some(cart.types.Kept { code: otext(mut d), title: word(mut d), more: omoney(mut d) }) }
+    cart.types.Discount {
+        code: otext(mut d), title: word(mut d), source: sources[roll(mut d, 3u64)], applied: yes(mut d),
+        amount: omoney(mut d), line_ids: words_of(mut d), reason: move reason,
+        min_subtotal: omoney(mut d), missing: omoney(mut d), kept: move kept,
+    }
+}
+
+fn a_code(mut d: Dice) -> cart.types.PaymentCode {
+    let codes: [cart.types.PaymentCode; 8] = [.ApplePay, .GooglePay, .RevolutPay, .Link, .Card, .Page, .Invoice, .NoPayment]
+    codes[roll(mut d, 8u64)]
+}
+
+fn a_pricing(mut d: Dice) -> cart.types.Pricing {
+    let kinds: [engine.DiscountKind; 4] = [.Percent, .Amount, .FreeShipping, .QuantityFree]
+    let destination: Option<engine.Destination> = .None
+    if some(mut d) { destination = .Some(engine.Destination { country: word(mut d), r#region: otext(mut d), postcode: otext(mut d) }) }
+    let tax_rules: Vec<engine.TaxRule> = []
+    for _ in 0u64..many(mut d) { tax_rules.push(engine.TaxRule { country: word(mut d), r#region: otext(mut d), tax_class: word(mut d), rate_ppm: num(mut d) }) }
+    let lines: Vec<cart.types.PricingLine> = []
+    for _ in 0u64..many(mut d) {
+        let ladder: Vec<cart.types.PricingTier> = []
+        for _ in 0u64..many(mut d) { ladder.push(cart.types.PricingTier { min_quantity: num(mut d), unit_amount: onum(mut d) }) }
+        lines.push(cart.types.PricingLine { id: word(mut d), groups: words_of(mut d), tax_class: word(mut d), unit_amount: onum(mut d), line_charge: onum(mut d), quantity: num(mut d), weight_g: num(mut d), ships: yes(mut d), ladder: ladder })
+    }
+    let discounts: Vec<cart.types.PricingDiscount> = []
+    for _ in 0u64..many(mut d) {
+        discounts.push(cart.types.PricingDiscount {
+            id: word(mut d), code: otext(mut d), title: word(mut d), kind: kinds[roll(mut d, 4u64)],
+            value: num(mut d), currency: otext(mut d), applies_to: words_of(mut d),
+            min_subtotal: onum(mut d), min_quantity: onum(mut d), starts_at: onum(mut d),
+            ends_at: onum(mut d), combines: yes(mut d), usable: yes(mut d),
+        })
+    }
+    let delivery_rates: Vec<engine.DeliveryRate> = []
+    for _ in 0u64..many(mut d) { delivery_rates.push(engine.DeliveryRate { code: word(mut d), currency: word(mut d), amount: onum(mut d), free_from: onum(mut d), min_weight_g: onum(mut d), max_weight_g: onum(mut d) }) }
+    cart.types.Pricing {
+        tax_inclusive: yes(mut d), tax_exempt: yes(mut d), country: word(mut d),
+        destination: move destination, tax_rules: tax_rules, delivery_tax_class: word(mut d),
+        lines: lines, discounts: discounts, codes: words_of(mut d), now: num(mut d),
+        delivery_rates: delivery_rates, selected_rate: otext(mut d),
+    }
+}
+
+fn a_cart(mut d: Dice) -> cart.types.Cart {
+    let states: [cart.types.CartStatus; 4] = [.Open, .Quoted, .Completed, .Expired]
+    let customer: Option<cart.types.CustomerRef> = .None
+    if some(mut d) { customer = .Some(cart.types.CustomerRef { id: word(mut d) }) }
+    let company: Option<cart.types.Company> = .None
+    if some(mut d) {
+        let companies: [cart.types.CompanyStatus; 4] = [.Applied, .Approved, .Suspended, .Rejected]
+        let roles: [cart.types.CompanyRole; 3] = [.Admin, .Buyer, .Viewer]
+        company = .Some(cart.types.Company {
+            id: word(mut d), name: word(mut d), status: companies[roll(mut d, 4u64)], role: roles[roll(mut d, 3u64)],
+            currency: otext(mut d), terms_days: onum(mut d), order_limit: omoney(mut d),
+            credit_available: omoney(mut d), tax_exempt: yes(mut d),
+        })
+    }
+    let lines: Vec<cart.types.Line> = []
+    for _ in 0u64..many(mut d) { lines.push(a_line(mut d)) }
+    let taxes: Vec<cart.types.Tax> = []
+    for _ in 0u64..many(mut d) { taxes.push(cart.types.Tax { name: word(mut d), rate_ppm: num(mut d), amount: omoney(mut d) }) }
+    let credit: Option<cart.types.CartCredit> = .None
+    if some(mut d) { credit = .Some(cart.types.CartCredit { available: omoney(mut d), applied: omoney(mut d), reason: otext(mut d) }) }
+    let discounts: Vec<cart.types.Discount> = []
+    for _ in 0u64..many(mut d) { discounts.push(a_discount(mut d)) }
+    let shipping_options: Vec<cart.types.ShippingOption> = []
+    for _ in 0u64..many(mut d) {
+        let priced: [cart.types.ShippingStatus; 2] = [.Priced, .OnRequest]
+        let arrives: Option<cart.types.Arrives> = .None
+        if some(mut d) { arrives = .Some(cart.types.Arrives { from: word(mut d), to: word(mut d) }) }
+        shipping_options.push(cart.types.ShippingOption {
+            code: word(mut d), name: word(mut d), description: otext(mut d), status: priced[roll(mut d, 2u64)],
+            amount: omoney(mut d), min_days: onum(mut d), max_days: onum(mut d), arrives: move arrives, selected: yes(mut d),
+        })
+    }
+    let delivery_from: Option<cart.types.DeliveryFrom> = .None
+    if some(mut d) { delivery_from = .Some(cart.types.DeliveryFrom { amount: omoney(mut d), country: word(mut d) }) }
+    let open_order: Option<cart.types.OpenOrder> = .None
+    if some(mut d) { open_order = .Some(cart.types.OpenOrder { id: word(mut d), due: omoney(mut d), payment_due_at: otext(mut d), express: yes(mut d) }) }
+    let placed: Option<cart.types.CartPlaced> = .None
+    if some(mut d) { placed = .Some(cart.types.CartPlaced { order_id: word(mut d), number: otext(mut d), order_token: word(mut d) }) }
+    let payment_methods: Vec<cart.types.PaymentMethod> = []
+    for _ in 0u64..many(mut d) {
+        let kinds: [cart.types.PaymentKind; 5] = [.Wallet, .Button, .Fields, .Page, .NoPayment]
+        payment_methods.push(cart.types.PaymentMethod { code: a_code(mut d), provider: otext(mut d), kind: kinds[roll(mut d, 5u64)], express: yes(mut d), smallest: omoney(mut d) })
+    }
+    let payment_setup: Vec<cart.types.PaymentSetup> = []
+    for _ in 0u64..many(mut d) { payment_setup.push(cart.types.PaymentSetup { provider: word(mut d), mode: word(mut d), public_key: otext(mut d), script: otext(mut d) }) }
+    let priced: Option<cart.types.Pricing> = .None
+    if some(mut d) { priced = .Some(a_pricing(mut d)) }
+    cart.types.Cart {
+        id: word(mut d), status: states[roll(mut d, 4u64)], version: num(mut d), market: word(mut d),
+        currency: word(mut d), locale: word(mut d), storefront: word(mut d), customer: move customer,
+        company: move company, email: otext(mut d), phone: otext(mut d), first_name: otext(mut d),
+        last_name: otext(mut d), shipping_address: an_address(mut d), billing_address: an_address(mut d),
+        po_number: otext(mut d), note: otext(mut d), marketing_consent: yes(mut d), lines: lines,
+        totals: some_totals(mut d), tax_included: yes(mut d), prices_hidden: yes(mut d), taxes: taxes,
+        tax_estimated: yes(mut d), tax_exempt: yes(mut d), total_is_partial: yes(mut d),
+        needs_confirmation: yes(mut d), duties_unpaid: yes(mut d), use_credit: yes(mut d),
+        credit: move credit, discounts: discounts, shipping_options: shipping_options,
+        delivery_from: move delivery_from, open_order: move open_order, placed: move placed,
+        payment_methods: payment_methods, payment_setup: payment_setup, blockers: nexts_of(mut d),
+        ready: yes(mut d), expires_at: word(mut d), pricing: move priced,
+    }
+}
+
+/// The member paths written, and those written with something in them.
+struct Seen {
+    all: Vec<str> = [],
+    filled: Vec<str> = [],
+}
+
+fn keep(mut list: Vec<str>, path: str) {
+    for held in list {
+        if held == path { return }
+    }
+    list.push(path.clone())
+}
+
+fn walk(v: std.json.Value, path: str, mut seen: Seen) {
+    match v {
+        .Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                let at: str = "$path.${keys.get(i)}"
+                keep(mut seen.all, at)
+                let empty: bool = match values.get(i) {
+                    .Null => true,
+                    .List { items } => items.len() == 0u64,
+                    _ => false,
+                }
+                if !empty { keep(mut seen.filled, at) }
+                walk(values.get(i), at, mut seen)
+            }
+        },
+        .List { items } => {
+            for i in 0u64..items.len() { walk(items.get(i), path, mut seen) }
+        },
+        _ => {},
+    }
+}
+
+fn never_filled(seen: Seen) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in seen.all {
+        if !seen.filled.contains(path) { out.push(path.clone()) }
+    }
+    out
+}
+
+test "a cart reads the same by hand as by the derived decoder" {
+    let d = Dice { state: 11u64 }
+    let seen = Seen {}
+    for _ in 0..300 {
+        let sent: str = std.json.encode(a_cart(mut d))
+        let derived: cart.types.Cart = std.json.decode(sent)?
+        let parsed = std.json.Value.parse(sent)?
+        let by_hand: cart.types.Cart = try { cart(parsed)? } catch {
+            Bad { .. } => {
+                assert false
+                continue
+            },
+        }
+        assert by_hand == derived
+        walk(parsed, "cart", mut seen)
+    }
+    assert never_filled(seen) == []
+}
+
+fn joined(parts: Vec<str>) -> str {
+    let out: str = parts[0u64].clone()
+    for i in 1u64..parts.len() { out = "$out\":${parts[i]}" }
+    out
+}
+
+test "what a cart reader is given that it cannot read is refused, never a trap" {
+    let d = Dice { state: 5u64 }
+    let whole_cart = a_cart(mut d)
+    let sent: str = std.json.encode(whole_cart)
+    let bytes: [u8] = sent
+    // Each cut and each odd value: refused or read, the call always returns.
+    let odd: [str; 8] = ["null", "-1", "99999999999999999999", "1.5", "true", "\"x\"", "[]", "{}"]
+    let parts: Vec<str> = sent.split("\":")
+    for i in 1u64..parts.len() {
+        let changed: str = odd[i % 8u64]
+        let out: Vec<str> = []
+        for j in 0u64..parts.len() {
+            out.push(if j == i { "$changed,\"was\":${parts[j]}" } else { parts[j].clone() })
+        }
+        let parsed = try { std.json.Value.parse(joined(out))? } catch { std.json.Bad { .. } => continue }
+        let _ = try { let _ = cart(parsed)?; true } catch { Bad { .. } => false }
+    }
+    assert bytes.len > 0u64
+    let empty = std.json.Value.parse("{}")?
+    let refused: bool = try { let _ = cart(empty)?; false } catch { Bad { .. } => true }
+    assert refused
+}
