@@ -87,6 +87,12 @@ itself, says so and exits with status 1. Migrations already applied stay applied
 was already unhealthy before the upgrade, the only earlier image may be older than that one: then
 it changes nothing more and prints the command for you to decide.
 
+While `0022_catalog_speed.sql` runs (only on the upgrade that brings it), **catalogue writes answer
+503**: products, variants, imports. Reads, carts, orders and stock go on. Allow about 15 to 50
+seconds per 10,000 products, by how busy the host is. It gives up when a catalogue write that was
+under way does not finish within 5 seconds; nothing is changed then, and you can simply run the
+upgrade again, at a quieter moment.
+
 **Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
 migrates. `start.sh` refuses to run while the server is up for this reason.
 

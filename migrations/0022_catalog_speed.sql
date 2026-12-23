@@ -2,6 +2,14 @@
 -- both kept by triggers, so that whatever writes a product or a variant keeps them in its own
 -- transaction.
 
+-- The previous release serves meanwhile. Its catalogue writes wait from here on, before they lock
+-- any row, so that none can deadlock with the filling below. Reads go on, and so do the foreign key
+-- checks of carts, orders and stock on `variant`. A write that takes too long to finish fails this
+-- migration instead, to be run again.
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE product IN EXCLUSIVE MODE;
+LOCK TABLE variant IN SHARE ROW EXCLUSIVE MODE;
+
 CREATE TABLE product_row (
     store_id text NOT NULL CONSTRAINT product_row_store_fkey REFERENCES store (id),
     id text NOT NULL,
@@ -78,18 +86,27 @@ $$;
 
 -- Writes the values of these products of one store again, and only the rows that changed.
 CREATE FUNCTION catalog_facets(p_store text, p_products text[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    -- Worked out once for both statements below.
+    found jsonb;
 BEGIN
+    -- In one order, so two writers of one product's variants take turns: the second reads what the
+    -- first committed.
+    PERFORM 1 FROM product p WHERE p.store_id = p_store AND p.id = ANY (p_products) ORDER BY p.id FOR NO KEY UPDATE;
+    SELECT coalesce(jsonb_agg(to_jsonb(c)), '[]') INTO found FROM catalog_held(p_store, p_products) c;
+
     INSERT INTO facet_value (store_id, code, value, number)
-    SELECT p_store, h.code, h.value, max(h.number) FROM catalog_held(p_store, p_products) h
+    SELECT p_store, h.code, h.value, max(h.number)
+    FROM jsonb_to_recordset(found) AS h (code text, value text, number numeric)
     WHERE NOT EXISTS (SELECT 1 FROM facet_value f WHERE f.store_id = p_store
         AND md5(f.code) = md5(h.code) AND md5(f.value) = md5(h.value) AND (f.number IS NOT NULL OR h.number IS NULL))
     GROUP BY h.code, h.value ORDER BY h.code, h.value
     ON CONFLICT (store_id, md5(code), md5(value)) DO UPDATE SET number = excluded.number
         WHERE facet_value.number IS NULL AND excluded.number IS NOT NULL;
 
-    -- `held` is worked out once: on young statistics it would be run again for each known value.
+    -- `held` is read once: on young statistics it would be read again for each known value.
     WITH held AS MATERIALIZED (
-        SELECT * FROM catalog_held(p_store, p_products)
+        SELECT * FROM jsonb_to_recordset(found) AS f (product_id text, code text, value text, attr boolean, opt boolean)
     ), wanted AS (
         SELECT f.n AS value_n, r.n AS product_n, bool_or(h.attr) AS attr, bool_or(h.opt) AS opt
         FROM held h
@@ -218,7 +235,11 @@ WHERE s.store_id = p.store_id AND s.product_id = p.id AND t.store_id = s.store_i
     AND t.resource_id = s.product_id AND t.locale = s.locale;
 
 CREATE TRIGGER product_catalog_insert AFTER INSERT ON product FOR EACH ROW EXECUTE FUNCTION catalog_product_written();
-CREATE TRIGGER product_catalog_update AFTER UPDATE ON product FOR EACH ROW EXECUTE FUNCTION catalog_product_written();
+-- Only what `product_row` and the facets copy: a variant write updates its product's SKUs too.
+CREATE TRIGGER product_catalog_update AFTER UPDATE ON product FOR EACH ROW
+    WHEN ((OLD.status, OLD.kind, OLD.all_storefronts, OLD.brand, OLD.rank, OLD.title, OLD.created_at, OLD.attributes)
+        IS DISTINCT FROM (NEW.status, NEW.kind, NEW.all_storefronts, NEW.brand, NEW.rank, NEW.title, NEW.created_at, NEW.attributes))
+    EXECUTE FUNCTION catalog_product_written();
 CREATE TRIGGER variant_catalog_insert AFTER INSERT ON variant
     REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION catalog_variants_written();
 CREATE TRIGGER variant_catalog_update AFTER UPDATE ON variant

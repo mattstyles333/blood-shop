@@ -157,7 +157,8 @@ priv fn plain_page(store: str, storefront: str, after_key: str, after_id: str, t
         let key = after_key.clone()
         let id = after_id.clone()
         // The key is the rank, moved to be positive and written with ten digits.
-        after = sql"(p.rank, p.id) > ((${key}::bigint - 2147483648)::int, ${id})"
+        // A made-up cursor may hold a number no rank has.
+        after = sql"(p.rank, p.id) > (least(greatest(${key}::bigint - 2147483648, -2147483648), 2147483647)::int, ${id})"
     }
     sql"with page as (select p.id, p.rank from product_row p where $visible and $after order by p.rank, p.id limit $take)
         select json_build_object('total', (select count(*) from product_row p where $visible),
@@ -168,12 +169,6 @@ priv fn plain_page(store: str, storefront: str, after_key: str, after_id: str, t
 
 /// `{"total":n,"rows":[{"id","key"}],"facets":[{"code","value","count","product"}]|null}`.
 pub fn list_products(store: str, storefront: str, prices: price.Context, ask: Ask) -> str needs { sql.Db } fails { sql.Error } {
-    // With filters, a plan made for any value is slow. Elsewhere making one for each request costs
-    // more than it saves.
-    if ask.filters.len() > 0u64 {
-        let _ = sql"set local plan_cache_mode = force_custom_plan".exec()?
-    }
-    let _ = sql"set local work_mem = '32MB'".exec()?
     let plain = ask.q is .None && ask.collection is .None && ask.brand is .None && ask.filters.len() == 0u64
         && ask.price_min is .None && ask.price_max is .None && !ask.in_stock
     let remembered: str = if plain && ask.facets { remembered_facets(store, storefront)? } else { "" }
