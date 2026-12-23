@@ -64,3 +64,33 @@ pub fn settled_by(step: str, pairs: Vec<(str, str)>) -> Vec<str> {
     }
     out
 }
+
+/// A value that says nothing: it cannot settle anything, whatever the step allows.
+pub fn no_answer(text: str) -> bool {
+    let bare: str = text.replace(" ", "").replace("\n", "").replace("\t", "").replace("\r", "")
+    bare == "null" || bare == "{}" || bare == "[]" || bare == "\"\"" || bare == "{\"defer\":true}"
+}
+
+/// What keeps the steps in `sent` from being settled: everything still missing from them, one entry
+/// per field, and the PD where the form asks for it later and it is still blank. `problems` and
+/// `confirm_pd` are the engine's for the line with the answers in.
+pub fn still_missing(sent: Vec<str>, problems: Vec<engine.Next>, confirm_pd: Vec<str>) -> Vec<engine.ProblemField> {
+    let out: Vec<engine.ProblemField> = []
+    for p in problems {
+        if p.code != "required" && p.code != "too_few" { continue }
+        let field: str = (p.field ?? "").clone()
+        let at: str = if field.starts_with("answers.") { field.clone() } else { "answers.$field" }
+        for name in sent {
+            if at == "answers.$name" || at.starts_with("answers.$name.") {
+                out.push(kit.field_error(at.clone(), p.code.clone(), p.message.clone()))
+                break
+            }
+        }
+    }
+    for name in sent {
+        if confirm_pd.contains(name.clone()) {
+            out.push(kit.field_error("answers.$name.pd", "required", "Enter the PD."))
+        }
+    }
+    out
+}
