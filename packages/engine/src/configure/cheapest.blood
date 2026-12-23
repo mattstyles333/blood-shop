@@ -285,9 +285,9 @@ priv fn cost_of(
     .Some(cost)
 }
 
-/// A placeholder for a number field: 0, or 62 for a PD, moved into the field's range and onto its
+/// A placeholder for a number field: the document's `typical` value, else 0, or 62 for a PD, moved into the field's range and onto its
 /// increments.
-priv fn number_for(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> i64 {
+priv fn number_for(doc: Doc, step: Step, field: Field, limits: engine.ConfiguratorLimits) -> i64 {
     let low: Option<i64> = field.min
     let high: Option<i64> = field.max
     if limits.fields.get_view("${step.id}.${field.id}") is .Some(narrow) {
@@ -297,6 +297,9 @@ priv fn number_for(step: Step, field: Field, limits: engine.ConfiguratorLimits) 
     let n: i64 = if step.optical && field.id == "pd" { 620000 }
         else if step.optical && field.id.ends_with("_pd") { 310000 }
         else { 0 }
+    for t in doc.typical {
+        if t.field == field.id { n = t.value }
+    }
     if low is .Some(m) && n < m { n = m }
     if high is .Some(m) && n > m { n = m }
     let by: i64 = match limit_step(field, step.id, limits) {
@@ -314,9 +317,9 @@ priv fn number_for(step: Step, field: Field, limits: engine.ConfiguratorLimits) 
     n
 }
 
-priv fn member_text(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> str {
+priv fn member_text(doc: Doc, step: Step, field: Field, limits: engine.ConfiguratorLimits) -> str {
     match field.kind {
-        .Number => "\"${field.id}\":${decimal_text(number_for(step, field, limits))}",
+        .Number => "\"${field.id}\":${decimal_text(number_for(doc, step, field, limits))}",
         .Text => "\"${field.id}\":\"x\"",
         _ => if field.options.is_empty() {
             "\"${field.id}\":\"x\""
@@ -368,7 +371,7 @@ priv fn answers_text(
                 let parts: Vec<str> = []
                 if forms.get_view(step.id) is .Some(wanted) {
                     for field in step.fields {
-                        if holds(wanted.to_owned(), field.id) { parts.push(member_text(step, field, limits)) }
+                        if holds(wanted.to_owned(), field.id) { parts.push(member_text(doc, step, field, limits)) }
                     }
                 }
                 members.push("\"${step.id}\":{${std.text.join(parts, ",")}}")

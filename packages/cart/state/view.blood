@@ -1,0 +1,321 @@
+/// What is on screen: the server's cart with what is not yet acknowledged on top. An amount is
+/// the server's own, or worked out by the engine from the facts the server gave; else it is
+/// being checked.
+namespace cart.state
+
+/// Facts older than this are not used to work anything out, in milliseconds.
+const FACTS_LIFE: i64 = 900000
+
+/// One amount on screen, in minor units of the cart's currency.
+@derive(Copy, Eq, std.Json)
+pub enum Amount {
+    Is(i64)
+    /// The server gives none: on request, hidden, or nothing to say.
+    None
+    /// Not known yet. Never show a number or 0 for it.
+    Checking
+}
+
+/// A line of the server's cart as shown.
+@derive(Eq, std.Json)
+pub struct ShownLine {
+    pub id: str,
+    /// 0 while its removal is on the way.
+    pub quantity: i64,
+    /// Ids this row had before: a focused row that carries one is this row.
+    pub aliases: Vec<str> = [],
+    pub unit: Amount,
+    pub total: Amount,
+}
+
+/// A line still being added.
+@derive(Eq, std.Json)
+pub struct ShownAdd {
+    /// `pending_line(seq)` is its id for presses.
+    pub id: str,
+    /// Ids this row had before.
+    pub aliases: Vec<str> = [],
+    pub item: NewLine,
+}
+
+/// The amounts and quantities on screen.
+@derive(Eq, std.Json)
+pub struct Shown {
+    pub lines: Vec<ShownLine> = [],
+    pub adding: Vec<ShownAdd> = [],
+    pub subtotal: Amount,
+    pub discount: Amount,
+    pub shipping: Amount,
+    pub tax: Amount,
+    pub total: Amount,
+    pub due: Amount,
+}
+
+/// The quantity shown for a line of the server's cart.
+pub fn shown_quantity(s: State, id: str) -> i64 {
+    let shown: i64 = match s.server {
+        .Some(cart) => quantity_in(cart, id),
+        .None => 0,
+    }
+    for q in s.queue {
+        match q.intent {
+            .Set { line, quantity } => { if line == id { shown = quantity } },
+            .Remove(line) => { if line == id { shown = 0 } },
+            _ => {},
+        }
+    }
+    shown
+}
+
+/// Every id that now means `id`.
+priv fn ids_before(s: State, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for alias in s.aliases {
+        if current_id(s, alias.from) == id { out.push(alias.from.clone()) }
+    }
+    out
+}
+
+priv fn money(m: Option<cart.types.Money>) -> Amount {
+    match m {
+        .Some(v) => .Is(v.amount),
+        .None => .None,
+    }
+}
+
+priv fn number(n: Option<i64>) -> Amount {
+    match n {
+        .Some(v) => .Is(v),
+        .None => .None,
+    }
+}
+
+/// True when a discount started or ended since the facts were made.
+priv fn crossed(s: State, pricing: cart.types.Pricing) -> bool {
+    let now: i64 = pricing.now + (s.now - s.seen_at) / 1000
+    for d in pricing.discounts {
+        if d.ends_at is .Some(at) && at > pricing.now && at <= now { return true }
+        if d.starts_at is .Some(at) && at > pricing.now && at <= now { return true }
+    }
+    false
+}
+
+/// The screen now.
+pub fn shown(s: State) -> Shown {
+    let view = Shown { subtotal: .Checking, discount: .Checking, shipping: .Checking, tax: .Checking, total: .Checking, due: .Checking }
+    for q in s.queue {
+        if q.intent is .Add(item) {
+            let now = item.clone()
+            for later in s.queue {
+                if later.intent is .SetAdded { seq: of, quantity } && of == q.seq { now.quantity = quantity }
+            }
+            if now.quantity > 0 { view.adding.push(ShownAdd { id: pending_line(q.seq), aliases: ids_before(s, pending_line(q.seq)), item: now }) }
+        }
+    }
+    let .Some(server) = s.server else { return view }
+    for line in server.lines {
+        view.lines.push(ShownLine { id: line.id.clone(), aliases: ids_before(s, line.id), quantity: shown_quantity(s, line.id), unit: .Checking, total: .Checking })
+    }
+    if server.prices_hidden {
+        for i in 0..view.lines.len() {
+            view.lines[i].unit = .None
+            view.lines[i].total = .None
+        }
+        view.subtotal = .None
+        view.discount = .None
+        view.shipping = .None
+        view.tax = .None
+        view.total = .None
+        view.due = .None
+        return view
+    }
+    if s.old_facts || s.stale_from.is_some() { return view }
+    if server.pricing is .Some(pricing) && crossed(s, pricing) { return view }
+    if s.queue.is_empty() {
+        for i in 0..view.lines.len() {
+            view.lines[i].unit = money(server.lines[i].unit)
+            view.lines[i].total = money(server.lines[i].total)
+        }
+        view.subtotal = money(server.totals.subtotal)
+        view.discount = money(server.totals.discount)
+        view.shipping = money(server.totals.shipping)
+        view.tax = money(server.totals.tax)
+        view.total = money(server.totals.total)
+        view.due = if server.use_credit { money(server.totals.due) } else { money(server.totals.total) }
+        return view
+    }
+    preview(s, server, mut view)
+    view
+}
+
+/// Works the amounts out from the facts, when they cover everything that is waiting. Leaves
+/// them "being checked" otherwise.
+priv fn preview(s: State, server: cart.types.Cart, mut view: Shown) {
+    let .Some(pricing) = server.pricing else { return }
+    if s.now - s.seen_at >= FACTS_LIFE { return }
+    let codes: Vec<str> = pricing.codes.clone()
+    let selected: Option<str> = pricing.selected_rate.clone()
+    let use_credit: bool = server.use_credit
+    let resized: bool = false
+    for q in s.queue {
+        match q.intent {
+            .Set { line, quantity } => {
+                if !server.lines.any({ l => l.id == line }) || !pricing.lines.any({ l => l.id == line }) { return }
+                if quantity != quantity_in(server, line) { resized = true }
+            },
+            .Remove(line) => {
+                if !server.lines.any({ l => l.id == line }) { return }
+                resized = true
+            },
+            .Change(field) => match field {
+                .Phone(_) => {},
+                .FirstName(_) => {},
+                .LastName(_) => {},
+                .PoNumber(_) => {},
+                .Note(_) => {},
+                .MarketingConsent(_) => {},
+                // A code used once by each customer depends on who this is.
+                .Email(_) => { if !codes.is_empty() || !pricing.discounts.is_empty() { return } },
+                .ShippingOption(code) => {
+                    if !pricing.delivery_rates.any({ r => r.code == code }) { return }
+                    selected = .Some(code.clone())
+                },
+                .RemoveCode(code) => { codes.retain { c => !c.eq_ignore_ascii_case(code) } },
+                .UseCredit(on) => { use_credit = on },
+                _ => return,
+            },
+            _ => return,
+        }
+    }
+    // A rate bounded by weight may come or go with a quantity.
+    if resized && pricing.delivery_rates.any({ r => r.min_weight_g.is_some() || r.max_weight_g.is_some() }) { return }
+    let lines: Vec<engine.CartItem> = []
+    for item in pricing.lines {
+        let quantity: i64 = shown_quantity(s, item.id)
+        if quantity == 0 { continue }
+        let unit: Option<i64> = item.unit_amount
+        if quantity != item.quantity {
+            unit = tier(item, quantity)
+            if unit.is_none() || item.line_charge.is_none() { return }
+        }
+        lines.push(engine.CartItem {
+            id: item.id.clone(),
+            groups: item.groups.clone(),
+            tax_class: item.tax_class.clone(),
+            unit_amount: unit,
+            line_charge: item.line_charge,
+            quantity: quantity,
+            weight_g: item.weight_g,
+            ships: item.ships,
+        })
+    }
+    let facts = engine_facts(server, pricing, lines, codes, selected, s.now - s.seen_at)
+    let priced = try { engine.total_cart(facts)? } catch {
+        _ => return,
+    }
+    for i in 0..view.lines.len() {
+        if view.lines[i].quantity == 0 {
+            view.lines[i].unit = .None
+            view.lines[i].total = .None
+        }
+        for line in priced.lines {
+            if line.id == view.lines[i].id {
+                view.lines[i].unit = number(line.unit_amount)
+                view.lines[i].total = number(line.total)
+            }
+        }
+    }
+    view.subtotal = .Is(priced.subtotal)
+    view.discount = .Is(priced.discount)
+    view.shipping = if priced.selected_rate.is_none() || priced.shipping_on_request { .None } else { .Is(priced.shipping) }
+    view.tax = .Is(priced.tax)
+    view.total = .Is(priced.total)
+    // What credit takes is the server's to work out.
+    view.due = if use_credit { .Checking } else { .Is(priced.total) }
+}
+
+/// The unit price of the widest step `quantity` reaches.
+priv fn tier(line: cart.types.PricingLine, quantity: i64) -> Option<i64> {
+    let from: i64 = 0
+    let amount: Option<i64> = .None
+    for step in line.ladder {
+        if step.min_quantity <= quantity && step.min_quantity >= from {
+            from = step.min_quantity
+            amount = step.unit_amount
+        }
+    }
+    amount
+}
+
+priv fn engine_facts(server: cart.types.Cart, pricing: cart.types.Pricing, move lines: Vec<engine.CartItem>, move codes: Vec<str>, move selected: Option<str>, age: i64) -> engine.CartFacts {
+    let discounts: Vec<engine.Discount> = []
+    for d in pricing.discounts {
+        discounts.push(engine.Discount {
+            id: d.id.clone(),
+            code: d.code.clone(),
+            title: d.title.clone(),
+            kind: d.kind,
+            value: d.value,
+            currency: d.currency.clone(),
+            applies_to: d.applies_to.clone(),
+            min_subtotal: d.min_subtotal,
+            min_quantity: d.min_quantity,
+            starts_at: d.starts_at,
+            ends_at: d.ends_at,
+            usage_limit: .None,
+            per_customer_limit: .None,
+            used: 0,
+            used_by_customer: 0,
+            combines: d.combines,
+            active: d.usable,
+        })
+    }
+    let zones: Vec<engine.DeliveryZone> = []
+    if pricing.destination is .Some(to) {
+        zones.push(engine.DeliveryZone {
+            name: "served",
+            countries: [to.country.clone()],
+            postcode_include: [],
+            postcode_exclude: [],
+            position: 0,
+            rates: pricing.delivery_rates.clone(),
+        })
+    }
+    engine.CartFacts {
+        currency: server.currency.clone(),
+        tax_inclusive: pricing.tax_inclusive,
+        tax_exempt: pricing.tax_exempt,
+        hidden: server.prices_hidden,
+        country: pricing.country.clone(),
+        destination: pricing.destination.clone(),
+        tax_rules: pricing.tax_rules.clone(),
+        delivery_tax_class: pricing.delivery_tax_class.clone(),
+        lines: lines,
+        discounts: discounts,
+        codes: codes,
+        now: pricing.now + age / 1000,
+        zones: zones,
+        selected_rate: selected,
+    }
+}
+
+/// Whether a press of "pay" may stand: no amount on screen differs from the ones it names.
+/// One still being checked is compared when the check is done.
+priv fn screen_allows(s: State, press: PayPress) -> bool {
+    let view: Shown = shown(s)
+    match view.total {
+        .Is(total) => {
+            if total != press.shown_total { return false }
+        },
+        .None => return false,
+        .Checking => {},
+    }
+    match view.due {
+        .Is(due) => match press.shown_due {
+            .Some(given) => given == due,
+            .None => due == press.shown_total,
+        },
+        .None => false,
+        .Checking => true,
+    }
+}

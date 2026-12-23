@@ -1,0 +1,382 @@
+/// What the shopper does becomes intentions. Only ones never sent are merged.
+namespace cart.state
+
+/// The most units a line may hold (contract section 7).
+const MOST: i64 = 9999
+
+/// The id a line has while its add is on the way.
+pub fn pending_line(seq: i64) -> str {
+    "new-$seq"
+}
+
+priv fn item_name(item: NewLine) -> str {
+    match item.sku {
+        .Some(sku) => sku.clone(),
+        .None => match item.variant {
+            .Some(variant) => variant.clone(),
+            .None => "",
+        },
+    }
+}
+
+priv fn same_item(a: NewLine, b: NewLine) -> bool {
+    a.sku == b.sku && a.variant == b.variant && a.answers == b.answers && a.reference == b.reference
+}
+
+priv fn in_air(s: State, seq: i64) -> bool {
+    match s.flight {
+        .Some(flight) => match flight.seq {
+            .Some(n) => n == seq,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn queue(mut s: State, move intent: Intent) {
+    let seq: i64 = s.number()
+    s.queue.push(Queued { seq: seq, intent: intent })
+}
+
+priv fn press_add(mut s: State, move item: NewLine, mut out: Vec<Effect>) {
+    if item.quantity < 1 || item.quantity > MOST {
+        say(mut s, .Item(item_name(item)), "quantity_range", .None, mut out)
+        return
+    }
+    if s.server is .Some(server) {
+        for line in server.lines {
+            if !line_is(line, item) { continue }
+            if line.max_quantity is .Some(most) && shown_quantity(s, line.id) + adding(s, item) + item.quantity > most {
+                say(mut s, .Item(item_name(item)), "max_quantity", .None, mut out)
+                return
+            }
+        }
+    }
+    if s.queue.len() > 0 {
+        let last: u64 = s.queue.len() - 1
+        if s.queue[last].sent_at.is_none() {
+            let merged: Option<NewLine> = match s.queue[last].intent {
+                .Add(earlier) => if same_item(earlier, item) && earlier.quantity + item.quantity <= MOST {
+                    let both = earlier.clone()
+                    both.quantity += item.quantity
+                    .Some(both)
+                } else {
+                    .None
+                },
+                _ => .None,
+            }
+            if merged is .Some(both) {
+                s.queue[last].intent = .Add(both.clone())
+                return
+            }
+        }
+    }
+    queue(mut s, .Add(item))
+}
+
+/// Units of the same item still being added.
+priv fn adding(s: State, item: NewLine) -> i64 {
+    let n: i64 = 0
+    for q in s.queue {
+        if q.intent is .Add(earlier) && same_item(earlier, item) { n += earlier.quantity }
+    }
+    n
+}
+
+/// Drops the queued intentions that were never sent and `matching` picks.
+priv fn unqueue(mut s: State, matching: (Intent) -> bool) {
+    let kept: Vec<Queued> = []
+    for q in s.queue {
+        if q.sent_at.is_some() || in_air(s, q.seq) || !matching(q.intent) { kept.push(q.clone()) }
+    }
+    s.queue = kept
+}
+
+priv fn sets_line(intent: Intent, line: str) -> bool {
+    match intent {
+        .Set { line: l, .. } => l == line,
+        _ => false,
+    }
+}
+
+priv fn removes_line(intent: Intent, line: str) -> bool {
+    match intent {
+        .Remove(l) => l == line,
+        _ => false,
+    }
+}
+
+priv fn forget_revive(mut s: State, id: str) {
+    s.revive.retain { r => r.line != id }
+}
+
+priv fn server_line(s: State, id: str) -> Option<cart.types.Line> {
+    let .Some(cart) = s.server else { return .None }
+    for line in cart.lines {
+        if line.id == id { return .Some(line.clone()) }
+    }
+    .None
+}
+
+/// The queued add a pending line id stands for.
+priv fn pending_add(s: State, id: str) -> Option<u64> {
+    for i in 0..s.queue.len() {
+        if pending_line(s.queue[i].seq) == id && s.queue[i].intent is .Add(_) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn press_quantity(mut s: State, id: str, quantity: i64, mut out: Vec<Effect>) {
+    if quantity == 0 {
+        say(mut s, .Line(id.clone()), "confirm_remove", .None, mut out)
+        return
+    }
+    if quantity < 0 || quantity > MOST {
+        say(mut s, .Line(id.clone()), "quantity_range", .None, mut out)
+        return
+    }
+    if pending_add(s, id) is .Some(at) {
+        let seq: i64 = s.queue[at].seq
+        if s.queue[at].sent_at.is_none() && !in_air(s, seq) {
+            if s.queue[at].intent is .Add(item) {
+                let changed = item.clone()
+                changed.quantity = quantity
+                s.queue[at].intent = .Add(changed)
+            }
+        } else {
+            unqueue(mut s) { i => i is .SetAdded { seq: n, .. } && n == seq }
+            queue(mut s, .SetAdded { seq: seq, quantity: quantity })
+        }
+        return
+    }
+    let .Some(line) = server_line(s, id) else {
+        say(mut s, .Line(id.clone()), "gone", .None, mut out)
+        return
+    }
+    let wanted: i64 = quantity
+    let most: i64 = line.max_quantity ?? MOST
+    // The limit stops "+" only: a number on the way down is taken as it is.
+    if wanted > most && wanted > shown_quantity(s, id) {
+        say(mut s, .Line(id.clone()), "max_quantity", .None, mut out)
+        if shown_quantity(s, id) >= most { return }
+        wanted = most
+    }
+    unqueue(mut s) { i => sets_line(i, id) || removes_line(i, id) }
+    forget_revive(mut s, id)
+    let going: bool = s.queue.any({ q => removes_line(q.intent, id) })
+    // A configured line cannot be made again from what the cart shows.
+    if going && line.configuration.is_none() && (line.sku.is_some() || line.variant.is_some()) {
+        let variant: Option<str> = if line.sku.is_some() { .None } else { line.variant.clone() }
+        s.revive.push(Revive { line: id.clone(), item: NewLine { sku: line.sku.clone(), variant: variant, quantity: wanted, reference: line.reference.clone() } })
+    }
+    // Back to what the server has, with nothing else on the way for it: there is nothing to send.
+    let touched: bool = s.queue.any({ q => sets_line(q.intent, id) || removes_line(q.intent, id) || q.intent is .Add(_) })
+    if wanted == line.quantity && !touched { return }
+    queue(mut s, .Set { line: id.clone(), quantity: wanted })
+}
+
+priv fn press_typed(mut s: State, id: str, text: str, mut out: Vec<Effect>) {
+    let typed: str = text.trim().clone()
+    if typed.is_empty() {
+        say(mut s, .Line(id.clone()), "confirm_remove", .None, mut out)
+        return
+    }
+    match typed_number(typed) {
+        .Some(number) => { press_quantity(mut s, id, number, mut out) },
+        .None => { say(mut s, .Line(id.clone()), "not_a_number", .None, mut out) },
+    }
+}
+
+/// The digits as a number, past `MOST` when there are too many.
+priv fn typed_number(typed: str) -> Option<i64> {
+    let number: i64 = 0
+    for i in 0..typed.len() {
+        let c = typed.byte(i)
+        if c < '0' || c > '9' { return .None }
+        if number <= MOST { number = number * 10 + (c - '0').to_i64() }
+    }
+    .Some(number)
+}
+
+priv fn press_remove(mut s: State, id: str, mut out: Vec<Effect>) {
+    if pending_add(s, id) is .Some(at) {
+        let seq: i64 = s.queue[at].seq
+        unqueue(mut s) { i => i is .SetAdded { seq: n, .. } && n == seq }
+        if s.queue[at].sent_at.is_none() && !in_air(s, seq) {
+            let _ = try s.queue.remove(at)
+        } else {
+            queue(mut s, .SetAdded { seq: seq, quantity: 0 })
+        }
+        return
+    }
+    if server_line(s, id).is_none() { return }
+    unqueue(mut s) { i => sets_line(i, id) }
+    forget_revive(mut s, id)
+    if s.queue.any({ q => removes_line(q.intent, id) }) { return }
+    queue(mut s, .Remove(id.clone()))
+}
+
+/// Which fields replace one another: a later press of the same one wins.
+priv fn field_key(field: Field) -> str {
+    match field {
+        .Email(_) => "email",
+        .Phone(_) => "phone",
+        .FirstName(_) => "first_name",
+        .LastName(_) => "last_name",
+        .PoNumber(_) => "po_number",
+        .Note(_) => "note",
+        .MarketingConsent(_) => "marketing_consent",
+        .ShippingOption(_) => "shipping_option",
+        .ShippingAddress(_) => "shipping_address",
+        .BillingAddress(_) => "billing_address",
+        .UseCredit(_) => "use_credit",
+        .AddCode(code) => "code $code",
+        .RemoveCode(code) => "code $code",
+        .LinkCode(_) => "link_code",
+        .Market(_) => "market",
+        .Currency(_) => "currency",
+        .Locale(_) => "locale",
+    }
+}
+
+priv fn field_place(field: Field) -> Place {
+    match field {
+        .AddCode(code) => .Code(code.clone()),
+        .RemoveCode(code) => .Code(code.clone()),
+        .LinkCode(code) => .Code(code.clone()),
+        other => .Input(field_key(other)),
+    }
+}
+
+priv fn press_change(mut s: State, move field: Field, mut out: Vec<Effect>) {
+    let _ = out.len()
+    let key: str = field_key(field)
+    // Codes compare without case.
+    unqueue(mut s) { i => i is .Change(earlier) && field_key(earlier).eq_ignore_ascii_case(key) }
+    queue(mut s, .Change(field))
+}
+
+priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
+    if press.express.is_none() && (s.paying is .Sent(_) || s.paying is .Order(_) || s.paying is .Confirming { .. }) { return }
+    s.held = false
+    if s.lookup {
+        look_up(mut s, mut out)
+        return
+    }
+    // A wallet sheet shows its own quote; the server compares it.
+    if press.express.is_some() {
+        if s.paying is .Sheet {
+            // The two minutes count from the press, the screen from when the sheet opened.
+            if s.seen is .Some(seen) {
+                let pressed = seen.clone()
+                pressed.at = s.now
+                s.seen = .Some(pressed)
+            }
+            s.paying = .Sent(press)
+        } else if !(s.paying is .Sent(earlier) && earlier == press) {
+            // The sheet waits for an answer: it gets its refusal.
+            say(mut s, .Pay, "ask_again", .None, mut out)
+        }
+        return
+    }
+    forget_notice(mut s, .Pay)
+    let view: Shown = shown(s)
+    // An empty basket is not paid for.
+    if view.adding.is_empty() && !view.lines.any({ l => l.quantity > 0 }) {
+        say(mut s, .Pay, "ask_again", .None, mut out)
+        return
+    }
+    if !screen_allows(s, press) {
+        say(mut s, .Pay, "total_changed", .None, mut out)
+        return
+    }
+    if !look(mut s) {
+        say(mut s, .Pay, "ask_again", .None, mut out)
+        return
+    }
+    s.paying = .Sent(press)
+}
+
+priv fn cancel_pay(mut s: State) {
+    if !(s.paying is .Sent(_)) || reading_after(s) { return }
+    if s.flight is .Some(flight) && flight.op is .Checkout { .. } { return }
+    s.paying = .Idle
+}
+
+priv fn sheet(mut s: State, open: bool, mut out: Vec<Effect>) {
+    if open {
+        if !(s.paying is .Idle) { return }
+        if s.lookup {
+            look_up(mut s, mut out)
+            return
+        }
+        if !saved(s) {
+            say(mut s, .Pay, "not_saved", .None, mut out)
+            return
+        }
+        if !look(mut s) { return }
+        s.paying = .Sheet
+    } else if s.paying is .Sheet {
+        s.paying = .Idle
+    }
+}
+
+/// What a press on a row asks of it.
+priv enum RowPress {
+    Number(i64)
+    Typed(str)
+    Gone
+}
+
+/// A press by the id the row had when it was drawn. An id from before an add was answered stands
+/// for the add's units only, so the result does not depend on when the answer came.
+priv fn press_row(mut s: State, pressed: str, move press: RowPress, mut out: Vec<Effect>) {
+    let id: str = current_id(s, pressed)
+    if !editable(mut s, .Line(id.clone()), mut out) { return }
+    let at: Option<u64> = share_of(s, pressed)
+    let base: i64 = 0
+    if at is .Some(i) {
+        base = std.num.max(shown_quantity(s, id) - (s.aliases[i].added ?? 0), 0)
+    }
+    match press {
+        .Number(n) => {
+            let whole: i64 = if at.is_some() && n > 0 && n <= MOST { base + n } else { n }
+            press_quantity(mut s, id, whole, mut out)
+        },
+        .Typed(text) => {
+            let number: i64 = typed_number(text.trim().clone()) ?? 0
+            if at.is_some() && number > 0 && number <= MOST {
+                press_quantity(mut s, id, base + number, mut out)
+            } else {
+                press_typed(mut s, id, text, mut out)
+            }
+        },
+        .Gone => if base > 0 {
+            press_quantity(mut s, id, base, mut out)
+        } else {
+            press_remove(mut s, id, mut out)
+        },
+    }
+    if at is .Some(i) {
+        s.aliases[i].added = .Some(std.num.max(shown_quantity(s, id) - base, 0))
+    }
+    // No add can stand for more than its line now holds.
+    let now: i64 = shown_quantity(s, id)
+    for i in 0..s.aliases.len() {
+        if s.aliases[i].to == id && s.aliases[i].added is .Some(units) {
+            s.aliases[i].added = .Some(std.num.min(units, now))
+        }
+    }
+}
+
+/// The alias that says how many units `pressed` stands for; none when it means its whole row.
+priv fn share_of(s: State, pressed: str) -> Option<u64> {
+    let now: str = pressed.clone()
+    let at: Option<u64> = .None
+    for i in 0..s.aliases.len() {
+        if s.aliases[i].from != now { continue }
+        now = s.aliases[i].to.clone()
+        at = if s.aliases[i].added.is_some() { .Some(i) } else { .None }
+    }
+    at
+}

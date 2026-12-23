@@ -1,0 +1,103 @@
+/// What staff read of orders.
+namespace order
+
+@derive(sql.Row)
+priv struct Listed {
+    id: str,
+    number: Option<str>,
+    email: str,
+    status: str,
+    payment_status: str,
+    fulfilment_status: str,
+    hold: Option<str>,
+    currency: str,
+    total: i64,
+    created_at: str,
+    sort_key: str,
+}
+
+priv fn row_of(r: Listed) -> StaffOrderRow {
+    StaffOrderRow {
+        id: r.id.clone(), number: r.number.clone(), email: r.email.clone(), status: r.status.clone(),
+        payment_status: r.payment_status.clone(), fulfilment_status: r.fulfilment_status.clone(), hold: r.hold.clone(),
+        currency: r.currency.clone(), total: r.total, created_at: r.created_at.clone(),
+    }
+}
+
+/// A page of the store's orders.
+pub fn staff_list(status: Option<str>, payment_status: Option<str>, fulfilment_status: Option<str>, hold: Option<str>, email: Option<str>, short: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StaffOrderRow> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let size = kit.page_limit(limit)
+    let after = kit.cursor_key(cursor)?
+    let want_status: str = status ?? ""
+    let want_payment: str = payment_status ?? ""
+    let want_fulfilment: str = fulfilment_status ?? ""
+    let want_hold: str = hold ?? ""
+    let want_email: str = email ?? ""
+    let want_short: bool = short ?? false
+    let take = (size + 1u64).to_i64()
+    let zone = kit.Ctx.zone()
+    try {
+        let rows = sql"select o.id, o.number::text as number, o.email::text as email, o.status, o.payment_status, o.fulfilment_status,
+                o.hold, o.currency, o.total, shop_time(o.created_at, ${zone}) as created_at,
+                to_char(o.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') || ' ' || o.id as sort_key
+            from orders o where o.store_id = $store
+                and (${want_status} = '' or o.status = $want_status)
+                and (${want_payment} = '' or o.payment_status = $want_payment)
+                and (${want_fulfilment} = '' or o.fulfilment_status = $want_fulfilment)
+                and (${want_hold} = '' or o.hold = $want_hold or (${want_hold} = 'any' and o.hold is not null))
+                and (${want_email} = '' or o.email = ${want_email}::citext)
+                and (not $want_short or (o.status = 'confirmed' and exists (select 1 from order_line l
+                    join stock s on s.store_id = l.store_id and s.variant_id = l.variant_id
+                    where l.store_id = o.store_id and l.order_id = o.id and s.on_hand < s.reserved
+                        and l.quantity > l.shipped_quantity + l.cancelled_quantity)))
+                and (${after} = '' or (o.created_at, o.id) < (nullif(split_part(${after}, ' ', 1), '')::timestamptz, split_part(${after}, ' ', 2)))
+            order by o.created_at desc, o.id desc limit $take".query_as<Listed>()?
+        let page = kit.page(move rows, size, |r: Listed| r.sort_key.clone())
+        let data: Vec<StaffOrderRow> = []
+        for r in page.data { data.push(row_of(r)) }
+        kit.List { data, page: kit.PageInfo { next_cursor: page.page.next_cursor.clone(), has_more: page.page.has_more } }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+/// One order as staff see it. The caller has checked the scope.
+pub fn staff_order(store: str, id: str) -> StaffOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let zone = kit.Ctx.zone()
+    try {
+        let found = head_of(store, id, zone)?
+        let .Some(head) = found else { fail kit.not_found() }
+        let currency: str = head.currency.clone()
+        let view = shown_order(store, head, zone, true)?
+        let hold: Option<str> = sql"select hold from orders where store_id = $store and id = $id".scalar<Option<str>>()?
+        let captured = sql"select coalesce(sum(captured_amount), 0)::bigint from payment where store_id = $store
+            and order_id = $id and status = 'paid' and captured_currency = $currency".scalar<i64>()?
+        let given_off = sql"select greatest(
+                (select coalesce(sum(amount), 0) from money_entry where store_id = $store and order_id = $id
+                    and kind = 'credit_note' and currency = $currency)
+                - (select coalesce(sum(total * cancelled_quantity / quantity), 0) from order_line
+                    where store_id = $store and order_id = $id), 0)::bigint".scalar<i64>()?
+        StaffOrder {
+            order: view,
+            hold,
+            captured,
+            owed: credit.owed(store, id, currency)?,
+            refund_due: refund_due(store, id, currency)?,
+            given_off,
+            lines: sql"select id as line_id, quantity::bigint as quantity, shipped_quantity::bigint as shipped,
+                    cancelled_quantity::bigint as cancelled from order_line
+                where store_id = $store and order_id = $id order by position, id".query_as<StaffLine>()?,
+            payments: sql"select id, provider, status, amount, captured_amount as captured,
+                    coalesce(captured_currency, currency) as currency, late from payment
+                where store_id = $store and order_id = $id order by created_at, id".query_as<StaffPayment>()?,
+            refunds: sql"select id, payment_id, amount, note, status, by_hand from refund
+                where store_id = $store and order_id = $id order by created_at, id".query_as<StaffRefund>()?,
+            notes: sql"select note, shop_time(created_at, ${zone}) as created_at from order_staff_note
+                where store_id = $store and order_id = $id order by created_at, id".query_as<StaffNote>()?,
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}

@@ -254,12 +254,60 @@ priv fn check_defaults(mut f: Faults, v: std.json.Value, steps: Vec<Step>) {
     }
 }
 
+/// `typical`: numbers by field id, each one an answer every field of that id would take.
+priv fn read_typical(mut f: Faults, v: std.json.Value, steps: Vec<Step>) -> Vec<Typical> {
+    let out: Vec<Typical> = []
+    let .Some(found) = member(v, "typical") else { return out }
+    let written: std.json.Value = found.to_owned()
+    if !written.is_object() {
+        f.add("typical", "invalid_type", "Must be an object.")
+        return out
+    }
+    if member_count(written) > MAX_OPTIONS {
+        f.add("typical", "too_many", "Too many keys.")
+        return out
+    }
+    check_repeats(mut f, written, "typical")
+    for i in 0..member_count(written) {
+        let key: str = member_key(written, i)
+        let at: str = "typical.$key"
+        let .Some(raw) = member(written, key) else { continue }
+        let value: Option<i64> = match raw.as_str_view() {
+            .Some(text) => number_text(text.to_owned()),
+            .None => number_of(raw.to_owned()),
+        }
+        let known: bool = false
+        let number: bool = true
+        let outside: bool = false
+        let off_step: bool = false
+        for step in steps {
+            for field in step.fields {
+                if field.id != key { continue }
+                known = true
+                if field.kind != .Number {
+                    number = false
+                } else if value is .Some(n) {
+                    if (field.min is .Some(m) && n < m) || (field.max is .Some(x) && n > x) { outside = true }
+                    if field.step is .Some(by) && by > 0 && (n - (field.min ?? 0)) % by != 0 { off_step = true }
+                }
+            }
+        }
+        if !known { f.add(at, "unknown_field", "No form has a field with this id.") }
+        else if !number { f.add(at, "invalid_value", "Only a number field takes a typical value.") }
+        else if value.is_none() { f.add(at, "invalid_number", "Must be a number with at most 4 decimal places.") }
+        else if outside { f.add(at, "out_of_range", "Outside the allowed range.") }
+        else if off_step { f.add(at, "wrong_step", "Not one of the allowed increments.") }
+        else if value is .Some(n) { out.push(Typical { field: key, value: n }) }
+    }
+    out
+}
+
 priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
     let steps: Vec<Step> = []
     let tables: Vec<Table> = []
     let fees: Vec<Fee> = []
-    if !check_object(mut f, v, "doc", ["steps", "price_tables", "fees", "sides"]) {
-        return Doc { steps: steps, tables: tables, fees: fees, sides: .None }
+    if !check_object(mut f, v, "doc", ["steps", "price_tables", "fees", "sides", "typical"]) {
+        return Doc { steps: steps, tables: tables, fees: fees, sides: .None, typical: [] }
     }
     let total: u64 = 0
     for i in 0..list_len(mut f, v, "doc", "steps", MAX_STEPS) {
@@ -289,7 +337,7 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
         fees.push(fee)
     }
     let sides: Option<Sides> = read_sides(mut f, v, steps)
-    let doc: Doc = Doc { steps: steps, tables: tables, fees: fees, sides: sides }
+    let doc: Doc = Doc { steps: steps, tables: tables, fees: fees, sides: sides, typical: read_typical(mut f, v, steps) }
     check_keys(mut f, doc)
     doc
 }

@@ -1,0 +1,116 @@
+/// What an agent reads first: the guide, the blueprint of pages and the checkup. The operations
+/// are declared here; `src/app/agent.blood` answers them, as it needs the whole operation table.
+namespace agent
+
+/// The guide, the blueprint and the checkup.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "", summary: "For agents")
+pub service AgentApi {
+    /// Start here: how to build a shop front on this server, in Markdown.
+    /// No key needed; with a key it is about that shop, with its real handles, SKUs and markets.
+    @http.get(path: "/llms.txt")
+    fn store_llms() -> http.Response fails { http.Answered }
+
+    /// The same guide as `/llms.txt`.
+    @http.get(path: "/v1/guide")
+    fn store_guide() -> http.Response fails { http.Answered }
+
+    /// The pages to build for this shop, with the operations each one calls.
+    /// Refuses: invalid_key.
+    @http.get(path: "/v1/blueprint")
+    fn store_blueprint() -> Blueprint fails { http.Answered }
+
+    /// What is still missing before this shop can sell: what a shopper would see, and the call
+    /// that fixes it.
+    /// - `storefront`: a storefront's code; left out, `main`.
+    /// Refuses: not_found.
+    @http.get(path: "/v1/admin/checkup")
+    fn store_checkup(storefront: Option<str>) -> Checkup fails { http.Answered }
+}
+
+/// The pages of a shop front.
+@derive(std.Json, kit.Shape)
+pub struct Blueprint {
+    /// The shop's name.
+    @kit.Shape(example: "Example Shop")
+    pub store: str,
+    /// `shop`, `service` or `trade`.
+    @kit.Shape(example: "shop")
+    pub kind: str,
+    /// What this shop can do.
+    @kit.Shape(example: "[\"configurators\"]")
+    pub capabilities: Vec<str>,
+    /// The pages to build.
+    pub pages: Vec<BlueprintPage>,
+    /// The ways through them.
+    pub flows: Vec<BlueprintFlow>,
+    /// What to check before saying the shop front is done.
+    @kit.Shape(example: "[\"Every amount shown is a display string from the server.\"]")
+    pub checks: Vec<str>,
+}
+
+/// One page to build.
+@derive(std.Json, kit.Shape)
+pub struct BlueprintPage {
+    @kit.Shape(example: "product")
+    pub id: str,
+    /// The address every shop front uses.
+    @kit.Shape(example: "/products/{handle}")
+    pub path: str,
+    @kit.Shape(example: "Show one product and let it be bought")
+    pub purpose: str,
+    /// The operations it calls.
+    @kit.Shape(example: "[\"products.get\"]")
+    pub data: Vec<str>,
+    /// The states it must draw.
+    @kit.Shape(example: "[\"sold out\"]")
+    pub states: Vec<str>,
+    @kit.Shape(example: "[\"Show price.unit.display, never a sum of your own\"]")
+    pub must: Vec<str>,
+}
+
+/// One way through the pages.
+@derive(std.Json, kit.Shape)
+pub struct BlueprintFlow {
+    @kit.Shape(example: "buy")
+    pub id: str,
+    pub steps: Vec<BlueprintStep>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct BlueprintStep {
+    /// The operation to call.
+    @kit.Shape(example: "carts.create")
+    pub operation: str,
+    @kit.Shape(example: "Start a basket")
+    pub why: str,
+    /// Method, path and body.
+    @kit.Shape(example: "POST /v1/carts {\"lines\":[{\"sku\":\"TEE-M\",\"quantity\":1}]}")
+    pub example: str,
+}
+
+/// What is missing before a storefront can sell.
+@derive(std.Json, kit.Shape)
+pub struct Checkup {
+    /// The storefront looked at.
+    @kit.Shape(example: "main")
+    pub storefront: str,
+    /// True when nothing stops a sale.
+    pub ready: bool,
+    /// What to fix, what stops a sale first.
+    pub findings: Vec<CheckupFinding>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CheckupFinding {
+    @kit.Shape(example: "no_delivery")
+    pub code: str,
+    /// Whether it stops a sale.
+    pub blocks_sale: bool,
+    /// What a shopper would see.
+    @kit.Shape(example: "A shopper in FR cannot choose delivery.")
+    pub shopper_sees: str,
+    /// The call that fixes it.
+    @kit.Shape(example: "PUT /v1/admin/shipping_zones/{name}")
+    pub fix: str,
+}

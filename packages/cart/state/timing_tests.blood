@@ -1,0 +1,49 @@
+/// The same presses, whenever their answers land, leave the same basket.
+namespace cart.state
+
+/// One add, then presses on its row whenever the answers happen to arrive: the line ends at what
+/// was there plus the last number pressed.
+fn walk_timing(seed: u64) -> str {
+    let t = std.tape.fresh(seed)
+    let w = rule_shopper(0)
+    let sku: str = if t.pick(2) == 0 { "a" } else { "c" }
+    let prior: i64 = if sku == "a" { 2 } else { 0 }
+    // Something else on the way makes the add wait.
+    if t.pick(2) == 0 { walk_event(mut w, .Change(.Note("n"))) }
+    let last: i64 = 1 + t.pick(3).to_i64()
+    walk_event(mut w, .Add(NewLine { sku: .Some(sku.clone()), quantity: last }))
+    let row: str = shown(w.state).adding[0].id.clone()
+    let presses: u64 = 1 + t.pick(4)
+    for _ in 0..presses {
+        for _ in 0..t.pick(5) {
+            match t.pick(6) {
+                0 | 1 => { if w.requests.len() > 0 { walk_serve(mut w, 0) } },
+                2 | 3 => { if w.replies.len() > 0 { walk_deliver(mut w, 0) } },
+                4 => { if w.replies.len() > 0 { let _ = try w.replies.remove(0) } },
+                _ => { walk_tick(mut w, 31000) },
+            }
+        }
+        if last == 0 { break }
+        if t.pick(4) == 0 {
+            last = 0
+            walk_event(mut w, .Remove(row.clone()))
+        } else {
+            last = 1 + t.pick(5).to_i64()
+            walk_event(mut w, .SetQuantity { line: row.clone(), quantity: last })
+        }
+    }
+    walk_at_rest(mut w, true)
+    let got: i64 = 0
+    for line in w.server.carts[0].lines {
+        if line.sku == sku { got += line.quantity }
+    }
+    walk_must(mut w, got == prior + last, "reply timing changed the result: $got for ${prior} and ${last}")
+    if w.fault.is_empty() { "" } else { "seed $seed: ${w.fault}" }
+}
+
+test "the result of presses on an added row does not depend on when the answers land" {
+    for seed in 1u64..WALKS + 1 {
+        let fault: str = walk_timing(seed)
+        assert fault == ""
+    }
+}
