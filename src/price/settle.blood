@@ -47,17 +47,13 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
     let until = clock_us()? + WRITE_US
     let later: Vec<str> = []
     let taken: u64 = 0u64
+    keep_suspect(store)?
     loop {
         let ids = take_own_marks(store, WRITE_BATCH)?
         if ids.len() == 0u64 { break }
         taken += ids.len()
-        // Should the process end here, the write is undone but the note is not: the job takes
-        // these from then on, and the same write sent again goes through.
-        beside(store, ids, true)?
-        let mine: Vec<str> = []
-        for id in ids { mine.push(id.clone()) }
-        let outcome = work_out(store, mine, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false })?
-        beside(store, ids, false)?
+        let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false, noted: true })?
+        clear_in_hand()?
         replace_rows(store, outcome.done, outcome.rows)?
         if outcome.failed.len() > 0u64 { set_aside(store, outcome.failed)? }
         for id in outcome.unfinished { later.push(id.clone()) }
@@ -77,20 +73,6 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
         }
         mark(store, later)?
     }
-}
-
-/// Notes or forgets products in hand in a transaction of its own, beside the caller's.
-priv fn beside(store: str, product_ids: Vec<str>, note: bool) needs { sql.Db } fails { sql.Error } {
-    let tx = sql.Db.begin(sql.TxMode.Immediate)?
-    let done = false
-    defer {
-        if !done { let _ = (try sql.Db.rollback(tx)).ok() }
-    }
-    provide { sql.InTx(tx) } {
-        if note { note_tried(store, product_ids)? } else { forget_tried(store, product_ids)? }
-    }
-    sql.Db.commit(tx)?
-    done = true
 }
 
 /// The background job: one round for one store. Works out a batch of its marked products, or marks
@@ -134,7 +116,7 @@ priv fn work_claimed(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.s
     let all: Vec<str> = []
     for id in ids { all.push(id.clone()) }
     try {
-        work_out(store, all, Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true })?
+        work_out(store, all, Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false })?
     } catch {
         _ => one_by_one(store, ids)?,
     }
@@ -149,7 +131,7 @@ priv fn one_by_one(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys
             continue
         }
         try {
-            let one = work_out(store, [id.clone()], Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true })?
+            let one = work_out(store, [id.clone()], Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false })?
             for r in one.rows { out.rows.push(r.clone()) }
             for d in one.done { out.done.push(d.clone()) }
             for f in one.failed { out.failed.push(Failed { product_id: f.product_id.clone(), cause: f.cause.clone() }) }

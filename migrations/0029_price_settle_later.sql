@@ -27,6 +27,9 @@ CREATE TABLE price_try (
     CONSTRAINT price_try_pkey PRIMARY KEY (store_id, product_id)
 );
 
+-- The product a write is working out, by hash; 0 when none.
+CREATE SEQUENCE price_in_write MINVALUE -9223372036854775808 START 0;
+
 CREATE OR REPLACE FUNCTION price_mark(p_stores text[], p_products text[]) RETURNS void LANGUAGE sql AS $$
     INSERT INTO price_stale (store_id, product_id)
     SELECT DISTINCT t.s, t.p FROM unnest(p_stores, p_products) AS t(s, p) ORDER BY 1, 2

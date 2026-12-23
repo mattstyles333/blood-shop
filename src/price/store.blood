@@ -72,11 +72,27 @@ pub fn claim(store: str, limit: i64) -> Vec<Claim> needs { sql.Db } fails { sql.
     decoded<Vec<Claim>>(one)?
 }
 
-/// Notes, on a connection of its own, that these are about to be worked out inside a transaction.
-pub fn note_tried(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
-    let ids = std.json.encode(product_ids)
-    let _ = sql"insert into price_try (store_id, product_id) select $store, x from jsonb_array_elements_text(${ids}::jsonb) x
-        order by x on conflict do nothing".exec()?
+// A write that ends the server is rolled back whole, so what it was working out is kept in a
+// sequence: `setval` is never rolled back. The next write of the store finds it and leaves that
+// product to the job, which takes it alone and counts.
+
+/// The write is about to work this product out.
+pub fn note_in_hand(product: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select setval('price_in_write', hashtextextended($product, 0))".scalar<i64>()?
+}
+
+pub fn clear_in_hand() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select setval('price_in_write', 0)".scalar<i64>()?
+}
+
+/// Call under the store's price lock: a product of this store still noted then is one a write never
+/// came back from.
+pub fn keep_suspect(store: str) needs { sql.Db } fails { sql.Error } {
+    let left = sql"select last_value from price_in_write".scalar<i64>()?
+    if left == 0i64 { return }
+    let _ = sql"insert into price_try (store_id, product_id)
+        select store_id, id from product where store_id = $store and hashtextextended(id, 0) = $left
+        on conflict do nothing".exec()?
 }
 
 pub fn forget_tried(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
@@ -345,6 +361,8 @@ pub struct Allowed {
     pub until: i64,
     /// A product over `calculations` is a problem to report, not one to leave for later.
     pub over_is_failure: bool,
+    /// A write: each product is noted before it is worked out.
+    pub noted: bool,
 }
 
 pub fn clock_us() -> i64 needs { sql.Db } fails { sql.Error } {
@@ -453,6 +471,7 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
             continue
         }
         begun += 1u64
+        if allowed.noted { note_in_hand(p.id)? }
         let short = false
         let broken = false
         let calculations = allowed.calculations
