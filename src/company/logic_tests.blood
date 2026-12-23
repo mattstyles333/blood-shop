@@ -110,3 +110,40 @@ test "an application needs a name and a two-letter country" {
     let faults = application_faults("sign_up.company.", CompanyApplication { name: "Reed", address: .Some(a) })
     assert faults[0u64].path == "sign_up.company.address.country"
 }
+
+priv fn filed() -> CompanyFacts {
+    CompanyFacts { name: "Reed Ltd", vat_number: .Some("GB1"), registration_number: .Some("0001"), website: .None }
+}
+
+test "a change moves only what it names, and an empty number is removed" {
+    let after = changed_facts(filed(), CompanyChange { name: .Some("  Reed & Sons  "), vat_number: .Some("") })
+    assert after.name == "Reed & Sons"
+    assert after.vat_number == .None
+    assert after.registration_number == .Some("0001")
+    assert after.website == .None
+}
+
+test "a change that names nothing changes nothing" {
+    assert changed_facts(filed(), CompanyChange {}) == filed()
+}
+
+test "a name cannot be emptied, a number can" {
+    let faults = change_faults(CompanyChange { name: .Some("  "), vat_number: .Some("") })
+    assert faults.len() == 1u64
+    assert faults[0u64].path == "name"
+}
+
+test "a company without an active admin needs one, and the way depends on whether anybody is left" {
+    assert company_needs(1u64, 1u64).len() == 0u64
+    assert company_needs(0u64, 2u64)[0u64].code == "no_admin"
+    assert company_needs(0u64, 2u64)[0u64].operation == "companies.set_member"
+    assert company_needs(0u64, 0u64)[0u64].operation == "companies.invite"
+}
+
+test "a company address is held to the rules of a saved address" {
+    let bad = Address { first_name: "", last_name: "Reed", line1: "4 Mill Lane", city: "Leeds", country: "gb" }
+    let faults = application_faults("sign_up.company.", CompanyApplication { name: "Reed", address: .Some(bad) })
+    assert faults.len() == 2u64
+    assert faults[0u64].path == "sign_up.company.address.first_name"
+    assert faults[1u64].path == "sign_up.company.address.country"
+}

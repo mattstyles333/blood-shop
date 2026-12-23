@@ -1047,6 +1047,23 @@ row:
 address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
 contract's `Address`.
 
+### As staff keeps it
+
+`PATCH /admin/companies/{id}` changes only what is sent. There is no `version`: every change takes
+the company row, so two people changing different fields both keep theirs, and `company.updated`
+(`before`, `after`) tells what each did. Orders keep their own copy of their addresses; nothing
+copies the company's name afterwards.
+
+Company addresses and a person's are one book: `people.owned_addresses`, `save_owned_address` and
+`remove_owned_address` take an `AddressOwner`, and `people.postal_faults` is the only set of address
+rules (applications too). Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
+default passes to another address. `me.addresses` of a session acting for a company lists the
+company's first, with `company_id`; `me` operations cannot change them.
+
+Staff may take the last admin out (`companies.remove_member`); `CompanyRecord.needs` then says
+`no_admin`. As with leaving, the company keeps its carts, quotes and orders, and once nobody is left
+its addresses lose the contact's name and phone.
+
 ### Ordering on account
 
 Lock in this order (contract section 7): quote, cart, order, payment, **company**, customer, credit

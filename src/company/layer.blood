@@ -138,7 +138,11 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
                 }
             }
             let email = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $customer".scalar<str>()?
-            MyCompany { company: chosen, members, invites, my_invites: invites_for(store, email)? }
+            let addresses: Vec<people.SavedAddress> = match (chosen, kit.Ctx.caller().company) {
+                (.Some(c), .Some(m)) => if c.id == m.company_id { people.owned_addresses(store, people.AddressOwner.Company(c.id.clone()), "")? } else { [] },
+                _ => [],
+            }
+            MyCompany { company: chosen, members, invites, my_invites: invites_for(store, email)?, addresses }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
@@ -252,7 +256,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
         if customer != me {
             let (acting, _) = admin_of_locked(store)?
             if asked.len() > 0u64 && asked != acting { fail kit.not_found() }
-            drop_member(store, acting, customer)?
+            drop_member(store, acting, customer, false)?
             return
         }
         // Leaving needs no role, and no approval of the company.
@@ -265,7 +269,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             }
         }
         try { let _ = lock_row(store, left)? } catch { e => fail kit.db_error(e) }
-        drop_member(store, left, customer)?
+        drop_member(store, left, customer, false)?
     }
 
     fn companies_set_member(id: str, customer: str, input: MemberChange) -> CompanyMember fails { http.Answered } {
@@ -321,15 +325,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
     fn me_revoke_invite(id: str) fails { http.Answered } {
         let store = kit.need_store()?
         let (company, _) = admin_of_locked(store)?
-        try {
-            let accepted = sql"select accepted_at is not null from company_invite where store_id = $store and company_id = $company and id = $id".scalar_opt<bool>()?
-            let .Some(used) = accepted else { fail kit.not_found() }
-            if used { fail kit.refuse("conflict", "This invite has been accepted: remove the member instead.") }
-            let _ = sql"update company_invite set revoked_at = now() where store_id = $store and company_id = $company and id = $id and revoked_at is null".exec()?
-        } catch {
-            http.Answered { answer } => fail http.Answered { answer },
-            e => fail kit.db_error(e),
-        }
+        revoke_invite(store, company, id)?
     }
 
     fn companies_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<CompanyRecord> fails { http.Answered } {
@@ -415,5 +411,73 @@ pub layer Accounts.Live: Accounts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             e => fail kit.db_error(e),
         }
         record(store, id)?
+    }
+
+    fn companies_update(id: str, input: CompanyChange) -> CompanyRecord fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = change_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        held_company(store, id)?
+        try {
+            let was = sql"select name, vat_number, registration_number, website from company where store_id = $store and id = $id".query_one<CompanyFacts>()?
+            let now = changed_facts(was, input)
+            if now != was {
+                let _ = sql"update company set name = ${now.name}, vat_number = ${now.vat_number}, registration_number = ${now.registration_number},
+                        website = ${now.website}, updated_at = now() where store_id = $store and id = $id".exec()?
+                let told = std.json.encode(CompanyUpdated { before: was, after: now })
+                kit.emit("company.updated", "company", id, kit.Json { text: told })?
+            }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        record(store, id)?
+    }
+
+    fn companies_addresses(id: str) -> Vec<people.SavedAddress> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        record(store, id)?.addresses
+    }
+
+    fn companies_add_address(id: str, input: people.AddressBookEntry) -> people.SavedAddress fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_company(store, id)?
+        let owner = people.AddressOwner.Company(id.clone())
+        if kit.replay() is .Some(made) {
+            kit.Ctx.made(made)
+            return people.owned_address(store, owner, made)?
+        }
+        let saved = people.save_owned_address(store, owner, "", input)?
+        address_changed(id, saved.id)?
+        kit.Ctx.made(saved.id)
+        saved
+    }
+
+    fn companies_set_address(id: str, address: str, input: people.AddressBookEntry) -> people.SavedAddress fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_company(store, id)?
+        // An empty ID would add instead.
+        if address.len() == 0u64 { fail kit.not_found() }
+        let saved = people.save_owned_address(store, people.AddressOwner.Company(id.clone()), address, input)?
+        address_changed(id, saved.id)?
+        saved
+    }
+
+    fn companies_remove_address(id: str, address: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_company(store, id)?
+        people.remove_owned_address(store, people.AddressOwner.Company(id.clone()), address)?
+        address_changed(id, address)?
+    }
+
+    fn companies_revoke_invite(id: str, invite: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_company(store, id)?
+        revoke_invite(store, id, invite)?
+    }
+
+    fn companies_remove_member(id: str, customer: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        held_company(store, id)?
+        drop_member(store, id, customer, true)?
     }
 }
