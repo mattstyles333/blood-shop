@@ -20,8 +20,10 @@ const dialog = async (page: PayPage, name: string, payment: Payment, into?: Elem
 export const adapter: PayAdapter = {
   async load() {},
   async express(box, methods, page, hooks) {
+    // A device has one of the two wallets.
+    const has = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "apple_pay" : "google_pay";
     const made = methods
-      .filter((each) => each.express && each.provider === "test")
+      .filter((each) => each.express && each.provider === "test" && each.code === has)
       .map((each) => {
         const button = wallet(each.label, () => {
           hooks.opened();
@@ -48,8 +50,16 @@ export const adapter: PayAdapter = {
     box.append(button);
     return { remove: () => button.remove() };
   },
-  async card(box, payment, page) {
-    // What is typed is never sent: the choice on the page decides how the payment ends.
+  confirm: (payment, page) => dialog(page, "Test payment", payment),
+};
+
+/** The card fields of one press to pay. What is typed is never sent: `submit` says how it ends. */
+export function inline(data: any, tell: (told: any) => void, box: HTMLElement): void {
+  const say = (is: string, more?: object) => tell({ is, ...more });
+  if (data.do === "load") return say("ready");
+  if (data.do === "remove") return box.replaceChildren();
+  if (data.do === "check") return say("checked");
+  if (data.do === "card") {
     const fields = document.createElement("div");
     fields.className = "grid";
     fields.innerHTML = [
@@ -59,24 +69,21 @@ export const adapter: PayAdapter = {
     ]
       .map(([width, label, shown], at) => `<div class="f${width}"><label for="test-card-${at}">${label}</label><input id="test-card-${at}" inputmode="numeric" autocomplete="off" placeholder="${shown}"></div>`)
       .join("");
-    box.append(fields);
-    const at = `${page.api}/v1/test_payments/${encodeURIComponent(payment.id)}`;
-    // The answer redirects to the order's page, which this page may not be allowed to read: the payment is already told.
-    const tell = (outcome: string) => fetch(`${at}?outcome=${outcome}`, { method: "POST", mode: "no-cors" }).catch(() => undefined);
-    return {
-      async submit() {
-        const chosen = page.outcome?.() || "paid";
-        if (chosen === "redirect") {
-          location.assign(at);
-          return "closed";
-        }
-        // `timeout`: nothing is told, so nothing is known.
-        if (chosen === "timeout") return "waiting";
-        await tell(chosen === "declined" ? "decline" : "approve");
-        return chosen === "declined" ? "declined" : "approved";
-      },
-      remove: () => fields.remove(),
-    };
-  },
-  confirm: (payment, page) => dialog(page, "Test payment", payment),
-};
+    box.replaceChildren(fields);
+    say("ready");
+    // The adapter keeps its `tell` for the presses to come.
+    speak = say;
+    return;
+  }
+  const { payment, outcome } = data.confirm;
+  const at = `/v1/test_payments/${encodeURIComponent(payment)}`;
+  if (outcome === "redirect") return location.assign(at);
+  // `timeout`: nothing is told, so nothing is known.
+  if (outcome === "timeout") return speak("ended", { status: "waiting" });
+  const status = outcome === "declined" ? "declined" : "approved";
+  // The answer redirects to a page this one need not read.
+  void fetch(`${at}?outcome=${status === "declined" ? "decline" : "approve"}`, { method: "POST", mode: "no-cors" })
+    .catch(() => undefined)
+    .then(() => speak("ended", { status }));
+}
+let speak: (is: string, more?: object) => void = () => {};

@@ -153,9 +153,10 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
     let .Some(c) = held else {
         return if d.v.order_id.len() > 0u64 { redirect("$base/order") } else { gone() }
     }
+    // The pay step stays for an order not yet paid: Back from a bank's page, or a card refused.
     if c.open_order is .Some(open) {
         keep_order(d.v, open.id)?
-        return redirect("$base/order")
+        if asked != "pay" && asked != "declined" { return redirect("$base/order") }
     }
     if c.placed is .Some(_) && d.v.order_id.len() > 0u64 { return redirect("$base/order") }
     if c.lines.is_empty() { return redirect("$base/cart") }
@@ -163,7 +164,8 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
     at.entered = entered(d, c)
     let lang = cart.words.Lang.of(c.locale)
     let first: u64 = needed(c)
-    let want: u64 = step_of(asked)
+    let want: u64 = if asked == "declined" { 4u64 } else { step_of(asked) }
+    let failed: Option<cart.types.PaymentError> = if asked == "declined" { .Some(.Declined) } else { .None }
     let step: u64 = if want == 0u64 || want > first { first } else { want }
     let step: u64 = if step == 3u64 && first == 4u64 && c.shipping_options.is_empty() { 4u64 } else { step }
     // An address that was taken and still cannot be served says why.
@@ -176,7 +178,7 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
         1u64 => cart.view.contact_page(lang, at, cart.view.ContactView { cart: c.clone(), email: value(typed, "email"), refusal: refused.clone() }),
         2u64 => cart.view.address_page(lang, at, address_view(d, c, typed, refused.clone())),
         3u64 => cart.view.delivery_page(lang, at, cart.view.DeliveryView { cart: c.clone(), refusal: refused.clone() }),
-        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", waiting: waiting(d, c), asked_it: asked_it(d, c.id)?, refusal: refused.clone() }),
+        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", waiting: waiting(d, c), asked_it: asked_it(d, c.id)?, refusal: refused.clone(), failed: failed }),
     }
     page_of(status, html)
 }
@@ -190,14 +192,37 @@ pub fn basket(d: Desk, typed: str, refused: cart.view.Refusal, status: u16) -> R
     page_of(status, cart.view.basket_page(cart.words.Lang.of(c.locale), at, view))
 }
 
+/// The card itself was refused: nothing was taken, and another may do.
+priv fn card_refused(error: Option<cart.types.PaymentError>) -> bool {
+    let .Some(e) = error else { return false }
+    match e {
+        .Declined | .InsufficientFunds | .AuthenticationFailed | .CardExpired => true,
+        _ => false,
+    }
+}
+
+/// Today where the shop is, going by the offset `at` is written with.
+priv fn shop_today(at: Option<str>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let .Some(text) = at else { return .None }
+    sql"select to_char(now() at time zone right($text, 6)::interval, 'YYYY-MM-DD')".scalar_opt<str>()?
+}
+
 pub fn order(d: Desk, refused: cart.view.Refusal, status: u16) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let .Some(o) = order_now(d) else { return gone() }
     if refused.detail.is_empty() && cart.view.done_paying(o.status, o.payment.clone()) {
         if own_order_page(d.secret, d.v)? is .Some(url) { return redirect(url) }
     }
+    // A card the bank's page refused is tried again on the step it was tried on.
+    if refused.detail.is_empty() && o.status == .PendingPayment && d.cart_token.len() > 0u64 {
+        if o.payment is .Some(p) && card_refused(p.error_code) {
+            if cart_now(d) is .Some(c) && c.open_order is .Some(open) && open.id == o.id {
+                return redirect("${base_path(d.v.storefront_id)}?step=declined")
+            }
+        }
+    }
     let .Some(at) = site(d, o.locale)? else { return gone() }
     let has: bool = o.status == .PendingPayment && d.cart_token.len() > 0u64
-    let view = cart.view.OrderView { order: o.clone(), has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order", read_back: read_back(d, o),
+    let view = cart.view.OrderView { order: o.clone(), has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order", read_back: read_back(d, o), today: shop_today(o.payment_due_at.clone())?,
         parts: if d.v.public_key.is_empty() || d.order_token.is_empty() { .None } else { .Some((d.v.public_key.clone(), d.order_token.clone())) } }
     page_of(status, cart.view.order_page(cart.words.Lang.of(o.locale), at, view))
 }

@@ -83,6 +83,7 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
       }, fail),
     express,
     card: () => draw("payment").element.mount(box),
+    check: () => drawn[name]!.elements.submit().then((result: any) => say("checked", { error: result.error }), fail),
     submit: () => pay(data.confirm, drawn[name]!.elements),
     confirm: () => stripe.handleNextAction({ clientSecret: data.secret }).then(ended, fail),
     answer: () => {
@@ -97,3 +98,5 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
     fail(error);
   }
 }
+
+export { adapter as inline };

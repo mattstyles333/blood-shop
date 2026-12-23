@@ -1,0 +1,87 @@
+/// Card fields right where the shopper presses "Pay": what the page's one `inline` adapter of each
+/// provider is sent, and what its answers mean. The server's pages write these messages and
+/// `pay.js` only passes them on. Every message has `do`; `box` names the element drawn in.
+namespace cart.wallet
+
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+
+/// `prod` or `sandbox`, as Revolut's script calls them.
+priv fn revolut_mode(mode: str) -> str { if mode == "live" { "prod" } else { "sandbox" } }
+
+/// The language of Revolut's widget; `auto` leaves it to the browser.
+pub fn revolut_locale(locale: str) -> str {
+    let short: str = ""
+    for part in locale.replace("_", "-").split("-") {
+        short = "$part"
+        break
+    }
+    let known: Vec<str> = ["en", "nl", "fr", "de", "cs", "it", "lt", "pl", "pt", "es", "hu", "sk", "ja", "sv", "bg", "ro", "ru", "el", "hr"]
+    if known.any({ k => k == short }) { short } else { "auto" }
+}
+
+/// Who draws the card fields: the first card method that is not a page of the provider's own.
+pub fn inline_provider(methods: Vec<cart.types.PaymentMethod>) -> Option<str> {
+    for m in methods {
+        if m.code == cart.types.PaymentCode.Card && !(m.kind is cart.types.PaymentKind.Page) { return m.provider.clone() }
+    }
+    .None
+}
+
+/// What the order or cart says about the shopper, for a provider's own form.
+pub struct Payer {
+    pub email: str = "",
+    pub billing: Option<cart.types.Address> = .None,
+}
+
+/// `load`: the provider's script.
+pub fn inline_load(setup: cart.types.PaymentSetup, locale: str) -> str {
+    "{\"do\":\"load\",\"box\":\"card\",\"script\":${quoted(setup.script ?? "")},\"public_key\":${quoted(setup.public_key ?? "")},\"options\":{\"locale\":${quoted(stripe_locale(locale))}}}"
+}
+
+/// Revolut hides its billing form only for a whole address.
+priv fn revolut_billing(a: cart.types.Address) -> str {
+    let .Some(postcode) = a.postcode else { return "" }
+    ",\"billing\":{\"countryCode\":${quoted(a.country)},\"postcode\":${quoted(postcode)},\"city\":${quoted(a.city)},\"streetLine1\":${quoted(a.line1)}}"
+}
+
+/// `card`: draws the fields before any order exists. `.None`: this amount or provider cannot be
+/// drawn here, and the provider's page takes the payment.
+pub fn inline_card(setup: cart.types.PaymentSetup, locale: str, due: cart.types.Money, payer: Payer) -> Option<str> {
+    match setup.provider {
+        "stripe" => {
+            let units: i64 = stripe_units(due.amount, due.currency)?
+            .Some("{\"do\":\"card\",\"box\":\"card\",\"elements\":{\"mode\":\"payment\",\"amount\":$units,\"currency\":${quoted(small_letters(due.currency))},\"paymentMethodTypes\":[\"card\"]},\"element\":{}}")
+        },
+        "revolut" => {
+            let billing: str = match payer.billing { .Some(a) => revolut_billing(a), .None => "" }
+            .Some("{\"do\":\"card\",\"box\":\"card\",\"public_key\":${quoted(setup.public_key ?? "")},\"mode\":${quoted(revolut_mode(setup.mode))},\"locale\":${quoted(revolut_locale(locale))},\"email\":${quoted(payer.email)}$billing}")
+        },
+        "test" => .Some("{\"do\":\"card\",\"box\":\"card\"}"),
+        _ => .None,
+    }
+}
+
+/// What the adapter is sent once the order and its payment exist. `outcome`: the `test`
+/// provider's chosen ending. `ask`: the number of the question a provider's button asked.
+pub fn inline_pay(action: cart.types.PaymentAction, payment: str, return_url: str, outcome: str, ask: i64) -> Option<str> {
+    let token: str = action.token.clone()?
+    match action.provider? {
+        "stripe" => .Some("{\"do\":\"submit\",\"box\":\"card\",\"confirm\":{\"clientSecret\":${quoted(token)},\"confirmParams\":{\"return_url\":${quoted(return_url)}}}}"),
+        "revolut" => .Some("{\"do\":\"answer\",\"box\":\"card\",\"ask\":$ask,\"token\":${quoted(token)}}"),
+        "test" => .Some("{\"do\":\"submit\",\"box\":\"card\",\"confirm\":{\"payment\":${quoted(payment)},\"outcome\":${quoted(outcome)}}}"),
+        _ => .None,
+    }
+}
+
+/// What an `ended` message means.
+pub fn inline_ending(provider: str, told: std.json.Value) -> Ending {
+    if provider == "stripe" { return stripe_ending(told) }
+    if told.get_view("closed") is .Some(_) { return .Closed }
+    let status: str = match told.get_view("status") { .Some(v) => v.as_str() ?? "", .None => "" }
+    match status {
+        "approved" => .Approved,
+        "declined" => .Declined,
+        "closed" => .Closed,
+        _ => .Waiting,
+    }
+}
