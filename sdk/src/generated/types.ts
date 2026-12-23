@@ -6018,6 +6018,10 @@ export interface Return {
   id: string;
   status: ReturnStatus;
   lines: Quantity[];
+  /** What was paid back for it. */
+  refunded: Money | null;
+  /** What its units are worth of what was charged; for the shop only. */
+  worth: Money | null;
 }
 
 /** An invoice or credit note of an order (contract section 23b). */
@@ -6571,6 +6575,10 @@ export interface ReturnSummary {
    * @example "2026-01-31T12:00:00Z"
    */
   created_at: string;
+  /** What its units are worth of what was charged. */
+  worth: Money;
+  /** What was paid back for it. */
+  refunded: Money;
 }
 
 export interface ReturnSummaryList {
@@ -6738,6 +6746,8 @@ export interface RefundLine {
 
 export interface RefundInput {
   amount?: number | null;
+  /** A received return: pays its `worth` less its `refunded`; `amount` beside it says less. */
+  return_id?: string | null;
   /** Units not shipped to take off the order. */
   lines?: RefundLine[] | null;
   /** `goods` or `payment`. */

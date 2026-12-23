@@ -994,7 +994,7 @@ export interface Shop {
      */
     admin_cancel(id: string, body: StaffCancelInput, options?: CallOptions): Promise<StaffOrder>;
     /**
-     * Gives money back, or takes unshipped units off.
+     * Gives money back, pays for a received return, or takes unshipped units off.
      *
      * `POST /v1/admin/orders/{id}/refund`. Needs the secret key.
      * @param id the order.
