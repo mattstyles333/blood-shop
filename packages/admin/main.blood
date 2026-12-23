@@ -3,7 +3,7 @@
 namespace admin
 
 /// The side menu: `group;slug,slug`. A resource's title is its own.
-const NAV: str = "Shop health;checkup|Sell;orders,quotes,companies,customers,returns,reviews|Catalogue;products,collections,price_lists,stock,configurators,attributes|Rules;discounts,shipping_zones,tax_rates,locations|Shop;storefronts,markets,pages,menus,redirects,translations,webhooks,messages,settings"
+const NAV: str = "Shop health;checkup|Sell;orders,quotes,companies,customers,returns,reviews|Catalogue;products,collections,price_lists,stock,configurators,attributes|Rules;discounts,shipping_zones,tax_rates,locations|Shop;storefronts,markets,pages,menus,redirects,translations,webhooks,messages,settings,staff,keys"
 
 @export("bk_app")
 pub fn bk_app(input: [u8], mut out: [u8]) -> i32 {
@@ -20,7 +20,10 @@ pub fn step(input: str) -> str {
     let turn = Turn { seed: m.seed.clone(), now: m.now }
     a.key = signed_in_key(m)
     match m.kind.clone() {
-        "start" => a.route = route_of(web.part(m.body, "url")),
+        "start" => {
+            a.route = route_of(web.part(m.body, "url"))
+            started(mut a, mut turn, web.part(m.body, "url"), m.kept("store") ?? "")
+        },
         "url" => {
             move_to(mut a, route_of(web.part(m.body, "url")))
             turn.work.push(.Focus("h1"))
@@ -83,6 +86,13 @@ fn press(mut a: App, mut turn: Turn, m: web.Message) {
     }
     match web.of(m.body, "data", "do") {
         "signout" => sign_out(mut a, mut turn),
+        "restart" => {
+            a.link = ""
+            a.sent_to = ""
+            a.refused_at = ""
+        },
+        // The launcher copies the text of `[data-secret]`: the key is never handed out of the app.
+        "copy" => turn.work.push(.Emit { name: "copy", detail: "null" }),
         "skip" => turn.work.push(.Focus("#main")),
         "private" => a.private_of = order_id(a),
         "download" => {
@@ -110,10 +120,7 @@ fn change(mut a: App, mut turn: Turn, m: web.Message) {
 
 fn submit(mut a: App, mut turn: Turn, m: web.Message) {
     let name = web.of(m.body, "data", "form")
-    if name == "signin" {
-        sign_in(mut a, mut turn, m)
-        return
-    }
+    if sign_in_submit(mut a, mut turn, name, m) { return }
     // "Save" of the review dialog keeps what was typed in the form behind it.
     if name != "s:save" {
         a.typed_form = name.clone()
@@ -125,6 +132,7 @@ fn submit(mut a: App, mut turn: Turn, m: web.Message) {
         go(mut turn, with_query("/orders", q))
         return
     }
+    if people_submit(mut a, mut turn, name, m) { return }
     act_submit(mut a, mut turn, name, m)
 }
 
@@ -136,8 +144,9 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
         let path: str = id[4u64..id.len()].clone()
         if !a.asked.contains(path.clone()) { return }
         if status == 401i64 {
-            sign_out(mut a, mut turn)
-            turn.work.push(.Say("Signed out: the key was not accepted."))
+            let session: bool = is_session(a.key)
+            drop_key(mut a, mut turn)
+            turn.work.push(.Say(if session { "Signed out: sign in again to carry on." } else { "Signed out: the key was not accepted." }))
             return
         }
         let keep: Vec<str> = []
@@ -167,8 +176,9 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
         let problem = problem_of(status, body)
         let ok: bool = status >= 200i64 && status < 300i64
         answered(mut a, form, ok || settled(status, problem.code))
+        if sign_in_reply(mut a, mut turn, form, status, body) { return }
         if status == 401i64 {
-            sign_out(mut a, mut turn)
+            drop_key(mut a, mut turn)
             return
         }
         if ok {
@@ -182,6 +192,7 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
             a.stale()
             a.notice = said.clone()
             if !said.is_empty() { turn.work.push(.Say(said)) }
+            people_written(mut a, mut turn, form, body)
             after_write(mut a, mut turn, form, body)
         } else {
             a.refused_at = form.clone()
@@ -196,20 +207,22 @@ fn reply(mut a: App, mut turn: Turn, m: web.Message) {
     }
 }
 
-fn nav(current: str) -> cart.html.Html {
+fn nav(current: str, who_: Who) -> cart.html.Html {
     // A button, not a link: `#main` is inside the app's own tree, where a fragment cannot lead.
     let groups: Vec<cart.html.Html> = [el("button", [a_("type", "button"), cls("skip"), a_("data-do", "skip")], [t("Skip to content")])]
     for group in NAV.split("|") {
         let halves = group.split(";")
         let links: Vec<cart.html.Html> = []
         for item in halves[1u64].split(",") {
+            if !who_.manage && (item == "settings" || item == "staff" || item == "keys") { continue }
             let at: Vec<cart.html.Attr> = []
             if item == current { at.push(a_("aria-current", "page")) }
             links.push(el("li", [], [link("/$item", at, [t(resource_title(item))])]))
         }
         groups.push(el("div", [], [el("p", [cls("group")], [t(halves[0u64])]), el("ul", [], links)]))
     }
-    groups.push(el("button", [a_("type", "button"), cls("quiet"), a_("data-do", "signout")], [t("Sign out")]))
+    if !who_.name.is_empty() { groups.push(el("p", [cls("hint")], [t(who_.name.clone())])) }
+    groups.push(el("button", [a_("type", "button"), cls("quiet"), a_("data-do", "signout")], [t(if who_.session { "Sign out" } else { "Forget this key" })]))
     el("nav", [cls("side"), a_("aria-label", "Main")], groups)
 }
 
@@ -219,6 +232,8 @@ fn screen(mut a: App, mut turn: Turn, name: str, rest: Vec<str>, q: Vec<(str, st
         "orders" => if rest.is_empty() { orders_screen(mut a, mut turn, q) } else { order_screen(mut a, mut turn, rest[0u64].clone()) },
         "quotes" => quotes_screen(mut a, mut turn, rest, q),
         "companies" => companies_screen(mut a, mut turn, rest, q),
+        "staff" => staff_screen(mut a, mut turn),
+        "keys" => keys_screen(mut a, mut turn),
         _ => resource_screen(mut a, mut turn, name, rest, q),
     }
 }
@@ -244,7 +259,7 @@ fn draw(mut a: App, mut turn: Turn) -> str {
     let body: Vec<cart.html.Html> = []
     for i in 0u64..shown.body.len() { body.push(shown.body[i].clone()) }
     cart.html.join([
-        el("div", [cls("shell")], [nav(name), el("main", [a_("id", "main"), a_("tabindex", "-1")], body)]),
+        el("div", [cls("shell")], [nav(name, who(mut a, mut turn)), el("main", [a_("id", "main"), a_("tabindex", "-1")], body)]),
     ]).render()
 }
 
