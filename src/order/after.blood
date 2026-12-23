@@ -32,6 +32,9 @@ priv fn opened(store: str, id: str) -> Whose needs { sql.Db, sql.pg.Pg, kit.Ctx,
     }
     let .Some(o) = found else { fail kit.not_found() }
     kit.need_open(kit.Holder.Order, .Some(id.clone()), o.customer_id.clone(), o.company_id.clone())?
+    if o.company_id is .Some(company) && kit.Ctx.caller().company is .Some(m) && m.company_id == company && m.role is kit.Role.Viewer {
+        fail kit.refuse("forbidden", "A viewer of the company cannot change its orders.")
+    }
     o
 }
 
@@ -73,7 +76,7 @@ pub fn pay(ask: Pay) -> cart.types.OrderReply needs { sql.Db, sql.pg.Pg, kit.Ctx
     pay_check(store, ask)?
     let closed = close_live(store, order)?
     if on_account {
-        kit.tx { tx => pay_on_account(tx, store, order, o.company_id ?? "", closed) }?
+        kit.tx { tx => pay_on_account(tx, store, order, o.company_id ?? "") }?
     } else {
         let done = payment.with_payment<str>(store, payment.Want.Create,
             { tx => pay_step(tx, store, ask, closed, outcome) },
@@ -102,6 +105,7 @@ priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<pay
         try {
             let order: str = ask.order_id.clone()
             let _ = lock_rows(store, order)?
+            if !payment.settled(store, order)? { fail being_paid() }
             let _ = flow_pay(store, order, closed, ask.use_credit, ask.expected_due)?
             if !payment.settled(store, order)? && live_payment(store, order)? is .None { fail being_paid() }
             kit.Ctx.made(order)
@@ -119,12 +123,10 @@ priv fn pay_step(tx: u64, store: str, ask: Pay, closed: str, outcome: Option<pay
     }
 }
 
-priv fn pay_on_account(tx: u64, store: str, order: str, company_id: str, closed: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn pay_on_account(tx: u64, store: str, order: str, company_id: str) -> Result<(), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             let _ = lock_rows(store, order)?
-            let _ = sql"update payment set status = 'cancelled' where store_id = $store and order_id = $order and id = $closed
-                and status in ('created', 'requires_action', 'authorised')".exec()?
             if !payment.settled(store, order)? { fail being_paid() }
             let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
             let terms = company.check_terms_to_pay(locked, order)?
@@ -173,7 +175,7 @@ priv fn cancel_step(tx: u64, store: str, order: str, closed: str, choice: str, s
     provide { sql.InTx(tx) } {
         try {
             let _ = lock_rows(store, order)?
-            if !payment.settled(store, order)? && live_payment_id(store, order)? != closed { fail being_paid() }
+            if !payment.settled(store, order)? { fail being_paid() }
             let said = flow_cancel(store, order, closed, choice, "shopper", seen, "cancel-$order")?
             if said == "unchanged" { fail being_paid() }
             kit.emit("order.cancelled", "order", order, kit.empty_object())?
@@ -186,13 +188,6 @@ priv fn cancel_step(tx: u64, store: str, order: str, closed: str, choice: str, s
             e => .Err(kit.db_error(e)),
         }
     }
-}
-
-/// The live payment of an order whatever its status, "" when none.
-priv fn live_payment_id(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
-    let found = sql"select id from payment where store_id = $store and order_id = $order
-        and status in ('created', 'requires_action', 'authorised') limit 1".scalar_opt<str>()?
-    found ?? ""
 }
 
 @derive(sql.Row)
@@ -257,7 +252,7 @@ priv fn current_order(store: str, cart_id: str) -> Option<Current> needs { sql.D
 pub fn reopen(cart_id: str, order: str) -> cart.types.Reopened needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let made = kit.replay()
-    let _ = cart.open_cart(cart_id, false)?
+    let _ = cart.open_cart(cart_id, true)?
     let found = try { current_order(store, cart_id)? } catch { e => fail kit.db_error(e) }
     let .Some(o) = found else { return reopened(store, cart_id, order)? }
     // Any other order ends nothing.
@@ -280,7 +275,7 @@ priv fn reopen_step(tx: u64, store: str, order: str, closed: str) -> Result<(), 
             kit.Ctx.made(order)
             // Paid or still being checked: nothing is ended.
             if now.status != "pending_payment" || now.hold != .None { return .Ok(()) }
-            if !payment.settled(store, order)? && live_payment_id(store, order)? != closed { return .Ok(()) }
+            if !payment.settled(store, order)? { return .Ok(()) }
             let said = flow_expire(store, order, closed, "reopened")?
             if said != "unchanged" { kit.emit("order.cancelled", "order", order, kit.empty_object())? }
             .Ok(())
@@ -364,7 +359,7 @@ priv fn expire_step(tx: u64, store: str, order: str, closed: str) -> Result<(), 
         try {
             let now = lock_rows(store, order)?
             if now.status != "pending_payment" { return .Ok(()) }
-            if !payment.settled(store, order)? && live_payment_id(store, order)? != closed { return .Ok(()) }
+            if !payment.settled(store, order)? { return .Ok(()) }
             let said = flow_expire(store, order, closed, "expired")?
             if !said.starts_with("unchanged") { kit.emit("order.cancelled", "order", order, kit.empty_object())? }
             .Ok(())
