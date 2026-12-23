@@ -170,7 +170,8 @@ export function createCart(options: CartOptions) {
       }
     },
     took(body, job) {
-      session.set("reloaded", null);
+      // A read clears only what a read caused: a checkout's reload is cleared by a checkout.
+      if (["1", "3"].includes(session.get("reloaded") ?? "")) session.set("reloaded", null);
       keepToken(body);
       const { cart: got } = show(body);
       // A completed cart still waiting for payment names its order: it is not placed.

@@ -133,7 +133,7 @@ fn op(o: cart.state.Op) -> str {
 fn flight(f: cart.state.Flight) -> str {
     let tickets: Vec<str> = []
     for t in f.tickets { tickets.push("$t") }
-    "[${op(f.op)},${q_opt(f.key)},${n_opt(f.seq)},${array(tickets)},${f.first_sent},${f.sent_at},${n_opt(f.retry_at)}]"
+    "[${op(f.op)},${q_opt(f.key)},${n_opt(f.seq)},${array(tickets)},${f.first_sent},${f.sent_at},${n_opt(f.retry_at)},${f.guest}]"
 }
 
 fn paying(p: cart.state.Paying) -> str {
@@ -183,17 +183,33 @@ fn notice(n: cart.state.Notice) -> str {
     "[${place(n.place)},${q(n.code)},${q_opt(n.message)},${array(fields)},$moved,$placed]"
 }
 
+/// What was on screen at the press of "pay": its cart is written as the server's is.
+fn seen(s: Option<cart.state.Seen>) -> str {
+    let .Some(x) = s else { return "null" }
+    "[${x.at},${slim(x.cart.clone(), "null")},${queue_text(x.queue)},${revive_text(x.revive)}]"
+}
+
+fn queue_text(list: Vec<cart.state.Queued>) -> str {
+    let out: Vec<str> = []
+    for x in list { out.push("[${x.seq},${intent(x.intent)},${n_opt(x.sent_at)}]") }
+    array(out)
+}
+
+fn revive_text(list: Vec<cart.state.Revive>) -> str {
+    let out: Vec<str> = []
+    for x in list { out.push("[${q(x.line)},${line_of(x.item)}]") }
+    array(out)
+}
+
 /// Everything but `server`.
 pub fn state(s: cart.state.State) -> str {
-    let queue: Vec<str> = []
-    for x in s.queue { queue.push("[${x.seq},${intent(x.intent)},${n_opt(x.sent_at)}]") }
     let notices: Vec<str> = []
     for x in s.notices { notices.push(notice(x)) }
     let aliases: Vec<str> = []
-    for x in s.aliases { aliases.push("[${q(x.from)},${q(x.to)}]") }
-    let revive: Vec<str> = []
-    for x in s.revive { revive.push("[${q(x.line)},${line_of(x.item)}]") }
+    for x in s.aliases { aliases.push("[${q(x.from)},${q(x.to)},${n_opt(x.added)}]") }
     let flying: str = match s.flight { .Some(f) => flight(f), .None => "null" }
-    let reloaded: i64 = match s.reloaded { .No => 0, .Cart => 1, .Checkout => 2 }
-    "[${q(s.nonce)},${q_opt(s.cart_id)},${s.seen_at},${s.old_facts},${array(queue)},$flying,${paying(s.paying)},${array(notices)},${array(aliases)},${array(revive)},${s.pricing_asked},${s.now},${s.online},${s.read_wanted},${q_opt(s.reopen_wanted)},${n_opt(s.doubt_at)},${s.held},$reloaded,${s.broken},${s.next}]"
+    let reloaded: i64 = match s.reloaded { .No => 0, .Cart => 1, .Checkout => 2, .CartUnsaved => 3, .CheckoutUnsaved => 4 }
+    let orders: Vec<str> = []
+    for x in s.orders { orders.push(q(x)) }
+    "[${q(s.nonce)},${q_opt(s.cart_id)},${s.seen_at},${s.old_facts},${queue_text(s.queue)},$flying,${paying(s.paying)},${array(notices)},${array(aliases)},${revive_text(s.revive)},${s.pricing_asked},${s.now},${s.online},${s.read_wanted},${q_opt(s.reopen_wanted)},${n_opt(s.doubt_at)},${s.held},$reloaded,${s.broken},${s.next},${n_opt(s.stale_from)},${s.returned},${n_opt(s.lost_add)},${s.unsaid},${seen(s.seen)},${s.checkout_out},${array(orders)}]"
 }
