@@ -781,7 +781,7 @@ The overlay compares the asked locale with `store.locale` as written, so whoever
 | `Product` | product ID | `title`, `subtitle`, `description`, `seo.title`, `seo.description`, `content.<key>`, `options.<code>.label`, `options.<code>.values.<code>.label`, `media.<media id>.alt`, `limits.unavailable_steps.<step>`, `limits.unavailable_options.<step>.<option>` |
 | `Collection` | collection ID | `title`, `description`, `seo.title`, `seo.description`, `content.<key>` |
 | `Attribute` | attribute ID | `label`, `unit`, and for `choice` and `multi_choice` `values.<value>`; the value stays what is filtered by |
-| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
+| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `.media.alt`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
 | `Page` | page ID | `title`, `summary`, `body_markdown`, `seo.title`, `seo.description` |
 | `Menu` | menu ID | what `text.menu_label_paths(urls)` gives for the url of every item in reading order: `items.<url>.label`, the second of one url `items.<url>~2.label`. Never build it by hand |
 | `Discount` | discount ID | `title` |
@@ -981,7 +981,9 @@ files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
   forms are emptied (`orders.note`, `cart_line.answers`, `order_line.configuration` and other order text are
   the caller's to blank; `unread` marks an order whose answer stayed whole because its configurator
   could not be read); `erase` empties
-  them and returns nothing. Call it before anything else in `me.delete` that a refusal should stop.
+  them and returns nothing. What a company's carts, quotes and orders hold is neither emptied nor
+  exported: it stays with the company. An `unread` order also raises the event
+  `order.private_data_unread`. Call it before anything else in `me.delete` that a refusal should stop.
 - `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
   `bloodshop purge` calls it.
 

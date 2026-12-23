@@ -83,6 +83,8 @@ pub struct Known {
     pub answers: Map<str, Answer>,
     /// Form fields, as `step.field`, whose side is not in the job.
     pub off_side: Vec<str>,
+    /// Form fields whose preset condition waits for an answer: shown, but not yet known to be asked.
+    pub unsure: Vec<str>,
     /// Number fields, as `step.field`, that count as 0 when left blank.
     pub blank_zero: Vec<str>,
     /// Forms that apply and have no answer.
@@ -130,6 +132,8 @@ priv enum Read {
 priv fn read_number(known: Known, step: str, field: str) -> Read {
     let at: str = "$step.$field"
     if holds(known.off_side, at) { return .Never }
+    // Asked or not is still open, so neither a blank nor what was typed is a number yet.
+    if holds(known.unsure, at) { return .Unknown }
     let .Some(answer) = known.answers.get_view(step) else { return .Never }
     let blank: Read = if holds(known.blank_zero, at) && !holds(known.refused, at) { .Value(0) }
         else { .Unknown }
@@ -260,7 +264,17 @@ pub fn eval(e: Expr, known: Known, facts: engine.ProductFacts, reading: Reading)
                 .Absent => .False,
                 .Pending => .Unknown,
                 .Deferred => if reading != .Guard { .Unknown } else { .False },
-                .Filled(values) => Truth.of(field.is_empty() || values.contains(field)),
+                .Filled(values) => {
+                    let there: bool = field.is_empty() || values.contains(field)
+                    if !holds(known.unsure, "$step.$field") {
+                        Truth.of(there)
+                    } else if there {
+                        if reading == .Guard { .False } else { .Unknown }
+                    } else {
+                        // A blank is not there either way, but a rule asking for it waits.
+                        if reading == .Requirement { .Unknown } else { .False }
+                    }
+                },
                 _ => Truth.of(field.is_empty()),
             }
         },

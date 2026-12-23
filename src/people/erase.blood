@@ -1,0 +1,213 @@
+/// Leaving: the person goes, the orders that tax law keeps stay with what an invoice needs.
+namespace people
+
+/// The quotes, carts and orders of a leaving person: each a comma-joined list of IDs.
+priv struct Theirs {
+    quotes: str,
+    carts: str,
+    orders: str,
+}
+
+/// Those of the account, and those made with the address that have no account. Locked in the
+/// order of contract section 7 (quote, cart, order), each in ID order.
+priv fn hold_records(store: str, customer: str, email: str) -> Theirs needs { sql.Db } fails { sql.Error } {
+    let q = sql"select coalesce(string_agg(id, ','), '') from (select id from quote where store_id = $store and id in (
+                select id from quote where store_id = $store and customer_id = $customer
+                union select id from quote where store_id = $store and customer_id is null and email = nullif($email, '')::citext)
+            order by id for no key update) x".scalar<str>()?
+    let c = sql"select coalesce(string_agg(id, ','), '') from (select id from cart where store_id = $store and id in (
+                select id from cart where store_id = $store and customer_id = $customer
+                union select id from cart where store_id = $store and customer_id is null and email = nullif($email, '')::citext
+                union select cart_id from orders where store_id = $store and customer_id = $customer
+                union select cart_id from orders where store_id = $store and customer_id is null and email = nullif($email, '')::citext
+                union select cart_id from quote where store_id = $store and id = any(string_to_array($q, ',')))
+            order by id for no key update) x".scalar<str>()?
+    let o = sql"select coalesce(string_agg(id, ','), '') from (select id from orders where store_id = $store and id in (
+                select id from orders where store_id = $store and customer_id = $customer
+                union select id from orders where store_id = $store and customer_id is null and email = nullif($email, '')::citext)
+            order by id for no key update) x".scalar<str>()?
+    Theirs { quotes: q, carts: c, orders: o }
+}
+
+/// The carts `hold_records` would take now, without locking them.
+priv fn carts_of(store: str, customer: str, email: str, quotes: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(string_agg(id, ',' order by id), '') from cart where store_id = $store and id in (
+            select id from cart where store_id = $store and customer_id = $customer
+            union select id from cart where store_id = $store and customer_id is null and email = nullif($email, '')::citext
+            union select cart_id from orders where store_id = $store and customer_id = $customer
+            union select cart_id from orders where store_id = $store and customer_id is null and email = nullif($email, '')::citext
+            union select cart_id from quote where store_id = $store and id = any(string_to_array($quotes, ',')))".scalar<str>()?
+}
+
+priv fn refuse_open_orders(store: str, customer: str, email: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let open = sql"select exists (select 1 from orders where store_id = $store and status not in ('completed', 'cancelled') and id in (
+            select id from orders where store_id = $store and customer_id = $customer
+            union select id from orders where store_id = $store and customer_id is null and email = nullif($email, '')::citext))".scalar<bool>()?
+    if open { fail kit.refuse("open_orders", "An order is not finished yet.") }
+}
+
+/// Erases a customer inside the caller's transaction and returns the store credit given up and the
+/// orders whose private answers or files stay until the purge takes them. An
+/// order keeps its number, lines, amounts, the buyer's name and billing address, and the country
+/// and region it was sent to. What belongs to a company keeps its status, PO number and addresses:
+/// only the person's name, email and phone leave it. A customer already erased is cleaned again of
+/// whatever is left.
+///
+/// Locks: quote, cart, order, then company (`company.leave_companies`), then the customer row and
+/// the credit accounts (`credit`).
+pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Erased needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let found = sql"select coalesce(email::text, '') from customer where store_id = $store and id = $customer".scalar_opt<str>()?
+        let .Some(email) = found else { fail kit.not_found() }
+        lock_email(store, email)?
+        let theirs = hold_records(store, customer, email)?
+        refuse_open_orders(store, customer, email)?
+        // Amounts read in the shopper's language; staff get the store's.
+        let locale: str = if kit.Ctx.caller().kind == kit.Kind.Secret { credit.store_locale(store)? } else { kit.Ctx.locale() }
+        // Before the address is emptied: the invites to it are found by it.
+        company.leave_companies(store, customer)?
+        if credit.left(store, customer, locale)?.len() > 0u64 && !forfeit_credit {
+            fail kit.refuse("credit_left", "Store credit is left: send forfeit_credit to give it up.")
+        }
+        // Again, with the customer's row held by `credit.left`: a cart checked out since the first
+        // look would leave a deleted customer with an order whose credit can never go back.
+        refuse_open_orders(store, customer, email)?
+        // The address and the memberships were read before the row was held: a change of address,
+        // an application or an accepted invite may have committed since.
+        let changed = sql"select coalesce((select email::text from customer where store_id = $store and id = $customer), '') <> $email
+            or exists (select 1 from company_member where store_id = $store and customer_id = $customer)".scalar<bool>()?
+        if changed || carts_of(store, customer, email, theirs.quotes.clone())? != theirs.carts { fail kit.refuse("conflict", "The account changed while it was being deleted: try again.") }
+        // Read again under the row lock `credit.left` holds, so that two erases tell of one.
+        let was = sql"select status from customer where store_id = $store and id = $customer".scalar<str>()?
+        // Nothing moves on a deleted account.
+        let given_up = if was == "deleted" { [] } else { credit.forfeit(store, customer, locale)? }
+        take_guest_records(store, customer, theirs)?
+        let kept = files.erase_customer(customer)?
+        erase_records(store, customer, email, theirs)?
+        erase_account(store, customer, email)?
+        if was != "deleted" { kit.emit("customer.erased", "customer", customer, kit.empty_object())? }
+        Erased { credit_given_up: given_up, kept }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Guest records made with the address become the person's, so that `files` empties their
+/// private answers and files with the rest.
+priv fn take_guest_records(store: str, customer: str, theirs: Theirs) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update quote set customer_id = $customer where store_id = $store and customer_id is null and company_id is null
+            and id = any(string_to_array(${theirs.quotes}, ','))".exec()?
+    let _ = sql"update cart set customer_id = $customer where store_id = $store and customer_id is null and company_id is null
+            and id = any(string_to_array(${theirs.carts}, ','))".exec()?
+    let _ = sql"update orders set customer_id = $customer where store_id = $store and customer_id is null and company_id is null
+            and id = any(string_to_array(${theirs.orders}, ','))".exec()?
+}
+
+/// Carts, orders, quotes and what hangs on them. What a company owns keeps everything but the
+/// person's own name, email and phone.
+priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) needs { sql.Db } fails { sql.Error } {
+    let o: str = theirs.orders.clone()
+    let q: str = theirs.quotes.clone()
+    let c: str = theirs.carts.clone()
+    // Before the names on the rows are emptied: an address under the person's own name, as on the
+    // account or as they gave it with that cart or order, loses it and its phone.
+    let _ = sql"update cart t set shipping_address = case when lower(btrim(regexp_replace(t.shipping_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(shipping_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
+            then (shipping_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else shipping_address end,
+            billing_address = case when lower(btrim(regexp_replace(billing_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(billing_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
+            then (billing_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else billing_address end
+        from customer c where c.store_id = $store and c.id = $customer
+            and t.store_id = $store and t.id = any(string_to_array($c, ',')) and t.company_id is not null".exec()?
+    let _ = sql"update orders t set shipping_address = case when lower(btrim(regexp_replace(t.shipping_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(shipping_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
+            then (shipping_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else shipping_address end,
+            billing_address = case when lower(btrim(regexp_replace(billing_address->>'first_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.first_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.first_name, '[[:space:]]+', ' ', 'g'))))
+                and lower(btrim(regexp_replace(billing_address->>'last_name', '[[:space:]]+', ' ', 'g')))
+                in (lower(btrim(regexp_replace(c.last_name, '[[:space:]]+', ' ', 'g'))), lower(btrim(regexp_replace(t.last_name, '[[:space:]]+', ' ', 'g'))))
+            then (billing_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else billing_address end
+        from customer c where c.store_id = $store and c.id = $customer
+            and t.store_id = $store and t.id = any(string_to_array($o, ',')) and t.company_id is not null".exec()?
+    let _ = sql"update cart_line set answers = null, reference = null, updated_at = now()
+        where store_id = $store and cart_id in (select id from cart where store_id = $store and id = any(string_to_array($c, ',')) and company_id is null)".exec()?
+    let _ = sql"update cart set email = null, phone = null, first_name = null, last_name = null, updated_at = now()
+        where store_id = $store and id = any(string_to_array($c, ','))".exec()?
+    let _ = sql"update cart set shipping_address = null, billing_address = null, note = null, po_number = null, attribution = null,
+            status = case when status = 'open' then 'expired' else status end
+        where store_id = $store and id = any(string_to_array($c, ',')) and company_id is null".exec()?
+    let _ = sql"update orders set email = '', phone = null where store_id = $store and id = any(string_to_array($o, ','))".exec()?
+    // A company's order is no invoice to this person: their name leaves it.
+    let _ = sql"update orders set first_name = null, last_name = null
+        where store_id = $store and id = any(string_to_array($o, ',')) and company_id is not null".exec()?
+    // The invoice keeps the buyer's name and billing address: the delivery one where no other was given.
+    let _ = sql"update orders set note = null, po_number = null, attribution = null,
+            billing_address = coalesce(billing_address, shipping_address) - 'phone',
+            shipping_address = case when shipping_address is null then null
+                else jsonb_strip_nulls(jsonb_build_object('country', shipping_address->'country', 'region', shipping_address->'region')) end
+        where store_id = $store and id = any(string_to_array($o, ',')) and company_id is null".exec()?
+    let own: str = sql"select coalesce(string_agg(id, ','), '') from orders where store_id = $store and id = any(string_to_array($o, ',')) and company_id is null".scalar<str>()?
+    let _ = sql"update order_line set reference = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"set local bloodshop.privacy_erasure = 'on'".exec()?
+    let _ = sql"update order_event set message = '', data = '{}', actor = 'erased'
+        where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"set local bloodshop.privacy_erasure = 'off'".exec()?
+    let _ = sql"update intake set note = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"update return_request set reason = '', note = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"update quote set email = '', updated_at = now() where store_id = $store and id = any(string_to_array($q, ','))".exec()?
+    let _ = sql"update quote set note = null,
+            status = case when status in ('requested', 'offered') then 'declined' else status end,
+            ended_at = case when status in ('requested', 'offered') then now() else ended_at end
+        where store_id = $store and id = any(string_to_array($q, ',')) and company_id is null".exec()?
+    let _ = sql"update quote_line set note = null where store_id = $store
+        and quote_id in (select id from quote where store_id = $store and id = any(string_to_array($q, ',')) and company_id is null)".exec()?
+    let _ = sql"update discount_use set customer_email = null
+        where store_id = $store and order_id = any(string_to_array($o, ','))".exec()?
+    let _ = sql"update discount_use set customer_email = null where store_id = $store and customer_email = nullif($email, '')::citext".exec()?
+    // The stars and text stay under a neutral name; the link to the person goes.
+    let _ = sql"update review set author = 'Customer', customer_id = null, updated_at = now()
+        where store_id = $store and id in (select id from review where store_id = $store and customer_id = $customer
+            union select id from review where store_id = $store
+                and order_line_id in (select id from order_line where store_id = $store and order_id = any(string_to_array($o, ','))))".exec()?
+}
+
+priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fails { sql.Error } {
+    // Invites to an address the person had before, while the notices still name it. Every address was
+    // proved by code, so there is no earliest time. A code from the notice's request lasts 10 minutes:
+    // until then the old address was still theirs.
+    let _ = sql"with former as (select to_email, created_at from message
+                where store_id = $store and subject_type = 'customer' and subject_id = $customer and to_email is not null)
+        update company_invite i set email = null,
+            revoked_at = case when i.accepted_at is null and i.revoked_at is null then now() else i.revoked_at end
+        where i.store_id = $store and exists (select 1 from former f where i.email = f.to_email::citext
+            and i.created_at <= f.created_at + interval '10 minutes')".exec()?
+    // By subject as well: notices went to addresses the person had before. The notice of each change
+    // names one, and whatever went there before it counts as this person's.
+    let _ = sql"with former as (select to_email, created_at from message
+                where store_id = $store and subject_type = 'customer' and subject_id = $customer and to_email is not null),
+            mine as (select id from message where store_id = $store and to_email = nullif($email, '')::citext
+                union select id from message where store_id = $store and subject_type = 'customer' and subject_id = $customer
+                union select id from message where store_id = $store and subject_type = 'order'
+                    and subject_id in (select id from orders where store_id = $store and customer_id = $customer)
+                union select id from message where store_id = $store and subject_type = 'quote'
+                    and subject_id in (select id from quote where store_id = $store and customer_id = $customer)
+                union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email
+                    and m.created_at <= f.created_at + interval '10 minutes')
+        update message set to_email = null, status = case when status = 'queued' then 'skipped' else status end
+        where store_id = $store and id in (select id from mine)".exec()?
+    let _ = sql"delete from sign_in_code where store_id = $store and id in (
+            select id from sign_in_code where store_id = $store and email = nullif($email, '')::citext
+            union select id from sign_in_code where store_id = $store and customer_id = $customer)".exec()?
+    let _ = sql"delete from customer_session where store_id = $store and customer_id = $customer".exec()?
+    let _ = sql"delete from address where store_id = $store and customer_id = $customer".exec()?
+    let _ = sql"update customer set status = 'deleted', email = null, first_name = null, last_name = null, phone = null,
+            marketing_consent = false, profile = '{}', updated_at = now()
+        where store_id = $store and id = $customer".exec()?
+}

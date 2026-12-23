@@ -1,0 +1,66 @@
+/// Rules of a written catalogue resource.
+namespace catalog
+
+priv fn one_option() -> Vec<OptionInput> {
+    [OptionInput { code: "colour", label: "Colour", values: [OptionValueInput { code: "black", label: "Black" }] }]
+}
+
+priv fn variant(sku: str, value: str) -> VariantInput {
+    let options: Map<str, str> = Map.new()
+    options.insert("colour", value.clone())
+    VariantInput { sku: sku.clone(), title: "Black", options }
+}
+
+priv fn paths(faults: Vec<engine.ProblemField>) -> str {
+    let out: str = ""
+    for f in faults {
+        out.push(f.path)
+        out.push(";")
+    }
+    out
+}
+
+priv fn width() -> Attribute {
+    Attribute { id: "a1", code: "width", label: "Width", r#type: AttributeType.Number, is_facet: false, position: 0i64 }
+}
+
+test "a good product has no faults" {
+    let input = ProductInput { title: "Aviator", options: one_option(), variants: [variant("A1", "black")] }
+    assert paths(product_faults("aviator", input, [width()])) == ""
+}
+
+test "bad handle, repeated SKU and unknown option value are all named" {
+    let input = ProductInput { title: " ", options: one_option(), variants: [variant("A1", "black"), variant("A1", "pink")] }
+    assert paths(product_faults("a b", input, [])) == "handle;title;variants[1].sku;variants[1].options.colour;"
+}
+
+test "a defined attribute holds its type" {
+    let input = ProductInput { title: "A", attributes: kit.json("{\"width\":\"52\"}") }
+    assert paths(product_faults("a", input, [width()])) == "attributes.width;"
+}
+
+test "an active intake product says how to send the item" {
+    let input = ProductInput { title: "A", status: ProductStatus.Active, intake_required: true }
+    assert paths(product_faults("a", input, [])) == "content.intake_instructions;"
+}
+
+test "a rule term names one thing" {
+    let rule = Rule { all: [RuleTerm {}, RuleTerm { attribute: .Some("width"), gte: .Some(1.0) }] }
+    let input = CollectionInput { title: "Sun", rule: .Some(rule) }
+    assert paths(collection_faults("sun", input)) == "rule.all[0];"
+}
+
+test "numbers and booleans are told from words" {
+    assert is_json_scalar("52")
+    assert is_json_scalar("true")
+    assert !is_json_scalar("round")
+    assert !is_json_scalar("\"52\"")
+}
+
+test "stock decides availability" {
+    assert availability(ProductKind.Goods, StockPolicy.Tracked, 6i64, .None).status == "in_stock"
+    assert availability(ProductKind.Goods, StockPolicy.Tracked, 5i64, .None).status == "low_stock"
+    assert availability(ProductKind.Goods, StockPolicy.Tracked, 0i64, .None).status == "out_of_stock"
+    assert availability(ProductKind.Goods, StockPolicy.Backorder, 0i64, .None).status == "backorder"
+    assert availability(ProductKind.MadeToOrder, StockPolicy.Untracked, 0i64, .None).status == "made_to_order"
+}

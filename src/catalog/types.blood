@@ -1,0 +1,592 @@
+/// The request and response types of the catalogue.
+namespace catalog
+
+/// The values an attribute can hold.
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum AttributeType {
+    Text,
+    Number,
+    Boolean,
+    Choice,
+    MultiChoice,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct Attribute {
+    @kit.Shape(example: "attr_01mag26djtdd6qfp3377dsep47")
+    pub id: str,
+    /// The key under `attributes` of products and variants, and in `filter[code]=`.
+    @kit.Shape(example: "frame_shape")
+    pub code: str,
+    @kit.Shape(example: "Frame shape")
+    pub label: str,
+    pub r#type: AttributeType,
+    @kit.Shape(example: "mm")
+    pub unit: Option<str> = .None,
+    pub is_facet: bool,
+    pub position: i64,
+}
+
+/// The body of `PUT /v1/admin/attributes/{code}`. The whole attribute.
+@derive(std.Json, kit.Shape)
+pub struct AttributeInput {
+    /// The name a shopper sees.
+    @kit.Shape(example: "Lens width")
+    pub label: str,
+    pub r#type: AttributeType,
+    @kit.Shape(example: "mm")
+    pub unit: Option<str> = .None,
+    /// Whether `products.list?facets=true` counts its values.
+    pub is_facet: bool = false,
+    /// Attributes and facets are shown in this order.
+    pub position: i64 = 0i64,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum ProductKind {
+    Goods,
+    MadeToOrder,
+    Service,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum ProductStatus {
+    Draft,
+    Active,
+    Archived,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum StockPolicy {
+    Tracked,
+    Untracked,
+    Backorder,
+}
+
+@derive(std.Json, kit.Shape, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum MediaKind {
+    Image,
+    Video,
+    Model,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct OptionValueInput {
+    /// What variants and `filter[code]=` use. No commas: they separate filter values.
+    @kit.Shape(example: "black")
+    pub code: str,
+    @kit.Shape(example: "Black")
+    pub label: str,
+    /// A colour (`#000000`) or an image URL.
+    @kit.Shape(example: "#000000")
+    pub swatch: Option<str> = .None,
+    /// Left out: the order in the list.
+    pub position: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct OptionInput {
+    @kit.Shape(example: "colour")
+    pub code: str,
+    @kit.Shape(example: "Colour")
+    pub label: str,
+    /// Left out: the order in the list.
+    pub position: Option<i64> = .None,
+    pub values: Vec<OptionValueInput> = [],
+}
+
+/// One thing that can be bought. Variants are matched by `sku`, and keep their IDs.
+@derive(std.Json, kit.Shape)
+pub struct VariantInput {
+    /// Unique in the store.
+    @kit.Shape(example: "AV-100-BLK")
+    pub sku: str,
+    @kit.Shape(example: "5012345678900")
+    pub gtin: Option<str> = .None,
+    @kit.Shape(example: "Black")
+    pub title: str,
+    /// Option code to value code, one for each option of the product.
+    @kit.Shape(example: "{\"colour\":\"black\"}")
+    pub options: Map<str, str>,
+    /// Attribute code to value; these lie over the product's.
+    @kit.Shape(example: "{\"frame_shape\":\"round\",\"lens_width\":52}")
+    pub attributes: kit.Json = kit.Json { text: "{}" },
+    pub weight_g: Option<i64> = .None,
+    pub stock_policy: StockPolicy = StockPolicy.Tracked,
+    pub status: ProductStatus = ProductStatus.Active,
+    /// Left out: the order in the list.
+    pub position: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct MediaInput {
+    @kit.Shape(example: "https://cdn.example.com/aviator.jpg", format: "uri")
+    pub url: str,
+    @kit.Shape(example: "Aviator frame in black")
+    pub alt: str = "",
+    pub kind: MediaKind = MediaKind.Image,
+    @kit.Shape(example: "packshot")
+    pub role: Option<str> = .None,
+    /// The SKU of the variant this shows; left out, it shows the product.
+    @kit.Shape(example: "AV-100-BLK")
+    pub variant: Option<str> = .None,
+    pub width: Option<i64> = .None,
+    pub height: Option<i64> = .None,
+    /// Left out: the order in the list.
+    pub position: Option<i64> = .None,
+}
+
+/// The body of `PUT /v1/admin/products/{handle}`: the whole product with its options, variants and
+/// media. What is left out takes its default, and a variant or image not listed is removed.
+@derive(std.Json, kit.Shape)
+pub struct ProductInput {
+    @kit.Shape(example: "Aviator")
+    pub title: str,
+    @kit.Shape(example: "Classic metal frame")
+    pub subtitle: Option<str> = .None,
+    /// Markdown.
+    @kit.Shape(example: "A light metal frame.")
+    pub description: str = "",
+    @kit.Shape(example: "Acme")
+    pub brand: Option<str> = .None,
+    pub kind: ProductKind = ProductKind.Goods,
+    pub status: ProductStatus = ProductStatus.Draft,
+    @kit.Shape(example: "standard")
+    pub tax_class: str = "standard",
+    /// Attribute code to value: a string for `text` and `choice`, a list of strings for
+    /// `multi_choice`, a number or a boolean for the others.
+    @kit.Shape(example: "{\"frame_shape\":\"round\",\"lens_width\":52}")
+    pub attributes: kit.Json = kit.Json { text: "{}" },
+    /// The shop's own texts and data, returned as they are.
+    @kit.Shape(example: "{\"care\":\"Wipe with a soft cloth.\"}")
+    pub content: kit.Json = kit.Json { text: "{}" },
+    /// `title` and `description` for search engines.
+    @kit.Shape(example: "{\"title\":\"Aviator frames\"}")
+    pub seo: kit.Json = kit.Json { text: "{}" },
+    /// The code of a configurator.
+    @kit.Shape(example: "lenses")
+    pub configurator: Option<str> = .None,
+    /// What this product narrows in its configurator.
+    pub configurator_limits: Option<kit.Json> = .None,
+    pub requires_configuration: bool = false,
+    pub lead_min_days: Option<i64> = .None,
+    pub lead_max_days: Option<i64> = .None,
+    /// The shopper sends their own item in; needs `content.intake_instructions` to be active.
+    pub intake_required: bool = false,
+    /// Lists sort by this, lowest first.
+    pub rank: i64 = 0i64,
+    /// Storefront codes that sell it; left out, every storefront does.
+    @kit.Shape(example: "main")
+    pub storefronts: Option<Vec<str>> = .None,
+    pub options: Vec<OptionInput> = [],
+    pub variants: Vec<VariantInput> = [],
+    pub media: Vec<MediaInput> = [],
+}
+
+/// A product as staff see it: the body of its `PUT`, with its IDs.
+@derive(std.Json, kit.Shape)
+pub struct AdminProduct {
+    @kit.Shape(example: "prod_01mag26dmj0kj7w0xgj98w935x")
+    pub id: str,
+    @kit.Shape(example: "aviator")
+    pub handle: str,
+    @kit.Shape(example: "Aviator")
+    pub title: str,
+    @kit.Shape(example: "Classic metal frame")
+    pub subtitle: Option<str> = .None,
+    @kit.Shape(example: "A light metal frame.")
+    pub description: str,
+    @kit.Shape(example: "Acme")
+    pub brand: Option<str> = .None,
+    pub kind: ProductKind,
+    pub status: ProductStatus,
+    @kit.Shape(example: "standard")
+    pub tax_class: str,
+    @kit.Shape(example: "{\"frame_shape\":\"round\",\"lens_width\":52}")
+    pub attributes: kit.Json,
+    @kit.Shape(example: "{\"care\":\"Wipe with a soft cloth.\"}")
+    pub content: kit.Json,
+    @kit.Shape(example: "{\"title\":\"Aviator frames\"}")
+    pub seo: kit.Json,
+    @kit.Shape(example: "lenses")
+    pub configurator: Option<str> = .None,
+    pub configurator_limits: Option<kit.Json> = .None,
+    pub requires_configuration: bool,
+    pub lead_min_days: Option<i64> = .None,
+    pub lead_max_days: Option<i64> = .None,
+    pub intake_required: bool,
+    pub rank: i64,
+    @kit.Shape(example: "main")
+    pub storefronts: Option<Vec<str>> = .None,
+    pub options: Vec<AdminOption>,
+    pub variants: Vec<AdminVariant>,
+    pub media: Vec<AdminMedia>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct AdminOption {
+    @kit.Shape(example: "colour")
+    pub code: str,
+    @kit.Shape(example: "Colour")
+    pub label: str,
+    pub position: i64,
+    pub values: Vec<AdminOptionValue>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct AdminOptionValue {
+    @kit.Shape(example: "black")
+    pub code: str,
+    @kit.Shape(example: "Black")
+    pub label: str,
+    @kit.Shape(example: "#000000")
+    pub swatch: Option<str> = .None,
+    pub position: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct AdminVariant {
+    @kit.Shape(example: "var_01mag26dnhas5wt37rgh3wd9qv")
+    pub id: str,
+    @kit.Shape(example: "AV-100-BLK")
+    pub sku: str,
+    @kit.Shape(example: "5012345678900")
+    pub gtin: Option<str> = .None,
+    @kit.Shape(example: "Aviator")
+    pub title: str,
+    @kit.Shape(example: "{\"colour\":\"black\"}")
+    pub options: Map<str, str>,
+    @kit.Shape(example: "{\"frame_shape\":\"round\",\"lens_width\":52}")
+    pub attributes: kit.Json,
+    pub weight_g: Option<i64> = .None,
+    pub stock_policy: StockPolicy,
+    pub status: ProductStatus,
+    pub position: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct AdminMedia {
+    @kit.Shape(example: "med_01mag26dny5s4db55f0v9cmmkd")
+    pub id: str,
+    @kit.Shape(example: "https://cdn.example.com/aviator.jpg")
+    pub url: str,
+    @kit.Shape(example: "Aviator frame in black")
+    pub alt: str,
+    pub kind: MediaKind,
+    @kit.Shape(example: "packshot")
+    pub role: Option<str> = .None,
+    @kit.Shape(example: "AV-100-BLK")
+    pub variant: Option<str> = .None,
+    pub width: Option<i64> = .None,
+    pub height: Option<i64> = .None,
+    pub position: i64,
+}
+
+// What a shopper reads.
+
+@derive(std.Json, kit.Shape)
+pub struct LeadDays {
+    pub min: i64,
+    pub max: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct Availability {
+    /// `in_stock`, `low_stock`, `made_to_order`, `backorder`, `out_of_stock` or `unavailable`.
+    @kit.Shape(example: "in_stock")
+    pub status: str,
+    /// Only when stock is low.
+    pub quantity: Option<i64> = .None,
+    pub lead_days: Option<LeadDays> = .None,
+}
+
+/// One attribute of a product or variant, ready to show.
+@derive(std.Json, kit.Shape)
+pub struct ShownAttribute {
+    @kit.Shape(example: "frame_width")
+    pub code: str,
+    @kit.Shape(example: "Frame width")
+    pub label: str,
+    @kit.Shape(example: "mm")
+    pub unit: Option<str> = .None,
+    /// For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
+    /// value. Show `label`, filter by `value`.
+    @kit.Shape(example: "{\"value\":\"round\",\"label\":\"Round\"}")
+    pub value: kit.Json,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ShownOptionValue {
+    @kit.Shape(example: "black")
+    pub code: str,
+    @kit.Shape(example: "Black")
+    pub label: str,
+    @kit.Shape(example: "#000000")
+    pub swatch: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ShownOption {
+    @kit.Shape(example: "colour")
+    pub code: str,
+    @kit.Shape(example: "Colour")
+    pub label: str,
+    pub values: Vec<ShownOptionValue>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ShownMedia {
+    @kit.Shape(example: "med_01mag26dny5s4db55f0v9cmmkd")
+    pub id: str,
+    @kit.Shape(example: "https://cdn.example.com/aviator.jpg")
+    pub url: str,
+    @kit.Shape(example: "Aviator frame in black")
+    pub alt: str,
+    pub kind: MediaKind,
+    @kit.Shape(example: "packshot")
+    pub role: Option<str> = .None,
+    pub width: Option<i64> = .None,
+    pub height: Option<i64> = .None,
+    /// The variant it shows; `null` for the whole product.
+    @kit.Shape(example: "var_01mag26dnhas5wt37rgh3wd9qv")
+    pub variant_id: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ShownVariant {
+    /// Put this in a cart line.
+    @kit.Shape(example: "var_01mag26dnhas5wt37rgh3wd9qv")
+    pub id: str,
+    @kit.Shape(example: "AV-100-BLK")
+    pub sku: str,
+    @kit.Shape(example: "5012345678900")
+    pub gtin: Option<str> = .None,
+    @kit.Shape(example: "Aviator")
+    pub title: str,
+    /// Option code to value code.
+    @kit.Shape(example: "{\"colour\":\"black\"}")
+    pub options: Map<str, str>,
+    pub attributes: Vec<ShownAttribute>,
+    pub weight_g: Option<i64> = .None,
+    pub price: kit.Price,
+    pub availability: Availability,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CollectionLink {
+    @kit.Shape(example: "sunglasses")
+    pub handle: str,
+    @kit.Shape(example: "Sunglasses")
+    pub title: str,
+}
+
+/// One product, with all a product page shows.
+@derive(std.Json, kit.Shape)
+pub struct Product {
+    @kit.Shape(example: "prod_01mag26dmj0kj7w0xgj98w935x")
+    pub id: str,
+    /// Its key in URLs, the same in every language.
+    @kit.Shape(example: "aviator")
+    pub handle: str,
+    @kit.Shape(example: "Aviator")
+    pub title: str,
+    @kit.Shape(example: "Classic metal frame")
+    pub subtitle: Option<str> = .None,
+    /// Markdown.
+    @kit.Shape(example: "A light metal frame.")
+    pub description: str,
+    @kit.Shape(example: "Acme")
+    pub brand: Option<str> = .None,
+    pub kind: ProductKind,
+    pub attributes: Vec<ShownAttribute>,
+    @kit.Shape(example: "{\"care\":\"Wipe with a soft cloth.\"}")
+    pub content: kit.Json,
+    @kit.Shape(example: "{\"title\":\"Aviator frames\"}")
+    pub seo: kit.Json,
+    pub options: Vec<ShownOption>,
+    pub variants: Vec<ShownVariant>,
+    pub media: Vec<ShownMedia>,
+    pub price: kit.Price,
+    pub availability: Availability,
+    pub collections: Vec<CollectionLink>,
+    /// Has choices to ask with `products.configurator`.
+    pub configurable: bool,
+    /// Cannot be bought without those choices.
+    pub requires_configuration: bool,
+    pub intake_required: bool,
+}
+
+/// A product in a list.
+@derive(std.Json, kit.Shape)
+pub struct ProductCard {
+    @kit.Shape(example: "prod_01mag26dmj0kj7w0xgj98w935x")
+    pub id: str,
+    @kit.Shape(example: "aviator")
+    pub handle: str,
+    @kit.Shape(example: "Aviator")
+    pub title: str,
+    @kit.Shape(example: "Classic metal frame")
+    pub subtitle: Option<str> = .None,
+    @kit.Shape(example: "Acme")
+    pub brand: Option<str> = .None,
+    pub kind: ProductKind,
+    pub image: Option<ShownMedia> = .None,
+    pub price: kit.Price,
+    pub availability: Availability,
+    pub options: Vec<ShownOption>,
+    pub configurable: bool,
+    pub requires_configuration: bool,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct FacetValue {
+    /// Pass as `filter[code]=value`.
+    @kit.Shape(example: "black")
+    pub value: str,
+    @kit.Shape(example: "Black")
+    pub label: str,
+    /// Products you would get by choosing it, whatever is chosen under this code now.
+    pub count: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct Facet {
+    @kit.Shape(example: "colour")
+    pub code: str,
+    @kit.Shape(example: "Colour")
+    pub label: str,
+    pub values: Vec<FacetValue>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ProductList {
+    pub data: Vec<ProductCard>,
+    pub page: kit.PageInfo,
+    /// `null` unless `facets=true`.
+    pub facets: Option<Vec<Facet>> = .None,
+}
+
+// Collections.
+
+/// One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`.
+@derive(std.Json, kit.Shape)
+pub struct RuleTerm {
+    @kit.Shape(example: "Acme")
+    pub brand: Option<Vec<str>> = .None,
+    @kit.Shape(example: "goods")
+    pub kind: Option<Vec<str>> = .None,
+    @kit.Shape(example: "frame_shape")
+    pub attribute: Option<str> = .None,
+    @kit.Shape(example: "colour")
+    pub option: Option<str> = .None,
+    /// Any of these values, with `attribute` or `option`.
+    @kit.Shape(example: "round")
+    pub r#in: Option<Vec<str>> = .None,
+    /// At least this number, with `attribute`.
+    pub gte: Option<f64> = .None,
+    /// At most this number, with `attribute`.
+    pub lte: Option<f64> = .None,
+}
+
+/// Which products a collection holds besides those picked by hand: every term of `all` and, when
+/// there are any, at least one of `any`.
+@derive(std.Json, kit.Shape)
+pub struct Rule {
+    pub all: Vec<RuleTerm> = [],
+    pub any: Vec<RuleTerm> = [],
+}
+
+@derive(std.Json, kit.Shape)
+pub struct CollectionMedia {
+    @kit.Shape(example: "https://cdn.example.com/aviator.jpg")
+    pub url: str,
+    @kit.Shape(example: "Aviator frame in black")
+    pub alt: str = "",
+    pub kind: MediaKind = MediaKind.Image,
+    @kit.Shape(example: "packshot")
+    pub role: Option<str> = .None,
+    pub width: Option<i64> = .None,
+    pub height: Option<i64> = .None,
+    pub position: Option<i64> = .None,
+}
+
+/// The body of `PUT /v1/admin/collections/{handle}`. The whole collection.
+@derive(std.Json, kit.Shape)
+pub struct CollectionInput {
+    @kit.Shape(example: "Sunglasses")
+    pub title: str,
+    @kit.Shape(example: "A light metal frame.")
+    pub description: str = "",
+    @kit.Shape(example: "{\"care\":\"Wipe with a soft cloth.\"}")
+    pub content: kit.Json = kit.Json { text: "{}" },
+    @kit.Shape(example: "{\"title\":\"Aviator frames\"}")
+    pub seo: kit.Json = kit.Json { text: "{}" },
+    pub media: Vec<CollectionMedia> = [],
+    /// The handle of the collection above it.
+    @kit.Shape(example: "eyewear")
+    pub parent: Option<str> = .None,
+    pub rule: Option<Rule> = .None,
+    pub position: i64 = 0i64,
+    pub status: ProductStatus = ProductStatus.Draft,
+    /// Handles of products picked by hand, in the order to show them; they come before the rule's.
+    @kit.Shape(example: "aviator")
+    pub products: Vec<str> = [],
+    /// Storefront codes that show it; left out, every storefront does.
+    @kit.Shape(example: "main")
+    pub storefronts: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct AdminCollection {
+    @kit.Shape(example: "col_01mag26dtcachw5r6q1hj00zn5")
+    pub id: str,
+    @kit.Shape(example: "sunglasses")
+    pub handle: str,
+    @kit.Shape(example: "Sunglasses")
+    pub title: str,
+    @kit.Shape(example: "A light metal frame.")
+    pub description: str,
+    @kit.Shape(example: "{\"care\":\"Wipe with a soft cloth.\"}")
+    pub content: kit.Json,
+    @kit.Shape(example: "{\"title\":\"Aviator frames\"}")
+    pub seo: kit.Json,
+    pub media: Vec<CollectionMedia>,
+    @kit.Shape(example: "eyewear")
+    pub parent: Option<str> = .None,
+    pub rule: Option<Rule> = .None,
+    pub position: i64,
+    pub status: ProductStatus,
+    @kit.Shape(example: "aviator")
+    pub products: Vec<str>,
+    @kit.Shape(example: "main")
+    pub storefronts: Option<Vec<str>> = .None,
+}
+
+/// A collection as a shopper sees it. Its products: `products.list?collection=<handle>`.
+@derive(std.Json, kit.Shape)
+pub struct Collection {
+    @kit.Shape(example: "col_01mag26dtcachw5r6q1hj00zn5")
+    pub id: str,
+    @kit.Shape(example: "sunglasses")
+    pub handle: str,
+    @kit.Shape(example: "Sunglasses")
+    pub title: str,
+    @kit.Shape(example: "A light metal frame.")
+    pub description: str,
+    @kit.Shape(example: "{\"care\":\"Wipe with a soft cloth.\"}")
+    pub content: kit.Json,
+    @kit.Shape(example: "{\"title\":\"Aviator frames\"}")
+    pub seo: kit.Json,
+    pub media: Vec<CollectionMedia>,
+    /// The handle of the collection above it; build the tree from this.
+    @kit.Shape(example: "eyewear")
+    pub parent: Option<str> = .None,
+    pub position: i64,
+    /// How many products it holds here.
+    pub product_count: i64,
+}
