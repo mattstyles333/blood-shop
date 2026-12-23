@@ -1,0 +1,85 @@
+/// Writes. A `POST` carries an `Idempotency-Key` that stays the same until the server answers,
+/// so pressing again after a lost reply does not do the thing twice.
+namespace admin
+
+/// What one message asks the host to do. `extra` holds effects the host does not know yet, as
+/// written; an unknown one does nothing.
+pub struct Turn {
+    pub work: Vec<web.Effect> = [],
+    pub extra: Vec<str> = [],
+    pub seed: str = "",
+    pub now: i64 = 0,
+}
+
+pub fn Turn.stash(mut t: Turn, key: str, value: str) { t.extra.push("[\"stash\",${std.json.encode(key)},${std.json.encode(value)}]") }
+
+pub fn Turn.title(mut t: Turn, title: str) { t.extra.push("[\"title\",${std.json.encode(title)}]") }
+
+pub fn Turn.download(mut t: Turn, id: str, url: str, key: str, name: str) {
+    t.extra.push("[\"download\",${std.json.encode(id)},${std.json.encode(url)},{\"Authorization\":${std.json.encode("Bearer $key")}},${std.json.encode(name)}]")
+}
+
+/// The answer to the host, the extra effects spliced into its list.
+pub fn finish(state: str, t: Turn, html: str) -> str {
+    let head: str = web.answer(state.clone(), t.work.clone(), .None)
+    if t.extra.is_empty() { return "$head\n$html" }
+    let open: str = head[0u64..head.len() - 1u64].clone()
+    let comma: str = if t.work.is_empty() { "" } else { "," }
+    let more: str = std.text.join(t.extra.clone(), ",")
+    "$open$comma$more]\n$html"
+}
+
+fn request(t: Turn, key: str, id: str, method: str, url: str, body: str, idempotency: str) -> web.Request {
+    let _ = t
+    let headers: Vec<(str, str)> = []
+    if !key.is_empty() { headers.push(("Authorization", "Bearer $key")) }
+    if !body.is_empty() { headers.push(("Content-Type", "application/json")) }
+    if !idempotency.is_empty() { headers.push(("Idempotency-Key", idempotency.clone())) }
+    web.Request { id: id.clone(), method: method.clone(), url: url.clone(), headers: headers, body: body.clone() }
+}
+
+/// Reads `path` unless the screen has it or waits for it.
+pub fn need(mut a: App, mut t: Turn, path: str) {
+    if a.waiting(path) || a.reply(path).is_some() { return }
+    a.asked.push(path.clone())
+    let r = request(t, a.key, "get $path", "GET", path, "", "")
+    t.work.push(.Fetch(r))
+}
+
+/// Sends one write of the form `form`. `then` says what happens after it: a route to go to, or
+/// empty to read the screen again.
+pub fn write(mut a: App, mut t: Turn, form: str, method: str, path: str, body: str, said: str) {
+    if a.busy(form) { return }
+    let what: str = "$method $path $body"
+    let key: str = ""
+    for i in 0u64..a.writes.len() {
+        if a.writes[i].what == what { key = a.writes[i].key.clone() }
+    }
+    if key.is_empty() && method == "POST" { key = "adm-${t.seed}" }
+    let kept: Vec<Sent> = []
+    for i in 0u64..a.writes.len() {
+        let w = Sent { id: a.writes[i].id.clone(), what: a.writes[i].what.clone(), key: a.writes[i].key.clone(), busy: a.writes[i].busy }
+        if w.what != what { kept.push(move w) }
+    }
+    kept.push(Sent { id: form.clone(), what: what.clone(), key: key.clone(), busy: true })
+    a.writes = move kept
+    a.refused_at = ""
+    a.refused = ""
+    let r = request(t, a.key, "write $form\t$said", method, path, body, key)
+    t.work.push(.Fetch(r))
+}
+
+/// Whether a reply settles a write: "still working" and "too often" do not, and nothing that
+/// failed on the way does, so the same key goes again.
+pub fn settled(status: i64, code: str) -> bool {
+    status > 0i64 && status < 500i64 && status != 429i64 && code != "idempotency_in_flight" && code != "rate_limited"
+}
+
+pub fn answered(mut a: App, form: str, settle: bool) {
+    let kept: Vec<Sent> = []
+    for i in 0u64..a.writes.len() {
+        let w = Sent { id: a.writes[i].id.clone(), what: a.writes[i].what.clone(), key: a.writes[i].key.clone(), busy: a.writes[i].busy }
+        if w.id != form { kept.push(move w) } else if !settle { kept.push(Sent { id: w.id.clone(), what: w.what.clone(), key: w.key.clone(), busy: false }) }
+    }
+    a.writes = move kept
+}

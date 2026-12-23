@@ -1,0 +1,76 @@
+/// A form: its fields, its refusals under the field they belong to, and its button.
+namespace admin
+
+pub struct Field {
+    pub name: str,
+    pub label: str,
+    /// `text`, `number`, `textarea`, `select`, `checkbox`, `money`, `email`, `url` or `datetime`.
+    pub kind: str = "text",
+    pub value: str = "",
+    pub options: Vec<(str, str)> = [],
+    pub hint: str = "",
+    pub required: bool = false,
+    pub currency: str = "",
+}
+
+pub fn control(id: str, f: Field, error: str) -> cart.html.Html {
+    let shared: Vec<cart.html.Attr> = [a_("id", id), a_("name", f.name), a_("aria-describedby", "${id}h ${id}e")]
+    if f.required { shared.push(flag_("required")) }
+    if !error.is_empty() { shared.push(a_("aria-invalid", "true")) }
+    let input: cart.html.Html = match f.kind {
+        "select" => {
+            let options: Vec<cart.html.Html> = []
+            for i in 0u64..f.options.len() {
+                let (value, label) = f.options[i].clone()
+                let at: Vec<cart.html.Attr> = [a_("value", value)]
+                if value == f.value { at.push(flag_("selected")) }
+                options.push(el("option", at, [t(label)]))
+            }
+            el("select", shared, options)
+        },
+        "textarea" => {
+            shared.push(a_("rows", "3"))
+            el("textarea", shared, [t(f.value)])
+        },
+        "checkbox" => {
+            shared.push(a_("type", "checkbox"))
+            if f.value == "true" { shared.push(flag_("checked")) }
+            el("input", shared, [])
+        },
+        _ => {
+            let kind: str = match f.kind { "number" => "number", "email" => "email", "url" => "url", "datetime" => "datetime-local", _ => "text" }
+            shared.push(a_("type", kind))
+            shared.push(a_("value", f.value))
+            if f.kind == "money" { shared.push(a_("inputmode", "decimal")) }
+            el("input", shared, [])
+        },
+    }
+    let money: str = if f.kind == "money" && !f.currency.is_empty() { " (${f.currency})" } else { "" }
+    let label = el("label", [a_("for", id)], [t("${f.label}$money")])
+    let hint: cart.html.Html = if f.hint.is_empty() { none() } else { el("small", [a_("id", "${id}h")], [t(f.hint)]) }
+    let complaint = el("small", [cls("error"), a_("id", "${id}e")], [t(error)])
+    if f.kind == "checkbox" {
+        el("div", [cls("field check")], [input, label, hint, complaint])
+    } else {
+        el("div", [cls("field")], [label, input, hint, complaint])
+    }
+}
+
+/// A form named `name`: a submit of it arrives with `data.form = name` and its fields. While its
+/// write is on its way the button is off.
+pub fn form(a: App, name: str, fields: Vec<Field>, submit: str, danger: bool, extra: Vec<cart.html.Html>) -> cart.html.Html {
+    let p: Option<Problem> = if a.refused_at == name { .Some(problem_of(a.refused_status, a.refused)) } else { .None }
+    let kids: Vec<cart.html.Html> = []
+    for i in 0u64..extra.len() { kids.push(extra[i].clone()) }
+    let names: Vec<str> = []
+    for i in 0u64..fields.len() {
+        names.push(fields[i].name.clone())
+        let error: str = match p { .Some(x) => at_field(x, fields[i].name), .None => "" }
+        kids.push(control("$name-${fields[i].name}", fields[i], error))
+    }
+    if p is .Some(x) { kids.push(refusal(x, names)) }
+    let attrs: Vec<cart.html.Attr> = [a_("type", "submit"), cls(if danger { "danger" } else { "primary" })]
+    if a.busy(name) { attrs.push(flag_("disabled")) }
+    kids.push(el("button", attrs, [t(submit)]))
+    el("form", [a_("novalidate", ""), a_("data-form", name)], kids)
+}
