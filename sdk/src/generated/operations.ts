@@ -2554,6 +2554,17 @@ export interface Shop {
   };
   documents: {
     /**
+     * The document as a PDF, or with `Accept: text/html` as a page to print. The holder of the
+     * order's `Order-Token`, its customer and members of its company may read it, as `orders.get`.
+     *
+     * `GET /v1/orders/{id}/documents/{document}`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * @param document the document's ID, from the order's `documents`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    get(id: string, document: string, options?: CallOptions): Promise<Response>;
+    /**
      * Invoices and credit notes, newest first. Days are of the store's time zone.
      *
      * `GET /v1/admin/documents`. Needs the secret key.
@@ -3021,6 +3032,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     size: {"method":"GET","path":"/media/{store}/{key}/{name}/{width}","response":"raw"},
   },
   documents: {
+    get: {"method":"GET","path":"/v1/orders/{id}/documents/{document}","tokens":["order","customer"],"needs":[["order"],["customer"]],"response":"raw"},
     list: {"method":"GET","path":"/v1/admin/documents","query":true},
     list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
     issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},

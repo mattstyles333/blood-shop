@@ -1,0 +1,63 @@
+/// The print page of a sheet. It loads nothing: the little style it needs is in the page.
+namespace document
+
+priv const STYLE: str = "<style>body{margin:0;padding:24px;font:14px/1.45 system-ui,sans-serif;color:#16191d;background:#fff;overflow-wrap:anywhere}main{max-width:760px;margin:0 auto}h1{font-size:26px;margin:0 0 16px}p{margin:0}.two{display:flex;flex-wrap:wrap;gap:16px 48px;margin-bottom:20px}.two>div{flex:1 1 240px;min-width:0}.label{color:#555d68}table{width:100%;border-collapse:collapse;margin:0 0 20px}th,td{padding:6px 0 6px 10px;border-bottom:1px solid #d5d9de;text-align:right;vertical-align:top;white-space:nowrap;overflow-wrap:normal}th:first-child,td:first-child{text-align:left;padding-left:0;white-space:normal;overflow-wrap:anywhere}th{font-size:12px;color:#555d68}.small{display:block;font-size:12px;color:#555d68}.sum{max-width:320px;margin-left:auto}.sum tr:last-child{font-weight:700;font-size:16px}@media screen and (max-width:600px){body{padding:16px}.items thead{display:none}.items tr{display:block;border-bottom:1px solid #d5d9de;padding:8px 0}.items td{display:flex;justify-content:space-between;gap:12px;border:0;padding:1px 0}.items td:first-child{display:block}.items td[data-h]::before{content:attr(data-h);color:#555d68}.items td:empty{display:none}.taxes th,.taxes td{font-size:12px;padding-left:6px}}@media print{body{padding:0;font-size:12px}thead{display:table-header-group}tr{break-inside:avoid}}</style>"
+
+priv fn esc(t: str) -> str { mail.escaped(t) }
+
+priv fn block(mut out: str, lines: Vec<str>) {
+    for i in 0u64..lines.len() {
+        if i == 0u64 { out.push("<p><strong>${esc(lines[i])}</strong></p>") } else { out.push("<p>${esc(lines[i])}</p>") }
+    }
+}
+
+priv fn pairs(mut out: str, class: str, rows: Vec<(str, str)>) {
+    out.push("<table class=\"$class\"><tbody>")
+    for (label, value) in rows { out.push("<tr><td>${esc(label)}</td><td>${esc(value)}</td></tr>") }
+    out.push("</tbody></table>")
+}
+
+pub fn page(s: Sheet) -> str {
+    let heading: str = "${esc(s.title)} ${esc(s.number)}"
+    let out: str = "<!doctype html><html lang=\"${s.language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>$heading</title>"
+    out.push(STYLE)
+    out.push("</head><body><main><h1>${esc(s.title)}</h1><div class=\"two\"><div>")
+    block(mut out, s.seller)
+    out.push("</div><div>")
+    for (label, value) in s.facts { out.push("<p><span class=\"label\">${esc(label)}:</span> ${esc(value)}</p>") }
+    out.push("</div></div><div class=\"two\"><div><p class=\"label\">${esc(s.buyer_label)}</p>")
+    block(mut out, s.buyer)
+    out.push("</div></div><table class=\"items\"><thead><tr>")
+    for h in s.heads { out.push("<th scope=\"col\">${esc(h)}</th>") }
+    out.push("</tr></thead><tbody>")
+    for r in s.rows {
+        out.push("<tr><td>${esc(r.title)}")
+        if r.detail != "" { out.push("<span class=\"small\">${esc(r.detail)}</span>") }
+        out.push("</td>")
+        for i in 0u64..r.cells.len() {
+            if r.cells[i] == "" {
+                out.push("<td></td>")
+            } else {
+                out.push("<td data-h=\"${esc(s.heads[i + 1u64])}\">${esc(r.cells[i])}</td>")
+            }
+        }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table><table class=\"taxes\"><thead><tr>")
+    for h in s.taxes[0u64] { out.push("<th scope=\"col\">${esc(h)}</th>") }
+    out.push("</tr></thead><tbody>")
+    for i in 1u64..s.taxes.len() {
+        out.push("<tr>")
+        for c in s.taxes[i] { out.push("<td>${esc(c)}</td>") }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table>")
+    pairs(mut out, "sum", s.totals)
+    if s.payments.len() > 0u64 {
+        out.push("<p class=\"label\">${esc(s.payments_label)}</p>")
+        pairs(mut out, "sum", s.payments)
+    }
+    for n in s.notes { out.push("<p>${esc(n)}</p>") }
+    out.push("</main></body></html>")
+    out
+}

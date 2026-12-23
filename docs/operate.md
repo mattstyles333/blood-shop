@@ -578,6 +578,32 @@ Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PO
 `MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `MAIL_WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
 password is made once and is not a setting.
 
+## Invoices and credit notes
+
+Off until you set them: `PUT /v1/admin/settings` with `invoices` (`enabled`, `issue`, `prefix`,
+`credit_prefix`, `seller`, `note`, `terms`). `seller.name` and `seller.address` are needed to
+switch them on. An order confirmed before that gets no document by itself; `POST
+/v1/admin/orders/{id}/documents` issues it. A document never changes: a refund adds a credit note. "Paid by" is printed when the invoice is
+for the whole order and was paid in full when it was issued.
+
+Each order lists its `documents`. `GET /v1/orders/{id}/documents/{document}` gives a PDF, or a
+page to print with `Accept: text/html`, to whoever may read the order. Both are in the order's
+language (`en`, `fr`, `de`). The PDF uses the built-in Helvetica faces, which hold Western European
+letters: most Central European letters lose their marks (`Łódź` is written `Lódz`); letters it
+cannot reduce (Vietnamese `ạ`, Greek, Cyrillic, Chinese) become `?` and the PDF says so. A currency
+whose sign it lacks is written with its code. The print page shows every letter.
+
+What a seller normally has to have on an invoice (a summary, not tax advice: check yours with an
+accountant):
+
+| | UK, registered for VAT | EU |
+|---|---|---|
+| Your settings | name, address, `vat_number`; a limited company also its `registration_number` and registered office | name, address, `vat_number`; often the registration number, and in some countries legal form, capital or register court (put them in `note`) |
+| The buyer | name and address | name and address; their VAT number when they account for the tax, with a sentence saying so (not written by the server) |
+| On the document | unique number, date, date of supply, what was sold, quantity, net price, VAT rate and amount, total | the same; some countries also want payment terms and late-payment charges (`terms`) |
+
+A business not registered for VAT sets no `vat_number` and no tax rates.
+
 ## Mail
 
 As installed (`MAIL_MODE=log`) no mail leaves: a sign-in code reaches nobody, and every queued
