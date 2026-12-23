@@ -243,6 +243,21 @@ fn answer(d: Desk, form: Vec<(str, str)>, files: Vec<Upload>) -> Reply needs { s
     order(d, refused_with(reply, form), reply.status)?
 }
 
+/// Asks to send goods back: the units picked of each line, and why.
+fn request_return(d: Desk, form: Vec<(str, str)>) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let lines: Vec<str> = []
+    for (name, v) in form {
+        if !name.starts_with("return.") { continue }
+        if number(v.clone()) is .Some(n) {
+            if n > 0i64 { lines.push(object([("line_id", text(name.replace("return.", ""))), ("quantity", "$n")])) }
+        }
+    }
+    let body: str = object([("lines", listed(lines)), ("reason", text(value(form, "reason").trim().clone()))])
+    let reply = call(d, "orders.request_return", [("id", d.v.order_id.clone())], body, .None)
+    if ok(reply) { return to_order(d) }
+    order(d, refused_with(reply, form), reply.status)?
+}
+
 fn refused_with(reply: kit.Reply, form: Vec<(str, str)>) -> cart.view.Refusal {
     let refused = refusal(reply)
     refused.typed = form.clone()
@@ -426,6 +441,7 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "orders.pay" => pay_order(d, form, public_url)?,
         "orders.answer" => answer(d, form, files)?,
         "carts.request_quote" => ask_quote(d, form)?,
+        "orders.request_return" => request_return(d, form)?,
         "orders.get" => to_order(d),
         "orders.reorder" => reorder(d)?,
         "carts.request_approval" => approval(d, "carts.request_approval", said(form, "approval_note", "note"))?,

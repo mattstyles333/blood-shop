@@ -231,6 +231,17 @@ revoked key stays in the list. `used` is noted to the minute.
 autovacuum gathers only some time later, the price-sorted product list can take over 10 s and
 answer 503.
 
+**Moving customers and their orders in.** An import file takes, beside the catalogue:
+
+```json
+{"put":"customers","key":"sam@example.com","body":{"first_name":"Sam","marketing_consent":{"given":true,"at":"2025-03-01T10:00:00Z"},"company":{"name":"Reed Opticians","role":"admin"}}}
+{"put":"past_orders","key":"magento/100004512","body":{"email":"sam@example.com","placed_at":"2025-02-01T09:30:00Z","currency":"GBP","total":3000,"lines":[{"sku":"TEE-M","title":"Cotton tee","quantity":2,"total":3000}]}}
+```
+
+No mail is sent. Consent is left alone when the shopper has chosen since `at`. A past order is
+read in `me.orders?past=true` and on the customer in admin, never in the ledger, stock or
+reports; `orders.reorder` fills a cart with the lines whose SKU can still be bought.
+
 ## Upgrade
 
 ```sh
@@ -753,3 +764,12 @@ like other texts: `resource` `storefront`, the storefront's code as `key`, field
 - Update the base images (their digests are pinned in `deploy/`) and the machine.
 
 `configure::cheapest` in a release build (measured once, 2026-12): under 1 ms on a 24 KB configurator document and 35-39 ms on a 41 KB one.
+
+## Logo, fonts and a storefront's addresses
+
+A shop's logo and web fonts are files it uploads (`POST /v1/admin/assets`: JPEG, PNG, WebP, or WOFF2
+up to 300 KB); put the reply's `url` in `brand.logo.url`, `brand.font.url` or `brand.font_head.url`.
+They are served from `PUBLIC_URL`, on hosted pages and in mails.
+
+A storefront's `urls` list only the shop's own pages, since sign-in links may lead to each of them.
+Never add a CDN or another host there to load a file: upload it.

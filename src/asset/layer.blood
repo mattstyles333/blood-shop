@@ -21,15 +21,17 @@ priv fn shown(row: Row, origin: str) -> Asset {
     for w in smaller_widths(row.width) {
         if size_url(url, w) is .Some(one) { sizes.push(AssetSize { width: w, url: one.clone() }) }
     }
+    // A font has no pixels; the columns hold 1.
+    let font: bool = row.content_type == "font/woff2"
     Asset {
         id: row.id.clone(),
         name: row.name.clone(),
         content_type: row.content_type.clone(),
-        width: row.width,
-        height: row.height,
+        width: if font { 0i64 } else { row.width },
+        height: if font { 0i64 } else { row.height },
         size: row.size,
         sizes,
-        srcset: srcset(url, .Some(row.width)),
+        srcset: if font { .None } else { srcset(url, .Some(row.width)) },
         url,
         created_at: row.created_at.clone(),
     }
@@ -61,14 +63,29 @@ pub layer Assets.Live: Assets needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, 
         let store = kit.need_scope("write")?
         if kit.replay() is .Some(made) { return one(store, made)? }
         if body.len > MAX_PICTURE_BYTES { fail kit.refuse("payload_too_large", "A picture is at most 20 MB.") }
-        let .Some(kind) = picture_type(body) else {
-            fail kit.invalid([kit.field_error("body", "invalid", "Send a JPEG, PNG or WebP picture as the body.")])
+        let font: bool = woff2(body)
+        if font && body.len > MAX_FONT_BYTES { fail kit.refuse("payload_too_large", "A font is at most 300 KB.") }
+        let kind: str = if font {
+            "font/woff2"
+        } else if picture_type(body) is .Some(k) {
+            k.clone()
+        } else {
+            fail kit.invalid([kit.field_error("body", "invalid", "Send a JPEG, PNG or WebP picture, or a WOFF2 font, as the body.")])
         }
         let hash = try { hash_of(body)? } catch { e => fail kit.db_error(e) }
         let held = try { id_of_hash(store, hash)? } catch { e => fail kit.db_error(e) }
         if held is .Some(id) {
             kit.Ctx.made(id)
             return one(store, id)?
+        }
+        if font {
+            let held: Vec<u8> = Vec.with_capacity(body.len)
+            for i in 0u64..body.len { held.push(body[i]) }
+            let kept = Kept { content_type: kind.clone(), width: 1i64, height: 1i64, bytes: move held }
+            let safe = picture_name(name ?? "font", kept.content_type)
+            let row = try { insert_asset(store, hash, safe, kept, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
+            kit.Ctx.made(row.id)
+            return shown(row, origin())
         }
         if measure(body) is .Err(why) { fail unfit(why) }
         try { lock_pictures()? } catch {

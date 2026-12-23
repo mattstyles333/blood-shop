@@ -69,6 +69,17 @@ priv fn printed(store: str, order: str, document: str, zone: str) -> Option<Prin
     })
 }
 
+/// An order's document as a PDF and its file name, for the hosted order page. Who may have it
+/// is the caller's to have checked: that page offers only what the order's own answer prices.
+pub fn pdf_of(store: str, order: str, document: str) -> Option<(str, Vec<u8>)> needs { sql.Db } fails { sql.Error } {
+    let zone: str = sql"select coalesce(settings->>'timezone', 'UTC') from store where id = $store".scalar_opt<str>()? ?? "UTC"
+    let .Some(p) = printed(store, order, document, zone)? else { return .None }
+    let note: str = text.say(p.locale, "document.letters_lost") ?? ""
+    let drawn = sheet(p)
+    let name: str = drawn.number.replace("\"", "").replace("\\", "")
+    .Some((name, file(drawn, note)))
+}
+
 pub layer DocumentsApi.Live: DocumentsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn documents_get(req: http.Request, id: str, document: str) -> http.Response fails { http.Answered } {
         let store = kit.need_store()?

@@ -1,0 +1,68 @@
+/// The pages a mail links to on this server: stopping a kind of mail, and the way back to a
+/// basket. The link proves itself (`mail.link_mac`), so there is no sign-in.
+namespace app
+
+priv fn mail_page(status: u16, body: str) -> http.Response {
+    let html: str = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Email</title></head><body style=\"font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem\">$body</body></html>"
+    let res = http.Response { status, content_type: "text/html; charset=utf-8", headers: "", body: http.Body.Text(move html) }
+    res.with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+}
+
+@derive(sql.Row)
+priv struct MailedCart {
+    store_id: str,
+    storefront_id: str,
+    cart_id: str,
+    url: str,
+}
+
+priv fn for_mail_page(req: http.Request, secret: str) -> Done needs { sql.Db, payment.Desk, std.sys.Stdio } {
+    let path: str = std.bytes.to_str(req.path()) ?? ""
+    let query = checkout.fields(std.bytes.to_str(req.query()) ?? "")
+    let message: str = checkout.value(query, "m")
+    let given: str = checkout.value(query, "t")
+    let public_url: str = payment.Desk.settings().public_url.clone()
+    let post: bool = req.head.method is http.Method.Post
+    let res: http.Response = try {
+        if message.len() == 0u64 || mail.link_mac(secret, message)? != given {
+            mail_page(404u16, "<h1>This link does not work</h1><p>Use the newest mail, or write to the shop.</p>")
+        } else if path == "/mail/unsubscribe" {
+            // Reading the link changes nothing: mail scanners read links.
+            if post {
+                mail.stop(message)?
+                mail_page(200u16, "<h1>Unsubscribed</h1><p>You will get no more of these emails.</p>")
+            } else {
+                mail_page(200u16, "<h1>Stop these emails?</h1><form method=\"post\"><button type=\"submit\" style=\"font:inherit;padding:.6rem 1.2rem\">Unsubscribe</button></form>")
+            }
+        } else if path == "/mail/cart" && !post {
+            back_to_cart(secret, message, public_url)?
+        } else {
+            mail_page(404u16, "<h1>Not found</h1>")
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"mail_page\",\"error\":\"$e\"}")
+            mail_page(503u16, "<h1>Try again in a moment</h1>")
+        },
+    }
+    Done { res, store: "" }
+}
+
+/// Opens the basket as `carts.checkout_link` does, with a code made on this press. Only while it
+/// is still of who got the mail: a mistyped address, once corrected, opens nothing.
+priv fn back_to_cart(secret: str, message: str, public_url: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let found = sql"select c.store_id, c.storefront_id, c.id as cart_id, coalesce(f.urls[1], '') as url
+        from message m join cart c on c.store_id = m.store_id and c.id = m.subject_id and c.status = 'open' and c.expires_at > now()
+        join storefront f on f.store_id = c.store_id and f.id = c.storefront_id
+        left join customer u on u.store_id = c.store_id and u.id = c.customer_id
+        where coalesce(c.email, u.email) = m.to_email and m.id = $message and m.kind = 'cart_reminder'".query_opt<MailedCart>()?
+    let .Some(c) = found else { return mail_page(410u16, "<h1>This basket is gone</h1><p>It may already be ordered.</p>") }
+    let shop: str = without_slash(c.url.clone())
+    let target: str = match checkout.link(c.store_id, c.storefront_id, c.cart_id, "", "", public_url)? {
+        .Some(u) => u.clone(),
+        .None => "$shop/cart?cart=${c.cart_id}",
+    }
+    mail_page(303u16, "").with_header("Location", target)
+}
