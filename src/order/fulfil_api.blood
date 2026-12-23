@@ -36,3 +36,95 @@ pub struct OrderAnswerInput {
     /// The parcel with the shopper's own item, for a line with an intake still `awaiting_item`.
     pub tracking: Option<ParcelInput> = .None,
 }
+
+/// Fulfilment, for staff.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Orders")
+pub service FulfilAdminApi {
+    /// Sends a parcel: the lines named, or everything still to send.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/ship")
+    fn orders_ship(id: str, input: ShipInput) -> cart.types.Order fails { http.Answered }
+
+    /// Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/intake")
+    fn orders_intake(id: str, input: IntakeInput) -> cart.types.Order fails { http.Answered }
+
+    /// Staff type in what an order asked for, as read from a photo or heard by phone.
+    /// - `id`: the order.
+    /// - `need`: the step asked, `needs[].field`.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/needs/{need}/answer")
+    fn orders_answer_need(id: str, need: str, input: NeedAnswerInput) -> cart.types.Order fails { http.Answered }
+
+    /// Stops asking for something.
+    /// - `id`: the order.
+    /// - `need`: the step asked, `needs[].field`.
+    /// Refuses: not_found, invalid_input, conflict.
+    @http.post(path: "/orders/{id}/needs/{need}/waive")
+    fn orders_waive_need(id: str, need: str, input: NeedWaiveInput) -> cart.types.Order fails { http.Answered }
+}
+
+/// Units of one line.
+@derive(std.Json, kit.Shape)
+pub struct LineUnits {
+    @kit.Shape(example: "oln_01")
+    pub line_id: str,
+    @kit.Shape(example: "1")
+    pub quantity: i64,
+}
+
+/// One parcel.
+@derive(std.Json, kit.Shape)
+pub struct ShipInput {
+    /// What is in it; left out, everything still to send.
+    pub lines: Vec<LineUnits> = [],
+    @kit.Shape(example: "Royal Mail")
+    pub carrier: Option<str> = .None,
+    @kit.Shape(example: "AB123456789GB")
+    pub tracking_number: Option<str> = .None,
+    @kit.Shape(example: "https://track.example.com/AB123456789GB")
+    pub tracking_url: Option<str> = .None,
+}
+
+/// A step of a service job.
+@derive(std.Json, kit.Shape)
+pub struct IntakeInput {
+    @kit.Shape(example: "oln_01")
+    pub line: str,
+    /// `received`, `in_work`, `ready` or `returned`.
+    @kit.Shape(example: "received")
+    pub status: str,
+    /// For staff only.
+    @kit.Shape(example: "Left hinge loose.")
+    pub note: Option<str> = .None,
+    @kit.Shape(example: "Royal Mail")
+    pub carrier: Option<str> = .None,
+    @kit.Shape(example: "AB123456789GB")
+    pub tracking_number: Option<str> = .None,
+    @kit.Shape(example: "https://track.example.com/AB123456789GB")
+    pub tracking_url: Option<str> = .None,
+    /// A label for the shopper to send the item with.
+    @kit.Shape(example: "https://labels.example.com/1.pdf")
+    pub label_url: Option<str> = .None,
+}
+
+/// The answer to one question.
+@derive(std.Json, kit.Shape)
+pub struct NeedAnswerInput {
+    @kit.Shape(example: "oln_01")
+    pub line: str,
+    /// As `products.configure` takes this step.
+    @kit.Shape(example: "\"Ada\"")
+    pub answer: kit.Json,
+}
+
+/// Which question is waived.
+@derive(std.Json, kit.Shape)
+pub struct NeedWaiveInput {
+    @kit.Shape(example: "oln_01")
+    pub line: str,
+}

@@ -5524,6 +5524,70 @@ export interface OrderAnswerInput {
   tracking?: ParcelInput | null;
 }
 
+/** Units of one line. */
+export interface LineUnits {
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example 1 */
+  quantity: number;
+}
+
+/** One parcel. */
+export interface ShipInput {
+  /** What is in it; left out, everything still to send. */
+  lines?: LineUnits[];
+  /** @example "Royal Mail" */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /** @example "https://track.example.com/AB123456789GB" */
+  tracking_url?: string | null;
+}
+
+/** A step of a service job. */
+export interface IntakeInput {
+  /** @example "oln_01" */
+  line: string;
+  /**
+   * `received`, `in_work`, `ready` or `returned`.
+   * @example "received"
+   */
+  status: string;
+  /**
+   * For staff only.
+   * @example "Left hinge loose."
+   */
+  note?: string | null;
+  /** @example "Royal Mail" */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /** @example "https://track.example.com/AB123456789GB" */
+  tracking_url?: string | null;
+  /**
+   * A label for the shopper to send the item with.
+   * @example "https://labels.example.com/1.pdf"
+   */
+  label_url?: string | null;
+}
+
+/** The answer to one question. */
+export interface NeedAnswerInput {
+  /** @example "oln_01" */
+  line: string;
+  /**
+   * As `products.configure` takes this step.
+   * @example "Ada"
+   */
+  answer: JsonValue;
+}
+
+/** Which question is waived. */
+export interface NeedWaiveInput {
+  /** @example "oln_01" */
+  line: string;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */

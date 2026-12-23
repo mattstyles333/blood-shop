@@ -4,6 +4,7 @@ namespace order
 /// Adds what happens after checkout to the server. `src/app/wiring.blood` calls it.
 pub fn mount_fulfil(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<FulfilApi.Routes>(mut w, { () -> http.ApiContract => FulfilApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilApi.docs() }, []) { mut at => fulfil_answer(mut at) }
+    kit.serve<FulfilAdminApi.Routes>(mut w, { () -> http.ApiContract => FulfilAdminApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilAdminApi.docs() }, []) { mut at => fulfil_staff(mut at) }
 }
 
 priv fn fulfil_answer(mut at: http.At<FulfilApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
@@ -63,5 +64,96 @@ pub layer FulfilApi.Live: FulfilApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.
         }
         kit.Ctx.made(id)
         read_order(id)?
+    }
+}
+
+priv fn fulfil_staff(mut at: http.At<FulfilAdminApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { FulfilAdminApi.Live } { FulfilAdminApi.handle(mut at) }
+}
+
+/// The order of a staff write, locked; `.None` when this call was already done.
+priv fn staff_order(store: str, id: str) -> Option<LockedOrder> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    kit.need_scope("write")?
+    if kit.replay() is .Some(_) { return .None }
+    try {
+        let order = lock_order_row(store, id)?
+        if order.status == "cancelled" { fail kit.refuse("conflict", "The order is cancelled.") }
+        .Some(order)
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Ends a staff write and reads the order.
+priv fn staff_done(store: str, id: str, changed: bool) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    if changed {
+        try { after_change(store, id)? } catch { e => fail kit.db_error(e) }
+    }
+    kit.Ctx.made(id)
+    read_for_staff(id)?
+}
+
+pub layer FulfilAdminApi.Live: FulfilAdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn orders_ship(id: str, input: ShipInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                let wanted: Vec<(str, i64)> = []
+                for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
+                let _ = send_parcel(store, order, wanted, input.carrier.clone(), input.tracking_number.clone(), input.tracking_url.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_intake(id: str, input: IntakeInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                move_intake(store, id, input.line.clone(), input.status.clone(), input.note.clone(), input.carrier.clone(), input.tracking_number.clone(), input.tracking_url.clone(), input.label_url.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_answer_need(id: str, need: str, input: NeedAnswerInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                answer_line(id, input.line.clone(), "{${std.json.encode(need)}:${input.answer.text}}", Answerer.Staff)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
+    }
+
+    fn orders_waive_need(id: str, need: str, input: NeedWaiveInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = staff_order(store, id)?
+        let changed = order is .Some(_)
+        if order is .Some(order) {
+            try {
+                waive_step(id, input.line.clone(), need)?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        staff_done(store, id, changed)?
     }
 }
