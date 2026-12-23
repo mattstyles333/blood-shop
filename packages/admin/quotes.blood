@@ -27,7 +27,9 @@ pub fn quotes_screen(mut a: App, mut turn: Turn, rest: Vec<str>, q: Vec<(str, st
         .Ok(b) => b.clone(),
         .Wait => return loading("Quotes"),
     }
-    let page: Quotes = try { std.json.decode(body)? } catch { std.json.Bad { .. } => return unreadable() }
+    let parsed_ = parsed(body)
+    if !member_of(parsed_, "data").is_array() { return unreadable() }
+    let page = read_quotes(parsed_)
     let rows: Vec<Vec<cart.html.Html>> = []
     for i in 0u64..page.data.len() {
         let company: cart.html.Html = match page.data[i].company_id {
@@ -44,18 +46,19 @@ pub fn quotes_screen(mut a: App, mut turn: Turn, rest: Vec<str>, q: Vec<(str, st
         heading("Quotes"),
         view_tabs("/quotes", QUOTE_VIEWS, view, "Quote views"),
         table("Quotes", [Column { head: "Quote" }, Column { head: "Asked" }, Column { head: "Customer" }, Column { head: "Company" }, Column { head: "Status" }, Column { head: "Offered", num: true }], rows, if view == "requested" { "No quote waits for an offer." } else { "No quote here." }),
-        pager("/quotes", q, page.page.next_cursor.clone()),
+        pager("/quotes", q, page.next.clone()),
     ] }
 }
 
-fn quote_of(b: str) -> Option<cart.types.Quote> {
-    try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
+fn quote_reply(b: str) -> Option<Quote> {
+    let q = read_quote(parsed(b))
+    if q.id.is_empty() { .None } else { .Some(q) }
 }
 
 /// Can staff still make or change the offer?
-pub fn may_offer(q: cart.types.Quote) -> bool { (q.status == .Requested || q.status == .Offered) && q.order_id.is_none() }
+pub fn may_offer(q: Quote) -> bool { (q.status == "requested" || q.status == "offered") && q.order_id.is_none() }
 
-fn offer_fields(q: cart.types.Quote) -> Vec<Field> {
+fn offer_fields(q: Quote) -> Vec<Field> {
     let c: str = q.currency.clone()
     let out: Vec<Field> = []
     for i in 0u64..q.lines.len() {
@@ -72,7 +75,7 @@ fn offer_fields(q: cart.types.Quote) -> Vec<Field> {
 
 /// What the offer form sends. Only what staff changed goes: the price shown may be net of an
 /// exemption.
-pub fn offer_body(mut a: App, q: cart.types.Quote, m: web.Message) -> Option<str> {
+pub fn offer_body(mut a: App, q: Quote, m: web.Message) -> Option<str> {
     let c: str = q.currency.clone()
     let lines: Vec<str> = []
     for i in 0u64..q.lines.len() {
@@ -107,11 +110,11 @@ fn quote_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
         (.Ok(b), .Refused(_)) => (b.clone(), ""),
         _ => return loading("Quote"),
     }
-    let .Some(q) = quote_of(b) else { return unreadable() }
-    let names: NamedList = try { std.json.decode(mk)? } catch { std.json.Bad { .. } => NamedList {} }
+    let .Some(q) = quote_reply(b) else { return unreadable() }
+    let names = read_named_list(parsed(mk))
     let title: str = "Quote #${q.number}"
-    let body: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/quotes", [], [t("Quotes")])]), heading(title), el("p", [], [state(code(q.status))])]
-    let label: str = if q.status == .Offered { "Change the offer" } else { "Make the offer" }
+    let body: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/quotes", [], [t("Quotes")])]), heading(title), el("p", [], [state(q.status)])]
+    let label: str = if q.status == "offered" { "Change the offer" } else { "Make the offer" }
     if may_offer(q) { body.push(el("div", [cls("actions")], [action(label, "offer", "primary")])) }
     let rows: Vec<Vec<cart.html.Html>> = []
     for i in 0u64..q.lines.len() {
@@ -179,7 +182,7 @@ pub fn quote_submit(mut a: App, mut turn: Turn, m: web.Message) -> bool {
     let parts = parts_of(a.route)
     if parts.len() < 2u64 || parts[0u64] != "quotes" { return false }
     let .Some(r) = a.reply(quote_path(parts[1u64])) else { return false }
-    let .Some(q) = quote_of(r.body) else { return false }
+    let .Some(q) = quote_reply(r.body) else { return false }
     if offer_body(mut a, q, m) is .Some(body) {
         write(mut a, mut turn, "offer", "POST", "/v1/admin/quotes/${seg(q.id)}/offer", body, "Offer sent to the shopper.")
     }
