@@ -19,7 +19,7 @@ priv fn pump(mut s: State, mut out: Vec<Effect>) {
             .Some(at) => at <= s.now,
             .None => s.now - flight.sent_at >= PATIENCE,
         }
-        if !due || !s.online { return }
+        if !due || !s.online || s.held { return }
         if flight.key.is_some() && s.now - flight.first_sent >= KEY_LIFE {
             give_up(mut s, mut out)
         } else {
@@ -199,7 +199,6 @@ priv fn drop_head(mut s: State, mut out: Vec<Effect>) {
         .Set { line, .. } => .Some(line.clone()),
         _ => .None,
     }
-    if gone is .Some(line) && revived(mut s, line) { return }
     let _ = try s.queue.remove(0)
     if gone is .Some(line) {
         say(mut s, .Line(line.clone()), "gone", .None, mut out)
@@ -207,19 +206,22 @@ priv fn drop_head(mut s: State, mut out: Vec<Effect>) {
     }
 }
 
-/// The line at the head's number is gone, and its removal was the shopper's own: add it again.
-priv fn revived(mut s: State, line: str) -> bool {
+/// A number whose line is gone, after the shopper's own removal: it is an add from now on, and
+/// shown as one.
+priv fn revive_gone(mut s: State, cart: cart.types.Cart) {
     for r in s.revive.clone() {
-        if r.line != line { continue }
-        let .Set { quantity, .. } = s.queue[0].intent else { return false }
-        let item = r.item.clone()
-        item.quantity = quantity
-        s.queue[0].intent = .Add(item)
-        s.aliases.push(Alias { from: line.clone(), to: pending_line(s.queue[0].seq) })
-        s.revive.retain { x => x.line != line }
-        return true
+        if cart.lines.any({ l => l.id == r.line }) { continue }
+        for i in 0..s.queue.len() {
+            let .Set { line, quantity } = s.queue[i].intent else { continue }
+            if line != r.line { continue }
+            let item = r.item.clone()
+            item.quantity = quantity
+            s.queue[i].intent = .Add(item)
+            s.aliases.push(Alias { from: r.line.clone(), to: pending_line(s.queue[i].seq) })
+            s.revive.retain { x => x.line != r.line }
+            break
+        }
     }
-    false
 }
 
 /// Something the shopper did before pressing "pay" did not happen: they look again first.

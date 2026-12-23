@@ -146,12 +146,17 @@ test "a server that is busy or down is asked again" {
     assert w.requests.len() == 1 && w.requests[0].op is .SetLine { .. } && w.state.queue.len() == 1
 }
 
-test "after sign-in is asked for, the next press reads before it writes" {
+test "after sign-in is asked for, the next press sends the refused write first, unchanged" {
     let w = rule_shopper(0)
     walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    let first = w.requests[0].clone()
     let _ = flow_refuse(mut w, 401u16, "sign_in_required")
     walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 4 })
-    assert w.requests[0].op is .Read { .. }
+    assert w.requests[0].key == first.key && w.requests[0].op == first.op
+    rule_answer(mut w)
+    rule_answer(mut w)
+    rule_answer(mut w)
+    assert saved(w.state) && w.server.carts[0].lines[0].quantity == 4
 }
 
 test "a checkout that needs sign-in, or is refused, ends the press" {
@@ -221,4 +226,23 @@ test "a changed price at checkout leaves nothing worked out until the cart is re
     rule_pay(mut w, 2800)
     let _ = flow_refuse(mut w, 409u16, "price_changed")
     assert shown(w.state).total == .Checking && w.requests[0].op is .Read { .. }
+}
+
+test "a write sent before is repeated as it was after a sign-in, not made again" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Add(NewLine { sku: .Some("a"), quantity: 1 }))
+    let first = w.requests[0].clone()
+    // Applied, and the reply lost.
+    walk_serve(mut w, 0)
+    w.replies = []
+    walk_tick(mut w, 30000)
+    w.requests = [w.requests[w.requests.len() - 1].clone()]
+    let _ = flow_refuse(mut w, 401u16, "sign_in_required")
+    walk_tick(mut w, 60000)
+    assert w.requests.len() == 0
+    walk_event(mut w, .Refresh)
+    assert w.requests.len() == 1 && w.requests[0].key == first.key && w.requests[0].op == first.op
+    rule_answer(mut w)
+    rule_answer(mut w)
+    assert saved(w.state) && w.server.carts[0].lines[0].quantity == 3 && !rule_said(w, "sign_in")
 }

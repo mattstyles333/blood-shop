@@ -118,7 +118,8 @@ paid or placed (with `ForgetCart`), and after 60 s in any case, keeping the bask
 ### Waiting and refusals
 
 After a sign-in refusal or a refused read nothing is sent until a press, a `Refresh` or
-`SwitchCart`. Send `Refresh` whenever another tab changed the cart or the page is shown again,
+`SwitchCart`. A write refused for sign-in is then sent again first, with the same key and body, because
+a copy of it may already have been applied. Send `Refresh` whenever another tab changed the cart or the page is shown again,
 also while a request is out.
 
 ### What to draw
