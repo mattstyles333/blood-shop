@@ -55,7 +55,7 @@ pub fn run_mailer(config: Config, server: http.ServerHandle) needs { http.HostLo
 }
 
 /// Runs imports, one at a time and with one connection, until the server begins to stop.
-pub fn run_importer(config: Config, routes: Vec<kit.Route>, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_importer(config: Config, money: payment.Settings, routes: Vec<kit.Route>, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
     let name: str = "runner_${std.sys.Clock.now()}_"
@@ -71,7 +71,7 @@ pub fn run_importer(config: Config, routes: Vec<kit.Route>, server: http.ServerH
         down = events.note_ready(down, ok, "importer")
         let did: u64 = if ok {
             provide { sql.pg.Pooled(slots.pools[0u64]) } {
-                import_turn(config, routes, name, server)
+                import_turn(config, money.clone(), routes, name, server)
             }
         } else {
             0u64
@@ -81,10 +81,10 @@ pub fn run_importer(config: Config, routes: Vec<kit.Route>, server: http.ServerH
     }
 }
 
-priv fn import_turn(config: Config, routes: Vec<kit.Route>, name: str, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn import_turn(config: Config, money: payment.Settings, routes: Vec<kit.Route>, name: str, server: http.ServerHandle) -> u64 needs { http.HostLookup, sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     try {
         let .Some(job) = imports.claim(name)? else { return 0u64 }
-        provide { mail.Sender(config.echo_codes, config.mail, 1u64, std.sync.Shared.new_mutex(0u64)) } {
+        provide { mail.Sender(config.echo_codes, config.mail, 1u64, std.sync.Shared.new_mutex(0u64)), payment.Counter(money, payment.new_waiting(), 1u64) } {
             provide { Operations.Live(routes.clone(), plans_of(routes.clone()), Acting.KeyId { id: job.key_id.clone() }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
                 imports.turn(imports.Table { operations: kit.Operations.list() }, job, name, || server.is_stopping())?
             }
