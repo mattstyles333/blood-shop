@@ -31,6 +31,26 @@ struct ModelCart {
     gone: str = "",
 }
 
+/// An order as the server holds it: its amounts are its own from the moment it is made.
+struct ModelOrder {
+    id: str,
+    /// "pending_payment", "confirmed" or "cancelled".
+    status: str,
+    total: i64,
+    due: i64,
+    express: bool,
+    /// Ordered on account: it can no longer be changed.
+    account: bool,
+    /// The price change in force when it was made.
+    dearer: i64,
+    /// Credit it took; given back when it is cancelled.
+    credit: i64,
+    made_at: i64,
+}
+
+/// An unpaid order expires after this long.
+const MODEL_HOLD: i64 = 3600000
+
 struct ModelServer {
     carts: Vec<ModelCart>,
     /// Successful writes: the key, what was asked and the cart it made or changed.
@@ -44,6 +64,14 @@ struct ModelServer {
     unsure: i64,
     /// Orders are made with nothing to pay now.
     on_account: bool,
+    /// A server that gives a completed cart's order without comparing the sums sent: what the
+    /// page's own check is proven against.
+    lax: bool = false,
+    orders: Vec<ModelOrder> = [],
+    /// The account's store credit.
+    balance: i64 = 100,
+    /// Milliseconds: the server's clock.
+    now: i64 = 0,
 }
 
 fn model_server(most: i64) -> ModelServer {
@@ -110,11 +138,52 @@ fn model_pairs(c: ModelCart) -> Vec<(str, i64)> {
     out
 }
 
+fn model_record(server: ModelServer, id: str) -> Option<u64> {
+    for i in 0..server.orders.len() {
+        if server.orders[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The order a completed cart waits on or was paid by.
+fn model_held(server: ModelServer, at: u64) -> Option<ModelOrder> {
+    let .Some(order) = server.carts[at].order else { return .None }
+    let .Some(i) = model_record(server, order) else { return .None }
+    .Some(server.orders[i].clone())
+}
+
+/// The order ends without money: the credit goes back and the cart is open again, its version
+/// as it was.
+fn model_cancel(mut server: ModelServer, order: str) {
+    if model_record(server, order) is .Some(i) {
+        server.orders[i].status = "cancelled"
+        server.balance += server.orders[i].credit
+    }
+    for i in 0..server.carts.len() {
+        if server.carts[i].order == .Some(order.clone()) { server.carts[i].order = .None }
+    }
+}
+
+/// What is past its time expires, unless money is unclear.
+fn model_expire(mut server: ModelServer) {
+    if server.unsure > 0 { return }
+    for i in 0..server.carts.len() {
+        if server.carts[i].paid { continue }
+        if model_held(server, i) is .Some(order) && server.now - order.made_at >= MODEL_HOLD { model_cancel(mut server, order.id) }
+    }
+}
+
 fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
+    let held: Option<ModelOrder> = model_held(server, at)
+    // A completed cart shows the order's own lines and totals, not priced again.
+    let dearer: i64 = match held {
+        .Some(order) => order.dearer,
+        .None => server.dearer,
+    }
     let lines: Vec<cart.types.Line> = []
     let facts: Vec<cart.types.PricingLine> = []
     for line in server.carts[at].lines {
-        let unit: i64 = model_unit(line.sku, line.quantity, server.dearer)
+        let unit: i64 = model_unit(line.sku, line.quantity, dearer)
         let max: Option<i64> = if line.sku == "b" && server.most > 0 { .Some(server.most) } else { .None }
         lines.push(cart.types.Line {
             id: line.id.clone(),
@@ -122,13 +191,13 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
             title: line.sku.clone(),
             quantity: line.quantity,
             unit: model_money(unit),
-            total: model_money(model_line_total(unit * line.quantity, model_applies(model_pairs(server.carts[at]), server.carts[at].code, server.dearer, server.carts[at].rate))),
+            total: model_money(model_line_total(unit * line.quantity, model_applies(model_pairs(server.carts[at]), server.carts[at].code, dearer, server.carts[at].rate))),
             max_quantity: max,
             configuration: model_configuration(line.detail),
             reference: if line.reference.is_empty() { .None } else { .Some(line.reference.clone()) },
         })
-        let ladder: Vec<cart.types.PricingTier> = [cart.types.PricingTier { min_quantity: 1, unit_amount: .Some(model_unit(line.sku, 1, server.dearer)) }]
-        if line.sku == "a" { ladder.push(cart.types.PricingTier { min_quantity: 5, unit_amount: .Some(model_unit(line.sku, 5, server.dearer)) }) }
+        let ladder: Vec<cart.types.PricingTier> = [cart.types.PricingTier { min_quantity: 1, unit_amount: .Some(model_unit(line.sku, 1, dearer)) }]
+        if line.sku == "a" { ladder.push(cart.types.PricingTier { min_quantity: 5, unit_amount: .Some(model_unit(line.sku, 5, dearer)) }) }
         facts.push(cart.types.PricingLine {
             id: line.id.clone(),
             tax_class: "std",
@@ -149,11 +218,15 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
         shown.push(cart.types.Discount { code: .Some("TEN"), title: "Ten", source: .Typed, applied: true })
         codes.push("TEN")
     }
-    let total: i64 = model_total(model_pairs(server.carts[at]), code, server.dearer, server.carts[at].rate)
+    let total: i64 = model_total(model_pairs(server.carts[at]), code, dearer, server.carts[at].rate)
     let done: bool = server.carts[at].paid || server.carts[at].order.is_some()
     let open: Option<cart.types.OpenOrder> = .None
     if server.carts[at].order is .Some(order) && !server.carts[at].paid {
-        open = .Some(cart.types.OpenOrder { id: order.clone(), express: false })
+        let express: bool = match held {
+            .Some(record) => record.express,
+            .None => false,
+        }
+        open = .Some(cart.types.OpenOrder { id: order.clone(), express: express })
     }
     let placed: Option<cart.types.CartPlaced> = .None
     if server.carts[at].order is .Some(order) && server.carts[at].paid {
@@ -177,7 +250,10 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
         ],
         marketing_consent: false,
         lines: lines,
-        totals: cart.types.Totals { total: model_money(total), shipping: model_money(model_delivery(model_pairs(server.carts[at]), code, server.dearer, server.carts[at].rate)), due: model_money(if server.carts[at].credit { total - 100 } else { total }) },
+        totals: cart.types.Totals { total: model_money(total), shipping: model_money(model_delivery(model_pairs(server.carts[at]), code, dearer, server.carts[at].rate)), due: model_money(match held {
+            .Some(order) => order.due,
+            .None => model_due(server, total, server.carts[at].credit),
+        }) },
         tax_included: true,
         prices_hidden: false,
         tax_estimated: false,
@@ -253,9 +329,22 @@ fn model_new_cart(mut server: ModelServer) -> u64 {
 }
 
 fn model_order(order: str, total: i64, due: i64, action: str) -> cart.types.OrderReply {
-    let text: str = "{\"order\":{\"id\":\"$order\",\"status\":\"pending_payment\",\"payment_status\":\"unpaid\",\"fulfilment_status\":\"unfulfilled\",\"being_checked\":false,\"created_at\":\"t\",\"market\":\"uk\",\"currency\":\"GBP\",\"locale\":\"en\",\"email\":\"a@b.test\",\"totals\":{\"total\":{\"amount\":$total,\"currency\":\"GBP\",\"display\":\"\"},\"due\":{\"amount\":$due,\"currency\":\"GBP\",\"display\":\"\"}},\"tax_included\":true,\"prices_hidden\":false,\"tax_estimated\":false,\"tax_exempt\":false,\"total_is_partial\":false,\"duties_unpaid\":false},\"order_token\":\"ot\",\"payment\":{\"id\":\"p\",\"status\":\"created\",\"action\":{\"kind\":\"$action\"}}}"
+    model_order_as(order, "pending_payment", total, due, action)
+}
+
+/// The order as it is now: only one that waits for money has something to do.
+fn model_order_now(server: ModelServer, id: str) -> cart.types.OrderReply {
+    let .Some(i) = model_record(server, id) else { return model_order_as(id, "cancelled", 0, 0, "none") }
+    let order = server.orders[i].clone()
+    let action: str = if order.status == "pending_payment" { "widget" } else { "none" }
+    model_order_as(order.id, order.status, order.total, order.due, action)
+}
+
+fn model_order_as(order: str, status: str, total: i64, due: i64, action: str) -> cart.types.OrderReply {
+    let paid: str = if status == "confirmed" { "paid" } else { "unpaid" }
+    let text: str = "{\"order\":{\"id\":\"$order\",\"status\":\"$status\",\"payment_status\":\"$paid\",\"fulfilment_status\":\"unfulfilled\",\"being_checked\":false,\"created_at\":\"t\",\"market\":\"uk\",\"currency\":\"GBP\",\"locale\":\"en\",\"email\":\"a@b.test\",\"totals\":{\"total\":{\"amount\":$total,\"currency\":\"GBP\",\"display\":\"\"},\"due\":{\"amount\":$due,\"currency\":\"GBP\",\"display\":\"\"}},\"tax_included\":true,\"prices_hidden\":false,\"tax_estimated\":false,\"tax_exempt\":false,\"total_is_partial\":false,\"duties_unpaid\":false},\"order_token\":\"ot\",\"payment\":{\"id\":\"p\",\"status\":\"created\",\"action\":{\"kind\":\"$action\"}}}"
     let read: cart.types.OrderReply = try { std.json.decode(text)? } catch {
-        _ => model_order("bad", 0, 0, action),
+        _ => model_order_as("bad", status, 0, 0, action),
     }
     read
 }
@@ -279,13 +368,9 @@ fn model_line_total(goods: i64, code: bool) -> i64 {
     if code { goods - goods / 10 } else { goods }
 }
 
-/// What is left to pay: credit takes one hundred.
-fn model_due(total: i64, use_credit: bool) -> i64 {
-    if use_credit { total - 100 } else { total }
-}
-
-fn model_action(server: ModelServer) -> str {
-    if server.on_account { "none" } else { "widget" }
+/// What is left to pay: credit takes what the account has.
+fn model_due(server: ModelServer, total: i64, use_credit: bool) -> i64 {
+    if use_credit { total - std.num.min(server.balance, total) } else { total }
 }
 
 /// One request reaching the server: `pricing` only when it asked.
@@ -317,14 +402,16 @@ fn model_serve(mut server: ModelServer, request: Request) -> Reply {
 }
 
 fn model_answer(mut server: ModelServer, request: Request) -> Reply {
+    model_expire(mut server)
     if request.key is .Some(key) {
         for seen in server.keys {
             if seen.0 != key { continue }
             if seen.1 != request.op { return model_problem(409u16, "idempotency_mismatch") }
+            // The same key: the order it made, as it is now, `cancelled` too.
+            if request.op is .Checkout { .. } { return .Ordered(model_order_now(server, seen.2)) }
             let .Some(at) = model_find(server, seen.2) else { return model_problem(404u16, "not_found") }
             return match request.op {
                 .Create { .. } => .Created { cart: model_view(server, at), token: "t-${seen.2}" },
-                .Checkout { press, use_credit, .. } => .Ordered(model_order(server.carts[at].order ?? "gone", press.shown_total, model_due(press.shown_total, use_credit), model_action(server))),
                 .Reopen { .. } => .Reopened { status: .Open, cart: .Some(model_view(server, at)) },
                 _ => .Cart(model_view(server, at)),
             }
@@ -348,17 +435,29 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
     if !server.carts[at].gone.is_empty() { return model_problem(404u16, "not_found") }
     if request.op is .Read { .. } { return .Cart(model_view(server, at)) }
     if request.op is .Reopen { order, .. } {
+        // Ordered on account: it stands.
+        if model_held(server, at) is .Some(held) && held.account && held.id == order { return model_problem(409u16, "order_fixed") }
+        // `paid` also for an order that is not the cart's current one: the current state.
         if server.carts[at].paid { return .Reopened { status: .Paid, cart: .None } }
         if server.unsure > 0 {
             server.unsure -= 1
             return .Reopened { status: .Pending, cart: .None }
         }
-        // Reopening is not a shopper's change: `version` stays.
-        if server.carts[at].order == .Some(order.clone()) { server.carts[at].order = .None }
+        // Reopening is not a shopper's change: `version` stays. Another order ends nothing.
+        if server.carts[at].order == .Some(order.clone()) { model_cancel(mut server, order) }
         server.keys.push(((request.key ?? "").clone(), request.op.clone(), id.clone()))
         return .Reopened { status: .Open, cart: .Some(model_view(server, at)) }
     }
-    if server.carts[at].paid || server.carts[at].order.is_some() { return model_problem(409u16, "cart_completed") }
+    if server.carts[at].paid || server.carts[at].order.is_some() {
+        // An ordinary checkout of the same version gets the same order, under any key.
+        if request.op is .Checkout { version, press, .. } && version == server.carts[at].version && press.express.is_none() && model_held(server, at) is .Some(held) && !held.express {
+            // Only at the sums sent; the order stays as it is.
+            if !server.lax && (press.shown_total != held.total || (press.shown_due ?? held.due) != held.due) { return model_problem(409u16, "price_changed") }
+            server.keys.push(((request.key ?? "").clone(), request.op.clone(), held.id.clone()))
+            return .Ordered(model_order_now(server, held.id))
+        }
+        return model_problem(409u16, "cart_completed")
+    }
     let version: i64 = match request.op {
         .AddLines { version, .. } => version,
         .SetLine { version, .. } => version,
@@ -408,13 +507,18 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
             let total: i64 = model_total(model_pairs(server.carts[at]), server.carts[at].code, server.dearer, server.carts[at].rate)
             if server.carts[at].lines.len() == 0 { return model_problem(409u16, "cart_not_ready") }
             if total != press.shown_total { return model_problem(409u16, "price_changed") }
-            let due: i64 = model_due(total, use_credit)
+            let due: i64 = model_due(server, total, use_credit)
             if press.shown_due is .Some(given) && given != due { return model_problem(409u16, "price_changed") }
             let n: i64 = server.next
             server.next = n + 1
             server.carts[at].order = .Some("o$n")
-            server.keys.push(((request.key ?? "").clone(), request.op.clone(), id.clone()))
-            return .Ordered(model_order("o$n", total, due, model_action(server)))
+            // On account, or nothing left to pay: confirmed at once and the cart says `placed`.
+            let placed: bool = server.on_account || due == 0
+            server.balance -= total - due
+            server.orders.push(ModelOrder { id: "o$n", status: if placed { "confirmed" } else { "pending_payment" }, total: total, due: due, express: press.express.is_some(), account: server.on_account, dearer: server.dearer, credit: total - due, made_at: server.now })
+            server.carts[at].paid = placed
+            server.keys.push(((request.key ?? "").clone(), request.op.clone(), "o$n"))
+            return .Ordered(model_order_now(server, "o$n"))
         },
         _ => {},
     }

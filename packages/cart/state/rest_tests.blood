@@ -12,7 +12,7 @@ fn walk_check(mut w: Walk, chaos: bool) {
         walk_must(mut w, shown == total, "a total the server would not give")
     }
     if view.due is .Is(shown) {
-        walk_must(mut w, shown == model_due(total, w.wanted_credit), "a due the server would not give")
+        walk_must(mut w, shown == (if w.wanted_credit { total - std.num.min(total, 100) } else { total }), "a due the server would not give")
     }
     if view.shipping is .Is(shown) {
         walk_must(mut w, shown == model_delivery(lines, w.wanted_code, 0, w.wanted_rate), "a delivery the server would not give")
@@ -51,6 +51,7 @@ fn walk_at_rest(mut w: Walk, chaos: bool) {
         }
         let waiting: bool = w.state.held || w.state.paying is .Order(_) || w.state.paying is .Confirming { .. }
         if !waiting && saved(w.state) && w.state.doubt_at.is_none() && w.requests.len() == 0 {
+            walk_expire(mut w)
             if !w.orphan { break }
             // Done after the page stopped waiting: seen at the next look.
             w.orphan = false
@@ -100,7 +101,7 @@ fn walk_at_rest(mut w: Walk, chaos: bool) {
 }
 
 /// Empty, or the rule broken and its seed.
-fn walk(seed: u64, chaos: bool, steps: u64) -> str {
+fn walk(seed: u64, chaos: bool, steps: u64, lax: bool = false) -> str {
     let t = std.tape.fresh(seed)
     let w = Walk {
         state: State.new("nonce-0123456789", .None, .No),
@@ -121,16 +122,22 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
         told: [],
         fault: "",
     }
+    w.server.lax = lax
     walk_tick(mut w, 1000)
     for _ in 0..steps {
         match t.pick(22) {
             12 => { walk_refuse(mut w, mut t) },
             19 => { if chaos { walk_credit_race(mut w, mut t) } },
             20 => { if chaos { walk_lost_checkout(mut w, mut t) } },
-            21 => { if chaos { walk_stale_sheet(mut w, mut t) } },
+            21 => {
+                if lax && t.pick(2) == 0 { walk_other_first(mut w, mut t) }
+                else if chaos { walk_stale_sheet(mut w, mut t) }
+            },
             13 => {
                 // The device sleeps, anywhere between two steps.
-                if chaos && t.pick(4) == 0 { walk_tick(mut w, 100000 + t.pick(100000000).to_i64()) }
+                // Past the hour an unpaid order is held.
+                if chaos && t.pick(5) == 0 { walk_tick(mut w, 3600000 + t.pick(100000).to_i64()) }
+                else if chaos && t.pick(4) == 0 { walk_tick(mut w, 100000 + t.pick(100000000).to_i64()) }
                 // Or its clock is set back.
                 else if chaos && t.pick(8) == 0 { walk_tick(mut w, 0 - 10000 - t.pick(10000000).to_i64()) }
             },
@@ -265,6 +272,21 @@ fn walk_lost_checkout(mut w: Walk, mut t: std.Tape) {
     walk_settle(mut w)
     if t.pick(2) == 0 { walk_late_checkout(mut w) }
     if w.button is .Some(again) { walk_pay(mut w, again.0, .Some(again.1)) }
+}
+
+/// A price or the account's credit moves, another tab orders, and "pay" is pressed here before
+/// this page has heard of either.
+fn walk_other_first(mut w: Walk, mut t: std.Tape) {
+    if !(w.state.paying is .Idle) { return }
+    walk_settle(mut w)
+    let .Some(sums) = w.button else { return }
+    let .Some(id) = w.state.cart_id.clone() else { return }
+    let .Some(at) = model_find(w.server, id) else { return }
+    if w.server.carts[at].order.is_some() || w.server.carts[at].paid || w.server.carts[at].lines.len() == 0 { return }
+    if t.pick(2) == 0 { w.server.dearer += 100 } else { w.server.balance = t.pick(4).to_i64() * 100 }
+    walk_other_checkout(mut w, at)
+    w.orphan = true
+    walk_pay(mut w, sums.0, .Some(sums.1))
 }
 
 /// Another cart, or none, while a wallet sheet is up; then the shopper approves.

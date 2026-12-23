@@ -32,7 +32,7 @@ priv fn receive(mut s: State, ticket: i64, reply: Reply, mut out: Vec<Effect>) {
     }
     // An order made by a checkout this page no longer waits for is shown all the same.
     if reply is .Ordered(made) {
-        if !s.orders.contains(made.order.id) {
+        if !s.orders.contains(made.order.id) && !(made.order.status is .Cancelled) {
             s.orders.push(made.order.id.clone())
             // A newer checkout may still be unknown, so what is held about one stays.
             stop_reading(mut s)
@@ -96,7 +96,8 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
             if s.reloaded is .Cart || s.reloaded is .CartUnsaved { readable(mut s, mut out) }
             // `CheckoutUnsaved` has been said by now, and a read has come: the next load is not
             // told again. This one still remembers that paying's reply could not be read.
-            if s.reloaded is .CheckoutUnsaved {
+            // `Checkout` is said once, on the first cart of a page.
+            if s.reloaded is .CheckoutUnsaved || (s.reloaded is .Checkout && s.server.is_none()) {
                 s.reloaded = .Checkout
                 out.push(.Readable)
             }
@@ -117,7 +118,9 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
             if flight.seq is .Some(seq) { acknowledge(mut s, seq, .None, cart, mut out) }
             adopt(mut s, cart.clone(), mut out)
         },
-        .Ordered(order) => { ordered(mut s, order.clone(), mut out) },
+        .Ordered(order) => {
+            if other_sums(flight, order) { not_as_pressed(mut s, order.order.id, mut out) } else { ordered(mut s, order.clone(), mut out) }
+        },
         .Reopened { status, cart } => { reopened(mut s, flight, status, cart.clone(), mut out) },
         .Refused(problem) => { refused(mut s, flight, problem.clone(), mut out) },
         .Unreached => { retry(mut s, flight) },
@@ -125,10 +128,47 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
     }
 }
 
+/// Whether the order asks for another total or amount to pay than the press that was sent: one
+/// another tab made at other prices or other credit.
+priv fn other_sums(flight: Flight, order: cart.types.OrderReply) -> bool {
+    if order.order.status is .Cancelled { return false }
+    let .Checkout { press, .. } = flight.op else { return false }
+    let .Some(total) = order.order.totals.total else { return false }
+    let due: i64 = match order.order.totals.due {
+        .Some(money) => money.amount,
+        .None => total.amount,
+    }
+    total.amount != press.shown_total || due != (press.shown_due ?? press.shown_total)
+}
+
+/// No payment is opened: the cart read again shows that order with its own sums and a button.
+priv fn not_as_pressed(mut s: State, id: str, mut out: Vec<Effect>) {
+    if !(s.reloaded is .No) { readable(mut s, mut out) }
+    s.orders.push(id.clone())
+    s.unanswered = .None
+    s.checkout_out = false
+    s.old_facts = true
+    s.read_wanted = s.cart_id.is_some()
+    if s.paying is .Sent(_) {
+        s.paying = .Idle
+        say(mut s, .Pay, "total_changed", .None, mut out)
+    }
+}
+
 /// The order is made: what happens next is the payment's `action`.
 priv fn ordered(mut s: State, move order: cart.types.OrderReply, mut out: Vec<Effect>) {
     if !(s.reloaded is .No) { readable(mut s, mut out) }
     let id: str = order.order.id.clone()
+    // An order that expired or was ended elsewhere, given again for its key, answers no press:
+    // the key is dropped, the cart is read and the shopper asks again.
+    if order.order.status is .Cancelled {
+        s.unanswered = .None
+        s.checkout_out = false
+        s.orders.push(id)
+        s.read_wanted = s.cart_id.is_some()
+        payment_off(mut s, mut out)
+        return
+    }
     s.unanswered = .None
     s.orders.push(id.clone())
     s.checkout_out = false
@@ -277,6 +317,11 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
         .None => .None,
     }
     if !over {
+        // Not paid after all.
+        if s.lookup {
+            s.lookup = false
+            s.notices.retain { n => n.code != "order_lookup" }
+        }
         // The order ended without being paid: the basket is the shopper's again.
         if s.paying is .Confirming { .. } { s.paying = .Idle }
         s.returned = false
@@ -286,8 +331,16 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
             s.pricing_asked = true
             s.read_wanted = true
         }
+        // A newer version of an open cart: no checkout of an older one can stand.
+        if s.server is .Some(held) && held.id == cart.id && cart.version > held.version { s.checkout_out = false }
         revive_gone(mut s, cart)
         s.server = .Some(cart)
+        return
+    }
+    if cart.status is .Completed && s.lookup && (cart.placed.is_none() || open.is_some()) {
+        // Paid, and the cart does not say which order yet: it is kept, and read again later.
+        s.server = .Some(cart)
+        s.doubt_at = .Some(s.now + 60000)
         return
     }
     if cart.status is .Completed && open.is_none() && cart.placed is .Some(placed) {
@@ -297,7 +350,11 @@ priv fn adopt(mut s: State, move cart: cart.types.Cart, mut out: Vec<Effect>) {
             .Some(held) => held.id == cart.id && held.open_order.is_some(),
             .None => false,
         }
-        if paying || waited {
+        if paying || waited || s.lookup {
+            if s.lookup {
+                s.lookup = false
+                s.notices.retain { n => n.code != "order_lookup" }
+            }
             out.push(.ShowOrder { order: placed.order_id.clone(), token: .Some(placed.order_token.clone()) })
             s.paying = .Idle
             s.unanswered = .None
@@ -336,7 +393,9 @@ priv fn new_cart(mut s: State, mut out: Vec<Effect>) {
         _ => {},
     }
     let waiting: bool = s.paying is .Sent(_)
-    let unknown: bool = reading_after(s)
+    // A paid order not seen yet is one to look for.
+    let unknown: bool = reading_after(s) || s.lookup
+    s.lookup = false
     s.unanswered = .None
     s.server = .None
     s.cart_id = .None
@@ -388,8 +447,11 @@ priv fn carry_over(mut s: State) -> bool {
 
 priv fn switch_cart(mut s: State, move id: Option<str>, mut out: Vec<Effect>) {
     // A checkout that may have made an order is being left behind.
-    let unknown: bool = s.checkout_out && (id.is_none() || id != s.cart_id)
-    if unknown { s.checkout_out = false }
+    let unknown: bool = (s.checkout_out || s.lookup) && (id.is_none() || id != s.cart_id)
+    if unknown {
+        s.checkout_out = false
+        s.lookup = false
+    }
     s.held = false
     s.pricing_asked = false
     // An order being paid is not dropped without a word.
@@ -448,7 +510,8 @@ priv fn reopened(mut s: State, move flight: Flight, status: cart.types.ReopenSta
     match status {
         .Open => {
             s.reopen_wanted = .None
-            // The order that key made is undone.
+            // The order that key made is undone, and a late reply for it says nothing.
+            s.orders.push(order.clone())
             s.unanswered = .None
             // A wallet press that asked for this goes on.
             if !(s.paying is .Sent(_)) { s.paying = .Idle }
@@ -457,14 +520,23 @@ priv fn reopened(mut s: State, move flight: Flight, status: cart.types.ReopenSta
                 .None => { s.read_wanted = true },
             }
         },
+        // Which order was paid is for the cart to say: the one reopened here may be older.
         .Paid => {
-            out.push(.ShowOrder { order: order, token: .None })
+            s.reopen_wanted = .None
+            s.unanswered = .None
             s.paying = .Idle
-            new_cart(mut s, mut out)
+            s.lookup = true
+            s.read_wanted = true
+            look_up(mut s, mut out)
         },
         // The provider is not sure yet: the same reopen again.
         .Pending => { retry(mut s, flight) },
     }
+}
+
+/// Says that a paid order is being looked up.
+priv fn look_up(mut s: State, mut out: Vec<Effect>) {
+    tell(mut s, Notice { place: .Placed, code: "order_lookup" }, mut out)
 }
 
 priv fn place_of(s: State, flight: Flight) -> Place {
