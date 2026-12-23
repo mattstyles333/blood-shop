@@ -95,6 +95,8 @@ pub struct Lesson {
     pub hint: str = "",
     /// Whether some name is not taken.
     pub unknown: bool = false,
+    /// The operation, `METHOD /path`.
+    pub at: str = "",
 }
 
 priv fn full(lesson: Lesson) -> bool { lesson.faults.len() >= MOST_FAULTS }
@@ -279,15 +281,27 @@ priv fn check_object(keys: buf<str>, values: buf<std.json.Value>, at: std.json.V
     if props is std.json.Value.Object { keys: names, values: _ } {
         for i in 0u64..names.len() { taken.push(names[i].clone()) }
     }
+    let seen: Map<str, bool> = Map.new()
     for i in 0u64..keys.len() {
         if full(lesson) { return }
         let next = joined(path, keys[i])
+        if seen.contains_str(keys[i]) {
+            add(mut lesson, next, "duplicate", "Given twice.")
+            continue
+        }
+        seen.insert(keys[i].clone(), true)
         if member(props, keys[i]) is .Some(prop) {
             check_value(values[i], prop, named, next, keys[i], see, mut lesson)
         } else if extra is std.json.Value.Object { .. } {
             // A map: its keys are the caller's own.
             check_value(values[i], extra, named, next, keys[i], see, mut lesson)
         } else if extra is std.json.Value.Bool { value: false } {
+            if lives_elsewhere(lesson.at, next) is .Some(said) {
+                lesson.unknown = true
+                if lesson.hint.len() == 0u64 { lesson.hint = said.clone() }
+                add(mut lesson, next, "unknown_field", "Not a field here. $said")
+                continue
+            }
             unknown_name(mut lesson, next, keys[i], "field", taken, see)
         }
     }
@@ -311,8 +325,9 @@ priv fn check_object(keys: buf<str>, values: buf<std.json.Value>, at: std.json.V
 pub fn body_lesson(value: std.json.Value, check: BodyCheck, see: str) -> Lesson {
     let named: Vec<Named> = []
     for def in check.defs { named.push(Named { name: def.name.clone(), schema: parsed(def.json) }) }
-    let lesson = Lesson {}
+    let lesson = Lesson { at: check.at.clone() }
     check_value(value, parsed(check.root), named, "", "", see, mut lesson)
+    if check.at == "PUT /v1/admin/collections/{handle}" { show_rule(mut lesson.faults) }
     lesson
 }
 

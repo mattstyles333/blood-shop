@@ -1,0 +1,133 @@
+/// A field that lives elsewhere says where. The table is held against the operations when the
+/// server starts, so it cannot name one that is gone or a field that is now taken.
+namespace kit
+
+/// A whole collection rule, shown with every refusal of a rule.
+pub const RULE_EXAMPLE: str = "{\"all\":[{\"kind\":[\"goods\"]}],\"any\":[{\"brand\":[\"Acme\"]}]}"
+
+priv const COLLECTION_PUT: str = "PUT /v1/admin/collections/{handle}"
+priv const PRODUCT_PUT: str = "PUT /v1/admin/products/{handle}"
+
+pub struct Elsewhere {
+    /// Names a caller may try, without list positions: `variants[].prices`.
+    pub fields: Vec<str>,
+    /// The operation that does take them.
+    pub to: str,
+    pub says: str,
+    /// The same for a path: the word after `/v1` or `/v1/admin`.
+    pub words: Vec<str> = [],
+}
+
+/// What a product does not take itself.
+pub fn elsewhere() -> Vec<Elsewhere> {
+    [
+        Elsewhere {
+            fields: ["price", "prices", "variants[].price", "variants[].prices"],
+            to: "PUT /v1/admin/price_lists/{code}",
+            says: "Prices are set in a price list's `prices`, by `sku`, with",
+            words: ["price", "prices"],
+        },
+        Elsewhere {
+            fields: ["stock", "quantity", "on_hand", "inventory", "variants[].stock", "variants[].quantity", "variants[].on_hand", "variants[].inventory"],
+            to: "POST /v1/admin/stock",
+            says: "Stock is set by `sku` with",
+            words: ["inventory"],
+        },
+        Elsewhere {
+            fields: ["translations", "variants[].translations"],
+            to: "PUT /v1/admin/translations/{resource}/{key}/{locale}",
+            says: "Each translated text is set with",
+        },
+        Elsewhere {
+            fields: ["variants[].media", "variants[].image", "variants[].images", "images"],
+            to: "PUT /v1/admin/products/{handle}",
+            says: "Pictures are in the product's own `media`, where `variant` names a SKU:",
+        },
+        Elsewhere {
+            fields: ["collections", "collection"],
+            to: "PUT /v1/admin/collections/{handle}",
+            says: "A collection names its products, in `products` or by `rule`:",
+        },
+    ]
+}
+
+/// `variants[3].prices` as `variants[].prices`.
+pub fn without_positions(path: str) -> str {
+    let out: str = ""
+    let first = true
+    for part in path.split("[") {
+        if first {
+            first = false
+            out.push(part)
+            continue
+        }
+        let rest: Vec<str> = []
+        for piece in part.split("]") { rest.push(piece.clone()) }
+        if rest.len() == 2u64 { out.push("[]${rest[1u64]}") } else { out.push("[$part") }
+    }
+    out
+}
+
+/// What to say of a field that the operation `at` leaves to another one.
+pub fn lives_elsewhere(at: str, path: str) -> Option<str> {
+    if at != PRODUCT_PUT { return .None }
+    let plain = without_positions(path)
+    for row in elsewhere() {
+        if row.fields.contains(plain) { return .Some("${row.says} `${row.to}`.") }
+    }
+    .None
+}
+
+/// The same for a path nothing answers, such as `/v1/admin/prices`.
+pub fn word_elsewhere(word: str) -> Option<str> {
+    for row in elsewhere() {
+        if row.words.contains(word) { return .Some("${row.says} `${row.to}`.") }
+    }
+    .None
+}
+
+/// Shows a whole rule with the first fault of one.
+pub fn show_rule(mut faults: Vec<engine.ProblemField>) {
+    for i in 0u64..faults.len() {
+        if faults[i].path == "rule" || faults[i].path.starts_with("rule.") {
+            faults[i].message.push(" A whole rule: `$RULE_EXAMPLE`.")
+            return
+        }
+    }
+}
+
+/// Whether `check` still has no place for `field`.
+priv fn refuses_field(check: BodyCheck, field: str) -> bool {
+    let body: str = if field.starts_with("variants[].") { "{\"variants\":[{\"${field.replace("variants[].", "")}\":0}]}" } else { "{\"$field\":0}" }
+    let value: std.json.Value = try { std.json.decode<std.json.Value>(body)? } catch { _ => std.json.Value.Null }
+    for fault in body_lesson(value, check, check.see).faults {
+        if fault.code == "unknown_field" && without_positions(fault.path) == field { return true }
+    }
+    false
+}
+
+/// What is out of date in the table, against the operations served (`METHOD /path`) and their
+/// bodies.
+pub fn stale_elsewhere(served: Vec<str>, bodies: Vec<BodyCheck>) -> Option<str> {
+    for row in elsewhere() {
+        if !served.contains(row.to) { return .Some("${row.to} is not served") }
+    }
+    for at in [PRODUCT_PUT, COLLECTION_PUT] {
+        if !served.contains(at) { return .Some("$at is not served") }
+    }
+    for check in bodies {
+        if check.at == PRODUCT_PUT {
+            for row in elsewhere() {
+                for field in row.fields {
+                    if !refuses_field(check, field) { return .Some("`$field` is taken by $PRODUCT_PUT") }
+                }
+            }
+        }
+        if check.at == COLLECTION_PUT {
+            let body: str = "{\"title\":\"a\",\"rule\":$RULE_EXAMPLE}"
+            let value: std.json.Value = try { std.json.decode<std.json.Value>(body)? } catch { _ => std.json.Value.Null }
+            if body_lesson(value, check, check.see).faults.len() > 0u64 { return .Some("the example rule does not fit") }
+        }
+    }
+    .None
+}
