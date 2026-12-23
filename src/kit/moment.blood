@@ -1,0 +1,70 @@
+/// A moment a client sends: RFC 3339 with seconds and an offset, such as `2026-07-01T15:04:00Z` or
+/// `2026-07-01T15:04:00.5+01:00`. Postgres reads far more than this (`infinity`, `now`, a bare date,
+/// year 294276), and a stored one of those fails whatever later reads it.
+///
+/// - The year is 1900 to 9999, both as written and in UTC, so that every offset can show it.
+/// - A leap second (`:60`) is refused: Postgres would move it into the next minute.
+/// - The offset is at most 14:00, the widest any zone has. `T` and `Z` are capitals.
+/// - A fraction has 1 to 6 digits: Postgres keeps microseconds and would round a seventh.
+namespace kit
+
+pub const MOMENT_WHY: str = "Use a time such as 2026-01-05T09:00:00Z."
+
+/// Whether `text` is such a moment.
+pub fn is_moment(text: str) -> bool {
+    let b: [u8] = text
+    if b.len < 20u64 || b.len > 32u64 { return false }
+    if b[4u64] != '-' || b[7u64] != '-' || b[10u64] != 'T' || b[13u64] != ':' || b[16u64] != ':' { return false }
+    let .Some(year) = number(b, 0u64, 4u64) else { return false }
+    let .Some(month) = number(b, 5u64, 2u64) else { return false }
+    let .Some(day) = number(b, 8u64, 2u64) else { return false }
+    let .Some(hour) = number(b, 11u64, 2u64) else { return false }
+    let .Some(minute) = number(b, 14u64, 2u64) else { return false }
+    let .Some(second) = number(b, 17u64, 2u64) else { return false }
+    if year < 1900u64 || month < 1u64 || month > 12u64 || day < 1u64 || day > days_in(year, month) { return false }
+    if hour > 23u64 || minute > 59u64 || second > 59u64 { return false }
+    let i: u64 = 19u64
+    if b[i] == '.' {
+        i += 1u64
+        let from = i
+        while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1u64 }
+        if i == from || i - from > 6u64 { return false }
+    }
+    if i + 1u64 == b.len { return b[i] == 'Z' }
+    if i + 6u64 != b.len || (b[i] != '+' && b[i] != '-') || b[i + 3u64] != ':' { return false }
+    let .Some(away_hours) = number(b, i + 1u64, 2u64) else { return false }
+    let .Some(away_minutes) = number(b, i + 4u64, 2u64) else { return false }
+    let away = away_hours * 60u64 + away_minutes
+    if away_minutes > 59u64 || away > 14u64 * 60u64 { return false }
+    // In UTC the first day of 1900 and the last of 9999 stay inside their year.
+    let into_day = hour * 60u64 + minute
+    if b[i] == '+' && year == 1900u64 && month == 1u64 && day == 1u64 && into_day < away { return false }
+    if b[i] == '-' && year == 9999u64 && month == 12u64 && day == 31u64 && into_day + away >= 24u64 * 60u64 { return false }
+    true
+}
+
+/// The refusal of a field that is given and is no moment.
+pub fn moment_fault(path: str, value: Option<str>) -> Option<engine.ProblemField> {
+    let .Some(text) = value else { return .None }
+    if is_moment(text) { return .None }
+    .Some(field_error(path, "invalid", MOMENT_WHY))
+}
+
+priv fn number(b: [u8], from: u64, digits: u64) -> Option<u64> {
+    let n: u64 = 0u64
+    for i in from..from + digits {
+        if b[i] < '0' || b[i] > '9' { return .None }
+        n = n * 10u64 + (b[i] - '0').to_u64()
+    }
+    .Some(n)
+}
+
+priv fn days_in(year: u64, month: u64) -> u64 {
+    if month == 2u64 {
+        if year % 4u64 == 0u64 && (year % 100u64 != 0u64 || year % 400u64 == 0u64) { 29u64 } else { 28u64 }
+    } else if month == 4u64 || month == 6u64 || month == 9u64 || month == 11u64 {
+        30u64
+    } else {
+        31u64
+    }
+}

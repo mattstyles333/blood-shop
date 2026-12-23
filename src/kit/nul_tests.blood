@@ -1,0 +1,76 @@
+/// The NUL guard of the server's entrance.
+namespace kit
+
+/// Status and first field path of a refusal; status 0 when it passes.
+priv fn told(refused: Option<http.Response>) -> (u16, str) {
+    let .Some(res) = refused else { return (0u16, "") }
+    let text: str = match res.body {
+        http.Body.Text(t) => t.clone(),
+        _ => "",
+    }
+    let path: str = try {
+        let p = std.json.decode<cart.types.Problem>(text)?
+        if p.fields.len() > 0u64 { p.fields[0u64].path.clone() } else { "" }
+    } catch {
+        _ => "?",
+    }
+    (res.status, path)
+}
+
+priv fn told_json(body: str) -> (u16, str) {
+    let value: std.json.Value = try { std.json.decode<std.json.Value>(body)? } catch { _ => return (400u16, "") }
+    told(refused_json_nul(body, value))
+}
+
+test "a path with an escaped NUL reads as unknown" {
+    assert told(refused_nul("/v1/products/a%00", "", "")) == (404u16, "")
+    assert told(refused_nul("/v1/products/a%2500", "", "")) == (0u16, "")
+}
+
+test "a query value with a NUL is refused under its decoded name" {
+    assert told(refused_nul("/v1/products", "limit=1&currency=E%00", "")) == (422u16, "currency")
+    assert told(refused_nul("/v1/products", "filter%5Bsize%5D=a=%00", "")) == (422u16, "filter[size]")
+}
+
+test "a query name with a NUL is not repeated" {
+    assert told(refused_nul("/v1/products", "a%00b=1", "")) == (422u16, "query")
+}
+
+test "a query that only writes about a NUL passes" {
+    assert told(refused_nul("/v1/products", "q=%2500&r=100&s=%000", "")) == (422u16, "s")
+    assert told(refused_nul("/v1/products", "q=%2500&r=100", "")) == (0u16, "")
+}
+
+test "a form body is read like a query" {
+    assert told(refused_nul("/v1/x", "", "name=a%00")) == (422u16, "name")
+    assert told(refused_nul("/v1/x", "", "a%00=1")) == (422u16, "body")
+}
+
+test "a NUL anywhere in JSON is refused with its path" {
+    assert told_json("{\"title\":\"a\\u0000\"}") == (422u16, "title")
+    assert told_json("{\"lines\":[{\"ok\":1},{\"note\":\"\\u0000\"}]}") == (422u16, "lines[1].note")
+    assert told_json("\"\\u0000\"") == (422u16, "body")
+}
+
+test "a name with a NUL is refused at its object" {
+    assert told_json("{\"content\":{\"a\\u0000\":1}}") == (422u16, "content")
+    assert told_json("{\"a\\u0000\":1}") == (422u16, "body")
+}
+
+test "a doubled backslash is text, a third one escapes again" {
+    assert told_json("{\"a\":\"\\\\u0000\"}") == (0u16, "")
+    assert told_json("{\"a\":\"\\\\\\u0000\"}") == (422u16, "a")
+    assert told_json("{\"a\":\"\\u0001 u0000\"}") == (0u16, "")
+}
+
+test "a NUL in the first of two members of one name is refused" {
+    assert told_json("{\"a\":\"\\u0000\",\"a\":\"x\"}").0 == 422u16
+}
+
+test "after any run of backslashes, only an odd one is a NUL" {
+    let run: str = ""
+    for n in 0u64..40u64 {
+        assert escapes_nul("\"${run}u0000\"") == (n % 2u64 == 1u64)
+        run.push("\\")
+    }
+}

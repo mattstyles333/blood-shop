@@ -1,0 +1,320 @@
+/// Rules of signing in and of customers: values in, values out.
+namespace people
+
+/// Codes one address may be sent in an hour, over sign-in and change of address together.
+pub const SENDS_AN_HOUR: i64 = 5i64
+
+/// Wrong codes one address may type in a day; past it only the link works.
+pub const WRONG_A_DAY: i64 = 20i64
+
+/// Wrong tries one code survives.
+pub const TRIES_A_CODE: i64 = 5i64
+
+pub fn may_send(sent_in_the_hour: i64) -> bool { sent_in_the_hour < SENDS_AN_HOUR }
+
+/// What the newest code of an address looks like, and the wrong tries of the address today.
+pub struct CodeState {
+    pub used: bool,
+    pub expired: bool,
+    pub attempts: i64,
+    pub wrong_today: i64,
+}
+
+/// Whether a typed code is looked at at all. A refused one is never compared.
+pub fn code_open(state: CodeState) -> bool {
+    !state.used && !state.expired && state.attempts < TRIES_A_CODE && state.wrong_today < WRONG_A_DAY
+}
+
+/// A link signs in on the browser that asked for it. Once typing codes is shut for this address or
+/// code, it signs in on any device.
+pub fn link_bound_ok(asked: str, sent: str, attempts: i64, wrong_today: i64) -> bool {
+    sent == asked || attempts >= TRIES_A_CODE || wrong_today >= WRONG_A_DAY
+}
+
+/// One address, one `@`, something on both sides, no spaces or control characters.
+pub fn usable_email(email: str) -> bool {
+    let bytes: [u8] = email
+    if bytes.len < 3u64 || bytes.len > 254u64 { return false }
+    let ats: u64 = 0u64
+    let at: u64 = 0u64
+    for i in 0u64..bytes.len {
+        if bytes[i] <= ' ' || bytes[i] == 127u8 || bytes[i] == ',' || bytes[i] == ';' || bytes[i] == '<' || bytes[i] == '>' { return false }
+        if bytes[i] == '@' {
+            ats += 1u64
+            at = i
+        }
+    }
+    ats == 1u64 && at > 0u64 && at + 1u64 < bytes.len
+}
+
+priv fn base_of(origin: str) -> str {
+    let bytes: [u8] = origin
+    let end = bytes.len
+    if end > 0u64 && bytes[end - 1u64] == '/' { end -= 1u64 }
+    std.bytes.to_str(bytes[0u64..end]) ?? ""
+}
+
+/// No space and no control character, the C1 ones included: what goes into a mail as one link.
+priv fn one_word(text: str) -> bool {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len {
+        if bytes[i] <= ' ' || bytes[i] == 127u8 { return false }
+        if bytes[i] == 194u8 && i + 1u64 < bytes.len && bytes[i + 1u64] <= 160u8 { return false }
+    }
+    true
+}
+
+priv fn hex_of(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
+    .None
+}
+
+/// Whether a query has a `signin` parameter, its name percent-encoded or not.
+priv fn has_signin(url: str) -> bool {
+    let bytes: [u8] = url
+    let wanted: [u8] = "signin"
+    let in_query = false
+    let at_name = false
+    let matched: u64 = 0u64
+    let fits = false
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let b = bytes[i]
+        if b == '#' { break }
+        if !in_query {
+            if b == '?' {
+                in_query = true
+                at_name = true
+                matched = 0u64
+                fits = true
+            }
+            i += 1u64
+            continue
+        }
+        if b == '&' || b == ';' || b == '=' {
+            if at_name && fits && matched == wanted.len { return true }
+            at_name = b != '='
+            matched = 0u64
+            fits = true
+            i += 1u64
+            continue
+        }
+        let byte = b
+        if b == '%' && i + 2u64 < bytes.len {
+            if hex_of(bytes[i + 1u64]) is .Some(high) {
+                if hex_of(bytes[i + 2u64]) is .Some(low) {
+                    byte = high * 16u8 + low
+                    i += 2u64
+                }
+            }
+        }
+        if matched < wanted.len && wanted[matched] == byte {
+            matched += 1u64
+        } else {
+            fits = false
+        }
+        i += 1u64
+    }
+    in_query && at_name && fits && matched == wanted.len
+}
+
+/// The return address a link may go to: on one of the storefront's `urls`, at most 500 bytes,
+/// without space, control character or a `signin` parameter of its own.
+pub fn return_url_ok(url: str, origins: Vec<str>) -> bool {
+    if url.len() > 500u64 || !one_word(url) || has_signin(url) { return false }
+    for origin in origins {
+        let base = base_of(origin)
+        if base.len() > 0u64 && (url == base || url.starts_with("$base/") || url.starts_with("$base?")) { return true }
+    }
+    false
+}
+
+/// Where the mailed link goes: the page asked for, else the storefront's `/sign-in`. None for a
+/// storefront with no address.
+pub fn link_page(asked: Option<str>, origins: Vec<str>) -> Option<str> {
+    if asked is .Some(url) { return .Some(url.clone()) }
+    for origin in origins {
+        let base = base_of(origin)
+        if base.len() > 0u64 { return .Some("$base/sign-in") }
+    }
+    .None
+}
+
+/// The sign-up form counts only when the code is used from the browser that sent it.
+pub fn form_counts(kept: str, sent: str) -> bool { kept.len() > 0u64 && sent == kept }
+
+/// The start of a name, address or phone number that staff search by: lower case, and for a phone
+/// its digits and `+`.
+pub fn phone_start(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len {
+        if (bytes[i] >= '0' && bytes[i] <= '9') || bytes[i] == '+' { out.push(bytes[i]) }
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+/// `url` with `signin=<token>` added to its query.
+pub fn with_link(url: str, token: str) -> str {
+    let fragment: Option<u64> = (try url.find("#")).ok()
+    let head: str = match fragment {
+        .Some(at) => {
+            let bytes: [u8] = url
+            std.bytes.to_str(bytes[0u64..at]) ?? ""
+        },
+        .None => url.clone(),
+    }
+    let joint: str = if head.contains("?") { "&" } else { "?" }
+    "$head${joint}signin=$token"
+}
+
+/// The cart sent with a sign-in, as the person who signs in may see it.
+pub struct HandCart {
+    pub id: str,
+    /// Open, not an express one, of this storefront, and opened by its `Cart-Token`.
+    pub usable: bool,
+    /// The customer it has, if any.
+    pub owner: Option<str>,
+    pub company_id: Option<str>,
+    pub lines: i64,
+}
+
+/// What happens to carts at sign-in.
+pub struct CartChoice {
+    /// The cart to return.
+    pub cart: Option<str>,
+    /// Whether it has no customer yet and gets this one.
+    pub attach: bool,
+}
+
+/// Two carts are never merged. The cart in hand stays when it has lines and is this person's or
+/// nobody's; otherwise the person's newest open cart is returned, and an empty cart in hand only
+/// when there is no other. Another customer's cart, or another company's, is never kept.
+pub fn cart_choice(hand: Option<HandCart>, person: str, acting_for: Option<str>, newest: Option<str>) -> CartChoice {
+    if hand is .Some(c) {
+        let theirs = match c.owner {
+            .Some(owner) => owner == person,
+            .None => true,
+        }
+        let company_fits = match c.company_id {
+            .Some(of) => acting_for == .Some(of.clone()),
+            .None => true,
+        }
+        if c.usable && theirs && company_fits && (c.lines > 0i64 || newest is .None) {
+            return CartChoice { cart: .Some(c.id.clone()), attach: c.owner is .None }
+        }
+    }
+    CartChoice { cart: newest.clone(), attach: false }
+}
+
+/// One field a storefront asks of its customers (`storefront.profile_fields`). Never health data.
+@derive(std.Json)
+pub struct ProfileField {
+    pub name: str,
+    pub label: str = "",
+    /// `text`, `choice`, `yes_no` or `date`.
+    pub kind: str = "text",
+    pub required: bool = false,
+    pub options: Vec<str> = [],
+}
+
+priv fn date_like(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len != 10u64 || bytes[4u64] != '-' || bytes[7u64] != '-' { return false }
+    for i in [0u64, 1u64, 2u64, 3u64, 5u64, 6u64, 8u64, 9u64] {
+        if bytes[i] < '0' || bytes[i] > '9' { return false }
+    }
+    true
+}
+
+/// What is wrong with profile answers, under `prefix`. A null is allowed where `removing` is: it
+/// takes an answer away.
+pub fn profile_faults(prefix: str, fields: Vec<ProfileField>, answers: str, removing: bool) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    let parsed: Option<std.json.Value> = try { .Some(std.json.decode<std.json.Value>(answers)?) } catch { _ => .None }
+    let .Some(std.json.Value.Object { keys, values }) = parsed else {
+        faults.push(kit.field_error(prefix, "invalid", "Send an object of answers by field name."))
+        return faults
+    }
+    for i in 0u64..keys.len() {
+        let path = "$prefix.${keys[i]}"
+        let found = false
+        for f in fields {
+            if f.name != keys[i] { continue }
+            found = true
+            let good = match values[i] {
+                std.json.Value.Null => removing,
+                std.json.Value.Bool { value: _ } => f.kind == "yes_no",
+                std.json.Value.Str { value } => {
+                    value.len() <= 500u64 && (f.kind == "text" || (f.kind == "date" && date_like(value)) || (f.kind == "choice" && f.options.contains(value)))
+                },
+                _ => false,
+            }
+            if !good { faults.push(kit.field_error(path, "invalid", "Not a value this field takes.")) }
+        }
+        if !found { faults.push(kit.field_error(path, "unknown", "This site does not ask for this.")) }
+    }
+    faults
+}
+
+/// The required fields that have no answer yet.
+pub fn missing_fields(fields: Vec<ProfileField>, answers: str) -> Vec<ProfileField> {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.decode<std.json.Value>(answers)?) } catch { _ => .None }
+    let missing: Vec<ProfileField> = []
+    for f in fields {
+        if !f.required { continue }
+        let answered = false
+        if parsed is .Some(std.json.Value.Object { keys, values }) {
+            for i in 0u64..keys.len() {
+                if keys[i] != f.name { continue }
+                answered = match values[i] {
+                    std.json.Value.Null => false,
+                    std.json.Value.Str { value } => value.len() > 0u64,
+                    _ => true,
+                }
+            }
+        }
+        if !answered { missing.push(f.clone()) }
+    }
+    missing
+}
+
+priv fn check_text(mut faults: Vec<engine.ProblemField>, path: str, value: str, required: bool, most: u64) {
+    if required && value.trim().len() == 0u64 {
+        faults.push(kit.field_error(path, "required", "This is needed."))
+    } else if value.len() > most {
+        faults.push(kit.field_error(path, "too_long", "This is too long."))
+    }
+}
+
+/// What is wrong with a person's own name and phone, under `prefix`.
+pub fn name_faults(prefix: str, first: Option<str>, last: Option<str>, phone: Option<str>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if first is .Some(v) { check_text(mut faults, "${prefix}first_name", v, true, 100u64) }
+    if last is .Some(v) { check_text(mut faults, "${prefix}last_name", v, true, 100u64) }
+    if phone is .Some(v) { check_text(mut faults, "${prefix}phone", v, false, 40u64) }
+    faults
+}
+
+/// What is wrong with a saved address.
+pub fn address_faults(input: AddressBookEntry) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    let a = input.address
+    check_text(mut faults, "label", input.label ?? "", false, 100u64)
+    check_text(mut faults, "address.first_name", a.first_name, true, 100u64)
+    check_text(mut faults, "address.last_name", a.last_name, true, 100u64)
+    check_text(mut faults, "address.company", a.company ?? "", false, 200u64)
+    check_text(mut faults, "address.line1", a.line1, true, 200u64)
+    check_text(mut faults, "address.line2", a.line2 ?? "", false, 200u64)
+    check_text(mut faults, "address.city", a.city, true, 100u64)
+    check_text(mut faults, "address.region", a.r#region ?? "", false, 100u64)
+    check_text(mut faults, "address.postcode", a.postcode ?? "", false, 20u64)
+    check_text(mut faults, "address.phone", a.phone ?? "", false, 40u64)
+    let code: [u8] = a.country
+    if code.len != 2u64 || code[0u64] < 'A' || code[0u64] > 'Z' || code[1u64] < 'A' || code[1u64] > 'Z' {
+        faults.push(kit.field_error("address.country", "invalid", "Use two capital letters, for example GB."))
+    }
+    faults
+}
