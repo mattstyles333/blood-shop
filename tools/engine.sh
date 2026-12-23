@@ -13,7 +13,7 @@ tools/cart-js.sh "$out"
 hash_of() { sha256sum "$1" | cut -d' ' -f1; }
 {
     sed -n '1,/^namespace built$/p' src/built/engine_file.blood
-    for file in cart.wasm configure.wasm cart.js configure.js pay.js pay-test.js pay-revolut.js; do
+    for file in cart.wasm configure.wasm cart.js configure.js pay.js pay-test.js pay-revolut.js pay-stripe.js; do
         name=${file%.wasm}
         upper=$(echo "$name" | tr a-z.- A-Z__)
         printf '\npub const %s_HASH: str = "%s"\n' "$upper" "$(hash_of "$out/$file")"

@@ -26,7 +26,7 @@ build() { # name, entry, limit in bytes
 build cart.js sdk/src/cart/script.ts 14336
 build configure.js sdk/src/configure/script.ts 20480
 # Wallets: `pay.js` and one file per provider, each loaded on its own and no part of `cart.js`.
-for entry in mount:pay test:pay-test revolut:pay-revolut; do
+for entry in mount:pay test:pay-test revolut:pay-revolut stripe:pay-stripe; do
     source=sdk/src/pay/${entry%:*}.ts
     name=${entry#*:}.js
     [ -f "$source" ] || { : >"$out/$name"; : >"$out/$name.br"; : >"$out/$name.gz"; continue; }
