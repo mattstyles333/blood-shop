@@ -18,11 +18,13 @@ pub fn mode_of(text: str) -> Option<Mode> {
     }
 }
 
-/// Whether a NEW payment may be made with `provider`. `test` is never offered in `live`, the
-/// others never in `off`. Open payments are read, closed and refunded in every mode.
-pub fn offered(provider: str, mode: Mode) -> bool {
+/// Whether a NEW payment may be made (and sent) with `provider`. `test` can say "paid" without
+/// money, so it needs `sandbox`, or `off` with no key of a real provider on the server: `off` is
+/// also the emergency stop of a live shop. The others are never offered in `off`. Open payments
+/// are read, closed and refunded in every mode.
+pub fn offered(provider: str, mode: Mode, real_keys: bool) -> bool {
     match provider {
-        "test" => mode != .Live,
+        "test" => mode == .Sandbox || (mode == .Off && !real_keys),
         "stripe" | "revolut" => mode != .Off,
         _ => false,
     }
@@ -36,16 +38,39 @@ pub fn may_send(elapsed_ms: u64) -> bool {
 
 /// Whether to send a create after a lookup that found nothing. `since_sent_s` is the age of the
 /// send before this one, none when nothing was ever sent. A provider whose lookup lags is waited
-/// for, or a lost reply would make two orders.
+/// for, or a lost reply would make two orders; it may have acted up to the deadline after
+/// `sent_at`, so that is waited for too.
 pub fn send_create(since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
     let .Some(age) = since_sent_s else { return true }
-    age >= lookup_lag_s
+    age >= seen_after(lookup_lag_s)
+}
+
+/// How old a send must be before an empty lookup means that nothing came of it.
+pub fn seen_after(lookup_lag_s: i64) -> i64 {
+    lookup_lag_s + DEADLINE_MS.to_i64() / 1000i64
 }
 
 /// The same for a refund, which moves money: at least ten minutes (contract section 7).
 pub fn send_refund(since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
     let .Some(age) = since_sent_s else { return true }
-    age >= REFUND_RESEND_S && age >= lookup_lag_s
+    age >= REFUND_RESEND_S && age >= seen_after(lookup_lag_s)
+}
+
+/// Whether a refund that was refused when sent again may now be called `failed`, after a lookup
+/// that found nothing.
+pub fn give_up_refund(since_first_s: i64, since_last_s: i64) -> bool {
+    since_first_s >= REFUSED_WAIT_S && since_last_s >= REFUND_RESEND_S
+}
+
+/// Whether an answer is a business refusal, for an adapter's `ProviderError.refused`.
+/// `own_format`: the body is the provider's error; `listed`: its code is one the adapter names as
+/// "refused, nothing done". Never for a status that says nothing about what was done.
+pub fn refusal(status: u16, own_format: bool, listed: bool) -> bool {
+    if status < 400u16 || status >= 500u16 { return false }
+    match status {
+        401u16 | 403u16 | 408u16 | 409u16 | 425u16 | 429u16 => false,
+        _ => own_format && listed,
+    }
 }
 
 /// How many workers may wait on a provider at once: half, and never none.

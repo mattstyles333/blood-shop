@@ -57,8 +57,22 @@ CREATE TABLE test_proof (
 -- payment number, not this.) A payment sent before this column counts as sent once.
 ALTER TABLE payment ADD COLUMN sends integer NOT NULL DEFAULT 0 CONSTRAINT payment_sends_check CHECK (sends >= 0);
 UPDATE payment SET sends = 1 WHERE sent_at IS NOT NULL;
--- Query: the runner's lookups of payments sent more than once, whatever their status.
-CREATE INDEX payment_resent_idx ON payment (next_at) WHERE sends > 1;
+-- When the provider was last asked by a reader, so that a polling page asks at most every 3 s.
+ALTER TABLE payment ADD COLUMN read_at timestamptz;
+-- Money the provider took that could not be written yet; the runner tries until it is.
+ALTER TABLE payment ADD COLUMN unrecorded_at timestamptz;
+-- Another order at the provider for this payment has not ended.
+ALTER TABLE payment ADD COLUMN extra_open boolean NOT NULL DEFAULT false;
+-- Query: the runner's search, whatever the status (`lost_payments`).
+CREATE INDEX payment_search_idx ON payment (next_at)
+    WHERE unrecorded_at IS NOT NULL OR extra_open OR sends > 1 OR (sends > 0 AND provider_ref IS NULL);
+
+-- A refund's first send, and two marks staff see: it was refused when sent again, and the
+-- provider holds more than one.
+ALTER TABLE refund ADD COLUMN first_sent_at timestamptz;
+ALTER TABLE refund ADD COLUMN refused_at timestamptz;
+ALTER TABLE refund ADD COLUMN extra_at timestamptz;
+UPDATE refund SET first_sent_at = sent_at WHERE sent_at IS NOT NULL;
 
 -- One payment row for each order at a provider. No code before this migration could reach a
 -- provider, so a filled database holds no reference twice. Should one do, building the index

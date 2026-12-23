@@ -3,7 +3,7 @@ namespace payment
 
 /// Every call carries our own ID as the key and as the reference at the provider. An adapter
 /// ends each call within `DEADLINE_MS`.
-pub service Provider {
+service Provider {
     fn capabilities(provider: str) -> Capabilities
     fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError }
     /// The order with this reference. `None`: the provider has no such order.
@@ -14,14 +14,27 @@ pub service Provider {
     /// Ends an order; answers as it is afterwards, which may be paid.
     fn close(provider: str, store_id: str, ref: str) -> Found fails { ProviderError }
     fn refund(provider: str, ask: RefundAsk) -> RefundFound fails { ProviderError }
-    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Option<RefundFound> fails { ProviderError }
+    /// EVERY refund under our ID, and the one with `ref`.
+    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> fails { ProviderError }
 }
 
 /// A provider this build has no adapter for: nothing is known, so nothing is concluded.
 priv fn absent() -> ProviderError { ProviderError { refused: false } }
 
+/// Every failed call writes one line; never a body or a key.
+priv fn logged(provider: str, operation: str, refused: bool, status: u16) -> ProviderError needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"provider_error\",\"provider\":\"$provider\",\"operation\":\"$operation\",\"refused\":$refused,\"status\":$status}")
+    ProviderError { refused, status }
+}
+
+/// Where `test` may not be used it never says that money was taken.
+priv fn unpaid_there(settings: Settings, one: Found) -> Found {
+    if offered("test", settings.mode, real_keys(settings)) || !(one.said is Said.Captured { .. }) { return one.clone() }
+    Found { ref: one.ref.clone(), said: .Unknown }
+}
+
 /// Add a provider by adding its arm to each method.
-pub layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.Clock, std.sys.Stdio } {
+layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.Clock, std.sys.Stdio } {
     fn capabilities(provider: str) -> Capabilities {
         match provider {
             "test" => test_capabilities(settings),
@@ -29,39 +42,71 @@ pub layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.
         }
     }
     fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError } {
-        match provider {
-            "test" => test_create(settings, ask)?,
-            _ => fail absent(),
+        try {
+            if !offered(provider, settings.mode, real_keys(settings)) { fail absent() }
+            match provider {
+                "test" => test_create(settings, ask)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "create", refused, status),
         }
     }
     fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError } {
-        match provider {
-            "test" => test_read(settings, store_id, ref)?,
-            _ => fail absent(),
+        try {
+            match provider {
+                "test" => match test_read(settings, store_id, ref)? {
+                    .Some(one) => .Some(unpaid_there(settings, one)),
+                    .None => .None,
+                },
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "read", refused, status),
         }
     }
     fn find(provider: str, store_id: str, payment_id: str) -> Vec<Found> fails { ProviderError } {
-        match provider {
-            "test" => test_find(settings, store_id, payment_id)?,
-            _ => fail absent(),
+        try {
+            match provider {
+                "test" => {
+                    let out: Vec<Found> = Vec.new()
+                    for one in test_find(settings, store_id, payment_id)? { out.push(unpaid_there(settings, one)) }
+                    out
+                },
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "find", refused, status),
         }
     }
     fn close(provider: str, store_id: str, ref: str) -> Found fails { ProviderError } {
-        match provider {
-            "test" => test_close(settings, store_id, ref)?,
-            _ => fail absent(),
+        try {
+            match provider {
+                "test" => unpaid_there(settings, test_close(settings, store_id, ref)?),
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "close", refused, status),
         }
     }
     fn refund(provider: str, ask: RefundAsk) -> RefundFound fails { ProviderError } {
-        match provider {
-            "test" => test_refund(settings, ask)?,
-            _ => fail absent(),
+        try {
+            match provider {
+                "test" => test_refund(settings, ask)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "refund", refused, status),
         }
     }
-    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Option<RefundFound> fails { ProviderError } {
-        match provider {
-            "test" => test_read_refund(settings, store_id, payment_ref, refund_id, ref)?,
-            _ => fail absent(),
+    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> fails { ProviderError } {
+        try {
+            match provider {
+                "test" => test_read_refund(settings, store_id, payment_ref, refund_id, ref)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "read_refund", refused, status),
         }
     }
 }

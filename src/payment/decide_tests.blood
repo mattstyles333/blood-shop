@@ -1,5 +1,15 @@
 namespace payment
 
+test "a capture of nothing is not money, and a settled order closes the other payment" {
+    let order = OrderNow { status: .PendingPayment, held: false, owed: 10i64, currency: "GBP", other_live: .Some("pay_b") }
+    let pay = PaymentNow { status: .Cancelled, amount: 10i64 }
+    assert decide(order, pay, .Captured { amount: 0i64, currency: "GBP" }) is Decision.AskAgain { .. }
+    assert to_close(order, decide(order, pay, .Captured { amount: 10i64, currency: "GBP" })) == .Some("pay_b")
+    assert to_close(order, .NothingNew) == .None && to_close(order, .Closed) == .None
+    let done = OrderNow { status: .Confirmed, held: false, owed: 0i64, currency: "GBP", other_live: .Some("pay_b") }
+    assert to_close(done, .NothingNew) == .Some("pay_b")
+}
+
 priv fn order(status: cart.types.OrderStatus, held: bool, owed: i64) -> OrderNow {
     OrderNow { status, held, owed, currency: "GBP" }
 }

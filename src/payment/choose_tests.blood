@@ -45,3 +45,37 @@ test "with none stored ours is captured then open then unknown then ended" {
 test "a stored order that is not seen is not replaced by one that took nothing" {
     assert shape("a", false, [at("b", .Waits)]) == "-|b,|"
 }
+
+priv fn back(ref: str, said: RefundSaid, amount: i64) -> RefundFound { RefundFound { ref: ref.clone(), said, amount } }
+
+test "every refund under our id counts" {
+    assert sum_up("", []) is .None
+    let .Some(two) = sum_up("a", [back("a", .Failed, 4i64), back("b", .Done, 4i64), back("c", .Done, 4i64)]) else {
+        assert false
+        return
+    }
+    assert two.ref == "a" && two.said == .Done && two.paid_out == 8i64 && two.sent == 2u64
+    let .Some(wait) = sum_up("", [back("a", .Unknown, 4i64), back("b", .Pending, 4i64)]) else {
+        assert false
+        return
+    }
+    assert wait.said == .Pending && wait.paid_out == 0i64 && wait.sent == 2u64
+    let .Some(no) = sum_up("", [back("a", .Failed, 4i64)]) else {
+        assert false
+        return
+    }
+    assert no.said == .Failed && no.sent == 0u64
+}
+
+test "a capture of nothing is not understood and only money or a close is certain" {
+    assert sane(at("a", .Captured { amount: 0i64, currency: "GBP" })).said == .Unknown
+    assert sane(paid_of("a")).said == paid_of("a").said
+    assert close_wanted(.Expired) && close_wanted(.Declined { error: .Declined }) && close_wanted(.Unknown)
+    assert !close_wanted(.Closed) && !close_wanted(paid_of("a").said)
+}
+
+test "a close that is not certain and not read back is not known" {
+    assert after_close(false, .None, .Some(at("a", .Closed)), "a").said == .Unknown
+    assert after_close(true, .None, .Some(at("a", .Closed)), "a").said == .Closed
+    assert after_close(false, .Some(at("a", .Closed)), .None, "a").said == .Closed
+}

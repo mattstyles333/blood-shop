@@ -1253,7 +1253,7 @@ export interface Shop {
     test_page(id: string, options?: CallOptions): Promise<Response>;
     /**
      * Approves or declines a test payment, then goes back to where the shopper came from. A
-     * payment already decided stays as it is.
+     * decline refuses the attempt: it can still be approved after. A paid or closed one stays.
      *
      * `POST /v1/test_payments/{id}`. No key needed.
      * @param id the payment's ID.

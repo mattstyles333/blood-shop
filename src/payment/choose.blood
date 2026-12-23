@@ -19,6 +19,14 @@ pub fn is_open(said: Said) -> bool {
 
 priv fn took(said: Said) -> bool { said is Said.Captured { .. } }
 
+/// What the provider said, unless it names a capture of nothing: that is not understood.
+pub fn sane(found: Found) -> Found {
+    if found.said is Said.Captured { amount, .. } && amount <= 0i64 {
+        return Found { ref: found.ref.clone(), said: .Unknown, method: found.method, action: found.action.clone() }
+    }
+    found.clone()
+}
+
 /// `stored` is the reference on our row, empty when there is none; `paid` says the row is `paid`.
 /// The stored order stays ours, unless another one is captured and ours is not. With none stored
 /// ours is a captured one, else an open one, else one not understood, else an ended one.
@@ -53,8 +61,55 @@ pub fn sort_out(stored: str, paid: bool, seen: Vec<Found>) -> Sorted {
         if ours == .Some(i) { continue }
         match seen[i].said {
             Said.Captured { amount, currency } => others.push(Capture { ref: seen[i].ref.clone(), amount, currency: currency.clone() }),
-            said => { if is_open(said) { close.push(seen[i].ref.clone()) } },
+            said => { if is_open(said) || said is Said.Unknown { close.push(seen[i].ref.clone()) } },
         }
     }
     Sorted { ours, close, others }
+}
+
+/// Whether an order is closed before its payment may be called over. Only money or a close is
+/// certain: an order read as anything else is closed.
+pub fn close_wanted(said: Said) -> bool {
+    !(said is Said.Captured { .. } || said is Said.Closed)
+}
+
+/// All the refunds a provider holds for one of ours, as one answer.
+pub struct Summed {
+    /// The stored one, else one that is done, else the first.
+    pub ref: str,
+    pub said: RefundSaid,
+    /// The done ones added up.
+    pub paid_out: i64,
+    /// How many have not failed.
+    pub sent: u64,
+}
+
+/// None: the provider has none.
+pub fn sum_up(stored: str, found: Vec<RefundFound>) -> Option<Summed> {
+    if found.len() == 0u64 { return .None }
+    let out = Summed { ref: found[0u64].ref.clone(), said: .Failed, paid_out: 0i64, sent: 0u64 }
+    let done: str = ""
+    let kept = false
+    for f in found {
+        if f.said == .Done {
+            out.paid_out += f.amount
+            done = f.ref.clone()
+        }
+        if f.said != .Failed { out.sent += 1u64 }
+        if f.ref == stored { kept = true }
+        // Done beats pending beats not understood beats failed.
+        if f.said == .Done || (f.said == .Pending && out.said != .Done) || (f.said == .Unknown && out.said == .Failed) {
+            out.said = f.said
+        }
+    }
+    if kept { out.ref = stored.clone() } else if done.len() > 0u64 { out.ref = done }
+    .Some(out)
+}
+
+/// What is known after a close: what was read back, else the close's own answer, but only from a
+/// provider whose close is final. Else nothing.
+pub fn after_close(certain: bool, read_back: Option<Found>, answer: Option<Found>, ref: str) -> Found {
+    if read_back is .Some(now) { return now.clone() }
+    if certain && answer is .Some(said) { return said.clone() }
+    Found { ref: ref.clone(), said: .Unknown }
 }

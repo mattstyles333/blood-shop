@@ -20,9 +20,10 @@ priv struct PageRow {
     return_url: Option<str>,
 }
 
-/// The newest order of the payment at the test provider. Not offered where payments are live.
+/// The newest order of the payment at the test provider. Only where `test` is offered.
 priv fn page_row(id: str) -> PageRow needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } fails { http.Answered } {
-    if Desk.settings().mode == .Live { fail kit.not_found() }
+    let settings = Desk.settings()
+    if !offered("test", settings.mode, real_keys(settings)) { fail kit.not_found() }
     try {
         let row = sql"select t.store_id, s.name as shop, t.amount, t.currency, t.state, t.return_url from test_order t
             join store s on s.id = t.store_id where t.payment_id = $id and t.visible_at <= now()
@@ -58,14 +59,15 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio 
     }
 
     fn payments_test_submit(id: str, outcome: str) -> http.Response fails { http.Answered } {
+        // A decline refuses this attempt only: the same order can still be paid.
         let state: str = match outcome {
             "approve" => "paid",
-            "decline" => "declined",
+            "decline" => "waiting",
             _ => fail kit.refuse("invalid_input", "outcome is approve or decline."),
         }
         let row = page_row(id)?
         try {
-            let _ = sql"update test_order set state = $state, error = case when $state = 'declined' then 'declined' end
+            let _ = sql"update test_order set state = $state, error = case when $state = 'waiting' then 'declined' end
                 where store_id = ${row.store_id} and payment_id = $id and state = 'waiting'".exec()?
         } catch {
             e => fail kit.db_error(e),

@@ -28,7 +28,7 @@ priv fn honest() -> Proof {
 priv const TIMEOUT_LAG_S: i64 = 5i64
 
 priv fn silent() -> ProviderError { ProviderError { refused: false } }
-priv fn refused() -> ProviderError { ProviderError { refused: true } }
+priv fn refused() -> ProviderError { ProviderError { refused: true, status: 400u16 } }
 
 priv fn proof(settings: Settings) -> Proof needs { sql.Db } fails { ProviderError } {
     if !settings.proof { return honest() }
@@ -48,6 +48,7 @@ priv fn behave(how: Proof, ms: i64, fault: str) needs { std.sys.Clock } fails { 
     if !how.overrun && ms > most { fail silent() }
     if fault == "fail" { fail silent() }
     if fault == "refuse" { fail refused() }
+    if fault == "conflict" { fail ProviderError { refused: refusal(409u16, true, true), status: 409u16 } }
 }
 
 fn test_capabilities(settings: Settings) -> Capabilities needs { sql.Db } {
@@ -102,7 +103,11 @@ priv fn found(settings: Settings, row: OrderRow) -> Found {
     } else {
         .Some(cart.types.PaymentAction { kind: .Widget, provider: .Some("test"), mode: .Some("sandbox"), token: .Some(row.id.clone()) })
     }
-    Found { ref: row.id.clone(), said, action }
+    let last_error: Option<cart.types.PaymentError> = match row.error {
+        .Some(code) => if said == .NeedsAction { .Some(error_of(code)) } else { .None },
+        .None => .None,
+    }
+    Found { ref: row.id.clone(), said, action, last_error }
 }
 
 /// One order by its reference. One still lagging is not seen.
@@ -186,6 +191,7 @@ fn test_close(settings: Settings, store: str, ref: str) -> Found needs { sql.Db,
 priv struct RefundRow {
     id: str,
     state: str,
+    amount: i64,
 }
 
 priv fn refund_found(row: RefundRow) -> RefundFound {
@@ -195,7 +201,7 @@ priv fn refund_found(row: RefundRow) -> RefundFound {
         "failed" => .Failed,
         _ => .Unknown,
     }
-    RefundFound { ref: row.id.clone(), said }
+    RefundFound { ref: row.id.clone(), said, amount: row.amount }
 }
 
 fn test_refund(settings: Settings, ask: RefundAsk) -> RefundFound needs { sql.Db, std.sys.Clock } fails { ProviderError } {
@@ -210,7 +216,7 @@ fn test_refund(settings: Settings, ask: RefundAsk) -> RefundFound needs { sql.Db
             where o.store_id = ${ask.store_id} and o.id = ${ask.payment_ref} and o.state = 'paid' and o.currency = ${ask.currency}
                 and ${ask.amount} <= o.amount - (select coalesce(sum(amount), 0) from test_refund r where r.store_id = o.store_id and r.order_ref = o.id and r.state <> 'failed')
             on conflict (store_id, key) do nothing".exec()?
-        sql"select id, state from test_refund where store_id = ${ask.store_id} and refund_id = ${ask.refund_id} order by id desc limit 1".query_opt<RefundRow>()?
+        sql"select id, state, amount from test_refund where store_id = ${ask.store_id} and refund_id = ${ask.refund_id} order by id desc limit 1".query_opt<RefundRow>()?
     } catch {
         _ => fail silent(),
     }
@@ -219,17 +225,16 @@ fn test_refund(settings: Settings, ask: RefundAsk) -> RefundFound needs { sql.Db
     refund_found(made)
 }
 
-fn test_read_refund(settings: Settings, store: str, payment_ref: str, refund_id: str, ref: str) -> Option<RefundFound> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+fn test_read_refund(settings: Settings, store: str, payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
     let how = proof(settings)?
     behave(how, how.read_ms, how.read_fault)?
-    let row = try {
-        sql"select id, state from test_refund where store_id = $store and order_ref = $payment_ref and visible_at <= now()
-            and (id = $ref or ($ref = '' and refund_id = $refund_id)) order by id desc limit 1".query_opt<RefundRow>()?
+    let rows = try {
+        sql"select id, state, amount from test_refund where store_id = $store and order_ref = $payment_ref and visible_at <= now()
+            and (id = $ref or refund_id = $refund_id) order by id".query_as<RefundRow>()?
     } catch {
         _ => fail silent(),
     }
-    match row {
-        .Some(r) => .Some(refund_found(r)),
-        .None => .None,
-    }
+    let out: Vec<RefundFound> = Vec.new()
+    for r in rows { out.push(refund_found(r)) }
+    out
 }

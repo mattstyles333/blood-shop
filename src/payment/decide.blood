@@ -10,6 +10,8 @@ pub struct OrderNow {
     /// The ledger's `owed` in the order's currency.
     pub owed: i64,
     pub currency: str,
+    /// Another payment of this order that can still take money.
+    pub other_live: Option<str> = .None,
 }
 
 /// The payment as it is, under its lock.
@@ -61,6 +63,8 @@ pub fn is_live(status: cart.types.PaymentStatus) -> bool {
 
 priv fn capture_of(order: OrderNow, pay: PaymentNow, amount: i64, currency: str) -> Decision {
     let money: str = currency.clone()
+    // Not money: ask the provider again.
+    if amount <= 0i64 { return .AskAgain { seconds: next_look(pay.age_s) } }
     if pay.status == .Paid {
         // A repeat of what is recorded; anything else does not add up with it.
         if amount == pay.captured_amount && (pay.captured_currency ?? "") == currency { return .NothingNew }
@@ -100,6 +104,17 @@ pub fn decide(order: OrderNow, pay: PaymentNow, said: Said) -> Decision {
             if is_live(pay.status) { again } else { .NothingNew }
         },
     }
+}
+
+/// The payment of this order that can still take money although, after this decision, the order
+/// no longer waits for it: it must be closed.
+pub fn to_close(order: OrderNow, decision: Decision) -> Option<str> {
+    let .Some(other) = order.other_live else { return .None }
+    let settled: bool = match decision {
+        .Record { .. } | .Confirm { .. } | .Late { .. } | .WrongAmount { .. } | .WrongCurrency { .. } => true,
+        _ => order.status != .PendingPayment || order.held,
+    }
+    if settled { .Some(other.clone()) } else { .None }
 }
 
 /// The status a live payment moves forward to on a report that moves no money. Never back.

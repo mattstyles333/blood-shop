@@ -1164,41 +1164,67 @@ after the commit; only `src/people` does that. `mail.LogMailer` is the implement
 
 ## Payments (`src/payment`)
 
-No code outside `src/payment` calls a provider. A domain uses three things:
+No code outside `src/payment` calls a provider (`Provider` is not public). A domain uses:
 
-- `payment.with_payment(store, want, before, after)` and `payment.with_refund(..)` make every call
-  (`Want`: `Create`, `Look`, `Close`; `RefundWant`: `Send`, `Look`). Call them from an `own_tx`
-  operation or a job, never inside a transaction (they refuse). `before` runs in the first
-  transaction and answers `Step.Call(Go { id, .. })` or `Step.Stop(value)`; under an
-  `Idempotency-Key` it is the step that calls `kit.Ctx.made`. `after` runs in the last one with
-  quote, cart, order, payment (and refund) locked. Both may run again after a deadlock.
-- The answer is `Outcome`: `Done(value)`, `Busy` (another caller holds the row; everything
-  `before` wrote is rolled back) or `Lost` (the claim ran out; nothing was written). A provider
-  that cannot be read or did not answer is `Said.Unknown`, not an error. When as many requests wait
-  on providers as half the workers, the call fails 503 with `Retry-After`.
-- `payment.decide(order, payment, said)` says what a report means; `payment.decide_refund` the
-  same for a refund. `payment.read_now` gives the payment as `decide` wants it;
-  `payment.record_end` writes `Declined` and `Closed`. Every other answer is a ledger flow of
-  `docs/data-model.md`. `Contradicts` writes nothing: log it for staff.
+- `payment.with_payment(store, want, before, after)` and `payment.with_refund(..)`, from an
+  `own_tx` operation or a job, never inside a transaction (they refuse, also inside a `kit.tx`
+  body). `before` runs in the first transaction and answers `Step.Call(Go { id, .. })` or
+  `Step.Stop(value)`; under an `Idempotency-Key` it is the step that calls `kit.Ctx.made`. `after`
+  runs in the last one with quote, cart, order, payment (and refund) locked. Both may run again
+  after a deadlock.
+- `after` is given a **verdict**: `report`, the `decision` already taken under the locks, and
+  `close`, another payment of the order that must now be closed (its `next_at` is already now:
+  close it at once or leave it to the runner). `Declined` and `Closed` are already written to the
+  payment. Every other decision is a ledger flow of `docs/data-model.md`, run in the same
+  transaction: the claim is given back there. `Contradicts` writes nothing: log it for staff. For a
+  refund, `Settle` and `Fail`.
+- The answer is `Outcome`:
+  - `Done(value)`.
+  - `Busy`: another caller holds the row; everything `before` wrote is rolled back. A `Look`
+    never gets it.
+  - `Lost`: the claim ran out; nothing was written.
+  - `Unrecorded`: the provider took money and it could not be written. The payment is marked
+    (`unrecorded_at`), shown to staff and tried again; answer the shopper `poll`, never an error.
+    It also comes when `after` returns without the money on a `paid` row.
+  A provider that cannot be read or did not answer is `Said.Unknown`, not an error. When as many
+  requests wait on providers as half the workers, the call fails 503 with `Retry-After`.
+- `Want`: `Create`, `Look`, `Close`. `Look` takes no claim (only to close an order it finds it
+  must), works on a payment of any status without moving it back, and asks the provider at most
+  every 3 s per payment unless `Go.force` (a webhook, the runner). `RefundWant`: `Send`, `Look`.
+
+`Declined`, `Closed` and `Expired` mean the provider order can never take money again. A refused
+card on an order that is still open is `NeedsAction` with `last_error`; the payment stays live with
+its `error_code`.
 
 **Money in other orders.** A provider that honours no key can hold two orders for one payment.
-The call keeps one as ours, closes every other one that could still take money, and hands each
-captured one to `after` in `report.others` (`ref`, `amount`, `currency`), logged as
-`payment_captured_twice`. `after` writes for each a `payment` row of its own with that
-`provider_ref` (`paid`, late, `hold = late_payment`), whatever `said` is. One that a row already
-stands for is not handed over again. `Look` works on a payment of any status and never moves it
-back; a payment with `sends > 1` is worth a `Look` for 24 hours whatever its status (index
-`payment_resent_idx`).
+The call keeps one as ours, closes every other one that could still take money (once ours is
+known), and hands each captured one to `after` in `report.others` (`ref`, `amount`, `currency`),
+logged as `payment_captured_twice`. `after` writes for each a `payment` row of its own with that
+`provider_ref` (`paid`, late, `hold = late_payment`), whatever the decision is, or the answer is
+`Unrecorded`. One that a row already stands for is not handed over again.
 
-`after` must run the flow that `decide` names in the same transaction: the call has already
-given its claim back there.
+**The runner** reads every live payment at `next_at`, and also `payment.lost_payments(limit)`
+(money not yet written, another order not ended, or for 24 hours a payment sent more than once, or
+sent and never found), with `Look` and `force`. It has its own desk:
+`payment.Counter(money, payment.new_waiting(), 1u64)`, so shoppers never starve expiry. With a
+real provider `serve` needs `WORKERS` of 2 or more.
+
+**Refunds.** A send refused when sent again leaves the refund `pending` (`refused_at`), `failed`
+only after an empty lookup 24 hours after the first send and 10 minutes after the last. More than
+one refund at the provider under one ID is marked (`extra_at`), and `report.sent` and
+`report.paid_out` count all of them.
 
 A new provider is an arm in each method of `adapters.blood`. It ends every call within
-`DEADLINE_MS`, sends our ID as the idempotency key and as its reference, and reads one order by its reference; `find` answers EVERY order under our ID.
+`DEADLINE_MS`, sends our ID as the idempotency key and as its reference, gives the order
+`ask.due_at` where it can, captures automatically and in full, and sets `refused` with
+`payment.refusal`. `find` and `read_refund` answer EVERY order and refund under our ID. Keys are in
+`Settings` (`STRIPE_SECRET_KEY`, `REVOLUT_SECRET_KEY`).
 
 `test` keeps its books in `test_order` and `test_refund`. With a way of paying named,
-`test_outcome` is `paid` (default), `redirect` (its page, `/v1/test_payments/{id}`), `declined`,
-or `timeout` (the order is made and paid, the answer is lost, and a lookup sees it 5 s later: the caller gets `poll`); without one the payment waits in a
-widget. `PAYMENTS_MODE` is `off` (default), `sandbox` or `live`; `payment.offered` says which
-providers take new payments. `PAYMENTS_PROOF=true`, allowed only with `PAYMENTS_MODE=off`, makes
-`test` follow its `test_proof` row (delays, lost answers, an ignored key, a lagging lookup).
+`test_outcome` is `paid` (default), `redirect` (its page, `/v1/test_payments/{id}`; a decline there
+refuses one attempt), `declined`, or `timeout` (the order is made and paid, the answer is lost, and
+a lookup sees it 5 s later: the caller gets `poll`); without one the payment waits in a widget.
+`PAYMENTS_MODE` is `off` (default), `sandbox` or `live`; `payment.offered` says which providers
+take new payments. `test` is offered only in `sandbox`, or in `off` with no real provider's key.
+`PAYMENTS_PROOF=true`, allowed only with `PAYMENTS_MODE=off`, makes `test` follow its `test_proof`
+row (delays, lost answers, an ignored key, a lagging lookup).

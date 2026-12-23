@@ -8,6 +8,15 @@ pub struct Settings {
     pub proof: bool = false,
     /// Where this server is reached, for the test provider's page; empty leaves the path alone.
     pub public_url: str = "",
+    /// `STRIPE_SECRET_KEY` and `REVOLUT_SECRET_KEY`, for the adapters that use them. Empty when
+    /// not set. Never logged.
+    pub stripe_key: str = "",
+    pub revolut_key: str = "",
+}
+
+/// Whether any key of a provider that moves real money is on this server.
+pub fn real_keys(settings: Settings) -> bool {
+    settings.stripe_key.len() > 0u64 || settings.revolut_key.len() > 0u64
 }
 
 /// A setting that cannot be used. `serve` exits with status 2.
@@ -25,10 +34,24 @@ pub fn load_settings() -> Settings needs { std.sys.Env } fails { BadSettings } {
         _ => fail BadSettings { why: "PAYMENTS_PROOF must be true or false" },
     }
     if proof && mode != .Off { fail BadSettings { why: "PAYMENTS_PROOF is allowed only with PAYMENTS_MODE=off" } }
-    Settings { mode, proof, public_url: std.sys.Env.var("PUBLIC_URL") ?? "" }
+    Settings {
+        mode,
+        proof,
+        public_url: std.sys.Env.var("PUBLIC_URL") ?? "",
+        stripe_key: std.sys.Env.var("STRIPE_SECRET_KEY") ?? "",
+        revolut_key: std.sys.Env.var("REVOLUT_SECRET_KEY") ?? "",
+    }
 }
 
-/// The server's count of requests waiting on a provider, shared by its workers.
+/// Why a server with this many workers may not start: with a real provider, one request waiting on
+/// it must not be able to take every worker.
+pub fn too_few_workers(settings: Settings, workers: u64) -> Option<str> {
+    if workers >= 2u64 || settings.mode == .Off || !real_keys(settings) { return .None }
+    .Some("WORKERS must be at least 2 when a payment provider is configured")
+}
+
+/// The server's count of requests waiting on a provider, shared by its workers. The job runner
+/// makes its own (`Counter(settings, new_waiting(), 1)`), so that shoppers never starve expiry.
 pub fn new_waiting() -> std.sync.Shared<std.sync.Mutex<u64>> { std.sync.Shared.new_mutex(0u64) }
 
 pub fn close_waiting(move waiting: std.sync.Shared<std.sync.Mutex<u64>>) {
