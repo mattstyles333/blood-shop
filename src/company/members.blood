@@ -171,9 +171,10 @@ priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, 
         let open = sql"select exists (select 1 from company_invite where store_id = $store and company_id = $company and email = $email::citext
             and accepted_at is null and revoked_at is null)".scalar<bool>()?
         if open { fail kit.refuse("conflict", "This address is already invited: withdraw that invite first.") }
-        // Each invite is a mail to an address its owner did not ask for. The limit is for people: a
-        // secret key is the shop's own.
-        if !(kit.Ctx.caller().kind is kit.Kind.Secret) {
+        // Each invite is a mail to an address its owner did not ask for. The limit is for people,
+        // whichever key their request came with: a shop's server acting for one is that person.
+        // Only the shop's own invites, on the admin route, are free of it.
+        if invited_by != "staff" {
             let lately = sql"select count(*) from company_invite where store_id = $store and company_id = $company
                 and invited_by <> 'staff' and created_at > now() - interval '24 hours'".scalar<i64>()?
             if lately >= 50 { fail kit.refuse("rate_limited", "This company has sent 50 invites in a day.") }
