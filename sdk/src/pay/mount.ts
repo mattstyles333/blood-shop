@@ -102,12 +102,8 @@ export function shop(ctx: Shop) {
     },
     async authorise(answer) {
       const { payment_method, expected_total, expected_due, return_url, test_outcome, ...express } = answer;
-      try {
-        return await ctx.sheet.pay({ method: payment_method, shown_total: expected_total, shown_due: expected_due, return_url, test_outcome, express });
-      } catch (problem: any) {
-        say(problem?.detail ?? "");
-        throw problem;
-      }
+      // A refusal is said by the drawer, in the server's words.
+      return ctx.sheet.pay({ method: payment_method, shown_total: expected_total, shown_due: expected_due, return_url, test_outcome, express });
     },
     opened() {
       open = true;
