@@ -1,0 +1,64 @@
+/// Every column in `migrations/` that holds a person must be listed in `src/people/privacy.tsv`,
+/// so that whoever adds one decides what `me.export` and `me.delete` do with it. Needs no
+/// database: `blood run tools.privacy.main`.
+namespace tools.privacy
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        tools.Fault { message } => {
+            std.sys.Stdio.eprintln(message)
+            1u8
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot list migrations/")
+            1u8
+        },
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { tools.Fault, std.sys.IoError } {
+    let files: Vec<str> = []
+    for e in std.sys.Fs.list("migrations")? {
+        if e.name.ends_with(".sql") { files.push(e.name.clone()) }
+    }
+    files.sort()
+    let tables: Map<str, Vec<str>> = Map.new()
+    for file in files {
+        let sql = split(tools.read("migrations/$file")?)
+        let read: u64 = 0u64
+        for s in sql.statements {
+            if apply(s, mut tables) { read += 1u64 }
+        }
+        // Whatever makes or changes a table and was not read would hide its columns.
+        let written = table_statements(sql.bare)
+        if written != read {
+            fail tools.Fault { message: "migrations/$file: $written CREATE TABLE or ALTER TABLE, $read read. Write each as a statement of its own, the name plain, the columns in brackets." }
+        }
+    }
+    let listed = read_list(tools.read("src/people/privacy.tsv")?)
+    let export = tools.read("src/people/export.blood")?
+    // What erasing a person writes: `erase.blood`, and in `company` the functions it calls.
+    let company = tools.read("src/company/public.blood")?
+    let erasing: str = tools.read("src/people/erase.blood")?
+    let missing: Vec<str> = []
+    for name in ["blank_if_empty", "leave_companies"] {
+        let start: str = "fn $name("
+        let from: u64 = company.find(start) ?? company.len()
+        if from == company.len() {
+            missing.push("src/company/public.blood has no $name")
+            continue
+        }
+        let end: u64 = company.find_from("\n}\n", from) ?? company.len()
+        erasing.push("\n")
+        erasing.push(company[from..end])
+    }
+    for f in faults(tables, listed, export, erasing) { missing.push(f.clone()) }
+    if !missing.is_empty() {
+        let all = std.text.join(missing, "\n")
+        std.sys.Stdio.eprintln("$all\nDecide what me.export and me.delete do with it, then list it in src/people/privacy.tsv.")
+        return 1u8
+    }
+    0u8
+}

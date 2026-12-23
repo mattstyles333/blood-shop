@@ -1,0 +1,208 @@
+/// The promises of a refusal, checked for every operation from the spec itself, so that a new
+/// operation cannot fall behind: each required field left out, one letter wrong in each field name,
+/// a wrong word for each enum, an unknown query parameter and a method the path does not take.
+namespace tools.hostile
+
+/// A value that must never come back.
+priv const SENT: str = "zz-never-repeat-me"
+
+priv struct Asked {
+    count: u64,
+    failures: Vec<str>,
+}
+
+priv fn resolve(spec: tools.json.Json, schema: tools.json.Json) -> tools.json.Json {
+    let ref: str = said(schema, "$$ref")
+    if !ref.is_empty() {
+        let name = tools.sdk.ref_name(ref)
+        return resolve(spec, at(at(at(spec, "components"), "schemas"), name))
+    }
+    let all = tools.json.items(at(schema, "allOf"))
+    if all.len() == 1u64 { return resolve(spec, all[0u64]) }
+    for x in tools.json.items(at(schema, "anyOf")) {
+        if said(x, "type") != "null" { return resolve(spec, x) }
+    }
+    schema.clone()
+}
+
+/// Every object a body can hold, with where it is.
+priv fn objects(spec: tools.json.Json, schema: tools.json.Json, steps: Vec<str>, seen: Vec<str>, mut found: Vec<(Vec<str>, tools.json.Json)>) {
+    let s = resolve(spec, schema)
+    if said(s, "type") == "array" {
+        let next: Vec<str> = steps.clone()
+        next.push("[0]")
+        objects(spec, at(s, "items"), next, seen, mut found)
+        return
+    }
+    let written = tools.json.write(s, 0u64)
+    if tools.json.get(s, "properties").is_none() || seen.contains(written) { return }
+    found.push((steps.clone(), s.clone()))
+    let below: Vec<str> = seen.clone()
+    below.push(written)
+    for p in tools.json.members(at(s, "properties")) {
+        let next: Vec<str> = steps.clone()
+        next.push(p.key.clone())
+        objects(spec, p.value, next, below, mut found)
+    }
+}
+
+/// The message of the fault at `path`, if the problem has one.
+priv fn field(problem: tools.json.Json, path: str) -> Option<str> {
+    for f in tools.json.items(at(problem, "fields")) {
+        if said(f, "path") == path { return .Some(said(f, "message")) }
+    }
+    .None
+}
+
+priv struct Request {
+    id: str,
+    method: str,
+    key: str,
+}
+
+/// Sends a request that must be refused. What every refusal promises is checked here; the problem
+/// comes back for the rest.
+priv fn refused(base: Base, r: Request, what: str, target: str, body: Option<str>, mut asked: Asked) -> Option<(tools.json.Json, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    asked.count += 1u64
+    let key: str = r.key.clone()
+    let headers: Vec<Header> = [header("Authorization", "Bearer $key")]
+    if body.is_some() { headers.push(header("Content-Type", "application/json")) }
+    let res = send(base, r.method, target_of(target), headers, std.bytes.of_str(body ?? ""))
+    // Refused before the request is looked at: nothing to teach.
+    if res.status == 401u64 || res.status == 403u64 { return .None }
+    let status = res.status
+    let id: str = r.id.clone()
+    let start = cut(res.text, 300u64)
+    let label: str = "$id $what"
+    let told: str = "$status $start"
+    let why: str = ""
+    let problem: tools.json.Json = tools.json.Json.Null
+    if status != 422u64 || r.method == "HEAD" { why = "not 422" }
+    else if res.text.contains(SENT) { why = "repeats a value" }
+    else {
+        problem = try { tools.json.parse(res.text)? } catch { std.json.Bad { .. } => tools.json.Json.Null }
+        let fields = tools.json.items(at(problem, "fields"))
+        if fields.is_empty() { why = "no fields" }
+        else if fields.len() > 20u64 { why = "over 20 fields" }
+        else {
+            for f in fields {
+                if said(f, "message").len() > 750u64 { why = "a long message" }
+            }
+        }
+    }
+    if !why.is_empty() {
+        asked.failures.push("$label: $why: $told")
+        return .None
+    }
+    .Some((problem, "$label: @WHY@: $told"))
+}
+
+priv fn broken(mut asked: Asked, line: str, why: str) {
+    asked.failures.push(line.replace("@WHY@", why))
+}
+
+priv fn full(problem: tools.json.Json) -> bool { tools.json.items(at(problem, "fields")).len() >= 20u64 }
+
+/// How many requests were sent and which promises they found broken.
+pub fn teaches(base: Base, spec: tools.json.Json, pk: str, sk: str) -> (u64, Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let asked = Asked { count: 0u64, failures: [] }
+    for item in tools.json.members(at(spec, "paths")) {
+        let path: str = item.key.clone()
+        let flat = plain(path)
+        let taken: Vec<str> = []
+        for m in tools.json.members(item.value) {
+            let method = std.text.ascii_upper_str(m.key)
+            taken.push(method.clone())
+            let id: str = said(m.value, "operationId")
+            let key: str = if path.starts_with("/v1/admin") { sk.clone() } else { pk.clone() }
+            let r = Request { id, method: method.clone(), key }
+            let none: bool = m.key == "get" || m.key == "delete"
+            if refused(base, r, "query name", "$flat?zzunknown=$SENT", if none { .None } else { .Some("{}") }, mut asked) is .Some(got) {
+                if field(got.0, "zzunknown").is_none() { broken(mut asked, got.1, "the parameter is not named") }
+            }
+            let content = at(at(m.value, "requestBody"), "content")
+            if tools.json.get(content, "application/json").is_none() { continue }
+            let found: Vec<(Vec<str>, tools.json.Json)> = []
+            objects(spec, at(at(content, "application/json"), "schema"), [], [], mut found)
+            for (steps, object) in found {
+                let names: Vec<str> = []
+                for p in tools.json.members(at(object, "properties")) { names.push(p.key.clone()) }
+                let above: Vec<str> = steps.clone()
+                let last: str = above.pop() ?? ""
+                let here = path_of(above, last)
+                let place: str = if here.is_empty() { "body" } else { here }
+                if at(object, "additionalProperties") is tools.json.Json.Bool(open) && !open {
+                    for name in names {
+                        // One letter wrong: the second one dropped, or one added to a short name.
+                        let long: bool = name.len() > 4u64
+                        let typo: str = if long {
+                            let head: str = name[0u64..1u64].clone()
+                            let tail: str = name[2u64..name.len()].clone()
+                            "$head$tail"
+                        } else { "${name}q" }
+                        if names.contains(typo) { continue }
+                        let body = tools.json.write(nest(steps, tools.json.Json.Obj([tools.json.Member { key: typo.clone(), value: tools.json.Json.Str(SENT.clone()) }])), 0u64)
+                        if refused(base, r, "$place: $typo", flat, .Some(body), mut asked) is .Some(got) {
+                            if field(got.0, path_of(steps, typo)) is .Some(message) {
+                                let more: bool = message.contains(" more, see /")
+                                if !message.contains(name) && !more { broken(mut asked, got.1, "the taken names lack it") }
+                                else if long && !message.contains("Did you mean") { broken(mut asked, got.1, "no close name") }
+                            } else {
+                                broken(mut asked, got.1, "the name's path is missing")
+                            }
+                        }
+                    }
+                }
+                for required in tools.json.items(at(object, "required")) {
+                    let name = tools.json.text(.Some(required.clone()))
+                    let body = tools.json.write(nest(steps, tools.json.Json.Obj([])), 0u64)
+                    if refused(base, r, "$place without $name", flat, .Some(body), mut asked) is .Some(got) {
+                        if field(got.0, path_of(steps, name)) is .Some(message) {
+                            if !message.starts_with("Required: ") { broken(mut asked, got.1, "does not say what is required") }
+                        } else if !full(got.0) {
+                            // Past 20 faults the rest wait for the next round.
+                            broken(mut asked, got.1, "$name is not asked for")
+                        }
+                    }
+                }
+                for name in names {
+                    let words = tools.json.items(at(resolve(spec, at(at(object, "properties"), name)), "enum"))
+                    if words.is_empty() { continue }
+                    let body = tools.json.write(nest(steps, tools.json.Json.Obj([tools.json.Member { key: name.clone(), value: tools.json.Json.Str(SENT.clone()) }])), 0u64)
+                    if refused(base, r, "$place: a wrong $name", flat, .Some(body), mut asked) is .Some(got) {
+                        if field(got.0, path_of(steps, name)) is .Some(message) {
+                            let listed: bool = true
+                            for w in words {
+                                let word: str = if w is tools.json.Json.Str(s) { s.clone() } else { tools.json.write(w, 0u64) }
+                                if !message.contains(word) { listed = false }
+                            }
+                            if !listed { broken(mut asked, got.1, "the words are not listed") }
+                        } else if !full(got.0) {
+                            broken(mut asked, got.1, "the word's path is missing")
+                        }
+                    }
+                }
+            }
+        }
+        // A method no operation of this path has.
+        let other: str = "GET"
+        for m in ["POST", "PUT", "DELETE", "PATCH"] {
+            if !taken.contains(m) {
+                other = m.clone()
+                break
+            }
+        }
+        asked.count += 1u64
+        let res = send(base, other, flat, [], [])
+        // Another path may take it: `/x/{id}` beside `/x/word`.
+        let named: bool = false
+        for m in taken {
+            if res.text.contains("`$m /v1/") { named = true }
+        }
+        if res.status == 405u64 && !named {
+            let start = cut(res.text, 250u64)
+            asked.failures.push("$other $path: does not name what is there: $start")
+        }
+    }
+    (asked.count, asked.failures)
+}

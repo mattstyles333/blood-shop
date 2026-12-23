@@ -138,7 +138,7 @@ The table needs a `store_id` column, and its constraints names.
   field a product leaves to another operation says which (`src/kit/teach_elsewhere.blood`; the
   server does not start when a row of that table is out of date), and a wrong rule shows a whole
   one. Work happens only for a request already refused. The
-  first round of `tools/hostile.mjs` checks these promises for every operation of the spec.
+  first round of `tools/hostile` checks these promises for every operation of the spec.
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
@@ -149,14 +149,14 @@ The table needs a `store_id` column, and its constraints names.
   (`src/kit/number.blood`).
 - A moment a client sends goes through `kit.moment_fault` (`src/kit/moment.blood`): RFC 3339 with
   seconds and an offset, years 1900 to 9999, no leap second. Never `::timestamptz` a client's text
-  that has not passed it. `tools/hostile.mjs … --deep` puts odd values into every field of the
+  that has not passed it. `tools/hostile … --deep` puts odd values into every field of the
   staff writes and reads the shop after each; give a new write and a new public page a line in
-  `tools/hostile_deep.mjs`.
+  `tools/hostile/seeds.blood`.
 - A NUL (U+0000), which Postgres cannot store, is refused before your code runs
   (`src/kit/nul.blood`): 404 in a path, 422 with the field's path in a query, form or JSON body.
   Do not check for it in what a request says. Text you decode a second time (a cursor) is still
   yours to check, and so are a multipart route's names and values: none exists yet, so nothing
-  reads them. `PK=… SK=… node tools/hostile.mjs <base URL>` sends one to every field of every
+  reads them. `PK=… SK=… blood run tools.hostile.main -- <base URL>` sends one to every field of every
   operation; run it on a throwaway database after adding routes.
 
 ## Tests
@@ -237,8 +237,10 @@ alone. A handler never reads it, or a token, from the request.
   anywhere else.
 - **Holder calls take the row's ID only** (`cart_..`, `ord_..`, `quo_..`). A handler that accepts
   a number or a handle reads the row first. Anything else is answered `internal` and logged.
-- A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
-  server checks it before the handler. `private` is yours: `kit.need_scope("private")`.
+- On `/v1/admin` the server checks one rule before the handler (`kit.admin_scope`, for secret keys
+  and staff sessions alike): `read` to GET or HEAD, `write` for every other method, `manage` to
+  change a resource in `kit.MANAGED`. **A new admin resource is added to `MANAGED` or `WRITTEN` in
+  `src/kit/access.blood`, or the server does not start.** `private` is yours: `kit.need_scope("private")`.
 - `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
 - `company` is the company the session acts for (`customer_session.company_id`), with the member's
   `role`: none when acting for oneself, and as soon as the membership or the approval ends. A cart
@@ -691,7 +693,7 @@ validate, so check the value in `logic`.
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
 - Money: `kit.money(1999, "GBP", locale)`, or `kit.money_of(engine_money, locale)`, with the shopper's
-  language. The text is `engine.money_display`, from CLDR (`node tools/money.mjs` rewrites its data).
+  language. The text is `engine.money_display`, from CLDR (`blood run tools.money.main -- <cldr-numbers-full/main> <version>` rewrites its data).
 - Times: an admin reply or event is UTC, `to_jsonb(col) #>> '{}'`. A storefront reply carries the
   shop's own offset: `shop_time(col, ${zone})` in the query, with `let zone = kit.Ctx.zone()`. It
   gives `2026-07-01T15:04:00+01:00` and null for null.

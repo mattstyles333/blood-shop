@@ -1,0 +1,187 @@
+/// JSON as a tree, read and written the way JavaScript's `JSON` does, so that a generated file
+/// does not depend on which tool wrote it.
+namespace tools.json
+
+/// One value. A number keeps its text.
+pub enum Json {
+    Null,
+    Bool(bool),
+    Num(str),
+    Str(str),
+    Arr(Vec<Json>),
+    Obj(Vec<Member>),
+}
+
+/// One member of an object.
+pub struct Member {
+    pub key: str,
+    pub value: Json,
+}
+
+/// The tree of `text`. An object's members are in JavaScript's order: keys that are array
+/// indices first, ascending, then the rest as written.
+pub fn parse(text: str) -> Json fails { std.json.Bad } {
+    let src = std.bytes.of_str(text)
+    let at = std.json.Cursor.new(src)
+    read(mut at)?
+}
+
+priv fn read(mut c: std.json.Cursor) -> Json fails { std.json.Bad } {
+    match c.kind()? {
+        std.json.Kind.Null => Json.Null,
+        std.json.Kind.Bool => Json.Bool(c.as_bool()?),
+        std.json.Kind.Number => Json.Num(std.text.from_utf8_lossy(c.raw()?)),
+        std.json.Kind.Str => Json.Str(c.as_str()?),
+        std.json.Kind.Array => {
+            let out: Vec<Json> = []
+            while c.next_elem()? is .Some(at) {
+                let item: std.json.Cursor = at
+                out.push(read(mut item)?)
+            }
+            Json.Arr(out)
+        },
+        std.json.Kind.Object => {
+            let numbered: Vec<Member> = []
+            let named: Vec<Member> = []
+            while c.next_field()? is .Some(f) {
+                let at: std.json.Cursor = f.value
+                let key: str = f.key_str()?
+                let value = read(mut at)?
+                if is_index(key) { numbered.push(Member { key, value }) } else { named.push(Member { key, value }) }
+            }
+            // By length, then text: the numeric order of keys without leading zeros.
+            numbered.sort_by { a, b => index_order(a.key, b.key) }
+            for m in named { numbered.push(m.clone()) }
+            Json.Obj(numbered)
+        },
+    }
+}
+
+/// Whether JavaScript orders `key` as a number.
+pub fn is_index(key: str) -> bool {
+    if key.is_empty() || key.len() > 9u64 { return false }
+    if key.len() > 1u64 && key.starts_with("0") { return false }
+    for i in 0u64..key.len() {
+        if !std.text.is_ascii_digit(key.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn index_order(a: str, b: str) -> Ordering {
+    if a.len() < b.len() { return .Less }
+    if a.len() > b.len() { return .Greater }
+    std.text.cmp(a, b)
+}
+
+/// The member `key` of an object; `.None` for anything else.
+pub fn get(value: Json, key: str) -> Option<Json> {
+    if value is Json.Obj(members) {
+        for m in members {
+            if m.key == key { return .Some(m.value.clone()) }
+        }
+    }
+    .None
+}
+
+/// The members of an object; none for anything else.
+pub fn members(value: Json) -> Vec<Member> {
+    if value is Json.Obj(all) { return all.clone() }
+    []
+}
+
+/// The items of an array; none for anything else.
+pub fn items(value: Json) -> Vec<Json> {
+    if value is Json.Arr(all) { return all.clone() }
+    []
+}
+
+/// The text of a string; empty for anything else.
+pub fn text(value: Option<Json>) -> str {
+    if value is .Some(v) && v is Json.Str(s) { return s.clone() }
+    ""
+}
+
+/// `value` as `JSON.stringify(value, null, step)` writes it; on one line when `step` is 0.
+pub fn write(value: Json, step: u64) -> str {
+    let out: str = ""
+    put(mut out, value, step, 0u64)
+    out
+}
+
+/// `s` as a JSON string.
+pub fn quoted(s: str) -> str {
+    let out: str = ""
+    put_str(mut out, s)
+    out
+}
+
+priv fn line(mut out: str, step: u64, depth: u64) {
+    if step == 0u64 { return }
+    out.push("\n")
+    out.push(std.text.repeat(" ", step * depth))
+}
+
+priv fn put(mut out: str, value: Json, step: u64, depth: u64) {
+    match value {
+        Json.Null => out.push("null"),
+        Json.Bool(b) => out.push(if b { "true" } else { "false" }),
+        Json.Num(n) => out.push(n),
+        Json.Str(s) => put_str(mut out, s),
+        Json.Arr(all) => {
+            if all.is_empty() {
+                out.push("[]")
+                return
+            }
+            out.push("[")
+            for i in 0u64..all.len() {
+                if i > 0u64 { out.push(",") }
+                line(mut out, step, depth + 1u64)
+                put(mut out, all[i], step, depth + 1u64)
+            }
+            line(mut out, step, depth)
+            out.push("]")
+        },
+        Json.Obj(all) => {
+            if all.is_empty() {
+                out.push("{}")
+                return
+            }
+            out.push("{")
+            for i in 0u64..all.len() {
+                if i > 0u64 { out.push(",") }
+                line(mut out, step, depth + 1u64)
+                put_str(mut out, all[i].key)
+                out.push(if step == 0u64 { ":" } else { ": " })
+                put(mut out, all[i].value, step, depth + 1u64)
+            }
+            line(mut out, step, depth)
+            out.push("}")
+        },
+    }
+}
+
+priv fn put_str(mut out: str, s: str) {
+    out.push("\"")
+    let from: u64 = 0u64
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 32u8 && b != '"' && b != '\\' { continue }
+        out.push(s[from..i])
+        from = i + 1u64
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else if b == 8u8 { out.push("\\b") }
+        else if b == 12u8 { out.push("\\f") }
+        else {
+            out.push("\\u00")
+            out.push(if b < 16u8 { "0" } else { "1" })
+            let low = (b % 16u8).to_u64()
+            out.push("0123456789abcdef"[low..low + 1u64])
+        }
+    }
+    out.push(s[from..s.len()])
+    out.push("\"")
+}

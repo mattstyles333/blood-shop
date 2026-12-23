@@ -8,22 +8,68 @@ pub fn admin_path(path: str) -> bool {
     path == "/v1/admin" || path.starts_with("/v1/admin/")
 }
 
-/// THE list of operations reached without a key: a provider cannot send one, a payment page is
-/// opened by a browser, and the guide has a generic form. A key sent anyway must be good.
+/// THE list of operations reached without a key: staff sign in to get one, a provider cannot send
+/// one, a payment page is opened by a browser, and the guide has a generic form. A key sent anyway must be good.
 pub fn keyless(path: str) -> bool {
-    path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/") || path == "/v1/guide" || path == "/llms.txt"
+    path == "/v1/admin/sign_in" || path == "/v1/admin/sign_in/code" || path.starts_with("/v1/webhooks/") || path.starts_with("/v1/test_payments/") || path == "/v1/guide" || path == "/llms.txt" || path.starts_with("/media/")
 }
 
-/// The scope every admin operation needs, whatever its handler asks: `read` to GET or HEAD,
-/// `write` for anything else. `private` is the handler's to ask for.
-pub fn admin_scope(reads: bool) -> str { if reads { "read" } else { "write" } }
+/// Admin resources (the part after `/v1/admin/`) that `read` reads and `manage` changes.
+pub const MANAGED: [str; 6] = ["settings", "keys", "staff", "webhooks", "storefronts", "markets"]
+
+/// Admin resources that `read` reads and `write` changes.
+pub const WRITTEN: [str; 33] = [
+    "assets", "attributes", "checkup", "collections", "companies", "configurators", "customers", "discounts",
+    "documents", "events", "files", "imports", "locations", "mail_previews", "menus", "messages", "orders",
+    "pages", "price_lists", "price_problems", "price_status", "products", "quotes", "redirects", "reports",
+    "returns", "reviews", "shipping_zones", "stock", "stock_movements", "tax_rates", "translations",
+    "uploads",
+]
+
+priv fn resource_of(path: str) -> str {
+    let n: u64 = 0u64
+    for part in path.split("/") {
+        // `documents.csv` is `documents`, written as a file.
+        if n == 3u64 { return part.split(".")[0u64].clone() }
+        n += 1u64
+    }
+    ""
+}
+
+/// THE rule: the scope every admin operation needs, whatever its handler asks. `private` is the
+/// handler's to ask for. A person's own session takes `read`: everyone signed in may see and end
+/// it. None for a resource nobody has placed: the server does not start with one.
+pub fn admin_scope(path: str, reads: bool) -> Option<str> {
+    let resource = resource_of(path)
+    if resource == "session" { return .Some("read") }
+    for one in MANAGED {
+        if one == resource { return .Some(if reads { "read" } else { "manage" }) }
+    }
+    for one in WRITTEN {
+        if one == resource { return .Some(if reads { "read" } else { "write" }) }
+    }
+    .None
+}
+
+/// What a member of staff with this role holds. An unknown role holds nothing.
+pub fn role_scopes(role: str) -> Vec<str> {
+    match role {
+        "owner" | "manager" => ["read", "write", "private", "manage"],
+        "staff" => ["read", "write", "private"],
+        "viewer" => ["read"],
+        _ => [],
+    }
+}
 
 /// The code that refuses a caller on this route, before the handler runs. `reads` is whether the
 /// method is GET or HEAD.
 pub fn route_refusal(path: str, reads: bool, kind: Kind, scopes: Vec<str>) -> Option<str> {
-    if admin_path(path) {
+    if admin_path(path) && !keyless(path) {
         return match kind {
-            Kind.Secret => if scopes.contains(admin_scope(reads)) { .None } else { .Some("forbidden") },
+            Kind.Secret => match admin_scope(path, reads) {
+                .Some(scope) => if scopes.contains(scope) { .None } else { .Some("forbidden") },
+                .None => .Some("forbidden"),
+            },
             Kind.Publishable => .Some("forbidden"),
             Kind.Anonymous => .Some("invalid_key"),
         }

@@ -1,0 +1,43 @@
+namespace tools.hostile
+
+test "a body takes any text at any of its places" {
+    let body = tools.json.parse("{\"a\":[{\"b\":1}],\"c\":\"x\"}")?
+    let found: Vec<(Vec<str>, tools.json.Json)> = []
+    places(body, [], mut found)
+    assert found.len() == 4u64
+    let (steps, _) = found[2u64].clone()
+    assert path_of(steps, "") == "a[0].b"
+    assert with_text(body, steps, "1e400") == "{\"a\":[{\"b\":1e400}],\"c\":\"x\"}"
+    assert twice(body) == "{\"a\":null,\"a\":[{\"b\":1}],\"c\":\"x\"}"
+    assert tools.json.write(nest(["a", "[0]"], tools.json.Json.Bool(true)), 0u64) == "{\"a\":[true]}"
+}
+
+test "a failure's kind drops the value and keeps what followed" {
+    assert kind_of("PUT /x a = 12") == "PUT /x a"
+    assert kind_of("PUT /x a = 12 -> GET /y") == "PUT /x a -> GET /y"
+    assert kind_of("seeded -> GET /y") == "seeded -> GET /y"
+}
+
+test "a request line carries no space and no bad byte" {
+    assert target_of("/a b/\u{202e}") == "/a%20b/%E2%80%AE"
+    assert encoded("a+b=/") == "a%2Bb%3D%2F"
+    assert plain("/a/{id}/{line_id}") == "/a/a/a"
+    assert cut("éé1", 2u64) == "éé"
+}
+
+test "an answer is read with its status, chunked or not" {
+    let got = reply_of(std.bytes.of_str("HTTP/1.1 422 No\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n"))
+    assert got.status == 422u64
+    assert got.text == "abc0123456789"
+    assert reply_of([]).status == 0u64
+    assert base_of("http://localhost:8080").is_some()
+    assert base_of("https://x").is_none()
+}
+
+test "a chunk may end inside a character" {
+    let raw: Vec<u8> = std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n@\r\n1\r\n#\r\n0\r\n\r\n")
+    for i in 0u64..raw.len() {
+        if raw[i] == '@' { raw[i] = 195u8 } else if raw[i] == '#' { raw[i] = 169u8 }
+    }
+    assert reply_of(raw).text == "é"
+}

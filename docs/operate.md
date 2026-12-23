@@ -185,7 +185,25 @@ other admin resource, and the checkup. Sign in with a secret key (`sk_…`); it 
 and every call is the public `/v1/admin` API. The image builds it from `packages/admin/` (Blood, compiled to `.wasm`) and `admin/`. For a local build run
 `tools/admin.sh` before `blood build`, and do not commit what it writes into `src/built/admin_file.blood`.
 
+## Staff
+
+People sign in as themselves, with a code sent by mail; there are no passwords. Make the
+first owner on the server, then invite the others through the API or the console:
+
+```sh
+app staff add owner@example.com                 # --store demo with several stores
+```
+
+`POST /v1/admin/sign_in/code` with the address, then `POST /v1/admin/sign_in` with the code, answers
+a token (`st_…`) that works wherever a secret key does, for what the role allows: a viewer reads;
+staff also change the shop's things; a manager and an owner also change settings, keys, staff,
+webhooks, storefronts and markets. A session ends after 12 hours without use, after 30 days, on
+sign-out, or at once when the person is disabled. `staff add` also lets a locked-out owner back in.
+
 ## Stores and keys
+
+A secret key made with `--scopes` holds only those: add `manage` for one that changes settings,
+keys, staff, webhooks, storefronts or markets. Keys that could write before `manage` existed hold it.
 
 In `deploy/`; `app` below stands for `docker compose run --rm --no-deps app`.
 
@@ -422,11 +440,12 @@ with the address `https://<your address>/v1/webhooks/stripe` and the events
 **Amounts** go as Stripe counts them and are never rounded. Stripe is not offered below its
 smallest charge for the currency (30p, 50 US or euro cents), in BHD, JOD, KWD, OMR or TND for a
 sum whose last decimal is not 0, or in IQD and LYD at all. A charge that Stripe converts must also
-reach the smallest of your account's currency. Store credit is split with a smallest charge of 30
-minor units whatever the currency, so in other currencies a small remainder can be refused.
+reach the smallest of your account's currency. Store credit leaves either nothing to pay or at least
+the same smallest charge of the currency, whoever takes the card.
 
-**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them, but **this server has no browser
-part for Stripe yet:** leave it unset until it does.
+**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them. The server has Stripe's adapter
+at `/pay-stripe.js`, but **neither `cart.js` nor the hosted checkout loads it yet:** leave the key
+unset until they do.
 
 **Apple Pay and Google Pay** need each site that shows the button registered with Stripe:
 `bloodshop payments register-domain <host>`. `bloodshop doctor <store>` says which sites Stripe

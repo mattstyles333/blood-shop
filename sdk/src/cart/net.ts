@@ -60,16 +60,17 @@ export interface Answer {
   body?: any;
 }
 
-/** `token`: another cart's than the basket's; null for none. */
-export type Ask = (method: string, path: string, body?: string, key?: string | null, token?: string | null) => Promise<Answer>;
+/** `token`: another cart's than the basket's; null for none. `order`: an order's `Order-Token`. */
+export type Ask = (method: string, path: string, body?: string, key?: string | null, token?: string | null, order?: string) => Promise<Answer>;
 
 export function asker(api: string, publishable: string, kept: Saved, locale: string): Ask {
-  return async (method, path, body, key, token) => {
+  return async (method, path, body, key, token, order) => {
     const headers: Record<string, string> = { Authorization: `Bearer ${publishable}` };
     // What every shopper is answered alike goes without their tokens, so that it can be cached.
     const anyone = path.startsWith("/v1/cart_drawer") || path.startsWith("/v1/store");
     const cart = anyone ? null : token === undefined ? kept.get("token") : token;
     if (cart) headers["Cart-Token"] = cart;
+    if (order) headers["Order-Token"] = order;
     const customer = anyone ? null : kept.get("customer");
     if (customer) headers["Customer-Token"] = customer;
     if (locale) headers["Accept-Language"] = locale;

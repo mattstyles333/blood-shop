@@ -1,0 +1,100 @@
+/// Uploaded pictures: the staff operations, and the public addresses the pictures are read at.
+namespace asset
+
+/// Pictures of the shop.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Pictures")
+pub service Assets {
+    /// Uploads a picture. The body is the file: JPEG, PNG or WebP, up to 20 MB and 40 megapixels,
+    /// typed by its content. It is turned upright and written anew, so that place, camera and other
+    /// hidden data are gone. The same file twice is one picture. Give `url` wherever the platform
+    /// takes a picture address. One picture is read at a time: on `unavailable` wait and try again.
+    /// Refuses: invalid_input, payload_too_large, unavailable.
+    /// - `name`: its name in the address; path and odd characters are dropped.
+    @http.post(path: "/admin/assets", max_body: 20971520)
+    @http.query_params(name: "name")
+    @http.raw_body(body)
+    fn assets_create(name: Option<str>, body: [u8]) -> Asset fails { http.Answered }
+
+    /// Pictures, newest first.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/assets")
+    fn assets_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Asset> fails { http.Answered }
+
+    /// One picture.
+    /// - `id`: the picture's ID.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/assets/{id}")
+    fn assets_get(id: str) -> Asset fails { http.Answered }
+
+    /// Deletes a picture that nothing names: no product, collection, page, menu, configurator,
+    /// setting or order.
+    /// - `id`: the picture's ID.
+    /// Refuses: not_found, in_use.
+    @http.delete(path: "/admin/assets/{id}")
+    fn assets_delete(id: str) fails { http.Answered }
+}
+
+/// The pictures themselves. No key is needed.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/media", summary: "Picture files")
+pub service Pictures {
+    /// A picture, as `url` gives it.
+    /// - `store`: part of the address.
+    /// - `key`: part of the address.
+    /// - `name`: part of the address.
+    /// Refuses: not_found.
+    @http.get(path: "/{store}/{key}/{name}")
+    @http.request(req)
+    fn media_file(req: http.Request, store: str, key: str, name: str) -> http.Response fails { http.Answered }
+
+    /// A picture at a smaller width, as `srcset` gives it.
+    /// - `store`: part of the address.
+    /// - `key`: part of the address.
+    /// - `name`: part of the address.
+    /// - `width`: in pixels.
+    /// Refuses: not_found.
+    @http.get(path: "/{store}/{key}/{name}/{width}")
+    @http.request(req)
+    fn media_size(req: http.Request, store: str, key: str, name: str, width: u64) -> http.Response fails { http.Answered }
+}
+
+/// An uploaded picture.
+@derive(std.Json, kit.Shape)
+pub struct Asset {
+    @kit.Shape(example: "ast_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub id: str,
+    /// Its address: it needs no key and its content never changes.
+    @kit.Shape(example: "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg")
+    pub url: str,
+    /// The safe name, with the extension of the content.
+    @kit.Shape(example: "frame.jpg")
+    pub name: str,
+    /// Of the picture as it is kept.
+    @kit.Shape(example: "image/jpeg")
+    pub content_type: str,
+    /// Pixels, upright.
+    pub width: i64,
+    /// Pixels, upright.
+    pub height: i64,
+    /// Bytes.
+    pub size: i64,
+    /// The smaller widths and their addresses.
+    pub sizes: Vec<AssetSize>,
+    /// Ready for the `srcset` attribute of an image.
+    pub srcset: Option<str>,
+    /// When it was uploaded.
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub created_at: str,
+}
+
+/// One smaller width of a picture.
+@derive(std.Json, kit.Shape)
+pub struct AssetSize {
+    /// Pixels.
+    @kit.Shape(example: "320")
+    pub width: i64,
+    @kit.Shape(example: "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg/320")
+    pub url: str,
+}

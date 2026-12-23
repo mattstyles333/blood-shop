@@ -35,15 +35,18 @@ function field(label: string, value = "") {
   return { wrap, input };
 }
 
-/** A modal dialog with a name; `closed` is called when the shopper leaves it. */
-function dialog(name: string, closed: () => void) {
+/**
+ * A modal dialog with a name; `closed` is called when the shopper leaves it. It goes into `into`:
+ * opened from a basket drawer, a dialog outside the drawer would close it.
+ */
+function dialog(name: string, closed: () => void, into: Element = document.body) {
   const box = el("dialog");
   box.setAttribute("aria-label", name);
   box.addEventListener("cancel", (event) => {
     event.preventDefault();
     closed();
   });
-  document.body.append(box);
+  into.append(box);
   box.showModal();
   return box;
 }
@@ -52,7 +55,7 @@ function dialog(name: string, closed: () => void) {
  * The provider's step for a payment that waits (`payment.action.kind` `widget`). `api` is the
  * shop server's address.
  */
-export function confirm(api: string, name: string, payment: { id: string }, shown = ""): Promise<Ending> {
+export function confirm(api: string, name: string, payment: { id: string }, shown = "", into?: Element): Promise<Ending> {
   return new Promise((done) => {
     // Opaque: the order says what happened.
     const tell = (outcome: string) =>
@@ -62,7 +65,7 @@ export function confirm(api: string, name: string, payment: { id: string }, show
       if (outcome) await tell(outcome);
       done(ending);
     };
-    const box = dialog(name, () => void end("closed"));
+    const box = dialog(name, () => void end("closed"), into);
     box.append(
       el("h2", name),
       el("p", shown),
@@ -79,6 +82,8 @@ export function confirm(api: string, name: string, payment: { id: string }, show
 }
 
 export interface Sheet {
+  /** Where the dialog goes; the page's body when left out. */
+  into?: Element;
   /** The shop server's address. */
   api: string;
   /** The dialog's name, such as the method's `label`. */
@@ -205,11 +210,11 @@ export function express(sheet: Sheet): Promise<{ ending: Ending; reply?: any }> 
       }
       box.remove();
       const waits = reply?.payment?.action?.kind === "widget";
-      done({ ending: waits ? await confirm(sheet.api, sheet.name, reply.payment, `To pay ${wanted.due.display}`) : "approved", reply });
+      done({ ending: waits ? await confirm(sheet.api, sheet.name, reply.payment, `To pay ${wanted.due.display}`, sheet.into) : "approved", reply });
     });
 
     const close = button("Close", leave);
-    const box = dialog(sheet.name, leave);
+    const box = dialog(sheet.name, leave, sheet.into);
     for (const each of [country, region, part]) each.input.addEventListener("change", () => void ask());
     box.append(el("h2", sheet.name), country.wrap, region.wrap, part.wrap, delivery, total, first.wrap, last.wrap, email.wrap, line1.wrap, city.wrap, full.wrap, pay, close);
     void ask();

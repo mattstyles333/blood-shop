@@ -21,6 +21,7 @@ pub fn site(d: Desk) -> Option<cart.view.Site> needs { sql.Db, kit.Operations } 
         shop_url: d.v.return_url.clone(),
         hidden: [("t", sign(d.secret, "form:${d.v.id}")?)],
         name_op: true,
+        mail: shop.sends_mail,
     })
 }
 
@@ -121,6 +122,14 @@ pub fn requests(d: Desk) -> Vec<Request> needs { kit.Operations } {
     match read<Requests>(reply) { .Some(r) => r.data.clone(), .None => [] }
 }
 
+/// Whether the signed-in shopper is who last sent this cart for approval.
+priv fn asked_it(d: Desk, cart_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let found = sql"select a.requested_by = s.customer_id from cart_approval a
+        join customer_session s on s.store_id = a.store_id and s.id = ${d.v.session_id}
+        where a.store_id = ${d.v.store_id} and a.cart_id = $cart_id order by a.id desc limit 1".scalar_opt<bool>()?
+    found ?? false
+}
+
 /// What an admin of the cart's company has been sent, this cart aside.
 priv fn waiting(d: Desk, c: cart.types.Cart) -> Vec<cart.view.Waiting> needs { kit.Operations } {
     let out: Vec<cart.view.Waiting> = []
@@ -165,7 +174,7 @@ pub fn checkout(d: Desk, asked: str, typed: Vec<(str, str)>, refused: cart.view.
         1u64 => cart.view.contact_page(lang, at, cart.view.ContactView { cart: c.clone(), email: value(typed, "email"), refusal: refused.clone() }),
         2u64 => cart.view.address_page(lang, at, address_view(d, c, typed, refused.clone())),
         3u64 => cart.view.delivery_page(lang, at, cart.view.DeliveryView { cart: c.clone(), refusal: refused.clone() }),
-        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", waiting: waiting(d, c), refusal: refused.clone() }),
+        _ => cart.view.pay_page(lang, at, cart.view.PayView { cart: c.clone(), return_url: "", waiting: waiting(d, c), asked_it: asked_it(d, c.id)?, refusal: refused.clone() }),
     }
     page_of(status, html)
 }
@@ -182,7 +191,8 @@ pub fn order(d: Desk, refused: cart.view.Refusal, status: u16) -> Reply needs { 
     let .Some(o) = order_now(d) else { return gone() }
     let .Some(at) = site(d)? else { return gone() }
     let has: bool = o.status == .PendingPayment && d.cart_token.len() > 0u64
-    let view = cart.view.OrderView { order: o.clone(), has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order" }
+    let view = cart.view.OrderView { order: o.clone(), has_cart: has, refusal: refused.clone(), order_url: "${base_path(d.v.storefront_id)}/order", read_back: read_back(d, o),
+        parts: if d.v.public_key.is_empty() || d.order_token.is_empty() { .None } else { .Some((d.v.public_key.clone(), d.order_token.clone())) } }
     page_of(status, cart.view.order_page(cart.words.Lang.of(o.locale), at, view))
 }
 

@@ -255,6 +255,10 @@ priv fn refused_key() -> Done {
     Done { res: kit.problem_response(kit.problem("invalid_key", "The key is missing, unknown or revoked.")), store: "" }
 }
 
+priv fn ended_session() -> Done {
+    Done { res: kit.problem_response(kit.problem("invalid_key", "The session has ended: sign in again.")), store: "" }
+}
+
 /// A repeat, run by a handler that never asked `kit.replay()`, would do the work twice.
 priv fn repeat_missed() -> bool needs { kit.Ctx } {
     !kit.Ctx.asked() && kit.Ctx.held().done.len() > 0u64
@@ -323,7 +327,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
             },
             .None => .Some(anonymous(id)?),
         }
-        let .Some(who) = who else { return refused_key() }
+        let .Some(who) = who else { return if api_key.starts_with("st_") { ended_session() } else { refused_key() } }
         serve_as(plan, mut req, who, api_key, .Own, secret, behind_proxy, counts, request, sending, .None)?
     } catch {
         e => broken(e),
@@ -384,7 +388,7 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
             let why: str = if code != "forbidden" {
                 "Send Authorization: Bearer with a key of this store."
             } else if who.kind == kit.Kind.Secret {
-                "This needs the ${kit.admin_scope(reads)} scope."
+                "This needs the ${kit.admin_scope(plan.path, reads) ?? "write"} scope."
             } else {
                 "Admin operations need a secret key."
             }
@@ -626,7 +630,12 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         let Done { res, store } = move done
         // An upload, or a file that may have been read, whatever the answer came to.
         let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
-        if big_body || read { recycle_slot(slots, slot) }
+        // A large picture read from the database leaves the connection's buffers grown.
+        let heavy: bool = operation.starts_with("media.") && match res.body {
+            http.Body.Bytes(data) => data.len() > BIG,
+            _ => false,
+        }
+        if big_body || read || heavy { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" || operation == "orders.line_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || at == plans.len() + MCP_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         // A page's refusal is a page: it is not made a problem document.
@@ -717,6 +726,11 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         if built.carried(built.script_file()) {
             b.add_with_plan(http.Method.Get, "/cart.js", i + 6u32, http.BodyPlan.Discard)?
         }
+        // Past the checkout's own routes.
+        if built.carried(built.pay_file()) { b.add_with_plan(http.Method.Get, "/pay.js", i + 20u32, http.BodyPlan.Discard)? }
+        if built.carried(built.pay_test_file()) { b.add_with_plan(http.Method.Get, "/pay-test.js", i + 21u32, http.BodyPlan.Discard)? }
+        if built.carried(built.pay_revolut_file()) { b.add_with_plan(http.Method.Get, "/pay-revolut.js", i + 22u32, http.BodyPlan.Discard)? }
+        if built.carried(built.pay_stripe_file()) { b.add_with_plan(http.Method.Get, "/pay-stripe.js", i + 23u32, http.BodyPlan.Discard)? }
         if built.carried(built.configure_script_file()) {
             b.add_with_plan(http.Method.Get, "/configure.js", i + 10u32, http.BodyPlan.Discard)?
         }
@@ -724,7 +738,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             b.add_with_plan(http.Method.Get, "/admin", i + 7u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.js", i + 8u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, "/admin/app.css", i + 9u32, http.BodyPlan.Discard)?
-            b.add_with_plan(http.Method.Get, "/admin/app.wasm", i + 21u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, "/admin/app.wasm", i + 24u32, http.BodyPlan.Discard)?
         }
         if apple_pay_file.len() > 0u64 {
             b.add_with_plan(http.Method.Get, payment.APPLE_PAY_PATH, i + 30u32, http.BodyPlan.Discard)?
@@ -802,7 +816,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over $limit bytes."))
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
-        if (routes[at].operation == "files.create" || routes[at].operation == "imports.create") && req.header("authorization") == .None {
+        if (routes[at].operation == "files.create" || routes[at].operation == "imports.create" || routes[at].operation == "assets.create") && req.header("authorization") == .None {
             let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
@@ -810,7 +824,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         let bytes: u64 = if chunked { transport_cap(limit) } else { declared }
         if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
         let now: u64 = std.sys.Clock.now() / 1000000u64
-        let upload = routes[at].operation == "files.create"
+        let upload = routes[at].operation == "files.create" || routes[at].operation == "assets.create"
         let import: bool = routes[at].operation == "imports.create"
         let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload, client, import }
         let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
@@ -886,6 +900,14 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             checkout_asset(true)
         } else if meta.route_id == health + 18u32 {
             checkout_asset(false)
+        } else if meta.route_id == health + 19u32 {
+            script_response(built.pay_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 20u32 {
+            script_response(built.pay_test_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 21u32 {
+            script_response(built.pay_revolut_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 22u32 {
+            script_response(built.pay_stripe_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 5u32 {
             script_response(built.script_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 29u32 {
@@ -901,14 +923,14 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             admin_response(built.admin_style(), req.header("accept-encoding") ?? "", "text/css; charset=utf-8")
         } else if meta.route_id == health + 9u32 {
             script_response(built.configure_script_file(), req.header("accept-encoding") ?? "")
-        } else if meta.route_id == health + 20u32 {
+        } else if meta.route_id == health + 23u32 {
             admin_response(built.admin_wasm(), req.header("accept-encoding") ?? "", "application/wasm")
         } else {
             // A route that needs a worker reached the reactor: the worker lane is missing.
             kit.problem_response(kit.problem("internal", "The request was not dispatched."))
         }
         // The console is for this origin alone.
-        let console: bool = meta.match_status == 200u16 && (meta.route_id >= health + 6u32 && meta.route_id <= health + 8u32 || meta.route_id == health + 20u32)
+        let console: bool = meta.match_status == 200u16 && (meta.route_id >= health + 6u32 && meta.route_id <= health + 8u32 || meta.route_id == health + 23u32)
         answer(move res, id, cors && !console)
     }
 }

@@ -74,13 +74,19 @@ pub fn wire(c: engine.Configuration, locale: str, typed: Set<str>) -> cart.types
     for l in c.price_lines {
         lines.push(cart.types.PriceLine {
             id: l.id.clone(),
-            label: l.label.clone(),
+            label: eye_label(l.id, l.label, locale),
             charge: l.charge,
             amount: written(l.amount.clone(), locale),
             included: l.included,
         })
     }
+    let asked: Option<cart.types.PriceReason> = if c.status is engine.ConfigurationStatus.OnRequest {
+        .Some(cart.types.PriceReason { reason: why_on_request(lines, locale) })
+    } else {
+        .None
+    }
     cart.types.Configuration {
+        price: asked,
         complete: c.complete,
         valid: c.valid,
         status: c.status,
@@ -96,6 +102,39 @@ pub fn wire(c: engine.Configuration, locale: str, typed: Set<str>) -> cart.types
         line_total: written(c.line_total.clone(), locale),
         lead_days: c.lead_days,
     }
+}
+
+priv fn in_tongue(locale: str, en: str, fr: str, de: str) -> str {
+    let text: str = if locale.starts_with("fr") { fr.clone() } else if locale.starts_with("de") { de.clone() } else { en.clone() }
+    text
+}
+
+/// A fee charged for each eye is one line an eye: its label says which.
+priv fn eye_label(id: str, label: str, locale: str) -> str {
+    if id.starts_with("fees.") && id.ends_with(".right") {
+        return "$label (${in_tongue(locale, "right eye", "œil droit", "rechtes Auge")})"
+    }
+    if id.starts_with("fees.") && id.ends_with(".left") {
+        return "$label (${in_tongue(locale, "left eye", "œil gauche", "linkes Auge")})"
+    }
+    label.clone()
+}
+
+/// Names the parts that have no amount; without any, the product itself is priced on request.
+priv fn why_on_request(lines: Vec<cart.types.PriceLine>, locale: str) -> str {
+    let parts: Vec<str> = []
+    for l in lines {
+        if l.amount is .None && !l.included { parts.push(l.label.clone()) }
+    }
+    if parts.len() == 0u64 {
+        return in_tongue(locale, "This product is priced on request: send it and we quote.",
+            "Ce produit est chiffré sur demande : envoyez-le et nous établissons un devis.",
+            "Dieses Produkt gibt es auf Anfrage: Senden Sie es, wir erstellen ein Angebot.")
+    }
+    let named: str = std.text.join(parts, "; ")
+    in_tongue(locale, "We price this for you, send it and we quote: $named.",
+        "Nous chiffrons pour vous, envoyez la demande : $named.",
+        "Das berechnen wir für Sie, senden Sie die Anfrage: $named.")
 }
 
 priv fn written(money: Option<engine.Money>, locale: str) -> Option<cart.types.Money> {

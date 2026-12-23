@@ -1,0 +1,155 @@
+/// Adds to prices what the law asks to stand beside them: the unit price and the lowest price of
+/// the 30 days before a reduction. Both are read from the price as it is shown.
+namespace price
+
+/// One active variant with its measure and what everyone can buy one for now.
+@derive(sql.Row)
+priv struct VariantFacts {
+    product_id: str,
+    variant_id: str,
+    milli: Option<i64>,
+    unit: str,
+    per: i64,
+    born: i64,
+    amount: Option<i64>,
+    reduced: bool,
+}
+
+/// The variants of `ids`, or the active ones of those products.
+priv fn variant_facts(ctx: Context, ids: Vec<str>, of_products: bool) -> Vec<VariantFacts> needs { sql.Db } fails { sql.Error } {
+    let wanted = std.json.encode(ids)
+    let store = ctx.store_id.clone()
+    let market = ctx.market_id.clone()
+    let currency = ctx.currency.clone()
+    let now = ctx.now.clone()
+    sql"select v.product_id, v.id as variant_id, (v.measure_amount * 1000)::bigint as milli,
+            coalesce(v.measure_unit, '') as unit, coalesce(v.measure_per, 0)::bigint as per,
+            (extract(epoch from v.created_at) * 1000000)::bigint as born, s.amount, coalesce(s.reduced, false) as reduced
+        from variant v
+        left join price_seen s on s.store_id = v.store_id and s.variant_id = v.id and s.market_id = $market
+            and s.currency = $currency and s.since <= ${now}::timestamptz and (s.until is null or ${now}::timestamptz < s.until)
+        where v.store_id = $store
+            and case when $of_products then v.status = 'active' and v.product_id = any(array(select jsonb_array_elements_text(${wanted}::jsonb)))
+                else v.id = any(array(select jsonb_array_elements_text(${wanted}::jsonb))) end
+        order by v.product_id, v.position, v.id".query_as<VariantFacts>()?
+}
+
+@derive(sql.Row)
+priv struct PastFound {
+    variant_id: str,
+    since: i64,
+    until: Option<i64>,
+    amount: Option<i64>,
+    reduced: bool,
+}
+
+/// The history of these variants in the market and currency of the request, oldest first.
+priv fn histories(ctx: Context, ids: Vec<str>) -> Vec<PastFound> needs { sql.Db } fails { sql.Error } {
+    let wanted = std.json.encode(ids)
+    let store = ctx.store_id.clone()
+    let market = ctx.market_id.clone()
+    let currency = ctx.currency.clone()
+    let now = ctx.now.clone()
+    sql"select variant_id, (extract(epoch from since) * 1000000)::bigint as since,
+            (extract(epoch from until) * 1000000)::bigint as until, amount, reduced
+        from price_seen where store_id = $store and market_id = $market and currency = $currency
+            and variant_id = any(array(select jsonb_array_elements_text(${wanted}::jsonb))) and since <= ${now}::timestamptz
+        order by variant_id, since".query_as<PastFound>()?
+}
+
+priv fn measure_of(f: VariantFacts) -> Option<Measure> {
+    let .Some(milli) = f.milli else { return .None }
+    let per = if f.per > 0 { f.per } else { usual_per(f.unit) }
+    .Some(Measure { milli, unit: f.unit.clone(), per })
+}
+
+priv fn same_measure(a: Option<Measure>, b: Option<Measure>) -> bool {
+    let .Some(x) = a else { return false }
+    let .Some(y) = b else { return false }
+    x.milli == y.milli && x.unit == y.unit && x.per == y.per
+}
+
+priv fn add_unit_price(mut price: kit.Price, measure: Option<Measure>, locale: str) {
+    price.per_unit = per_unit(price.unit, measure, locale)
+    for step in mut price.breaks { step.per_unit = per_unit(step.unit, measure, locale) }
+}
+
+/// Sets `lowest_30_days` and its sentence on each price named by `wanted`: a variant and the price
+/// that shows it. A company's prices get none.
+priv fn add_lowest(ctx: Context, wanted: Vec<(u64, str, i64)>, mut out: Vec<kit.Price>) needs { sql.Db } fails { sql.Error } {
+    if ctx.company.is_some() || wanted.len() == 0u64 { return }
+    let ids: Vec<str> = []
+    for (_, id, _) in wanted { ids.push(id.clone()) }
+    let past: Map<str, Vec<PastFound>> = Map.new()
+    for row in histories(ctx, ids)? {
+        let held: Vec<PastFound> = []
+        if past.get_view_str(row.variant_id) is .Some(list) {
+            for p in list.to_owned() { held.push(p.clone()) }
+        }
+        held.push(row.clone())
+        past.insert(row.variant_id.clone(), move held)
+    }
+    let now = micros(ctx.now.clone())?
+    for (at, id, born) in wanted {
+        let i: u64 = at
+        let .Some(money) = out[i].unit.clone() else { continue }
+        let .Some(list) = past.get_view_str(id) else { continue }
+        let rows: Vec<Past> = []
+        for p in list.to_owned() { rows.push(Past { since: p.since, until: p.until, amount: p.amount, reduced: p.reduced }) }
+        let .Some(lowest) = lowest_before(rows, money.amount, born, now) else { continue }
+        let shown = kit.money(lowest, ctx.currency, ctx.locale)
+        out[i].price_label = .Some(lowest_label(shown.display, ctx.locale))
+        out[i].lowest_30_days = .Some(shown)
+    }
+}
+
+/// The facts of variant prices, `out[i]` being the price of `ids[i]`.
+pub fn add_facts(ctx: Context, ids: Vec<str>, mut out: Vec<kit.Price>) needs { sql.Db } fails { sql.Error } {
+    if ids.len() == 0u64 || ids.len() != out.len() { return }
+    let found = variant_facts(ctx, ids, false)?
+    let slots: Map<str, u64> = Map.new()
+    for i in 0u64..found.len() { slots.insert(found[i].variant_id.clone(), i) }
+    let reduced: Vec<(u64, str, i64)> = []
+    for i in 0u64..ids.len() {
+        let .Some(at) = slots.lookup(ids[i]) else { continue }
+        let slot: u64 = at
+        add_unit_price(mut out[i], measure_of(found[slot]), ctx.locale)
+        if out[i].compare_at.is_some() { reduced.push((i, ids[i].clone(), found[slot].born)) }
+    }
+    add_lowest(ctx, reduced, mut out)?
+}
+
+/// The facts of product prices, `out[i]` being that of `product_ids[i]`: those of the variant the
+/// price is of. When none can be told apart, the unit price stands only if every variant holds
+/// the same.
+pub fn add_card_facts(ctx: Context, product_ids: Vec<str>, mut out: Vec<kit.Price>) needs { sql.Db } fails { sql.Error } {
+    if !ctx.sees || product_ids.len() == 0u64 || product_ids.len() != out.len() { return }
+    let found = variant_facts(ctx, product_ids, true)?
+    let by_product: Map<str, Vec<u64>> = Map.new()
+    for i in 0u64..found.len() {
+        let held: Vec<u64> = by_product.lookup(found[i].product_id) ?? []
+        held.push(i)
+        by_product.insert(found[i].product_id.clone(), held)
+    }
+    let reduced: Vec<(u64, str, i64)> = []
+    for i in 0u64..product_ids.len() {
+        let .Some(money) = out[i].unit.clone() else { continue }
+        let mine: Vec<u64> = by_product.lookup(product_ids[i]) ?? []
+        if mine.len() == 0u64 { continue }
+        let matched: Option<u64> = .None
+        let alike = true
+        for j in mine {
+            if !same_measure(measure_of(found[mine[0u64]]), measure_of(found[j])) { alike = false }
+            if matched.is_none() && found[j].amount == .Some(money.amount) && found[j].reduced == out[i].compare_at.is_some() {
+                matched = .Some(j)
+            }
+        }
+        let measure: Option<Measure> = match matched {
+            .Some(j) => measure_of(found[j]),
+            .None => if alike { measure_of(found[mine[0u64]]) } else { .None },
+        }
+        add_unit_price(mut out[i], measure, ctx.locale)
+        if matched is .Some(j) && out[i].compare_at.is_some() { reduced.push((i, found[j].variant_id.clone(), found[j].born)) }
+    }
+    add_lowest(ctx, reduced, mut out)?
+}

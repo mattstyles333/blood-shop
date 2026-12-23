@@ -1,0 +1,170 @@
+/// The staff, their codes and sessions, and the keys.
+namespace staff
+
+@derive(sql.Row)
+pub struct MemberRow {
+    pub id: str,
+    pub email: str,
+    pub name: str,
+    pub role: str,
+    pub status: str,
+    pub created_at: str,
+    pub last_seen_at: Option<str>,
+}
+
+pub fn member_of(r: MemberRow) -> StaffMember {
+    StaffMember {
+        id: r.id.clone(),
+        email: r.email.clone(),
+        name: r.name.clone(),
+        role: role_of(r.role),
+        status: if r.status == "active" { StaffStatus.Active } else { StaffStatus.Disabled },
+        created_at: r.created_at.clone(),
+        last_seen_at: r.last_seen_at.clone(),
+    }
+}
+
+pub fn members_after(store: str, after: str, limit: u64) -> Vec<MemberRow> needs { sql.Db } fails { sql.Error } {
+    let most: i64 = limit.to_i64()
+    sql"select m.id, m.email::text as email, m.name, m.role, m.status, to_jsonb(m.created_at) #>> '{}' as created_at,
+            (select to_jsonb(max(s.last_seen_at)) #>> '{}' from staff_session s where s.store_id = m.store_id and s.staff_id = m.id and s.expires_at > now()) as last_seen_at
+        from staff m where m.store_id = $store and lower(m.email::text) > $after
+        order by lower(m.email::text) limit $most".query_as<MemberRow>()?
+}
+
+/// By address or by ID.
+pub fn member(store: str, key: str) -> Option<MemberRow> needs { sql.Db } fails { sql.Error } {
+    sql"select m.id, m.email::text as email, m.name, m.role, m.status, to_jsonb(m.created_at) #>> '{}' as created_at,
+            (select to_jsonb(max(s.last_seen_at)) #>> '{}' from staff_session s where s.store_id = m.store_id and s.staff_id = m.id and s.expires_at > now()) as last_seen_at
+        from staff m where m.store_id = $store and (m.id = $key or m.email = ${key}::citext)".query_opt<MemberRow>()?
+}
+
+/// Held by every change of staff to the end of its transaction, so that two changes cannot each
+/// leave the other as the last owner.
+pub fn lock_staff(store: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(pg_advisory_xact_lock(hashtextextended(${store} || '|staff', 0)))".scalar<i64>()?
+}
+
+pub fn other_owners(store: str, id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) from staff where store_id = $store and id <> $id and role = 'owner' and status = 'active'".scalar<i64>()?
+}
+
+pub fn keep_member(store: str, email: str, name: str, role: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into staff (store_id, email, name, role) values ($store, $email, $name, $role)
+        on conflict (store_id, email) do update set name = excluded.name, role = excluded.role, status = 'active', updated_at = now()
+        returning id".scalar<str>()?
+}
+
+pub fn stop_member(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update staff set status = 'disabled', updated_at = now() where store_id = $store and id = $id and status <> 'disabled'".exec()?
+    let _ = sql"delete from staff_session where store_id = $store and staff_id = $id".exec()?
+}
+
+@derive(sql.Row)
+pub struct StoreFound {
+    pub id: str,
+    pub handle: str,
+    pub locale: str,
+}
+
+/// The store with the handle, or the only store when none is named.
+pub fn store_named(handle: Option<str>) -> Vec<StoreFound> needs { sql.Db } fails { sql.Error } {
+    let wanted: str = handle ?? ""
+    sql"select id, handle, locale from store where $wanted = '' or handle = $wanted order by handle limit 2".query_as<StoreFound>()?
+}
+
+pub fn handle_of(store: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select handle from store where id = $store".scalar<str>()?
+}
+
+pub fn keep_code(store: str, email: str, hashed: str, link_hash: str, request_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into sign_in_code (store_id, email, code_hash, expires_at, link_hash, request_id, purpose)
+        values ($store, $email, decode($hashed, 'hex'), now() + interval '10 minutes', decode($link_hash, 'hex'), $request_id, 'staff')".exec()?
+}
+
+@derive(sql.Row)
+pub struct CodeRow {
+    pub id: str,
+    pub email: str,
+    pub matches: bool,
+    pub used: bool,
+    pub expired: bool,
+    pub attempts: i64,
+    pub request_id: str,
+    pub link_matches: bool,
+}
+
+/// The newest code of the address: only it can be used.
+pub fn newest_code(store: str, email: str, hashed: str, link_hash: str) -> Option<CodeRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, email::text as email, code_hash = decode($hashed, 'hex') as matches, used_at is not null as used,
+            expires_at <= now() as expired, attempts::bigint as attempts, coalesce(request_id, '') as request_id,
+            coalesce(link_hash = decode($link_hash, 'hex'), false) as link_matches
+        from sign_in_code where store_id = $store and email = ${email}::citext and purpose = 'staff'
+        order by created_at desc, id desc limit 1".query_opt<CodeRow>()?
+}
+
+pub fn email_of_link(store: str, link_hash: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select email::text from sign_in_code where store_id = $store and link_hash = decode($link_hash, 'hex') and purpose = 'staff'".scalar_opt<str>()?
+}
+
+pub fn count_wrong_code(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update sign_in_code set attempts = attempts + 1 where store_id = $store and id = $id and attempts < 5".exec()?
+}
+
+pub fn use_code(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update sign_in_code set used_at = now() where store_id = $store and id = $id".exec()?
+}
+
+/// Opens a session and returns its latest end; the person's dead ones go.
+pub fn keep_session(store: str, staff_id: str, token_hash: str) -> str needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from staff_session where store_id = $store and staff_id = $staff_id
+        and (expires_at <= now() or last_seen_at <= now() - interval '12 hours')".exec()?
+    sql"insert into staff_session (store_id, staff_id, token_hash, expires_at)
+        values ($store, $staff_id, decode($token_hash, 'hex'), now() + interval '30 days')
+        returning to_jsonb(expires_at) #>> '{}'".scalar<str>()?
+}
+
+pub fn end_session(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from staff_session where store_id = $store and id = $id".exec()?
+}
+
+@derive(sql.Row)
+pub struct KeyRow {
+    pub id: str,
+    pub kind: str,
+    pub name: str,
+    pub last4: str,
+    pub scopes: str,
+    pub storefront: Option<str>,
+    pub created_at: str,
+    pub last_used_at: Option<str>,
+    pub revoked_at: Option<str>,
+    pub sort: str,
+}
+
+/// Keys after the sort key, or the one with the ID.
+pub fn keys_after(store: str, after: str, only: str, limit: u64) -> Vec<KeyRow> needs { sql.Db } fails { sql.Error } {
+    let most: i64 = limit.to_i64()
+    sql"select * from (select k.id, k.kind, k.name, k.last4, array_to_json(k.scopes)::text as scopes, f.code as storefront,
+                to_jsonb(k.created_at) #>> '{}' as created_at, to_jsonb(k.last_used_at) #>> '{}' as last_used_at,
+                to_jsonb(k.revoked_at) #>> '{}' as revoked_at,
+                to_char(k.created_at at time zone 'UTC', 'YYYYMMDDHH24MISSUS') || k.id as sort
+            from api_key k left join storefront f on f.store_id = k.store_id and f.id = k.storefront_id
+            where k.store_id = $store) x
+        where x.sort > $after and ($only = '' or x.id = $only) order by x.sort limit $most".query_as<KeyRow>()?
+}
+
+/// The new key's ID; nothing when a publishable key names no storefront of the store.
+pub fn keep_key(store: str, kind: str, name: str, token: str, scopes: str, storefront: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"insert into api_key (store_id, storefront_id, kind, name, token_hash, last4, scopes)
+        select $store, case when ${kind} = 'publishable' then (select f.id from storefront f where f.store_id = $store and f.code = $storefront) end,
+            $kind, $name, digest(${token}, 'sha256'), right(${token}, 4), array(select jsonb_array_elements_text(${scopes}::jsonb))
+        where ${kind} <> 'publishable' or exists (select 1 from storefront f where f.store_id = $store and f.code = $storefront)
+        returning id".scalar_opt<str>()?
+}
+
+/// False when the store has no key with the ID.
+pub fn end_key(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update api_key set revoked_at = now(), updated_at = now() where store_id = $store and id = $id and revoked_at is null".exec()?
+    sql"select exists (select 1 from api_key where store_id = $store and id = $id)".scalar<bool>()?
+}
