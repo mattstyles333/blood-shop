@@ -11,14 +11,27 @@ priv struct Found {
     company_id: str,
     role: str,
     now: str,
+    store_locale: str,
+    storefront_id: str,
+    storefront_code: str,
+    storefront_name: str,
+    storefront_kind: str,
+    storefront_status: str,
+    storefront_urls: str,
+    storefront_locales: str,
+    default_market_id: str,
     zone: str,
 }
 
 priv fn present(id: str) -> Option<str> { if id.len() == 0u64 { .None } else { .Some(id.clone()) } }
 
-/// THE choice of the company a customer acts for is the `m` join below, and nowhere else: a
-/// person may belong to several, and until the session names one it is the first approved
-/// membership.
+priv fn texts(json: str) -> Vec<str> fails { sql.Error } {
+    try { std.json.decode<Vec<str>>(json)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// The company a customer acts for is the one their session names (`customer_session.company_id`,
+/// none when acting for oneself), while they are still a member and it is approved. The storefront
+/// is the publishable key's, or the store's `main` for a secret key.
 ///
 /// Nothing when the key is unknown or revoked. A session that has ended, or whose customer is
 /// disabled, gives no `session_id`: the server then refuses the request (`kit.dead_session`).
@@ -27,25 +40,46 @@ pub fn identify(key: str, session: str, request_id: str) -> Option<kit.Caller> n
     let row = sql"select k.store_id, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
             coalesce(m.company_id, '') as company_id, coalesce(m.role, '') as role, to_jsonb(now()) #>> '{}' as now,
+            st.locale as store_locale, coalesce(f.id, '') as storefront_id, coalesce(f.code, '') as storefront_code,
+            coalesce(f.name, '') as storefront_name, coalesce(f.kind, '') as storefront_kind,
+            coalesce(f.status, '') as storefront_status, coalesce(to_json(f.urls)::text, '[]') as storefront_urls,
+            coalesce(to_json(f.locales)::text, '[]') as storefront_locales, coalesce(f.default_market_id, '') as default_market_id,
             coalesce(st.settings->>'timezone', 'UTC') as zone
         from api_key k
         join store st on st.id = k.store_id
-        left join lateral (select cs.id, cs.customer_id from customer_session cs
+        left join storefront f on f.store_id = k.store_id
+            and f.id = coalesce(k.storefront_id, (select id from storefront where store_id = k.store_id and code = 'main'))
+        left join lateral (select cs.id, cs.customer_id, cs.company_id from customer_session cs
             join customer c on c.store_id = cs.store_id and c.id = cs.customer_id and c.status = 'active'
             where cs.store_id = k.store_id and cs.token_hash = digest(${session}, 'sha256') and cs.expires_at > now()) s on true
         left join lateral (select cm.company_id, cm.role from company_member cm
             join company co on co.store_id = cm.store_id and co.id = cm.company_id and co.status = 'approved'
-            where cm.store_id = k.store_id and cm.customer_id = s.customer_id
-            order by cm.created_at, cm.company_id limit 1) m on true
+            where cm.store_id = k.store_id and cm.customer_id = s.customer_id and cm.company_id = s.company_id) m on true
         where k.token_hash = digest(${key}, 'sha256') and k.revoked_at is null".query_opt<Found>()?
     let .Some(f) = row else { return .None }
-    let scopes: Vec<str> = try { std.json.decode<Vec<str>>(f.scopes)? } catch { _ => fail sql.Error.Decode }
+    let scopes = texts(f.scopes)?
     let company: Option<kit.Membership> = if f.company_id.len() == 0u64 {
         .None
     } else {
         .Some(kit.Membership { company_id: f.company_id.clone(), role: kit.role_of(f.role) })
     }
+    let storefront: Option<kit.Storefront> = if f.storefront_id.len() == 0u64 {
+        .None
+    } else {
+        .Some(kit.Storefront {
+            id: f.storefront_id.clone(),
+            code: f.storefront_code.clone(),
+            name: f.storefront_name.clone(),
+            kind: kit.storefront_kind_of(f.storefront_kind),
+            active: f.storefront_status == "active",
+            urls: texts(f.storefront_urls)?,
+            locales: texts(f.storefront_locales)?,
+            default_market_id: present(f.default_market_id),
+        })
+    }
     .Some(kit.Caller {
+        storefront,
+        store_locale: f.store_locale.clone(),
         store_id: .Some(f.store_id.clone()),
         request_id: request_id.clone(),
         kind: if f.kind == "secret" { kit.Kind.Secret } else { kit.Kind.Publishable },
