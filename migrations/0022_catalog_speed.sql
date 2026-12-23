@@ -87,16 +87,20 @@ BEGIN
     ON CONFLICT (store_id, md5(code), md5(value)) DO UPDATE SET number = excluded.number
         WHERE facet_value.number IS NULL AND excluded.number IS NOT NULL;
 
-    WITH wanted AS (
+    -- `held` is worked out once: on young statistics it would be run again for each known value.
+    WITH held AS MATERIALIZED (
+        SELECT * FROM catalog_held(p_store, p_products)
+    ), wanted AS (
         SELECT f.n AS value_n, r.n AS product_n, bool_or(h.attr) AS attr, bool_or(h.opt) AS opt
-        FROM catalog_held(p_store, p_products) h
+        FROM held h
         JOIN facet_value f ON f.store_id = p_store AND md5(f.code) = md5(h.code) AND md5(f.value) = md5(h.value)
         JOIN product_row r ON r.store_id = p_store AND r.id = h.product_id
         GROUP BY f.n, r.n
     ), gone AS (
         DELETE FROM product_facet x USING product_row r
         WHERE r.store_id = p_store AND r.id = ANY (p_products) AND x.store_id = p_store AND x.product_n = r.n
-            AND NOT EXISTS (SELECT 1 FROM wanted w WHERE w.value_n = x.value_n AND w.product_n = x.product_n)
+            -- `NOT IN` hashes the wanted rows however many they are; a join could loop over them.
+            AND (x.value_n, x.product_n) NOT IN (SELECT w.value_n, w.product_n FROM wanted w)
     )
     INSERT INTO product_facet (store_id, value_n, product_n, attr, opt)
     SELECT p_store, w.value_n, w.product_n, w.attr, w.opt FROM wanted w
@@ -226,7 +230,9 @@ CREATE TRIGGER variant_catalog_delete AFTER DELETE ON variant
 -- counts last made, each with the number it was made at. A row that is behind is made again.
 CREATE TABLE catalog_version (
     store_id text CONSTRAINT catalog_version_pkey PRIMARY KEY CONSTRAINT catalog_version_store_fkey REFERENCES store (id),
-    n bigint NOT NULL
+    n bigint NOT NULL,
+    -- The transaction that raised it last: one raise is enough for all a transaction writes.
+    xid xid8 NOT NULL DEFAULT pg_current_xact_id()
 );
 CREATE TABLE catalog_counts (
     store_id text NOT NULL CONSTRAINT catalog_counts_store_fkey REFERENCES store (id),
@@ -239,7 +245,8 @@ CREATE FUNCTION catalog_counted_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO catalog_version (store_id, n)
     SELECT DISTINCT store_id, 1 FROM changed_rows ORDER BY store_id
-    ON CONFLICT (store_id) DO UPDATE SET n = catalog_version.n + 1;
+    ON CONFLICT (store_id) DO UPDATE SET n = catalog_version.n + 1, xid = excluded.xid
+        WHERE catalog_version.xid <> excluded.xid;
     RETURN NULL;
 END
 $$;
