@@ -1,0 +1,127 @@
+/// The providers behind one service. Only the functions of `call.blood` use it.
+namespace payment
+
+/// Every call carries our own ID as the key and as the reference at the provider. An adapter
+/// ends each call within `DEADLINE_MS`.
+service Provider {
+    fn capabilities(provider: str) -> Capabilities
+    fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError }
+    /// The order with this reference. `None`: the provider has no such order.
+    fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError }
+    /// EVERY order the provider has under our ID, never the first or the best one only: every page
+    /// of its list, or an error. One still lagging is missing.
+    fn find(provider: str, store_id: str, payment_id: str) -> Vec<Found> fails { ProviderError }
+    /// Ends an order; answers as it is afterwards, which may be paid.
+    fn close(provider: str, store_id: str, ref: str) -> Found fails { ProviderError }
+    fn refund(provider: str, ask: RefundAsk) -> RefundFound fails { ProviderError }
+    /// EVERY refund under our ID, and the one with `ref`: every page of the list, or an error.
+    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> fails { ProviderError }
+}
+
+/// A provider this build has no adapter for: nothing is known, so nothing is concluded.
+priv fn absent() -> ProviderError { ProviderError { refused: false } }
+
+/// Every failed call writes one line; never a body or a key.
+priv fn logged(provider: str, operation: str, refused: bool, status: u16) -> ProviderError needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"provider_error\",\"provider\":\"$provider\",\"operation\":\"$operation\",\"refused\":$refused,\"status\":$status}")
+    ProviderError { refused, status }
+}
+
+/// Where `test` may not be used it never says that money was taken.
+priv fn unpaid_there(settings: Settings, one: Found) -> Found {
+    if offered("test", settings.mode, real_keys(settings)) || !(one.said is Said.Captured { .. }) { return one.clone() }
+    Found { ref: one.ref.clone(), said: .Unknown }
+}
+
+/// An adapter's answer is taken only with references of ID characters.
+priv fn id_only(one: Found) -> Found fails { ProviderError } {
+    if !is_ref(one.ref) { fail absent() }
+    one.clone()
+}
+
+priv fn id_only_refund(one: RefundFound) -> RefundFound fails { ProviderError } {
+    if !is_ref(one.ref) { fail absent() }
+    one.clone()
+}
+
+/// Add a provider by adding its arm to each method.
+layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.Clock, std.sys.Stdio } {
+    fn capabilities(provider: str) -> Capabilities {
+        match provider {
+            "test" => test_capabilities(settings),
+            _ => Capabilities { closes_for_certain: false, honours_key: false, lookup_lag_s: REFUND_RESEND_S, page: false, widget: false, wallets: [], part_refunds: false },
+        }
+    }
+    fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError } {
+        try {
+            if !offered(provider, settings.mode, real_keys(settings)) { fail absent() }
+            match provider {
+                "test" => id_only(test_create(settings, ask)?)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "create", refused, status),
+        }
+    }
+    fn read(provider: str, store_id: str, ref: str) -> Option<Found> fails { ProviderError } {
+        try {
+            match provider {
+                "test" => match test_read(settings, store_id, ref)? {
+                    .Some(one) => .Some(id_only(unpaid_there(settings, one))?),
+                    .None => .None,
+                },
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "read", refused, status),
+        }
+    }
+    fn find(provider: str, store_id: str, payment_id: str) -> Vec<Found> fails { ProviderError } {
+        try {
+            match provider {
+                "test" => {
+                    let out: Vec<Found> = Vec.new()
+                    for one in test_find(settings, store_id, payment_id)? { out.push(id_only(unpaid_there(settings, one))?) }
+                    out
+                },
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "find", refused, status),
+        }
+    }
+    fn close(provider: str, store_id: str, ref: str) -> Found fails { ProviderError } {
+        try {
+            match provider {
+                "test" => id_only(unpaid_there(settings, test_close(settings, store_id, ref)?))?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "close", refused, status),
+        }
+    }
+    fn refund(provider: str, ask: RefundAsk) -> RefundFound fails { ProviderError } {
+        try {
+            match provider {
+                "test" => id_only_refund(test_refund(settings, ask)?)?,
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "refund", refused, status),
+        }
+    }
+    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> fails { ProviderError } {
+        try {
+            match provider {
+                "test" => {
+                    let out: Vec<RefundFound> = Vec.new()
+                    for one in test_read_refund(settings, store_id, payment_ref, refund_id, ref)? { out.push(id_only_refund(one)?) }
+                    out
+                },
+                _ => fail absent(),
+            }
+        } catch {
+            ProviderError { refused, status } => fail logged(provider, "read_refund", refused, status),
+        }
+    }
+}
