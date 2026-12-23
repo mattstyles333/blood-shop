@@ -6,6 +6,10 @@ struct ModelLine {
     id: str,
     sku: str,
     quantity: i64,
+    /// The answer to "Colour"; empty for a line without answers.
+    detail: str = "",
+    /// The shopper's own note; empty for none.
+    reference: str = "",
 }
 
 struct ModelCart {
@@ -23,6 +27,8 @@ struct ModelCart {
     po: Option<str> = .None,
     /// "post", or "fast" at 800 and never free.
     rate: str,
+    /// "" while the cart is there; "not_found" or "expired" once it is not.
+    gone: str = "",
 }
 
 struct ModelServer {
@@ -118,6 +124,8 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
             unit: model_money(unit),
             total: model_money(model_line_total(unit * line.quantity, model_applies(model_pairs(server.carts[at]), server.carts[at].code, server.dearer, server.carts[at].rate))),
             max_quantity: max,
+            configuration: model_configuration(line.detail),
+            reference: if line.reference.is_empty() { .None } else { .Some(line.reference.clone()) },
         })
         let ladder: Vec<cart.types.PricingTier> = [cart.types.PricingTier { min_quantity: 1, unit_amount: .Some(model_unit(line.sku, 1, server.dearer)) }]
         if line.sku == "a" { ladder.push(cart.types.PricingTier { min_quantity: 5, unit_amount: .Some(model_unit(line.sku, 5, server.dearer)) }) }
@@ -200,6 +208,12 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
             selected_rate: .Some(server.carts[at].rate.clone()),
         }),
     }
+}
+
+fn model_configuration(detail: str) -> Option<cart.types.Configuration> {
+    if detail.is_empty() { return .None }
+    let row = engine.SummaryRow { step: "colour", label: "Colour", value: .Some(detail.clone()), private: false, deferred: false }
+    .Some(cart.types.Configuration { complete: true, valid: true, status: .Priced, summary: [row] })
 }
 
 fn model_address(line1: Option<str>) -> Option<cart.types.Address> {
@@ -326,6 +340,12 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
     }
     let id: str = model_target(request.op)
     let .Some(at) = model_find(server, id) else { return model_problem(404u16, "not_found") }
+    if server.carts[at].gone == "expired" && request.op is .Read { .. } {
+        let old = model_view(server, at)
+        old.status = .Expired
+        return .Cart(old)
+    }
+    if !server.carts[at].gone.is_empty() { return model_problem(404u16, "not_found") }
     if request.op is .Read { .. } { return .Cart(model_view(server, at)) }
     if request.op is .Reopen { order, .. } {
         if server.carts[at].paid { return .Reopened { status: .Paid, cart: .None } }
@@ -370,7 +390,7 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
             let before: u64 = server.carts[at].lines.len()
             let kept: Vec<ModelLine> = []
             for l in server.carts[at].lines {
-                if l.id != line { kept.push(ModelLine { id: l.id.clone(), sku: l.sku.clone(), quantity: l.quantity }) }
+                if l.id != line { kept.push(ModelLine { id: l.id.clone(), sku: l.sku.clone(), quantity: l.quantity, detail: l.detail.clone(), reference: l.reference.clone() }) }
             }
             server.carts[at].lines = kept
             if server.carts[at].lines.len() == before { return model_problem(404u16, "not_found") }

@@ -50,7 +50,13 @@ fn walk_at_rest(mut w: Walk, chaos: bool) {
             walk_check(mut w, chaos)
         }
         let waiting: bool = w.state.held || w.state.paying is .Order(_) || w.state.paying is .Confirming { .. }
-        if !waiting && saved(w.state) && w.state.doubt_at.is_none() && w.requests.len() == 0 { break }
+        if !waiting && saved(w.state) && w.state.doubt_at.is_none() && w.requests.len() == 0 {
+            if !w.orphan { break }
+            // Done after the page stopped waiting: seen at the next look.
+            w.orphan = false
+            walk_event(mut w, .Refresh)
+            continue
+        }
         walk_tick(mut w, 31000)
     }
     walk_must(mut w, saved(w.state), "never came to rest")
@@ -117,11 +123,16 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
     }
     walk_tick(mut w, 1000)
     for _ in 0..steps {
-        match t.pick(19) {
+        match t.pick(22) {
             12 => { walk_refuse(mut w, mut t) },
+            19 => { if chaos { walk_credit_race(mut w, mut t) } },
+            20 => { if chaos { walk_lost_checkout(mut w, mut t) } },
+            21 => { if chaos { walk_stale_sheet(mut w, mut t) } },
             13 => {
                 // The device sleeps, anywhere between two steps.
                 if chaos && t.pick(4) == 0 { walk_tick(mut w, 100000 + t.pick(100000000).to_i64()) }
+                // Or its clock is set back.
+                else if chaos && t.pick(8) == 0 { walk_tick(mut w, 0 - 10000 - t.pick(10000000).to_i64()) }
             },
             14 => {
                 // Another cart while a checkout is on the way.
@@ -148,7 +159,12 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
             16 => { walk_press(mut w, mut t, chaos) },
             17 | 18 => {
                 // While a press waits: the device sleeps, or someone else is at the cart.
-                if !chaos || !(w.state.paying is .Sent(_)) { walk_press(mut w, mut t, chaos) }
+                if chaos && walk_given_up(w) && t.pick(2) == 0 {
+                    // The request given up arrives after all, and "pay" is pressed again.
+                    walk_late_checkout(mut w)
+                    if w.button is .Some(sums) { walk_pay(mut w, sums.0, .Some(sums.1)) }
+                }
+                else if !chaos || !(w.state.paying is .Sent(_)) { walk_press(mut w, mut t, chaos) }
                 else if t.pick(3) == 0 { walk_tick(mut w, 82800000 + t.pick(20000000).to_i64()) }
                 else if t.pick(2) == 0 { walk_tick(mut w, 120000 + t.pick(1000000).to_i64()) }
                 else { walk_elsewhere(mut w, mut t) }
@@ -193,4 +209,75 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
     }
     walk_at_rest(mut w, chaos)
     if w.fault.is_empty() { "" } else { "seed $seed: ${w.fault}" }
+}
+
+// Orders of events that random steps nearly never make. What happens between them is still
+// left to chance.
+
+/// Everything on the way arrives, but a checkout.
+fn walk_settle(mut w: Walk) {
+    for _ in 0..6 {
+        for _ in 0..w.requests.len() {
+            for i in 0..w.requests.len() {
+                if !(w.requests[i].op is .Checkout { .. }) {
+                    walk_serve(mut w, i)
+                    break
+                }
+            }
+        }
+        while w.replies.len() > 0 {
+            walk_deliver(mut w, 0)
+        }
+    }
+}
+
+/// The server changes what the cart takes of credit and the page is told to read it.
+fn walk_set_credit(mut w: Walk, on: bool) {
+    let .Some(id) = w.state.cart_id.clone() else { return }
+    let .Some(at) = model_find(w.server, id) else { return }
+    if w.server.carts[at].order.is_some() || w.server.carts[at].credit == on { return }
+    w.server.carts[at].credit = on
+    w.server.carts[at].version += 1
+    walk_event(mut w, .SwitchCart(.Some(id.clone())))
+}
+
+/// Credit is on screen, "pay" waits for a change to be saved, and credit goes away.
+fn walk_credit_race(mut w: Walk, mut t: std.Tape) {
+    if !(w.state.paying is .Idle) { return }
+    walk_set_credit(mut w, true)
+    walk_settle(mut w)
+    let .Some(sums) = w.button else { return }
+    let text: str = "n${t.pick(3)}"
+    walk_event(mut w, .Change(.Note(text.clone())))
+    if !w.said { w.wanted_note = .Some(text) }
+    walk_pay(mut w, sums.0, .Some(sums.1))
+    if t.pick(2) == 0 { walk_set_credit(mut w, false) }
+}
+
+/// A checkout gets no answer in time, may arrive all the same, and "pay" is pressed again.
+fn walk_lost_checkout(mut w: Walk, mut t: std.Tape) {
+    if !(w.state.paying is .Idle) { return }
+    walk_settle(mut w)
+    let .Some(sums) = w.button else { return }
+    walk_pay(mut w, sums.0, .Some(sums.1))
+    if !w.requests.any({ r => r.op is .Checkout { .. } }) { return }
+    walk_tick(mut w, 120000 + t.pick(100000).to_i64())
+    walk_settle(mut w)
+    if t.pick(2) == 0 { walk_late_checkout(mut w) }
+    if w.button is .Some(again) { walk_pay(mut w, again.0, .Some(again.1)) }
+}
+
+/// Another cart, or none, while a wallet sheet is up; then the shopper approves.
+fn walk_stale_sheet(mut w: Walk, mut t: std.Tape) {
+    walk_event(mut w, .Sheet(true))
+    if !(w.state.paying is .Sheet) { return }
+    if t.pick(2) == 0 {
+        walk_event(mut w, .SwitchCart(.None))
+        walk_forgotten(mut w)
+    } else {
+        let other: u64 = model_new_cart(mut w.server)
+        walk_event(mut w, .SwitchCart(.Some(w.server.carts[other].id.clone())))
+    }
+    let express = Express { email: "a@b.test", shipping_address: walk_address(), shipping_option: "post" }
+    walk_event(mut w, .Pay(PayPress { shown_total: 100, express: .Some(express) }))
 }

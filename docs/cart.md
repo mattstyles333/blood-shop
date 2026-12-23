@@ -176,6 +176,18 @@ change given up, or two minutes without the checkout being sent end it too (`ask
 shopper looks and presses again. A wallet sheet brings its own contact, addresses, delivery and
 total, so of the sums only the server judges its own.
 
+"Other lines" includes the same line answered otherwise: everything a line holds is compared but
+amounts and what is not on screen (`as_seen` in `pay.blood` lists each with why). Case is ignored
+in codes, emails and postcodes, ASCII only.
+
+A checkout without a reply is repeated only within two minutes of the press. Then the cart is
+read: a placed order is shown, anything else ends the press (`check_orders` if the read fails
+too). A new press on the unchanged cart sends the same key, so a request that did arrive makes one
+order. Each attempt is its own: a late reply to one given up shows its order and never starts
+payment, and a read that finds an unpaid order says `check_orders`. A clock set back by more than 5 seconds ends the press. A press that cannot go on always
+says why: `gone` at `Place::Cart` when the basket is no longer there. A page loaded again after an
+unreadable reply to a checkout or reopen says `check_orders`.
+
 `check_orders` at `Place::Placed` says an order may have been made that this page cannot show: the
 cart was switched, or the request given up, with a checkout out. Say to look at their orders.
 
@@ -184,7 +196,8 @@ While an express order is open on the cart, offer only "Change" (`Reopen`). Offe
 
 ### A cart that became an order
 
-A `completed` cart carries `placed {order_id, number, order_token}`. A tab that was paying it, or
+A `completed` cart carries `placed {order_id, number, order_token}`. With an `open_order` as well,
+`open_order` wins: the order still waits for payment. A tab that was paying it, or
 knew its unpaid order, gives `ShowOrder` with the token, then `ForgetCart`. Any other tab forgets
 the cart and says `order_placed` at `Place::Placed`: draw the text `placed.see` as a link to
 `Notice.order`, and open nothing. That notice stays until sign-out. A server that sends no `placed`
