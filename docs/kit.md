@@ -841,7 +841,8 @@ The overlay compares the asked locale with `store.locale` as written, so whoever
 | `Menu` | menu ID | what `text.menu_label_paths(urls)` gives for the url of every item in reading order: `items.<url>.label`, the second of one url `items.<url>~2.label`. Never build it by hand |
 | `Discount` | discount ID | `title` |
 | `ShippingRate` | `<zone ID>/<rate code>`, the same for each currency's row | `name`, `description` |
-| `Storefront` | storefront ID | `name` |
+| `Storefront` | storefront ID | `name`, `contact.hours`, `policies.<code>.title` (the storefront's links, else the store's) |
+| `Market` | market ID | `name` |
 
 What the shop itself says to a shopper is not a translation: it comes from the catalogues
 `src/text/en.blood`, `fr.blood` and `de.blood`. `text.say(locale, key) -> Option<str>` gives the

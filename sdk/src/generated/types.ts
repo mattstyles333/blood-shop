@@ -1632,7 +1632,9 @@ export interface AdminProduct {
   configurator: string | null;
   configurator_limits: JsonValue;
   requires_configuration: boolean;
+  /** Fewest working days before it can be sent; a week is 5. */
   lead_min_days: number | null;
+  /** Most working days before it can be sent. */
   lead_max_days: number | null;
   intake_required: boolean;
   rank: number;
@@ -1784,7 +1786,9 @@ export interface ProductInput {
   /** What this product narrows in its configurator. */
   configurator_limits?: JsonValue;
   requires_configuration?: boolean;
+  /** Fewest working days before it can be sent; a week is 5. */
   lead_min_days?: number | null;
+  /** Most working days before it can be sent. */
   lead_max_days?: number | null;
   /** The shopper sends their own item in; needs `content.intake_instructions` to be active. */
   intake_required?: boolean;
