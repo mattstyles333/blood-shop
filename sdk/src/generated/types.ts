@@ -5064,7 +5064,7 @@ export interface Destination {
   country: string;
   /** Region inside the country, as the tax table writes it. */
   region: string | null;
-  /** Postcode as typed; spaces and letter case are ignored when matching. */
+  /** Postcode as typed; matching compares `postcode_normal`. */
   postcode: string | null;
 }
 
