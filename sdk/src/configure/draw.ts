@@ -46,7 +46,8 @@ export function num(text: string): number {
 export function money(value: any, locale: string): string {
   if (!value) return "";
   if (value.display) return value.display;
-  const format = new Intl.NumberFormat(locale || undefined, { style: "currency", currency: value.currency });
+  // "$", as the amounts the server writes out have it, not "US$".
+  const format = new Intl.NumberFormat(locale || undefined, { style: "currency", currency: value.currency, currencyDisplay: "narrowSymbol" });
   return format.format(value.amount / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2));
 }
 
@@ -67,6 +68,8 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
   const readers = new Map<string, () => unknown>();
   const fillers = new Map<string, (value: any) => void>();
   const appliers: ((reply: any | null) => void)[] = [];
+  /** Run when problems are shown: a folded field at fault is opened. */
+  const checks: (() => void)[] = [];
   /** Choices the reply took away, as `step: option`. */
   let dropped: string[] = [];
   const shown = new Map<string, HTMLElement>();
@@ -84,7 +87,13 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
   let last = "";
   const moved = el("p", { class: "status bad moved", role: "status" });
   const summaries = new Map<string, () => [string, string][]>();
+  /** What one step's answer changes in another, before the server has said anything. */
+  const syncs: (() => void)[] = [];
+  const sync = () => {
+    for (const run of syncs) run();
+  };
   const touch = (path: string) => {
+    sync();
     last = path.split(".")[0]!;
     moved.textContent = "";
     used.add(path);
@@ -103,6 +112,11 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
   const choices = (step: any, box: HTMLElement) => {
     const many = step.kind === "multi_choice";
     const list = el("div", { class: "options" });
+    let open = !fold;
+    let answered = false;
+    let tapped = false;
+    list.addEventListener("pointerdown", () => (tapped = true));
+    list.addEventListener("keydown", () => (tapped = false));
     const inputs: [HTMLInputElement, any, HTMLElement][] = [];
     // A radio cannot be unticked, so one that need not be answered offers "none".
     const offered = many || step.required ? step.options : [{ id: "", label: say("none"), available: true }, ...step.options];
@@ -127,17 +141,28 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
       label.append(words);
       list.append(label);
       if ((option.default === true && option.available) || (!option.id && !step.options.some((o: any) => o.default === true))) input.checked = true;
-      input.addEventListener("change", () => touch(step.id));
+      input.addEventListener("change", () => {
+        // On a phone a step answered by a tap folds to its answer. Arrow keys must not fold it.
+        if (tapped && fold && !many && matchMedia("(max-width:560px)").matches) {
+          open = false;
+          answered = true;
+          fewer();
+          box.parentElement!.scrollIntoView({ block: "nearest" });
+        }
+        tapped = false;
+        touch(step.id);
+      });
       inputs.push([input, option, why]);
     }
     // What is recommended stands alone, a long list shows its first four, and an optional one is closed.
-    let open = !fold;
     const preselected = () => inputs.some(([i, o]) => i.checked && o.default === true);
     const more = el("button", { type: "button", class: "more" });
     const fewer = () => {
       const twins = new Set(inputs.filter(([i]) => !i.disabled).map(([, o]) => o.label));
-      const applies = inputs.filter(([i, o]) => !(i.disabled && twins.has(o.label)));
-      const keep = open ? applies.length : preselected() ? 0 : !step.required ? 0 : applies.length > 5 ? 4 : applies.length;
+      // Ruled out with nothing to say about why: gone. With a reason it stays, unless its namesake applies.
+      const applies = inputs.filter(([i, o]) => !(i.disabled && (!o.unavailable_message || twins.has(o.label))));
+      const done = answered || preselected();
+      const keep = open ? applies.length : done && applies.some(([i]) => i.checked) ? 0 : !step.required ? 0 : applies.length > 5 ? 4 : applies.length;
       let folded = 0;
       inputs.forEach((entry) => {
         const [input] = entry;
@@ -147,7 +172,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
         if (hide && at >= 0) folded++;
       });
       more.hidden = !folded;
-      more.textContent = say(preselected() ? "change" : "more", { n: folded });
+      more.textContent = say(done ? "change" : "more", { n: folded });
     };
     more.addEventListener("click", () => {
       open = true;
@@ -232,11 +257,12 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
   const form = (step: any, box: HTMLElement) => {
     const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
     const boxes = new Map<string, HTMLElement>();
-    const field = (f: any, label: string, full: string) => {
+    /** `into` takes the problem of a cell, which is too narrow for a sentence. */
+    const field = (f: any, label: string, full: string, into?: HTMLElement) => {
       const path = `${step.id}.${f.id}`;
       let input: HTMLInputElement | HTMLSelectElement;
-      const wrap = el("div");
-      const name = el("label", { class: "field" }, el("span", {}, label));
+      const wrap = el("div", into ? { class: "cell" } : {});
+      const name = el("label", { class: "field" }, el("span", into ? { class: "vh" } : {}, label));
       if (f.kind === "choice") {
         input = el("select", { "aria-label": full }, el("option", { value: "" }, "–"), ...f.options.map((o: any) => el("option", { value: o.id }, o.label)));
         name.append(input);
@@ -244,7 +270,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
         const number = f.kind === "number";
         input = el("input", { type: "text", "aria-label": full, autocomplete: "off", ...(number && { inputmode: "decimal" }) });
         if (!number) input.setAttribute("maxlength", String(f.max_length || 200));
-        const row = el("span", { class: "num" });
+        const row = el("span", { class: "num" }, input);
         // A phone's decimal keypad has no minus key.
         if (number && f.min !== null && Number(f.min) < 0) {
           const sign = el("button", { type: "button", class: "sign", tabindex: "-1", "aria-label": `${say("sign")}: ${full}` }, "±");
@@ -253,14 +279,15 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
             input.value = Number.isNaN(now) ? "-" : `${now < 0 ? "+" : "-"}${Math.abs(now).toFixed(2)}`;
             input.dispatchEvent(new Event("change"));
           });
-          row.append(sign);
+          if (into) row.append(sign);
+          else row.prepend(sign);
         }
-        row.append(input);
         name.append(row);
       }
       wrap.append(name);
-      if (f.help) wrap.append(el("p", { class: "help" }, f.help));
-      control(path, wrap, input);
+      if (f.help && !into) wrap.append(el("p", { class: "help" }, f.help));
+      control(path, into ?? wrap, input);
+      if (into) controls.get(path)!.error.dataset["label"] = full;
       input.addEventListener("change", () => {
         if (f.kind === "number") {
           const n = num(input.value);
@@ -276,28 +303,59 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
     const typed = el("div");
     const sided = step.fields.some((f: any) => f.side);
     const isPd = (f: any) => /^(right_|left_)?pd$/.test(f.id);
-    const isPrism = (f: any) => /^(right|left)_(prism|base)(_2)?$/.test(f.id);
-    const eyes: HTMLElement[] = [];
+    /** Few prescriptions have these: folded until one is filled in or wrong. */
+    const isRare = (f: any) => !!f.folded;
+    const key = (f: any) => String(f.id).replace(/^(right|left)_/, "");
+    /** The column is named by the eye's row already. */
+    const short = (f: any) => {
+      const text = f.label.replace(/^(right|left|droit|gauche|rechts|links)\s+/i, "");
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    };
+    const eyes: { side: "right" | "left"; groups: HTMLElement[]; cells: Map<string, HTMLElement> }[] = [];
+    const columns: string[] = [];
+    const heads = new Map<string, HTMLElement>();
+    const extra = el("details", { class: "extra" }, el("summary", {}, say("moreRx")));
+    const table = el("div", { class: "rx" });
     if (sided) {
+      const main = step.fields.filter((f: any) => f.side && !isPd(f) && !isRare(f));
+      for (const f of main) if (!columns.includes(key(f))) columns.push(key(f));
+      table.append(el("span"));
+      for (const column of columns) {
+        const head = el("span", { class: "head", "aria-hidden": "true" }, short(main.find((f: any) => key(f) === column)));
+        heads.set(column, head);
+        table.append(head);
+      }
       for (const side of ["right", "left"] as const) {
         const own = step.fields.filter((f: any) => f.side === side && !isPd(f));
         if (!own.length) continue;
         const title = say(side);
-        const row = el("div", { class: "row" });
-        row.style.setProperty("--cols", String(Math.min(own.filter((f: any) => !isPrism(f)).length || 1, 6)));
-        for (const f of own) {
-          // The column is named by the eye already.
-          const short = f.label.replace(/^\S+\s+/, "");
-          row.append(field(f, short.charAt(0).toUpperCase() + short.slice(1), `${title}: ${short}`));
+        const errors = el("div", { class: "errors" });
+        const line = el("div", { class: "eyeline", role: "group", "aria-label": title }, el("span", { class: "eyename", "aria-hidden": "true" }, say(side === "right" ? "r" : "l")));
+        const cells = new Map<string, HTMLElement>();
+        for (const column of columns) {
+          const f = own.find((x: any) => key(x) === column && !isRare(x));
+          const cell = f ? field(f, short(f), `${title}: ${short(f)}`, errors) : el("span");
+          cells.set(column, cell);
+          line.append(cell);
         }
-        const eye = el("div", { class: "eye", role: "group", "aria-label": title }, el("p", { class: "title", "aria-hidden": "true" }, title), row);
-        eyes.push(eye);
-        typed.append(eye);
+        line.append(errors);
+        table.append(line);
+        const groups = [line];
+        const rare = own.filter(isRare);
+        if (rare.length) {
+          const group = el("div", { class: "eye", role: "group", "aria-label": title }, el("p", { class: "title", "aria-hidden": "true" }, title), el("div", { class: "row" }, ...rare.map((f: any) => field(f, short(f), `${title}: ${short(f)}`))));
+          extra.append(group);
+          groups.push(group);
+        }
+        eyes.push({ side, groups, cells });
       }
+      typed.append(table);
     }
     const rest = step.fields.filter((f: any) => !(sided && f.side && !isPd(f)));
     const below = el("div", { class: "row eye" });
-    for (const f of rest) below.append(field(f, f.label, f.label));
+    const rareRest = el("div", { class: "row eye" });
+    for (const f of rest) (isRare(f) ? rareRest : below).append(field(f, f.label, f.label));
+    if (rareRest.childElementCount) extra.append(rareRest);
 
     const check = (label: string, on: (checked: boolean) => void) => {
       const input = el("input", { type: "checkbox" });
@@ -310,8 +368,33 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
 
     let onePd = true;
     const hasPd = ["pd", "right_pd", "left_pd"].every((id) => inputs.has(id));
+    /** Not asked for: by the one-or-two PD choice, or by a step about prism. */
     const off = new Set<string>();
+    let hidden = new Set<string>();
     const pds: HTMLInputElement[] = [];
+    let same: HTMLInputElement | undefined;
+    const layout = () => {
+      for (const [id, wrap] of boxes) wrap.hidden = hidden.has(`${step.id}.${id}`) || off.has(id);
+      let count = 0;
+      for (const column of columns) {
+        const gone = eyes.every((eye) => {
+          const cell = eye.cells.get(column)!;
+          return cell.hidden || !cell.firstChild;
+        });
+        heads.get(column)!.classList.toggle("gone", gone);
+        for (const eye of eyes) eye.cells.get(column)!.classList.toggle("gone", gone);
+        if (!gone) count++;
+      }
+      table.style.setProperty("--n", String(count || 1));
+      eyes.forEach((eye, i) => {
+        const mine = [...boxes].filter(([id]) => id.startsWith(`${eye.side}_`) && !/_pd$/.test(id));
+        const gone = (i === 1 && !!same?.checked) || mine.every(([, wrap]) => wrap.hidden);
+        for (const group of eye.groups) group.hidden = gone;
+      });
+      const inside = [...extra.querySelectorAll<HTMLInputElement>("input,select")].filter((i) => !i.closest("[hidden]"));
+      extra.hidden = !inside.length;
+      if (inside.some((i) => i.value || i.getAttribute("aria-invalid"))) extra.open = true;
+    };
     const setPd = (one: boolean) => {
       onePd = one;
       pds.forEach((p, i) => (p.checked = (i === 0) === one));
@@ -319,9 +402,9 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
         if (hide) off.add(id);
         else off.delete(id);
       }
+      layout();
     };
     const extras = el("div", { class: "checks" });
-    let same: HTMLInputElement | undefined;
     const mirror = () => {
       if (!same?.checked) return;
       for (const [id, input] of inputs) {
@@ -330,55 +413,42 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
       }
     };
     if (eyes.length === 2) {
-      const [input, label] = check(say("same"), (on) => {
-        eyes[1]!.hidden = on;
+      const [input, label] = check(say("same"), () => {
         mirror();
+        layout();
       });
       same = input;
       extras.append(label);
-      eyes[0]!.addEventListener("change", mirror);
-    }
-    const prisms = step.fields.filter(isPrism);
-    let prism: HTMLInputElement | undefined;
-    const setPrism = (on: boolean) => {
-      for (const f of prisms) {
-        if (on) off.delete(f.id);
-        else off.add(f.id);
-        boxes.get(f.id)!.hidden = !on;
-      }
-      if (prism) prism.checked = on;
-    };
-    if (prisms.length) {
-      const [input, label] = check(say("prism"), setPrism);
-      prism = input;
-      extras.append(label);
-      setPrism(false);
+      for (const group of eyes[0]!.groups) group.addEventListener("change", mirror);
     }
     typed.append(extras);
     if (hasPd) {
       const pick = el("div", { class: "checks", role: "radiogroup", "aria-label": "PD" });
-      for (const [i, key] of (["onePd", "twoPd"] as const).entries()) {
+      for (const [i, kind] of (["onePd", "twoPd"] as const).entries()) {
         const radio = el("input", { type: "radio", name: `${uid}-${step.id}-pd` });
         radio.addEventListener("change", () => {
           setPd(i === 0);
-          for (const id of ["pd", "right_pd", "left_pd"]) boxes.get(id)!.hidden = off.has(id);
           changed();
         });
         pds.push(radio);
-        pick.append(el("label", { class: "check" }, radio, say(key)));
+        pick.append(el("label", { class: "check" }, radio, say(kind)));
       }
       typed.append(pick);
       setPd(true);
-      for (const id of ["right_pd", "left_pd"]) boxes.get(id)!.hidden = true;
     }
-    typed.append(below);
+    typed.append(below, extra);
+
+    /** A step that already asks a thing is not asked again here: the server says which. */
+    const asks = (by: any) => by.options.includes(readers.get(by.step)?.());
+    const askedLater = step.later_asked_by;
+    const asked = step.fields.filter((f: any) => f.asked_by);
 
     // How the form is given: typed, as a photo, or after ordering.
     let how = "type";
     const from = step.read_from ? byId.get(step.read_from) : undefined;
     const ways: [string, string][] = [["type", say("type")]];
     if (from) ways.push(["file", say("upload")]);
-    if (step.may_defer) ways.push(["later", say("later")]);
+    if (step.may_defer && !askedLater) ways.push(["later", say("later")]);
     const upbox = el("div");
     if (from) {
       upbox.hidden = true;
@@ -388,15 +458,18 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
     }
     const radios: HTMLInputElement[] = [];
     let later: HTMLInputElement | undefined;
+    const waiting = el("p", { class: "note" }, say("later"));
+    waiting.hidden = true;
     const setHow = (way: string) => {
       how = way;
       for (const radio of radios) radio.checked = radio.value === way;
       if (later) later.checked = way === "later";
       typed.hidden = way !== "type";
       upbox.hidden = way !== "file";
+      waiting.hidden = !(way === "later" && askedLater);
     };
     // With no upload there is one thing to say, so it is one box to tick.
-    if (!from && step.may_defer) {
+    if (!from && step.may_defer && !askedLater) {
       const [input, label] = check(say("later"), (on) => setHow(on ? "later" : "type"));
       later = input;
       box.append(label);
@@ -414,8 +487,22 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
       box.append(pick);
       setHow("type");
     }
-    box.append(typed, upbox);
+    box.append(waiting, typed, upbox);
     control(step.id, box, typed);
+    syncs.push(() => {
+      if (askedLater && asks(askedLater) !== (how === "later")) setHow(how === "later" ? "type" : "later");
+      let opened = false;
+      for (const f of asked) {
+        if (asks(f.asked_by)) {
+          off.delete(f.id);
+          opened = true;
+        } else off.add(f.id);
+      }
+      layout();
+      if (opened) extra.open = true;
+    });
+    checks.push(layout);
+    layout();
 
     readers.set(step.id, () => {
       if (how === "later") return { defer: true };
@@ -438,36 +525,33 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
       if (how === "file") return [];
       const given = readers.get(step.id)!() as Answers | undefined;
       if (!given) return [];
-      const line = (fields: any[], strip: boolean) =>
+      const line = (fields: any[], name: (f: any) => string) =>
         fields
           .filter((f) => given[f.id] !== undefined)
           .map((f) => {
             const value = f.kind === "choice" ? (f.options.find((o: any) => o.id === given[f.id])?.label ?? given[f.id]) : inputs.get(f.id)!.value.trim();
-            return `${strip ? f.label.replace(/^\S+\s+/, "") : f.label} ${value}`;
+            return `${name(f)} ${value}`.trim();
           })
           .join(", ");
-      const own = (side: string) => step.fields.filter((f: any) => f.side === side);
-      const rows: [string, string][] = sided ? [[say("right"), line(own("right"), true)], [say("left"), line(own("left"), true)]] : [];
-      rows.push([step.label, line(step.fields.filter((f: any) => !sided || !f.side), false)]);
+      const own = (side: string) => step.fields.filter((f: any) => f.side === side && !isPd(f));
+      const rows: [string, string][] = sided ? [[say("right"), line(own("right"), short)], [say("left"), line(own("left"), short)]] : [];
+      const pdFields = step.fields.filter(isPd);
+      rows.push(["PD", line(pdFields, (f) => (f.id === "pd" ? "" : say(f.id === "right_pd" ? "r" : "l")))]);
+      rows.push([step.label, line(step.fields.filter((f: any) => !isPd(f) && (!sided || !f.side)), (f) => f.label)]);
       return rows.filter(([, text]) => text);
     });
     fillers.set(step.id, (value) => {
       if (value?.defer) return setHow("later");
       setHow("type");
-      if (same) {
-        same.checked = false;
-        if (eyes[1]) eyes[1].hidden = false;
-      }
+      if (same) same.checked = false;
+      extra.open = false;
       for (const [id, input] of inputs) input.value = value?.[id] === undefined ? "" : String(value[id]);
-      if (hasPd) {
-        setPd(value?.right_pd === undefined);
-        for (const id of ["pd", "right_pd", "left_pd"]) boxes.get(id)!.hidden = off.has(id);
-      }
-      if (prisms.length) setPrism(prisms.some((f: any) => value?.[f.id]));
+      if (hasPd) setPd(value?.right_pd === undefined);
+      layout();
     });
     appliers.push((reply) => {
-      const hidden = new Set<string>(reply?.hidden_fields ?? []);
-      for (const [id, wrap] of boxes) wrap.hidden = hidden.has(`${step.id}.${id}`) || off.has(id);
+      hidden = new Set<string>(reply?.hidden_fields ?? []);
+      layout();
     });
   };
 
@@ -511,6 +595,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
     },
     fill(answers) {
       for (const [step, fill] of fillers) if (answers[step] !== undefined) fill(answers[step]);
+      sync();
       // A kept upload is shown as the way the form was given.
       for (const step of steps) {
         if (step.read_from && answers[step.read_from] && answers[step.id] === undefined) {
@@ -526,6 +611,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
         if (section && !stands.has(step.id)) section.hidden = !step.available || (visible ? !visible.has(step.id) : step.when !== null);
       }
       for (const apply of appliers) apply(reply);
+      sync();
       return dropped;
     },
     summary() {
@@ -537,6 +623,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
     clear(ids) {
       for (const id of ids) fillers.get(id)?.(undefined);
       used.clear();
+      sync();
     },
     note(text) {
       moved.textContent = text;
@@ -557,6 +644,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
         const target = c.input.matches("input,select,textarea") ? c.input : null;
         if (message) target?.setAttribute("aria-invalid", "true");
         else target?.removeAttribute("aria-invalid");
+        if (message) c.input.closest("details")?.setAttribute("open", "");
         if (message && !first) {
           // The first control at fault that can be seen: in a form, its first empty field.
           const all = target ? [target] : [...c.input.querySelectorAll<HTMLElement>("input,select,textarea")];
@@ -564,6 +652,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
           first = open.find((x) => x.matches("input[type=text],textarea") && !(x as HTMLInputElement).value) ?? open[0] ?? c.box.querySelector<HTMLElement>("input:not(:disabled)");
         }
       }
+      for (const run of checks) run();
       return first;
     },
     touched: (field) => used.has(field.replace(/^answers\./, "")),

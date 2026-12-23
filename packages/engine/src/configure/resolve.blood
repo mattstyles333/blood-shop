@@ -92,6 +92,11 @@ pub struct ResolvedField {
     pub side: Option<Side>,
     /// True when conditions read a blank as 0; else a blank is unknown to them.
     pub blank_zero: bool,
+    /// Few answers have it: keep it out of the way until it holds a value or an error.
+    pub folded: bool = false,
+    /// Set when a choice step asks this already: ask it only while that step says so.
+    @std.Json(omit_empty: true)
+    pub asked_by: Option<AskedBy> = .None,
 }
 
 /// A check across answers, for the browser to run as the server will.
@@ -173,6 +178,10 @@ pub struct ResolvedStep {
     pub lead_days: Option<engine.LeadRange>,
     /// Combined range of an `optical_rx` form, a blank CYL counting as 0; `null` when unchecked.
     pub sph_cyl: Option<ResolvedRange>,
+    /// A form whose "send it after ordering" a choice step offers: that step, which the form
+    /// follows instead of offering it again.
+    @std.Json(omit_empty: true)
+    pub later_asked_by: Option<AskedBy> = .None,
 }
 
 /// One combination of a price table.
@@ -336,7 +345,7 @@ priv fn option_of(
     }
 }
 
-priv fn field_of(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> ResolvedField {
+priv fn field_of(steps: Vec<Step>, step: Step, field: Field, limits: engine.ConfiguratorLimits) -> ResolvedField {
     let (min, max) = bounds(field, step.id, limits)
     // The preset takes axis 0 as 180, so a page must let it be typed.
     let zero_axis: bool = step.optical && (field.id == "right_axis" || field.id == "left_axis")
@@ -368,17 +377,19 @@ priv fn field_of(step: Step, field: Field, limits: engine.ConfiguratorLimits) ->
         max_length: field.max_length,
         side: field.side,
         blank_zero: field.blank_zero && !field_required(step, field, limits),
+        folded: folded(field) && !field_required(step, field, limits),
+        asked_by: prism_asked_by(steps, field),
     }
 }
 
 priv fn step_of(
-    sided: bool,
+    steps: Vec<Step>, sided: bool,
     step: Step, limits: engine.ConfiguratorLimits, facts: engine.ProductFacts, prices: engine.PriceMap,
 ) -> ResolvedStep {
     let options: Vec<ResolvedOption> = []
     for o in step.options { options.push(option_of(step, o, limits, facts, prices)) }
     let fields: Vec<ResolvedField> = []
-    for field in step.fields { fields.push(field_of(step, field, limits)) }
+    for field in step.fields { fields.push(field_of(steps, step, field, limits)) }
     let rules: Vec<ResolvedRule> = []
     if pd_required(step, limits) {
         if step.pd_needed is .Some(r) {
@@ -429,6 +440,7 @@ priv fn step_of(
         max: step.max,
         max_length: step.max_length,
         fields: fields,
+        later_asked_by: later_asked_by(steps, step),
         rules: rules,
         accept: accept,
         max_bytes: .None,
@@ -536,7 +548,7 @@ pub fn resolve(
     let listed: Vec<str> = []
     prices.keys.for_each { k, _ => listed.push(k.clone()) }
     let steps: Vec<ResolvedStep> = []
-    for step in doc.steps { steps.push(step_of(doc.sides.is_some(), step, limits, facts, prices)) }
+    for step in doc.steps { steps.push(step_of(doc.steps.clone(), doc.sides.is_some(), step, limits, facts, prices)) }
     let tables: Vec<ResolvedTable> = []
     for t in doc.tables {
         let rows: Vec<ResolvedRow> = rows_of(doc, t, limits, facts, prices, listed)

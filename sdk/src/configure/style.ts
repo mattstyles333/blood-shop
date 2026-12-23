@@ -41,6 +41,21 @@ textarea{min-height:88px}
 @container (min-width:640px){.row{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}}
 /* A sentence does not fit in a narrow cell: the field at fault takes the row. */
 .row>.field:has(.error:not(:empty)){grid-column:1/-1}
+/* The prescription as one table: headings once, a row for each eye, at any width. */
+.rx{display:grid;grid-template-columns:auto repeat(var(--n,4),minmax(0,1fr));gap:4px 6px;align-items:start;margin-top:8px}
+.rx .head{font-size:.875em;font-weight:600;align-self:end}
+.eyeline{display:contents}
+.eyename{font-size:.875em;font-weight:600;line-height:48px}
+.rx .cell[hidden]{display:block!important;visibility:hidden}
+.rx .gone{display:none!important}
+.rx .num{display:block}
+.rx .sign{width:100%;min-height:32px;margin-top:4px}
+.rx input[type=text],.rx select{padding-inline:2px}
+.errors{grid-column:1/-1}
+.errors:not(:has(.error:not(:empty))){display:none}
+.errors .error:not(:empty)::before{content:attr(data-label) ". "}
+.extra{margin-top:12px}
+.extra summary{cursor:pointer;min-height:44px;line-height:44px;font-weight:600}
 .num{display:flex;gap:4px}
 .num input{font-variant-numeric:tabular-nums;min-width:0;padding-inline:4px}
 .check{display:flex;gap:12px;align-items:center;min-height:44px;cursor:pointer}

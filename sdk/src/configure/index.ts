@@ -63,6 +63,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     private steps: any[] = [];
     private variants: any[] | undefined;
     private variantsOf = "";
+    private productTitle = "";
     /** What the drawn form is about: its entries are carried only to a redraw of the same. */
     private about = "";
     private loads = 0;
@@ -184,6 +185,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
         this.variants && this.variantsOf === product ? null : this.get(`/v1/products/${encodeURIComponent(product)}${query({ market: chosen, locale })}`),
       ]);
       if (info) {
+        this.productTitle = info.title;
         this.variants = info.variants;
         this.variantsOf = product;
       }
@@ -298,7 +300,8 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       const reply = this.reply;
       const parts = this.parts;
       if (!reply || !parts) return;
-      const problems = reply.problems.filter((p: any) => this.tried || (p.code !== "required" && this.drawn!.touched(p.field ?? "")));
+      // That staff will confirm it is said at the price: it is no fault of the shopper's.
+      const problems = reply.problems.filter((p: any) => p.code !== "needs_confirmation").filter((p: any) => this.tried || (p.code !== "required" && this.drawn!.touched(p.field ?? "")));
       this.drawn!.errors(problems);
       // A choice made elsewhere that no longer fits is said where the shopper is.
       const far = problems.find((p: any) => p.code === "not_available" && !(p.field ?? "").startsWith(`answers.${this.drawn!.at()}`));
@@ -308,18 +311,30 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       }
       this.review();
       parts.total.classList.remove("stale");
-      parts.lines.replaceChildren(
-        ...reply.price_lines.filter((l: any) => l.included || l.amount).map((l: any) => el("li", {}, el("span", {}, l.label), el("span", { class: "price" }, l.included ? say("included") : l.amount ? money(l.amount, locale) : ""))),
-      );
       const note =
-        reply.status === "on_request" ? say("onRequest") : reply.status === "sign_in" ? say("signIn") : reply.status === "unavailable" ? say("unavailable") : reply.status === "needs_confirmation" ? say("confirm") : "";
+        reply.status === "on_request" ? say("onRequest") : reply.status === "sign_in" ? say("signIn") : reply.status === "unavailable" ? say("unavailable") : reply.status === "needs_confirmation" ? say(reply.line_total ? "confirm" : "confirmPrice") : "";
       // A price is shown once it is one that can be bought: every choice it needs is made.
       const choice = new Set(this.steps.filter((s) => s.kind === "choice" || s.kind === "multi_choice").map((s) => `answers.${s.id}`));
       const open = reply.problems.some((p: any) => p.code === "required" && choice.has(p.field));
-      if (open) parts.lines.replaceChildren();
+      parts.lines.replaceChildren(...(open ? [] : this.rows(reply)).map(([label, text]) => el("li", {}, el("span", {}, label), el("span", { class: "price" }, text))));
       parts.total.replaceChildren(el("span", {}, say("total")), el("span", { class: "price" }, (!open && money(reply.line_total, locale)) || "–"));
       const lead = reply.lead_days;
       parts.lead.textContent = open ? say("pick") : [lead ? say(lead.min === lead.max ? "leadOne" : "lead", { min: lead.min, max: lead.max }) : "", note].filter(Boolean).join(". ");
+    }
+
+    /** What the total is made of. The product itself is what the choices do not account for. */
+    private rows(reply: any): [string, string][] {
+      const quantity = this.quantity();
+      const sides = Object.values(this.answers()).some((a) => a === "right" || a === "left") ? 1 : 2;
+      const times = (l: any) => (l.charge === "line" ? 1 : quantity * (l.charge === "side" ? sides : 1));
+      const lines = reply.price_lines.filter((l: any) => l.included || l.amount);
+      const rows: [string, string][] = lines.map((l: any) => [l.label, l.included ? say("included") : money({ ...l.amount, amount: l.amount.amount * times(l), display: undefined }, locale)]);
+      const total = reply.line_total;
+      if (total && lines.length === reply.price_lines.length) {
+        const rest = total.amount - lines.reduce((sum: number, l: any) => sum + (l.included ? 0 : l.amount.amount * times(l)), 0);
+        if (rest > 0) rows.unshift([this.productTitle || this.target?.title || "", money({ amount: rest, currency: total.currency }, locale)]);
+      }
+      return rows;
     }
 
     private emit(name: string, detail: unknown) {
@@ -406,8 +421,9 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       if (!checked) return;
       if (!checked.complete || !checked.valid || checked.status === "unavailable" || checked.status === "sign_in") {
         this.show();
-        const first = this.drawn!.errors(checked.problems);
-        const n = new Set(checked.problems.map((p: any) => p.field)).size;
+        const faults = checked.problems.filter((p: any) => p.code !== "needs_confirmation");
+        const first = this.drawn!.errors(faults);
+        const n = new Set(faults.map((p: any) => p.field)).size;
         this.tell(n ? say(n === 1 ? "fixOne" : "fix", { n }) : say(checked.status === "sign_in" ? "signIn" : "unavailable"), "bad");
         this.go(first);
         return;
