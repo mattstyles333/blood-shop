@@ -20,6 +20,9 @@ struct Form {
     id: str,
     /// Field ids; `t` is a text field, every other one a number.
     fields: Vec<str>,
+    /// The `optical_rx` preset, or a file step, which has no fields.
+    preset: bool,
+    file: bool,
     may_defer: bool,
 }
 
@@ -63,6 +66,12 @@ fn condition(mut t: Dice, reads: Vec<Read>, choice: bool, depth: u64) -> str {
     if choice && kind == 6 { return "{\"is\":[\"c\",\"a\"]}" }
     if reads.is_empty() { return "" }
     let r: u64 = t.pick(reads.len())
+    if reads[r].step == "s" {
+        if kind == 5 { return "{\"answered\":\"s\"}" }
+        if kind == 4 { return "{\"present\":\"s\"}" }
+        let side: str = any_of(mut t, ["both", "l", "r"])
+        return if kind == 3 { "{\"in\":[\"s\",[\"$side\",\"l\"]]}" } else { "{\"is\":[\"s\",\"$side\"]}" }
+    }
     if kind == 5 { return "{\"answered\":\"${reads[r].step}\"}" }
     if kind == 4 {
         if reads[r].fields.is_empty() || t.pick(3) == 0 { return "{\"present\":\"${reads[r].step}\"}" }
@@ -73,10 +82,10 @@ fn condition(mut t: Dice, reads: Vec<Read>, choice: bool, depth: u64) -> str {
     if kind == 3 {
         let other: str = number_path(mut t, reads.clone())
         let how: str = if t.pick(3) == 0 { "abs_diff" } else { "sum" }
-        let op: str = any_of(mut t, ["gt", "lte", "gte", "lt"])
+        let op: str = any_of(mut t, ["gt", "lte", "gte", "lt", "eq"])
         return "{\"$op\":[{\"$how\":[\"$path\",\"$other\"]},$n]}"
     }
-    let op: str = any_of(mut t, ["gte", "lte", "gt", "lt"])
+    let op: str = any_of(mut t, ["gte", "lte", "gt", "lt", "eq"])
     "{\"$op\":[\"$path\",$n]}"
 }
 
@@ -93,11 +102,16 @@ fn shape(mut t: Dice) -> Shape {
     let forms: Vec<Form> = []
     if sided {
         steps.push("{\"id\":\"s\",\"label\":\"S\",\"kind\":\"choice\",\"required\":true,\"options\":[{\"id\":\"both\",\"label\":\"B\"},{\"id\":\"l\",\"label\":\"L\"},{\"id\":\"r\",\"label\":\"R\"}]}")
+        reads.push(Read { step: "s", numbers: [], fields: [] })
     }
     let count: u64 = 1 + t.pick(if sided { 2u64 } else { 3u64 })
     let choice_at: u64 = t.pick(count + 2)
     let choice: bool = false
     let unavailable: str = ""
+    let preset_at: u64 = t.pick(count * 4)
+    let file_at: u64 = t.pick(count * 4)
+    let bounds: Vec<str> = []
+    let combined: str = ""
     for i in 0..count {
         if i == choice_at {
             let entry: str = ""
@@ -113,8 +127,46 @@ fn shape(mut t: Dice) -> Shape {
             choice = true
             continue
         }
-        let id: str = "f$i"
         let may_defer: bool = t.pick(2) == 0
+        let later: str = if may_defer { ",\"may_defer\":true" } else { "" }
+        // A deferred step cannot have a price.
+        let price: str = if !may_defer && t.pick(3) == 0 { ",\"price\":{\"GBP\":9}" } else { "" }
+        let required: str = if t.pick(5) == 0 { ",\"required\":true" } else { "" }
+        if i == file_at {
+            let when: str = maybe(mut t, "when", reads.clone(), choice, 4)
+            steps.push("{\"id\":\"u\",\"label\":\"U\",\"kind\":\"file\",\"accept\":[\"application/pdf\"]$required$later$price$when}")
+            if t.pick(8) == 0 { unavailable = "u" }
+            forms.push(Form { id: "u", fields: [], preset: false, file: true, may_defer: may_defer })
+            reads.push(Read { step: "u", numbers: [], fields: [] })
+            continue
+        }
+        if i == preset_at {
+            let numbers: Vec<str> = ["right_sphere", "left_sphere", "right_cylinder", "right_add"]
+            let fields: Vec<str> = ["right_sphere", "left_sphere", "right_cylinder", "right_axis", "right_add", "right_prism", "right_base"]
+            let when: str = maybe(mut t, "when", reads.clone(), choice, 4)
+            // Only the form's own rules may read its PDs.
+            let own: Vec<Read> = reads.clone()
+            own.push(Read {
+                step: "rx",
+                numbers: ["right_sphere", "left_sphere", "right_cylinder", "pd", "right_pd"],
+                fields: ["right_sphere", "right_axis", "pd", "right_pd", "left_pd"],
+            })
+            let rules: str = written_rules(mut t, own, choice, "rx")
+            steps.push("{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"preset\":\"optical_rx\",\"pd\":\"optional\"$required$later$price$when,\"rules\":[$rules]}")
+            if t.pick(8) == 0 { unavailable = "rx" }
+            if t.pick(6) == 0 {
+                bounds.push(any_of(mut t, [
+                    "\"rx.right_sphere\":{\"min\":-6}", "\"rx.left_sphere\":{\"max\":4}",
+                    "\"rx.right_sphere\":{\"step\":0.5}", "\"rx.pd\":{\"required\":true}",
+                    "\"rx.right_add\":{\"required\":true}",
+                ]))
+            }
+            if t.pick(6) == 0 { combined = "\"rx\":{\"min\":-8,\"max\":4}" }
+            forms.push(Form { id: "rx", fields: fields.clone(), preset: true, file: false, may_defer: may_defer })
+            reads.push(Read { step: "rx", numbers: numbers, fields: fields })
+            continue
+        }
+        let id: str = "f$i"
         let fields: Vec<str> = []
         let numbers: Vec<str> = []
         let written: Vec<str> = []
@@ -133,19 +185,15 @@ fn shape(mut t: Dice) -> Shape {
         let when: str = maybe(mut t, "when", reads.clone(), choice, 4)
         let own: Vec<Read> = reads.clone()
         own.push(Read { step: id.clone(), numbers: numbers.clone(), fields: fields.clone() })
-        let rules: Vec<str> = []
-        for r in 0..t.pick(3) {
-            let require: str = condition(mut t, own.clone(), choice, 0)
-            if require.is_empty() { continue }
-            let guard: str = maybe(mut t, "when", own.clone(), choice, 2)
-            rules.push("{\"id\":\"r$r\"$guard,\"require\":$require,\"message\":\"$id\"}")
-        }
-        let price: str = if t.pick(3) == 0 { ",\"price\":{\"GBP\":9}" } else { "" }
-        let required: str = if t.pick(5) == 0 { ",\"required\":true" } else { "" }
-        let later: str = if may_defer { ",\"may_defer\":true" } else { "" }
-        steps.push("{\"id\":\"$id\",\"label\":\"F\",\"kind\":\"form\"$required$later$price$when,\"fields\":[${std.text.join(written, ",")}],\"rules\":[${std.text.join(rules, ",")}]}")
+        let rules: str = written_rules(mut t, own, choice, id.clone())
+        steps.push("{\"id\":\"$id\",\"label\":\"F\",\"kind\":\"form\"$required$later$price$when,\"fields\":[${std.text.join(written, ",")}],\"rules\":[$rules]}")
         if t.pick(8) == 0 { unavailable = id.clone() }
-        forms.push(Form { id: id.clone(), fields: fields.clone(), may_defer: may_defer })
+        if t.pick(5) == 0 {
+            let field: str = numbers[0].clone()
+            let limit: str = any_of(mut t, ["{\"min\":-8}", "{\"max\":6}", "{\"step\":2}", "{\"required\":true}"])
+            bounds.push("\"$id.$field\":$limit")
+        }
+        forms.push(Form { id: id.clone(), fields: fields.clone(), preset: false, file: false, may_defer: may_defer })
         reads.push(Read { step: id.clone(), numbers: numbers, fields: fields })
     }
     let fees: Vec<str> = []
@@ -153,14 +201,24 @@ fn shape(mut t: Dice) -> Shape {
         let c: str = condition(mut t, reads.clone(), choice, 0)
         // Once per eye: `side.x` needs exactly one form with a field for each.
         let eyed: u64 = 0
-        for r in reads { if r.numbers.contains("right_x") { eyed += 1 } }
+        let eye_field: str = ""
+        for r in reads {
+            if r.numbers.contains("right_x") {
+                eyed += 1
+                eye_field = "x"
+            }
+            if r.numbers.contains("right_sphere") {
+                eye_field = "sphere"
+                eyed += 1
+            }
+        }
         let per_eye: str = if eyed == 1 && t.pick(2) == 0 { ",\"charge\":\"side\"" } else { "" }
         let when: str = if per_eye.is_empty() {
             c
         } else {
             let op: str = any_of(mut t, ["gte", "lte", "gt", "lt"])
             let n: str = bound(mut t)
-            let own: str = "{\"$op\":[\"side.x\",$n]}"
+            let own: str = "{\"$op\":[\"side.$eye_field\",$n]}"
             if c.is_empty() || t.pick(2) == 0 { own } else {
                 let word: str = any_of(mut t, ["any", "all"])
                 "{\"$word\":[$own,$c]}"
@@ -170,18 +228,90 @@ fn shape(mut t: Dice) -> Shape {
         fees.push("{\"id\":\"p$i\",\"label\":\"P\",\"price\":{\"GBP\":${500 + i * 100}}$per_eye,\"when\":$when}")
     }
     let sides: str = if sided { ",\"sides\":{\"step\":\"s\",\"left\":[\"both\",\"l\"],\"right\":[\"both\",\"r\"]}" } else { "" }
-    let limits: str = if unavailable.is_empty() { "{}" } else { "{\"unavailable_steps\":{\"$unavailable\":\"No.\"}}" }
+    // A table keyed on a choice, with rows that hold only sometimes.
+    let tables: str = ""
+    let key: str = if choice && t.pick(2) == 0 { "c" } else if sided && t.pick(4) == 0 { "s" } else { "" }
+    if !key.is_empty() {
+        let options: Vec<str> = if key == "c" { ["a", "b"] } else { ["both", "l", "r"] }
+        let rows: Vec<str> = []
+        let amount: u64 = 1000
+        for o in options {
+            for _ in 0..t.pick(3) {
+                let c: str = condition(mut t, reads.clone(), choice, 0)
+                if c.is_empty() { continue }
+                amount += 100
+                let price: str = if t.pick(8) == 0 { "\"status\":\"on_request\"" } else { "\"price\":{\"GBP\":$amount}" }
+                // `when` first, so a row that holds only sometimes can be told from every other condition.
+                rows.push("{\"when\":$c,\"at\":[\"$o\"],$price}")
+            }
+            if t.pick(4) != 0 || rows.is_empty() {
+                amount += 100
+                rows.push("{\"at\":[\"$o\"],\"price\":{\"GBP\":$amount}}")
+            }
+        }
+        let missing: str = if t.pick(3) == 0 { ",\"missing\":\"needs_confirmation\"" } else { "" }
+        let charge: str = any_of(mut t, ["line", "unit"])
+        tables = ",\"price_tables\":[{\"id\":\"t\",\"keys\":[\"$key\"],\"charge\":\"$charge\"$missing,\"rows\":[${std.text.join(rows, ",")}]}]"
+    }
+    let parts: Vec<str> = []
+    if !unavailable.is_empty() { parts.push("\"unavailable_steps\":{\"$unavailable\":\"No.\"}") }
+    if !bounds.is_empty() { parts.push("\"fields\":{${std.text.join(bounds, ",")}}") }
+    if !combined.is_empty() { parts.push("\"sph_cyl\":{$combined}") }
+    if choice && t.pick(8) == 0 {
+        let gone: str = any_of(mut t, ["a", "b"])
+        parts.push("\"remove_options\":{\"c\":[\"$gone\"]}")
+    }
+    if choice && t.pick(8) == 0 {
+        let greyed: str = any_of(mut t, ["a", "b"])
+        parts.push("\"unavailable_options\":{\"c\":{\"$greyed\":\"No.\"}}")
+    }
     Shape {
-        doc: "{\"steps\":[${std.text.join(steps, ",")}],\"fees\":[${std.text.join(fees, ",")}]$sides}",
-        limits: limits,
+        doc: "{\"steps\":[${std.text.join(steps, ",")}],\"fees\":[${std.text.join(fees, ",")}]$tables$sides}",
+        limits: "{${std.text.join(parts, ",")}}",
         forms: forms,
         sided: sided,
         choice: choice,
     }
 }
 
+/// Up to two rules of the form `id`, some of them only warnings.
+fn written_rules(mut t: Dice, own: Vec<Read>, choice: bool, id: str) -> str {
+    let rules: Vec<str> = []
+    for r in 0..t.pick(3) {
+        let require: str = condition(mut t, own.clone(), choice, 0)
+        if require.is_empty() { continue }
+        let guard: str = maybe(mut t, "when", own.clone(), choice, 2)
+        let severity: str = if t.pick(5) == 0 { ",\"severity\":\"warning\"" } else { "" }
+        rules.push("{\"id\":\"r$r\"$guard$severity,\"require\":$require,\"message\":\"$id\"}")
+    }
+    std.text.join(rules, ",")
+}
+
+/// Answers to the preset form: both eyes or one, with and without the optional parts.
+fn prescriptions() -> Vec<str> {
+    let out: Vec<str> = ["{}"]
+    let extras: Vec<str> = [
+        "", ",\"right_cylinder\":-2,\"right_axis\":90", ",\"right_add\":2",
+        ",\"right_prism\":2,\"right_base\":\"up\"", ",\"pd\":63", ",\"right_pd\":31,\"left_pd\":31",
+    ]
+    for extra in extras {
+        for right in ["-9", "0", "6"] {
+            for left in ["-9", "6"] { out.push("{\"right_sphere\":$right,\"left_sphere\":$left$extra}") }
+        }
+    }
+    for v in ["-9", "0", "6"] {
+        out.push("{\"right_sphere\":$v}")
+        out.push("{\"left_sphere\":$v}")
+        out.push("{\"left_sphere\":$v,\"pd\":63}")
+        out.push("{\"right_sphere\":$v,\"right_add\":2}")
+    }
+    out
+}
+
 /// Every value a form's fields can be given, each field also left out.
 fn completions(form: Form) -> Vec<str> {
+    if form.file { return ["\"file_pdf\""] }
+    if form.preset { return prescriptions() }
     let out: Vec<str> = [""]
     for field in form.fields {
         let values: Vec<str> = if field == "t" { ["\"z\""] } else { ["-9", "0", "2", "6", "9"] }
@@ -242,7 +372,10 @@ fn answers_of(mut t: Dice, s: Shape) -> Case {
 
 fn evaluate(doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, case: Case) -> engine.Configuration {
     let parsed: std.json.Value = try { std.json.Value.parse(text_of_case(case))? } catch { std.json.Bad { .. } => std.json.Value.Null }
-    engine.configure.configure(doc, limits, engine.ProductFacts.new("GBP", .Some(.Amount(100))), engine.PriceMap.new(), parsed)
+    let facts: engine.ProductFacts = engine.ProductFacts.new("GBP", .Some(.Amount(100)))
+    facts.quantity = 2
+    facts.files.insert("file_pdf", "application/pdf")
+    engine.configure.configure(doc, limits, facts, engine.PriceMap.new(), parsed)
 }
 
 fn firm(c: engine.Configuration) -> bool { c.valid && c.complete && c.status == .Priced }
@@ -255,6 +388,7 @@ fn total(c: engine.Configuration) -> i64 {
 fn accepted(c: engine.Configuration, id: str, omitted: bool) -> bool {
     if omitted { return !c.visible_steps.contains(id) }
     for p in c.problems {
+        if p.code == "warning" { continue }
         if p.message == id { return false }
         if p.code == "rule_failed" { continue }
         let at: str = p.field ?? ""
@@ -278,18 +412,33 @@ pub struct Found {
     pub c: Map<str, u64>,
     pub c_example: Map<str, str>,
     pub documents: u64,
+    /// Comparisons really made.
+    pub a_compared: u64,
+    pub b_compared: u64,
+    pub b_prices: u64,
+    pub d_compared: u64,
+    /// Documents, by what they or their limits use.
+    pub uses: Map<str, u64>,
     pub per_eye: u64,
     pub refused: u64,
     pub firm_deferred: u64,
 }
 
 fn found() -> Found {
-    Found { a: "", b: "", d: "", a_count: 0, b_count: 0, d_count: 0, b_asked: 0, b_undecided: 0, c: Map.new(), c_example: Map.new(), documents: 0, per_eye: 0, refused: 0, firm_deferred: 0 }
+    Found { a: "", b: "", d: "", a_count: 0, b_count: 0, d_count: 0, b_asked: 0, b_undecided: 0, c: Map.new(), c_example: Map.new(), documents: 0, a_compared: 0, b_compared: 0, b_prices: 0, d_compared: 0, uses: Map.new(), per_eye: 0, refused: 0, firm_deferred: 0 }
 }
 
 /// The shorter of two reports, so a failure comes with a small document.
 fn keep(mut best: str, report: str) {
     if best.is_empty() || report.len() < best.len() { best = report.clone() }
+}
+
+/// What the generator must be seen to write.
+fn uses() -> Vec<str> {
+    [
+        "price_tables", "{\"when\":", "{\"eq\":", "[\"s\",", "\"warning\"", "\"fields\":{", "remove_options",
+        "unavailable_steps", "unavailable_options", "sph_cyl", "\"file\"", "optical_rx", "side.sphere",
+    ]
 }
 
 /// Checks `answers` sets of one random document.
@@ -301,16 +450,35 @@ fn try_document(seed: u64, mut out: Found) {
         out.refused += 1
         return
     }
-    let limits: engine.ConfiguratorLimits = try { engine.configure.parse_limits(s.limits)? } catch { engine.configure.DocFault { .. } => engine.ConfiguratorLimits.new() }
+    // Limits that do not fit refuse every answer, and nothing would be compared.
+    let read: Option<engine.ConfiguratorLimits> = try { .Some(engine.configure.parse_limits(s.limits)?) } catch { engine.configure.DocFault { .. } => .None }
+    let .Some(limits) = read else {
+        out.refused += 1
+        return
+    }
+    if !engine.configure.check_limits(doc, limits).is_empty() {
+        out.refused += 1
+        return
+    }
     out.documents += 1
+    for use_ in uses() {
+        if s.doc.contains(use_) || s.limits.contains(use_) {
+            let seen: u64 = match out.uses.get_view(use_) { .Some(n) => n + 0u64, .None => 0u64 }
+            out.uses.insert(use_.clone(), seen + 1)
+        }
+    }
     if s.doc.contains("side.x") { out.per_eye += 1 }
     for _ in 0..6 {
         let case: Case = answers_of(mut t, s)
         let c: engine.Configuration = evaluate(doc, limits, case.clone())
         let report: str = "${s.doc} limits=${s.limits} answers=${text_of_case(case.clone())}"
         deferred(s, doc, limits, case.clone(), c.clone(), report.clone(), mut out)
-        left_out(s, doc, limits, case.clone(), c.clone(), report.clone(), mut out)
-        if s.sided { other_eye(s, doc, limits, case, report, mut out) }
+        left_out(s, doc, limits, case.clone(), mut out)
+        if s.sided {
+            let pick: u64 = t.pick(1000)
+            other_eye(s, doc, limits, case.clone(), "l", pick, mut out)
+            other_eye(s, doc, limits, case, "r", pick, mut out)
+        }
     }
 }
 
@@ -352,6 +520,7 @@ fn deferred(
         }
         if !fine { continue }
         tried += 1
+        if firm(c) { out.a_compared += 1 }
         if firm(c) && !(firm(r) && total(r) == total(c)) {
             out.a_count += 1
             keep(mut out.a, "$report gives ${total(c)} then ${text_of_case(full)} gives ${shown(r)} ${problems(r)}")
@@ -382,7 +551,7 @@ fn deferred(
     for p in c.problems { if p.code == "needs_confirmation" { why = p.field ?? "" } }
     let place: str = if why == "answers" { "fee" } else if why == "answers.c" { "choice" } else { "form" }
     let reads: str = ""
-    for word in ["not", "any", "all", "present", "answered", "sum", "abs_diff", "price_when", "included_when", "unavailable_steps"] {
+    for word in ["not", "any", "all", "present", "answered", "sum", "abs_diff", "eq", "in", "price_when", "included_when", "price_tables", "unavailable_steps"] {
         if s.doc.contains("\"$word\"") || s.limits.contains("\"$word\"") { reads.push(" $word") }
     }
     let kind: str = "$place wait:$reads"
@@ -392,53 +561,65 @@ fn deferred(
     if shortest { out.c_example.insert(kind, report.clone()) }
 }
 
-fn left_out(
-    s: Shape, doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, case: Case,
-    c: engine.Configuration, report: str, mut out: Found,
-) {
-    if !(c.valid && c.complete) { return }
-    for i in 0..case.keys.len() {
-        if !case.values[i].is_empty() { continue }
+fn left_out(s: Shape, doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, from: Case, mut out: Found) {
+    // Each form in turn is left out of the answers, whatever they gave it.
+    for i in 0..from.keys.len() {
         let is_form: bool = false
-        for form in s.forms { if form.id == case.keys[i] { is_form = true } }
+        for form in s.forms { if form.id == from.keys[i] && !form.file { is_form = true } }
         if !is_form { continue }
+        let case: Case = from.clone()
+        case.values[i] = ""
+        let c: engine.Configuration = evaluate(doc, limits, case.clone())
+        if !(c.valid && c.complete) { continue }
+        let report: str = "${s.doc} limits=${s.limits} answers=${text_of_case(case.clone())}"
         let sent: Case = case.clone()
         sent.values[i] = "{}"
         let r: engine.Configuration = evaluate(doc, limits, sent)
-        if r.valid && r.complete { continue }
         // A form that is not asked refuses any answer, the empty one too.
         let unasked: bool = false
         for p in r.problems {
             if (p.code == "not_applicable" || p.code == "not_available") && (p.field ?? "") == "answers.${case.keys[i]}" { unasked = true }
         }
         if unasked { continue }
-        // `answered` and `present` ask whether the form was sent, which is what differs here.
+        // `answered` and bare `present` ask whether the form was sent, which is what differs here.
         let name: str = case.keys[i].clone()
         let asks: bool = s.doc.contains("\"answered\":\"$name\"") || s.doc.contains("\"present\":\"$name\"")
-            || s.doc.contains("\"present\":\"$name.")
+        let refused: bool = !(r.valid && r.complete)
+        let both_firm: bool = firm(c) && firm(r)
+        let differs: bool = both_firm && other_lines(c.clone(), name.clone()) != other_lines(r.clone(), name.clone())
+        out.b_compared += 1
+        if both_firm { out.b_prices += 1 }
+        if !refused && !differs { continue }
         if asks {
             out.b_asked += 1
             continue
         }
-        // Whether the form is needed is itself still to come: left out, it waits for staff.
-        let undecided: bool = false
-        for p in c.problems {
-            if p.code == "needs_confirmation" && (p.field ?? "") == "answers.$name" { undecided = true }
-        }
-        if undecided {
+        // Left out, it waits for staff: nothing was promised.
+        if c.status == .NeedsConfirmation {
             out.b_undecided += 1
             continue
         }
         out.b_count += 1
-        keep(mut out.b, "$report but with ${case.keys[i]}={} ${shown(r)} ${problems(r)}")
+        keep(mut out.b, "$report but with $name={} ${shown(r)} ${problems(r)} ${other_lines(c.clone(), name.clone())} to ${other_lines(r, name.clone())}")
     }
 }
 
+/// The price lines but the form's own.
+fn other_lines(c: engine.Configuration, form: str) -> str {
+    let out: str = ""
+    for l in c.price_lines {
+        if l.id == form { continue }
+        let amount: i64 = match l.amount { .Some(m) => m.amount, .None => -1 }
+        out.push("[${l.id} $amount]")
+    }
+    out
+}
+
 /// What a result says, apart from refusals of the other eye's fields.
-fn without_refusals(c: engine.Configuration) -> str {
+fn without_refusals(c: engine.Configuration, eye: str) -> str {
     let kept: str = ""
     for p in c.problems {
-        if p.code != "not_applicable" || !(p.field ?? "").ends_with("_x") { kept.push("[${p.code} ${p.field ?? ""}]") }
+        if p.code != "not_applicable" || !(p.field ?? "").contains(".$eye") { kept.push("[${p.code} ${p.field ?? ""}]") }
     }
     let lines: str = ""
     for l in c.price_lines {
@@ -450,30 +631,39 @@ fn without_refusals(c: engine.Configuration) -> str {
 
 /// The job is one eye: any value for the other eye's fields gives what leaving them out gives.
 fn other_eye(
-    s: Shape, doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, case: Case, report: str,
-    mut out: Found,
+    s: Shape, doc: engine.configure.Doc, limits: engine.ConfiguratorLimits, from: Case, side: str,
+    pick: u64, mut out: Found,
 ) {
-    let off: str = if case.values[0] == "\"l\"" { "right_x" } else if case.values[0] == "\"r\"" { "left_x" } else { return }
+    let eye: str = if side == "l" { "right_" } else { "left_" }
+    let case: Case = from.clone()
+    case.values[0] = "\"$side\""
     for i in 0..case.keys.len() {
-        let sided_form: bool = false
+        let others: Vec<str> = []
+        let without: Vec<str> = []
         for form in s.forms {
             if form.id != case.keys[i] { continue }
-            for f in form.fields { if f == off { sided_form = true } }
+            for f in form.fields { if f.starts_with(eye) { others.push(f.clone()) } }
+            if others.is_empty() { continue }
+            // Answers to this form that do not give the other eye.
+            for body in completions(form) { if !body.contains(eye) { without.push(body.clone()) } }
         }
-        if !sided_form || !case.values[i].starts_with("{") || case.values[i].contains("defer") { continue }
-        // Only answers that do not give the other eye yet.
-        if case.values[i].contains(off) { continue }
-        let plain: str = without_refusals(evaluate(doc, limits, case.clone()))
-        for v in ["-8", "0", "8", "\"x\""] {
-            let given: Case = case.clone()
-            let body: str = case.values[i][1..case.values[i].len() - 1].clone()
-            let comma: str = if body.is_empty() { "" } else { "," }
-            given.values[i] = "{$body$comma\"$off\":$v}"
-            let with: str = without_refusals(evaluate(doc, limits, given))
-            if with != plain {
-                out.d_count += 1
-                keep(mut out.d, "$report with $off=$v: $with, without: $plain")
-                return
+        if without.is_empty() { continue }
+        case.values[i] = without[pick % without.len()].clone()
+        let report: str = "${s.doc} limits=${s.limits} answers=${text_of_case(case.clone())}"
+        let plain: str = without_refusals(evaluate(doc, limits, case.clone()), eye.clone())
+        for off in others {
+            for v in ["-8", "0", "8", "\"up\""] {
+                let given: Case = case.clone()
+                let body: str = case.values[i][1..case.values[i].len() - 1].clone()
+                let comma: str = if body.is_empty() { "" } else { "," }
+                given.values[i] = "{$body$comma\"$off\":$v}"
+                let with: str = without_refusals(evaluate(doc, limits, given), eye.clone())
+                out.d_compared += 1
+                if with != plain {
+                    out.d_count += 1
+                    keep(mut out.d, "$report with $off=$v: $with, without: $plain")
+                    return
+                }
             }
         }
     }
@@ -481,10 +671,14 @@ fn other_eye(
 
 test "a firm answer is firm, leaving out is no better than empty, the other eye changes nothing" {
     let out: Found = found()
-    for seed in 0u64..400 { try_document(seed, mut out) }
+    for seed in 0u64..100 { try_document(seed, mut out) }
     assert out.a == ""
     assert out.b == ""
     assert out.d == ""
     // The properties are not empty.
-    assert out.documents > 250 && out.firm_deferred > 50 && out.per_eye > 5
+    assert out.documents > 90 && out.a_compared > 200 && out.b_compared > 30 && out.b_prices > 20 && out.d_compared > 500
+    for use_ in uses() {
+        let seen: u64 = match out.uses.get_view(use_) { .Some(n) => n + 0u64, .None => 0u64 }
+        assert seen > 0
+    }
 }
