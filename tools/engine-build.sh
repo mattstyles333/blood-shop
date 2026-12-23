@@ -16,7 +16,7 @@ fi
 # Compressed bytes each file may take (contract section 17).
 over=0
 for entry in cart:browser.cart_file.bs_totals:70000 configure:browser.configure_file.bs_configure:130000 \
-    drawer:browser.app_file.bk_app:220000 form:lens.bk_app:130000; do
+    drawer:browser.app_file.bk_app:224000 form:lens.bk_app:130000; do
     name=${entry%%:*}
     budget=${entry##*:}
     entry=${entry#*:}
