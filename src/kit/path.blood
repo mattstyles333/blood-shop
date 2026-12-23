@@ -58,9 +58,41 @@ pub fn method_word(method: str) -> str {
     out
 }
 
+/// The path without its `/v1` and `/admin`.
+priv fn resource(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path_parts(path) {
+        if out.len() == 0u64 && (part == "v1" || part == "admin") { continue }
+        out.push(part.clone())
+    }
+    out
+}
+
+/// What writes the thing a list path names: `PUT /v1/admin/collections/{handle}` for a `POST` to
+/// `/v1/collections`.
+priv fn writers(method: str, path: str, served: Vec<Served>) -> str {
+    if method != "POST" && method != "PUT" && method != "PATCH" { return "" }
+    let sent = resource(path)
+    if sent.len() == 0u64 || sent.len() > 2u64 { return "" }
+    let out: str = ""
+    let found: u64 = 0u64
+    for op in served {
+        if op.method != "PUT" && op.method != "POST" { continue }
+        let held = resource(op.path)
+        if held.len() == 0u64 || held.len() > 2u64 || held[0u64] != sent[0u64] { continue }
+        if held.len() == 2u64 && !any(held[1u64]) { continue }
+        if found == 3u64 { break }
+        if found > 0u64 { out.push(" or ") }
+        out.push(offer(op))
+        found += 1u64
+    }
+    out
+}
+
 /// What to say for `method path`, which no operation answers.
 pub fn wrong_path(method: str, path: str, served: Vec<Served>) -> str {
     let sent = path_parts(path)
+    let write = writers(method, path, served)
     let here: Vec<str> = []
     let exact: u64 = 100u64
     for op in served {
@@ -80,16 +112,18 @@ pub fn wrong_path(method: str, path: str, served: Vec<Served>) -> str {
     if here.len() > 0u64 {
         let list: str = here[0u64].clone()
         for i in 1u64..here.len() { list.push(" or ${here[i]}") }
+        if write.len() > 0u64 && !list.contains("`PUT ") && !list.contains("`POST ") && !list.contains("`PATCH ") { return "There is no $method here. To write one: $write. Also here: $list." }
         return "There is no $method here. Use $list."
     }
-    let best: u64 = 4u64
+    if write.len() > 0u64 { return "There is no $method here. To write one: $write." }
+    // Closest path first; then the same method, then one that also writes.
+    let best: u64 = 16u64
     let found: str = ""
     for op in served {
-        let off = near(sent, path_parts(op.path)) * 2u64 + (if op.method == method { 0u64 } else { 1u64 })
-        if off / 2u64 < best {
-            best = off / 2u64
-            found = offer(op)
-        } else if found.len() > 0u64 && off == best * 2u64 {
+        let other: u64 = if op.method == method { 0u64 } else if method != "GET" && op.method != "GET" { 1u64 } else { 2u64 }
+        let score = near(sent, path_parts(op.path)) * 4u64 + other
+        if score < best {
+            best = score
             found = offer(op)
         }
     }
