@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, ContentPage, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, MemberChange, Menu, MenuInput, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, Redirect, RedirectInput, RedirectList, RedirectTarget, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, MemberChange, Menu, MenuInput, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -204,6 +204,36 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     delete(handle: string, options?: CallOptions): Promise<void>;
+    /**
+     * The configurator of a product as this caller sees it: the steps with the product's limits,
+     * the market's prices and the shopper's language. A caller who may not see prices gets none.
+     *
+     * `GET /v1/products/{handle}/configurator`. Any key of the store. Also reads the customer token.
+     * @param handle the product's handle or ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    configurator(handle: string, query?: {
+      /** the market's code; left out, the storefront's default. */
+      market?: string;
+      /** the variant's ID or SKU; left out, the first one. */
+      variant?: string;
+      /** one of the market's currencies; left out, its first. */
+      currency?: string;
+    }, options?: CallOptions): Promise<ResolvedDoc>;
+    /**
+     * Checks and prices one set of answers; a product without a configurator is priced on its
+     * own. Reads only. A file answer counts only with the
+     * `Cart-Token` of the cart the file was uploaded to.
+     *
+     * `POST /v1/products/{handle}/configure`. Any key of the store. Also reads the customer token.
+     * @param handle the product's handle or ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    configure(handle: string, body: ConfigureInput, options?: CallOptions): Promise<Configuration>;
     /**
      * The published reviews of a product, newest first, with their count and average.
      *
@@ -963,6 +993,44 @@ export interface Shop {
      */
     delete(id: string, options?: CallOptions): Promise<void>;
   };
+  configurators: {
+    /**
+     * The store's configurators, by code, without their documents.
+     *
+     * `GET /v1/admin/configurators`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ConfiguratorSummaryList>;
+    /**
+     * One configurator with its live document.
+     *
+     * `GET /v1/admin/configurators/{code}`. Needs the secret key.
+     * @param code the configurator's code.
+     */
+    get(code: string, options?: CallOptions): Promise<Configurator>;
+    /**
+     * Creates a configurator or publishes a new version of it; the same document again changes
+     * nothing. A document with a fault, or one that a price list's rows do not fit, is refused with
+     * every fault and its path. `warnings` never refuse.
+     *
+     * `PUT /v1/admin/configurators/{code}`. Needs the secret key.
+     * @param code the configurator's code.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    put(code: string, body: ConfiguratorInput, options?: CallOptions): Promise<Configurator>;
+    /**
+     * Archives a configurator; its versions are kept for what was sold. 409 while a product that is
+     * not archived names it.
+     *
+     * `DELETE /v1/admin/configurators/{code}`. Needs the secret key.
+     * @param code the configurator's code.
+     */
+    delete(code: string, options?: CallOptions): Promise<void>;
+  };
   translations: {
     /**
      * The texts of every resource in one language, with what each still needs. By default the
@@ -1269,6 +1337,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     admin_get: {"method":"GET","path":"/v1/admin/products/{handle}"},
     put: {"method":"PUT","path":"/v1/admin/products/{handle}","body":"json"},
     delete: {"method":"DELETE","path":"/v1/admin/products/{handle}","response":"none"},
+    configurator: {"method":"GET","path":"/v1/products/{handle}/configurator","query":true,"tokens":["customer"]},
+    configure: {"method":"POST","path":"/v1/products/{handle}/configure","body":"json","tokens":["customer"]},
     reviews: {"method":"GET","path":"/v1/products/{handle}/reviews","query":true,"tokens":["customer"]},
   },
   collections: {
@@ -1372,6 +1442,12 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/webhooks/{id}"},
     put: {"method":"PUT","path":"/v1/admin/webhooks/{id}","body":"json"},
     delete: {"method":"DELETE","path":"/v1/admin/webhooks/{id}","response":"none"},
+  },
+  configurators: {
+    list: {"method":"GET","path":"/v1/admin/configurators","query":true},
+    get: {"method":"GET","path":"/v1/admin/configurators/{code}"},
+    put: {"method":"PUT","path":"/v1/admin/configurators/{code}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/configurators/{code}","response":"none"},
   },
   translations: {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},

@@ -68,14 +68,14 @@ pub fn read_charge(mut f: Faults, v: std.json.Value, path: str) -> engine.Charge
 }
 
 /// The `lead_days` member.
-pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.LeadDays> {
+pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.LeadRange> {
     let .Some(found) = member(v, "lead_days") else { return .None }
     let here: str = "$path.lead_days"
     if !check_object(mut f, found, here, ["min", "max"]) { return .None }
     let min: u64 = count_at(mut f, found, here, "min", 0, 3650)
     let max: u64 = count_at(mut f, found, here, "max", min, 3650)
     if max < min { f.add(here, "invalid_value", "max is less than min.") }
-    .Some(engine.LeadDays.new(min.to_u32(), max.to_u32()))
+    .Some(engine.LeadRange.new(min.to_u32(), max.to_u32()))
 }
 
 priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Choice {
@@ -279,7 +279,7 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
         .Choice => ["options"],
         .MultiChoice => ["options", "min", "max"],
         .Text => ["max_length", "price", "status", "charge"],
-        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "add", "prism", "pd_blank", "second_prism", "price", "status", "charge", "may_defer", "private"],
+        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "add", "prism", "pd_blank", "second_prism", "price", "status", "charge", "may_defer", "private", "read_from"],
         .File => ["accept", "price", "status", "charge", "may_defer", "private"],
     }
 }
@@ -292,7 +292,7 @@ priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
         id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
         private: false, may_defer: false, price: .None, status: .None, charge: .Line, lead_days: .None,
         options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
-        optical: false, sph_cyl: .None, pd_needed: .None, confirm_pd: false, second_prism: false, has_add: false, has_prism: false,
+        optical: false, sph_cyl: .None, pd_needed: .None, confirm_pd: false, second_prism: false, has_add: false, has_prism: false, read_from: "",
     })
 }
 
@@ -399,6 +399,7 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         second_prism: second,
         has_add: optical && add,
         has_prism: optical && prism,
+        read_from: text_at(mut f, v, path, "read_from", 200),
     }
     if step.sph_cyl.is_some() && !optical {
         f.add("$path.sph_cyl", "invalid_value", "Only an optical_rx form has a combined range.")
