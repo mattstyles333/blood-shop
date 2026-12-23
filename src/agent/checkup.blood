@@ -70,6 +70,16 @@ pub struct FactContact {
     pub email: Option<str> = .None,
 }
 
+@derive(std.Json)
+pub struct FactStaffList {
+    pub data: Vec<FactMember> = [],
+}
+
+@derive(std.Json)
+pub struct FactMember {
+    pub status: str = "",
+}
+
 /// What was read for one storefront.
 pub struct FactCheck {
     pub storefront: str = "main",
@@ -80,6 +90,8 @@ pub struct FactCheck {
     pub products: Vec<FactAdminProduct> = [],
     pub price_problems: u64 = 0u64,
     pub settings: FactSettings = FactSettings {},
+    /// None when the staff could not be read.
+    pub staff: Option<Vec<FactMember>> = .None,
     /// What `store.get` offers to pay with; none when it could not be read.
     pub payment_methods: Option<Vec<FactMethod>> = .None,
     /// Language and how many of its texts are missing or stale, up to 100.
@@ -170,6 +182,13 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     }
     for (locale, count) in facts.untranslated {
         finding(mut found, "untranslated", false, "$count or more texts show in the first language to readers of $locale.", "GET /v1/admin/translations?locale=$locale, then PUT /v1/admin/translations/{resource}/{key}/$locale")
+    }
+    if facts.staff is .Some(members) {
+        let someone = false
+        for member in members {
+            if member.status == "active" { someone = true }
+        }
+        if !someone { finding(mut found, "no_staff", false, "Nothing; but nobody can sign in to the admin, only a key reaches it.", "bloodshop staff add <email>, or PUT /v1/admin/staff/{email}") }
     }
     if !has(served, "carts.checkout") {
         finding(mut found, "no_checkout", true, "Nothing can be ordered: this server does not serve checkout yet.", "Upgrade the server")
