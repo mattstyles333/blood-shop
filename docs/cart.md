@@ -46,6 +46,8 @@ in its states, in three languages.
 A storefront with no checkout of its own sends the shopper to the `url` of `carts.checkout_link`:
 `/checkout/<storefront>` on the server (`PUBLIC_URL`), which draws these pages and works without
 script. `settings.checkout.own` true keeps the storefront's `/checkout` page instead.
+`settings.order_page` `own` sends a shopper who has paid, or whose payment is being checked, from the
+hosted order page to `<storefront url>/orders/{id}`; paying again stays on the hosted page.
 
 ## Forms and hooks
 
