@@ -1,0 +1,114 @@
+/// Runs the events operations, and adds them to the server.
+namespace events
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    // Listing events numbers the new ones first, so it writes; a deletion commits in batches.
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, ["events_list", "webhooks_delete"]) { mut at => answer(mut at) }
+}
+
+priv fn input_faults(id: str, input: WebhookInput, allow_private: bool) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if !usable_id(id) { faults.push(kit.field_error("id", "invalid", "Use whk_ and 8 to 60 of a-z, 0-9, _ and -.")) }
+    if address_fault(input.url, allow_private) is .Some(why) {
+        faults.push(kit.field_error("url", "invalid", why))
+    }
+    if input.types.len() > 50u64 { faults.push(kit.field_error("types", "invalid", "Name at most 50 types.")) }
+    for i in 0u64..std.num.min(input.types.len(), 50u64) {
+        if !usable_type(input.types[i]) { faults.push(kit.field_error("types[$i]", "invalid", "Use a type such as order.paid.")) }
+    }
+    faults
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn events_list(after: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Event> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let key = kit.cursor_key(cursor)?
+        let from: i64 = if key.len() == 0u64 {
+            let asked = after ?? 0u64
+            std.num.min(asked, 9223372036854775807u64).to_i64()
+        } else {
+            try { std.text.parse_u64(key)?.to_i64() } catch { _ => fail kit.refuse("bad_request", "The cursor is not one this list gave.") }
+        }
+        try {
+            // Outside a transaction, so it commits, and lets go of its lock, on its own.
+            let _ = number_events()?
+            let rows = events_after(store, from, size + 1u64)?
+            kit.page(move rows, size, |e: Event| "${e.seq}")
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn webhooks_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Webhook> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = webhooks_after(store, after, size + 1u64)?
+            kit.page(move rows, size, |w: Webhook| w.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn webhooks_get(id: str) -> WebhookDetail fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let found = find_webhook(store, id)?
+            let health = health_of(store, id)?
+            let .Some(w) = found else { fail kit.not_found() }
+            let .Some(h) = health else { fail kit.not_found() }
+            WebhookDetail {
+                id: w.id.clone(),
+                url: w.url.clone(),
+                types: w.types.clone(),
+                status: w.status.clone(),
+                failing_since: h.failing_since.clone(),
+                last_response_code: h.last_response_code,
+                waiting: h.waiting,
+                failed: h.failed,
+                expired: h.expired,
+            }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn webhooks_put(id: str, input: WebhookInput) -> WebhookWithSecret fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let faults = input_faults(id, input, private_allowed()?)
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            let saved = upsert_webhook(store, id, input)?
+            let .Some(secret) = saved else { fail kit.refuse("conflict", "This endpoint is being deleted. Send DELETE again, then PUT.") }
+            WebhookWithSecret { id: id.clone(), url: input.url.clone(), types: input.types.clone(), status: input.status.clone(), secret }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn webhooks_delete(id: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            // Each statement commits on its own, so no emit and no request waits for the whole.
+            if !start_deleting(store, id)? { fail kit.not_found() }
+            // Until none is left: a second DELETE at the same time deletes some of a batch's rows
+            // first, and the last statement must not cascade over the rest.
+            while has_deliveries(store, id)? {
+                let _ = drop_deliveries(store, id)?
+            }
+            delete_webhook(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
