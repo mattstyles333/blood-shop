@@ -1,0 +1,301 @@
+/// What a shopper reads of a stored product: the public parts, translated, with price and
+/// availability. Values in, values out.
+namespace catalog
+
+/// What every product of one reply is shown with.
+pub struct Showing {
+    pub defined: Vec<Attribute>,
+    pub attribute_texts: text.Texts,
+    pub texts: text.Texts,
+    /// Free to sell, by variant ID.
+    pub stock: Map<str, i64>,
+    /// The resolver's answers, and where each product and variant ID stands among them.
+    pub prices: Vec<kit.Price>,
+    pub price_at: Map<str, u64>,
+    /// What a row without an answer shows.
+    pub no_price: kit.Price,
+}
+
+priv fn price_of(s: Showing, id: str) -> kit.Price {
+    if s.price_at.get_view_str(id) is .Some(at) {
+        let i = at + 0u64
+        if i < s.prices.len() { return s.prices[i].clone() }
+    }
+    s.no_price.clone()
+}
+
+priv fn lead_of(p: AdminProduct) -> Option<LeadDays> {
+    match (p.lead_min_days, p.lead_max_days) {
+        (.Some(min), .Some(max)) => .Some(LeadDays { min, max }),
+        (.Some(min), .None) => .Some(LeadDays { min, max: min }),
+        (.None, .Some(max)) => .Some(LeadDays { min: max, max }),
+        _ => .None,
+    }
+}
+
+/// What can be had of one variant.
+pub fn availability(kind: ProductKind, policy: StockPolicy, free: i64, lead: Option<LeadDays>) -> Availability {
+    let status: str = if policy == StockPolicy.Untracked || (kind != ProductKind.Goods && policy != StockPolicy.Tracked) {
+        if kind == ProductKind.MadeToOrder { "made_to_order" } else { "in_stock" }
+    } else if free > 5i64 {
+        "in_stock"
+    } else if free > 0i64 {
+        "low_stock"
+    } else if policy == StockPolicy.Backorder {
+        "backorder"
+    } else {
+        "out_of_stock"
+    }
+    let quantity: Option<i64> = if status == "low_stock" { .Some(free) } else { .None }
+    Availability { status, quantity, lead_days: lead.clone() }
+}
+
+priv fn rank_of(status: str) -> u64 {
+    match status {
+        "in_stock" => 6u64,
+        "low_stock" => 5u64,
+        "made_to_order" => 4u64,
+        "backorder" => 3u64,
+        "out_of_stock" => 2u64,
+        _ => 1u64,
+    }
+}
+
+priv fn variant_availability(s: Showing, p: AdminProduct, v: AdminVariant) -> Availability {
+    let free: i64 = match s.stock.get_view_str(v.id) {
+        .Some(n) => n + 0i64,
+        .None => 0i64,
+    }
+    availability(p.kind, v.stock_policy, free, lead_of(p))
+}
+
+/// The best of the variants; a product without one cannot be bought.
+priv fn product_availability(s: Showing, p: AdminProduct) -> Availability {
+    let best = Availability { status: "unavailable" }
+    for v in p.variants {
+        if v.status != ProductStatus.Active { continue }
+        let one = variant_availability(s, p, v)
+        if rank_of(one.status) > rank_of(best.status) { best = one.clone() }
+    }
+    best
+}
+
+priv fn choice(s: Showing, attribute_id: str, value: str) -> str {
+    let label = s.attribute_texts.pick(attribute_id, "values.$value", value)
+    "{\"value\":${std.json.encode(value)},\"label\":${std.json.encode(label)}}"
+}
+
+priv fn shown_value(s: Showing, a: Attribute, value: std.json.Value) -> str {
+    match value {
+        std.json.Value.Str { value: held } => if a.r#type == AttributeType.Choice || a.r#type == AttributeType.MultiChoice {
+            choice(s, a.id, held)
+        } else {
+            std.json.encode(held)
+        },
+        std.json.Value.List { items } => {
+            let out: str = "["
+            for i in 0u64..items.len() {
+                if i > 0u64 { out.push(",") }
+                out.push(shown_value(s, a, items[i]))
+            }
+            out.push("]")
+            out
+        },
+        _ => std.json.encode(value),
+    }
+}
+
+/// The attributes that are defined, in their order.
+priv fn shown_attributes(s: Showing, held: kit.Json) -> Vec<ShownAttribute> {
+    let out: Vec<ShownAttribute> = []
+    let value: std.json.Value = try {
+        std.json.Value.parse(held.text)?
+    } catch {
+        _ => std.json.Value.Null,
+    }
+    for a in s.defined {
+        if value.get_view(a.code) is .Some(found) {
+            let unit: Option<str> = match a.unit {
+                .Some(u) => .Some(s.attribute_texts.pick(a.id, "unit", u)),
+                .None => .None,
+            }
+            out.push(ShownAttribute {
+                code: a.code.clone(),
+                label: s.attribute_texts.pick(a.id, "label", a.label),
+                unit,
+                value: kit.json(shown_value(s, a, found)),
+            })
+        }
+    }
+    out
+}
+
+/// Only variants that are not active have this value, so it is not on sale yet or any more.
+priv fn hidden_value(p: AdminProduct, option: str, value: str) -> bool {
+    let used = false
+    for v in p.variants {
+        if (v.options.lookup(option) ?? "") != value { continue }
+        if v.status == ProductStatus.Active { return false }
+        used = true
+    }
+    used
+}
+
+/// The media a shopper sees: not those of a variant that is not active.
+priv fn public_media(p: AdminProduct) -> Vec<AdminMedia> {
+    let out: Vec<AdminMedia> = []
+    for m in p.media {
+        let shown = true
+        if m.variant is .Some(sku) {
+            for v in p.variants {
+                if v.sku == sku && v.status != ProductStatus.Active { shown = false }
+            }
+        }
+        if shown { out.push(m.clone()) }
+    }
+    out
+}
+
+priv fn shown_options(s: Showing, p: AdminProduct) -> Vec<ShownOption> {
+    let out: Vec<ShownOption> = []
+    for o in p.options {
+        let values: Vec<ShownOptionValue> = []
+        for v in o.values {
+            if hidden_value(p, o.code, v.code) { continue }
+            values.push(ShownOptionValue {
+                code: v.code.clone(),
+                label: s.texts.pick(p.id, "options.${o.code}.values.${v.code}.label", v.label),
+                swatch: v.swatch.clone(),
+            })
+        }
+        out.push(ShownOption { code: o.code.clone(), label: s.texts.pick(p.id, "options.${o.code}.label", o.label), values })
+    }
+    out
+}
+
+priv fn shown_image(s: Showing, p: AdminProduct, m: AdminMedia) -> ShownMedia {
+    let variant_id: Option<str> = .None
+    if m.variant is .Some(sku) {
+        for v in p.variants {
+            if v.sku == sku { variant_id = .Some(v.id.clone()) }
+        }
+    }
+    ShownMedia {
+        id: m.id.clone(),
+        url: m.url.clone(),
+        alt: s.texts.pick(p.id, "media.${m.id}.alt", m.alt),
+        kind: m.kind.clone(),
+        role: m.role.clone(),
+        width: m.width,
+        height: m.height,
+        variant_id,
+    }
+}
+
+/// The text paths a list shows of these products.
+pub fn card_paths(products: Vec<AdminProduct>) -> Vec<str> {
+    let paths: Vec<str> = ["title", "subtitle"]
+    let seen: Map<str, bool> = Map.new()
+    for p in products {
+        for o in p.options {
+            add_path(mut paths, mut seen, "options.${o.code}.label")
+            for v in o.values { add_path(mut paths, mut seen, "options.${o.code}.values.${v.code}.label") }
+        }
+        let media = public_media(p)
+        if media.len() > 0u64 { add_path(mut paths, mut seen, "media.${media[0u64].id}.alt") }
+    }
+    paths
+}
+
+priv fn add_path(mut paths: Vec<str>, mut seen: Map<str, bool>, path: str) {
+    if seen.contains_str(path) { return }
+    seen.insert(path.clone(), true)
+    paths.push(path.clone())
+}
+
+pub fn card(s: Showing, p: AdminProduct) -> ProductCard {
+    let held = public_media(p)
+    let image: Option<ShownMedia> = if held.len() > 0u64 { .Some(shown_image(s, p, held[0u64])) } else { .None }
+    ProductCard {
+        id: p.id.clone(),
+        handle: p.handle.clone(),
+        title: s.texts.pick(p.id, "title", p.title),
+        subtitle: s.texts.pick_opt(p.id, "subtitle", p.subtitle),
+        brand: p.brand.clone(),
+        kind: p.kind.clone(),
+        image,
+        price: price_of(s, p.id),
+        availability: product_availability(s, p),
+        options: shown_options(s, p),
+        configurable: p.configurator != .None,
+        requires_configuration: p.requires_configuration,
+    }
+}
+
+/// `content` and `seo` with each translated key in place of the shop's own.
+priv fn translated_object(s: Showing, id: str, prefix: str, held: kit.Json) -> kit.Json {
+    let value: std.json.Value = try {
+        std.json.Value.parse(held.text)?
+    } catch {
+        _ => std.json.Value.Null,
+    }
+    match value {
+        std.json.Value.Object { keys, values } => {
+            let out: str = "{"
+            for i in 0u64..keys.len() {
+                if i > 0u64 { out.push(",") }
+                out.push(std.json.encode(keys[i]))
+                out.push(":")
+                if values[i] is .Str { value: own } {
+                    out.push(std.json.encode(s.texts.pick(id, "$prefix.${keys[i]}", own)))
+                } else {
+                    out.push(std.json.encode(values[i]))
+                }
+            }
+            out.push("}")
+            kit.json(out)
+        },
+        _ => held.clone(),
+    }
+}
+
+pub fn product_view(s: Showing, p: AdminProduct, collections: Vec<CollectionLink>) -> Product {
+    let variants: Vec<ShownVariant> = []
+    for v in p.variants {
+        if v.status != ProductStatus.Active { continue }
+        variants.push(ShownVariant {
+            id: v.id.clone(),
+            sku: v.sku.clone(),
+            gtin: v.gtin.clone(),
+            title: v.title.clone(),
+            options: v.options.clone(),
+            attributes: shown_attributes(s, v.attributes),
+            weight_g: v.weight_g,
+            price: price_of(s, v.id),
+            availability: variant_availability(s, p, v),
+        })
+    }
+    let media: Vec<ShownMedia> = []
+    for m in public_media(p) { media.push(shown_image(s, p, m)) }
+    Product {
+        id: p.id.clone(),
+        handle: p.handle.clone(),
+        title: s.texts.pick(p.id, "title", p.title),
+        subtitle: s.texts.pick_opt(p.id, "subtitle", p.subtitle),
+        description: s.texts.pick(p.id, "description", p.description),
+        brand: p.brand.clone(),
+        kind: p.kind.clone(),
+        attributes: shown_attributes(s, p.attributes),
+        content: translated_object(s, p.id, "content", p.content),
+        seo: translated_object(s, p.id, "seo", p.seo),
+        options: shown_options(s, p),
+        variants,
+        media,
+        price: price_of(s, p.id),
+        availability: product_availability(s, p),
+        collections: collections.clone(),
+        configurable: p.configurator != .None,
+        requires_configuration: p.requires_configuration,
+        intake_required: p.intake_required,
+    }
+}

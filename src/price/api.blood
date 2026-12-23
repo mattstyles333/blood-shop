@@ -1,0 +1,192 @@
+/// The admin side of prices: price lists, written whole.
+namespace price
+
+/// Price lists.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Price lists")
+pub service Api {
+    /// The store's price lists, by code, without their rows.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/price_lists")
+    fn price_lists_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<PriceListSummary> fails { http.Answered }
+
+    /// Products whose `from` price could not be worked out, by product ID. None of theirs is listed
+    /// until it works; each is tried again ten minutes after it failed, and at once when a price of
+    /// its changes.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/price_problems")
+    fn price_problems_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<PriceProblem> fails { http.Answered }
+
+    /// One price list with its companies and every row.
+    /// - `code`: the list's code.
+    @http.get(path: "/admin/price_lists/{code}")
+    fn price_lists_get(code: str) -> PriceListDetail fails { http.Answered }
+
+    /// Creates or replaces a price list: the companies and rows in the body are all it has after.
+    /// Idempotent; the same body twice changes nothing.
+    /// A row naming an unknown SKU, configurator or company, or two rows for one SKU, currency and
+    /// quantity, is refused with its path.
+    /// Refuses: invalid_input.
+    /// - `code`: the list's code.
+    @http.put(path: "/admin/price_lists/{code}", max_body: 33554432)
+    fn price_lists_put(code: str, input: PriceListInput) -> PriceListDetail fails { http.Answered }
+
+    /// Removes a price list and its rows.
+    /// - `code`: the list's code.
+    @http.delete(path: "/admin/price_lists/{code}")
+    fn price_lists_delete(code: str) fails { http.Answered }
+}
+
+/// Who may use a list.
+@derive(std.Json, kit.Shape, std.Eq)
+@std.Json(rename_all: "snake_case")
+pub enum Audience {
+    Everyone,
+    Companies,
+}
+
+/// Only an active list prices anything.
+@derive(std.Json, kit.Shape, std.Eq)
+@std.Json(rename_all: "snake_case")
+pub enum PriceListStatus {
+    Draft,
+    Active,
+    Archived,
+}
+
+/// One price of a variant.
+@derive(std.Json, kit.Shape)
+pub struct VariantPrice {
+    /// The variant's SKU.
+    @kit.Shape(example: "MUG-BLUE")
+    pub sku: str,
+    /// ISO 4217; left out, the market's own currency.
+    @kit.Shape(example: "GBP")
+    pub currency: Option<str> = .None,
+    /// From this many units.
+    @kit.Shape(example: "1")
+    pub min_quantity: i64 = 1,
+    /// Price of one unit in minor units; left out only with `on_request`.
+    @kit.Shape(example: "1250")
+    pub amount: Option<i64> = .None,
+    /// Former or recommended price of one unit, in minor units.
+    @kit.Shape(example: "1500")
+    pub compare_at: Option<i64> = .None,
+    /// Priced by a quote or a confirmed order.
+    pub on_request: bool = false,
+}
+
+/// One price of a configurator key.
+@derive(std.Json, kit.Shape)
+pub struct ConfiguratorPrice {
+    /// The configurator's code.
+    @kit.Shape(example: "lenses")
+    pub configurator: str,
+    /// `step.option`, `step`, `step.option.<id>`, `fees.<id>` or `tables.<id>.<a>.<b>`.
+    @kit.Shape(example: "coating.premium")
+    pub key: str,
+    /// ISO 4217; left out, the market's own currency.
+    @kit.Shape(example: "GBP")
+    pub currency: Option<str> = .None,
+    /// Price in minor units; left out only with `on_request`.
+    @kit.Shape(example: "500")
+    pub amount: Option<i64> = .None,
+    pub on_request: bool = false,
+}
+
+/// The body of `PUT /v1/admin/price_lists/{code}`. The whole list: what is left out takes its
+/// default.
+@derive(std.Json, kit.Shape)
+pub struct PriceListInput {
+    /// The store's own name for the list.
+    @kit.Shape(example: "Trade")
+    pub name: str,
+    /// The market's code.
+    @kit.Shape(example: "uk")
+    pub market: str,
+    /// The higher wins.
+    @kit.Shape(example: "10")
+    pub priority: i64 = 0,
+    pub audience: Audience = Audience.Everyone,
+    /// Company IDs, for `companies`.
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str> = [],
+    /// First moment the list applies, RFC 3339.
+    @kit.Shape(example: "2027-01-01T00:00:00Z", format: "date-time")
+    pub starts_at: Option<str> = .None,
+    /// The list no longer applies from this moment, RFC 3339.
+    @kit.Shape(example: "2027-02-01T00:00:00Z", format: "date-time")
+    pub ends_at: Option<str> = .None,
+    pub status: PriceListStatus = PriceListStatus.Active,
+    pub prices: Vec<VariantPrice> = [],
+    pub configurator_prices: Vec<ConfiguratorPrice> = [],
+}
+
+/// A price list without its rows.
+@derive(std.Json, kit.Shape)
+pub struct PriceListSummary {
+    @kit.Shape(example: "trade")
+    pub code: str,
+    @kit.Shape(example: "Trade")
+    pub name: str,
+    @kit.Shape(example: "uk")
+    pub market: str,
+    @kit.Shape(example: "10")
+    pub priority: i64,
+    pub audience: Audience,
+    @kit.Shape(example: "2027-01-01T00:00:00Z", format: "date-time")
+    pub starts_at: Option<str>,
+    @kit.Shape(example: "2027-02-01T00:00:00Z", format: "date-time")
+    pub ends_at: Option<str>,
+    pub status: PriceListStatus,
+}
+
+/// A price list as stored.
+@derive(std.Json, kit.Shape)
+pub struct PriceListDetail {
+    @kit.Shape(example: "trade")
+    pub code: str,
+    @kit.Shape(example: "Trade")
+    pub name: str,
+    @kit.Shape(example: "uk")
+    pub market: str,
+    @kit.Shape(example: "10")
+    pub priority: i64,
+    pub audience: Audience,
+    @kit.Shape(example: "[]")
+    pub companies: Vec<str>,
+    @kit.Shape(example: "2027-01-01T00:00:00Z", format: "date-time")
+    pub starts_at: Option<str>,
+    @kit.Shape(example: "2027-02-01T00:00:00Z", format: "date-time")
+    pub ends_at: Option<str>,
+    pub status: PriceListStatus,
+    pub prices: Vec<VariantPrice>,
+    pub configurator_prices: Vec<ConfiguratorPrice>,
+    /// Only in the reply of `PUT`, and only when there are some: rows that are kept but never used.
+    @std.Json(omit_empty)
+    pub warnings: Vec<PriceWarning> = [],
+}
+
+/// A row of a price list that is kept but never used.
+@derive(std.Json, kit.Shape)
+pub struct PriceWarning {
+    @kit.Shape(example: "configurator_prices[0].key")
+    pub path: str,
+    @kit.Shape(example: "unknown_key")
+    pub code: str,
+    @kit.Shape(example: "The configurator `lenses` has no key `coating.premum`, so this price is never used.")
+    pub message: str,
+}
+
+/// A product whose `from` price could not be worked out.
+@derive(std.Json, kit.Shape)
+pub struct PriceProblem {
+    @kit.Shape(example: "prod_01j9z8x7w6v5u4t3s2r1q0p9n8")
+    pub product_id: str,
+    @kit.Shape(example: "A price in EUR cannot be worked out: check its amounts and the rate.")
+    pub cause: str,
+    @kit.Shape(example: "2027-01-01T00:00:00Z", format: "date-time")
+    pub failed_at: str,
+}
