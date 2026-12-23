@@ -261,7 +261,15 @@ priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
     s.held = false
     // A wallet sheet shows its own quote; the server compares it.
     if press.express.is_some() {
-        if s.paying is .Sheet { s.paying = .Sent(press) }
+        if s.paying is .Sheet {
+            // The two minutes count from the press, the screen from when the sheet opened.
+            if s.seen is .Some(seen) {
+                let pressed = seen.clone()
+                pressed.at = s.now
+                s.seen = .Some(pressed)
+            }
+            s.paying = .Sent(press)
+        }
         return
     }
     forget_notice(mut s, .Pay)
@@ -270,6 +278,10 @@ priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
     if view.adding.is_empty() && !view.lines.any({ l => l.quantity > 0 }) { return }
     if !screen_allows(s, press) {
         say(mut s, .Pay, "total_changed", .None, mut out)
+        return
+    }
+    if !look(mut s) {
+        say(mut s, .Pay, "ask_again", .None, mut out)
         return
     }
     s.paying = .Sent(press)
@@ -288,6 +300,7 @@ priv fn sheet(mut s: State, open: bool, mut out: Vec<Effect>) {
             say(mut s, .Pay, "not_saved", .None, mut out)
             return
         }
+        if !look(mut s) { return }
         s.paying = .Sheet
     } else if s.paying is .Sheet {
         s.paying = .Idle

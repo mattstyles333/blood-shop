@@ -14,6 +14,7 @@ priv fn flight_due(flight: Flight, at: i64) -> Flight {
 
 priv fn pump(mut s: State, mut out: Vec<Effect>) {
     confirm(mut s, mut out)
+    expire(mut s, mut out)
     if s.flight is .Some(flight) {
         let due: bool = match flight.retry_at {
             .Some(at) => at <= s.now,
@@ -228,47 +229,18 @@ priv fn revive_gone(mut s: State, cart: cart.types.Cart) {
     }
 }
 
-/// Something the shopper did before pressing "pay" did not happen: they look again first.
-priv fn payment_off(mut s: State, mut out: Vec<Effect>) {
-    if !(s.paying is .Sent(_)) { return }
-    s.paying = .Idle
-    say(mut s, .Pay, "ask_again", .None, mut out)
-}
-
 /// Too old to repeat safely: nobody knows whether it happened, so the cart is read.
 priv fn give_up(mut s: State, mut out: Vec<Effect>) {
     let .Some(flight) = s.flight.clone() else { return }
     s.flight = .None
     if flight.seq is .Some(seq) { forget_intent(mut s, seq) }
-    if flight.op is .Checkout { .. } { s.paying = .Idle }
+    // An order may have been made: the shopper is told where to look.
+    if flight.op is .Checkout { .. } {
+        s.paying = .Idle
+        tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out)
+    }
+    payment_off(mut s, mut out)
     if flight.op is .Reopen { .. } { s.reopen_wanted = .None }
     s.read_wanted = s.cart_id.is_some()
     say(mut s, .Cart, "check_basket", .None, mut out)
-}
-
-priv fn send_checkout(mut s: State, cart: str, move press: PayPress, mut out: Vec<Effect>) {
-    let .Some(server) = s.server else { return }
-    if press.express.is_none() && !server_has(server, press) {
-        s.paying = .Idle
-        say(mut s, .Pay, "total_changed", .None, mut out)
-        return
-    }
-    let seq: i64 = s.number()
-    let use_credit: bool = server.use_credit
-    let version: i64 = server.version
-    launch(mut s, .Checkout { cart: cart.clone(), version: version, press: press, use_credit: use_credit }, .Some(write_key(s, seq)), .None, mut out)
-}
-
-/// Whether the server's cart asks what the shopper pressed "pay" under.
-priv fn server_has(server: cart.types.Cart, press: PayPress) -> bool {
-    let .Some(total) = server.totals.total else { return false }
-    if total.amount != press.shown_total { return false }
-    if !server.use_credit { return true }
-    match server.totals.due {
-        .Some(due) => match press.shown_due {
-            .Some(shown) => due.amount == shown,
-            .None => false,
-        },
-        .None => false,
-    }
 }

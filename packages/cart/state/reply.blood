@@ -30,6 +30,17 @@ priv fn receive(mut s: State, ticket: i64, reply: Reply, mut out: Vec<Effect>) {
         if succeeded { answered(mut s, reply, mut out) }
         return
     }
+    // An order made by a checkout this page no longer waits for is shown all the same.
+    if reply is .Ordered(made) {
+        if !s.orders.contains(made.order.id) {
+            s.orders.push(made.order.id.clone())
+            s.checkout_out = false
+            out.push(.ShowOrder { order: made.order.id.clone(), token: .Some(made.order_token.clone()) })
+            // The order changed the cart it came from.
+            if s.cart_id.is_some() { s.read_wanted = true }
+        }
+        return
+    }
     // Anything else late counts only if it is newer than what is held.
     if reply is .Cart(cart) {
         if s.flight.is_none() && s.cart_id is .Some(id) && cart.id == id && s.server is .Some(held) && cart.version > held.version {
@@ -78,6 +89,12 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
         .Cart(cart) => {
             if s.cart_id is .Some(id) && cart.id != id { return }
             if s.reloaded is .Cart || s.reloaded is .CartUnsaved { readable(mut s, mut out) }
+            // `CheckoutUnsaved` has been said by now, and a read has come: the next load is not
+            // told again. This one still remembers that paying's reply could not be read.
+            if s.reloaded is .CheckoutUnsaved {
+                s.reloaded = .Checkout
+                out.push(.Readable)
+            }
             let before = s.server.clone()
             if flight.seq is .Some(seq) { acknowledge(mut s, seq, before, cart, mut out) }
             adopt(mut s, cart.clone(), mut out)
@@ -88,6 +105,7 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
             }
         },
         .Created { cart, token } => {
+            if s.reloaded is .Cart || s.reloaded is .CartUnsaved { readable(mut s, mut out) }
             s.cart_id = .Some(cart.id.clone())
             out.push(.SaveCart { cart: cart.id.clone(), token: token.clone() })
             if flight.seq is .Some(seq) { acknowledge(mut s, seq, .None, cart, mut out) }
@@ -105,6 +123,8 @@ priv fn answered(mut s: State, reply: Reply, mut out: Vec<Effect>) {
 priv fn ordered(mut s: State, move order: cart.types.OrderReply, mut out: Vec<Effect>) {
     if !(s.reloaded is .No) { readable(mut s, mut out) }
     let id: str = order.order.id.clone()
+    s.orders.push(id.clone())
+    s.checkout_out = false
     let kind: cart.types.ActionKind = match order.payment {
         .Some(payment) => match payment.action {
             .Some(action) => action.kind,
@@ -315,6 +335,7 @@ priv fn new_cart(mut s: State, mut out: Vec<Effect>) {
     s.returned = false
     s.lost_add = .None
     s.stale_from = .None
+    s.checkout_out = false
     out.push(.ForgetCart)
     let dropped: bool = carry_over(mut s)
     if dropped { say(mut s, .Cart, "already_ordered", .None, mut out) }
@@ -348,6 +369,9 @@ priv fn carry_over(mut s: State) -> bool {
 }
 
 priv fn switch_cart(mut s: State, move id: Option<str>, mut out: Vec<Effect>) {
+    // A checkout that may have made an order is being left behind.
+    let unknown: bool = s.checkout_out && (id.is_none() || id != s.cart_id)
+    if unknown { s.checkout_out = false }
     s.held = false
     s.pricing_asked = false
     // An order being paid is not dropped without a word.
@@ -375,8 +399,10 @@ priv fn switch_cart(mut s: State, move id: Option<str>, mut out: Vec<Effect>) {
         s.doubt_at = .None
         s.paying = .Idle
         out.push(.ForgetCart)
+        if unknown { tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out) }
         return
     }
+    if unknown { tell(mut s, Notice { place: .Placed, code: "check_orders" }, mut out) }
     s.notices.retain { n => n.place != .Cart }
     if id == s.cart_id {
         s.stale_from = .Some(s.next)

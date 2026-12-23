@@ -55,6 +55,7 @@ fn walk_at_rest(mut w: Walk, chaos: bool) {
     }
     walk_must(mut w, saved(w.state), "never came to rest")
     walk_must(mut w, w.state.paying is .Idle, "still paying at rest")
+    walk_orders_known(mut w)
     for cart in w.server.carts {
         if !cart.paid || !w.held.contains(cart.id) { continue }
         let .Some(order) = cart.order.clone() else { continue }
@@ -116,8 +117,42 @@ fn walk(seed: u64, chaos: bool, steps: u64) -> str {
     }
     walk_tick(mut w, 1000)
     for _ in 0..steps {
-        match t.pick(13) {
+        match t.pick(19) {
             12 => { walk_refuse(mut w, mut t) },
+            13 => {
+                // The device sleeps, anywhere between two steps.
+                if chaos && t.pick(4) == 0 { walk_tick(mut w, 100000 + t.pick(100000000).to_i64()) }
+            },
+            14 => {
+                // Another cart while a checkout is on the way.
+                if chaos && w.requests.any({ r => r.op is .Checkout { .. } }) {
+                    if t.pick(2) == 0 {
+                        walk_event(mut w, .SwitchCart(.None))
+                        walk_forgotten(mut w)
+                    } else {
+                        let other: u64 = model_new_cart(mut w.server)
+                        walk_event(mut w, .SwitchCart(.Some(w.server.carts[other].id.clone())))
+                    }
+                }
+            },
+            15 => {
+                if chaos && w.loads == 0 && w.requests.len() > 0 && t.pick(4) == 0 {
+                    let i: u64 = t.pick(w.requests.len())
+                    let ticket: i64 = w.requests[i].ticket
+                    walk_serve(mut w, i)
+                    w.replies.retain { r => r.0 != ticket }
+                    walk_event(mut w, .Reply { ticket: ticket, reply: .Unreadable })
+                    walk_reload(mut w, mut t)
+                }
+            },
+            16 => { walk_press(mut w, mut t, chaos) },
+            17 | 18 => {
+                // While a press waits: the device sleeps, or someone else is at the cart.
+                if !chaos || !(w.state.paying is .Sent(_)) { walk_press(mut w, mut t, chaos) }
+                else if t.pick(3) == 0 { walk_tick(mut w, 82800000 + t.pick(20000000).to_i64()) }
+                else if t.pick(2) == 0 { walk_tick(mut w, 120000 + t.pick(1000000).to_i64()) }
+                else { walk_elsewhere(mut w, mut t) }
+            },
             0 | 1 | 2 => { walk_press(mut w, mut t, chaos) },
             3 | 4 => { if w.requests.len() > 0 { walk_serve(mut w, t.pick(w.requests.len())) } },
             5 | 6 => { if w.replies.len() > 0 { walk_deliver(mut w, t.pick(w.replies.len())) } },

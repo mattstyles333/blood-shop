@@ -141,7 +141,7 @@ is new on every page load (at least 16 random characters): it starts every `Idem
 | `Pay(OrderReply)` | keep the order token; open what `payment.action` says |
 | `ShowOrder {order, token}` | the order is paid, or can no longer be changed: show it; `token`, when set, opens it |
 | `Reload(why)` | keep `why`, load the page once more and pass it as `reloaded` |
-| `ShowHosted` | a reload did not help: link to the hosted cart |
+| `ShowHosted` | a reload did not help: link to the hosted cart. When a cart could not be read as it was made, no id is kept and the link opens an empty basket |
 | `Readable` | what could not be read reads now: forget `why` |
 
 A request that gets no answer is `Unreached`, whatever the reason: the machine repeats it with the
@@ -150,11 +150,12 @@ same key and body.
 A `Request.op` is the operation of the same name (`Read` is `carts.get`, `Create` `carts.create`,
 `AddLines` `carts.add_lines`, `SetLine` `carts.update_line`, `RemoveLine` `carts.remove_line`,
 `Update` `carts.update`, `Checkout` `carts.checkout`, `Reopen` `carts.reopen`). With
-`include_pricing` set the request carries `include=pricing`. Every write sends `version` as given;
+`include_pricing` set the request carries `include=pricing`; wherever it is set, send
+`include=drawer` too. Every write sends `version` as given;
 `PATCH` and `DELETE` send the key too. `Update` sends one field; with `codes` set they are
 `discount_codes`, and `RemoveCode` without `codes` is `link_code: null`. `Checkout` sends
-`press.shown_total` as `expected_total` and, with `use_credit`, `press.shown_due` as
-`expected_due`.
+`press.shown_total` as `expected_total` and `press.shown_due`, always set, as `expected_due`:
+the amount to pay that was on screen (the total when no credit is used).
 
 `Create` carries only lines. The runner adds what the page knows: market, locale, the link code and
 attribution. A repeat of one key must send the same body, so it takes them once, when the key is
@@ -167,8 +168,16 @@ pay: the machine reads at 1, 2, 4, 8, 15 and 30 s. It gives `ShowOrder` as soon 
 paid or placed (with `ForgetCart`), and after 60 s in any case, keeping the basket. Switching to
 another cart or signing out while an order is being paid gives `ShowOrder` first.
 
-"Pay" pressed while the total or due is `Checking` stays `Sent` and goes on when the server's sum
-is the one on the button. A sign-in refusal or a refused read ends the press (`ask_again`).
+A press on "pay" stands for what was on screen: a checkout is sent only when the server's cart is
+that, with the changes made before the press saved in it. While the total or due is `Checking`,
+pass the last sum shown: that is the one on the button, and the press stays `Sent` until the
+server has answered. Other sums end it (`total_changed`); other lines or fields, a refusal, a
+change given up, or two minutes without the checkout being sent end it too (`ask_again`). The
+shopper looks and presses again. A wallet sheet brings its own contact, addresses, delivery and
+total, so of the sums only the server judges its own.
+
+`check_orders` at `Place::Placed` says an order may have been made that this page cannot show: the
+cart was switched, or the request given up, with a checkout out. Say to look at their orders.
 
 While an express order is open on the cart, offer only "Change" (`Reopen`). Offer no "pay" while
 `State.reopen_wanted` is set.
@@ -187,6 +196,12 @@ After a sign-in refusal or a refused read nothing is sent until a press, a `Refr
 `SwitchCart`. A write refused for sign-in is then sent again first, with the same key and body, because
 a copy of it may already have been applied. Send `Refresh` whenever another tab changed the cart or the page is shown again,
 also while a request is out.
+
+### The server's HTML
+
+A reply may carry the drawer's HTML. Put it in the page only when `state.server` now has that
+reply's cart id and version, and apply `shown` again after replacing it. A field being typed in
+keeps the id it had when typing began, so its event names the row the shopper meant.
 
 ### What to draw
 

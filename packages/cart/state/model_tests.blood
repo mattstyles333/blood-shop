@@ -18,6 +18,9 @@ struct ModelCart {
     order: Option<str>,
     paid: bool,
     credit: bool,
+    email: Option<str> = .None,
+    line1: Option<str> = .None,
+    po: Option<str> = .None,
     /// "post", or "fast" at 800 and never free.
     rate: str,
 }
@@ -157,6 +160,13 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
         locale: "en-GB",
         storefront: "web",
         note: server.carts[at].note.clone(),
+        email: server.carts[at].email.clone(),
+        po_number: server.carts[at].po.clone(),
+        shipping_address: model_address(server.carts[at].line1.clone()),
+        shipping_options: [
+            cart.types.ShippingOption { code: "post", name: "Post", status: .Priced, selected: server.carts[at].rate == "post" },
+            cart.types.ShippingOption { code: "fast", name: "Fast", status: .Priced, selected: server.carts[at].rate == "fast" },
+        ],
         marketing_consent: false,
         lines: lines,
         totals: cart.types.Totals { total: model_money(total), shipping: model_money(model_delivery(model_pairs(server.carts[at]), code, server.dearer, server.carts[at].rate)), due: model_money(if server.carts[at].credit { total - 100 } else { total }) },
@@ -190,6 +200,11 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
             selected_rate: .Some(server.carts[at].rate.clone()),
         }),
     }
+}
+
+fn model_address(line1: Option<str>) -> Option<cart.types.Address> {
+    let .Some(first) = line1 else { return .None }
+    .Some(cart.types.Address { first_name: "a", last_name: "b", line1: first.clone(), city: "d", country: "GB" })
 }
 
 fn model_problem(status: u16, code: str) -> Reply {
@@ -365,13 +380,16 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
             if field is .UseCredit(on) { server.carts[at].credit = on }
             if field is .ShippingOption(rate) { server.carts[at].rate = rate.clone() }
             if field is .Note(text) { server.carts[at].note = .Some(text.clone()) }
+            if field is .PoNumber(text) { server.carts[at].po = .Some(text.clone()) }
+            if field is .Email(text) { server.carts[at].email = .Some(text.clone()) }
+            if field is .ShippingAddress(address) { server.carts[at].line1 = .Some(address.line1.clone()) }
         },
         .Checkout { press, use_credit, .. } => {
             let total: i64 = model_total(model_pairs(server.carts[at]), server.carts[at].code, server.dearer, server.carts[at].rate)
             if server.carts[at].lines.len() == 0 { return model_problem(409u16, "cart_not_ready") }
             if total != press.shown_total { return model_problem(409u16, "price_changed") }
             let due: i64 = model_due(total, use_credit)
-            if use_credit && press.express.is_none() && press.shown_due != .Some(due) { return model_problem(409u16, "price_changed") }
+            if press.shown_due is .Some(given) && given != due { return model_problem(409u16, "price_changed") }
             let n: i64 = server.next
             server.next = n + 1
             server.carts[at].order = .Some("o$n")
