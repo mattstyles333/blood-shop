@@ -432,7 +432,7 @@ priv fn link_of(sent: kit.Json) -> Option<str> fails { http.Answered } {
     .Some(code)
 }
 
-priv fn update(id: str, head: HeadRow, input: CartPatch) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let faults: Vec<engine.ProblemField> = code_faults(input.discount_codes)
     if input.email is .Some(email) && email.len() > 0u64 && !email_ok(email) {
@@ -466,6 +466,12 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) needs { sql.Db, sql.pg.
         .Some(c) => .Some(kit.need_currency(.Some(c.clone()), .None)?),
         .None => if moved is .Some(_) { .Some(kit.need_currency(.None, .None)?) } else { .None },
     }
+    // A stored delivery address the new market does not serve cannot be delivered to.
+    let dropped = false
+    if moved is .Some(_) && input.shipping_address is .None && market.countries.len() > 0u64 && head.shipping_address is .Some(held) {
+        let address: cart.types.Address = try { std.json.decode<cart.types.Address>(held)? } catch { _ => fail kit.refuse("internal", "The stored address cannot be read.") }
+        dropped = !market.countries.contains(address.country)
+    }
     try {
         if moved is .Some(_) || currency is .Some(_) {
             for line in lines_of(store, id, kit.Ctx.caller().now.clone())? {
@@ -478,7 +484,7 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) needs { sql.Db, sql.pg.
             phone: input.phone.clone(),
             first_name: input.first_name.clone(),
             last_name: input.last_name.clone(),
-            shipping_address: address_text(input.shipping_address.clone(), "shipping_address", locale)?,
+            shipping_address: if dropped { .Some("") } else { address_text(input.shipping_address.clone(), "shipping_address", locale)? },
             billing_address: address_text(input.billing_address.clone(), "billing_address", locale)?,
             shipping_rate_code: input.shipping_option.clone(),
             po_number: input.po_number.clone(),
@@ -494,6 +500,7 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) needs { sql.Db, sql.pg.
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
     }
+    dropped
 }
 
 /// A new cart and everything sent with it. Answers its ID.

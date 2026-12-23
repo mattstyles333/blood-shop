@@ -158,12 +158,15 @@ pub struct CompanyRow {
     pub tax_exempt: bool,
     pub role: str,
     pub order_limit: Option<i64>,
+    pub credit_left: Option<i64>,
 }
 
 /// The company a cart acts for, as the signed-in member sees it.
 pub fn company_of(store: str, company: str, customer: str) -> Option<CompanyRow> needs { sql.Db } fails { sql.Error } {
     sql"select c.id, c.name, c.status, c.currency, c.terms_days::bigint as terms_days, c.tax_exempt,
-            coalesce(m.role, 'viewer') as role, m.order_limit
+            coalesce(m.role, 'viewer') as role, m.order_limit,
+            case when m.role is null or c.credit_limit is null then null
+                else greatest(c.credit_limit - coalesce(company_owed(c.store_id, c.id), 0), 0)::bigint end as credit_left
         from company c
         left join company_member m on m.store_id = c.store_id and m.company_id = c.id and m.customer_id = $customer
         where c.store_id = $store and c.id = $company".query_opt<CompanyRow>()?

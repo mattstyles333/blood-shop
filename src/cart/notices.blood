@@ -1,0 +1,33 @@
+/// `cart.notices[]`: what changed or is not offered, in the cart's language.
+namespace cart
+
+priv fn in_tongue(locale: str, en: str, fr: str, de: str) -> str {
+    let text: str = if locale.starts_with("fr") { fr.clone() } else if locale.starts_with("de") { de.clone() } else { en.clone() }
+    text
+}
+
+pub fn address_dropped(locale: str) -> cart.types.CartNotice {
+    cart.types.CartNotice {
+        code: "address_dropped",
+        message: in_tongue(locale, "We do not deliver to your address from this shop, so it was removed. Enter another.",
+            "Cette boutique ne livre pas à votre adresse : elle a été retirée. Saisissez-en une autre.",
+            "Dieser Shop liefert nicht an Ihre Adresse, daher wurde sie entfernt. Geben Sie eine andere ein."),
+    }
+}
+
+/// Why paying on account is not offered, when the company's remaining credit is the reason.
+pub fn credit_notice(company: Option<cart.types.Company>, total: i64, currency: str, locale: str) -> Option<cart.types.CartNotice> {
+    let .Some(c) = company else { return .None }
+    let .Some(left) = c.credit_available else { return .None }
+    let unbounded = cart.types.Company {
+        id: c.id.clone(), name: c.name.clone(), status: c.status, role: c.role, currency: c.currency.clone(),
+        terms_days: c.terms_days, order_limit: c.order_limit.clone(), credit_available: .None, tax_exempt: c.tax_exempt,
+    }
+    if total <= left.amount || !payment.terms_cover(.Some(unbounded), total, currency) { return .None }
+    .Some(cart.types.CartNotice {
+        code: "credit_limit",
+        message: in_tongue(locale, "Paying on account is not offered: your company has ${left.display} of credit left.",
+            "Le paiement en compte n'est pas proposé : il reste ${left.display} de crédit à votre société.",
+            "Kauf auf Rechnung ist nicht möglich: Ihrem Unternehmen bleiben ${left.display} Kredit."),
+    })
+}
