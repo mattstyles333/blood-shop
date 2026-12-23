@@ -55,7 +55,7 @@ const PARTS: [string, string][] = [
 const LEADS: Record<string, string> = { order_placed: "see_order", check_orders: "account", sign_in: "account" };
 const SUMS = ["subtotal", "discount", "shipping", "tax", "total", "due"];
 const HOST =
-  ":host{display:inline-block;min-width:10em;min-height:48px}:host([data-nowallet=gone]) div.express{display:none}:host([data-nowallet=kept]) div.express{visibility:hidden}.d-body>.said:empty{display:none}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}";
+  ":host{display:inline-block;min-width:10em;min-height:48px}:host([data-nowallet=gone]) div.express{display:none}:host([data-nowallet=kept]) div.express{visibility:hidden;max-height:0;margin:0;overflow:hidden;transition:max-height .25s,margin .25s}div.express{max-height:8em}@media(prefers-reduced-motion:reduce){div.express{transition:none!important}}.d-body>.said:empty{display:none}.leaving{display:none}.d-head h2[data-quiet]{outline:0}.said a{display:block;padding:10px 0 0}";
 
 let policy: { createHTML(html: string): any } | undefined;
 /** The server's HTML as nodes, under a page that asks for Trusted Types too. */

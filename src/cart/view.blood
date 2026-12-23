@@ -293,17 +293,35 @@ pub fn unpriced_form(move c: cart.types.Configuration) -> cart.types.Configurati
 }
 
 /// The whole cart as a reply carries it.
-priv fn cheapest_delivery(move facts: engine.CartFacts, country: str, currency: str, locale: str) -> Option<cart.types.DeliveryFrom> {
+priv fn cheapest_delivery(move facts: engine.CartFacts, rules_of: view rules.RuleFacts, country: str, at_once: bool, currency: str, locale: str) -> Option<cart.types.DeliveryFrom> {
     facts.destination = .Some(engine.Destination { country: country.clone(), r#region: .None, postcode: .None })
     facts.selected_rate = .None
     let (totals, _) = totalled(mut facts)
     let .Some(t) = totals else { return .None }
     let least: Option<i64> = .None
+    let code: str = ""
     for o in t.delivery_options {
-        if o.amount is .Some(a) && a < (least ?? 9223372036854775807) { least = .Some(a) }
+        if o.amount is .Some(a) && a < (least ?? 9223372036854775807) {
+            least = .Some(a)
+            code = o.code.clone()
+        }
     }
     let .Some(amount) = least else { return .None }
-    .Some(cart.types.DeliveryFrom { amount: .Some(kit.money(amount, currency, locale)), country: country.clone() })
+    let min_days: Option<i64> = .None
+    let max_days: Option<i64> = .None
+    if at_once {
+        let zone: Option<str> = match facts.destination {
+            .Some(to) => try { rules.serving_zone(rules_of.zones.view_of(), to.clone())? } catch { _ => .None },
+            .None => .None,
+        }
+        for rate in rules_of.rates {
+            if rate.code == code && zone == .Some(rate.zone.clone()) {
+                min_days = rate.min_days
+                max_days = rate.max_days
+            }
+        }
+    }
+    .Some(cart.types.DeliveryFrom { amount: .Some(kit.money(amount, currency, locale)), country: country.clone(), min_days, max_days })
 }
 
 /// The store credit a cart would spend: all of it, up to the total.
@@ -444,6 +462,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let held = by_variant(drawn)
     let lines: Vec<cart.types.Line> = []
     let ships = false
+    let sent_in = false
     let exempt: bool = match f.company { .Some(c) => c.tax_exempt, .None => false }
     let taxed_country: str = match facts.destination { .Some(to) => to.country.clone(), .None => facts.country.clone() }
     let taxed_region: Option<str> = match facts.destination { .Some(to) => to.r#region.clone(), .None => .None }
@@ -458,7 +477,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         let good: Good = found.to_owned()
         let problems: Vec<engine.Next> = []
         let id: Option<str> = .Some(line.id.clone())
-        if good.posts_in { noted.posts_in = true }
+        if good.sent_in { noted.posts_in = true }
         if good.configuration is .Some(chosen) {
             noted.configured = true
             if !chosen.confirm_pd.is_empty() { noted.needs_open = true }
@@ -489,6 +508,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         if good.on_request { on_request = true }
         for p in problems { blockers.push(p.clone()) }
         if good.ships { ships = true }
+        if good.sent_in { sent_in = true }
         match (longest, good.lead_days) {
             (.Some(so_far), .Some(lead)) => longest = .Some(engine.LeadRange.new(
                 if lead.min > so_far.min { lead.min } else { so_far.min },
@@ -769,7 +789,9 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     let ready = blockers.len() == 0u64
     // Shown as "from" while there is no address, and never part of a total.
     let delivery_from: Option<cart.types.DeliveryFrom> = if ships && f.head.shipping_address is .None && !f.hidden && f.country.len() > 0u64 {
-        cheapest_delivery(facts.clone(), f.country.clone(), ink.currency.clone(), ink.locale.clone())
+        // Days only for what leaves the shop at once.
+        let at_once: bool = !sent_in && longest is .Some(lead) && lead.max == 0u32
+        cheapest_delivery(facts.clone(), f.rules, f.country.clone(), at_once, ink.currency.clone(), ink.locale.clone())
     } else {
         .None
     }

@@ -8,6 +8,8 @@ priv struct OrderRef {
     carrier: Option<str>,
     tracking_number: Option<str>,
     tracking_url: Option<str>,
+    po: Option<str>,
+    invoiced: bool,
 }
 
 @derive(sql.Row)
@@ -25,6 +27,8 @@ priv struct About {
     summary: Option<Vec<engine.SummaryRow>> = .None,
     lead: Option<engine.LeadRange> = .None,
     locale: Option<str> = .None,
+    /// The line's own reference (a job number).
+    reference: Option<str> = .None,
 }
 
 /// The lines under a title, as the basket shows them: the variant, the choices without the private
@@ -42,6 +46,9 @@ fn line_details(variant_title: Option<str>, about: Option<str>) -> Vec<str> {
                 if value.len() > 0u64 { details.push("${row.label}: $value") }
             }
         }
+    }
+    if about.reference is .Some(r) {
+        if r.len() > 0u64 { details.push(r.clone()) }
     }
     if about.lead is .Some(lead) {
         if lead.max > 0u32 {
@@ -82,11 +89,16 @@ priv struct Placed {
     subtotal: i64,
     discount: i64,
     delivery: i64,
+    /// The rate chosen has no price yet: the stored 0 is not "free".
+    rate_on_request: bool,
     tax: i64,
     total: i64,
     credit_used: i64,
     paid: i64,
     due: i64,
+    partial: bool,
+    po: Option<str>,
+    invoiced: bool,
 }
 
 @derive(sql.Row)
@@ -97,6 +109,7 @@ priv struct SoldRow {
     picture: Option<str>,
     quantity: i64,
     total: i64,
+    priced: bool,
 }
 
 @derive(sql.Row)
@@ -104,27 +117,36 @@ priv struct TextRow {
     text: str,
 }
 
+priv fn known(partial: bool, amount: i64) -> Option<i64> {
+    if partial && amount == 0 { .None } else { .Some(amount) }
+}
+
 /// An order as it was placed. Stale once it is cancelled.
 pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let found = sql"select coalesce(o.number::text, '') as number, o.currency, o.tax_inclusive as tax_included, o.subtotal,
             o.discount_total as discount, o.shipping_total as delivery, o.tax_total as tax, o.total,
+            (o.total_is_partial and o.shipping_rate is not null and o.shipping_total = 0) as rate_on_request,
             (select coalesce(sum(p.amount), 0)::bigint from payment p where p.store_id = o.store_id and p.order_id = o.id
                 and p.provider = 'store_credit') as credit_used,
             (select coalesce(sum(m.amount), 0)::bigint from money_entry m left join payment p on p.store_id = m.store_id and p.id = m.payment_id
                 where m.store_id = o.store_id and m.order_id = o.id and m.kind = 'payment' and m.currency = o.currency
                     and p.provider is distinct from 'store_credit') as paid,
             (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint
-                from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency) as due
+                from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency) as due,
+            o.total_is_partial as partial, o.po_number as po,
+            exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice') as invoiced
         from orders o where o.store_id = $store and o.id = $order and o.status <> 'cancelled'".query_opt<Placed>()?
     let .Some(o) = found else { return Loaded.Stale }
-    let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity, total,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+    let inclusive: bool = o.tax_included
+    let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity,
+            case when $inclusive then total else total - tax_amount end as total, unit_amount is not null as priced,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order order by position, id".query_as<SoldRow>()?
     let lines: Vec<Item> = []
     for r in sold {
         let details = line_details(r.variant_title.clone(), r.about.clone())
-        lines.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone() })
+        lines.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone(), priced: r.priced })
     }
     let to = sql"select v.part as text from orders o cross join lateral (values
             (1, concat_ws(' ', o.shipping_address ->> 'first_name', o.shipping_address ->> 'last_name')),
@@ -136,39 +158,42 @@ pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded
     let ship_to: Vec<str> = []
     for r in to { ship_to.push(r.text.clone()) }
     let sums = Sums {
-        subtotal: .Some(o.subtotal),
+        subtotal: known(o.partial, o.subtotal),
         discount: if o.discount > 0 { .Some(o.discount) } else { .None },
-        delivery: if ship_to.len() > 0u64 { .Some(o.delivery) } else { .None },
+        delivery: if ship_to.len() > 0u64 && !o.rate_on_request { .Some(o.delivery) } else { .None },
         tax: if o.tax > 0 { .Some(o.tax) } else { .None },
         tax_included: o.tax_included,
+        partial: o.partial,
         total: o.total,
     }
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
         credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to,
+        po: o.po.clone(), invoiced: o.invoiced,
     } }, address.clone())
 }
 
 /// What a parcel holds and what is still to come.
 pub fn shipped_facts(store: str, shipment: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
-    let found = sql"select s.order_id, coalesce(o.number::text, '') as number, s.carrier, s.tracking_number, s.tracking_url
+    let found = sql"select s.order_id, coalesce(o.number::text, '') as number, s.carrier, s.tracking_number, s.tracking_url, o.po_number as po,
+            exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice') as invoiced
         from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
         where s.store_id = $store and s.id = $shipment".query_opt<OrderRef>()?
     let .Some(r) = found else { return Loaded.Stale }
     let order: str = r.order_id.clone()
     let sent = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
-            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days',
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
         where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
     let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
         order by position, id".query_as<ItemRow>()?
     Loaded.Ready(Facts.Shipped {
         number: r.number.clone(), page: page_of(store, order, secret)?, items: items(sent), to_come: items(left), carrier: r.carrier.clone(),
-        tracking_number: r.tracking_number.clone(), tracking_url: r.tracking_url.clone(),
+        tracking_number: r.tracking_number.clone(), tracking_url: r.tracking_url.clone(), po: r.po.clone(), invoiced: r.invoiced,
     }, address.clone())
 }
 
@@ -228,7 +253,7 @@ pub fn asked_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db }
     // A cart line holds the IDs of its choices, not the words for them: the basket the mail links
     // to shows them, so the mail names the goods.
     let rows = sql"select coalesce(p.title, l.custom->>'title', '') as title, v.title as variant_title, null::text as picture,
-            l.quantity::bigint as quantity, null::text as about
+            l.quantity::bigint as quantity, jsonb_build_object('reference', l.reference)::text as about
         from cart_line l
         left join variant v on v.store_id = l.store_id and v.id = l.variant_id
         left join product p on p.store_id = v.store_id and p.id = v.product_id
@@ -262,32 +287,33 @@ pub fn paid_facts(store: str, order: str, address: str, secret: str) -> Loaded n
 priv struct OrderHead {
     number: str,
     currency: str,
+    po: Option<str>,
 }
 
 /// Every unit taken off the order so far, and what is still to come. No money: a refund has its
 /// own mail.
 pub fn units_off_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
-    let found = sql"select coalesce(number::text, '') as number, currency from orders
+    let found = sql"select coalesce(number::text, '') as number, currency, po_number as po from orders
         where store_id = $store and id = $order and status <> 'cancelled'".query_opt<OrderHead>()?
     let .Some(o) = found else { return Loaded.Stale }
     let gone = sql"select title, variant_title, image_url as picture, cancelled_quantity::bigint as quantity,
-            (total * cancelled_quantity / quantity)::bigint as total,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+            (total * cancelled_quantity / quantity)::bigint as total, unit_amount is not null as priced,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and cancelled_quantity > 0 order by position, id".query_as<SoldRow>()?
     let taken: Vec<Item> = []
     for r in gone {
         let details = line_details(r.variant_title.clone(), r.about.clone())
-        taken.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone() })
+        taken.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone(), priced: r.priced })
     }
     let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days',
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
         order by position, id".query_as<ItemRow>()?
     Loaded.Ready(Facts.Refunded { refund: RefundFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(),
-        taken_off: move taken, parts: [], to_come: items(left),
+        taken_off: move taken, parts: [], to_come: items(left), po: o.po.clone(),
     } }, address.clone())
 }
 
@@ -299,12 +325,15 @@ priv struct SentBack {
     amount: i64,
     provider: str,
     by_hand: bool,
+    po: Option<str>,
+    credit_note: bool,
 }
 
 /// Money that has gone back: one refund, and where it went.
 pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let found = sql"select r.order_id, coalesce(o.number::text, '') as number, p.captured_currency as currency, r.amount,
-            p.provider, r.by_hand
+            p.provider, r.by_hand, o.po_number as po,
+            exists (select 1 from invoice i where i.store_id = r.store_id and i.refund_id = r.id and i.kind = 'credit_note') as credit_note
         from refund r join orders o on o.store_id = r.store_id and o.id = r.order_id
             join payment p on p.store_id = r.store_id and p.id = r.payment_id
         where r.store_id = $store and r.id = $refund and r.status = 'done'".query_opt<SentBack>()?
@@ -314,6 +343,107 @@ pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loa
         else if r.by_hand || r.provider == "manual" { RefundTo.ByHand }
         else { RefundTo.Card }
     Loaded.Ready(Facts.Refunded { refund: RefundFacts {
-        number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)],
+        number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)], po: r.po.clone(), credit_note: r.credit_note,
     } }, address.clone())
+}
+
+@derive(sql.Row)
+priv struct NewsRow {
+    order_id: str,
+    number: str,
+    po: Option<str>,
+    status: str,
+    amount: i64,
+    currency: str,
+    credit_note: bool,
+    refunding: bool,
+}
+
+priv fn news(store: str, r: NewsRow, what: News, rows: Vec<ItemRow>, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let order: str = r.order_id.clone()
+    let amount: Option<(i64, str)> = if what == .Credited { .Some((r.amount, r.currency.clone())) } else { .None }
+    Loaded.Ready(Facts.Order { told: NewsFacts {
+        news: what, number: r.number.clone(), page: page_of(store, order, secret)?, items: items(rows),
+        amount, po: r.po.clone(), credit_note: r.credit_note, refunding: r.refunding,
+    } }, address.clone())
+}
+
+/// The line whose item reached the lab.
+pub fn item_received_facts(store: str, intake: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, i.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from intake i join orders o on o.store_id = i.store_id and o.id = i.order_id
+        where i.store_id = $store and i.id = $intake and i.status <> 'awaiting_item' and o.status <> 'cancelled'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, l.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from intake i join order_line l on l.store_id = i.store_id and l.id = i.line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where i.store_id = $store and i.id = $intake".query_as<ItemRow>()?
+    news(store, r.clone(), .ItemReceived, rows, address, secret)?
+}
+
+/// A credit note that pays nothing out: less to pay on the invoice.
+pub fn account_credited_facts(store: str, entry: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, o.status, e.amount, e.currency,
+            exists (select 1 from invoice i where i.store_id = e.store_id and i.order_id = e.order_id and i.kind = 'credit_note'
+                and i.refund_id is null and i.issued_at >= e.created_at) as credit_note, false as refunding
+        from money_entry e join orders o on o.store_id = e.store_id and o.id = e.order_id
+        where e.store_id = $store and e.id = $entry and e.kind = 'credit_note'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    news(store, r.clone(), .Credited, [], address, secret)?
+}
+
+/// A return as staff answered it, or once its goods are back (`back`).
+pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po,
+            r.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
+        where r.store_id = $store and r.id = $id".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let what: News = if back {
+        if r.status != "received" && r.status != "closed" { return Loaded.Stale }
+        News.ReturnReceived
+    } else if r.status == "approved" {
+        News.ReturnApproved
+    } else if r.status == "rejected" {
+        News.ReturnRejected
+    } else {
+        return Loaded.Stale
+    }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, q.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from return_line q join order_line l on l.store_id = q.store_id and l.id = q.order_line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where q.store_id = $store and q.return_id = $id order by l.position, l.id".query_as<ItemRow>()?
+    news(store, r.clone(), what, rows, address, secret)?
+}
+
+pub fn cancelled_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, o.status, 0::bigint as amount, o.currency,
+            exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'credit_note') as credit_note,
+            exists (select 1 from refund r where r.store_id = o.store_id and r.order_id = o.id and r.status in ('pending', 'done')) as refunding
+        from orders o where o.store_id = $store and o.id = $order and o.status = 'cancelled'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, l.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<ItemRow>()?
+    news(store, r.clone(), .Cancelled, rows, address, secret)?
+}
+
+pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, s.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+        where s.store_id = $store and s.id = $shipment and s.status = 'delivered'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
+    news(store, r.clone(), .Delivered, rows, address, secret)?
 }
