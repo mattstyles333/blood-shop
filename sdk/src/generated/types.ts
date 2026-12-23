@@ -5619,6 +5619,175 @@ export interface Reopened {
   order: Order | null;
 }
 
+/** The shopper's parcel to the shop. */
+export interface ParcelInput {
+  /**
+   * Who carries it: up to 64 letters, digits, spaces and hyphens.
+   * @example "Royal Mail"
+   */
+  carrier?: string | null;
+  /**
+   * Its tracking number: up to 64 letters, digits, spaces and hyphens, never a link.
+   * @example "AB123456789GB"
+   */
+  tracking_number: string;
+}
+
+/** What an order was asked for. Send `answers`, `tracking`, or both. */
+export interface OrderAnswerInput {
+  /**
+   * The line answered for, from `needs[].line_id`. Left out only for the phone number.
+   * @example "oln_01"
+   */
+  line?: string | null;
+  /**
+   * Step ID (`needs[].field`) to answer, as `products.configure` takes them; without `line`,
+   * only `phone`.
+   * @example {"engraving":"Ada"}
+   */
+  answers?: JsonValue;
+  /** The parcel with the shopper's own item, for a line with an intake still `awaiting_item`. */
+  tracking?: ParcelInput | null;
+}
+
+/** Units of one line. */
+export interface LineUnits {
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example 1 */
+  quantity: number;
+}
+
+/** What the shopper sends back. */
+export interface ReturnInput {
+  lines: LineUnits[];
+  /** @example "Does not fit." */
+  reason: string;
+}
+
+/** A line of the order that is not in the new cart. */
+export interface SkippedLine {
+  /** @example "oln_01" */
+  line_id: string;
+  /** @example "Engraved tray" */
+  title: string;
+  /** @example "unknown" */
+  code: string;
+  /** @example "Nothing with this can be bought here." */
+  message: string;
+}
+
+/** The new cart and what did not go into it. */
+export interface Reordered {
+  cart: Cart;
+  /**
+   * The `Cart-Token`.
+   * @example "ct_0123"
+   */
+  token: string;
+  skipped: SkippedLine[];
+}
+
+/** One parcel. */
+export interface ShipInput {
+  /** What is in it; left out, everything still to send. */
+  lines?: LineUnits[];
+  /** @example "Royal Mail" */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /** @example "https://track.example.com/AB123456789GB" */
+  tracking_url?: string | null;
+}
+
+/** A step of a service job. */
+export interface IntakeInput {
+  /** @example "oln_01" */
+  line: string;
+  /**
+   * `received`, `in_work`, `ready` or `returned`.
+   * @example "received"
+   */
+  status: string;
+  /**
+   * For staff only.
+   * @example "Left hinge loose."
+   */
+  note?: string | null;
+  /** @example "Royal Mail" */
+  carrier?: string | null;
+  /** @example "AB123456789GB" */
+  tracking_number?: string | null;
+  /** @example "https://track.example.com/AB123456789GB" */
+  tracking_url?: string | null;
+  /**
+   * A label for the shopper to send the item with.
+   * @example "https://labels.example.com/1.pdf"
+   */
+  label_url?: string | null;
+}
+
+/** The answer to one question. */
+export interface NeedAnswerInput {
+  /** @example "oln_01" */
+  line: string;
+  /**
+   * As `products.configure` takes this step.
+   * @example "Ada"
+   */
+  answer: JsonValue;
+}
+
+/** Which question is waived. */
+export interface NeedWaiveInput {
+  /** @example "oln_01" */
+  line: string;
+}
+
+/** One return as staff list it. */
+export interface ReturnSummary {
+  /** @example "ret_01" */
+  id: string;
+  /** @example "ord_01" */
+  order_id: string;
+  order_number: string | null;
+  /**
+   * `requested`, `approved`, `received`, `closed` or `rejected`.
+   * @example "requested"
+   */
+  status: string;
+  /** @example "Does not fit." */
+  reason: string;
+  note: string | null;
+  /**
+   * UTC.
+   * @example "2026-01-31T12:00:00Z"
+   */
+  created_at: string;
+}
+
+export interface ReturnSummaryList {
+  data: ReturnSummary[];
+  page: PageInfo;
+}
+
+/** A note for staff. */
+export interface ReturnNoteInput {
+  /** @example "Agreed by phone." */
+  note?: string | null;
+}
+
+/** What came back. */
+export interface ReturnReceiveInput {
+  /**
+   * The line IDs to put back in stock.
+   * @example ["oln_01"]
+   */
+  restock?: string[];
+  /** @example "Box opened." */
+  note?: string | null;
+}
+
 /** One row of staff's order list. */
 export interface StaffOrderRow {
   /** @example "ord_0123456789abcdef" */

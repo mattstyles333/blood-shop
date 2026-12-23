@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, HoldInput, Import, ImportList, ImportResultList, InviteRequest, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NoteInput, Order, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -790,6 +790,83 @@ export interface Shop {
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     cancel(id: string, body: CancelInput, options?: CallOptions): Promise<OrderReply>;
+    /**
+     * Answers what an order still asks, or names the parcel the shopper sent in.
+     *
+     * `POST /v1/orders/{id}/answers`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    answer(id: string, body: OrderAnswerInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Asks to send goods back.
+     *
+     * `POST /v1/orders/{id}/returns`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    request_return(id: string, body: ReturnInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Puts what can still be bought of a finished order into a new cart.
+     *
+     * `POST /v1/orders/{id}/reorder`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    reorder(id: string, options?: CallOptions): Promise<Reordered>;
+    /**
+     * Sends a parcel: the lines named, or everything still to send.
+     *
+     * `POST /v1/admin/orders/{id}/ship`. Needs the secret key.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    ship(id: string, body: ShipInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Moves the service job of a line on: `received`, `in_work`, `ready`, `returned`.
+     *
+     * `POST /v1/admin/orders/{id}/intake`. Needs the secret key.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    intake(id: string, body: IntakeInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Staff type in what an order asked for, as read from a photo or heard by phone.
+     *
+     * `POST /v1/admin/orders/{id}/needs/{need}/answer`. Needs the secret key.
+     * @param id the order.
+     * @param need the step asked, `needs[].field`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    answer_need(id: string, need: string, body: NeedAnswerInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Stops asking for something.
+     *
+     * `POST /v1/admin/orders/{id}/needs/{need}/waive`. Needs the secret key.
+     * @param id the order.
+     * @param need the step asked, `needs[].field`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    waive_need(id: string, need: string, body: NeedWaiveInput, options?: CallOptions): Promise<Order>;
     /**
      * Orders, newest first.
      *
@@ -1978,6 +2055,58 @@ export interface Shop {
      */
     reopen(id: string, body: ReopenInput, options?: CallOptions): Promise<Reopened>;
   };
+  returns: {
+    /**
+     * The store's returns, newest first.
+     *
+     * `GET /v1/admin/returns`. Needs the secret key.
+     */
+    list(query?: {
+      /** only those `requested`, `approved`, `received`, `closed` or `rejected`. */
+      status?: string;
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ReturnSummaryList>;
+    /**
+     * Agrees to a requested return.
+     *
+     * `POST /v1/admin/returns/{id}/approve`. Needs the secret key.
+     * @param id the return.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    approve(id: string, body: ReturnNoteInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Refuses a requested return.
+     *
+     * `POST /v1/admin/returns/{id}/reject`. Needs the secret key.
+     * @param id the return.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    reject(id: string, body: ReturnNoteInput, options?: CallOptions): Promise<Order>;
+    /**
+     * The goods of an approved return are back.
+     *
+     * `POST /v1/admin/returns/{id}/receive`. Needs the secret key.
+     * @param id the return.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    receive(id: string, body: ReturnReceiveInput, options?: CallOptions): Promise<Order>;
+    /**
+     * Ends an approved or received return.
+     *
+     * `POST /v1/admin/returns/{id}/close`. Needs the secret key.
+     * @param id the return.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    close(id: string, body: ReturnNoteInput, options?: CallOptions): Promise<Order>;
+  };
   messages: {
     /**
      * The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
@@ -2161,6 +2290,13 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/orders/{id}","tokens":["order","customer"],"needs":[["order"],["customer"]]},
     pay: {"method":"POST","path":"/v1/orders/{id}/pay","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
     cancel: {"method":"POST","path":"/v1/orders/{id}/cancel","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
+    answer: {"method":"POST","path":"/v1/orders/{id}/answers","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
+    request_return: {"method":"POST","path":"/v1/orders/{id}/returns","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
+    reorder: {"method":"POST","path":"/v1/orders/{id}/reorder","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
+    ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
+    intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
+    answer_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/answer","body":"json","idempotent":true},
+    waive_need: {"method":"POST","path":"/v1/admin/orders/{id}/needs/{need}/waive","body":"json","idempotent":true},
     list: {"method":"GET","path":"/v1/admin/orders","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/orders/{id}"},
     confirm: {"method":"POST","path":"/v1/admin/orders/{id}/confirm","body":"json","idempotent":true},
@@ -2305,6 +2441,13 @@ export const operations: Record<string, Record<string, Operation>> = {
     remove_line: {"method":"DELETE","path":"/v1/carts/{id}/lines/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout: {"method":"POST","path":"/v1/carts/{id}/checkout","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     reopen: {"method":"POST","path":"/v1/carts/{id}/reopen","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+  },
+  returns: {
+    list: {"method":"GET","path":"/v1/admin/returns","query":true},
+    approve: {"method":"POST","path":"/v1/admin/returns/{id}/approve","body":"json","idempotent":true},
+    reject: {"method":"POST","path":"/v1/admin/returns/{id}/reject","body":"json","idempotent":true},
+    receive: {"method":"POST","path":"/v1/admin/returns/{id}/receive","body":"json","idempotent":true},
+    close: {"method":"POST","path":"/v1/admin/returns/{id}/close","body":"json","idempotent":true},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},
