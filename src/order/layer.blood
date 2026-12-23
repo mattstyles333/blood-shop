@@ -2,11 +2,20 @@ namespace order
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
-    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payments_get", "orders_get", "orders_pay", "orders_cancel", "carts_reopen"]) { mut at => answer(mut at) }
+    kit.serve<OrderApi.Routes>(mut w, { () -> http.ApiContract => OrderApi.contract() }, { () -> Vec<kit.OpDoc> => OrderApi.docs() }, ["carts_checkout", "payments_get", "orders_get", "orders_pay", "orders_cancel", "carts_reopen", "payments_webhook"]) { mut at => answer(mut at) }
 }
 
 priv fn answer(mut at: http.At<OrderApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
     provide { OrderApi.Live } { OrderApi.handle(mut at) }
+}
+
+/// Where a provider may send the shopper back: the storefront's pages, and this server's, where
+/// the hosted checkout is.
+priv fn return_pages(urls: Vec<str>) -> Vec<str> needs { payment.Desk } {
+    let out = urls.clone()
+    let own: str = payment.Desk.settings().public_url.clone()
+    if !own.is_empty() { out.push(own.clone()) }
+    out
 }
 
 pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } {
@@ -19,7 +28,7 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
     fn carts_checkout(id: str, input: CheckoutInput) -> cart.types.OrderReply fails { http.Answered } {
         if input.return_url is .Some(url) {
             let local: bool = !(payment.Desk.settings().mode is payment.Mode.Live)
-            if !people.return_url_ok(url, kit.need_storefront()?.urls, local) {
+            if !people.return_url_ok(url, return_pages(kit.need_storefront()?.urls), local) {
                 fail kit.invalid([kit.field_error("return_url", "not_allowed", people.RETURN_URL_REFUSED)])
             }
         }
@@ -32,10 +41,14 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
 
     fn payments_get(id: str) -> cart.types.Payment fails { http.Answered } { look_at_payment(id)? }
 
+    fn payments_webhook(provider: str, signature: Option<str>, sent_at: Option<str>, body: [u8]) -> http.Response fails { http.Answered } {
+        hear_webhook(provider, signature ?? "", sent_at ?? "", body)?
+    }
+
     fn orders_pay(id: str, input: PayInput) -> cart.types.OrderReply fails { http.Answered } {
         if input.return_url is .Some(url) {
             let local: bool = !(payment.Desk.settings().mode is payment.Mode.Live)
-            if !people.return_url_ok(url, kit.need_storefront()?.urls, local) {
+            if !people.return_url_ok(url, return_pages(kit.need_storefront()?.urls), local) {
                 fail kit.invalid([kit.field_error("return_url", "not_allowed", people.RETURN_URL_REFUSED)])
             }
         }
@@ -57,11 +70,22 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         let head = cart.open_cart(id, false)?
         if head.status == "completed" { fail kit.refuse("cart_completed", "This cart is already an order.") }
         if head.status != "open" { fail kit.refuse("conflict", "This cart cannot be checked out.") }
-        let urls = kit.need_storefront()?.urls
+        let front = kit.need_storefront()?
+        let urls = front.urls.clone()
         if input.return_url is .Some(url) {
             if !people.return_url_ok(url, urls) {
                 fail kit.invalid([kit.field_error("return_url", "not_allowed", "Use a page of this storefront.")])
             }
+        }
+        let who = kit.Ctx.caller()
+        let public_url: str = payment.Desk.settings().public_url.clone()
+        let store = kit.need_store()?
+        let hosted: Option<str> = try {
+            checkout.link(store, front.id, id, who.session_id ?? "", input.return_url ?? "", public_url)?
+        } catch { e => fail kit.db_error(e) }
+        if hosted is .Some(url) {
+            kit.Ctx.made(id)
+            return CheckoutLink { url: url.clone() }
         }
         let .Some(origin) = checkout_origin(input.return_url.clone(), urls) else {
             fail kit.refuse("conflict", "This storefront has no address set.")

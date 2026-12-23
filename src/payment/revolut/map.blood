@@ -1,0 +1,159 @@
+/// Revolut's Merchant API in our words. Pure: what it answers is read here, nothing is called.
+namespace payment
+
+/// The API version every request names.
+pub const REVOLUT_VERSION: str = "2026-08-17";
+
+@derive(std.Json)
+pub struct RevolutMethod {
+    @std.Json(rename: "type")
+    pub kind: str = "",
+}
+
+/// One attempt to pay an order.
+@derive(std.Json)
+pub struct RevolutAttempt {
+    pub state: str = "",
+    pub decline_reason: Option<str> = .None,
+    pub payment_method: Option<RevolutMethod> = .None,
+}
+
+@derive(std.Json)
+pub struct RevolutReference {
+    pub reference: Option<str> = .None,
+}
+
+/// An order, or a refund (`type: refund`), which Revolut also keeps as an order.
+@derive(std.Json)
+pub struct RevolutOrder {
+    pub id: str = "",
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub state: str = "",
+    pub amount: i64 = 0i64,
+    pub currency: str = "",
+    pub checkout_url: Option<str> = .None,
+    /// Oldest first.
+    pub payments: Vec<RevolutAttempt> = [],
+    /// Of a refund: the order it gives money back from.
+    pub related_order_id: Option<str> = .None,
+    pub merchant_order_data: Option<RevolutReference> = .None,
+}
+
+@derive(std.Json)
+pub struct RevolutList {
+    pub orders: Vec<RevolutOrder>,
+}
+
+pub fn revolut_error(reason: str) -> cart.types.PaymentError {
+    match reason {
+        "insufficient_funds" => .InsufficientFunds,
+        "expired_card" => .CardExpired,
+        "3ds_challenge_failed" | "3ds_challenge_failed_manually" | "customer_challenge_failed" | "authentication_required" | "customer_verification_failed" => .AuthenticationFailed,
+        "3ds_challenge_abandoned" | "customer_challenge_abandoned" | "rejected_by_customer" => .CancelledByShopper,
+        "technical_error" | "issuer_not_available" => .ProviderError,
+        _ => .Declined,
+    }
+}
+
+priv fn method_word(kind: str) -> Option<cart.types.PaymentCode> {
+    match kind {
+        "card" => .Some(.Card),
+        "apple_pay" => .Some(.ApplePay),
+        "google_pay" => .Some(.GooglePay),
+        "revolut_pay_card" | "revolut_pay_account" => .Some(.RevolutPay),
+        _ => .None,
+    }
+}
+
+priv fn refused_attempt(state: str) -> bool {
+    state == "declined" || state == "soft_declined" || state == "failed"
+}
+
+/// What an order says about its payment. A `pending` order can still be paid, whatever its
+/// attempts did: a refused card is `NeedsAction` with `last_error`, never `Declined`.
+pub fn revolut_found(order: RevolutOrder) -> Found {
+    let said: Said = match order.state {
+        "pending" => .NeedsAction,
+        "processing" => .Waits,
+        "authorised" => .Authorised,
+        "completed" => .Captured { amount: order.amount, currency: order.currency.clone() },
+        "cancelled" => .Closed,
+        "failed" => .Expired,
+        _ => .Unknown,
+    }
+    let method: Option<cart.types.PaymentCode> = .None
+    let last_error: Option<cart.types.PaymentError> = .None
+    if order.payments.len() > 0u64 {
+        let last = order.payments[order.payments.len() - 1u64]
+        if last.payment_method is .Some(used) { method = method_word(used.kind) }
+        if said == .NeedsAction && refused_attempt(last.state) {
+            last_error = .Some(revolut_error(last.decline_reason ?? ""))
+        }
+    }
+    let action: Option<cart.types.PaymentAction> = match order.checkout_url {
+        .Some(url) => if said == .NeedsAction { .Some(cart.types.PaymentAction { kind: .Redirect, url: .Some(url.clone()) }) } else { .None },
+        .None => .None,
+    }
+    Found { ref: order.id.clone(), said, method, action, last_error }
+}
+
+/// A refund as we count it.
+pub fn revolut_refund_found(order: RevolutOrder) -> RefundFound {
+    let said: RefundSaid = match order.state {
+        "completed" => .Done,
+        "pending" | "processing" | "authorised" => .Pending,
+        "failed" | "cancelled" => .Failed,
+        _ => .Unknown,
+    }
+    RefundFound { ref: order.id.clone(), said, amount: order.amount }
+}
+
+/// The error codes that say nothing was made. A refund's `bad_request` is not one: a refused
+/// card refund still leaves a refund order behind.
+pub fn revolut_listed(code: str, refund: bool) -> bool {
+    match code {
+        "validation" | "not_found" => true,
+        "bad_request" => !refund,
+        _ => false,
+    }
+}
+
+/// How long a new order stays payable, inside what Revolut accepts.
+pub fn revolut_expiry(seconds: i64) -> str {
+    let held: i64 = if seconds < 60i64 { 60i64 } else if seconds > 2592000i64 { 2592000i64 } else { seconds }
+    "PT${held}S"
+}
+
+/// How far the time of a webhook may be from ours.
+pub const WEBHOOK_TOLERANCE_MS: i64 = 300000i64
+
+/// The text Revolut signs, when the time sent (Unix milliseconds) is near enough to `now_ms`.
+pub fn revolut_signed(sent_at: str, body: str, now_ms: i64) -> Option<str> {
+    let len = sent_at.len()
+    if len == 0u64 || len > 18u64 { return .None }
+    let at: i64 = 0i64
+    for i in 0u64..len {
+        let b = sent_at.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        at = at * 10i64 + (b - 48u8).to_i64()
+    }
+    let apart: i64 = if now_ms > at { now_ms - at } else { at - now_ms }
+    if apart > WEBHOOK_TOLERANCE_MS { return .None }
+    .Some("v1.$sent_at.$body")
+}
+
+/// Whether one of the signatures sent (`v1=<hex>`, joined by commas) is `v1=$expected`. Every one
+/// is compared, each in full.
+pub fn revolut_signature_matches(sent: str, expected: str) -> bool {
+    let want: str = "v1=$expected"
+    let matched = false
+    for part in sent.split(",") {
+        let given: str = "${part.trim()}"
+        if given.len() != want.len() { continue }
+        let differs: u8 = 0u8
+        for i in 0u64..want.len() { differs = differs | (given.byte(i) ^ want.byte(i)) }
+        if differs == 0u8 { matched = true }
+    }
+    matched
+}

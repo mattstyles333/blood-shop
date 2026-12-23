@@ -1882,6 +1882,18 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     get(id: string, options?: CallOptions): Promise<Payment>;
+    /**
+     * For the payment provider, not for a shop: it says that a payment or refund changed. The
+     * request is taken only with the provider's signature over its body, and nothing in it is
+     * believed: the provider is asked. 204 when done; on anything else the provider sends again.
+     *
+     * `POST /v1/webhooks/{provider}`. No key needed.
+     * @param provider `revolut`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_key` (401 Invalid key). Send Authorization: Bearer with a key of this store.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    webhook(provider: string, body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, options?: CallOptions): Promise<Response>;
   };
   auth: {
     /**
@@ -2078,9 +2090,10 @@ export interface Shop {
      */
     reopen(id: string, body: ReopenInput, options?: CallOptions): Promise<Reopened>;
     /**
-     * Where to send the shopper to check out: the storefront's `/checkout` page, on the origin of
-     * `return_url` when given, with the cart's ID in `cart`. The page finds the cart's token where
-     * `cart.js` keeps it.
+     * Where to send the shopper to check out: the hosted checkout, by a link that works once, for
+     * ten minutes; `return_url` is where its way back to the shop leads. A storefront with a
+     * checkout of its own (`settings.checkout.own` true), or a server without `PUBLIC_URL`, gets
+     * the storefront's `/checkout` page on the origin of `return_url`, with the cart's ID in `cart`.
      *
      * `POST /v1/carts/{id}/checkout_link`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -2589,6 +2602,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     test_page: {"method":"GET","path":"/v1/test_payments/{id}","response":"raw"},
     test_submit: {"method":"POST","path":"/v1/test_payments/{id}","query":true,"response":"raw"},
     get: {"method":"GET","path":"/v1/payments/{id}","tokens":["order","customer"],"needs":[["order"],["customer"]]},
+    webhook: {"method":"POST","path":"/v1/webhooks/{provider}","body":"raw","response":"raw"},
   },
   auth: {
     request_code: {"method":"POST","path":"/v1/auth/codes","body":"json"},

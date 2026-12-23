@@ -341,10 +341,34 @@ Anything else gets 403. List hosts in `deploy/.env`, separated by spaces, then
 `docker compose up -d`:
 
 ```sh
-EGRESS_HOSTS=api.stripe.com merchant.revolut.com hooks.example.com
+EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com hooks.example.com
 ```
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
+
+## Revolut
+
+Card payments on Revolut's own checkout page. Set `REVOLUT_SECRET_KEY`, `REVOLUT_WEBHOOK_SECRET`
+and `PAYMENTS_MODE=sandbox`, and add a webhook in the Revolut Business account with the address
+`https://<your address>/v1/webhooks/revolut` and the events `ORDER_COMPLETED`, `ORDER_AUTHORISED`,
+`ORDER_CANCELLED`, `ORDER_FAILED`, `ORDER_PAYMENT_DECLINED` and `ORDER_PAYMENT_FAILED`. New orders
+are then paid with Revolut; the test provider is no longer offered. With `PAYMENTS_MODE=off` no new
+Revolut payment is made, and open ones are still read, cancelled and refunded at the live address.
+
+The adapter has been run only against a stand-in written from Revolut's documentation. Work
+through this list with a sandbox account before going live, and the last three with a live one:
+
+- [ ] A card payment is paid: the shopper is sent back and the order reads paid.
+- [ ] A test card that is declined, then a good one on the same page: one paid payment.
+- [ ] The webhook arrives and is answered 204 (the account's webhook log shows it).
+- [ ] The page is closed before paying and opened again later from the order: it can still be paid.
+- [ ] An order left unpaid past its due time can no longer be paid on the Revolut page.
+- [ ] A part refund, then the rest: both show as done here and in the account.
+- [ ] A refund that the card refuses shows as failed here.
+- [ ] A cancelled order cannot be paid from an old link.
+- [ ] 3-D Secure on a real card, on a real phone.
+- [ ] The shopper's bank statement shows a name they know.
+- [ ] A real payment of a small amount, and its refund, arrive in the bank account.
 
 ## Private data
 
@@ -411,7 +435,7 @@ The stack:
 | `HTTP_PORT` | `8181` | published port that redirects to HTTPS (to port 443) |
 | `HTTPS_PORT` | `8443` | published HTTPS port |
 | `SITE_ADDRESS` | `localhost` | the name Caddy gets a certificate for |
-| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com` | hosts `egress` may call |
+| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com` | hosts `egress` may call |
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
@@ -433,7 +457,10 @@ The server:
 | `IDLE_TX_TIMEOUT_MS` | `30000` | longest idle transaction |
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
-| `PAYMENTS_LIVE` | `false` | allow real payment providers |
+| `PAYMENTS_LIVE` | `false` | read only to refuse the development mail server with live money; `PAYMENTS_MODE` decides what is offered |
+| `PAYMENTS_MODE` | `off` | `off` offers no real provider, `sandbox` or `live` does (see "Revolut") |
+| `REVOLUT_SECRET_KEY` | | your Revolut Merchant API secret key |
+| `REVOLUT_WEBHOOK_SECRET` | | the signing secret of your Revolut webhook; without it every webhook is refused |
 | `MAIL_MODE` | `log` | `log` sends nothing; `smtp` or `webhook` send (see Mail) |
 | `MAIL_FROM` | | the address mail comes from; needed to send |
 | `SMTP_HOST`, `SMTP_PORT` | `relay`, `25` | where the server hands mail, for `smtp` |
@@ -443,9 +470,6 @@ A webhook delivery that has waited three days is given up (`failed`); `GET
 /v1/admin/webhooks/{id}` counts these as `expired`. The events themselves stay: the receiver
 reads what it missed from `GET /v1/admin/events`. After repairing a receiver, `PUT` its endpoint
 again to send at once.
-
-`PUBLIC_URL` and `PAYMENTS_LIVE` are passed on, but the server does not read them yet: it has no
-live payments.
 
 Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
 `MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `MAIL_WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
