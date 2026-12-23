@@ -221,10 +221,16 @@ priv fn ordered_lines(store: str, order: str) -> str needs { sql.Db } fails { sq
         from order_line where store_id = $store and order_id = $order".scalar<str>()?
 }
 
-/// Cart lines with a private answer that the order has no line for.
+/// Private answers, and files named by a line's other answers, on cart lines the order has no
+/// line for.
 priv fn answered_outside(store: str, cart: str, lines: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"select count(*) from private_answer a join cart_line c on c.store_id = a.store_id and c.id = a.cart_line_id
-        where a.store_id = $store and c.cart_id = $cart and a.value is not null and not (c.id = any(${lines}::text[]))".scalar<i64>()?
+    sql"select (select count(*) from private_answer a join cart_line c on c.store_id = a.store_id and c.id = a.cart_line_id
+            where a.store_id = $store and c.cart_id = $cart and a.value is not null and not (c.id = any(${lines}::text[])))
+        + (select count(*) from file f where f.store_id = $store and f.cart_id = $cart
+            and exists (select 1 from cart_line c where c.store_id = $store and c.cart_id = $cart and not (c.id = any(${lines}::text[]))
+                and jsonb_path_exists(c.answers, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id)))
+            and not exists (select 1 from cart_line c where c.store_id = $store and c.id = any(${lines}::text[])
+                and jsonb_path_exists(c.answers, '$$.** ? (@ == $$id)', jsonb_build_object('id', f.id))))".scalar<i64>()?
 }
 
 priv fn answers_to_cart(store: str, order: str) needs { sql.Db } fails { sql.Error } {
@@ -237,13 +243,42 @@ priv fn answers_to_cart(store: str, order: str) needs { sql.Db } fails { sql.Err
         and a.owner_type = 'order_line' and a.owner_id = l.id and l.cart_line_id is not null".exec()?
 }
 
-priv fn erase_answers(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
+/// Answers on the person's carts and quotes, and with `orders` those on their orders too.
+priv fn erase_answers(store: str, customer: str, orders: bool) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update private_answer a set value = null, purge_at = null where a.store_id = $store and (
             a.cart_line_id in (select l.id from cart_line l where l.store_id = $store and l.cart_id in (
                 select id from cart where store_id = $store and customer_id = $customer
                 union select cart_id from quote where store_id = $store and customer_id = $customer))
-            or a.order_line_id in (select l.id from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
-                where l.store_id = $store and o.customer_id = $customer))".exec()?
+            or ($orders and a.order_line_id in (select l.id from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+                where l.store_id = $store and o.customer_id = $customer)))".exec()?
+}
+
+/// Locks the person's orders and counts those neither completed nor cancelled.
+priv fn unfinished_orders(store: str, customer: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select count(*) filter (where status not in ('completed', 'cancelled')) from (
+            select status from orders where store_id = $store and customer_id = $customer for no key update) held".scalar<i64>()?
+}
+
+priv fn order_of_file(store: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select order_id from file where store_id = $store and id = $id and order_id is not null".scalar_opt<str>()?
+}
+
+priv fn kept_orders(store: str, customer: str, days: i64) -> Vec<KeptOrder> needs { sql.Db } fails { sql.Error } {
+    sql"select o.id as \"order\", to_char((coalesce(o.cancelled_at, o.completed_at) + make_interval(days => ${days}::int))
+            at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as until
+        from orders o where o.store_id = $store and o.customer_id = $customer and (
+            exists (select 1 from file f where f.store_id = $store and f.order_id = o.id and f.content is not null)
+            or exists (select 1 from order_line l join private_answer a on a.store_id = l.store_id and a.order_line_id = l.id
+                where l.store_id = $store and l.order_id = o.id and a.value is not null))
+        order by o.id".query_as<KeptOrder>()?
+}
+
+/// A live file on a cart, order or quote of this customer.
+priv fn own_download(store: str, customer: str, id: str) -> Option<Download> needs { sql.Db } fails { sql.Error } {
+    sql"select f.filename, f.content_type from file f where f.store_id = $store and f.id = $id and f.content is not null and (
+            f.cart_id in (select id from cart where store_id = $store and customer_id = $customer
+                union select cart_id from quote where store_id = $store and customer_id = $customer)
+            or f.order_id in (select id from orders where store_id = $store and customer_id = $customer))".query_opt<Download>()?
 }
 
 priv fn order_status(store: str, order: str) -> Option<str> needs { sql.Db } fails { sql.Error } {

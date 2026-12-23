@@ -2,8 +2,14 @@
 /// it declares, before any of its body is read.
 namespace app
 
-/// Bodies of all requests being received or waiting for a worker. Four full uploads.
-pub const BODY_BUDGET: u64 = 67108864u64
+/// Uploads (`files.create`) being received or waiting for a worker. Four full ones.
+pub const UPLOAD_BUDGET: u64 = 67108864u64
+
+/// All other bodies, apart from uploads so that uploads never stop anything else.
+pub const OTHER_BUDGET: u64 = 16777216u64
+
+/// Uploads one client address may have under way.
+pub const UPLOADS_PER_CLIENT: u64 = 2u64
 
 /// Bodies this small are not counted: the connection limit bounds them.
 pub const UNCOUNTED: u64 = 16384u64
@@ -16,25 +22,53 @@ pub struct Hold {
     pub bytes: u64,
     /// When the request cannot be alive any more.
     pub until_ms: u64,
+    pub upload: bool,
+    /// The client's address, empty when no trusted proxy tells it.
+    pub client: str,
     /// The body is whole and waits for a worker, which alone lets go of it.
     pub queued: bool = false,
 }
 
-/// Admits `new`, or refuses it. First forgets what is over its time, and what the same slot still
-/// held for a request that never arrived whole: the server says nothing when a connection drops
-/// in the middle of a body, but its slot is only used again once it has.
-pub fn admit(mut held: Vec<Hold>, new: Hold, now_ms: u64, budget: u64) -> bool {
+/// The server has a new request on `slot`, so what that slot held for a request that never
+/// arrived whole is gone. The server says nothing when a connection drops in the middle of a body.
+pub fn forget_slot(mut held: Vec<Hold>, slot: u32) {
+    let kept: Vec<Hold> = []
+    for h in held {
+        if h.slot != slot || h.queued { kept.push(h.clone()) }
+    }
+    held = move kept
+}
+
+/// Admits `new` into the budget of its kind, or refuses it. First forgets what is over its time.
+pub fn admit(mut held: Vec<Hold>, new: Hold, now_ms: u64) -> bool {
     let kept: Vec<Hold> = []
     let sum: u64 = 0u64
+    let theirs: u64 = 0u64
     for h in held {
-        if h.until_ms <= now_ms || (h.slot == new.slot && !h.queued) { continue }
-        sum += h.bytes
+        if h.until_ms <= now_ms { continue }
+        if h.upload == new.upload {
+            sum += h.bytes
+            if h.client == new.client { theirs += 1u64 }
+        }
         kept.push(h.clone())
     }
-    let fits = sum + new.bytes <= budget
+    let budget: u64 = if new.upload { UPLOAD_BUDGET } else { OTHER_BUDGET }
+    let crowded = new.upload && new.client.len() > 0u64 && theirs >= UPLOADS_PER_CLIENT
+    let fits = !crowded && sum + new.bytes <= budget
     if fits { kept.push(new.clone()) }
     held = move kept
     fits
+}
+
+/// The address the proxy put last in `X-Forwarded-For`; an earlier one is the client's own claim.
+pub fn client_address(forwarded: str) -> str {
+    let bytes: [u8] = forwarded
+    let from: u64 = 0u64
+    for i in 0u64..bytes.len {
+        if bytes[i] == 44u8 || bytes[i] == 32u8 { from = i + 1u64 }
+    }
+    let tail: str = std.bytes.to_str(bytes[from..bytes.len]) ?? ""
+    tail
 }
 
 /// The worker is done with the request, or the server turned it away.

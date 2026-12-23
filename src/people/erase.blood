@@ -29,17 +29,18 @@ priv fn refuse_open_orders(store: str, customer: str, email: str) needs { sql.Db
     if open { fail kit.refuse("open_orders", "An order is not finished yet.") }
 }
 
-/// Erases a customer inside the caller's transaction and returns the store credit given up. An
+/// Erases a customer inside the caller's transaction and returns the store credit given up and the
+/// orders whose private answers or files stay until the purge takes them. An
 /// order keeps its number, lines, amounts, the buyer's name and billing address, and the country
 /// and region it was sent to. A customer already erased is left as it is.
 ///
 /// Locks: quote, cart, order, then company (`company.leave_companies`), then the customer row and
 /// the credit accounts (`credit`).
-pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Vec<credit.StoreCreditBalance> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Erased needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
         let status = sql"select status from customer where store_id = $store and id = $customer".scalar_opt<str>()?
         let .Some(now_status) = status else { fail kit.not_found() }
-        if now_status == "deleted" { return [] }
+        if now_status == "deleted" { return Erased { credit_given_up: [], kept: [] } }
         let email = sql"select email::text from customer where store_id = $store and id = $customer".scalar<str>()?
         lock_email(store, email)?
         let theirs = hold_records(store, customer, email)?
@@ -54,11 +55,11 @@ pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Vec<credit.Stor
         refuse_open_orders(store, customer, email)?
         let given_up = credit.forfeit(store, customer)?
         take_guest_records(store, customer, theirs)?
-        files.erase_customer(customer)?
+        let kept = files.erase_customer(customer)?
         erase_records(store, customer, email, theirs)?
         erase_account(store, customer, email)?
         kit.emit("customer.erased", "customer", customer, kit.empty_object())?
-        given_up
+        Erased { credit_given_up: given_up, kept }
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),

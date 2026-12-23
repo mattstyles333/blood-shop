@@ -70,6 +70,15 @@ priv struct Fetched {
     content: Vec<u8>,
 }
 
+priv fn download(move file: Fetched) -> http.Response {
+    let Fetched { filename, content_type, content } = move file
+    http.Response { status: 200u16, content_type, headers: "", body: http.Body.Bytes(move content) }
+        .with_header("Content-Disposition", "attachment; filename=\"$filename\"")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .with_header("Cache-Control", "no-store")
+}
+
 priv fn read_file(tx: u64, store: str, key: str, id: str) -> Result<Fetched, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
@@ -160,12 +169,22 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let (store, key) = need_reader(req)?
         if !id_like(id, "file_") { fail kit.not_found() }
         let file = kit.tx { tx => read_file(tx, store, key, id) }?
-        let Fetched { filename, content_type, content } = move file
-        http.Response { status: 200u16, content_type, headers: "", body: http.Body.Bytes(move content) }
-            .with_header("Content-Disposition", "attachment; filename=\"$filename\"")
-            .with_header("X-Content-Type-Options", "nosniff")
-            .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
-            .with_header("Cache-Control", "no-store")
+        download(move file)
+    }
+
+    fn me_file(id: str) -> http.Response fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        if !id_like(id, "file_") { fail kit.not_found() }
+        let file: Fetched = try {
+            let found = own_download(store, customer, id)?
+            let .Some(meta) = found else { fail kit.not_found() }
+            Fetched { filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: content_of(store, id)? }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        download(move file)
     }
 
     fn orders_private_answers(req: http.Request, id: str) -> OrderPrivateData fails { http.Answered } {

@@ -750,7 +750,7 @@ files.clear_answers(line: files.Line)                             // before a ne
 files.read_answers(line: files.Line) -> Vec<files.Answer>         // to evaluate, never to return
 files.attached(parent: files.Parent) -> Vec<files.FileInfo>       // for engine `facts.files`
 files.copy_to_quote(from_cart: str, to_cart_id: str, lines: Vec<(str, str)>) -> Vec<(str, str)>
-files.erase_customer(customer: str)                               // `me.delete`
+files.erase_customer(customer: str) -> Vec<files.KeptOrder>      // `me.delete`: {order, until}
 files.export_customer(customer: str, staff_key: str) -> files.CustomerData   // `me.export`
 ```
 
@@ -777,8 +777,8 @@ files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
   inserted, **each with its `cart_line_id`**. Private answers follow that ID; only files that an
   answer on those lines names go to the order, the rest stay with the cart and its clock. It fails
   with `MoveRefused { reason }`, having moved nothing: `NotThisCart`; `Purged` (a file or answer it
-  would take has expired: the shopper gives it again); `LeftBehind` (a line with a private answer
-  has no order line). Turn it into the reply with `catch { files.MoveRefused { reason } => fail
+  would take has expired: the shopper gives it again); `LeftBehind` (a line with a private answer, or
+  that names a file, has no order line). Turn it into the reply with `catch { files.MoveRefused { reason } => fail
   files.move_answer(files.MoveRefused { reason }), ... }` so the transaction rolls back.
   Take the cart out of `open` in the same transaction, or a waiting write lands on the cart line.
 - `to_cart`: reopen and expiry. Set the order `cancelled` **first**: false, with nothing moved,
@@ -793,7 +793,13 @@ files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
   over the store's hourly bytes.
 - `erase_customer` and `export_customer` cover the person's carts, orders and quotes. The customer
   themself, or a secret key (`write` to erase, `private` to export). For a staff export pass the
-  request's API key text: the read is recorded first, in the same transaction.
+  request's API key text: the read is recorded first, in the same transaction. Each exported file
+  has `url` (`/v1/me/files/{id}`, or the admin address in a staff export), `null` once purged.
+- `erase_customer` refuses with 409 `open_orders` while an order of theirs is neither completed nor
+  cancelled, staff too. It empties what is on carts and quotes and every file never given as an
+  answer. On finished orders it follows the store setting `private_on_delete`: `keep` (default)
+  leaves the answers and the files given, and returns each such order with `until`; `erase` empties
+  them and returns nothing. Call it before anything else in `me.delete` that a refusal should stop.
 - `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
   `bloodshop purge` calls it.
 

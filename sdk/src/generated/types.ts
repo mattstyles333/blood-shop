@@ -310,6 +310,11 @@ export interface Settings {
    * @example 730
    */
   private_retention_days: number;
+  /**
+   * What `me.delete` does with private answers and files on finished orders: `keep` or `erase`.
+   * @example "keep"
+   */
+  private_on_delete: string;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -340,6 +345,12 @@ export interface SettingsInput {
    * @example 730
    */
   private_retention_days?: number;
+  /**
+   * What `me.delete` does with private answers and files on finished orders: `keep` them until
+   * `private_retention_days` runs out, or `erase` them at once.
+   * @example "keep"
+   */
+  private_on_delete?: string;
 }
 
 /** A file, without its content. */
@@ -1336,16 +1347,46 @@ export interface ProfileChange {
   profile?: JsonValue;
 }
 
+/** A finished order whose private data stayed after the person was erased. */
+export interface KeptOrder {
+  /**
+   * The order.
+   * @example "ord_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  order: string;
+  /**
+   * When the purge takes it.
+   * Format: date-time.
+   * @example "2028-12-22T10:00:00Z"
+   */
+  until: DateTime;
+}
+
 /** What an erasure gave up. */
 export interface Erased {
   /** The store credit removed, per currency. */
   credit_given_up: StoreCreditBalance[];
+  /** Orders whose private answers or files stay, and until when. Empty when nothing stays. */
+  kept: KeptOrder[];
+}
+
+/** A file of a person's export. */
+export interface ExportedFile {
+  id: string;
+  purpose: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  purged: boolean;
+  created_at: string;
+  /** Where to download it: `me.file`, or `files.get` in a staff export; `null` once purged. */
+  url: string | null;
 }
 
 /** Every file and private answer of one person. */
 export interface CustomerData {
   /** Without their content. */
-  files: FileInfo[];
+  files: ExportedFile[];
   /** Of cart and order lines. */
   answers: PrivateAnswer[];
 }
@@ -1504,7 +1545,7 @@ export type ProblemCode =
   | "sign_in_again"
   /** 409 Email in use. Use another address. */
   | "email_in_use"
-  /** 409 Open orders. Wait until every order is finished. */
+  /** 409 Orders still open. Wait until every order is completed or cancelled. */
   | "open_orders"
   /** 409 Credit left. Spend the credit, or send forfeit_credit. */
   | "credit_left";

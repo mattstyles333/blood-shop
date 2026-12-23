@@ -25,7 +25,7 @@ priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response 
 }
 
 /// A request is received whole within this long, however slowly it drips.
-priv const REQUEST_MS: u64 = 600000u64
+priv const REQUEST_MS: u64 = 180000u64
 /// And never pauses longer than this.
 priv const SILENCE_MS: u64 = 30000u64
 priv const CONNECTIONS: u64 = 1024u64
@@ -399,7 +399,7 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, move bodi
 }
 
 /// Runs on the reactor: routing, and the answers that need no database.
-priv layer Front(routes: Vec<kit.Route>, spec: str, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
+priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     defer close_bodies(move bodies)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -417,6 +417,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, move bodies: std.sync.Shared
 
     /// Everything that can be refused is refused here, before a byte of the body is kept.
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        // First, for every request: its slot's last request is over, whole or not.
+        std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| { forget_slot(mut held, meta.conn_id.slot) })
         let chunked = req.head.chunked
         let declared: u64 = req.head.content_length
         if !chunked && declared == 0u64 { return http.ExchangeHeadVerdict.Proceed }
@@ -424,6 +426,10 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, move bodies: std.sync.Shared
         let path: str = std.bytes.to_str(req.path()) ?? ""
         let cors = !kit.admin_path(path)
         let at = meta.route_id.to_u64()
+        if meta.match_status == 405u16 {
+            let res = http.Response.status(405u16).with_header("Allow", req.allow)
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
         if meta.match_status != 200u16 || at >= routes.len() {
             let code = kit.problem("not_found", "Nothing is served here.")
             return http.ExchangeHeadVerdict.Reply(finished(kit.problem_response(code), id, cors))
@@ -441,8 +447,10 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, move bodies: std.sync.Shared
         let bytes: u64 = if chunked { transport_cap(limit) } else { declared }
         if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
         let now: u64 = std.sys.Clock.now() / 1000000u64
-        let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 60000u64 }
-        let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now, BODY_BUDGET) })
+        let client: str = if behind_proxy { client_address(req.header("x-forwarded-for") ?? "") } else { "" }
+        let upload = routes[at].operation == "files.create"
+        let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload, client }
+        let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
         if fits { return http.ExchangeHeadVerdict.Proceed }
         let res = kit.problem_response(kit.problem("unavailable", "Too many uploads at once. Try again.")).with_header("Retry-After", "2")
         http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
@@ -568,7 +576,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
                 senders.push_linear(move sender)
             }
             defer workers.close()
-            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, move front_bodies), http.Ticker.None, http.PipeLane.None } {
+            provide { http.WorkerLane.FromPool(workers), Front(routes, spec, config.behind_proxy, move front_bodies), http.Ticker.None, http.PipeLane.None } {
                 try { server.run_on_signals(signals)? } catch {
                     _ => std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"server\"}"),
                 }
