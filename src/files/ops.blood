@@ -230,6 +230,44 @@ pub fn order_line_data(store: str, order: str, line_id: str, public: str, actor:
     LineAnswers { line_id: line_id.clone(), answers: kit.json("{${std.text.join(members, ",")}}"), purged: purged_order_fields(store, line_id)? }
 }
 
+/// A repeat order: copies the files an order's lines were answered with into the new cart, and
+/// returns the old and new ID of each. The caller has let their owner in. A second call finds the
+/// copies of the first.
+pub fn copy_from_order(order_id: str, cart_id: str) -> Vec<(str, str)> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let mine = kit.need_store()?
+    let settings = try { store.find_settings(mine)? } catch { e => fail kit.db_error(e) }
+    let .Some(s) = settings else { fail kit.not_found() }
+    let pairs: Vec<(str, str)> = []
+    try {
+        let files = answering_files(mine, order_id)?
+        if files.len() > 0u64 {
+            lock_uploads(mine)?
+            if size_of(mine, id_list(files))? > mb_bytes(s.uploads.mb_per_cart) { return pairs }
+        }
+        for held in files {
+            let made: str = match copy_on(mine, held, cart_id)? {
+                .Some(had) => had.clone(),
+                .None => copy_file(mine, held, cart_id)?,
+            }
+            pairs.push((held.clone(), made))
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    pairs
+}
+
+/// Everything entered for a line of a cart, for a caller who has let its holder in.
+pub fn cart_line_data(store: str, line_id: str, public: str, private: Vec<Answer>) -> LineAnswers needs { sql.Db } fails { sql.Error } {
+    let members: Vec<str> = []
+    if public.len() > 0u64 {
+        let held: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(public)? } catch { _ => fail sql.Error.Decode }
+        held.for_each { key, value => members.push("${std.json.encode(key)}:${value.text}") }
+    }
+    for a in private { members.push("${std.json.encode(a.field)}:${a.value.text}") }
+    LineAnswers { line_id: line_id.clone(), answers: kit.json("{${std.text.join(members, ",")}}"), purged: purged_fields(store, line_id)? }
+}
+
 /// The shopper takes a wrong upload back: its content, name and hash are emptied now. On a cart
 /// while it is open (an answer that named it is open again), on an order only while no answer
 /// names it.

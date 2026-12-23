@@ -8,12 +8,22 @@ pub struct Desk {
     pub secret: str,
     pub cart_token: str,
     pub order_token: str = "",
+    pub quote_token: str = "",
 }
 
 pub fn desk(secret: str, v: Visit) -> Desk needs { sql.Db } fails { sql.Error } {
     let ct: str = if v.cart_id.len() == 0u64 { "" } else { cart_token(secret, v.cart_id)? }
     let ot: str = if v.order_id.len() == 0u64 { "" } else { order_token(secret, v.order_id)? }
     Desk { v: v.clone(), secret: secret.clone(), cart_token: ct, order_token: ot }
+}
+
+/// The desk for the quote `id`. A quote asked from this visit's own basket is opened as its
+/// holder; for any other the operations want its signed-in owner.
+pub fn for_quote(d: Desk, id: str) -> Desk needs { sql.Db } fails { sql.Error } {
+    let mine = sql"select count(*) from quote where store_id = ${d.v.store_id} and id = $id
+        and source_cart_id = nullif(${d.v.cart_id}, '')".scalar<i64>()?
+    let token: str = if mine == 0i64 { "" } else { "qt_${sign(d.secret, id)?}" }
+    Desk { v: d.v.clone(), secret: d.secret.clone(), cart_token: d.cart_token.clone(), order_token: d.order_token.clone(), quote_token: token }
 }
 
 /// One operation on `id` (a path parameter named `id`, when there is one).
@@ -35,6 +45,7 @@ pub fn send(d: Desk, operation: str, params: Vec<(str, str)>, query: Vec<(str, s
         idempotency_key: key.clone(),
         cart_token: d.cart_token.clone(),
         order_token: d.order_token.clone(),
+        quote_token: d.quote_token.clone(),
     }, kit.Txn.Own)
 }
 

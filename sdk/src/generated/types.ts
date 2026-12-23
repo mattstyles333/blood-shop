@@ -5164,6 +5164,8 @@ export interface Line {
   reference: string | null;
   /** A cart line's answers by step, private ones left out (`carts.line_answers` has all). */
   answers: JsonValue;
+  /** Steps of a repeated line to ask about again: "still the same?". Set on a cart only. */
+  check: string[];
   /** The lead time the line was sold with. Set on an order only. */
   lead_days: LeadRange | null;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
@@ -5377,6 +5379,34 @@ export interface CartPlaced {
   order_token: string;
 }
 
+/** A company cart sent to an admin. */
+export interface CartApproval {
+  /** `requested`, `placed`, `declined` or `withdrawn`. */
+  status: string;
+  note: string | null;
+  /** What the admin said when declining. */
+  message: string | null;
+  /** Who asked: their name, else their email address. */
+  requested_by: string;
+  /** The cart changed since it was asked. */
+  changed: boolean;
+}
+
+/** Where a quote is (contract section 4). */
+export type QuoteState = "requested" | "offered" | "accepted" | "declined" | "expired";
+
+/** The last quote asked from the cart (contract section 20). */
+export interface CartQuote {
+  id: string;
+  status: QuoteState;
+}
+
+/** Something the shopper should be told: `credit_limit` or `address_dropped`. */
+export interface CartNotice {
+  code: string;
+  message: string;
+}
+
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */
 export interface Cart {
   id: string;
@@ -5439,6 +5469,10 @@ export interface Cart {
   pricing: Pricing | null;
   /** Set on a completed cart. */
   placed: CartPlaced | null;
+  /** The last request to have an admin order it. */
+  approval: CartApproval | null;
+  quote: CartQuote | null;
+  notices: CartNotice[];
   /**
    * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
    * puts it in its shadow root.
@@ -5491,6 +5525,84 @@ export interface CartLinePatch {
   reference?: string | null;
   /** The version the cart was read at. */
   version?: number | null;
+}
+
+/**
+ * Everything entered for one line, private values included (`carts.line_answers`,
+ * `orders.line_answers`).
+ */
+export interface LineAnswers {
+  /** @example "line_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  line_id: string;
+  /**
+   * By step.
+   * @example {"rx":{"right":{"sphere":-125}}}
+   */
+  answers: JsonValue;
+  /**
+   * Steps whose private answer has been purged.
+   * @example "rx"
+   */
+  purged: string[];
+}
+
+/** What `carts.request_approval` takes. */
+export interface ApprovalRequest {
+  /**
+   * A sentence for the admin.
+   * @example "Needed by Friday"
+   */
+  note?: string | null;
+}
+
+/** What `carts.decline_approval` takes. */
+export interface ApprovalDecline {
+  /**
+   * A sentence for the person who asked.
+   * @example "Over this month's budget"
+   */
+  message?: string | null;
+}
+
+/** A request in `me.approvals`. */
+export interface ApprovalSummary {
+  /** @example "apr_06c3w8kqjz0000000000000000" */
+  id: string;
+  /**
+   * Open it with `carts.get` while acting for the company.
+   * @example "cart_06c3w8kqjz0000000000000000"
+   */
+  cart_id: string;
+  /**
+   * `requested`, `placed`, `declined` or `withdrawn`.
+   * @example "requested"
+   */
+  status: string;
+  /**
+   * Who asked.
+   * @example "Sam Buyer"
+   */
+  requested_by: string;
+  note: string | null;
+  /** What the admin said when declining. */
+  message: string | null;
+  /** Whether the cart changed since it was asked. */
+  changed: boolean;
+  /** Units in the cart when asked. */
+  items: number;
+  /** The cart's total when asked, in minor units. */
+  total: number;
+  /** @example "GBP" */
+  currency: string;
+  order_id: string | null;
+  /** @example "2027-01-15T09:30:00+00:00" */
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface ApprovalSummaryList {
+  data: ApprovalSummary[];
+  page: PageInfo;
 }
 
 /** Where an order is (contract section 4). */
@@ -5681,6 +5793,9 @@ export interface Order {
   email: string;
   phone: string | null;
   company: CompanyRef | null;
+  /** On an order that was approved, who asked and who placed it: names, else email addresses. */
+  requested_by: string | null;
+  placed_by: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;
@@ -5826,9 +5941,6 @@ export interface QuoteRequest {
   /** The version the cart was read at. */
   version?: number | null;
 }
-
-/** Where a quote is (contract section 4). */
-export type QuoteState = "requested" | "offered" | "accepted" | "declined" | "expired";
 
 /** The quote view (contract section 19). It has no discounts. */
 export interface Quote {
@@ -5996,25 +6108,6 @@ export interface ReturnInput {
   reason: string;
 }
 
-/**
- * Everything entered for one line, private values included (`carts.line_answers`,
- * `orders.line_answers`).
- */
-export interface LineAnswers {
-  /** @example "line_01j9z3k4m5n6p7q8r9s0t1v2w3" */
-  line_id: string;
-  /**
-   * By step.
-   * @example {"rx":{"right":{"sphere":-125}}}
-   */
-  answers: JsonValue;
-  /**
-   * Steps whose private answer has been purged.
-   * @example ["rx"]
-   */
-  purged: string[];
-}
-
 /** A line of the order that is not in the new cart. */
 export interface SkippedLine {
   /** @example "oln_01" */
@@ -6025,6 +6118,9 @@ export interface SkippedLine {
   code: string;
   /** @example "Nothing with this can be bought here." */
   message: string;
+  /** To buy it anew: its variant and the choices it had, private ones left out. */
+  variant: string | null;
+  answers: JsonValue;
 }
 
 /** The new cart and what did not go into it. */
@@ -6458,6 +6554,25 @@ export interface ImportResultList {
   page: PageInfo;
 }
 
+/** A part a page gets ready-made. */
+export interface BlueprintPart {
+  /**
+   * What it is.
+   * @example "<shop-cart>"
+   */
+  name: string;
+  /**
+   * What to put on the page, or the call to make.
+   * @example "<shop-cart></shop-cart>"
+   */
+  html: string;
+  /**
+   * What it takes off your hands.
+   * @example "The basket button and drawer."
+   */
+  does: string;
+}
+
 /** One page to build. */
 export interface BlueprintPage {
   /** @example "product" */
@@ -6517,6 +6632,8 @@ export interface Blueprint {
    * @example "shop"
    */
   kind: string;
+  /** Ready-made parts, the first choice for what they cover. */
+  parts: BlueprintPart[];
   /**
    * What this shop can do.
    * @example ["configurators"]
