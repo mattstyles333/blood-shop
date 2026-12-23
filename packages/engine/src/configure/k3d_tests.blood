@@ -1,0 +1,50 @@
+/// Axis 0, ADD and prism, and the PD asked for after ordering.
+namespace engine.configure.tests
+
+priv fn opt_doc(extra: str) -> str {
+    let use_: str = "{\"id\":\"use\",\"label\":\"Use\",\"kind\":\"choice\",\"options\":[{\"id\":\"single\",\"label\":\"S\"},{\"id\":\"vari\",\"label\":\"V\"}]}"
+    let rx: str = "{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"preset\":\"optical_rx\"$extra}"
+    "{\"steps\":[$use_,$rx],\"fees\":[{\"id\":\"add\",\"label\":\"Add\",\"price\":{\"GBP\":500},\"when\":{\"gt\":[\"rx.right_add\",0]}}]}"
+}
+
+priv fn typed(use_: str, more: str) -> str {
+    "{\"use\":\"$use_\",\"rx\":{\"right_sphere\":1,\"left_sphere\":1,\"pd\":63$more}}"
+}
+
+test "axis 0 is 180, and ADD 0 and prism 0 are none" {
+    let doc: str = opt_doc("")
+    let zero: str = ",\"right_cylinder\":-1,\"right_axis\":0,\"right_add\":0,\"right_prism\":0"
+    let none: str = ",\"right_cylinder\":-1,\"right_axis\":180"
+    let written: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), typed("single", zero))
+    assert written.valid && written.complete
+    assert shown(written) == shown(run(doc_of(doc), facts("GBP", 1000, 1), typed("single", none)))
+}
+
+test "a hidden ADD is neither checked nor priced, and counts again when asked" {
+    let doc: str = opt_doc(",\"add\":{\"is\":[\"use\",\"vari\"]}")
+    let single: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), typed("single", ",\"right_add\":99"))
+    assert single.valid && single.complete
+    assert single.hidden_fields.len() == 2
+    assert shown(single) == shown(run(doc_of(doc), facts("GBP", 1000, 1), typed("single", "")))
+    let vari: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), typed("vari", ",\"right_add\":2"))
+    assert vari.hidden_fields.len() == 0
+    assert shown(vari) == shown(run(doc_of(opt_doc("")), facts("GBP", 1000, 1), typed("vari", ",\"right_add\":2")))
+}
+
+test "a blank PD marked for later keeps the price" {
+    let doc: str = opt_doc(",\"pd\":\"optional\",\"pd_blank\":\"confirm\"")
+    let blank_pd: str = "{\"use\":\"single\",\"rx\":{\"right_sphere\":1,\"left_sphere\":1}}"
+    let c: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), blank_pd)
+    assert c.valid && c.complete && c.status == .Priced
+    assert c.confirm_pd.len() == 1
+    assert run(doc_of(doc), facts("GBP", 1000, 1), typed("single", "")).confirm_pd.len() == 0
+}
+
+test "two prisms on one eye are one across and one up or down" {
+    let doc: engine.configure.Doc = doc_of(opt_doc(",\"second_prism\":true"))
+    let across: engine.Configuration = run(doc, facts("GBP", 1000, 1), typed("vari", ",\"right_prism\":2,\"right_base\":\"in\",\"right_prism_2\":1,\"right_base_2\":\"out\""))
+    assert !across.valid
+    let both: engine.Configuration = run(doc, facts("GBP", 1000, 1), typed("vari", ",\"right_prism\":2,\"right_base\":\"in\",\"right_prism_2\":1,\"right_base_2\":\"up\""))
+    assert both.valid && both.complete
+    assert faults_of(opt_doc(",\"prism\":false,\"second_prism\":true")) != ""
+}

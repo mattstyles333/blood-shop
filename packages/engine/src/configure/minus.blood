@@ -28,7 +28,9 @@ priv fn number_value(scaled: i64) -> std.json.Value {
     std.json.Value.Number { value: std.json.Number { text: decimal_text(scaled) } }
 }
 
-/// One form as written, with each preset eye in minus cylinder form and a zero cylinder dropped.
+/// One form as written, as opticians write it: axis 0 is 180, and each preset eye is in minus
+/// cylinder form with a zero cylinder, ADD or prism dropped.
+/// A zero second prism is dropped only where the preset has one, not from a field staff added.
 /// Values that cannot be converted are left as written, for the checks to refuse.
 pub fn minus_form(step: Step, v: std.json.Value) -> std.json.Value {
     if !v.is_object() || member_count(v) > MAX_OPTIONS { return v.clone() }
@@ -36,6 +38,13 @@ pub fn minus_form(step: Step, v: std.json.Value) -> std.json.Value {
     let sides: [str; 2] = ["right", "left"]
     for i in 0u64..2 {
         let s: str = sides[i].clone()
+        let zeros: Vec<str> = ["${s}_add", "${s}_prism"]
+        if step.second_prism { zeros.push("${s}_prism_2") }
+        for key in zeros {
+            if raw_number(v, key) is .Some(n) && n == 0 { changes.insert(key.clone(), std.json.Value.Null) }
+        }
+        let written: Option<i64> = raw_number(v, "${s}_axis")
+        if written is .Some(a) && a == 0 { changes.insert("${s}_axis", number_value(180 * SCALE)) }
         let .Some(cylinder) = raw_number(v, "${s}_cylinder") else { continue }
         if cylinder == 0 {
             changes.insert("${s}_cylinder", std.json.Value.Null)
@@ -43,7 +52,10 @@ pub fn minus_form(step: Step, v: std.json.Value) -> std.json.Value {
             continue
         }
         let .Some(sphere) = raw_number(v, "${s}_sphere") else { continue }
-        let axis: Option<i64> = raw_number(v, "${s}_axis")
+        let axis: Option<i64> = match written {
+            .Some(a) => .Some(if a == 0 { 180 * SCALE } else { a }),
+            .None => .None,
+        }
         if cylinder < 0 { continue }
         if find_field(step.fields, "${s}_cylinder") is .Some(at) {
             // Only a value that is allowed as written is converted, so nothing wrong is hidden.

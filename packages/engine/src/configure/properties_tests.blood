@@ -32,6 +32,8 @@ struct Shape {
     forms: Vec<Form>,
     sided: bool,
     choice: bool,
+    /// The preset's `add` and `prism` conditions as written, to take out again.
+    asked: str,
 }
 
 /// A form of the document being written, as far as conditions may read it.
@@ -109,6 +111,7 @@ fn shape(mut t: Dice) -> Shape {
     let choice: bool = false
     let unavailable: str = ""
     let preset_at: u64 = t.pick(count * 4)
+    let asked: str = ""
     let file_at: u64 = t.pick(count * 4)
     let bounds: Vec<str> = []
     let combined: str = ""
@@ -152,7 +155,12 @@ fn shape(mut t: Dice) -> Shape {
                 fields: ["right_sphere", "right_axis", "pd", "right_pd", "left_pd"],
             })
             let rules: str = written_rules(mut t, own, choice, "rx")
-            steps.push("{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"preset\":\"optical_rx\",\"pd\":\"optional\"$required$later$price$when,\"rules\":[$rules]}")
+            let add: str = maybe(mut t, "add", reads.clone(), choice, 2)
+            let prism: str = maybe(mut t, "prism", reads.clone(), choice, 3)
+            asked = "$add$prism"
+            let second: str = if t.pick(2) == 0 { ",\"second_prism\":true" } else { "" }
+            let confirm: str = if t.pick(2) == 0 { ",\"pd_blank\":\"confirm\"" } else { "" }
+            steps.push("{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"preset\":\"optical_rx\"$asked$confirm$second,\"pd\":\"optional\"$required$later$price$when,\"rules\":[$rules]}")
             if t.pick(8) == 0 { unavailable = "rx" }
             if t.pick(6) == 0 {
                 bounds.push(any_of(mut t, [
@@ -271,6 +279,7 @@ fn shape(mut t: Dice) -> Shape {
         forms: forms,
         sided: sided,
         choice: choice,
+        asked: asked,
     }
 }
 
@@ -292,7 +301,10 @@ fn prescriptions() -> Vec<str> {
     let out: Vec<str> = ["{}"]
     let extras: Vec<str> = [
         "", ",\"right_cylinder\":-2,\"right_axis\":90", ",\"right_add\":2",
-        ",\"right_prism\":2,\"right_base\":\"up\"", ",\"pd\":63", ",\"right_pd\":31,\"left_pd\":31",
+        ",\"right_prism\":2,\"right_base\":\"up\"", ",\"pd\":63",
+        ",\"right_cylinder\":-2,\"right_axis\":0,\"right_add\":0,\"right_prism\":0",
+        ",\"right_prism\":2,\"right_base\":\"in\",\"right_prism_2\":1,\"right_base_2\":\"up\"",
+        ",\"right_prism\":2,\"right_base\":\"in\",\"right_prism_2\":1,\"right_base_2\":\"out\"", ",\"right_pd\":31,\"left_pd\":31",
     ]
     for extra in extras {
         for right in ["-9", "0", "6"] {
@@ -416,6 +428,10 @@ pub struct Found {
     pub b_compared: u64,
     pub b_prices: u64,
     pub d_compared: u64,
+    pub e_hidden: u64,
+    pub e_shown: u64,
+    pub e_count: u64,
+    pub e: str,
     /// Documents, by what they or their limits use.
     pub uses: Map<str, u64>,
     pub per_eye: u64,
@@ -424,7 +440,7 @@ pub struct Found {
 }
 
 fn found() -> Found {
-    Found { a: "", b: "", d: "", a_count: 0, b_count: 0, d_count: 0, b_asked: 0, b_undecided: 0, c: Map.new(), c_example: Map.new(), documents: 0, a_compared: 0, b_compared: 0, b_prices: 0, d_compared: 0, uses: Map.new(), per_eye: 0, refused: 0, firm_deferred: 0 }
+    Found { a: "", b: "", d: "", a_count: 0, b_count: 0, d_count: 0, b_asked: 0, b_undecided: 0, c: Map.new(), c_example: Map.new(), documents: 0, a_compared: 0, b_compared: 0, b_prices: 0, d_compared: 0, e_hidden: 0, e_shown: 0, e_count: 0, e: "", uses: Map.new(), per_eye: 0, refused: 0, firm_deferred: 0 }
 }
 
 /// The shorter of two reports, so a failure comes with a small document.
@@ -437,6 +453,7 @@ fn uses() -> Vec<str> {
     [
         "price_tables", "{\"when\":", "{\"eq\":", "[\"s\",", "\"warning\"", "\"fields\":{", "remove_options",
         "unavailable_steps", "unavailable_options", "sph_cyl", "\"file\"", "optical_rx", "side.sphere",
+        "\"add\":{", "\"prism\":{", "pd_blank", "second_prism",
     ]
 }
 
@@ -466,6 +483,12 @@ fn try_document(seed: u64, mut out: Found) {
             out.uses.insert(use_.clone(), seen + 1)
         }
     }
+    // The same document with ADD and prism always asked.
+    let twin: Option<engine.configure.Doc> = if s.asked.is_empty() {
+        .None
+    } else {
+        try { .Some(engine.configure.parse(s.doc.replace(s.asked, ""))?) } catch { engine.configure.DocFault { .. } => .None }
+    }
     if s.doc.contains("side.x") { out.per_eye += 1 }
     for _ in 0..6 {
         let case: Case = answers_of(mut t, s)
@@ -473,6 +496,10 @@ fn try_document(seed: u64, mut out: Found) {
         let report: str = "${s.doc} limits=${s.limits} answers=${text_of_case(case.clone())}"
         deferred(s, doc, limits, case.clone(), c.clone(), report.clone(), mut out)
         left_out(s, doc, limits, case.clone(), mut out)
+        if twin is .Some(always) {
+            let pick: u64 = t.pick(1000)
+            shown_again(s, doc, always, limits, case.clone(), pick, mut out)
+        }
         if s.sided {
             let pick: u64 = t.pick(1000)
             other_eye(s, doc, limits, case.clone(), "l", pick, mut out)
@@ -668,12 +695,60 @@ fn other_eye(
     }
 }
 
+/// Hidden fields leave no trace: while ADD and prism are asked the result is that of a document
+/// that never hid them, and what is typed in a hidden field changes nothing.
+fn shown_again(
+    s: Shape, doc: engine.configure.Doc, always: engine.configure.Doc, limits: engine.ConfiguratorLimits,
+    case: Case, pick: u64, mut out: Found,
+) {
+    let report: str = "${s.doc} limits=${s.limits} answers=${text_of_case(case.clone())}"
+    let c: engine.Configuration = evaluate(doc, limits, case.clone())
+    if c.hidden_fields.is_empty() {
+        // A condition that is not known shows the fields but does not demand them.
+        if text_of_case(case.clone()).contains("defer") { return }
+        let other: engine.Configuration = evaluate(always, limits, case.clone())
+        out.e_shown += 1
+        if std.json.encode(c) != std.json.encode(other) {
+            out.e_count += 1
+            keep(mut out.e, "$report: ${std.json.encode(c)} never hidden ${std.json.encode(other)}")
+        }
+        return
+    }
+    let plain: Vec<str> = []
+    for body in prescriptions() {
+        if !body.contains("add") && !body.contains("prism") { plain.push(body.clone()) }
+    }
+    for i in 0..case.keys.len() {
+        if case.keys[i] != "rx" { continue }
+        let without: Case = case.clone()
+        without.values[i] = plain[pick % plain.len()].clone()
+        let base: str = std.json.encode(evaluate(doc, limits, without.clone()))
+        let body: str = without.values[i][1..without.values[i].len() - 1].clone()
+        for v in ["0", "2", "99", "\"up\""] {
+            let typed: Vec<str> = []
+            if !body.is_empty() { typed.push(body.clone()) }
+            for at in c.hidden_fields { typed.push("\"${at[3..]}\":$v") }
+            let given: Case = without.clone()
+            given.values[i] = "{${std.text.join(typed, ",")}}"
+            let with: str = std.json.encode(evaluate(doc, limits, given.clone()))
+            out.e_hidden += 1
+            if with != base {
+                out.e_count += 1
+                keep(mut out.e, "${s.doc} limits=${s.limits} answers=${text_of_case(given)}: $with without: $base")
+                return
+            }
+        }
+    }
+}
+
 test "a firm answer is firm, leaving out is no better than empty, the other eye changes nothing" {
     let out: Found = found()
     for seed in 0u64..100 { try_document(seed, mut out) }
     assert out.a == ""
     assert out.b == ""
     assert out.d == ""
+    assert out.e == ""
+    assert out.e_hidden > 5 && out.e_shown > 5
     // The properties are not empty.
     assert out.documents > 90 && out.a_compared > 200 && out.b_compared > 30 && out.b_prices > 20 && out.d_compared > 500
     for use_ in uses() {
