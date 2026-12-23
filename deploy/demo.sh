@@ -25,6 +25,10 @@ reply=$(docker compose exec -T caddy wget -qO- --header "Authorization: Bearer $
     'http://app:8080/v1/admin/imports?wait=20')
 echo "$reply"
 public=$(cli keys create "$STORE" --kind publishable)
+# Before the address is printed: each of these starts a container, and a browser on this machine
+# drops whatever it is loading when one starts or stops.
+revoke
+trap - EXIT
 site=$(docker compose config --environment | sed -n 's/^SITE_ADDRESS=//p')
 port=$(docker compose config --environment | sed -n 's/^HTTPS_PORT=//p')
 echo "Demo shop (a browser warns once about the local certificate):"

@@ -5162,6 +5162,10 @@ export interface Line {
 } | null;
   /** The shopper's own note. */
   reference: string | null;
+  /** A cart line's answers by step, private ones left out (`carts.line_answers` has all). */
+  answers: JsonValue;
+  /** Steps of a repeated line to ask about again: "still the same?". Set on a cart only. */
+  check: string[];
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
   max_quantity: number | null;
   /** A custom line's page. */
@@ -5395,6 +5399,12 @@ export interface CartQuote {
   status: QuoteState;
 }
 
+/** Something the shopper should be told: `credit_limit` or `address_dropped`. */
+export interface CartNotice {
+  code: string;
+  message: string;
+}
+
 /** The cart view (contract section 7, added to by sections 15, 17 and 19). */
 export interface Cart {
   id: string;
@@ -5460,6 +5470,7 @@ export interface Cart {
   /** The last request to have an admin order it. */
   approval: CartApproval | null;
   quote: CartQuote | null;
+  notices: CartNotice[];
   /**
    * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
    * puts it in its shadow root.
@@ -5512,6 +5523,25 @@ export interface CartLinePatch {
   reference?: string | null;
   /** The version the cart was read at. */
   version?: number | null;
+}
+
+/**
+ * Everything entered for one line, private values included (`carts.line_answers`,
+ * `orders.line_answers`).
+ */
+export interface LineAnswers {
+  /** @example "line_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  line_id: string;
+  /**
+   * By step.
+   * @example {"rx":{"right":{"sphere":-125}}}
+   */
+  answers: JsonValue;
+  /**
+   * Steps whose private answer has been purged.
+   * @example "rx"
+   */
+  purged: string[];
 }
 
 /** What `carts.request_approval` takes. */
@@ -6084,6 +6114,9 @@ export interface SkippedLine {
   code: string;
   /** @example "Nothing with this can be bought here." */
   message: string;
+  /** To buy it anew: its variant and the choices it had, private ones left out. */
+  variant: string | null;
+  answers: JsonValue;
 }
 
 /** The new cart and what did not go into it. */
@@ -6246,6 +6279,11 @@ export interface StaffPayment {
   currency: string;
   /** Arrived when the order no longer waited for it. */
   late: boolean;
+  /**
+   * A dispute (chargeback) on this payment as the provider has it: `needs_response`,
+   * `under_review`, `won` or `lost`. Nothing is written in the money records for it.
+   */
+  dispute: string | null;
 }
 
 /** One refund, failed ones included. */
@@ -6512,6 +6550,25 @@ export interface ImportResultList {
   page: PageInfo;
 }
 
+/** A part a page gets ready-made. */
+export interface BlueprintPart {
+  /**
+   * What it is.
+   * @example "<shop-cart>"
+   */
+  name: string;
+  /**
+   * What to put on the page, or the call to make.
+   * @example "<shop-cart></shop-cart>"
+   */
+  html: string;
+  /**
+   * What it takes off your hands.
+   * @example "The basket button and drawer."
+   */
+  does: string;
+}
+
 /** One page to build. */
 export interface BlueprintPage {
   /** @example "product" */
@@ -6571,6 +6628,8 @@ export interface Blueprint {
    * @example "shop"
    */
   kind: string;
+  /** Ready-made parts, the first choice for what they cover. */
+  parts: BlueprintPart[];
   /**
    * What this shop can do.
    * @example ["configurators"]
