@@ -85,8 +85,9 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
     let delivery: i64 = head.shipping_total
     let delivery_tax: i64 = head.shipping_tax
     let delivery_rate: i64 = 0
-    if input.shipping_amount is .Some(said) {
-        if said < 0 { fail kit.refuse("invalid_input", "`shipping_amount` is from 0.") }
+    if (input.shipping_amount ?? 0) < 0 { fail kit.refuse("invalid_input", "`shipping_amount` is from 0.") }
+    // The delivery's tax is a tax line too, whether or not its price changes.
+    if input.shipping_amount is .Some(_) || delivery_tax > 0 {
         if !head.exempt {
             delivery_rate = try {
                 engine.tax_rate(tax_rules.view_of(), head.country, area, "delivery")?
@@ -95,11 +96,13 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
                 e => fail e,
             }
         }
+    }
+    if input.shipping_amount is .Some(said) {
         let taxed = engine.tax(said, delivery_rate, head.inclusive)?
         delivery = said
         delivery_tax = taxed.tax
-        by_rate.push((delivery_rate, delivery_tax))
     }
+    if delivery_tax > 0 { by_rate.push((delivery_rate, delivery_tax)) }
     tax_sum += delivery_tax
     total += if head.inclusive { delivery } else { delivery + delivery_tax }
     let taxes = std.json.encode(tax_rows(head.taxes, by_rate, o.currency, head.locale)?)

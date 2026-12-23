@@ -58,6 +58,8 @@ priv fn cancel_after(tx: u64, store: str, order: str, choice: str, seen: str, ke
         try {
             let closed: str = verdict.report.payment_id.clone()
             heard(store, order, verdict)?
+            // Not certain that it is closed: the shopper may still pay.
+            if !payment.settled(store, order)? { return .Ok("unsettled") }
             .Ok(flow_cancel(store, order, closed, choice, "staff", seen, key)?)
         } catch {
             http.Answered { answer } => .Err(http.Answered { answer: move answer }),
@@ -74,6 +76,7 @@ pub fn cancel_order(store: str, order: str, choice: str, key: str) needs { sql.D
     let done = payment.with_payment(store, payment.Want.Close, { tx => cancel_first(tx, store, order, choice, seen, key) },
         { tx, verdict => cancel_after(tx, store, order, choice, seen, key, verdict) })?
     let .Done(said) = done else { fail busy() }
+    if said == "unsettled" { fail busy() }
     if said == "unchanged" { fail kit.refuse("conflict", "Money or a payment moved meanwhile: read the order again.") }
 }
 
@@ -83,6 +86,8 @@ priv fn paid_first(tx: u64, store: str, order: str, amount: i64) -> Result<payme
             kit.Ctx.made(order)
             let o = lock_rows(store, order)?
             let live = live_of(store, order)?
+            // Refused before anything is closed.
+            if amount <= 0 { fail kit.refuse("invalid_input", "Say an amount above 0.") }
             if o.status == "pending_payment" && live != "" {
                 .Ok(.Call(payment.Go { id: live }))
             } else {
@@ -120,4 +125,22 @@ pub fn mark_paid_order(store: str, order: str, amount: i64) needs { sql.Db, sql.
     let .Done(said) = done else { fail busy() }
     if said == "unsettled" { fail busy() }
     if said == "moved" { fail kit.refuse("conflict", "Money arrived meanwhile: read the order again.") }
+}
+
+/// A key is named before the provider is called, so a repeat may follow a try that did nothing:
+/// whether it still has to be done.
+pub fn still_to_cancel(store: str, order: str) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        sql"select exists (select 1 from orders where store_id = $store and id = $order and status <> 'cancelled')".scalar<bool>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+pub fn still_to_pay(store: str, order: str) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        sql"select not exists (select 1 from payment where store_id = $store and order_id = $order and provider = 'manual')".scalar<bool>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
 }

@@ -75,14 +75,16 @@ priv fn shipped_units(store: str, order: str) -> i64 needs { sql.Db } fails { sq
 
 @derive(sql.Row)
 priv struct OpenUnits {
-    unit_amount: i64,
+    total: i64,
+    quantity: i64,
+    gone: i64,
     open: i64,
 }
 
-/// Takes unshipped units off a line and returns their price. Their stock stays held until d9a's
+/// Takes unshipped units off a line and returns their share of its total. Their stock stays held until d9a's
 /// `orders.refund {lines}` releases it by the unit.
 priv fn take_units_off(store: str, order: str, line: str, units: i64) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
-    let found = sql"select coalesce(unit_amount, 0) as unit_amount,
+    let found = sql"select total, quantity::bigint as quantity, cancelled_quantity::bigint as gone,
             (quantity - shipped_quantity - cancelled_quantity)::bigint as open
         from order_line where store_id = $store and order_id = $order and id = $line".query_opt<OpenUnits>()?
     let .Some(l) = found else { fail kit.not_found() }
@@ -92,5 +94,6 @@ priv fn take_units_off(store: str, order: str, line: str, units: i64) -> i64 nee
     }
     let _ = sql"update order_line set cancelled_quantity = cancelled_quantity + ${units}::int
         where store_id = $store and order_id = $order and id = $line".exec()?
-    units * l.unit_amount
+    // The line's charge, discount and tax are shared over its units: all of them give back all.
+    l.total * (l.gone + units) / l.quantity - l.total * l.gone / l.quantity
 }
