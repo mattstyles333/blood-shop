@@ -30,9 +30,9 @@ pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData ne
                 union select id from message where store_id = $store and subject_type = 'order' and subject_id in (select id from o)
                 union select id from message where store_id = $store and subject_type = 'quote' and subject_id in (select id from q)
                 union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email
-                    and m.created_at <= f.created_at and m.created_at >= coalesce(
+                    and m.created_at <= f.created_at + interval '10 minutes' and m.created_at >= coalesce(
                         (select max(p.created_at) from former p where p.created_at < f.created_at and p.to_email <> f.to_email),
-                        (select created_at from customer where store_id = $store and id = $customer))),
+                        '-infinity')),
             mine_s as (select id from sign_in_code where store_id = $store and customer_id = $customer
                 union select id from sign_in_code where store_id = $store and email = (select email from me)),
             mine_r as (select id from review where store_id = $store and customer_id = $customer
@@ -45,7 +45,12 @@ pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData ne
             'sign_in_codes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'code_hash' - 'link_hash' - 'request_id'), '[]') from sign_in_code x where x.store_id = $store and x.id in (select id from mine_s)),
             'addresses', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from address x where x.store_id = $store and x.customer_id = $customer),
             'company_memberships', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' || jsonb_build_object('company_name', co.name)), '[]') from company_member x join company co on co.store_id = x.store_id and co.id = x.company_id where x.store_id = $store and x.customer_id = $customer),
-            'company_invites', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'invited_by'), '[]') from company_invite x where x.store_id = $store and x.email = (select email from me)),
+            'company_invites', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'invited_by'), '[]') from company_invite x where x.store_id = $store and x.id in (
+                select id from company_invite where store_id = $store and email = (select email from me)
+                union select i.id from former f join company_invite i on i.store_id = $store and i.email = f.to_email::citext
+                    and i.created_at <= f.created_at + interval '10 minutes' and i.created_at >= coalesce(
+                        (select max(p.created_at) from former p where p.created_at < f.created_at and p.to_email <> f.to_email),
+                        '-infinity'))),
             'company_orders', (select coalesce(jsonb_agg(jsonb_build_object('number', x.number, 'created_at', x.created_at)), '[]') from orders x where x.store_id = $store and x.id in (select id from mine_o) and x.company_id is not null),
             'company_quotes', (select coalesce(jsonb_agg(jsonb_build_object('number', x.number, 'created_at', x.created_at)), '[]') from quote x where x.store_id = $store and x.id in (select id from mine_q) and x.company_id is not null),
             'messages', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'leased_until'), '[]') from message x where x.store_id = $store and x.id in (select id from mine_m)),

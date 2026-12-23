@@ -63,6 +63,7 @@ pub fn change_email(input: EmailChange) -> CodeSent needs { sql.Db, sql.pg.Pg, k
     let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
     // A repeat of the request sends no second mail.
     if kit.replay() is .Some(_) { return CodeSent { request_id, code: .None, link: .None } }
+    limit_code_mail()?
     let email: str = input.email.clone()
     let letter: Option<mail.Letter> = kit.tx { tx => try make_change(tx, store, customer, front, email, request_id) }?
     sent_reply(request_id, letter)
@@ -128,11 +129,15 @@ pub fn confirm_email(input: EmailConfirm) -> Me needs { sql.Db, sql.pg.Pg, kit.C
     let front = kit.need_storefront()?.id.clone()
     need_fresh_session(store)?
     if kit.replay() is .Some(_) { return read_me(store, customer)? }
+    limit_wrong_tries()?
     let code: str = input.code.clone()
     let changed: Changed = kit.tx { tx => try apply_change(tx, store, customer, front, code) }?
     match changed {
         Changed.Done => read_me(store, customer)?,
-        Changed.Refused => fail kit.refuse("code_refused", "The code does not work. Ask for a new one."),
+        Changed.Refused => {
+            count_wrong_try()
+            fail kit.refuse("code_refused", "The code does not work. Ask for a new one.")
+        },
         Changed.Taken => fail kit.refuse("email_in_use", "Another account has this address."),
     }
 }
