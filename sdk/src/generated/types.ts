@@ -304,15 +304,8 @@ export interface EngineRef {
   hash: string;
 }
 
-/**
- * Both from one build of the server. A page loads `cart` when the cart is first needed, and
- * `configure` only on a product with a configurator.
- */
+/** The apps behind `cart.js` and `configure.js`, both from one build of the server. */
 export interface Engines {
-  /** Cart arithmetic and amounts. */
-  cart: EngineRef;
-  /** Product options and their prices. */
-  configure: EngineRef;
   /** The drop-in cart itself, which `cart.js` loads. */
   drawer: EngineRef;
   /** The drop-in configurator, which `configure.js` loads. */
