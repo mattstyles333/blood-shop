@@ -32,6 +32,8 @@ pub struct Item {
     pub total: i64,
     /// The line's picture: an `https` address or a path of the storefront.
     pub picture: Option<str> = .None,
+    /// Whether it has a price; one without is "Price on request", never 0.
+    pub priced: bool = true,
 }
 
 /// What goods cost. Amounts are minor units of the order's or quote's currency.
@@ -46,6 +48,8 @@ pub struct Sums {
     pub tax_included: bool = true,
     /// The total holds no tax and none is worked out yet: an offer where prices exclude tax.
     pub before_tax: bool = false,
+    /// Something is still priced on request: a total of what is known, none when that is 0.
+    pub partial: bool = false,
     pub total: i64,
 }
 
@@ -66,6 +70,10 @@ pub struct OrderFacts {
     pub due: Option<i64> = .None,
     /// The delivery address, a line each.
     pub ship_to: Vec<str>,
+    /// The buyer's purchase order number.
+    pub po: Option<str> = .None,
+    /// The order's page holds an invoice.
+    pub invoiced: bool = false,
 }
 
 /// Where money went.
@@ -95,6 +103,36 @@ pub struct RefundFacts {
     pub parts: Vec<(RefundTo, i64)>,
     /// What is still to be sent.
     pub to_come: Vec<Item> = [],
+    pub po: Option<str> = .None,
+    /// The order's page holds the credit note of this refund.
+    pub credit_note: bool = false,
+}
+
+/// The change to an order that a short mail tells of.
+@derive(Copy, std.Eq)
+pub enum News {
+    ItemReceived,
+    Credited,
+    ReturnApproved,
+    ReturnRejected,
+    ReturnReceived,
+    Cancelled,
+    Delivered,
+}
+
+pub struct NewsFacts {
+    pub news: News,
+    pub number: str,
+    pub page: str,
+    /// The goods it is about, with no price.
+    pub items: Vec<Item> = [],
+    /// The amount credited, and its currency.
+    pub amount: Option<(i64, str)> = .None,
+    pub po: Option<str> = .None,
+    /// The order's page holds a credit note for it.
+    pub credit_note: bool = false,
+    /// Money of a cancelled order is on its way back.
+    pub refunding: bool = false,
 }
 
 /// What one mail tells. Times are RFC 3339 with the shop's own offset.
@@ -113,13 +151,14 @@ pub enum Facts {
     /// `asked`: what is missing, by its label. Never an answer.
     AnswerNeeded { number: str, page: str, asked: Vec<str> },
     /// `items` are in this parcel, `to_come` still to be sent; neither shows a price.
-    Shipped { number: str, page: str, items: Vec<Item>, to_come: Vec<Item>, carrier: Option<str>, tracking_number: Option<str>, tracking_url: Option<str> },
+    Shipped { number: str, page: str, items: Vec<Item>, to_come: Vec<Item>, carrier: Option<str>, tracking_number: Option<str>, tracking_url: Option<str>, po: Option<str> = .None, invoiced: bool = false },
     Refunded { refund: RefundFacts },
     QuoteOffered { number: str, page: str, currency: str, items: Vec<Item>, sums: Sums, expires_at: Option<str> },
     /// To an admin: `by` asks them to order. `items` show no price.
     ApprovalAsked { by: str, company: str, note: Option<str>, page: str, items: Vec<Item>, total: i64, currency: str },
     ApprovalDeclined { company: str, message: Option<str>, page: str },
     ApprovalPlaced { by: str, number: str, page: str },
+    Order { told: NewsFacts },
 }
 
 /// A mail ready to send.
@@ -148,5 +187,13 @@ pub fn facts_kind(f: Facts) -> str {
         Facts.ApprovalAsked { .. } => "approval_asked",
         Facts.ApprovalDeclined { .. } => "approval_declined",
         Facts.ApprovalPlaced { .. } => "approval_placed",
+        Facts.Order { told } => match told.news {
+            News.ItemReceived => "item_received",
+            News.Credited => "account_credited",
+            News.ReturnApproved | News.ReturnRejected => "return_answered",
+            News.ReturnReceived => "return_received",
+            News.Cancelled => "order_cancelled",
+            News.Delivered => "delivered",
+        },
     }
 }

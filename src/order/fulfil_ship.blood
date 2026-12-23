@@ -91,5 +91,25 @@ pub fn move_intake(store: str, order: str, line: str, to: str, note: Option<str>
             label_url = coalesce($label, label_url),
             received_at = case when $to = 'received' then now() else received_at end, updated_at = now()
         where store_id = $store and order_id = $order and line_id = $line".exec()?
+    // Once, at the first step past waiting: a step may be left out.
+    if from == "awaiting_item" {
+        let id = sql"select id from intake where store_id = $store and order_id = $order and line_id = $line
+            order by created_at desc limit 1".scalar<str>()?
+        tell_buyer(store, order, mail.Kind.ItemReceived, id)?
+    }
     kit.emit("order.intake_updated", "order", order, kit.empty_object())?
+}
+
+/// Marks one parcel as arrived. One already marked stays as it was, with no second mail.
+/// The caller has locked the order.
+pub fn deliver_parcel(store: str, order: str, shipment: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let changed = sql"update shipment set status = 'delivered', delivered_at = now()
+        where store_id = $store and order_id = $order and id = $shipment and status = 'shipped'".exec()?
+    if changed == 0i64 {
+        let known = sql"select exists (select 1 from shipment where store_id = $store and order_id = $order and id = $shipment)".scalar<bool>()?
+        if !known { fail kit.not_found() }
+        return
+    }
+    tell_buyer(store, order, mail.Kind.Delivered, shipment)?
+    kit.emit("order.delivered", "order", order, kit.empty_object())?
 }

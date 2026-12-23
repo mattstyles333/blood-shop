@@ -11,7 +11,7 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 }
 
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn messages_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<MessageView> fails { http.Answered } {
+    fn messages_list(status: Option<str>, days: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<MessageView> fails { http.Answered } {
         let store = kit.need_scope("read")?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
@@ -20,6 +20,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             fail kit.refuse("invalid_input", "status is queued, sent, failed or skipped.")
         }
         let take = (size + 1u64).to_i64()
+        // A century: no day given.
+        let span: i32 = std.num.min(std.num.max(days ?? 36500u64, 1u64), 36500u64).to_i64().to_i32()
         try {
             // Two statements, and no `or` around the columns of an index: both are then walked from
             // the cursor, whatever plan Postgres picks.
@@ -27,7 +29,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 sql"select id, kind, coalesce(to_email::text, '') as to, locale, subject_type, subject_id, status,
                         attempt::bigint as attempt, last_error, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
                         to_char(sent_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as sent_at
-                    from message m where store_id = $store
+                    from message m where store_id = $store and m.created_at > now() - make_interval(days => $span::int)
                         and (m.created_at, m.id) < (case when $after = '' then 'infinity'::timestamptz
                             else (select created_at from message where store_id = $store and id = $after) end, $after)
                     order by m.created_at desc, m.id desc limit $take".query_as<MessageView>()?
@@ -35,7 +37,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 sql"select id, kind, coalesce(to_email::text, '') as to, locale, subject_type, subject_id, status,
                         attempt::bigint as attempt, last_error, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
                         to_char(sent_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as sent_at
-                    from message m where store_id = $store and status = $wanted
+                    from message m where store_id = $store and status = $wanted and m.created_at > now() - make_interval(days => $span::int)
                         and (m.created_at, m.id) < (case when $after = '' then 'infinity'::timestamptz
                             else (select created_at from message where store_id = $store and id = $after) end, $after)
                     order by m.created_at desc, m.id desc limit $take".query_as<MessageView>()?
