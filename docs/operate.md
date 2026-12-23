@@ -181,8 +181,9 @@ rm keys.env root.crt
 ## Admin console
 
 The server serves a small console at `/admin`: orders, quotes, companies, a list and a form for every
-other admin resource, and the checkup. Sign in with a secret key (`sk_…`); it stays in that browser tab
-and every call is the public `/v1/admin` API. The image builds it from `packages/admin/` (Blood, compiled to `.wasm`) and `admin/`. For a local build run
+other admin resource, and the checkup. Sign in with a code sent by mail (see Staff
+below), or with a secret key (`sk_…`); the session or key stays in that browser tab and every call is
+the public `/v1/admin` API. Owners and managers also get the Staff and Keys pages. The image builds it from `packages/admin/` (Blood, compiled to `.wasm`) and `admin/`. For a local build run
 `tools/admin.sh` before `blood build`, and do not commit what it writes into `src/built/admin_file.blood`.
 
 ## Staff

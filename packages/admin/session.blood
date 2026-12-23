@@ -26,7 +26,8 @@ pub fn link_of(url: str) -> str {
 }
 
 /// What the first message says: a link in the address is taken in, and out of the address.
-pub fn started(mut a: App, mut turn: Turn, url: str) {
+pub fn started(mut a: App, mut turn: Turn, url: str, store: str) {
+    a.store = store.clone()
     let link_: str = link_of(url)
     if link_.is_empty() { return }
     a.link = link_
@@ -42,10 +43,10 @@ fn store_refused(a: App, form_: str) -> bool {
     false
 }
 
-/// The store is asked for only once the server has said it needs one.
+/// The store is asked for once the server has said it needs one, and then offered again.
 fn store_fields(a: App, form_: str, mut fields: Vec<Field>) {
-    if store_refused(a, form_) || a.ask_store {
-        fields.push(Field { name: "store", label: "Store", hint: "The store's handle." })
+    if store_refused(a, form_) || a.ask_store || !a.store.is_empty() {
+        fields.push(Field { name: "store", label: "Store", hint: "The store's handle.", value: a.store.clone() })
     }
 }
 
@@ -92,17 +93,18 @@ pub fn sign_in_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> 
                 return true
             }
             a.email = email.clone()
-            if !store.is_empty() { turn.work.push(.Keep { key: "store", value: store.clone() }) }
+            if !store.is_empty() {
+                a.store = store.clone()
+                turn.work.push(.Keep { key: "store", value: store.clone() })
+            }
             write(mut a, mut turn, name, "POST", "/v1/admin/sign_in/code", filled([("email", email), ("store", store)]), "")
         },
         "enter" => {
             let code_: str = field(m, "code")
-            let kept: str = if store.is_empty() { m.kept("store") ?? "" } else { store }
-            write(mut a, mut turn, name, "POST", "/v1/admin/sign_in", filled([("email", a.sent_to.clone()), ("code", code_), ("store", kept)]), "")
+            write(mut a, mut turn, name, "POST", "/v1/admin/sign_in", filled([("email", a.sent_to.clone()), ("code", code_), ("store", store)]), "")
         },
         "link" => {
-            let kept: str = if store.is_empty() { m.kept("store") ?? "" } else { store }
-            write(mut a, mut turn, name, "POST", "/v1/admin/sign_in", filled([("link", a.link.clone()), ("request_id", m.kept("request_id") ?? ""), ("store", kept)]), "")
+            write(mut a, mut turn, name, "POST", "/v1/admin/sign_in", filled([("link", a.link.clone()), ("request_id", m.kept("request_id") ?? ""), ("store", store)]), "")
         },
         _ => return false,
     }
