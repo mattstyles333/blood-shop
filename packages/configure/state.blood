@@ -120,13 +120,28 @@ pub fn State.write(s: State) -> str {
     out
 }
 
+/// `text` with each byte that `swap` answers for written as it says. Those bytes are ASCII, so
+/// the text between them is copied whole.
+priv fn push_swapped(mut out: str, text: str, swap: fn(u8) -> Option<str>) {
+    let from: u64 = 0
+    for i in 0u64..text.len() {
+        let .Some(written) = swap(text.byte(i)) else { continue }
+        out.push(text[from..i])
+        out.push(written)
+        from = i + 1u64
+    }
+    out.push(text[from..text.len()])
+}
+
 /// `text` with the bytes that would end a line or an entry moved out of the way, then `\x1f`.
 priv fn push_text(mut out: str, text: str) {
-    for i in 0u64..text.len() {
-        let b = text.byte(i)
-       
-        out.push_byte(match b { 9u8 => 1u8, 10u8 => 2u8, 13u8 => 3u8, 31u8 => 32u8, _ => b })
-    }
+    push_swapped(mut out, text, |b| match b {
+        9u8 => .Some("\x01"),
+        10u8 => .Some("\x02"),
+        13u8 => .Some("\x03"),
+        31u8 => .Some(" "),
+        _ => .None,
+    })
     out.push("\x1f")
 }
 
@@ -138,10 +153,7 @@ priv fn push_list(mut out: str, list: Vec<str>) {
 /// A tab, then the reply; compact JSON holds no raw tab or newline inside a string.
 priv fn push_reply(mut out: str, reply: str) {
     out.push("\t")
-    for i in 0u64..reply.len() {
-        let b = reply.byte(i)
-        out.push_byte(if b == 9u8 || b == 10u8 || b == 13u8 { 32u8 } else { b })
-    }
+    push_swapped(mut out, reply, |b| if b == 9u8 || b == 10u8 || b == 13u8 { .Some(" ") } else { .None })
 }
 
 priv fn push_map(mut out: str, map: Map<str, str>) {
@@ -165,9 +177,7 @@ priv fn Reader.next(mut r: Reader) -> str {
     let part = r.parts[r.at].clone()
     r.at += 1u64
     let out: str = ""
-    for i in 0u64..part.len() {
-        let b = part.byte(i)
-        out.push_byte(match b { 1u8 => 9u8, 2u8 => 10u8, 3u8 => 13u8, _ => b }) }
+    push_swapped(mut out, part, |b| match b { 1u8 => .Some("\t"), 2u8 => .Some("\n"), 3u8 => .Some("\r"), _ => .None })
     out
 }
 
