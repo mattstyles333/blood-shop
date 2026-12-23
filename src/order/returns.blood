@@ -108,7 +108,7 @@ priv struct ReturnShare {
     received: bool,
     counts: bool,
     refunded: i64,
-    failed: i64,
+    noted: i64,
 }
 
 /// What one return of an order comes to, in minor units of the order's currency.
@@ -119,8 +119,8 @@ pub struct ReturnSum {
     pub share: i64,
     /// Paid back or on its way, credits on account included.
     pub refunded: i64,
-    /// Refunds of it that failed.
-    pub failed: i64,
+    /// Taken off the charge for it. More than `refunded` when a refund of it failed.
+    pub noted: i64,
 }
 
 pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fails { sql.Error } {
@@ -133,8 +133,8 @@ pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fa
             l.units_before is not null or r.status in ('requested', 'approved') as counts,
             (r.noted_on_account + coalesce((select sum(f.amount) from refund f
                 where f.store_id = r.store_id and f.return_id = r.id and f.status <> 'failed'), 0))::bigint as refunded,
-            coalesce((select sum(f.amount) from refund f
-                where f.store_id = r.store_id and f.return_id = r.id and f.status = 'failed'), 0)::bigint as failed
+            (r.noted_on_account + coalesce((select sum(f.note) from refund f
+                where f.store_id = r.store_id and f.return_id = r.id), 0))::bigint as noted
         from return_request r
         join return_line l on l.store_id = r.store_id and l.return_id = r.id
         join order_line o on o.store_id = l.store_id and o.id = l.order_line_id
@@ -146,7 +146,7 @@ pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fa
         if out.len() > 0u64 && out[out.len() - 1u64].id == row.id {
             out[out.len() - 1u64].share += share
         } else {
-            out.push(ReturnSum { id: row.id.clone(), received: row.received, share, refunded: row.refunded, failed: row.failed })
+            out.push(ReturnSum { id: row.id.clone(), received: row.received, share, refunded: row.refunded, noted: row.noted })
         }
     }
     out
@@ -154,7 +154,7 @@ pub fn return_sums(store: str, order: str) -> Vec<ReturnSum> needs { sql.Db } fa
 
 /// What a return is worth: its share, and never above what it got plus what is left of the charge.
 pub fn return_worth(sum: ReturnSum, left: i64) -> i64 {
-    std.num.min(sum.share, sum.refunded + std.num.max(left, 0i64))
+    std.num.min(sum.share, std.num.max(sum.noted, sum.refunded) + std.num.max(left, 0i64))
 }
 
 /// One return as staff list it.

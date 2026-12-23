@@ -5,7 +5,8 @@
 ALTER TABLE return_line ADD COLUMN units_before integer
     CONSTRAINT return_line_units_before_check CHECK (units_before >= 0);
 
--- Returns received before this column, in the order they were last moved.
+-- Returns received before this column, in the order they were last moved. A closed return may
+-- never have been received: only one that put units back on the shelf is known to have been.
 UPDATE return_line l SET units_before = b.before
 FROM (
     SELECT x.store_id, x.return_id, x.order_line_id,
@@ -16,7 +17,7 @@ FROM (
     FROM return_line x
     JOIN return_request r ON r.store_id = x.store_id AND r.id = x.return_id
     JOIN order_line o ON o.store_id = x.store_id AND o.id = x.order_line_id
-    WHERE r.status IN ('received', 'closed')
+    WHERE r.status = 'received' OR (r.status = 'closed' AND x.restock)
 ) b
 WHERE l.store_id = b.store_id AND l.return_id = b.return_id AND l.order_line_id = b.order_line_id AND b.through <= b.returned;
 

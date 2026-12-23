@@ -204,13 +204,8 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         let .Some(back) = found else { fail kit.not_found() }
         if !back.received { fail kit.refuse("invalid_state", "Receive the return first.") }
         let due = refund_due(store, order, o.currency)?
-        resend = back.failed > 0 && due > 0
-        let cap: i64 = if resend {
-            std.num.min(back.share - back.refunded, std.num.min(back.failed, due))
-        } else {
-            // What failed and is no longer due was sent some other way.
-            std.num.min(back.share - back.refunded - back.failed, charge_left(store, order, o.currency)?)
-        }
+        let (again, cap) = payable(back.share, back.noted, back.refunded, charge_left(store, order, o.currency)?, due)
+        resend = again
         if cap <= 0 { fail kit.refuse("invalid_state", "This return has been paid back.") }
         amount = ask.less ?? cap
         if amount <= 0 || amount > cap { fail kit.refuse("invalid_input", "`amount` is above 0 and no more than the return is still worth.") }
@@ -290,6 +285,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         }
     }
     if ask.cur != "" && ask.cur != currency { fail kit.refuse("invalid_input", "That is not the payment's currency.") }
+    if ask.return_id != "" && currency != o.currency { fail kit.refuse("invalid_input", "A return is paid in the order's currency.") }
     if terms && ask.payment_id == "" {
         // With no currency named either, late money in any currency counts.
         let late = late_held(store, order, ask.cur)?
