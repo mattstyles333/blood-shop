@@ -5,7 +5,7 @@ namespace kit
 /// Downloads under way by shoppers, and apart from them by staff. Two full files each.
 pub const DOWNLOAD_BUDGET: u64 = 33554432u64
 
-/// Downloads one client address may have under way.
+/// Downloads one client address, or one signed-in shopper, may have under way.
 pub const DOWNLOADS_PER_CLIENT: u64 = 2u64
 
 /// And their bytes: half of a budget, so that one client never fills it.
@@ -25,6 +25,8 @@ pub struct Sending {
     pub slot: u32,
     pub staff: bool,
     pub client: str,
+    /// The signed-in shopper, known once their session is checked.
+    pub person: str = "",
     pub until_ms: u64,
     /// The file's size, 0 until its reader is checked.
     pub bytes: u64 = 0u64,
@@ -53,9 +55,10 @@ pub fn expect_download(mut held: Vec<Sending>, move new: Sending, now_ms: u64) {
     held.push(move new)
 }
 
-/// Counts a file of `bytes` for this request, or refuses: its connection is gone, its client has
-/// enough under way, or the budget of its kind is full.
-pub fn reserve(mut held: Vec<Sending>, request: u64, bytes: u64, now_ms: u64) -> bool {
+/// Counts a file of `bytes` for this request, or refuses: its connection is gone, its address or
+/// its `person` (a signed-in shopper, else empty) has enough under way, or the budget of its kind
+/// is full.
+pub fn reserve(mut held: Vec<Sending>, request: u64, bytes: u64, person: str, now_ms: u64) -> bool {
     drop_free(mut held, |s: Sending| -> bool { s.until_ms <= now_ms })
     let at: Option<u64> = .None
     for i in 0u64..held.len() {
@@ -66,6 +69,8 @@ pub fn reserve(mut held: Vec<Sending>, request: u64, bytes: u64, now_ms: u64) ->
     let sum: u64 = 0u64
     let theirs: u64 = 0u64
     let their_bytes: u64 = 0u64
+    let own: u64 = 0u64
+    let own_bytes: u64 = 0u64
     for i in 0u64..held.len() {
         if i == mine || held[i].bytes == 0u64 { continue }
         if held[i].staff == held[mine].staff { sum += held[i].bytes }
@@ -73,9 +78,15 @@ pub fn reserve(mut held: Vec<Sending>, request: u64, bytes: u64, now_ms: u64) ->
             theirs += 1u64
             their_bytes += held[i].bytes
         }
+        if held[i].person == person {
+            own += 1u64
+            own_bytes += held[i].bytes
+        }
     }
     let crowded = held[mine].client.len() > 0u64 && (theirs >= DOWNLOADS_PER_CLIENT || their_bytes + bytes > DOWNLOAD_PER_CLIENT)
-    if crowded || sum + bytes > DOWNLOAD_BUDGET { return false }
+    let greedy = person.len() > 0u64 && (own >= DOWNLOADS_PER_CLIENT || own_bytes + bytes > DOWNLOAD_PER_CLIENT)
+    if crowded || greedy || sum + bytes > DOWNLOAD_BUDGET { return false }
+    held[mine].person = person.clone()
     held[mine].bytes = bytes
     true
 }
@@ -130,6 +141,14 @@ pub fn next_piece(mut held: Vec<Sending>, request: u64, now_ms: u64, mut out: st
         return if to == size { Piece.Done } else { Piece.More }
     }
     Piece.Gone
+}
+
+/// Whether this request was given room, so its file may have been read.
+pub fn had_room(held: Vec<Sending>, request: u64) -> bool {
+    for i in 0u64..held.len() {
+        if held[i].request == request { return held[i].bytes > 0u64 }
+    }
+    false
 }
 
 /// The download is over: the last piece went, or its worker answered without a file.
