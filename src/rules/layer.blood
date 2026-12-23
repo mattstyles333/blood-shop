@@ -7,19 +7,7 @@ priv fn answer(mut at: http.At<RuleApi.Routes>) -> http.Response needs { sql.Db,
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
 pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    // The banner lookup is a GET that writes its own count.
-    kit.serve<RuleApi.Routes>(mut w, { () -> http.ApiContract => RuleApi.contract() }, { () -> Vec<kit.OpDoc> => RuleApi.docs() }, ["discounts_get"]) { mut at => answer(mut at) }
-}
-
-/// Lookups of codes nobody has, per store and minute.
-priv const MISSES_A_MINUTE: i64 = 600
-
-priv const TOO_MANY: str = "Too many unknown codes this minute."
-
-/// Counts a code nobody has, and refuses past the limit.
-priv fn missed(store: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
-    let n = try { count_miss(store)? } catch { e => fail kit.db_error(e) }
-    if n > MISSES_A_MINUTE { fail kit.refuse("rate_limited", TOO_MANY) }
+    kit.serve<RuleApi.Routes>(mut w, { () -> http.ApiContract => RuleApi.contract() }, { () -> Vec<kit.OpDoc> => RuleApi.docs() }, []) { mut at => answer(mut at) }
 }
 
 /// `text` split at the first `/`.
@@ -48,11 +36,8 @@ priv fn discount_of(store: str, key: str) -> str needs { sql.Db, sql.pg.Pg, kit.
 pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn discounts_get(code: str, market: Option<str>, currency: Option<str>) -> RuleCodeState fails { http.Answered } {
         let store = kit.need_store()?
-        let misses = try { lookup_misses(store)? } catch { e => fail kit.db_error(e) }
-        if misses >= MISSES_A_MINUTE { fail kit.refuse("rate_limited", TOO_MANY) }
         let none = RuleCodeState { code: code.clone(), title: .None, status: "not_found", min_subtotal: .None, ends_at: .None }
         if !discount_code_ok(code) {
-            missed(store)?
             return none
         }
         let front: Option<str> = match kit.Ctx.storefront() {
@@ -64,7 +49,6 @@ pub layer RuleApi.Live: RuleApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         let now = kit.Ctx.caller().now.clone()
         try {
             let .Some(row) = find_banner(store, code, front, now)? else {
-                missed(store)?
                 return none
             }
             let texts = text.overlay(store, text.Kind.Discount, [row.id.clone()], kit.Ctx.locale())?

@@ -188,23 +188,6 @@ pub fn disable_code(store: str, discount: str, code: str) -> bool needs { sql.Db
     sql"update discount_code set status = 'disabled' where store_id = $store and discount_id = $discount and code = ${code}::citext".exec()? > 0
 }
 
-/// The codes nobody has that the store was asked for in this minute. A plain read: it takes no
-/// lock and waits for none. One row per store holds the minute and the count.
-pub fn lookup_misses(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"select coalesce((select value % 1000000 from counter where store_id = $store and name = 'rate:discounts.get'
-        and value / 1000000 = floor(extract(epoch from now()) / 60)::bigint), 0)::bigint".scalar<i64>()?
-}
-
-/// Counts one such code and returns the count, this one included.
-pub fn count_miss(store: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"insert into counter as c (store_id, name, value)
-        values ($store, 'rate:discounts.get', floor(extract(epoch from now()) / 60)::bigint * 1000000 + 1)
-        on conflict (store_id, name) do update set value = case
-            when c.value / 1000000 = excluded.value / 1000000 then least(c.value + 1, excluded.value + 999998)
-            else excluded.value end
-        returning value % 1000000".scalar<i64>()?
-}
-
 @derive(sql.Row)
 pub struct BannerRow {
     pub id: str,
