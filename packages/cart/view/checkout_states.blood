@@ -1,0 +1,163 @@
+/// Every checkout and order page in its states, made up.
+namespace cart.view
+
+priv fn at_address() -> cart.types.Address {
+    cart.types.Address { first_name: "Sam", last_name: "Reed", line1: "14 Orchard Row", city: "Ludlow", postcode: .Some("SY8 1AB"), country: "GB" }
+}
+
+/// The sample cart once an email, an address and a delivery are in.
+pub fn checkout_cart() -> cart.types.Cart {
+    let c = sample_cart()
+    c.email = .Some("sam.reed@example.com")
+    c.shipping_address = .Some(at_address())
+    c.totals.shipping = .Some(gbp(395, "£3.95"))
+    c.totals.total = .Some(gbp(20195, "£201.95"))
+    c.totals.due = .Some(gbp(20195, "£201.95"))
+    c.shipping_options = [
+        cart.types.ShippingOption { code: "std", name: "Standard tracked", status: .Priced, amount: .Some(gbp(395, "£3.95")), min_days: .Some(3), max_days: .Some(5), selected: true },
+        cart.types.ShippingOption { code: "exp", name: "Express tracked", status: .Priced, amount: .Some(gbp(950, "£9.50")), arrives: .Some(cart.types.Arrives { from: "2027-01-11", to: "2027-01-15" }), selected: false },
+    ]
+    c.payment_methods = [cart.types.PaymentMethod { code: .Card, kind: .Fields, express: false }, cart.types.PaymentMethod { code: .Page, kind: .Page, express: false }]
+    c
+}
+
+/// A paid order waiting for two things.
+pub fn sample_order() -> cart.types.Order {
+    let form_step = engine.configure.ResolvedStep {
+        id: "rx", label: "Your prescription", help: "Type it or send a photo.", kind: .Form, required: true, private: true, may_defer: true, available: true,
+        unavailable_reason: .None, when: std.json.Value.Null,
+        options: [], fields: [sample_field("sphere_r", "SPH", .Some(.Right)), sample_field("sphere_l", "SPH", .Some(.Left)), sample_field("pd", "PD", .None)],
+        rules: [], price: .None, min: 0u64, max: 0u64, max_length: 0u64, accept: [], lead_days: .None, sph_cyl: .None,
+    }
+    let choice_step = engine.configure.ResolvedStep {
+        id: "case", label: "Case colour", help: "", kind: .Choice, required: true, private: false, may_defer: true, available: true,
+        unavailable_reason: .None, when: std.json.Value.Null,
+        options: [sample_option("sand", "Sand"), sample_option("navy", "Navy")], fields: [], rules: [], price: .None, min: 0u64, max: 0u64, max_length: 0u64, accept: [], lead_days: .None, sph_cyl: .None,
+    }
+    let c = checkout_cart()
+    cart.types.Order {
+        id: "order_sample", number: .Some("10482"), status: .Confirmed, payment_status: .Paid, fulfilment_status: .Unfulfilled, being_checked: false,
+        created_at: "2026-12-22T14:42:00+00:00", market: "gb", currency: "GBP", locale: "en-GB", email: "sam.reed@example.com",
+        shipping_address: .Some(at_address()), shipping_option: .Some(cart.types.ChosenShipping { code: "std", name: "Standard tracked", min_days: .Some(3), max_days: .Some(5) }),
+        lines: c.lines, totals: c.totals, tax_included: true, prices_hidden: false, tax_estimated: false, tax_exempt: false, total_is_partial: false, duties_unpaid: false,
+        needs: [
+            cart.types.Need { code: "prescription_missing", message: "We need your prescription.", line_id: .Some("a"), operation: "orders.answer", status: .Open, input: .Some(form_step) },
+            cart.types.Need { code: "answer_missing", message: "Choose your free case colour.", line_id: .Some("b"), operation: "orders.answer", status: .Open, input: .Some(choice_step) },
+        ],
+    }
+}
+
+priv fn sample_option(id: str, label: str) -> engine.configure.ResolvedOption {
+    engine.configure.ResolvedOption { id: id.clone(), label: label.clone(), help: "", media: std.json.Value.Null, when: std.json.Value.Null, included_when: std.json.Value.Null, price: .None, available: true, unavailable_reason: .None, unavailable_message: .None, price_when: [], default: std.json.Value.Null, lead_days: .None }
+}
+
+priv fn sample_field(id: str, label: str, side: Option<engine.configure.Side>) -> engine.configure.ResolvedField {
+    engine.configure.ResolvedField { id: id.clone(), label: label.clone(), help: "", kind: .Number, required: true, min: std.json.Value.Null, max: std.json.Value.Null, step: std.json.Value.Null, step_from: std.json.Value.Null, options: [], max_length: 0u64, side: side, blank_zero: false }
+}
+
+priv fn shown_order(lang: cart.words.Lang, name: str, o: cart.types.Order, has_cart: bool) -> (str, str) {
+    (name.clone(), order_page(lang, sample_site(), OrderView { order: o.clone(), has_cart: has_cart, order_url: "#order", today: .Some("2026-12-22") }))
+}
+
+priv fn address_of(lang: cart.words.Lang, name: str, country: str, refusal: Refusal) -> (str, str) {
+    let typed = cart.types.Address { first_name: "Sam", last_name: "Reed", line1: "", city: "", postcode: .Some("SY8"), country: country.clone() }
+    let address: Option<cart.types.Address> = if refusal.fields.is_empty() { .None } else { Option<cart.types.Address>.Some(typed) }
+    let c = checkout_cart()
+    c.shipping_address = .None
+    (name.clone(), address_page(lang, sample_site(), AddressView { cart: c, country: country.clone(), countries: cart.address.codes(), address: address, refusal: refusal.clone() }))
+}
+
+priv fn pay_of(lang: cart.words.Lang, name: str, v: PayView) -> (str, str) {
+    (name.clone(), pay_page(lang, sample_site(), v))
+}
+
+priv fn intake_order(status: cart.types.IntakeStatus, number: Option<str>, label: Option<str>) -> cart.types.Order {
+    let o = sample_order()
+    o.needs = []
+    o.intakes = [cart.types.Intake { line_id: "a", status: status, instructions: "Put your glasses in their case, then in a padded box.", tracking_number: number.clone(), label_url: label.clone() }]
+    o
+}
+
+/// Every checkout page, by file name.
+pub fn checkout_pages(lang: cart.words.Lang) -> Vec<(str, str)> {
+    let site = sample_site()
+    let empty = checkout_cart()
+    empty.email = .None
+    let bad_email = Refusal { fields: [engine.ProblemField { path: "email", code: "invalid", message: cart.words.word(lang, .EEmail) }] }
+    let out: Vec<(str, str)> = [
+        ("contact", contact_page(lang, sample_site(), ContactView { cart: empty })),
+        ("contact-errors", contact_page(lang, sample_site(), ContactView { cart: checkout_cart(), email: "sam.reed@example", refusal: bad_email })),
+        ("contact-code", code_page(lang, sample_site(), ContactView { cart: checkout_cart(), email: "sam.reed@example.com" })),
+        ("signin-link", signin_link_page(lang, site, "made-up-link")),
+    ]
+    out.push(address_of(lang, "address", "GB", Refusal {}))
+    for (name, code) in [("address-us", "US"), ("address-fr", "FR"), ("address-jp", "JP"), ("address-ie", "IE")] {
+        out.push(address_of(lang, name, code, Refusal {}))
+    }
+    let wrong = cart.address.check(lang, cart.types.Address { first_name: "Sam", last_name: "Reed", line1: "", city: "", postcode: .Some("SY8"), country: "GB" })
+    out.push(address_of(lang, "address-errors", "GB", Refusal { fields: wrong }))
+    out.push(("delivery", delivery_page(lang, sample_site(), DeliveryView { cart: checkout_cart(), today: .Some("2026-12-22") })))
+    let nowhere = checkout_cart()
+    nowhere.shipping_options = []
+    out.push(("delivery-none", delivery_page(lang, sample_site(), DeliveryView { cart: nowhere })))
+    out.push(pay_of(lang, "pay", PayView { cart: checkout_cart(), return_url: "#back" }))
+    out.push(pay_of(lang, "pay-card-error", PayView { cart: checkout_cart(), return_url: "#back", failed: .Some(.Declined) }))
+    out.push(pay_of(lang, "pay-reopening", PayView { cart: checkout_cart(), return_url: "#back", reopening: true }))
+    let confirm = checkout_cart()
+    confirm.needs_confirmation = true
+    confirm.payment_methods = [cart.types.PaymentMethod { code: .NoPayment, kind: .NoPayment, express: false }]
+    out.push(pay_of(lang, "pay-confirm", PayView { cart: confirm, return_url: "#back" }))
+    let trade = checkout_cart()
+    trade.company = .Some(cart.types.Company { id: "co", name: "Harbourside Joinery Ltd", status: .Approved, role: .Buyer, tax_exempt: false })
+    trade.payment_methods = [cart.types.PaymentMethod { code: .Invoice, kind: .NoPayment, express: false }, cart.types.PaymentMethod { code: .Card, kind: .Fields, express: false }]
+    out.push(pay_of(lang, "pay-trade", PayView { cart: trade, return_url: "#back" }))
+
+    out.push(shown_order(lang, "order", sample_order(), false))
+    let waiting = sample_order()
+    waiting.status = .PendingPayment
+    waiting.payment_status = .Unpaid
+    waiting.payment_due_at = .Some("2026-12-22T16:00:00+00:00")
+    waiting.needs = []
+    out.push(shown_order(lang, "order-waiting", waiting, false))
+    let pending = sample_order()
+    pending.status = .PendingPayment
+    pending.payment_status = .Unpaid
+    pending.needs = []
+    pending.payment = .Some(cart.types.Payment { id: "p", status: .RequiresAction })
+    out.push(shown_order(lang, "order-pending", pending, false))
+    let checking = sample_order()
+    checking.being_checked = true
+    out.push(shown_order(lang, "order-checking", checking, false))
+    let await_us = sample_order()
+    await_us.status = .AwaitingConfirmation
+    await_us.payment_status = .Unpaid
+    out.push(shown_order(lang, "order-awaiting", await_us, false))
+    for (name, reason, has_cart) in [("order-cancelled", cart.types.CancelReason.Shopper, false), ("order-expired", cart.types.CancelReason.Expired, true), ("order-expired-away", cart.types.CancelReason.Reopened, false)] {
+        let o = sample_order()
+        o.status = .Cancelled
+        o.payment_status = .Unpaid
+        o.cancel_reason = .Some(reason)
+        o.cancelled_at = .Some("2026-12-22T10:00:00+00:00")
+        out.push(shown_order(lang, name, o, has_cart))
+    }
+    let done = sample_order()
+    done.status = .Completed
+    done.fulfilment_status = .Shipped
+    done.needs = []
+    done.shipments = [cart.types.Shipment { carrier: .Some("Royal Mail"), tracking_number: .Some("AB123456789GB"), tracking_url: .Some("https://example.com/t"), shipped_at: "2026-12-21T09:00:00+00:00" }]
+    out.push(shown_order(lang, "order-completed", done, false))
+    let back = sample_order()
+    back.needs = []
+    back.payment_status = .PartRefunded
+    back.refunded = .Some(gbp(600, "£6.00"))
+    back.returns = [cart.types.Return { id: "r", status: .Closed, lines: [cart.types.Quantity { line_id: "b", quantity: 1 }] }]
+    out.push(shown_order(lang, "order-part-refunded", back, false))
+    out.push(shown_order(lang, "order-item-send", intake_order(.AwaitingItem, .None, .None), false))
+    out.push(shown_order(lang, "order-item-label", intake_order(.AwaitingItem, .Some("AB123456789GB"), .Some("https://example.com/label")), false))
+    out.push(shown_order(lang, "order-item-tracked", intake_order(.AwaitingItem, .Some("AB123456789GB"), .None), false))
+    out.push(shown_order(lang, "order-item-work", intake_order(.InWork, .None, .None), false))
+    let c = checkout_cart()
+    let quote = cart.types.Quote { id: "q", number: "Q-204", status: .Offered, created_at: "2026-12-22T09:00:00+00:00", expires_at: .Some("2027-01-21T00:00:00+00:00"), email: "jo@harbourside.example", market: "gb", currency: "GBP", locale: "en-GB", lines: c.lines, totals: c.totals, tax_included: true, prices_hidden: false, tax_estimated: false, tax_exempt: false, total_is_partial: false, duties_unpaid: false, ready: true }
+    out.push(("quote", quote_page(lang, sample_site(), QuoteView { quote: quote, quote_url: "#quote", today: .Some("2026-12-22") })))
+    out
+}

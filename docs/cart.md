@@ -13,7 +13,8 @@ a `needs` that would ask the caller for one.
 | `engine.Next`, `engine.configure.*` | what has to happen next; configurator steps |
 | `cart.html` | `el`, `attr`, `flag`, `text`, `join`, `none`, `document`, `script_src`, `css_variables`, `font_faces` (the brand's `@font-face`), `safe_url`, `safe_link` (also `mailto:`, `tel:`; what `href` uses), `Html.render` |
 | `cart.words` | `Lang` (`Lang.of(locale)`), `Key`, `word`, `filled`, `filled_html` |
-| `cart.view` | the parts; `price` is the pattern |
+| `cart.view` | the parts and pages; `price` is the pattern of a part |
+| `cart.address` | `country`, `countries`, `check`, `postcode_ok`: the address form of each country, for server and page |
 
 A package that imports them lists `Dep { name: "cart", source: .Path { path: "../cart" } }`; code
 inside `packages/cart` (parts, state, the address table) needs nothing. Money arrives written
@@ -22,6 +23,54 @@ not see or nobody knows; never show it as 0.
 
 An enum value that this build of the code does not know makes the whole decode fail: the server is
 newer than the page. Treat it as "reload the page, once".
+
+## The pages
+
+`cart.view` draws whole pages; each returns the HTML of one document. They take a `Site` (shop
+name, brand, addresses of the stylesheet, script, basket and checkout, and the fields every form
+sends) and one view struct.
+
+| Function | Draws |
+|---|---|
+| `basket_page`, `drawer` | the basket in every state; the drawer is a `popover` with its button |
+| `contact_page`, `code_page`, `signin_link_page` | email, the emailed code, the sign-in link |
+| `address_page`, `delivery_page`, `pay_page` | the three checkout steps after the email |
+| `order_page` | every state of an order, its open `needs` and the shopper's own parcel |
+| `quote_page` | a quote |
+
+`cart.view.stylesheet()` is the one CSS file. `bloodshop parts <folder>` writes it with every page
+in its states, in three languages.
+
+## Forms and hooks
+
+Every action is a `<form method="post">` that works without JavaScript. `data-op` names the
+operation it stands for and input names are the API's fields; a server builds the request body from
+them. Nested fields are dotted (`answers.rx.pd`, `tracking.tracking_number`). Extra names the API
+does not have:
+
+| Name | Means |
+|---|---|
+| `do` | `country` (draw that country's form), `code` (email a sign-in code), `resend` |
+| `step` | the step a "Change" button goes back to |
+| `address_id` | a saved address; empty for a new one |
+
+A file answer is posted as `multipart/form-data`: create the file, then call `orders.answer`.
+
+The browser code finds things by these, which stay stable:
+
+| Hook | On |
+|---|---|
+| `form[data-op]` | every action |
+| `data-line`, `id="line-<id>"` | a cart or order line |
+| `data-amount="subtotal\|discount\|delivery\|total\|…"` | an amount that may change |
+| `data-part="credit\|payment\|…"` | a part that is redrawn or filled |
+| `data-widget` | where the provider's payment widget goes |
+| `data-wallet="apple_pay\|…"` | a wallet button |
+| `data-step` | a − or + button |
+| `data-live` | the page's one polite live region: write changed amounts here |
+| `data-errors` | the error list; focus it after a refused send |
+| `data-basket` | the button that opens the drawer |
+| `data-gallery` | a part on the page of parts |
 
 ## How a part is written
 

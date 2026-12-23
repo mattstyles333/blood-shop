@@ -1,0 +1,311 @@
+/// The checkout: email or sign-in, address, delivery, and paying.
+namespace cart.view
+
+/// What a page was refused with: the fields to mark, and a sentence about none of them.
+pub struct Refusal {
+    pub fields: Vec<engine.ProblemField> = [],
+    pub title: str = "",
+    pub detail: str = "",
+}
+
+/// The message about the field whose path ends in `name`.
+pub fn Refusal.of(r: Refusal, name: str) -> Option<str> {
+    for f in r.fields {
+        if f.path == name || f.path.ends_with(".$name") { return .Some(f.message.clone()) }
+    }
+    .None
+}
+
+/// The list at the top: each field's message linking to the input named as it, then the rest.
+pub fn refused(lang: cart.words.Lang, r: Refusal) -> cart.html.Html {
+    let list: Vec<(str, str)> = []
+    for f in r.fields {
+        let parts = std.text.split(f.path.clone(), ".")
+        list.push((parts[parts.len() - 1u64].clone(), f.message.clone()))
+    }
+    if !r.detail.is_empty() { list.push(("", r.detail.clone())) }
+    errors(lang, list)
+}
+
+fn Refusal.any(r: Refusal) -> bool { !r.fields.is_empty() || !r.detail.is_empty() }
+
+/// One step already filled in, with the way back to it.
+pub struct Done {
+    pub label: str,
+    pub value: str,
+    /// Where "Change" posts.
+    pub step: str,
+}
+
+/// The filled-in steps. `waiting` says an order exists, so a change reopens the basket first.
+pub fn done_list(lang: cart.words.Lang, site: Site, rows: Vec<Done>, waiting: bool) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    let operation: str = if waiting { "carts.reopen" } else { "carts.get" }
+    for d in rows {
+        let post = site.post(site.checkout_url, operation)
+        post.hidden.push(("step", d.step.clone()))
+        out.push(cart.html.el("div", [], [
+            cart.html.el("dt", [], [cart.html.text(d.label)]),
+            cart.html.el("dd", [], [cart.html.text(d.value)]),
+            cart.html.el("dd", [], [form(post, "", [button(Button { label: cart.words.word(lang, .Change), look: .Text, object: d.label.clone() })])]),
+        ]))
+    }
+    cart.html.el("dl", [cart.html.attr("class", "done")], out)
+}
+
+/// An address on one line.
+pub fn one_line(a: cart.types.Address) -> str {
+    let parts: Vec<str> = ["${a.first_name} ${a.last_name}", a.line1.clone()]
+    if a.line2 is .Some(x) { parts.push(x.clone()) }
+    let town: str = a.city.clone()
+    if a.postcode is .Some(p) { town = "$town $p" }
+    parts.push(town)
+    std.text.join(parts, ", ")
+}
+
+/// A checkout page: the step, the sums beside it and the short total above it on a phone.
+pub fn checkout_page(lang: cart.words.Lang, site: Site, c: cart.types.Cart, title: str, step: u64, body: Vec<cart.html.Html>, err: bool) -> str {
+    let s: Sums = cart_sums(c)
+    let aside = cart.html.el("aside", [cart.html.attr("id", "summary"), cart.html.attr("aria-labelledby", "sum-h")], [
+        cart.html.el("h2", [cart.html.attr("id", "sum-h")], [cart.html.text(cart.words.word(lang, .Summary))]),
+        lines(lang, site, c, false),
+        totals(lang, cart_sums(c)),
+        cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", site.cart_url)], [cart.html.text(cart.words.word(lang, .EditCart))])]),
+    ])
+    page(lang, site, PageView { title: title.clone(), body: body.clone(), aside: .Some(aside), top: .Some(peek(lang, s, units(c), "#summary")), step: step, err: err })
+}
+
+/// The email step.
+pub struct ContactView {
+    pub cart: cart.types.Cart,
+    pub email: str = "",
+    pub refusal: Refusal = Refusal {},
+}
+
+/// Guest first; a sign-in code on request.
+pub fn contact_page(lang: cart.words.Lang, site: Site, v: ContactView) -> str {
+    let value: str = if v.email.is_empty() { v.cart.email.clone() ?? "" } else { v.email.clone() }
+    let mail: Control = Control.Input { kind: "email", inputmode: .Some("email") }
+    let code = button(Button { label: cart.words.word(lang, .SigninSend), look: .Quiet, sends: .Some(("do", "code")) })
+    let body: Vec<cart.html.Html> = [
+        refused(lang, v.refusal.clone()),
+        form(site.post(site.checkout_url, "carts.update"), "", [
+            field(lang, Field { id: "email", name: "email", label: cart.words.word(lang, .Email), control: mail, value: value, autocomplete: "email", hint: .Some(cart.words.word(lang, .EmailWhy)), error: v.refusal.of("email") }),
+            cart.html.el("div", [cart.html.attr("class", "f")], [choice(Choice { name: "marketing_consent", value: "true", title: cart.words.word(lang, .Marketing), checked: v.cart.marketing_consent, multiple: true })]),
+            button(Button { label: cart.words.word(lang, .ContinueAddress) }),
+            cart.html.el("p", [cart.html.attr("class", "alt")], [cart.html.text(cart.words.word(lang, .SigninWhy))]),
+            code,
+        ]),
+    ]
+    checkout_page(lang, site, v.cart, cart.words.word(lang, .ContactH), 1u64, body, v.refusal.any())
+}
+
+/// Entering the emailed code; a new shopper may give their name.
+pub fn code_page(lang: cart.words.Lang, site: Site, v: ContactView) -> str {
+    let email = cart.html.el("b", [], [cart.html.text(v.email)])
+    let post = site.post(site.checkout_url, "auth.sign_in")
+    post.hidden.push(("email", v.email.clone()))
+    let body: Vec<cart.html.Html> = [
+        refused(lang, v.refusal.clone()),
+        cart.html.el("p", [], [cart.words.filled_html(lang, .CodeSent, [("email", email)])]),
+        form(post, "", [
+            field(lang, Field { id: "otp", name: "otp", label: cart.words.word(lang, .Otp), control: .Input { kind: "text", inputmode: .Some("numeric") }, autocomplete: "one-time-code", width: "short", pattern: "[0-9]*", max_length: 6i64, error: v.refusal.of("otp") }),
+            cart.html.el("fieldset", [], [
+                cart.html.el("legend", [], [cart.html.text(cart.words.word(lang, .NewH))]),
+                cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .NewWhy))]),
+                cart.html.el("div", [cart.html.attr("class", "grid")], [
+                    field(lang, Field { id: "first_name", name: "first_name", label: cart.words.word(lang, .First), autocomplete: "given-name", width: "half", required: false }),
+                    field(lang, Field { id: "last_name", name: "last_name", label: cart.words.word(lang, .Last), autocomplete: "family-name", width: "half", required: false }),
+                ]),
+            ]),
+            button(Button { label: cart.words.word(lang, .SigninGo) }),
+            button(Button { label: cart.words.word(lang, .OtpAgain), look: .Text, sends: .Some(("do", "resend")) }),
+        ]),
+        cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("href", site.checkout_url)], [cart.html.text(cart.words.word(lang, .GuestInstead))])]),
+    ]
+    checkout_page(lang, site, v.cart, cart.words.word(lang, .CodeH), 1u64, body, v.refusal.any())
+}
+
+/// The page a sign-in link opens: one button, so that a mail scanner signs nobody in.
+pub fn signin_link_page(lang: cart.words.Lang, site: Site, link: str) -> str {
+    let post = site.post(site.checkout_url, "auth.sign_in")
+    post.hidden.push(("link", link.clone()))
+    page(lang, site, PageView { title: cart.words.word(lang, .LinkH), body: [
+        para(cart.words.word(lang, .LinkMsg)),
+        form(post, "", [button(Button { label: cart.words.word(lang, .LinkGo) })]),
+    ] })
+}
+
+/// The address step.
+pub struct AddressView {
+    pub cart: cart.types.Cart,
+    /// The country whose form is shown.
+    pub country: str,
+    /// Countries the shop delivers to.
+    pub countries: Vec<str>,
+    /// What was typed or is held.
+    pub address: Option<cart.types.Address> = .None,
+    pub saved: Vec<cart.types.SavedAddress> = [],
+    pub refusal: Refusal = Refusal {},
+}
+
+priv fn held(a: Option<cart.types.Address>, field: str) -> str {
+    let .Some(a) = a else { return "" }
+    match field {
+        "first_name" => a.first_name.clone(),
+        "last_name" => a.last_name.clone(),
+        "company" => a.company.clone() ?? "",
+        "line1" => a.line1.clone(),
+        "line2" => a.line2.clone() ?? "",
+        "city" => a.city.clone(),
+        "region" => a.r#region.clone() ?? "",
+        "postcode" => a.postcode.clone() ?? "",
+        "phone" => a.phone.clone() ?? "",
+        _ => "",
+    }
+}
+
+/// The grid of one country's fields, with the phone last.
+pub fn address_fields(lang: cart.words.Lang, form_of: cart.types.Country, address: Option<cart.types.Address>, phone: str, refusal: Refusal) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    let narrow: bool = form_of.code == "GB" || form_of.code == "IE" || form_of.code == "JP"
+    for each in form_of.fields {
+        let f = each.clone()
+        let code: str = form_of.code.clone()
+        let width: str = if f.name == "first_name" || f.name == "last_name" {
+            "half"
+        } else if f.name == "postcode" {
+            if narrow { "short" } else if code == "US" || code == "CA" || code == "AU" { "half" } else { "third" }
+        } else if f.name == "region" && (code == "US" || code == "CA" || code == "AU") {
+            "half"
+        } else if f.name == "city" && !narrow && code != "US" && code != "CA" && code != "AU" {
+            "two"
+        } else {
+            ""
+        }
+        let control: Control = match f.options {
+            .Some(list) => {
+                let options: Vec<(str, str)> = [("", "—")]
+                for o in list { options.push((o.value.clone(), o.label.clone())) }
+                Control.Select { options: options }
+            },
+            .None => Control.Input { kind: "text", inputmode: f.inputmode.clone() },
+        }
+        let pattern: str = ""
+        let hint: Option<str> = .None
+        if f.name == "postcode" {
+            if form_of.postcode is .Some(p) { pattern = p.pattern.clone() }
+        }
+        out.push(field(lang, Field { id: f.name.clone(), name: f.name.clone(), label: f.label.clone(), control: control, value: held(address, f.name), autocomplete: "shipping ${f.autocomplete}", required: f.required, width: width, capitals: f.name == "postcode" && narrow, pattern: pattern, hint: hint, error: refusal.of(f.name) }))
+    }
+    out.push(field(lang, Field { id: "phone", name: "phone", label: cart.words.word(lang, .Phone), control: .Input { kind: "tel", inputmode: .Some("tel") }, value: phone.clone(), autocomplete: "shipping tel", required: false, hint: .Some(cart.words.word(lang, .PhoneWhy)), error: refusal.of("phone") }))
+    cart.html.el("div", [cart.html.attr("class", "grid")], out)
+}
+
+priv fn email_done(lang: cart.words.Lang, c: cart.types.Cart) -> Done {
+    Done { label: cart.words.word(lang, .Email), value: c.email.clone() ?? "", step: "contact" }
+}
+
+priv fn ship_done(lang: cart.words.Lang, c: cart.types.Cart) -> Done {
+    let value: str = match c.shipping_address { .Some(a) => one_line(a.clone()), .None => "" }
+    Done { label: cart.words.word(lang, .ShipTo), value: value, step: "address" }
+}
+
+/// Saved addresses to pick from, the default chosen; "Use a new address" sends an empty id.
+priv fn saved_picks(lang: cart.words.Lang, saved: Vec<cart.types.SavedAddress>, error: Option<str>) -> cart.html.Html {
+    let list: Vec<Choice> = []
+    for s in saved {
+        let title: str = s.label.clone() ?? "${s.address.first_name} ${s.address.last_name}"
+        list.push(Choice { name: "address_id", value: s.id.clone(), title: title, sub: .Some(one_line(s.address.clone())), checked: s.is_default_shipping })
+    }
+    list.push(Choice { name: "address_id", value: "", title: cart.words.word(lang, .SavedNew) })
+    choices("address_id", cart.words.word(lang, .SavedH), error, list)
+}
+
+/// The address page. Without JavaScript "Change country" posts `do=country` and draws that form.
+pub fn address_page(lang: cart.words.Lang, site: Site, v: AddressView) -> str {
+    let form_of: cart.types.Country = cart.address.country(lang, v.country)
+    let names: Vec<(str, str)> = []
+    for code in v.countries { names.push((code.clone(), cart.address.name(lang, code))) }
+    let phone: str = v.cart.phone.clone() ?? held(v.address, "phone")
+    let inside: Vec<cart.html.Html> = [
+        // Enter presses the first submit button of a form: it must continue, not change country.
+        cart.html.el("button", [cart.html.attr("class", "vh"), cart.html.attr("tabindex", "-1"), cart.html.attr("aria-hidden", "true")], [cart.html.text(cart.words.word(lang, .ContinueDelivery))]),
+    ]
+    if !v.saved.is_empty() { inside.push(saved_picks(lang, v.saved.clone(), v.refusal.of("address_id"))) }
+    inside.push(cart.html.el("div", [cart.html.attr("class", "row")], [
+        field(lang, Field { id: "country", name: "country", label: cart.words.word(lang, .Country), control: .Select { options: names }, value: v.country.clone(), autocomplete: "shipping country" }),
+        button(Button { label: cart.words.word(lang, .CountryGo), look: .Quiet, sends: .Some(("do", "country")) }),
+    ]))
+    inside.push(address_fields(lang, form_of, v.address.clone(), phone, v.refusal.clone()))
+    inside.push(button(Button { label: cart.words.word(lang, .ContinueDelivery) }))
+    let body: Vec<cart.html.Html> = [
+        refused(lang, v.refusal.clone()),
+        done_list(lang, site, [email_done(lang, v.cart)], false),
+        form(site.post(site.checkout_url, "carts.update"), "", inside),
+    ]
+    checkout_page(lang, site, v.cart, cart.words.word(lang, .AddressH), 2u64, body, v.refusal.any())
+}
+
+/// The delivery step.
+pub struct DeliveryView {
+    pub cart: cart.types.Cart,
+    /// Today as `YYYY-MM-DD` in the shop, to say "today" and "tomorrow".
+    pub today: Option<str> = .None,
+    pub refusal: Refusal = Refusal {},
+}
+
+/// When it comes: a date range, else working days, else nothing.
+pub fn arrival(lang: cart.words.Lang, arrives: Option<cart.types.Arrives>, min_days: Option<i64>, max_days: Option<i64>, today: Option<str>) -> Option<str> {
+    if arrives is .Some(a) {
+        let from: str = cart.words.date(lang, a.from, today)
+        let to: str = cart.words.date(lang, a.to, today)
+        let span: str = if from == to { from } else { "$from – $to" }
+        return .Some(cart.words.filled(lang, .Arrive, [("d", span)]))
+    }
+    let .Some(most) = max_days else { return .None }
+    let least: i64 = min_days ?? most
+    if least == most {
+        let key: cart.words.Key = cart.words.plural(lang, most, .DaysOne, .Days)
+        return .Some(cart.words.filled(lang, key, [("a", "$most"), ("b", "$most")]))
+    }
+    .Some(cart.words.filled(lang, .Days, [("a", "$least"), ("b", "$most")]))
+}
+
+priv fn option_choice(lang: cart.words.Lang, o: cart.types.ShippingOption, why: Unpriced, today: Option<str>) -> Choice {
+    let sub: Option<str> = match arrival(lang, o.arrives, o.min_days, o.max_days, today) {
+        .Some(s) => .Some(s),
+        .None => o.description.clone(),
+    }
+    let price: str = match o.amount {
+        .Some(m) => if m.amount == 0i64 { cart.words.word(lang, .Free) } else { m.display.clone() },
+        .None => unpriced(lang, why),
+    }
+    Choice { name: "shipping_option", value: o.code.clone(), title: o.name.clone(), sub: sub, price: .Some(price), checked: o.selected }
+}
+
+/// The delivery page: the options, and on to paying.
+pub fn delivery_page(lang: cart.words.Lang, site: Site, v: DeliveryView) -> str {
+    let c: cart.types.Cart = v.cart.clone()
+    let why: Unpriced = if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let body: Vec<cart.html.Html> = [
+        refused(lang, v.refusal.clone()),
+        done_list(lang, site, [email_done(lang, c), ship_done(lang, c)], false),
+    ]
+    if c.shipping_options.is_empty() {
+        body.push(notice(.Bad, .Some(cart.words.word(lang, .ENodeliverH)), [para(cart.words.word(lang, .ENodeliver))]))
+        let post = site.post(site.checkout_url, "carts.get")
+        post.hidden.push(("step", "address"))
+        body.push(form(post, "", [button(Button { label: cart.words.word(lang, .AddressEdit) })]))
+        return checkout_page(lang, site, c, cart.words.word(lang, .DeliveryH), 3u64, body, true)
+    }
+    if c.duties_unpaid { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .Duties))])) }
+    let list: Vec<Choice> = []
+    for o in c.shipping_options { list.push(option_choice(lang, o.clone(), why, v.today.clone())) }
+    body.push(form(site.post(site.checkout_url, "carts.update"), "", [
+        choices("shipping_option", cart.words.word(lang, .DeliveryH), v.refusal.of("shipping_option"), list),
+        recap(lang, cart_sums(c)),
+        button(Button { label: cart.words.word(lang, .ContinuePay) }),
+    ]))
+    checkout_page(lang, site, c, cart.words.word(lang, .DeliveryH), 3u64, body, v.refusal.any())
+}
