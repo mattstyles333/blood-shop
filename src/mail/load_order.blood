@@ -135,10 +135,19 @@ pub fn shipped_facts(store: str, shipment: str, address: str, secret: str) -> Lo
 pub fn answer_needed_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let number = sql"select coalesce(number::text, '') from orders where store_id = $store and id = $order and status <> 'cancelled'".scalar_opt<str>()?
     let .Some(number) = number else { return Loaded.Stale }
-    let rows = sql"select label as title, null::text as variant_title, null::text as picture, 1::bigint as quantity
-        from order_need where store_id = $store and order_id = $order and status = 'open' order by created_at, field".query_as<ItemRow>()?
+    // `variant_title` holds the order's language, on the needs that ask for the PD alone.
+    let rows = sql"select n.label as title, case when n.kind = 'confirm_pd' then o.locale end as variant_title,
+            null::text as picture, 1::bigint as quantity
+        from order_need n join orders o on o.store_id = n.store_id and o.id = n.order_id
+        where n.store_id = $store and n.order_id = $order and n.status = 'open' order by n.created_at, n.field".query_as<ItemRow>()?
     let asked: Vec<str> = []
-    for r in rows { asked.push(r.title.clone()) }
+    for r in rows {
+        let pd: Option<str> = match r.variant_title {
+            .Some(locale) => text.say(locale, "need.pd"),
+            .None => .None,
+        }
+        asked.push(pd ?? r.title.clone())
+    }
     if asked.len() == 0u64 { return Loaded.Stale }
     Loaded.Ready(Facts.AnswerNeeded { number, page: page_of(store, order, secret)?, asked }, address.clone())
 }
