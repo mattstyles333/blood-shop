@@ -62,6 +62,11 @@ pub fn erase(store: str, customer: str, forfeit_credit: bool) -> Erased needs { 
         // Again, with the customer's row held by `credit.left`: a cart checked out since the first
         // look would leave a deleted customer with an order whose credit can never go back.
         refuse_open_orders(store, customer, email)?
+        // The address and the memberships were read before the row was held: a change of address,
+        // an application or an accepted invite may have committed since.
+        let changed = sql"select coalesce((select email::text from customer where store_id = $store and id = $customer), '') <> $email
+            or exists (select 1 from company_member where store_id = $store and customer_id = $customer)".scalar<bool>()?
+        if changed { fail kit.refuse("conflict", "The account changed while it was being deleted: try again.") }
         // Read again under the row lock `credit.left` holds, so that two erases tell of one.
         let was = sql"select status from customer where store_id = $store and id = $customer".scalar<str>()?
         // Nothing moves on a deleted account.
@@ -103,6 +108,9 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
             status = case when status = 'open' then 'expired' else status end
         where store_id = $store and id = any(string_to_array($c, ',')) and company_id is null".exec()?
     let _ = sql"update orders set email = '', phone = null where store_id = $store and id = any(string_to_array($o, ','))".exec()?
+    // A company's order is no invoice to this person: their name leaves it.
+    let _ = sql"update orders set first_name = null, last_name = null
+        where store_id = $store and id = any(string_to_array($o, ',')) and company_id is not null".exec()?
     // The invoice keeps the buyer's name and billing address: the delivery one where no other was given.
     let _ = sql"update orders set note = null, po_number = null, attribution = null,
             billing_address = coalesce(billing_address, shipping_address) - 'phone',
@@ -145,7 +153,10 @@ priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fa
                     and subject_id in (select id from orders where store_id = $store and customer_id = $customer)
                 union select id from message where store_id = $store and subject_type = 'quote'
                     and subject_id in (select id from quote where store_id = $store and customer_id = $customer)
-                union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email and m.created_at <= f.created_at)
+                union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email
+                    and m.created_at <= f.created_at and m.created_at >= coalesce(
+                        (select max(p.created_at) from former p where p.created_at < f.created_at and p.to_email <> f.to_email),
+                        (select created_at from customer where store_id = $store and id = $customer)))
         update message set to_email = null, status = case when status = 'queued' then 'skipped' else status end
         where store_id = $store and id in (select id from mine)".exec()?
     let _ = sql"delete from sign_in_code where store_id = $store and id in (

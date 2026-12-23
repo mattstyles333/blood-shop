@@ -292,6 +292,8 @@ export interface Shop {
      * Refuses: `open_orders` (409 Orders still open). Wait until every order is completed or cancelled.
      * Refuses: `credit_left` (409 Credit left). Spend the credit, or send forfeit_credit.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `session_ended` (401 Session ended). Forget the Customer-Token and repeat the call as a guest, or sign in again.
      */
     delete(query?: {
       /** give up any store credit left. */
@@ -798,6 +800,7 @@ export interface Shop {
      * Refuses: `open_orders` (409 Orders still open). Wait until every order is completed or cancelled.
      * Refuses: `credit_left` (409 Credit left). Spend the credit, or send forfeit_credit.
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     erase(id: string, body: Erasure, options?: CallOptions): Promise<Erased>;
   };

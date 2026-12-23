@@ -7,7 +7,7 @@ namespace people
 /// its orders and quotes are named by number and date only.
 pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let data = try {
-        // Order before quote before customer, as at a sign-in.
+        // The joins lock the guest quotes, then the guest orders.
         if find_customer(store, customer)? is .Some(person) && person.email is .Some(address) {
             join_guest_records(store, address, customer)?
         }
@@ -29,7 +29,10 @@ pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData ne
                 union select id from message where store_id = $store and subject_type = 'customer' and subject_id = $customer
                 union select id from message where store_id = $store and subject_type = 'order' and subject_id in (select id from o)
                 union select id from message where store_id = $store and subject_type = 'quote' and subject_id in (select id from q)
-                union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email and m.created_at <= f.created_at),
+                union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email
+                    and m.created_at <= f.created_at and m.created_at >= coalesce(
+                        (select max(p.created_at) from former p where p.created_at < f.created_at and p.to_email <> f.to_email),
+                        (select created_at from customer where store_id = $store and id = $customer))),
             mine_s as (select id from sign_in_code where store_id = $store and customer_id = $customer
                 union select id from sign_in_code where store_id = $store and email = (select email from me)),
             mine_r as (select id from review where store_id = $store and customer_id = $customer
@@ -81,11 +84,23 @@ pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData ne
 /// `me.export`: five an hour for one person, counted on their row.
 pub fn own_export(tx: u64, store: str, customer: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     provide { sql.InTx(tx) } {
+        // Counted before the read too, so that a refused call reads nothing. Without the lock: the
+        // read takes the order and quote locks, which come before the customer row.
+        let spent = try {
+            sql"select exists (select 1 from customer where store_id = $store and id = $customer and status = 'active'
+                and (select count(*) from unnest(exports) t where t > now() - interval '1 hour') >= 5)".scalar<bool>()?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        if spent { fail kit.refuse("rate_limited", "Five exports an hour: try again later.") }
         let data = export_data(store, customer, "")?
-        // After the read, which takes the order and quote locks: they come before the customer row.
+        try { kit.hold_person(store, customer)? } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
         let taken = try {
             sql"update customer set exports = array(select t from unnest(exports) t where t > now() - interval '1 hour') || now()
-                where store_id = $store and id = $customer and status = 'active'
+                where store_id = $store and id = $customer
                     and (select count(*) from unnest(exports) t where t > now() - interval '1 hour') < 5".exec()?
         } catch {
             e => fail kit.db_error(e),
