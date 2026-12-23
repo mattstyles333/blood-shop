@@ -165,11 +165,16 @@ pub fn next_pass(id: str) -> u64 needs { sql.Db } fails { sql.Error } {
     std.num.max(back, 0i64).to_u64()
 }
 
-/// Names, on each failed line, a failed line whose key its body holds.
+/// Names, on each failed line, the failed line it needs: one whose key stands in a field the
+/// refusal names, or the failed line of its storefront.
 pub fn name_needs(id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update import_row a set needs_line = (select min(b.line) from import_row b
-            where b.import_id = a.import_id and b.status = 'failed' and b.line <> a.line and b.key <> '' and b.key <> a.key
-                and position(to_jsonb(b.key)::text in a.body) > 0)
+            where b.import_id = a.import_id and b.status = 'failed' and b.line <> a.line and b.key <> ''
+                and ((b.resource = 'storefronts' and b.key = a.storefront)
+                    or (b.key <> a.key and exists (select 1 from jsonb_array_elements(coalesce(a.problem::jsonb -> 'fields', '[]'::jsonb)) f
+                        where position(to_jsonb(b.key)::text in
+                            (a.body::jsonb #>> string_to_array(translate(replace(f ->> 'path', ']', ''), '[', '.'), '.'))) > 0
+                            or a.body::jsonb #>> string_to_array(translate(replace(f ->> 'path', ']', ''), '[', '.'), '.') = b.key))))
         where a.import_id = $id and a.status = 'failed' and a.body is not null".exec()?
 }
 
