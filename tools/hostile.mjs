@@ -5,10 +5,13 @@
 //
 //   PK=pk_… SK=sk_… node tools/hostile.mjs http://127.0.0.1:8080 --deep [path part]
 //
+// The first round also checks what a refusal says (hostile_teach.mjs).
+//
 // Use a throwaway database: the header cases and the second round send real writes.
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { deep } from "./hostile_deep.mjs";
+import { teaches } from "./hostile_teach.mjs";
 
 const args = process.argv.slice(2).filter((a) => a !== "--deep");
 const base = new URL(args[0] ?? "http://127.0.0.1:8080");
@@ -93,6 +96,7 @@ for (const [path, item] of Object.entries(spec.paths)) {
   }
 }
 
+const broken = await teaches(base, spec, { PK, SK });
 console.log(`${operations} operations, statuses ${JSON.stringify(seen)}, ${failures.length} failures`);
 for (const failure of failures.slice(0, 60)) console.log(failure);
-process.exit(failures.length ? 1 : 0);
+process.exit(failures.length || broken ? 1 : 0);

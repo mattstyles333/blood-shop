@@ -137,6 +137,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let to_path: str = ""
         let code: i64 = 301
         for hop in hops {
+            if hop.drops { carried = "" }
             to_path = with_query(hop.to_path, carried)
             carried = query_of(to_path)
             if hop.code == 302 { code = 302 }
@@ -336,7 +337,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         try {
             let front = storefront_id_of(store, storefront)?
             lock_redirects(store)?
-            let id = upsert_redirect(store, front.clone(), from_path, to_path, input.code)?
+            let id = upsert_redirect(store, front.clone(), from_path, to_path, input.code, if input.query == RedirectQuery.Drop { "drop" } else { "keep" })?
             // Where the new row can take part: its own storefront, or the shared rows and every
             // storefront that lays its own over them.
             let views: Vec<Option<str>> = []
@@ -369,7 +370,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 }
             }
             kit.emit("redirect.updated", "redirect", id, kit.empty_object())?
-            Redirect { from_path: from_path.clone(), to_path: to_path.clone(), code: input.code, storefront: storefront.clone() }
+            Redirect { from_path: from_path.clone(), to_path: to_path.clone(), code: input.code, query: if input.query == RedirectQuery.Drop { RedirectQuery.Drop } else { RedirectQuery.Keep }, storefront: storefront.clone() }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

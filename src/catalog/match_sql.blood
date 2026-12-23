@@ -84,30 +84,6 @@ pub fn member_condition(store: str, c: AdminCollection) -> sql.Query {
     sql"(p.id in (select product_id from collection_product where store_id = $store and collection_id = $id) or $by_rule)"
 }
 
-/// A filter code nobody ever defined is a mistake of the caller: these of `codes` are no attribute
-/// of the store and no option or value code it has or had. A known code that nothing shown has
-/// gives an empty list, so a saved link keeps working.
-pub fn unknown_codes(store: str, codes: Vec<str>) -> str needs { sql.Db } fails { sql.Error } {
-    let held = std.json.encode(codes)
-    // The variants are read only for a code the first two do not know: one never active.
-    sql"select coalesce(json_agg(c), '[]')::text from jsonb_array_elements_text(${held}::jsonb) c
-        where not exists (select 1 from attribute a where a.store_id = $store and a.code = c)
-            and not exists (select 1 from facet_value f where f.store_id = $store and md5(f.code) = md5(c))
-            and not exists (select 1 from variant v where v.store_id = $store and jsonb_exists(v.options, c))".scalar<str>()?
-}
-
-/// Every code `filter[code]=` takes on this storefront, as a JSON list.
-pub fn filter_codes(store: str, storefront: str) -> str needs { sql.Db } fails { sql.Error } {
-    let visible = visible_condition(store, storefront)
-    sql"select coalesce(json_agg(code order by code), '[]')::text from (
-        select code from attribute where store_id = $store
-        union
-        select f.code from facet_value f
-            join product_facet x on x.store_id = $store and x.value_n = f.n
-            join product_row p on p.store_id = $store and p.n = x.product_n
-            where f.store_id = $store and $visible) k".scalar<str>()?
-}
-
 pub fn visible_condition(store: str, storefront: str) -> sql.Query {
     sql"p.store_id = $store and p.status = 'active' and (p.all_storefronts or exists (select 1 from product_storefront ps
         where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))"

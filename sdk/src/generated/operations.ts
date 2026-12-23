@@ -115,7 +115,8 @@ export interface Shop {
      * Follow `page.next_cursor` with the same parameters until `page.has_more` is false. Filter
      * by any attribute or option code: `filter[colour]=black,brown&filter[frame_shape]=round`.
      * Values of one code are alternatives; codes must all hold. A code the shop never defined is
-     * refused, with the codes there are; one it knows that nothing here has gives an empty list.
+     * refused, naming those this storefront shows; one it knows that nothing here has gives an
+     * empty list.
      * Only the first 200 bytes and 12 words count.
      * made to order.
      * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
