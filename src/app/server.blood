@@ -74,7 +74,7 @@ priv fn json_response(status: u16, move text: str) -> http.Response {
 /// Collects the routes of every domain. Opens no database connection.
 pub fn routes_of(pool: sql.pg.Pool) -> Vec<kit.Route> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { Stop } {
     let w = kit.Walk {}
-    provide { sql.pg.Pooled(pool), kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()), mail.LogMailer(false) } { domains(mut w) }
+    provide { sql.pg.Pooled(pool), payment.Counter(payment.Settings {}, payment.new_waiting(), 1u64), kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()), mail.LogMailer(false) } { domains(mut w) }
     if w.faults.len() > 0u64 { fail Stop { code: 1u8, message: w.faults[0u64].clone() } }
     let served: Vec<str> = []
     let bodies: Vec<kit.BodyCheck> = []
@@ -147,7 +147,7 @@ priv fn unavailable() -> http.Response { kit.problem_response(kit.problem("unava
 ///
 /// `domains` MUST be called inside the `provide`: a handler's closure takes `sql.Db` from where
 /// `mount` creates it, so a transaction opened later (inside `kit.serve`) would not reach it.
-priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     // A committed request is never run again, whatever a handler saw on the way.
     let committed = false
     for _ in 0u64..4u64 {
@@ -269,7 +269,7 @@ priv fn sent_header(req: http.Request, name: str) -> Option<str> {
 
 /// One request against its own database connections: who is calling, whether they may, whether
 /// the body fits, then the handler.
-priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     try {
         let session: str = sent_header(req, "customer-token") ?? ""
         let api_key: str = ""
@@ -451,11 +451,12 @@ priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, money: payment.Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, may_wait: u64): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     defer close_slots(move slots)
     defer kit.close_counts(move counts)
     defer close_bodies(move bodies)
     defer kit.close_sending(move sending)
+    defer payment.close_waiting(move waiting)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let started = std.sys.Clock.now()
@@ -484,7 +485,7 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_pr
         let done: Done = if !ready_slot(slots, slot) {
             Done { res: unavailable(), store: "" }
         } else {
-            provide { sql.pg.Pooled(slots.pools[slot]) } {
+            provide { sql.pg.Pooled(slots.pools[slot]), payment.Counter(money.clone(), std.sync.Shared.share(waiting), may_wait) } {
                 if at < plans.len() { dispatch(plans[at], mut req, secret, id, behind_proxy, counts, meta.request_id, sending) } else { Done { res: ready(), store: "" } }
             }
         }
@@ -695,7 +696,8 @@ priv fn announce(port: u16, operations: u64, server: http.ServerHandle) needs { 
 }
 
 /// Serves until SIGTERM or SIGINT, then drains.
-pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+    if payment.too_few_workers(money, config.workers) is .Some(why) { fail Stop { code: 2u8, message: why } }
     if config.token_secret.len() < 32u64 {
         fail Stop { code: 2u8, message: "TOKEN_SECRET must be set to at least 32 characters" }
     }
@@ -754,7 +756,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     let sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>> = kit.new_sending()
     let front_sending = std.sync.Shared.share(sending)
     // At most half the workers may wait for the mail receiver at once.
-    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending) } {
+    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
             let running = fork { workers.run() }

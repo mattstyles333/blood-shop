@@ -1672,6 +1672,12 @@ export interface PriceListSummaryList {
   page: PageInfo;
 }
 
+/** How far the server is with working prices out. */
+export interface PriceStatusNow {
+  /** Products still to be worked out, at most. Their lists show the price from before. */
+  waiting: number;
+}
+
 /** A product whose `from` price could not be worked out. */
 export interface PriceProblem {
   /** @example "prod_01j9z8x7w6v5u4t3s2r1q0p9n8" */
@@ -1840,6 +1846,11 @@ export interface PriceListDetail {
   configurator_prices: ConfiguratorPrice[];
   /** Only in the reply of `PUT`, and only when there are some: rows that are kept but never used. */
   warnings: PriceWarning[];
+  /**
+   * Only in the reply of `PUT`, and only when not everything is worked out yet: how many
+   * products, at most, still list their price from before.
+   */
+  waiting: number | null;
 }
 
 /**
@@ -5436,6 +5447,10 @@ export type ProblemCode =
   | "last_admin"
   /** 409 Price changed. Show the new amount, then send again with it. */
   | "price_changed"
+  /** 409 Invalid state. Read the resource again: it cannot take this now. */
+  | "invalid_state"
+  /** 409 Payment in progress. Wait, then read the order again before paying or cancelling. */
+  | "payment_in_progress"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */

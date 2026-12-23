@@ -742,15 +742,39 @@ transaction, then write, then `price.changed(store_id, product_ids)`. The lock k
 from deadlocking on each other's marks. After publishing a configurator or changing a market's
 currencies or rates: `price.settle(store_id)`.
 
-`changed` works out only the products it is given; `settle` every marked one. A product marked but
-not yet settled has no row, so it lists as unpriced. A price list `PUT` settles everything it moved
-before it answers, holding the store's price lock: a `PUT` of 20,000 prices took 20 s here (2 s for
-the same body again), and other price writes of that store answer 503 after `LOCK_TIMEOUT_MS`
-meanwhile. What nobody settled (a currency rate, rows written outside `price`) the `settle_prices`
-job does, 100 products to a transaction; with 50 company lists that each price 20,000
-products (4 million rows) the job needed 12 minutes.
-A product that cannot be worked out keeps no row, is logged, listed in
-`GET /v1/admin/price_problems` and tried again ten minutes later.
+**What a write does at once.** `changed`, `settle` and a price list `PUT` work out what they marked
+for about 0.8 s inside the writing transaction, so a small write (one price set to "on request", a
+price taken out of a list) never lists its old amount again: a product a small price write cannot
+finish in that time (many different configurations) is unpriced in lists until the job reaches it. What is left, and every write that
+touches more than 2,000 products (it marks the list or the store instead of each product), is done
+by the `settle_prices` job afterwards. `price.waiting`, `GET /v1/admin/price_status` and the
+`waiting` field of a `PUT` reply say how many products are still to do, at most.
+
+**Until the job reaches a product,** lists, sort and filters show the `from` worked out before.
+The product page, `configure` and the cart always work from the lists, so nobody is charged the old
+price. Only a product or currency that never had a `from` is unpriced meanwhile. Two exceptions:
+
+- A stored row gives no amount once a list it was worked out from no longer counts for that reader
+  (archived, deleted, ended, not started, moved market, closed to them). It shows as `unpriced`.
+- A company whose set of lists changes may see the public price in lists until it is worked out.
+
+**The job** claims marked products (`price_stale.retry_at`, two minutes), works them out with no
+transaction or lock open, and writes only those whose claim still stands: a price written meanwhile
+marks the product again. Any number of servers may run it, and a killed one loses nothing. A
+configurable product with more than 1,000 different calculations per currency, or one that cannot
+be worked out, is listed in `GET /v1/admin/price_problems` and tried again ten minutes later, or at
+once by `POST /v1/admin/price_problems/retry`.
+
+**A product that ends the server.** A panic is not caught in Blood, so a product whose working out
+panics would take the process with it. None is known. So that one could not loop: the job's claim
+commits the attempt before the work (`price_stale.tries`, pauses of 2 then 10 minutes), products of
+an attempt without a result are taken one at a time, and after three the product has no listed
+price, is in `GET /v1/admin/price_problems`, and is left alone until it is marked again. A write
+notes the product in hand in a sequence, which a rollback does not undo; the next write of the store
+finds it, works nothing out itself and leaves that product to the job (`price_try`). The product page
+works a waiting product's price out live, except for one in `price_try` and one that takes more than
+10 calculations, which show the stored price. A product page, `configure` or a cart that reaches such
+a product still ends the process for that request.
 
 `price.key_price` takes a variant's price from `price.rows`; a product's `from` gives `.None`.
 
@@ -940,7 +964,7 @@ pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.Stock
 
 ### A late payment
 
-The full script is flow 5, *A late payment*, in `docs/data-model.md` (arrives with `feat/s1`): one
+The full script is flow 5, *A late payment*, in `docs/data-model.md`: one
 transaction, a savepoint around the revival, the payment committed whether or not the order
 revives. The request must **never** fail on a shortage: a rollback would lose the payment, and the
 webhook's retries would fail the same way for ever. What these functions do in it:
@@ -953,8 +977,9 @@ webhook's retries would fail the same way for ever. What these functions do in i
   a deadlock or serialisation error. That way is `rollback to savepoint`, which undoes uses, stock
   and the number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
   cancelled order.
-- Then `hold = late_payment` where no hold is set (one that is set stays), event `payment.late`, the
-  order number (provider money is recorded) and commit.
+- Then the payment is marked `late` (`payment.late`), `hold = late_payment` where no hold is set
+  (one that is set stays), event `payment.late`, the order number (provider money is recorded) and
+  commit.
 - **The same for every payment that may not revive its order at all**: cancelled by staff or the
   shopper, cart changed since, quote gone, the cart has another order by now, or a second capture on
   a confirmed order (which keeps its status). It never returns silently.
@@ -1132,12 +1157,15 @@ checkout or by `confirm`, so there are two checks:
 
 | Operation | Check | Then, in the same transaction |
 |---|---|---|
-| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
-| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
-| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
 
 The database refuses `confirmed` without a number (`orders_number_needed_check`), so the number comes
 before it or in the same statement.
+
+After the writes of each of the three, `payment_status` then comes from the ledger's one function (`after_ledger`, data-model.md): never set it by hand
+(`on_account`, or `paid` at a total of 0).
 
 `orders.pay` with `invoice`, in this order (contract section 12):
 
@@ -1145,7 +1173,7 @@ before it or in the same statement.
    `check_terms_to_pay`: a refusal then closes nothing.
 2. Close a live payment (section 7, second attempt).
 3. In the next transaction, check the order as section 7 says and run `check_terms_to_pay` again.
-4. In one statement give the number and set `status`, `payment_status` and `terms_due_at`.
+4. In one statement give the number and set `status` and `terms_due_at`.
 5. The rest of `place_order()`: `placed_at`, `order.placed`.
 
 An order left `pending_payment` would be cancelled by expiry although the buyer was told it is on
@@ -1171,7 +1199,7 @@ themselves, so a viewer or somebody with only a link cannot order on account in 
 - `lock_company` outside a transaction, or a lock kept past it, is refused by the checks (500), so
   it cannot pass a limit unnoticed.
 - `company.company_exposure(locked)` is what the company owes on account. It counts orders with
-  `terms_due_at` or `payment_status = 'on_account'`, so **set one of them when an order goes on
+  `terms_due_at` or `payment_status = 'on_account'`, so **set `terms_due_at` when an order goes on
   account and never clear `terms_due_at`**.
 - Paying now needs no check: `order_limit` and the credit limit cover orders on account only. That a
   member with an `order_limit` orders in the company's currency only (contract section 12) is the
@@ -1287,3 +1315,142 @@ three languages) and a sample.
 The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(shop, mail.Letter { … })`
 sends it after the commit, between `Mailer.reserve()` and `release()`; only `src/people` does
 that. `mail.Sender` is the server's implementation, `mail.LogMailer` the one for tools.
+
+## Payments (`src/payment`)
+
+No code outside `src/payment` calls a provider (`Provider` is not public). A domain uses:
+
+- `payment.with_payment(store, want, before, after)` and `payment.with_refund(..)`, from an
+  `own_tx` operation or a job, never inside a transaction (they refuse, also inside a `kit.tx`
+  body). `before` runs in the first transaction and answers `Step.Call(Go { id, .. })` or
+  `Step.Stop(value)`; under an `Idempotency-Key` it is the step that calls `kit.Ctx.made`. `after`
+  runs in the last one with quote, cart, order, payment (and refund) locked. Both may run again
+  after a deadlock. **`after` returns a refusal as a value** (`Ok` of its own answer), never as an
+  error: an error rolls back what was heard.
+- `after` is given a **verdict**: `report`, the `decision` already taken under the locks,
+  `close`, a payment of the order that must now be closed (its `next_at` is already now: close it
+  at once or leave it to the runner; it can be the report's own payment. After a `Want.Close` call
+  leave it to the runner, never close it again in a loop), and `unrecorded`,
+  another payment of the order holds money that is not written yet. `Declined` and `Closed` are already written to the
+  payment. Every other decision is a ledger flow of `docs/data-model.md`, run in the same
+  transaction: the claim is given back there. `Contradicts` writes nothing: log it for staff. For a
+  refund, `Settle` and `Fail`.
+- The answer is `Outcome`:
+  - `Done(value)`.
+  - `Busy`: another caller holds the row; everything `before` wrote is rolled back. A `Look`
+    never gets it.
+  - `Lost`: the claim ran out; nothing was written.
+  - `Unrecorded`: the provider took money and it could not be written. The payment is marked
+    (`unrecorded_at`), shown to staff and tried again; answer the shopper `poll`, never an error.
+    It also comes when `after` returns without the money on a `paid` row, when the commit
+    happened and its reply was lost, and under `Create` while another payment of the order is
+    marked (nothing is written then).
+  A provider that cannot be read or did not answer is `Said.Unknown`, not an error. When as many
+  requests wait on providers as half the workers, the call fails 503 with `Retry-After`.
+- `Want`: `Create`, `Look`, `Close`. **`Create`** where the shopper wants to pay: checkout, a
+  repeat of it, `orders.pay` for the new payment. **`Look`** where somebody only asks: the
+  shopper's poll, `payments.get`, a webhook. It never creates, so a payment that never reached the
+  provider is resumed only by `Create`. **`Close`** before cancel, expiry, reopen and before
+  another payment. `Look` takes no claim (only to close an order it finds it must), works on a
+  payment of any status without moving it back, and asks the provider at most every 3 s per
+  payment unless `Go.force` (a webhook, the runner; then the list by our ID is read too).
+  `RefundWant`: `Send`, `Look`.
+- A `Create` or `Look` of a live payment whose order is over or held runs as `Close` (a throttled
+  poll does not: it stays within the 3 s).
+- The method, `return_url` and `test_outcome` are kept on the payment row, so a resume that does
+  not know them asks the same. **The caller checks `return_url`** (the kit's function) before it
+  passes it.
+
+**What to answer.** Write the reply from the stored row, never from `report`: the report is what
+one provider order said, the row is what the server holds. A 503 from the desk during
+`payments.get` is answered as `poll`. A webhook whose call ends `Busy`, `Lost` or `Unrecorded`, or
+reports `Said.Unknown`, leaves its event unprocessed, to be tried again. While a send waits for
+the provider's lag (and while a payment is marked) the shopper reads that we are checking with the
+provider and must not pay again: `action.kind = "poll"`.
+
+**Ask `payment.settled(store, order_id)` under the order's lock** before the order is cancelled,
+expired or reopened, before it is given another payment, in `orders.pay` when it switches to invoice
+or store credit, and in staff's `mark_paid`. `false`: a payment is live or holds money not written
+yet; do nothing and answer "checking". After a `Close` that ended the live payment it is `true`
+unless money is unwritten. It can be `true` while an order at the provider that the shopper was
+never given may still be paid; money from it counts as late.
+
+`Declined`, `Closed` and `Expired` mean the provider order can never take money again. A refused
+card on an order that is still open is `NeedsAction` with `last_error`; the payment stays live with
+its `error_code`.
+
+**Money in other orders.** A provider that honours no key can hold two orders for one payment.
+The call keeps one as ours, closes every other one that could still take money (once ours is
+known), and hands each captured one to `after` in `report.others` (`ref`, `amount`, `currency`),
+logged as `payment_captured_twice`. `after` records our own capture first, then writes for each a `payment` row of its own with that
+`provider_ref` (`paid`, late, `hold = late_payment`), whatever the decision is, or the answer is
+`Unrecorded`. One that a row already stands for is not handed over again.
+
+**The runner** is one loop over `payment.due(limit)`, which names the call of each row and needs no
+choice:
+
+```
+for d in payment.due(100i64)? {
+    match d.call {
+        .Payment(want, go) => with_payment(d.store_id, want, { _ => .Ok(.Call(go)) }, after)
+        .Refund(want, go) => with_refund(d.store_id, want, { _ => .Ok(.Call(go)) }, after)
+    }
+}
+```
+
+It has its own desk (`payment.Counter(money, payment.new_waiting(), 1u64)`), so shoppers never
+starve expiry. It runs the list again at least every minute. A row handed out stays away for 2
+minutes (`DUE_GAP_S`) whatever becomes of the call, and the call moves `next_at` on. With a real
+provider `serve` needs `WORKERS` of 2 or more.
+
+| row | call |
+|---|---|
+| live, order waiting, no reference | `Create` |
+| any other live one; one whose order is over or held is closed by that look | `Look` |
+| ended or paid: money unwritten, another order not ended, for a day after the last send sent twice or never answered, for a day contradicted | `Look` |
+| refund pending, no reference | `Send` |
+| refund pending with a reference; for a day one sent twice or contradicted | `Look` |
+
+**Refunds.** A send refused when sent again leaves the refund `pending` (`refused_at`), `failed`
+only after an empty lookup 24 hours after the first send and 10 minutes after the last. More than
+one refund at the provider under one ID is marked (`extra_at`), and `report.sent` and
+`report.paid_out` count all of them. "All failed" is not believed while a send without an answer
+may still be hidden. A refund done at the provider that `after` does not book is logged
+(`refund_unrecorded`), marked and answered `Unrecorded`. One whose commit happened and lost its
+reply is answered `Unrecorded` too, and is neither marked nor logged. A refund sent twice is read
+for a day after the second send, also once `done`.
+
+**Money heard and then gone.** When the provider takes a capture back before it could be written,
+the payment keeps its mark while the runner reads on; open orders of it are closed. A reading counts
+when every order the money was heard in can be read, none holds or can take money, and the list by
+our ID answers. Once an hour (`GONE_AFTER_S`) has passed since the first such reading, with three
+(`GONE_READS`) and none in between that says otherwise, the payment ends `failed` (a `paid` one, whose
+extra order was taken back, stays `paid`), the mark goes and `payment.reversed {payment_id,
+provider_ref, amount, currency}` is raised in the same transaction. A reading that says paid starts
+the hour again; a provider that cannot be read counts as nothing. No ledger entry: nothing was
+written. The order is then an ordinary unpaid one and `payment.settled` is `true`. The event takes
+its store from `kit.Ctx`, so the runner adopts the row's store (`kit.adopt_store`) for each row of
+`due`.
+
+**A refund taken back** (`done` here, later `failed` at the provider, or the reverse) is
+`Contradicts`: nothing is written, the books and the provider stay different, and only staff can
+settle it (send the money again another way, or correct the books). Staff see the mark
+(`refund.contradicts_at`, the same on a payment) and the runner reads the row for a day; the
+shopper sees the refund as it was recorded.
+
+A new provider is an arm in each method of `adapters.blood`. It ends every call within
+`DEADLINE_MS`, answers a list whole or fails (a page it cannot fetch is an error, never a shorter
+list), sends our ID as the idempotency key and as its reference, gives the order
+`ask.due_at` where it can, captures automatically and in full, and sets `refused` with
+`payment.refusal`. A reference is ID characters only (`payment.is_ref`); any other is an error.
+`find` and `read_refund` answer EVERY order and refund under our ID. Keys are in
+`Settings` (`STRIPE_SECRET_KEY`, `REVOLUT_SECRET_KEY`).
+
+`test` keeps its books in `test_order` and `test_refund`. With a way of paying named,
+`test_outcome` is `paid` (default), `redirect` (its page, `/v1/test_payments/{id}`; a decline there
+refuses one attempt), `declined`, or `timeout` (the order is made and paid, the answer is lost, and
+a lookup sees it 5 s later: the caller gets `poll`); without one the payment waits in a widget.
+`PAYMENTS_MODE` is `off` (default), `sandbox` or `live`; `payment.offered` says which providers
+take new payments. `test` is offered only in `sandbox`, or in `off` with no real provider's key.
+`PAYMENTS_PROOF=true`, allowed only with `PAYMENTS_MODE=off`, makes `test` follow its `test_proof`
+row (delays, lost answers, an ignored key, a lagging lookup).

@@ -1,11 +1,22 @@
-/// Keeps `price_from` right: works out again every product a change has marked, in the transaction
-/// that made the change.
+/// Keeps `price_from` right. A write works out what it marked for about a second in its own
+/// transaction; the rest is the job's, which holds no lock and no transaction while it works.
 namespace price
 
-/// How many products are worked out per round.
-priv const BATCH: i64 = 500
-/// The background job takes fewer: it holds the store's lock for its batch, and writers wait for it.
+/// How long a write goes on working products out before it leaves the rest to the job.
+priv const WRITE_US: i64 = 800000
+/// The calculations one configurable product may cost a write, and the job. A calculation takes
+/// tens of milliseconds, and the job's claim lasts two minutes.
+priv const WRITE_CALCULATIONS: u64 = 25u64
+priv const JOB_CALCULATIONS: u64 = 1000u64
+/// What one view of a waiting product may work out, or it shows the stored price: at most about
+/// 0.4 s with the largest seed document (35-39 ms a calculation).
+priv const PAGE_CALCULATIONS: u64 = 10u64
+/// How long one round of the job goes on beginning products.
+priv const JOB_US: i64 = 5000000
+priv const WRITE_BATCH: i64 = 32
 priv const JOB_BATCH: i64 = 100
+/// The products the job writes in one transaction.
+priv const WRITE_AT_ONCE: u64 = 20u64
 
 /// Take this first in a transaction that writes anything a price depends on (a product, variant,
 /// configurator, currency): it keeps two such writers from blocking each other.
@@ -13,58 +24,215 @@ pub fn lock(store: str) needs { sql.Db } fails { sql.Error } {
     lock_prices(store)?
 }
 
-/// Call after writing products (their variants, limits or configurator): works these out again,
-/// and no others. Run it in the writing transaction, which took `price.lock` before writing.
+/// Call after writing products (their variants, limits or configurator): marks these and works out
+/// what it can at once. Run it in the writing transaction, which took `price.lock` before writing.
 pub fn changed(store: str, product_ids: Vec<str>) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     if product_ids.len() == 0u64 { return }
     lock_prices(store)?
     mark(store, product_ids)?
-    let ids = take_these(store, product_ids)?
-    let part: Vec<str> = []
+    settle_own(store, false)?
+}
+
+/// Call after any other write that moves a price (a published configurator version, a market's
+/// currencies), in its transaction; the database has marked what moved. A small write is worked out
+/// in full; of a big one the job does the rest, and lists show the price before until then.
+pub fn settle(store: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    lock_prices(store)?
+    settle_own(store, true)?
+}
+
+/// Works out what this transaction marked, until done or out of time. What another write left
+/// marked is the job's: it must not stand in front of this write's own prices.
+///
+/// After a price write of a few products (`prices`), one that could not be finished keeps no row:
+/// it is unpriced until the job reaches it, never listed at an amount that may have been taken away.
+priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let until = clock_us()? + WRITE_US
+    let later: Vec<str> = []
+    let taken: u64 = 0u64
+    let crashed = keep_suspect(store)?
+    loop {
+        let ids = take_own_marks(store, WRITE_BATCH)?
+        if ids.len() == 0u64 { break }
+        taken += ids.len()
+        // A write of this store ended the server: this one works nothing out, so it commits.
+        if crashed {
+            for id in ids { later.push(id.clone()) }
+            continue
+        }
+        let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false, noted: true, only: .None })?
+        clear_in_hand(store)?
+        replace_rows(store, outcome.done, outcome.rows)?
+        if outcome.failed.len() > 0u64 {
+            report(store, outcome.failed)
+            set_aside(store, outcome.failed)?
+        }
+        for id in outcome.unfinished { later.push(id.clone()) }
+        if clock_us()? >= until { break }
+    }
+    // A product a server may have ended on is the job's; a price write lists no old amount for it.
+    if prices && taken < WRITE_BATCH.to_u64() {
+        let none: Vec<FromRow> = []
+        replace_rows(store, own_suspects(store)?, none)?
+    }
+    // Marked again at the end, or the loop would take them again.
+    if later.len() > 0u64 {
+        // Fewer than one batch in all: a small write.
+        if prices && taken < WRITE_BATCH.to_u64() {
+            let none: Vec<FromRow> = []
+            replace_rows(store, later.clone(), none)?
+        }
+        mark(store, later)?
+    }
+}
+
+/// The product page's price for a product still waiting to be worked out: worked out now and not
+/// stored. None, for the stored price, when it is settled, for one a server may have ended on, and
+/// for one that takes more than [[PAGE_CALCULATIONS]].
+pub fn waiting_price(ctx: Context, product_id: str) -> Option<kit.Price> needs { sql.Db } fails { sql.Error } {
+    if !ctx.sees { return .None }
+    let store = ctx.store_id.clone()
+    if !waits(store, product_id)? { return .None }
+    let now = micros(ctx.now.clone())?
+    let book = book_of(store, ctx.market_id, ctx.company.clone())?
+    let only = Only { market: ctx.market_id.clone(), currency: ctx.currency.clone(), book: book.clone() }
+    let outcome = work_out(store, [product_id.clone()], Allowed { calculations: PAGE_CALCULATIONS, until: clock_us()? + JOB_US, over_is_failure: false, noted: false, only: .Some(only) })?
+    if outcome.unfinished.len() > 0u64 { return .None }
+    let found: Option<ListedRow> = .None
+    let own = false
+    for r in outcome.rows {
+        if r.market_id != ctx.market_id || r.currency != ctx.currency { continue }
+        if (r.starts_us ?? now) > now || (r.ends_us is .Some(_) && (r.ends_us ?? now) <= now) { continue }
+        let mine = book != "" && r.book == book
+        if !mine && (r.book != "" || own) { continue }
+        if mine { own = true }
+        found = .Some(ListedRow { product_id: product_id.clone(), status: r.status.clone(), amount: r.amount, compare_at: r.compare_at, min_quantity: r.min_quantity })
+    }
+    .Some(listed_price(ctx, found))
+}
+
+/// The background job: one round for one store. Works out a batch of its marked products, or marks
+/// the next chunk of a marked list. Returns 0 when there was nothing to do. Any number of servers
+/// may run it: each claims its own products.
+pub fn settle_pending() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let .Some(store) = marked_store()? else { return 0u64 }
+    let claims = claim(store, JOB_BATCH)?
+    if claims.len() == 0u64 { return expand(store)? }
+    let ids: Vec<str> = []
+    for c in claims { ids.push(c.product_id.clone()) }
+    // Read and worked out with no transaction open. A price written meanwhile marks its product
+    // again, which ends the claim, so what was worked out from the old one is thrown away.
+    let outcome = work_claimed(store, ids)?
+    // Written a few products at a time: a write marking one of them waits for its row.
+    let from: u64 = 0u64
+    while from < claims.len() {
+        let some: Vec<Claim> = []
+        for i in from..(if from + WRITE_AT_ONCE < claims.len() { from + WRITE_AT_ONCE } else { claims.len() }) {
+            some.push(Claim { product_id: claims[i].product_id.clone(), until: claims[i].until.clone() })
+        }
+        from += WRITE_AT_ONCE
+        let tx = sql.Db.begin(sql.TxMode.Immediate)?
+        let done = false
+        defer {
+            if !done { let _ = (try sql.Db.rollback(tx)).ok() }
+        }
+        provide { sql.InTx(tx) } {
+            keep(store, some, outcome)?
+        }
+        sql.Db.commit(tx)?
+        done = true
+    }
+    claims.len()
+}
+
+/// A batch that fails as a whole is done one product at a time, so the one at fault is reported
+/// and does not hold the others back for ever.
+priv fn work_claimed(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let until = clock_us()? + JOB_US
+    let all: Vec<str> = []
+    for id in ids { all.push(id.clone()) }
+    try {
+        work_out(store, all, Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false, only: .None })?
+    } catch {
+        _ => one_by_one(store, ids)?,
+    }
+}
+
+priv fn one_by_one(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let out = Outcome { rows: [], done: [], failed: [], unfinished: [] }
+    let until = clock_us()? + JOB_US
     for id in ids {
-        part.push(id.clone())
-        if part.len() == BATCH.to_u64() {
-            store_from(store, part)?
-            part = []
+        if clock_us()? >= until {
+            out.unfinished.push(id.clone())
+            continue
+        }
+        try {
+            let one = work_out(store, [id.clone()], Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false, only: .None })?
+            for r in one.rows { out.rows.push(r.clone()) }
+            for d in one.done { out.done.push(d.clone()) }
+            for f in one.failed { out.failed.push(Failed { product_id: f.product_id.clone(), cause: f.cause.clone() }) }
+            for u in one.unfinished { out.unfinished.push(u.clone()) }
+        } catch {
+            e => {
+                out.done.push(id.clone())
+                out.failed.push(Failed { product_id: id.clone(), cause: "It could not be worked out: $e" })
+            },
         }
     }
-    if part.len() > 0u64 { store_from(store, part)? }
+    out
 }
 
-/// Works out every marked product of the store that is due. Call it after any other write that
-/// moves a price (a published configurator version, a market's currencies); the database has marked
-/// what moved.
-pub fn settle(store: str) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
-    // One at a time per store: two writers would each work from what the other has not committed.
-    lock_prices(store)?
-    loop {
-        let ids = take_marks(store, BATCH)?
-        if ids.len() == 0u64 { break }
-        store_from(store, ids)?
+/// Writes what is still ours to write, and its marks go in the same transaction.
+priv fn keep(store: str, claims: Vec<Claim>, outcome: Outcome) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let held: Map<str, bool> = Map.new()
+    for id in lock_claimed(store, claims)? { held.insert(id.clone(), true) }
+    let failed: Map<str, bool> = Map.new()
+    let faults: Vec<Failed> = []
+    for f in outcome.failed {
+        if !held.contains(f.product_id) { continue }
+        failed.insert(f.product_id.clone(), true)
+        faults.push(Failed { product_id: f.product_id.clone(), cause: f.cause.clone() })
     }
+    let written: Vec<str> = []
+    let finished: Vec<str> = []
+    for id in outcome.done {
+        if !held.contains(id) { continue }
+        written.push(id.clone())
+        if !failed.contains(id) { finished.push(id.clone()) }
+    }
+    let back: Vec<str> = []
+    for id in outcome.unfinished {
+        if held.contains(id) { back.push(id.clone()) }
+    }
+    let looked: Vec<str> = []
+    for id in written { looked.push(id.clone()) }
+    for id in back { looked.push(id.clone()) }
+    forget_tried(store, looked)?
+    replace_rows(store, written, outcome.rows)?
+    unmark(store, finished)?
+    if faults.len() > 0u64 {
+        report(store, faults)
+        set_aside(store, faults)?
+    }
+    if back.len() > 0u64 { release(store, back)? }
 }
 
-/// The background job: settles one batch of one store's marked products in its own transaction,
-/// for writes nothing else settled (a market's currency, an upgrade). Returns how many it did.
-pub fn settle_pending() -> u64 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
-    let marked = sql"select store_id from price_stale where retry_at <= now() order by random() limit 1".scalar_opt<str>()?
-    let .Some(store) = marked else { return 0u64 }
+/// Marks the next chunk of a marked list, unless a write holds the store.
+priv fn expand(store: str) -> u64 needs { sql.Db } fails { sql.Error } {
     let tx = sql.Db.begin(sql.TxMode.Immediate)?
     let done = false
     defer {
         if !done { let _ = (try sql.Db.rollback(tx)).ok() }
     }
-    let worked: u64 = 0u64
+    let looked: u64 = 0u64
     provide { sql.InTx(tx) } {
-        // Another server, or a request, is on this store: leave it to them.
-        let free = sql"select pg_try_advisory_xact_lock(hashtextextended('price:' || $store, 0))".scalar<bool>()?
-        if free {
-            let ids = take_marks(store, JOB_BATCH)?
-            worked = ids.len()
-            if worked > 0u64 { store_from(store, ids)? }
+        if try_lock_prices(store)? {
+            // A writer without the price lock may hold a mark: give up soon, others wait for us.
+            let _ = sql"select set_config('lock_timeout', '500ms', true)".scalar<str>()?
+            looked = mark_chunk(store)?
         }
     }
     sql.Db.commit(tx)?
     done = true
-    worked
+    looked
 }
