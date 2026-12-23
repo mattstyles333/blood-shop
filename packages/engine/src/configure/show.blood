@@ -1,0 +1,81 @@
+/// What a page does not put in front of a shopper: decided here so no storefront decides it again.
+namespace engine.configure
+
+/// Another step already asks this: ask it only when `step` has one of `options` chosen.
+@derive(std.Json)
+pub struct AskedBy {
+    /// The choice step that asks.
+    pub step: str,
+    /// Its options that call for it.
+    pub options: Vec<str>,
+}
+
+/// Whether `id` is `base`, with or without the eye it belongs to.
+priv fn is_field(id: str, base: str) -> bool {
+    id == base || id == "right_$base" || id == "left_$base"
+}
+
+/// True for a value of one eye's prism: its size or its base direction.
+priv fn is_prism(id: str) -> bool {
+    is_field(id, "prism") || is_field(id, "base") || is_field(id, "prism_2") || is_field(id, "base_2")
+        || is_field(id, "prism_h") || is_field(id, "prism_v") || is_field(id, "base_h") || is_field(id, "base_v")
+}
+
+/// An optional value few prescriptions have: a page keeps it out of the way until it holds one.
+pub fn folded(field: Field) -> bool {
+    !field.required && (is_prism(field.id) || is_field(field.id, "intermediate_add") || is_field(field.id, "decentration")
+        || is_field(field.id, "fitting_height") || is_field(field.id, "diameter"))
+}
+
+/// True for an option id that answers no, such as `no-prism`.
+priv fn says_no(id: str) -> bool {
+    id == "no" || id == "none" || id.starts_with("no-") || id.starts_with("no_") || id.starts_with("without")
+}
+
+/// True for an option id that says the answer follows the order, such as `send-later`.
+priv fn says_later(id: str) -> bool {
+    id == "later" || (id.starts_with("send") && (id.contains("later") || id.contains("after"))) || id.starts_with("after-order")
+}
+
+/// For a prism field of a document with a step about prism: that step.
+pub fn prism_asked_by(steps: Vec<Step>, field: Field) -> Option<AskedBy> {
+    if !is_prism(field.id) { return .None }
+    for step in steps {
+        if step.kind != .Choice || step.id != "prism" { continue }
+        let options: Vec<str> = []
+        for o in step.options {
+            if !says_no(o.id) { options.push(o.id.clone()) }
+        }
+        return .Some(AskedBy { step: step.id.clone(), options: options })
+    }
+    .None
+}
+
+/// Adds the choices `cond` reads, as `step.option`.
+priv fn read_by(cond: Expr, mut out: Vec<str>) {
+    match cond {
+        .Chosen { step, options } => options.for_each { option, _ => out.push("$step.$option") },
+        .All(parts) => for part in parts { read_by(part, mut out) },
+        .Any(parts) => for part in parts { read_by(part, mut out) },
+        .Not(parts) => for part in parts { read_by(part, mut out) },
+        _ => {},
+    }
+}
+
+/// For a form that may be sent after ordering, shown by a step that offers just that: that step.
+pub fn later_asked_by(steps: Vec<Step>, form: Step) -> Option<AskedBy> {
+    if !form.may_defer { return .None }
+    let .Some(cond) = form.when else { return .None }
+    let read: Vec<str> = []
+    read_by(cond.expr, mut read)
+    for step in steps {
+        if step.kind != .Choice { continue }
+        let options: Vec<str> = []
+        for o in step.options {
+            // The form must still show with it chosen, or there is nothing to send later.
+            if says_later(o.id) && read.contains("${step.id}.${o.id}") { options.push(o.id.clone()) }
+        }
+        if !options.is_empty() { return .Some(AskedBy { step: step.id.clone(), options: options }) }
+    }
+    .None
+}

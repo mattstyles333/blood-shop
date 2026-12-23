@@ -21,7 +21,7 @@ COPY src/browser/package.blood src/browser/
 COPY tools/package.blood tools/
 RUN /opt/blood/blood pkg fetch
 COPY src src
-# The browser's engine and cart.js, built here so the server and the file it serves are one build. Only this
+# The browser's engine, cart.js and configure.js, built here so the server and the file it serves are one build. Only this
 # step uses Clang and LLD 23 (Blood's WebAssembly link asks for them).
 RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
     && echo "deb https://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" > /etc/apt/sources.list.d/llvm.list \
