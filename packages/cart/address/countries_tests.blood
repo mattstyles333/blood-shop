@@ -26,7 +26,71 @@ test "every row draws a form, and another country the general one" {
     assert countries(.De).len() == codes().len()
     assert regions("JP").len() == 47u64 && regions("US").len() == 51u64
     assert country(.En, "JP").fields[0].name == "last_name"
-    let other = country(.En, "BR")
-    assert other.name == "BR" && other.fields.len() == 7u64 && other.postcode is .None
+    let other = country(.En, "CN")
+    assert other.name == "CN" && other.fields.len() == 7u64 && other.postcode is .None
     assert pattern("SE") == "[0-9][0-9][0-9] ?[0-9][0-9]"
+}
+
+priv fn addressed(country: str, area: str, postcode: str) -> cart.types.Address {
+    cart.types.Address { first_name: "Sam", last_name: "Reed", line1: "14 Orchard Row", city: "Ludlow", r#region: .Some(area.clone()), postcode: .Some(postcode.clone()), country: country.clone() }
+}
+
+priv fn said(a: cart.types.Address) -> str {
+    let out: str = ""
+    for f in check(.En, a) { out.push("${f.path}:${f.code};") }
+    out
+}
+
+test "a real address in each country without a form of its own before passes" {
+    for (code, area, postcode) in [
+        ("LU", "", "L-1855"), ("GR", "", "105 57"), ("CZ", "", "118 00"), ("HU", "", "1055"), ("RO", "", "050563"),
+        ("BG", "", "1000"), ("HR", "", "10000"), ("SI", "", "1000"), ("SK", "", "81499"), ("EE", "", "15165"),
+        ("LV", "", "LV-1050"), ("LV", "", "1050"), ("LT", "", "LT-01108"), ("MT", "", "vlt 1117"), ("CY", "", "1016"),
+        ("IS", "", "101"), ("SG", "", "238823"), ("HK", "", ""), ("AE", "Dubai", ""), ("SA", "", ""),
+        ("SA", "", "12214-7023"), ("IL", "", "9103701"), ("KR", "", "04524"), ("TR", "", "34122"),
+        ("IN", "Maharashtra", "400 001"), ("BR", "SP", "01310-100"), ("MX", "CDMX", "06010"), ("ZA", "", "8001"),
+    ] {
+        assert said(addressed(code, area, postcode)) == ""
+    }
+}
+
+test "each rule of those countries refuses what breaks it" {
+    for (code, postcode) in [
+        ("LU", "12345"), ("GR", "1055"), ("CZ", "1180"), ("HU", "10555"), ("RO", "05056"), ("BG", "100"),
+        ("HR", "1000"), ("SI", "10000"), ("SK", "8149"), ("EE", "1516"), ("LV", "LT-1050"), ("LT", "0110"),
+        ("MT", "1117"), ("CY", "101"), ("IS", "1010"), ("SG", "23882"), ("SA", "1221"), ("IL", "910370"),
+        ("KR", "4524"), ("TR", "3412"), ("ZA", "80010"),
+    ] {
+        assert said(addressed(code, "", postcode)) == "postcode:invalid;"
+    }
+    for (code, postcode) in [("IN", "4000"), ("BR", "01310"), ("MX", "0601")] {
+        assert said(addressed(code, "x", postcode)) == "postcode:invalid;"
+    }
+    for code in ["LU", "SG", "IL", "ZA"] { assert said(addressed(code, "", "")) == "postcode:required;" }
+    for (code, postcode) in [("IN", "400001"), ("BR", "01310-100"), ("MX", "06010")] {
+        assert said(addressed(code, "", postcode)) == "region:required;"
+    }
+    assert said(addressed("AE", "", "")) == "region:required;"
+}
+
+test "the general form asks for a postcode only where its pattern is known" {
+    assert said(addressed("CN", "", "")) == ""
+    assert country(.En, "CN").fields.len() == 7u64
+    assert country(.En, "HK").fields.len() == 6u64 && country(.En, "HK").postcode is .None
+    assert said(addressed("HK", "", "999077")) == ""
+}
+
+test "no country demands what its form does not show" {
+    let all: Vec<str> = codes()
+    for code in ["CN", "XK", "QA", "JM"] { all.push(code.clone()) }
+    for code in all {
+        let form = country(.En, code)
+        for fault in check(.En, cart.types.Address { first_name: "", last_name: "", line1: "", city: "", country: code.clone() }) {
+            let shown = false
+            for f in form.fields {
+                if f.name == fault.path && f.required { shown = true }
+            }
+            assert shown
+        }
+    }
 }
