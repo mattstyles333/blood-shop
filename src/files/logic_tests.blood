@@ -153,3 +153,32 @@ test "nothing not yet due is ever purged" {
 test "only whole file IDs are swapped" {
     assert swap_ids("{\"a\":\"file_1\",\"b\":[\"file_1\",\"file_2\"],\"c\":\"see file_1\"}", [("file_1", "file_9")]) == "{\"a\":\"file_9\",\"b\":[\"file_9\",\"file_2\"],\"c\":\"see file_1\"}"
 }
+
+test "a kept file is named by its type alone" {
+    assert neutral_name("application/pdf") == "file.pdf"
+    assert neutral_name("image/jpeg") == "file.jpg"
+}
+
+priv fn kept(doc: Option<engine.configure.Doc>, step: str) -> str {
+    match stays(doc, step) {
+        .All => "all",
+        .Nothing => "nothing",
+        .Fields(fields) => {
+            let out: str = ""
+            for f in fields { out.push("$f;") }
+            out
+        },
+    }
+}
+
+test "of a kept answer, choices, numbers and files stay and free text goes" {
+    let json = "{\"steps\":[{\"id\":\"rx\",\"kind\":\"form\",\"label\":\"Rx\",\"private\":true,\"fields\":[{\"id\":\"sph\",\"label\":\"SPH\",\"kind\":\"number\"},{\"id\":\"optician\",\"label\":\"Optician\",\"kind\":\"text\"}]},{\"id\":\"notes\",\"kind\":\"text\",\"label\":\"Notes\",\"private\":true},{\"id\":\"photo\",\"kind\":\"file\",\"label\":\"Photo\",\"private\":true,\"accept\":[\"image/png\"]}]}"
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(json)?) } catch { _ => .None }
+    assert doc.is_some()
+    let again: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(json)?) } catch { _ => .None }
+    let third: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(json)?) } catch { _ => .None }
+    assert kept(doc, "rx") == "defer;sph;"
+    assert kept(again, "notes") == "nothing"
+    assert kept(third, "photo") == "all"
+    assert kept(.None, "rx") == "all"
+}

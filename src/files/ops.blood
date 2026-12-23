@@ -255,7 +255,7 @@ priv fn need_customer_or(customer: str, scope: str) -> str needs { kit.Ctx } fai
     store
 }
 
-/// `me.delete` and its admin form. Empties at once what is on the person's carts and quotes and
+/// `me.delete` and its admin form. What stays loses its file name, label and free text. Empties at once what is on the person's carts and quotes and
 /// every file never given as an answer. What finished orders hold follows the store setting
 /// `private_on_delete`; what stays is returned, with when the purge takes it. Refuses with
 /// `open_orders` while an order is unfinished, for staff too.
@@ -275,8 +275,22 @@ pub fn erase_customer(customer: str) -> Vec<KeptOrder> needs { sql.Db, sql.pg.Pg
                 .None => false,
             }
             if !stays { purge_file(f.id)? }
+            anonymise_file(f.id, neutral_name(f.content_type))?
         }
         erase_answers(mine, customer, erase)?
+        if !erase {
+            for a in held_answers(mine, customer)? {
+                let doc: Option<engine.configure.Doc> = match a.doc {
+                    .Some(json) => try { .Some(engine.configure.parse(json)?) } catch { _ => .None },
+                    .None => .None,
+                }
+                match stays(doc, a.field) {
+                    .All => {},
+                    .Nothing => empty_answer(a.id)?,
+                    .Fields(fields) => keep_fields(a.id, fields)?,
+                }
+            }
+        }
         kept_orders(mine, customer, s.private_retention_days)?
     } catch {
         http.Answered { answer } => fail http.Answered { answer },

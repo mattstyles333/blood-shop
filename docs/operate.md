@@ -177,8 +177,8 @@ the purge on its own yet: run `bloodshop purge` in the `app` container, for exam
 Uploads being received or waiting for a worker hold at most 64 MB together, four full ones, and
 two for one client address. All other bodies have 16 MB of their own, so uploads never stop them.
 One too many gets 503 with `Retry-After`. A body without a `Content-Length` counts as the largest
-its route takes. A request must arrive within 3 minutes, so 15 MB needs about 0.7 Mbit/s, and
-pause no longer than 30 seconds; Caddy refuses a body over 16 MiB.
+its route takes. A request must arrive within 3 minutes and pause no longer than 30 seconds; the
+slowest line that gets 15 MB through in that time is about 0.7 Mbit/s; Caddy refuses a body over 16 MiB.
 
 The server is not told when a connection drops in the middle of a body. Its share is freed when the
 next request takes its place, or after 3 minutes. So people who hold many addresses can keep other
@@ -186,7 +186,7 @@ uploads waiting; nothing else is affected.
 
 The client address is the last one in `X-Forwarded-For`, believed only with `BEHIND_PROXY=1`. Set
 it only when nothing but the proxy can reach the app's port, as in `compose.yaml`. Another proxy in
-front of Caddy makes every shopper one address: set Caddy's `trusted_proxies` then.
+front of Caddy needs Caddy's `trusted_proxies`, or all shoppers count as one address.
 
 One 15 MB upload costs about 80 MB while it is handled. Measured with the image's
 `MALLOC_MMAP_THRESHOLD_=1048576` and 8 workers under a 512 MB limit: 40 uploads at once peaked at
