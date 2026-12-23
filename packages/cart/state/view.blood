@@ -129,7 +129,7 @@ pub fn shown(s: State) -> Shown {
         view.due = .None
         return view
     }
-    if s.old_facts { return view }
+    if s.old_facts || s.stale_from.is_some() { return view }
     if server.pricing is .Some(pricing) && crossed(s, pricing) { return view }
     if s.queue.is_empty() {
         for i in 0..view.lines.len() {
@@ -299,20 +299,23 @@ priv fn engine_facts(server: cart.types.Cart, pricing: cart.types.Pricing, move 
     }
 }
 
-/// Whether the screen has the amounts a press of "pay" names.
-priv fn screen_has(s: State, press: PayPress) -> bool {
+/// Whether a press of "pay" may stand: no amount on screen differs from the ones it names.
+/// One still being checked is compared when the check is done.
+priv fn screen_allows(s: State, press: PayPress) -> bool {
     let view: Shown = shown(s)
     match view.total {
         .Is(total) => {
             if total != press.shown_total { return false }
         },
-        _ => return false,
+        .None => return false,
+        .Checking => {},
     }
     match view.due {
         .Is(due) => match press.shown_due {
             .Some(given) => given == due,
             .None => due == press.shown_total,
         },
-        _ => false,
+        .None => false,
+        .Checking => true,
     }
 }

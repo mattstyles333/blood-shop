@@ -127,7 +127,7 @@ is new on every page load (at least 16 random characters): it starts every `Idem
 | `Pay(PayPress)` | "pay", with the amounts on screen |
 | `CancelPay` | taken back before the checkout was sent |
 | `Sheet(open)` | a wallet sheet opened or closed |
-| `PaymentEnded` | the widget closed or its page came back; not needed when `action.kind` is `none` or `poll` |
+| `PaymentEnded` | the widget closed or its page came back, also as a new page load; not needed when `action.kind` is `none` or `poll` |
 | `Reopen(order)` | "Change" on an unpaid order, or a payment given up |
 | `Reply {ticket, reply}` | a `Send` came back, did not (`Unreached`), or cannot be read (`Unreadable`) |
 
@@ -164,7 +164,14 @@ first sent.
 
 `State.paying` other than `Idle` refuses edits. In `Confirming` show "confirming" and no way to
 pay: the machine reads at 1, 2, 4, 8, 15 and 30 s. It gives `ShowOrder` as soon as the order is
-paid or placed (with `ForgetCart`), and after 60 s in any case, keeping the basket.
+paid or placed (with `ForgetCart`), and after 60 s in any case, keeping the basket. Switching to
+another cart or signing out while an order is being paid gives `ShowOrder` first.
+
+"Pay" pressed while the total or due is `Checking` stays `Sent` and goes on when the server's sum
+is the one on the button. A sign-in refusal or a refused read ends the press (`ask_again`).
+
+While an express order is open on the cart, offer only "Change" (`Reopen`). Offer no "pay" while
+`State.reopen_wanted` is set.
 
 ### A cart that became an order
 
@@ -184,10 +191,15 @@ also while a request is out.
 ### What to draw
 
 `cart.state.shown(state)` gives every amount as `Is(minor units)`, `None` (the server gives none) or
-`Checking`. Never draw a number for `Checking`. At rest the amounts are the server's. While
+`Checking`. Never draw a number for `Checking`. At rest the amounts are the server's. After a
+`SwitchCart` to the same cart or a sign-in refusal every amount is `Checking` until a read. While
 something waits they come from `Cart.pricing` through the engine, for quantities, removals,
 delivery choice, credit and code removal; anything else, facts 15 minutes old, a code that has
 started or ended since, or a refused version is `Checking`. Lines being added are in `adding`, with
 `pending_line(seq)` as the id to press on. A row's `aliases` are ids it had before: a focused row
 that carries one is that row, and presses with it still work. `saved(state)` is true when the
 server has everything.
+
+A press on a row redrawn from `shown` uses `ShownLine.id`. A press by the id of an add that went
+into a line the shopper already had stands for the add's units only: a number replaces those and
+keeps the rest, "remove" takes only those. So the result does not depend on when the answer came.
