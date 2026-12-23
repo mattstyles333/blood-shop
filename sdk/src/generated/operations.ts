@@ -1505,7 +1505,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
-    create(body: CartCreate, options?: CallOptions): Promise<CartCreated>;
+    create(body: CartCreate, query?: {
+      /** `pricing` adds what the browser needs to total the cart itself. */
+      include?: string;
+    }, options?: CallOptions): Promise<CartCreated>;
     /**
      * The cart, priced now.
      *
@@ -1514,7 +1517,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
-    get(id: string, options?: CallOptions): Promise<Cart>;
+    get(id: string, query?: {
+      /** `pricing` adds what the browser needs to total the cart itself. */
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes any of the cart's own fields, in one write.
      *
@@ -1530,7 +1536,10 @@ export interface Shop {
      * Refuses: `too_many_codes` (422 Too many codes). A cart takes at most 5 discount codes.
      * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
      */
-    update(id: string, body: CartPatch, options?: CallOptions): Promise<Cart>;
+    update(id: string, body: CartPatch, query?: {
+      /** `pricing` adds what the browser needs to total the cart itself. */
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
     /**
      * Adds lines, all or none. The same SKU with the same answers and reference adds to the line
      * already there.
@@ -1545,7 +1554,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
-    add_lines(id: string, body: CartAdd, options?: CallOptions): Promise<Cart>;
+    add_lines(id: string, body: CartAdd, query?: {
+      /** `pricing` adds what the browser needs to total the cart itself. */
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes a line's quantity, answers or reference. Lowering a quantity is always accepted.
      * A private answer not sent again is kept; `null` forgets it.
@@ -1561,7 +1573,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
-    update_line(id: string, line_id: string, body: CartLinePatch, options?: CallOptions): Promise<Cart>;
+    update_line(id: string, line_id: string, body: CartLinePatch, query?: {
+      /** `pricing` adds what the browser needs to total the cart itself. */
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
     /**
      * Removes a line.
      *
@@ -1578,6 +1593,8 @@ export interface Shop {
     remove_line(id: string, line_id: string, query?: {
       /** the version the cart was read at. */
       version?: number;
+      /** `pricing` adds what the browser needs to total the cart itself. */
+      include?: string;
     }, options?: CallOptions): Promise<Cart>;
   };
 }
@@ -1774,11 +1791,11 @@ export const operations: Record<string, Record<string, Operation>> = {
     sign_out: {"method":"DELETE","path":"/v1/auth/sessions","tokens":["customer"],"needs":[["customer"]],"response":"none"},
   },
   carts: {
-    create: {"method":"POST","path":"/v1/carts","body":"json","tokens":["customer"],"idempotent":true},
-    get: {"method":"GET","path":"/v1/carts/{id}","tokens":["cart","customer"],"needs":[["cart"]]},
-    update: {"method":"PATCH","path":"/v1/carts/{id}","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
-    add_lines: {"method":"POST","path":"/v1/carts/{id}/lines","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
-    update_line: {"method":"PATCH","path":"/v1/carts/{id}/lines/{line_id}","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    create: {"method":"POST","path":"/v1/carts","body":"json","query":true,"tokens":["customer"],"idempotent":true},
+    get: {"method":"GET","path":"/v1/carts/{id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]]},
+    update: {"method":"PATCH","path":"/v1/carts/{id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    add_lines: {"method":"POST","path":"/v1/carts/{id}/lines","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    update_line: {"method":"PATCH","path":"/v1/carts/{id}/lines/{line_id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     remove_line: {"method":"DELETE","path":"/v1/carts/{id}/lines/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
   },
 };

@@ -11,26 +11,26 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 }
 
 pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn carts_create(input: CartCreate) -> cart.types.CartCreated fails { http.Answered } {
+    fn carts_create(input: CartCreate, include: Option<str>) -> cart.types.CartCreated fails { http.Answered } {
         let made = match kit.replay() {
             .Some(id) => id.clone(),
             .None => create(input)?,
         }
-        cart.types.CartCreated { cart: view_of(made)?, token: kit.holder_token(kit.Holder.Cart, made)? }
+        cart.types.CartCreated { cart: view_of(made, include)?, token: kit.holder_token(kit.Holder.Cart, made)? }
     }
 
-    fn carts_get(id: str) -> cart.types.Cart fails { http.Answered } {
+    fn carts_get(id: str, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
         let _ = open_cart(id, false)?
-        view_of(id)?
+        view_of(id, include)?
     }
 
-    fn carts_update(id: str, input: CartPatch) -> cart.types.Cart fails { http.Answered } {
+    fn carts_update(id: str, input: CartPatch, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
         let repeat = kit.replay()
         let head = open_cart(id, true)?
-        if repeat is .Some(_) { return view_of(id)? }
+        if repeat is .Some(_) { return view_of(id, include)? }
         need_writable(head, input.version)?
         update(id, head, input)?
-        let out = written(id)?
+        let out = written(id, include)?
         if input.shipping_option is .Some(code) && code.len() > 0u64 {
             let offered = false
             for o in out.shipping_options {
@@ -41,29 +41,29 @@ pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         out
     }
 
-    fn carts_add_lines(id: str, input: CartAdd) -> cart.types.Cart fails { http.Answered } {
+    fn carts_add_lines(id: str, input: CartAdd, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
         let repeat = kit.replay()
         let head = open_cart(id, true)?
-        if repeat is .Some(_) { return view_of(id)? }
+        if repeat is .Some(_) { return view_of(id, include)? }
         need_writable(head, input.version)?
         if input.lines.len() == 0u64 { fail kit.invalid([kit.field_error("lines", "required", "Send at least one line.")]) }
         add(id, head, input.lines)?
-        written(id)?
+        written(id, include)?
     }
 
-    fn carts_update_line(id: str, line_id: str, input: CartLinePatch) -> cart.types.Cart fails { http.Answered } {
+    fn carts_update_line(id: str, line_id: str, input: CartLinePatch, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
         let repeat = kit.replay()
         let head = open_cart(id, true)?
-        if repeat is .Some(_) { return view_of(id)? }
+        if repeat is .Some(_) { return view_of(id, include)? }
         need_writable(head, input.version)?
         change_line(id, head, line_id, input)?
-        written(id)?
+        written(id, include)?
     }
 
-    fn carts_remove_line(id: str, line_id: str, version: Option<i64>) -> cart.types.Cart fails { http.Answered } {
+    fn carts_remove_line(id: str, line_id: str, version: Option<i64>, include: Option<str>) -> cart.types.Cart fails { http.Answered } {
         let repeat = kit.replay()
         let head = open_cart(id, true)?
-        if repeat is .Some(_) { return view_of(id)? }
+        if repeat is .Some(_) { return view_of(id, include)? }
         need_writable(head, version)?
         let store = kit.need_store()?
         try {
@@ -72,6 +72,6 @@ pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
-        written(id)?
+        written(id, include)?
     }
 }

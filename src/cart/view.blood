@@ -54,6 +54,8 @@ pub struct Facts {
     /// The shop's local date and time, for `arrives`.
     pub today: str,
     pub time: str,
+    /// `include=pricing` was asked for.
+    pub with_pricing: bool,
 }
 
 /// Every blocker and warning a cart can show: code, the operation that clears it, the field, and
@@ -557,6 +559,22 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         .None => .None,
     }
     let ready = blockers.len() == 0u64 && !f.hidden
+    let pricing: Option<cart.types.Pricing> = if f.with_pricing {
+        let ladders: Map<str, Vec<cart.types.PricingTier>> = Map.new()
+        for line in f.lines {
+            if f.goods.by_line.get_view_str(line.id) is .Some(found) {
+                let good: Good = found.to_owned()
+                ladders.insert(line.id.clone(), good.ladder.clone())
+            }
+        }
+        let serving: Option<str> = match facts.destination {
+            .Some(to) => try { rules.serving_zone(f.rules.zones.view_of(), to.clone())? } catch { _ => .None },
+            .None => .None,
+        }
+        .Some(pricing_of(facts, ladders, serving))
+    } else {
+        .None
+    }
     let head = f.head
     cart.types.Cart {
         id: head.id.clone(),
@@ -595,5 +613,6 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         blockers,
         ready,
         expires_at: head.expires_at.clone(),
+        pricing,
     }
 }

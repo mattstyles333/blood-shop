@@ -59,6 +59,8 @@ pub struct Good {
     /// Units that can be had now; none where stock sets no limit.
     pub free: Option<i64>,
     pub lead_days: Option<engine.LeadRange>,
+    /// The price of one unit at each quantity step; filled only for `include=pricing`.
+    pub ladder: Vec<cart.types.PricingTier>,
 }
 
 /// The goods of a cart, keyed by line ID.
@@ -220,6 +222,7 @@ priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
         availability: .None,
         free: .None,
         lead_days: .None,
+        ladder: [],
     }
 }
 
@@ -244,7 +247,7 @@ priv fn answers_of(public: str, private: Vec<files.Answer>) -> std.json.Value fa
 
 /// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
 /// `kit.need_locale` and `kit.need_cart_currency`.
-pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn read(move company: Option<str>, move currency: str, storefront: str, cart_id: str, lines: Vec<LineRow>, ladders: bool) -> Goods needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     let ctx = price_context(move company, move currency)?
     let store = ctx.store_id.clone()
     let ids: Vec<str> = []
@@ -347,6 +350,10 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
             availability: .Some(cart.types.Availability { status: availability_status(shelf.status), quantity: shelf.quantity, lead_days: lead }),
             free,
             lead_days: lead,
+            ladder: [],
+        }
+        if ladders && ctx.sees {
+            for step in own.breaks { good.ladder.push(cart.types.PricingTier { min_quantity: step.min_quantity, unit_amount: amount_of(step.unit.clone()) }) }
         }
 
         let .Some(setup) = setups.get_view_str(id) else {
@@ -363,6 +370,24 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
             let answers = answers_of(line.answers, secret)?
             if line.quantity < 1 || line.quantity > 4000000000 { fail sql.Error.Decode }
             let base = price.key_price(own)
+            if ladders && ctx.sees {
+                // A configured line's step is what its owner says it costs at that quantity.
+                let steps: Vec<cart.types.PricingTier> = []
+                for step in own.breaks {
+                    if step.min_quantity < 1 || step.min_quantity > 4000000000 { continue }
+                    let at: Option<engine.KeyPrice> = match step.status {
+                        kit.PriceStatus.OnRequest => .Some(engine.KeyPrice.OnRequest),
+                        _ => match step.unit {
+                            .Some(m) => .Some(engine.KeyPrice.Amount(m.amount)),
+                            .None => .None,
+                        },
+                    }
+                    if configurator.evaluate_on(ctx, held, setup, at, step.min_quantity.to_u32(), uploads, answers)? is .Some(done) {
+                        steps.push(cart.types.PricingTier { min_quantity: step.min_quantity, unit_amount: amount_of(done.configuration.unit.clone()) })
+                    }
+                }
+                good.ladder = move steps
+            }
             match configurator.evaluate_on(ctx, held, setup, base, line.quantity.to_u32(), uploads, answers)? {
                 .Some(done) => {
                     let c = done.configuration.clone()
