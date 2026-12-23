@@ -1,0 +1,309 @@
+/// `sdk/src/generated/operations.ts`: the `Shop` interface and the table the runtime reads.
+namespace tools.sdk
+
+priv struct Group {
+    name: str,
+    members: Vec<str>,
+    table: Vec<str>,
+}
+
+priv struct Built {
+    args: str,
+    result: str,
+    entry: str,
+    doc: str,
+}
+
+priv fn part(value: tools.json.Json, key: str) -> tools.json.Json { tools.json.get(value, key) ?? tools.json.Json.Null }
+
+priv fn word(value: tools.json.Json, key: str) -> str { tools.json.text(tools.json.get(value, key)) }
+
+priv fn scheme_token(scheme: str) -> str {
+    match scheme {
+        "cartToken" => "cart",
+        "orderToken" => "order",
+        "quoteToken" => "quote",
+        _ => "customer",
+    }
+}
+
+priv fn schemes_of_tokens() -> Vec<str> { ["cartToken", "orderToken", "quoteToken", "customerToken"] }
+
+/// A path parameter's name as an argument name.
+pub fn arg_name(name: str) -> str {
+    let safe: str = ""
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '_' { safe.push_byte(b) } else { safe.push("_") }
+    }
+    let reserved: Vec<str> = ["body", "query", "options", "default", "delete", "new", "in", "for", "function", "class", "with"]
+    if reserved.contains(safe) { "${safe}_" } else { safe }
+}
+
+priv fn refusal(doc: tools.json.Json, code: str) -> str {
+    let row = refusal_row(doc, code)
+    let fix = word(part(part(doc, "x-problem-codes"), code), "fix")
+    "Refuses: `$code` ($row). $fix"
+}
+
+/// The `{name}`s of a path, in order.
+pub fn path_names(path: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let open: Option<u64> = .None
+    for i in 0u64..path.len() {
+        if path.byte(i) == '{' && open.is_none() { open = .Some(i + 1u64) }
+        else if path.byte(i) == '}' && open is .Some(from) {
+            if i > from { names.push(path[from..i].clone()) }
+            open = .None
+        }
+    }
+    names
+}
+
+/// The whole file.
+pub fn operations_file(doc: tools.json.Json) -> str fails { tools.Fault } {
+    let used: Vec<str> = []
+    let groups: Vec<Group> = []
+    for at in tools.json.members(part(doc, "paths")) {
+        for m in tools.json.members(at.value) {
+            let id: str = word(m.value, "operationId")
+            let dot: u64 = try { id.find(".")? } catch { NotFound => { fail tools.Fault { message: "operation $id has no group" } } }
+            let group: str = id[0u64..dot].clone()
+            let name = key(id[dot + 1u64..id.len()].clone())
+            let op = operation(doc, m.key, at.key, m.value, mut used)
+            let found: Option<u64> = .None
+            for i in 0u64..groups.len() {
+                if groups[i].name == group { found = .Some(i) }
+            }
+            if found.is_none() {
+                found = .Some(groups.len())
+                groups.push(Group { name: group, members: [], table: [] })
+            }
+            let i = found ?? 0u64
+            let about: str = op.doc.clone()
+            let args: str = op.args.clone()
+            let result: str = op.result.clone()
+            let entry: str = op.entry.clone()
+            groups[i].members.push("$about    $name($args): Promise<$result>;")
+            groups[i].table.push("    $name: $entry,")
+        }
+    }
+    let members: Vec<str> = []
+    let table: Vec<str> = []
+    for g in groups {
+        let name = key(g.name)
+        let inner = std.text.join(g.members, "\n")
+        members.push("  $name: {\n$inner\n  };")
+        let rows = std.text.join(g.table, "\n")
+        table.push("  $name: {\n$rows\n  },")
+    }
+    used.sort()
+    let imports: str = ""
+    if !used.is_empty() {
+        let names = std.text.join(used, ", ")
+        imports = "import type { $names } from \"./types.ts\";\n"
+    }
+    let head: Vec<str> = ["Every operation of the server, grouped as its operation ID: `shop.store.get()`.", "", "Any operation can also be refused with:"]
+    for c in tools.json.items(part(doc, "x-common-problem-codes")) { head.push(refusal(doc, tools.json.text(.Some(c.clone())))) }
+    let shop_doc = comment(head, "")
+    let all_members = std.text.join(members, "\n")
+    let all_table = std.text.join(table, "\n")
+    let out: Vec<str> = [
+        HEADER.clone(),
+        "import type { CallOptions } from \"../options.ts\";",
+        "import type { Operation } from \"../request.ts\";",
+        imports,
+        shop_doc.trim_end(),
+        "export interface Shop {\n$all_members\n}\n",
+        "export const operations: Record<string, Record<string, Operation>> = {\n$all_table\n};",
+        "",
+    ]
+    std.text.join(out, "\n")
+}
+
+priv fn operation(doc: tools.json.Json, method: str, path: str, op: tools.json.Json, mut used: Vec<str>) -> Built {
+    let params = tools.json.items(part(op, "parameters"))
+    let args: Vec<str> = []
+    let param_docs: Vec<str> = []
+    for name in path_names(path) {
+        let kind: str = "string"
+        let about: str = ""
+        for p in params {
+            if word(p, "in") == "path" && word(p, "name") == name {
+                kind = type_of(part(p, "schema"), mut used)
+                about = word(p, "description")
+                break
+            }
+        }
+        let arg = arg_name(name)
+        args.push("$arg: $kind")
+        if !about.is_empty() { param_docs.push("@param $arg $about") }
+    }
+    let verb = std.text.ascii_upper_str(method)
+    let entry: Vec<tools.json.Member> = [
+        tools.json.Member { key: "method", value: tools.json.Json.Str(verb.clone()) },
+        tools.json.Member { key: "path", value: tools.json.Json.Str(path.clone()) },
+    ]
+
+    let content = tools.json.members(part(part(op, "requestBody"), "content"))
+    if !content.is_empty() {
+        let media: str = content[0u64].key.clone()
+        let body: str = if media == "application/json" { "json" } else if media == "application/x-www-form-urlencoded" { "form" } else { "raw" }
+        let kind: str = "Blob | ArrayBuffer | Uint8Array<ArrayBuffer>"
+        if body != "raw" { kind = type_of(part(content[0u64].value, "schema"), mut used) }
+        entry.push(tools.json.Member { key: "body", value: tools.json.Json.Str(body) })
+        args.push("body: $kind")
+    }
+
+    let fields: Vec<tools.json.Member> = []
+    let required: Vec<tools.json.Json> = []
+    for p in params {
+        if word(p, "in") != "query" { continue }
+        // The parameter's description replaces its schema's, or removes it.
+        let schema: Vec<tools.json.Member> = []
+        let said: bool = false
+        for s in tools.json.members(part(p, "schema")) {
+            if s.key != "description" {
+                schema.push(tools.json.Member { key: s.key.clone(), value: s.value.clone() })
+            }
+        }
+        if tools.json.get(p, "description") is .Some(d) {
+            schema.push(tools.json.Member { key: "description", value: d.clone() })
+        }
+        fields.push(tools.json.Member { key: word(p, "name"), value: tools.json.Json.Obj(schema) })
+        if part(p, "required") is tools.json.Json.Bool(yes) && yes { required.push(tools.json.Json.Str(word(p, "name"))) }
+    }
+    if !fields.is_empty() {
+        entry.push(tools.json.Member { key: "query", value: tools.json.Json.Bool(true) })
+        let mark: str = if required.is_empty() { "?" } else { "" }
+        let schema = tools.json.Json.Obj([
+            tools.json.Member { key: "properties", value: tools.json.Json.Obj(fields) },
+            tools.json.Member { key: "required", value: tools.json.Json.Arr(required) },
+        ])
+        let kind = object_type(schema, mut used, "      ")
+        args.push("query$mark: $kind")
+    }
+    args.push("options?: CallOptions")
+
+    let security: Vec<Vec<str>> = []
+    let schemes: Vec<str> = []
+    for alternative in tools.json.items(part(op, "security")) {
+        let names: Vec<str> = []
+        for m in tools.json.members(alternative) {
+            names.push(m.key.clone())
+            if !schemes.contains(m.key) { schemes.push(m.key.clone()) }
+        }
+        security.push(names)
+    }
+    let tokens: Vec<tools.json.Json> = []
+    for s in schemes_of_tokens() {
+        if schemes.contains(s) { tokens.push(tools.json.Json.Str(scheme_token(s))) }
+    }
+    if !tokens.is_empty() { entry.push(tools.json.Member { key: "tokens", value: tools.json.Json.Arr(tokens) }) }
+    if needed(security) is .Some(sets) {
+        let all: Vec<tools.json.Json> = []
+        for set in sets {
+            let one: Vec<tools.json.Json> = []
+            for token in set.split(" ") { one.push(tools.json.Json.Str(token.clone())) }
+            all.push(tools.json.Json.Arr(one))
+        }
+        entry.push(tools.json.Member { key: "needs", value: tools.json.Json.Arr(all) })
+    }
+    for p in params {
+        if word(p, "in") == "header" && word(p, "name") == "Idempotency-Key" {
+            entry.push(tools.json.Member { key: "idempotent", value: tools.json.Json.Bool(true) })
+            break
+        }
+    }
+
+    // An operation that only redirects has no 2xx: the caller gets what `fetch` ends up with.
+    let ok: tools.json.Json = tools.json.Json.Obj([tools.json.Member { key: "content", value: tools.json.Json.Obj([]) }])
+    for r in tools.json.members(part(op, "responses")) {
+        if r.key.starts_with("2") {
+            ok = r.value.clone()
+            break
+        }
+    }
+    let result: str = "void"
+    if tools.json.get(ok, "content") is .Some(body) && tools.json.get(body, "application/json") is .Some(json) {
+        result = type_of(part(json, "schema"), mut used)
+    } else if tools.json.get(ok, "content").is_some() {
+        result = "Response"
+        entry.push(tools.json.Member { key: "response", value: tools.json.Json.Str("raw") })
+    } else {
+        entry.push(tools.json.Member { key: "response", value: tools.json.Json.Str("none") })
+    }
+
+    let lines: Vec<str> = []
+    for l in word(op, "description").split("\n") { lines.push(l.clone()) }
+    let who = who_may(security, schemes)
+    lines.push("")
+    lines.push("`$verb $path`. $who")
+    for d in param_docs { lines.push(d.clone()) }
+    for c in tools.json.items(part(op, "x-problem-codes")) { lines.push(refusal(doc, tools.json.text(.Some(c.clone())))) }
+    Built {
+        args: std.text.join(args, ", "),
+        result,
+        entry: tools.json.write(tools.json.Json.Obj(entry), 0u64),
+        doc: comment(lines, "    "),
+    }
+}
+
+/// The token sets of which a call must hold one, each as space-separated token names, or nothing
+/// when a key alone may do. `security` lists each alternative's schemes.
+pub fn needed(security: Vec<Vec<str>>) -> Option<Vec<str>> {
+    let sets: Vec<Vec<str>> = []
+    for alternative in security {
+        let set: Vec<str> = []
+        for s in schemes_of_tokens() {
+            if alternative.contains(s) { set.push(s.clone()) }
+        }
+        if set.is_empty() { return .None }
+        sets.push(set)
+    }
+    if sets.is_empty() { return .None }
+    // A set that holds another one adds nothing: holding the smaller is enough.
+    let out: Vec<str> = []
+    for set in sets {
+        let covered: bool = false
+        for other in sets {
+            let held: bool = true
+            for s in other {
+                if !set.contains(s) { held = false }
+            }
+            if other.len() < set.len() && held { covered = true }
+        }
+        if covered { continue }
+        let names: Vec<str> = []
+        for s in set { names.push(scheme_token(s)) }
+        let joined = std.text.join(names, " ")
+        if !out.contains(joined) { out.push(joined) }
+    }
+    .Some(out)
+}
+
+/// What the doc comment says of the keys and tokens a call takes.
+pub fn who_may(security: Vec<Vec<str>>, schemes: Vec<str>) -> str {
+    if security.is_empty() { return "No key needed." }
+    if !schemes.contains("publishableKey") { return "Needs the secret key." }
+    let must: Vec<str> = []
+    let either: Vec<str> = []
+    for s in schemes_of_tokens() {
+        let always: bool = true
+        for alternative in security {
+            if alternative.contains("publishableKey") && !alternative.contains(s) { always = false }
+        }
+        if always { must.push(scheme_token(s)) }
+        else if schemes.contains(s) { either.push(scheme_token(s)) }
+    }
+    let out: str = "Any key of the store."
+    if !must.is_empty() {
+        let names = std.text.join(must, " and ")
+        out.push(" Needs the $names token.")
+    }
+    if !either.is_empty() {
+        let names = std.text.join(either, " or ")
+        out.push(" Also reads the $names token.")
+    }
+    out
+}

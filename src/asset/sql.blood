@@ -1,0 +1,153 @@
+/// Every query of pictures. Each one filters by the store; only the job claims across stores.
+namespace asset
+
+/// Binary, so that 20 MB is not turned into 40 MB of hex on the way.
+priv fn binary(bytes: [u8]) -> sql.Val {
+    let held: Vec<u8> = Vec.with_capacity(bytes.len)
+    for i in 0u64..bytes.len { held.push(bytes[i]) }
+    sql.ext(sql.Dialect.Postgres, 17u32, true, move held)
+}
+
+/// One picture at a time: the lock is held until the transaction ends, and a wait over the
+/// server's lock timeout answers `unavailable`.
+priv fn lock_pictures() needs { sql.Db } fails { sql.Error } {
+    // Reading a large picture takes longer than a transaction may otherwise sit idle.
+    let _ = sql"set local idle_in_transaction_session_timeout = 0".exec()?
+    let _ = sql"select 1::bigint from pg_advisory_xact_lock(hashtextextended('pictures', 0))".scalar<i64>()?
+}
+
+priv fn hash_of(bytes: [u8]) -> str needs { sql.Db } fails { sql.Error } {
+    let content = binary(bytes)
+    sql"select encode(digest($content::bytea, 'sha256'), 'hex')".scalar<str>()?
+}
+
+@derive(sql.Row)
+priv struct Row {
+    id: str,
+    name: str,
+    path: str,
+    content_type: str,
+    width: i64,
+    height: i64,
+    size: i64,
+    created_at: str,
+}
+
+priv fn id_of_hash(store: str, hash: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from asset where store_id = $store and sha256 = decode($hash, 'hex')".scalar_opt<str>()?
+}
+
+priv fn insert_asset(store: str, hash: str, name: str, kept: view Kept, zone: str) -> Row needs { sql.Db } fails { sql.Error } {
+    let content = binary(kept.bytes.view_of())
+    let kind: str = kept.content_type.clone()
+    let width: i64 = kept.width
+    let height: i64 = kept.height
+    sql"insert into asset (store_id, sha256, key, name, path, content_type, width, height, size, content)
+        select $store, decode($hash, 'hex'), left($hash, 16), $name, '/media/' || $store || '/' || left($hash, 16) || '/' || $name,
+            $kind, $width, $height, octet_length(b.c), b.c
+        from (select $content::bytea as c) b
+        returning id, name, path, content_type, width::bigint as width, height::bigint as height, size,
+            case when $zone = '' then to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(created_at, $zone) end as created_at".query_one<Row>()?
+}
+
+/// Newest first; `only` is one picture, `after` the last of the page before.
+priv fn rows(store: str, only: str, after: str, take: i64, zone: str) -> Vec<Row> needs { sql.Db } fails { sql.Error } {
+    sql"select id, name, path, content_type, width::bigint as width, height::bigint as height, size,
+            case when $zone = '' then to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(created_at, $zone) end as created_at
+        from asset where store_id = $store and ($only = '' or id = $only) and ($after = '' or id < $after)
+        order by id desc limit $take".query_as<Row>()?
+}
+
+/// The path of a picture, held for deleting.
+priv fn lock_asset(store: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select '/media/' || store_id || '/' || key || '/' from asset where store_id = $store and id = $id for update".scalar_opt<str>()?
+}
+
+/// Whether anything of the store names the picture whose addresses start with `part`.
+priv fn named(store: str, id: str, part: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from media where store_id = $store and (asset_id = $id or position($part in url) > 0))
+        or exists (select 1 from product x where x.store_id = $store and position($part in concat(x.description, x.content::text, x.seo::text, x.attributes::text)) > 0)
+        or exists (select 1 from product_option_value x where x.store_id = $store and position($part in x.swatch) > 0)
+        or exists (select 1 from variant x where x.store_id = $store and position($part in x.attributes::text) > 0)
+        or exists (select 1 from collection x where x.store_id = $store and position($part in concat(x.description, x.content::text, x.seo::text, x.media::text)) > 0)
+        or exists (select 1 from page x where x.store_id = $store and position($part in concat(x.body_markdown, x.sections::text, x.seo::text)) > 0)
+        or exists (select 1 from menu x where x.store_id = $store and position($part in x.items::text) > 0)
+        or exists (select 1 from configurator_version x where x.store_id = $store and position($part in x.doc::text) > 0)
+        or exists (select 1 from attribute x where x.store_id = $store and position($part in to_jsonb(x)::text) > 0)
+        or exists (select 1 from translation x where x.store_id = $store and position($part in x.fields::text) > 0)
+        or exists (select 1 from store x where x.id = $store and position($part in x.settings::text) > 0)
+        or exists (select 1 from storefront x where x.store_id = $store and position($part in x.settings::text) > 0)
+        or exists (select 1 from cart_line x where x.store_id = $store and position($part in x.custom::text) > 0)
+        or exists (select 1 from order_line x where x.store_id = $store and position($part in concat(x.image_url, x.shown::text, x.custom::text)) > 0)".scalar<bool>()?
+}
+
+priv fn remove_asset(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from asset where store_id = $store and id = $id".exec()?
+}
+
+@derive(sql.Row)
+priv struct File {
+    content_type: str,
+    content: Vec<u8>,
+    /// The bytes are the ones this address will always have.
+    lasting: bool,
+}
+
+/// The picture at an address, `width` 0 for itself. Where a smaller width is not made, the
+/// picture answers for it.
+priv fn file_at(store: str, key: str, name: str, width: i64) -> Option<File> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(case when s.content is not null then s.content_type end, a.content_type) as content_type,
+            coalesce(s.content, a.content) as content, ($width = 0 or s.asset_id is not null) as lasting
+        from asset a left join asset_size s on s.store_id = a.store_id and s.asset_id = a.id and s.width = $width
+        where a.store_id = $store and a.key = $key and a.name = $name and ($width = 0 or $width < a.width)".query_opt<File>()?
+}
+
+// The size job.
+
+@derive(sql.Row)
+priv struct Unsized {
+    id: str,
+    store_id: str,
+    content_type: str,
+    content: Vec<u8>,
+}
+
+/// Whether no picture is waiting.
+priv fn none_unsized() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select not exists (select 1 from asset where sized_at is null and tries < 3)".scalar<bool>()?
+}
+
+/// The lock of `lock_pictures`, without waiting; and no limit on how long the work may take.
+priv fn try_lock_pictures() -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"set local idle_in_transaction_session_timeout = 0".exec()?
+    sql"select pg_try_advisory_xact_lock(hashtextextended('pictures', 0))".scalar<bool>()?
+}
+
+/// The oldest picture without sizes, its try counted. Call it outside a transaction: a picture
+/// that stops the server must not be begun for ever.
+priv fn claim_unsized() -> Option<Unsized> needs { sql.Db } fails { sql.Error } {
+    sql"update asset set tries = tries + 1
+        where id = (select id from asset where sized_at is null and tries < 3 order by created_at limit 1 for update skip locked)
+        returning id, store_id, content_type, content".query_opt<Unsized>()?
+}
+
+priv fn insert_size(store: str, id: str, made: view Sized) needs { sql.Db } fails { sql.Error } {
+    let kind: str = made.content_type.clone()
+    let width: i64 = made.width
+    let size: i64 = made.size
+    let _ = match made.bytes {
+        .Some(bytes) => {
+            let content = binary(bytes.view_of())
+            sql"insert into asset_size (store_id, asset_id, width, content_type, content, size)
+                select $store, a.id, $width, $kind, $content::bytea, $size from asset a where a.store_id = $store and a.id = $id
+                on conflict do nothing".exec()?
+        },
+        .None => sql"insert into asset_size (store_id, asset_id, width, content_type, content, size)
+                select $store, a.id, $width, $kind, null, $size from asset a where a.store_id = $store and a.id = $id
+                on conflict do nothing".exec()?,
+    }
+}
+
+priv fn mark_sized(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update asset set sized_at = now() where store_id = $store and id = $id".exec()?
+}

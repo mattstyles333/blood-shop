@@ -13,3 +13,6 @@ It answers Stripe's paths (`/v1/…`) too: `PAYMENTS_MODE=sandbox`,
 `STRIPE_SECRET_KEY=sk_test_standin`, `STRIPE_PUBLISHABLE_KEY=pk_test_standin` (only for wallets
 and card fields), `STRIPE_API_BASE=http://127.0.0.1:8282` and no Revolut key, which would come
 first.
+
+`stripe.js` stands in for Stripe.js in a page that uses `sdk/src/pay/stripe.ts`: the wallet's
+sheet, the card field and the extra step are plain buttons.

@@ -1,0 +1,164 @@
+/// Rules of pictures: values in, values out.
+namespace asset
+
+/// The largest picture taken: 20 MB.
+pub const MAX_PICTURE_BYTES: u64 = 20971520u64
+
+/// The most pixels a picture may have.
+pub const MAX_PIXELS: u64 = 40000000u64
+
+/// The longest side; lossless WebP goes no further.
+pub const MAX_SIDE: u32 = 16384u32
+
+/// The widths made of a picture, where it is wider.
+pub const WIDTHS: [i64; 5] = [320, 640, 960, 1280, 1920]
+
+/// The smaller widths of a picture `width` pixels wide.
+pub fn smaller_widths(width: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for w in WIDTHS {
+        if w < width { out.push(w) }
+    }
+    out
+}
+
+/// The type of a picture by its first bytes, whatever the sender called it.
+pub fn picture_type(bytes: [u8]) -> Option<str> {
+    let found = files.sniff(bytes)
+    let .Some(kind) = found else { return .None }
+    if kind == "image/jpeg" || kind == "image/png" || kind == "image/webp" { return .Some(kind.clone()) }
+    .None
+}
+
+/// The name in a picture's address, with the extension of what is stored.
+pub fn picture_name(sent: str, content_type: str) -> str {
+    let named = files.safe_name(sent, content_type)
+    std.text.ascii_lower_str(named)
+}
+
+priv fn is_hex(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len != 16u64 { return false }
+    for i in 0u64..bytes.len {
+        if !((bytes[i] >= '0' && bytes[i] <= '9') || (bytes[i] >= 'a' && bytes[i] <= 'f')) { return false }
+    }
+    true
+}
+
+/// The address of one width of our picture at `url`: `.../<key>/<name>/<width>`. Nothing for an
+/// address that is not ours.
+pub fn size_url(url: str, width: i64) -> Option<str> {
+    let parts: Vec<str> = []
+    for part in url.split("/") { parts.push(part.clone()) }
+    let n = parts.len()
+    if n < 4u64 || parts[n - 4u64] != "media" || !parts[n - 3u64].starts_with("store_") || !is_hex(parts[n - 2u64]) { return .None }
+    let name: str = parts[n - 1u64].clone()
+    if name.is_empty() || name.contains("?") || name.contains("#") || name.contains(" ") || name.contains(",") { return .None }
+    .Some("$url/$width")
+}
+
+/// The `srcset` attribute of our picture `width` pixels wide at `url`: the smaller widths, then
+/// the picture itself unless it is wider than the widest. Nothing for an address that is not ours
+/// or a width that is not known.
+pub fn srcset(url: str, width: Option<i64>) -> Option<str> {
+    let .Some(full) = width else { return .None }
+    let .Some(_) = size_url(url, full) else { return .None }
+    let out: str = ""
+    for w in smaller_widths(full) {
+        let .Some(one) = size_url(url, w) else { return .None }
+        let lead: str = if out.is_empty() { "" } else { ", " }
+        out = "$out$lead$one ${w}w"
+    }
+    if full <= WIDTHS[4u64] {
+        let lead: str = if out.is_empty() { "" } else { ", " }
+        out = "$out$lead$url ${full}w"
+    }
+    .Some(out)
+}
+
+priv fn read16(bytes: [u8], at: u64, little: bool) -> u64 {
+    if at + 2u64 > bytes.len { return 0u64 }
+    let a: u64 = bytes[at].to_u64()
+    let b: u64 = bytes[at + 1u64].to_u64()
+    if little { b * 256u64 + a } else { a * 256u64 + b }
+}
+
+priv fn read32(bytes: [u8], at: u64, little: bool) -> u64 {
+    let a = read16(bytes, at, little)
+    let b = read16(bytes, at + 2u64, little)
+    if little { b * 65536u64 + a } else { a * 65536u64 + b }
+}
+
+/// The orientation tag of the TIFF block that starts at `at`, or 1.
+priv fn tiff_orientation(bytes: [u8], at: u64) -> u64 {
+    if at + 8u64 > bytes.len { return 1u64 }
+    let little: bool = bytes[at] == 'I'
+    let dir: u64 = at + read32(bytes, at + 4u64, little)
+    let count = read16(bytes, dir, little)
+    for i in 0u64..count {
+        let entry: u64 = dir + 2u64 + i * 12u64
+        if entry + 12u64 > bytes.len { break }
+        if read16(bytes, entry, little) == 274u64 {
+            let value = read16(bytes, entry + 8u64, little)
+            return if value >= 1u64 && value <= 8u64 { value } else { 1u64 }
+        }
+    }
+    1u64
+}
+
+priv fn tag_at(bytes: [u8], at: u64, tag: str) -> bool {
+    let want: [u8] = tag
+    at + want.len <= bytes.len && std.bytes.eq(bytes[at..at + want.len], want)
+}
+
+/// How a camera held the picture, 1 to 8 as EXIF counts it; 1 is upright or not said. Read from
+/// JPEG, WebP and PNG.
+pub fn orientation(bytes: [u8]) -> u64 {
+    if bytes.len >= 4u64 && bytes[0u64] == 0xFFu8 && bytes[1u64] == 0xD8u8 {
+        let at: u64 = 2u64
+        while at + 4u64 <= bytes.len && bytes[at] == 0xFFu8 {
+            let marker = bytes[at + 1u64]
+            // The picture's data begins: what matters comes before it.
+            if marker == 0xDAu8 { break }
+            if marker == 0xFFu8 {
+                at += 1u64
+                continue
+            }
+            if marker == 0xE1u8 && tag_at(bytes, at + 4u64, "Exif\0\0") { return tiff_orientation(bytes, at + 10u64) }
+            at += 2u64 + read16(bytes, at + 2u64, false)
+        }
+        return 1u64
+    }
+    let webp: bool = tag_at(bytes, 0u64, "RIFF") && tag_at(bytes, 8u64, "WEBP")
+    let at: u64 = if webp { 12u64 } else { 8u64 }
+    while at + 8u64 <= bytes.len {
+        if webp {
+            let length = read32(bytes, at + 4u64, true)
+            if tag_at(bytes, at, "EXIF") {
+                let start: u64 = if tag_at(bytes, at + 8u64, "Exif\0\0") { at + 14u64 } else { at + 8u64 }
+                return tiff_orientation(bytes, start)
+            }
+            at += 8u64 + length + length % 2u64
+        } else {
+            let length = read32(bytes, at, false)
+            if tag_at(bytes, at + 4u64, "IDAT") { break }
+            if tag_at(bytes, at + 4u64, "eXIf") { return tiff_orientation(bytes, at + 8u64) }
+            at += 12u64 + length
+        }
+    }
+    1u64
+}
+
+/// Where the pixel at `(x, y)` of the upright picture lies in the stored one, `w` by `h`.
+pub fn source_of(turn: u64, x: u64, y: u64, w: u64, h: u64) -> (u64, u64) {
+    match turn {
+        2 => (w - 1u64 - x, y),
+        3 => (w - 1u64 - x, h - 1u64 - y),
+        4 => (x, h - 1u64 - y),
+        5 => (y, x),
+        6 => (y, h - 1u64 - x),
+        7 => (w - 1u64 - y, h - 1u64 - x),
+        8 => (w - 1u64 - y, x),
+        _ => (x, y),
+    }
+}

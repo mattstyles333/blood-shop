@@ -1,0 +1,119 @@
+/// How CLDR's patterns write an amount.
+namespace tools.money
+
+/// What one language's data says.
+pub struct Locale {
+    pub tag: str,
+    pub group: str,
+    pub decimal: str,
+    pub minus: str,
+    pub grouped_from: u64,
+    pub standard: str,
+    /// The pattern for a symbol that ends in a letter where it meets the number.
+    pub beside: str,
+    pub names: Map<str, str>,
+}
+
+/// Unicode's symbols and spaces, as far as currency symbols use them.
+priv fn is_symbol_or_space(c: std.text.Char) -> bool {
+    c == 32u32 || c == 36u32 || c == 43u32 || (c >= 60u32 && c <= 62u32) || c == 94u32 || c == 96u32
+        || c == 124u32 || c == 126u32 || c == 160u32 || (c >= 162u32 && c <= 166u32) || c == 8239u32
+        || (c >= 8352u32 && c <= 8399u32) || c == 3647u32 || c == 2547u32 || c == 6107u32 || c == 65020u32 || c == 65129u32 || c == 65284u32 || (c >= 65504u32 && c <= 65510u32)
+}
+
+/// Whether CLDR's currency spacing applies: the symbol's edge next to the number is no symbol.
+pub fn is_spaced(d: Locale, symbol: str) -> bool {
+    if symbol.is_empty() { return false }
+    // Before the number when the currency mark comes before the digits.
+    let before: bool = (d.standard.find("¤") ?? 0u64) < (d.standard.find("#") ?? 0u64)
+    let edge: std.text.Char = 0u32
+    let at: u64 = 0u64
+    while at < symbol.len() {
+        let got = std.text.decode_char(symbol, at)
+        edge = got.c
+        if !before { break }
+        at += got.len
+    }
+    !is_symbol_or_space(edge)
+}
+
+priv fn number_end(pattern: str) -> (u64, u64) {
+    let first: u64 = pattern.len()
+    let last: u64 = 0u64
+    for i in 0u64..pattern.len() {
+        let b = pattern.byte(i)
+        if b == '#' || b == '0' {
+            if i < first { first = i }
+            last = i + 1u64
+        }
+    }
+    (first, last)
+}
+
+/// The text before and after the number, `¤` standing for the symbol.
+pub fn around(d: Locale, symbol: str, negative: bool) -> (str, str) {
+    let spaced: bool = is_spaced(d, symbol)
+    let pattern: str = if spaced { d.beside.clone() } else { d.standard.clone() }
+    let parts = pattern.split(";")
+    let one: str = if !negative { parts[0u64].clone() } else if parts.len() > 1u64 { parts[1u64].clone() } else {
+        let plain: str = parts[0u64].clone()
+        "-$plain"
+    }
+    let (first, last) = number_end(one)
+    let pre: str = one[0u64..first].clone().replace("-", d.minus)
+    let post: str = one[last..one.len()].clone().replace("-", d.minus)
+    if spaced && pre.ends_with("¤") { pre.push(" ") }
+    if spaced && post.starts_with("¤") {
+        let tail: str = post.clone()
+        post = " $tail"
+    }
+    (pre, post)
+}
+
+/// `minor` units, written as a whole number, as the language shows them.
+pub fn display(d: Locale, currency: str, minor: str, digits: u64) -> str {
+    let negative: bool = minor.starts_with("-")
+    let size: str = minor[if negative { 1u64 } else { 0u64 }..minor.len()].clone()
+    while size.len() < digits + 1u64 {
+        let tail: str = size.clone()
+        size = "0$tail"
+    }
+    let whole: u64 = size.len() - digits
+    let number: str = ""
+    let grouped: bool = whole > 4u64 || (whole == 4u64 && d.grouped_from == 1000u64)
+    for i in 0u64..whole {
+        if grouped && i > 0u64 && (whole - i) % 3u64 == 0u64 { number.push(d.group) }
+        number.push(size[i..i + 1u64])
+    }
+    if digits > 0u64 {
+        number.push(d.decimal)
+        number.push(size[whole..size.len()])
+    }
+    let symbol: str = d.names.lookup(currency) ?? currency.clone()
+    let (pre, post) = around(d, symbol, negative)
+    let before = pre.replace("¤", symbol)
+    let after = post.replace("¤", symbol)
+    "$before$number$after"
+}
+
+/// The minor digits of each currency in `currency_decimals`: rows like `"BHD" | "KWD" => 3,`.
+pub fn minor_digits(source: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    let inside: bool = false
+    for line in source.split("\n") {
+        if line.starts_with("pub fn currency_decimals") { inside = true }
+        else if inside && line == "}" { break }
+        else if inside {
+            let t = line.trim()
+            if !t.starts_with("\"") || !t.ends_with(",") { continue }
+            let arm = t.split(" => ")
+            if arm.len() != 2u64 { continue }
+            let right: str = arm[1u64].clone()
+            let n: u64 = (right.byte(0u64) - '0').to_u64()
+            for code in arm[0u64].split(" | ") {
+                if code.len() == 5u64 { out.insert(code[1u64..4u64].clone(), n) }
+            }
+        }
+    }
+    out
+}

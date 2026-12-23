@@ -201,19 +201,27 @@ pub fn order_reply(id: str) -> cart.types.OrderReply needs { payment.Desk, sql.D
 }
 
 /// A page of the signed-in shopper's own orders, newest first.
-pub fn my_order_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn my_order_list(sought: Sought, limit: Option<u64>, cursor: Option<str>) -> kit.List<cart.types.Order> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let customer = kit.need_customer()?
     let size = kit.page_limit(limit)
     let after = kit.cursor_key(cursor)?
     let zone = kit.Ctx.zone()
+    let faults: Vec<engine.ProblemField> = []
+    let days = [("from", sought.from.clone()), ("to", sought.to.clone())]
+    for (name, day) in days {
+        if day is .Some(text) && !(try { is_day(text)? } catch { e => fail kit.db_error(e) }) {
+            faults.push(kit.field_error(name, "invalid", "A day as 2026-03-01."))
+        }
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
     // Empty when acting for none: no company has that ID.
     let company: str = match kit.Ctx.caller().company {
         .Some(member) => member.company_id.clone(),
         .None => "",
     }
     try {
-        let rows = own_orders(store, customer, company, after, size + 1u64)?
+        let rows = own_orders(store, customer, company, sought, zone, after, size + 1u64)?
         let page = kit.page(move rows, size, |r: ListRow| r.key.clone())
         let data: Vec<cart.types.Order> = []
         for row in page.data {

@@ -422,11 +422,12 @@ with the address `https://<your address>/v1/webhooks/stripe` and the events
 **Amounts** go as Stripe counts them and are never rounded. Stripe is not offered below its
 smallest charge for the currency (30p, 50 US or euro cents), in BHD, JOD, KWD, OMR or TND for a
 sum whose last decimal is not 0, or in IQD and LYD at all. A charge that Stripe converts must also
-reach the smallest of your account's currency. Store credit is split with a smallest charge of 30
-minor units whatever the currency, so in other currencies a small remainder can be refused.
+reach the smallest of your account's currency. Store credit leaves either nothing to pay or at least
+the same smallest charge of the currency, whoever takes the card.
 
-**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them, but **this server has no browser
-part for Stripe yet:** leave it unset until it does.
+**Wallets and card fields.** `STRIPE_PUBLISHABLE_KEY` offers them. The server has Stripe's adapter
+at `/pay-stripe.js`, but **neither `cart.js` nor the hosted checkout loads it yet:** leave the key
+unset until they do.
 
 **Apple Pay and Google Pay** need each site that shows the button registered with Stripe:
 `bloodshop payments register-domain <host>`. `bloodshop doctor <store>` says which sites Stripe
@@ -554,6 +555,30 @@ again to send at once.
 Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
 `MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `MAIL_WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
 password is made once and is not a setting.
+
+## Invoices and credit notes
+
+Off until you set them: `PUT /v1/admin/settings` with `invoices` (`enabled`, `issue`, `prefix`,
+`credit_prefix`, `seller`, `note`, `terms`). `seller.name` and `seller.address` are needed to
+switch them on. An order confirmed before that gets no document by itself; `POST
+/v1/admin/orders/{id}/documents` issues it. A document never changes: a refund adds a credit note.
+
+Each order lists its `documents`. `GET /v1/orders/{id}/documents/{document}` gives a PDF, or a
+page to print with `Accept: text/html`, to whoever may read the order. Both are in the order's
+language (`en`, `fr`, `de`). The PDF uses the built-in Helvetica faces, which hold Western European
+letters: other Latin letters lose their marks (`Łódź` is written `Lódz`), letters of other scripts
+(Greek, Cyrillic, Chinese) become `?` and the PDF says so. The print page shows every letter.
+
+What a seller normally has to have on an invoice (a summary, not tax advice: check yours with an
+accountant):
+
+| | UK, registered for VAT | EU |
+|---|---|---|
+| Your settings | name, address, `vat_number`; a limited company also its `registration_number` and registered office | name, address, `vat_number`; often the registration number, and in some countries legal form, capital or register court (put them in `note`) |
+| The buyer | name and address | name and address; their VAT number when they account for the tax, with a sentence saying so (not written by the server) |
+| On the document | unique number, date, date of supply, what was sold, quantity, net price, VAT rate and amount, total | the same; some countries also want payment terms and late-payment charges (`terms`) |
+
+A business not registered for VAT sets no `vat_number` and no tax rates.
 
 ## Mail
 

@@ -129,6 +129,9 @@ function control(path, body) {
   if (path[1] === "fault") return [200, Object.assign(fault, body)];
   const theirs = stripe.get(path[2]);
   if (theirs) {
+    if (path[1] === "pay" && theirs.status === "succeeded") {
+      return [400, { error: { type: "invalid_request_error", code: "payment_intent_unexpected_state", payment_intent: theirs } }];
+    }
     if (path[1] === "pay") return [200, stripePay(theirs, body)];
     if (path[1] === "refund") return [200, Object.assign(theirs, body)];
     const known = body.id && stripe.get(body.id);
