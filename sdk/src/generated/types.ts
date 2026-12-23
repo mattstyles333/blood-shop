@@ -300,6 +300,8 @@ export interface Engines {
   cart: EngineRef;
   /** Product options and their prices. */
   configure: EngineRef;
+  /** The drop-in cart itself, which `cart.js` loads. */
+  drawer: EngineRef;
 }
 
 /** A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now. */

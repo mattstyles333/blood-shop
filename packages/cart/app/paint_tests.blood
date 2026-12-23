@@ -1,0 +1,51 @@
+namespace cart.app
+
+priv fn drawer() -> str {
+    "<button data-basket>Cart <span data-count>1</span></button><div class=\"d-body\" data-part=\"body\"><div data-empty><p>Empty</p></div><ul class=\"lines\"><li class=\"line\" id=\"line-a\" data-line=\"a\"><p class=\"price\" data-amount=\"line\"><s>£9</s> £8</p><div class=\"more\"><input type=\"text\" name=\"quantity\" value=\"1\"><button data-step=\"-1\" aria-disabled=\"true\">-</button></div></li></ul><dl class=\"tot\"><dd data-amount=\"total\">£8</dd></dl><p class=\"hint\">VAT £1</p></div>"
+}
+
+test "with nothing to say only keys and part names are added" {
+    let out = paint(drawer(), Paint {})
+    assert out.contains("<button data-basket part=\"button\">Cart <span data-count>1</span></button>")
+    assert out.contains("<s>£9</s> £8</p>")
+    assert out.contains("data-key=\"part:body\"")
+}
+
+test "the machine's numbers are written over the server's" {
+    let out = paint(drawer(), Paint {
+        shown: true, units: 3i64, vat: false, adding: "<li>new</li>",
+        lines: [PaintLine { ids: ["a"], quantity: 2i64, total: .Is("£16") }],
+        sums: [("total", Cell.Checking)],
+    })
+    assert out.contains("<span data-count>3</span>")
+    assert out.contains("data-amount=\"line\">£16</p>")
+    assert out.contains("value=\"2\"")
+    assert !out.contains("aria-disabled")
+    assert out.contains("data-checking=\"\">…</dd>")
+    assert out.contains("<li>new</li></ul>")
+    assert out.contains("<p class=\"hint\" style=\"visibility:hidden\">")
+    assert out.contains("<div data-empty hidden=\"\">")
+}
+
+test "a row on its way out leaves, and a note goes where it belongs" {
+    let out = paint(drawer(), Paint {
+        shown: true,
+        lines: [PaintLine { ids: ["b", "a"], quantity: 0i64, total: .Is("£0") }],
+        notes: [
+            Note { key: "n1", line: "a", class: "said flag", text: "No <more>" },
+            Note { key: "n2", line: "gone", class: "said box warn", text: "Look", to: "/account", words: "Account" },
+        ],
+    })
+    assert out.contains("class=\"line leaving\"")
+    assert out.contains("<div class=\"more\"><p class=\"said flag\" data-key=\"n1\">No &lt;more&gt; </p>")
+    assert out.contains("part=\"body\" data-key=\"part:body\"><p class=\"said box warn\" data-key=\"n2\">Look <a href=\"/account\">Account</a></p>")
+}
+
+test "a row being added takes the shopper's name and picture" {
+    let row = adding_row("<li class=\"line simple\" data-adding><span class=\"pic\"></span><h3 tabindex=\"-1\" data-title></h3><span data-qty></span></li>", "p1", "A & B", "/a.jpg", 2i64)
+    assert row.contains("data-line=\"p1\"")
+    assert row.contains(">A &amp; B</h3>")
+    assert row.contains("src=\"/a.jpg\"")
+    assert row.contains("<span data-qty>2</span>")
+    assert adding_row("<span class=\"pic\"></span>", "p", "t", "javascript:x", 1i64) == "<span class=\"pic\"></span>"
+}
