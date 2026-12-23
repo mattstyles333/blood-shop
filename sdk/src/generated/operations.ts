@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Cart, CartAdd, CartCreate, CartCreated, CartLinePatch, CartPatch, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, Order, OrderList, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Cart, CartAdd, CartCreate, CartCreated, CartLinePatch, CartPatch, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, Order, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -1710,6 +1710,101 @@ export interface Shop {
       /** `pricing` adds what the browser needs to total the cart itself. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Asks for a quote on the cart. The goods, their answers and files are copied into the quote;
+     * the cart stays the shopper's own. The reply alone carries `quote_token`: send it as
+     * `Quote-Token`. The cart needs an `email`, unless the shopper is signed in.
+     *
+     * `POST /v1/carts/{id}/quote`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `not_offered` (409 Not offered). This is not available here; choose another way.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    request_quote(id: string, body: QuoteRequest, options?: CallOptions): Promise<QuoteCreated>;
+  };
+  quotes: {
+    /**
+     * The quote, at the offered prices once there are any.
+     *
+     * `GET /v1/quotes/{id}`. Any key of the store. Also reads the quote or customer token.
+     * @param id the quote.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    get(id: string, options?: CallOptions): Promise<Quote>;
+    /**
+     * The delivery address, delivery option and PO number of a quote that is still open. Nothing
+     * else of a quote can be changed.
+     *
+     * `PATCH /v1/quotes/{id}`. Any key of the store. Also reads the quote or customer token.
+     * @param id the quote.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    update(id: string, body: QuotePatch, options?: CallOptions): Promise<Quote>;
+    /**
+     * Accepts the offer: places the order at the offered prices. Repeating it answers the same
+     * order.
+     *
+     * `POST /v1/quotes/{id}/accept`. Any key of the store. Also reads the quote or customer token.
+     * @param id the quote.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `not_offered` (409 Not offered). This is not available here; choose another way.
+     * Refuses: `price_changed` (409 Price changed). Show the new amount, then send again with it.
+     * Refuses: `order_limit` (409 Over your order limit). Pay now instead, or ask a company admin.
+     * Refuses: `credit_limit` (409 Over the credit limit). Pay now instead, or pay what the company owes first.
+     */
+    accept(id: string, body: QuoteAcceptance, options?: CallOptions): Promise<OrderReply>;
+    /**
+     * Declines the quote.
+     *
+     * `POST /v1/quotes/{id}/decline`. Any key of the store. Also reads the quote or customer token.
+     * @param id the quote.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    decline(id: string, options?: CallOptions): Promise<Quote>;
+    /**
+     * The store's quotes, newest first.
+     *
+     * `GET /v1/admin/quotes`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    list(query?: {
+      /** `requested`, `offered`, `accepted`, `declined` or `expired`. */
+      status?: string;
+      /** 1 to 100, 20 when left out. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<QuoteSummaryList>;
+    /**
+     * Offers prices, and mails the shopper. A line left out is offered at its price of now.
+     * Offering again replaces the offer.
+     *
+     * `POST /v1/admin/quotes/{id}/offer`. Needs the secret key.
+     * @param id the quote.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    offer(id: string, body: QuoteOffer, options?: CallOptions): Promise<Quote>;
   };
   messages: {
     /**
@@ -1949,6 +2044,15 @@ export const operations: Record<string, Record<string, Operation>> = {
     add_lines: {"method":"POST","path":"/v1/carts/{id}/lines","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     update_line: {"method":"PATCH","path":"/v1/carts/{id}/lines/{line_id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     remove_line: {"method":"DELETE","path":"/v1/carts/{id}/lines/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    request_quote: {"method":"POST","path":"/v1/carts/{id}/quote","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+  },
+  quotes: {
+    get: {"method":"GET","path":"/v1/quotes/{id}","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
+    update: {"method":"PATCH","path":"/v1/quotes/{id}","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
+    accept: {"method":"POST","path":"/v1/quotes/{id}/accept","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]],"idempotent":true},
+    decline: {"method":"POST","path":"/v1/quotes/{id}/decline","tokens":["quote","customer"],"needs":[["quote"],["customer"]],"idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/quotes","query":true},
+    offer: {"method":"POST","path":"/v1/admin/quotes/{id}/offer","body":"json","idempotent":true},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},

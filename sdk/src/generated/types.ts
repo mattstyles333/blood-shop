@@ -5493,6 +5493,144 @@ export interface OrderList {
   page: PageInfo;
 }
 
+export interface QuoteRequest {
+  /** The shopper's words to the shop. */
+  note?: string | null;
+  /** The version the cart was read at. */
+  version?: number | null;
+}
+
+/** Where a quote is (contract section 4). */
+export type QuoteState = "requested" | "offered" | "accepted" | "declined" | "expired";
+
+/** The quote view (contract section 19). It has no discounts. */
+export interface Quote {
+  id: string;
+  number: string;
+  status: QuoteState;
+  /** RFC 3339 with the shop's offset. */
+  created_at: string;
+  expires_at: string | null;
+  ended_at: string | null;
+  email: string;
+  company: CompanyRef | null;
+  po_number: string | null;
+  market: string;
+  currency: string;
+  locale: string;
+  /** With the offered price, and `was` when it was priced before. */
+  lines: Line[];
+  totals: Totals;
+  tax_included: boolean;
+  /**
+   * The market shows amounts only to someone signed in or approved and this caller is not:
+   * every amount is null. When false, a null amount is on request or not known yet.
+   */
+  prices_hidden: boolean;
+  taxes: Tax[];
+  tax_estimated: boolean;
+  tax_exempt: boolean;
+  total_is_partial: boolean;
+  duties_unpaid: boolean;
+  credit: OrderCredit | null;
+  shipping_address: Address | null;
+  shipping_options: ShippingOption[];
+  /** Code of the chosen one. */
+  shipping_option: string | null;
+  note: string | null;
+  /** From staff. */
+  message: string | null;
+  blockers: Next[];
+  ready: boolean;
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
+  order_id: string | null;
+}
+
+/** The reply of `carts.request_quote`. */
+export interface QuoteCreated {
+  quote: Quote;
+  /** Send it as `Quote-Token`; it alone opens the quote to a guest. */
+  quote_token: string;
+}
+
+/** Every field left out stays as it is. */
+export interface QuotePatch {
+  shipping_address?: AddressInput | null;
+  /** A `shipping_options[].code`. */
+  shipping_option?: string | null;
+  /** Empty text clears it. */
+  po_number?: string | null;
+}
+
+export interface QuoteAcceptance {
+  /** Left out: the first online method offered. */
+  payment_method?: PaymentCode | null;
+  /** The total the shopper's button showed, in minor units. */
+  expected_total: number;
+  use_credit?: boolean | null;
+  /** What the button showed as left to pay; needed with `use_credit`. */
+  expected_due?: number | null;
+  /** For the `test` provider: `paid`, `redirect`, `declined` or `timeout`. */
+  test_outcome?: string | null;
+}
+
+/** The reply of `carts.checkout` and `quotes.accept` (contract section 7). */
+export interface OrderReply {
+  order: Order;
+  order_token: string;
+  /** Null when nothing is paid now. */
+  payment: Payment | null;
+}
+
+/** A quote in the staff list. */
+export interface QuoteSummary {
+  /** @example "quo_06c3w8kqjz0000000000000000" */
+  id: string;
+  number: number;
+  /**
+   * `requested`, `offered`, `accepted`, `declined` or `expired`.
+   * @example "requested"
+   */
+  status: string;
+  /** @example "buyer@example.com" */
+  email: string;
+  company_id: string | null;
+  company_name: string | null;
+  /** @example "GBP" */
+  currency: string;
+  /** Goods as offered, in minor units; null until offered. */
+  offered_total: number | null;
+  /**
+   * UTC.
+   * @example "2026-01-31T09:00:00"
+   */
+  created_at: string;
+}
+
+export interface QuoteSummaryList {
+  data: QuoteSummary[];
+  page: PageInfo;
+}
+
+export interface OfferLine {
+  /** A `lines[].id` of the quote. */
+  id: string;
+  /** One unit, minor units, as the market states prices (with tax or without). */
+  unit_amount: number;
+  /** A charge once per line, minor units. */
+  line_charge_amount?: number;
+  note?: string | null;
+}
+
+export interface QuoteOffer {
+  lines?: OfferLine[];
+  /** What staff write to the shopper. */
+  message?: string | null;
+  /** How long the offer stands: 1 to 365 days. */
+  valid_days?: number;
+}
+
 /** One message of the outbox. */
 export interface MessageView {
   /** @example "msg_2f9c1a" */

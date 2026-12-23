@@ -1,0 +1,108 @@
+/// Quotes (contract sections 7 and 19): a shopper asks for a price, staff offer one, the shopper
+/// or an approver of the company accepts it.
+namespace quote
+
+/// Quotes.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Quotes")
+pub service QuoteApi {
+    /// Asks for a quote on the cart. The goods, their answers and files are copied into the quote;
+    /// the cart stays the shopper's own. The reply alone carries `quote_token`: send it as
+    /// `Quote-Token`. The cart needs an `email`, unless the shopper is signed in.
+    /// - `id`: the cart.
+    /// Refuses: not_found, sign_in_required, forbidden, not_offered, conflict, cart_completed, version, invalid_input.
+    @http.post(path: "/carts/{id}/quote")
+    fn carts_request_quote(id: str, input: QuoteRequest) -> cart.types.QuoteCreated fails { http.Answered }
+
+    /// The quote, at the offered prices once there are any.
+    /// - `id`: the quote.
+    /// Refuses: not_found, sign_in_required.
+    @http.get(path: "/quotes/{id}")
+    fn quotes_get(id: str) -> cart.types.Quote fails { http.Answered }
+
+    /// The delivery address, delivery option and PO number of a quote that is still open. Nothing
+    /// else of a quote can be changed.
+    /// - `id`: the quote.
+    /// Refuses: not_found, sign_in_required, forbidden, invalid_input, conflict.
+    @http.patch(path: "/quotes/{id}")
+    fn quotes_update(id: str, input: QuotePatch) -> cart.types.Quote fails { http.Answered }
+
+    /// Accepts the offer: places the order at the offered prices. Repeating it answers the same
+    /// order.
+    /// - `id`: the quote.
+    /// Refuses: not_found, sign_in_required, forbidden, conflict, not_offered, price_changed, order_limit, credit_limit.
+    @http.post(path: "/quotes/{id}/accept")
+    fn quotes_accept(id: str, input: QuoteAcceptance) -> cart.types.OrderReply fails { http.Answered }
+
+    /// Declines the quote.
+    /// - `id`: the quote.
+    /// Refuses: not_found, sign_in_required, forbidden, conflict.
+    @http.post(path: "/quotes/{id}/decline")
+    fn quotes_decline(id: str) -> cart.types.Quote fails { http.Answered }
+
+    /// The store's quotes, newest first.
+    /// - `status`: `requested`, `offered`, `accepted`, `declined` or `expired`.
+    /// - `limit`: 1 to 100, 20 when left out.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: forbidden, bad_request.
+    @http.get(path: "/admin/quotes")
+    fn quotes_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<QuoteSummary> fails { http.Answered }
+
+    /// Offers prices, and mails the shopper. A line left out is offered at its price of now.
+    /// Offering again replaces the offer.
+    /// - `id`: the quote.
+    /// Refuses: forbidden, not_found, conflict, invalid_input.
+    @http.post(path: "/admin/quotes/{id}/offer")
+    fn quotes_offer(id: str, input: QuoteOffer) -> cart.types.Quote fails { http.Answered }
+}
+
+@derive(std.Json, kit.Shape)
+pub struct QuoteRequest {
+    /// The shopper's words to the shop.
+    pub note: Option<str> = .None,
+    /// The version the cart was read at.
+    pub version: Option<i64> = .None,
+}
+
+/// Every field left out stays as it is.
+@derive(std.Json, kit.Shape)
+pub struct QuotePatch {
+    pub shipping_address: Option<cart.types.Address> = .None,
+    /// A `shipping_options[].code`.
+    pub shipping_option: Option<str> = .None,
+    /// Empty text clears it.
+    pub po_number: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct QuoteAcceptance {
+    /// Left out: the first online method offered.
+    pub payment_method: Option<cart.types.PaymentCode> = .None,
+    /// The total the shopper's button showed, in minor units.
+    pub expected_total: i64,
+    pub use_credit: Option<bool> = .None,
+    /// What the button showed as left to pay; needed with `use_credit`.
+    pub expected_due: Option<i64> = .None,
+    /// For the `test` provider: `paid`, `redirect`, `declined` or `timeout`.
+    pub test_outcome: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct OfferLine {
+    /// A `lines[].id` of the quote.
+    pub id: str,
+    /// One unit, minor units, as the market states prices (with tax or without).
+    pub unit_amount: i64,
+    /// A charge once per line, minor units.
+    pub line_charge_amount: i64 = 0,
+    pub note: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct QuoteOffer {
+    pub lines: Vec<OfferLine> = [],
+    /// What staff write to the shopper.
+    pub message: Option<str> = .None,
+    /// How long the offer stands: 1 to 365 days.
+    pub valid_days: i64 = 30,
+}

@@ -70,6 +70,49 @@ priv struct CreditRow {
     balance: i64,
 }
 
+@derive(sql.Row)
+priv struct OfferRow {
+    number: i64,
+    currency: str,
+    total: i64,
+    tax_included: bool,
+    expires: str,
+}
+
+@derive(sql.Row)
+priv struct OfferLineRow {
+    title: str,
+    quantity: i64,
+    total: i64,
+}
+
+/// An offer that still stands, at its offered amounts.
+priv fn quote_offered(store: str, subject: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select q.number, c.currency, q.offered_total as total, m.tax_inclusive as tax_included,
+            to_char(q.expires_at at time zone coalesce(s.settings->>'timezone', 'UTC'), 'YYYY-MM-DD') as expires
+        from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id
+        join market m on m.store_id = c.store_id and m.id = c.market_id
+        join store s on s.id = q.store_id
+        where q.store_id = $store and q.id = $subject and q.status = 'offered' and q.expires_at > now()".query_opt<OfferRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select coalesce(p.title, l.custom->>'title', '') as title, l.quantity::bigint as quantity,
+            (o.unit_amount * l.quantity + coalesce(o.line_charge_amount, 0))::bigint as total
+        from quote_line o join cart_line l on l.store_id = o.store_id and l.id = o.cart_line_id
+        left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        left join product p on p.store_id = v.store_id and p.id = v.product_id
+        where o.store_id = $store and o.quote_id = $subject order by l.position, l.id".query_as<OfferLineRow>()?
+    let items: Vec<Item> = []
+    for l in rows { items.push(Item { title: l.title.clone(), details: [], quantity: l.quantity, total: l.total }) }
+    Loaded.Ready(Facts.QuoteOffered {
+        number: "${r.number}",
+        page: "/quotes/$subject",
+        currency: r.currency.clone(),
+        items,
+        sums: Sums { subtotal: .Some(r.total), total: r.total, tax_included: r.tax_included },
+        expires_at: .Some(r.expires.clone()),
+    }, address.clone())
+}
+
 /// Who a mail of `kind` about `subject`, queued for `to`, may go to as things are now; `.None`
 /// when nobody. No catch-all: a new kind has to answer this.
 ///
@@ -151,6 +194,7 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>) -> Loade
             }
         },
         // Nothing reads these yet. Whatever does gets its address from `recipient` above.
-        Kind.OrderPlaced | Kind.OrderPaid | Kind.AnswerNeeded | Kind.Shipped | Kind.Refunded | Kind.QuoteOffered => Loaded.Unknown,
+        Kind.OrderPlaced | Kind.OrderPaid | Kind.AnswerNeeded | Kind.Shipped | Kind.Refunded => Loaded.Unknown,
+        Kind.QuoteOffered => quote_offered(store, subject, address)?,
     }
 }
