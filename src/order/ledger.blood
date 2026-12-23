@@ -111,6 +111,10 @@ priv fn tell_money(store: str, order: str) needs { sql.Db } fails { sql.Error } 
     let news = sql"with news as (
             select 'refunded' as kind, m.refund_id as subject from money_entry m
                 where m.store_id = $store and m.order_id = $order and m.kind = 'refund' and m.created_at = now()
+                    -- Store credit let go by an order never placed is no refund to tell of.
+                    and (exists (select 1 from orders where store_id = $store and id = $order and placed_at is not null)
+                        or not exists (select 1 from payment p where p.store_id = $store and p.id = m.payment_id
+                            and p.provider = 'store_credit'))
             union all
             select 'order_paid', $order where exists (select 1 from money_entry m
                     where m.store_id = $store and m.order_id = $order and m.kind = 'payment' and m.created_at = now())
