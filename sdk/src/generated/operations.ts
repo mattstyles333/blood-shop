@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminReview, AdminReviewList, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, ContentPage, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, MemberChange, Menu, MenuInput, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, Redirect, RedirectInput, RedirectList, RedirectTarget, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminReview, AdminReviewList, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, ContentPage, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, MemberChange, Menu, MenuInput, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Redirect, RedirectInput, RedirectList, RedirectTarget, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -107,6 +107,57 @@ export interface Shop {
      * `PUT /v1/admin/settings`. Needs the secret key.
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
+  };
+  price: {
+    /**
+     * The store's price lists, by code, without their rows.
+     *
+     * `GET /v1/admin/price_lists`. Needs the secret key.
+     */
+    lists_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<PriceListSummaryList>;
+    /**
+     * Products whose `from` price could not be worked out, by product ID. None of theirs is listed
+     * until it works; each is tried again ten minutes after it failed, and at once when a price of
+     * its changes.
+     *
+     * `GET /v1/admin/price_problems`. Needs the secret key.
+     */
+    problems_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<PriceProblemList>;
+    /**
+     * One price list with its companies and every row.
+     *
+     * `GET /v1/admin/price_lists/{code}`. Needs the secret key.
+     * @param code the list's code.
+     */
+    lists_get(code: string, options?: CallOptions): Promise<PriceListDetail>;
+    /**
+     * Creates or replaces a price list: the companies and rows in the body are all it has after.
+     * Idempotent; the same body twice changes nothing.
+     * A row naming an unknown SKU, configurator or company, or two rows for one SKU, currency and
+     * quantity, is refused with its path.
+     *
+     * `PUT /v1/admin/price_lists/{code}`. Needs the secret key.
+     * @param code the list's code.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    lists_put(code: string, body: PriceListInput, options?: CallOptions): Promise<PriceListDetail>;
+    /**
+     * Removes a price list and its rows.
+     *
+     * `DELETE /v1/admin/price_lists/{code}`. Needs the secret key.
+     * @param code the list's code.
+     */
+    lists_delete(code: string, options?: CallOptions): Promise<void>;
   };
   files: {
     /**
@@ -1021,6 +1072,13 @@ export const operations: Record<string, Record<string, Operation>> = {
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+  },
+  price: {
+    lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
+    problems_list: {"method":"GET","path":"/v1/admin/price_problems","query":true},
+    lists_get: {"method":"GET","path":"/v1/admin/price_lists/{code}"},
+    lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
+    lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},
   },
   files: {
     create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
