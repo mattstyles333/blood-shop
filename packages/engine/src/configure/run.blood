@@ -82,6 +82,34 @@ priv fn refused(faults: Vec<engine.ProblemField>) -> engine.Configuration {
     }
 }
 
+/// A sentence about one eye's prescription says which (contract section 21).
+pub fn of_eye(left: bool, message: str) -> str {
+    let eye: str = if left { "Left eye: " } else { "Right eye: " }
+    let bytes: [u8] = message
+    // "A CYL" goes on in small letters; "SPH" keeps its capitals.
+    if bytes.len > 1u64 && bytes[0u64] >= 'A' && bytes[0u64] <= 'Z' && (bytes[1u64] < 'A' || bytes[1u64] > 'Z') {
+        let first: str = std.text.ascii_lower_str(message[0u64..1u64].clone())
+        let rest: str = message[1u64..message.len()].clone()
+        return "$eye$first$rest"
+    }
+    "$eye$message"
+}
+
+priv fn name_eye(doc: Doc, mut problem: engine.Next) {
+    let .Some(at) = problem.field else { return }
+    if problem.message.starts_with("Right eye: ") || problem.message.starts_with("Left eye: ") { return }
+    for step in doc.steps {
+        if !step.optical { continue }
+        for field in step.fields {
+            let .Some(side) = field.side else { continue }
+            if at == "answers.${step.id}.${field.id}" {
+                problem.message = of_eye(side == .Left, problem.message)
+                return
+            }
+        }
+    }
+}
+
 /// Checks one set of answers and prices them. A price table whose key steps are all answered adds a
 /// line or makes the status `unavailable`, `needs_confirmation`, `on_request` or `sign_in`; limits
 /// that [[check_limits]] faults make it `unavailable` with an `invalid_limits` problem for each.
@@ -190,6 +218,7 @@ pub fn configure(
     let problems: Vec<engine.Next> = []
     for p in checked.problems { problems.push(p.clone()) }
     for p in s.problems { problems.push(p.clone()) }
+    for p in mut problems { name_eye(doc, mut p) }
     let (unit, line_charge, line_total) = match known {
         .Some(all) => (
             Option.Some(engine.Money.new(all.0, facts.currency)),
