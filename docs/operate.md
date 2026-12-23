@@ -178,6 +178,13 @@ docker compose -f deploy/compose.yaml down -v
 rm keys.env root.crt
 ```
 
+## Admin console
+
+The server serves a small console at `/admin`: orders, quotes, companies, a list and a form for every
+other admin resource, and the checkup. Sign in with a secret key (`sk_…`); it stays in that browser tab
+and every call is the public `/v1/admin` API. The image builds it from `admin/`. For a local build run
+`tools/admin.sh` before `blood build`, and do not commit what it writes into `src/built/admin_file.blood`.
+
 ## Stores and keys
 
 In `deploy/`; `app` below stands for `docker compose run --rm --no-deps app`.
