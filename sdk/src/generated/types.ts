@@ -3629,11 +3629,11 @@ export interface ResolvedPriceWhen {
   price: ResolvedPrice | null;
 }
 
-/** How long something takes to be ready, as a range. */
+/** How long something takes to be ready, as a range of the shop's working days. */
 export interface LeadRange {
-  /** Fewest days. */
+  /** Fewest working days. */
   min: number;
-  /** Most days, never less than `min`. */
+  /** Most working days, never less than `min`. */
   max: number;
 }
 
