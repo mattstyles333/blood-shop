@@ -1,0 +1,153 @@
+/// A browser that totals `pricing` gets the server's sums, on random carts.
+namespace cart
+
+priv struct Dice {
+    seed: u64,
+}
+
+priv fn Dice.roll(mut d: Dice, most: u64) -> u64 {
+    d.seed = (d.seed % 2147483647u64) * 48271u64 % 2147483647u64
+    d.seed % most
+}
+
+priv fn Dice.amount(mut d: Dice, most: u64) -> i64 { d.roll(most).to_i64() }
+
+priv fn random_facts(mut d: Dice) -> engine.CartFacts {
+    let lines: Vec<engine.CartItem> = []
+    let count = d.roll(6u64)
+    for i in 0u64..count {
+        lines.push(engine.CartItem {
+            id: "l$i",
+            groups: ["g${d.roll(3u64)}"],
+            tax_class: if d.roll(4u64) == 0u64 { "reduced" } else { "standard" },
+            unit_amount: if d.roll(10u64) == 0u64 { .None } else { .Some(d.amount(50000u64)) },
+            line_charge: if d.roll(3u64) == 0u64 { .Some(d.amount(2000u64)) } else { .Some(0) },
+            quantity: d.amount(5u64) + 1,
+            weight_g: d.amount(900u64),
+            ships: d.roll(5u64) != 0u64,
+        })
+    }
+    let discounts: Vec<engine.Discount> = []
+    let codes: Vec<str> = []
+    for i in 0u64..d.roll(4u64) {
+        let kind = match d.roll(4u64) {
+            0u64 => engine.DiscountKind.Percent,
+            1u64 => engine.DiscountKind.Amount,
+            2u64 => engine.DiscountKind.FreeShipping,
+            _ => engine.DiscountKind.QuantityFree,
+        }
+        let code: Option<str> = if d.roll(3u64) == 0u64 { .None } else { .Some("c$i") }
+        if code is .Some(c) { codes.push(c.clone()) }
+        discounts.push(engine.Discount {
+            id: "d$i",
+            code,
+            title: "D$i",
+            kind,
+            value: if kind is engine.DiscountKind.Percent { d.amount(5000u64) + 1 } else { d.amount(3000u64) + 1 },
+            currency: .Some("GBP"),
+            applies_to: if d.roll(3u64) == 0u64 { ["g${d.roll(3u64)}"] } else { [] },
+            min_subtotal: if d.roll(4u64) == 0u64 { .Some(d.amount(20000u64)) } else { .None },
+            min_quantity: if kind is engine.DiscountKind.QuantityFree { .Some(d.amount(3u64) + 2) } else { .None },
+            starts_at: .None,
+            ends_at: if d.roll(8u64) == 0u64 { .Some(10) } else { .None },
+            usage_limit: if d.roll(5u64) == 0u64 { .Some(2) } else { .None },
+            per_customer_limit: if d.roll(5u64) == 0u64 { .Some(1) } else { .None },
+            used: d.amount(3u64),
+            used_by_customer: d.amount(2u64),
+            combines: d.roll(2u64) == 0u64,
+            active: d.roll(6u64) != 0u64,
+        })
+    }
+    let destination: Option<engine.Destination> = if d.roll(3u64) == 0u64 {
+        .None
+    } else {
+        .Some(engine.Destination { country: "GB", r#region: .None, postcode: .Some("AB1 2CD") })
+    }
+    let rates: Vec<engine.DeliveryRate> = []
+    for i in 0u64..d.roll(4u64) {
+        rates.push(engine.DeliveryRate {
+            code: "r$i",
+            currency: if d.roll(5u64) == 0u64 { "EUR" } else { "GBP" },
+            amount: if d.roll(5u64) == 0u64 { .None } else { .Some(d.amount(1500u64)) },
+            free_from: if d.roll(3u64) == 0u64 { .Some(d.amount(30000u64)) } else { .None },
+            min_weight_g: .None,
+            max_weight_g: if d.roll(4u64) == 0u64 { .Some(d.amount(3000u64)) } else { .None },
+        })
+    }
+    engine.CartFacts {
+        currency: "GBP",
+        tax_inclusive: d.roll(2u64) == 0u64,
+        tax_exempt: d.roll(10u64) == 0u64,
+        hidden: false,
+        country: "GB",
+        destination,
+        tax_rules: [
+            engine.TaxRule { country: "GB", r#region: .None, tax_class: "standard", rate_ppm: 200000 },
+            engine.TaxRule { country: "GB", r#region: .None, tax_class: "reduced", rate_ppm: 50000 },
+        ],
+        delivery_tax_class: "standard",
+        lines,
+        discounts,
+        codes,
+        now: 1000,
+        zones: [engine.DeliveryZone { name: "uk", countries: ["GB"], postcode_include: [], postcode_exclude: [], position: 0, rates }],
+        selected_rate: if d.roll(2u64) == 0u64 { .Some("r${d.roll(4u64)}") } else { .None },
+    }
+}
+
+priv fn said(facts: engine.CartFacts) -> str {
+    try {
+        let t = engine.total_cart(facts)?
+        let parts: Vec<str> = [
+            "${t.subtotal} ${t.discount} ${t.shipping} ${t.shipping_tax} ${t.tax} ${t.total} ${t.total_is_partial} ${t.not_deliverable}",
+        ]
+        for l in t.lines { parts.push("${l.id} ${l.total ?? -1} ${l.tax ?? -1} ${l.discount ?? -1}") }
+        for o in t.delivery_options { parts.push("${o.code} ${o.amount ?? -1} ${o.selected}") }
+        for d in t.discounts { parts.push("${d.title} ${d.amount}") }
+        std.text.join(parts, ";")
+    } catch {
+        _ => "refused",
+    }
+}
+
+priv fn over_the_wire(facts: engine.CartFacts) -> Option<engine.CartFacts> {
+    let serving: Option<str> = if facts.destination is .Some(_) { .Some("uk") } else { .None }
+    let pricing = pricing_of(facts.clone(), Map.new(), serving)
+    let sent: str = std.json.encode(pricing)
+    let got: cart.types.Pricing = try { std.json.decode<cart.types.Pricing>(sent)? } catch { _ => return .None }
+    let read = cart.types.Cart {
+        id: "c", status: cart.types.CartStatus.Open, version: 1, market: "uk", currency: facts.currency.clone(), locale: "en",
+        storefront: "main", marketing_consent: false, totals: cart.types.Totals {}, tax_included: facts.tax_inclusive,
+        prices_hidden: facts.hidden, tax_estimated: false, tax_exempt: facts.tax_exempt, total_is_partial: false,
+        needs_confirmation: false, duties_unpaid: false, use_credit: false, ready: false, expires_at: "", pricing: .Some(got),
+    }
+    cart.preview.engine_facts(read)
+}
+
+test "ten thousand random carts total the same from pricing" {
+    let dice = Dice { seed: 20261223u64 }
+    let priced = 0u64
+    for n in 0u64..10000u64 {
+        let facts = random_facts(mut dice)
+        let here = said(facts.clone())
+        match over_the_wire(facts) {
+            .Some(there) => {
+                assert here == said(there)
+            },
+            .None => assert n == 10000u64,
+        }
+        if here != "refused" { priced += 1u64 }
+    }
+    assert priced > 9000u64
+}
+
+test "hidden prices say no amount and no discount" {
+    let dice = Dice { seed: 7u64 }
+    for _ in 0u64..200u64 {
+        let facts = random_facts(mut dice)
+        facts.hidden = true
+        let p = pricing_of(facts, Map.new(), .Some("uk"))
+        assert p.discounts.len() == 0u64 && p.delivery_rates.len() == 0u64
+        for l in p.lines { assert l.unit_amount.is_none() && l.line_charge.is_none() }
+    }
+}

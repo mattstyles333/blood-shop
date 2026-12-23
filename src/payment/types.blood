@@ -1,0 +1,242 @@
+/// Talking to a payment provider: the words everything else uses, never a provider's own.
+namespace payment
+
+/// The longest any one call to a provider may take. Every adapter enforces it.
+pub const DEADLINE_MS: u64 = 10000u64
+/// How long one caller holds a row (contract section 7): look up, send and read back.
+pub const LEASE_S: i64 = 60i64
+/// A refund that was sent is sent again only after a lookup this long after it is still empty.
+pub const REFUND_RESEND_S: i64 = 600i64
+/// How long readings must go on saying that the provider took back a capture that was never
+/// written, and how many there must be, before the payment ends `failed`.
+pub const GONE_AFTER_S: i64 = 3600i64
+pub const GONE_READS: i64 = 3i64
+/// A refund refused when sent again is `failed` only this long after its first send.
+pub const REFUSED_WAIT_S: i64 = 86400i64
+/// The least time between two reads of one payment by `Look`.
+pub const LOOK_GAP_S: i64 = 3i64
+
+/// What a provider says about one payment.
+@derive(Eq)
+pub enum Said {
+    /// It exists and nothing has happened yet.
+    Waits,
+    /// The shopper must do something: a page or a widget.
+    NeedsAction,
+    /// Money is held, not yet taken.
+    Authorised,
+    /// Money was taken, in the currency the provider names. Capture is automatic and in full, so
+    /// what is named here is the payment's money and is written as soon as it is heard.
+    Captured { amount: i64, currency: str },
+    /// This order can never take money again. A refused card on an order that can still be paid
+    /// is `NeedsAction` with `last_error`, not this. The same holds for `Closed` and `Expired`.
+    Declined { error: cart.types.PaymentError },
+    /// Ended without money: closed by us or by them.
+    Closed,
+    Expired,
+    /// The provider answered something this server does not understand.
+    Unknown,
+}
+
+/// One payment as the provider holds it.
+pub struct Found {
+    /// The provider's own ID.
+    pub ref: str,
+    pub said: Said,
+    /// What the shopper used, when the provider says.
+    pub method: Option<cart.types.PaymentCode> = .None,
+    /// What the browser must do, when it must.
+    pub action: Option<cart.types.PaymentAction> = .None,
+    /// Why the last attempt on an order that is still open was refused.
+    pub last_error: Option<cart.types.PaymentError> = .None,
+}
+
+/// What a provider says about one refund.
+@derive(Copy, Eq)
+pub enum RefundSaid {
+    Pending,
+    Done,
+    Failed,
+    Unknown,
+}
+
+/// One refund as the provider holds it.
+pub struct RefundFound {
+    pub ref: str,
+    pub said: RefundSaid,
+    pub amount: i64,
+}
+
+/// What `test_outcome` asks of the `test` provider. It counts only with a `payment_method`.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum TestOutcome {
+    Paid,
+    Redirect,
+    Declined,
+    Timeout,
+}
+
+/// What a provider can do, so no caller has to know which one it is.
+pub struct Capabilities {
+    /// A close that answered is final: the provider order can never be paid after it.
+    pub closes_for_certain: bool,
+    /// The same key twice acts once. Never the only guard.
+    pub honours_key: bool,
+    /// How long after a create it may still be missing from a lookup.
+    pub lookup_lag_s: i64,
+    pub page: bool,
+    pub widget: bool,
+    pub wallets: Vec<cart.types.PaymentCode>,
+    pub part_refunds: bool,
+}
+
+/// What a new provider order needs. `payment_id` is our key and our reference there.
+pub struct CreateAsk {
+    pub store_id: str,
+    pub payment_id: str,
+    pub amount: i64,
+    pub currency: str,
+    pub method: Option<cart.types.PaymentCode> = .None,
+    pub test_outcome: Option<TestOutcome> = .None,
+    /// Where the provider's page sends the shopper back. The caller has checked it.
+    pub return_url: Option<str> = .None,
+    /// The order's `payment_due_at` (RFC 3339, UTC): the provider's order ends then, where it can.
+    pub due_at: Option<str> = .None,
+}
+
+/// What a refund needs. `refund_id` is our key and our reference there.
+pub struct RefundAsk {
+    pub store_id: str,
+    pub refund_id: str,
+    pub payment_ref: str,
+    pub amount: i64,
+    pub currency: str,
+}
+
+/// A call that gave no answer. `refused` is true only for a business refusal the provider lists,
+/// in its own format (see `refusal`): it then did nothing. Anything else may or may not have acted.
+pub struct ProviderError {
+    pub refused: bool,
+    /// The HTTP status, 0 when there was none. Logged.
+    pub status: u16 = 0u16,
+}
+
+/// What a caller wants done with a payment.
+@derive(Copy, Eq)
+pub enum Want {
+    /// Look for the provider's order and make it when there is none.
+    Create,
+    /// Only look. Takes no claim, so it never makes another caller busy, and asks the provider at
+    /// most every `LOOK_GAP_S` for one payment unless `Go.force`.
+    Look,
+    /// Close it so that it can take no money; a paid one is never closed.
+    Close,
+}
+
+/// What a caller wants done with a refund.
+@derive(Copy, Eq)
+pub enum RefundWant {
+    /// Look for it and send it when the provider has none.
+    Send,
+    Look,
+}
+
+/// The call the runner makes for a row of `due`, with all it needs.
+pub enum DueCall {
+    Payment(Want, Go),
+    Refund(RefundWant, Go),
+}
+
+/// One row that needs a call (see `due`).
+pub struct Due {
+    pub store_id: str,
+    pub order_id: str,
+    pub call: DueCall,
+}
+
+/// Which row to work on, and what only the request knows.
+pub struct Go {
+    /// The payment's ID, or the refund's.
+    pub id: str,
+    pub method: Option<cart.types.PaymentCode> = .None,
+    pub test_outcome: Option<TestOutcome> = .None,
+    pub return_url: Option<str> = .None,
+    /// For `Look`: ask the provider even if it was asked a moment ago (a webhook, the runner).
+    pub force: bool = false,
+}
+
+/// What the step before the call answers.
+pub enum Step<T> {
+    Call(Go),
+    /// Nothing is to be asked of the provider; the step's writes are kept.
+    Stop(T),
+}
+
+/// What became of a call.
+pub enum Outcome<T> {
+    Done(T),
+    /// Another caller holds the row; nothing was written and nobody was called.
+    Busy,
+    /// The call outlived its claim and wrote nothing. Whoever holds the row now, or the runner,
+    /// reads the provider again.
+    Lost,
+    /// Money was taken and could not be written: the payment is marked and the runner tries
+    /// again. Answer the shopper `poll`, never an error.
+    Unrecorded,
+}
+
+/// Money one order at the provider took.
+pub struct Capture {
+    /// The provider's ID of that order.
+    pub ref: str,
+    pub amount: i64,
+    pub currency: str,
+}
+
+/// What was heard about a payment. `said` is `Unknown` whenever the answer is not certain.
+pub struct Report {
+    pub payment_id: str,
+    /// Empty when the provider has no order we know of.
+    pub ref: str = "",
+    pub said: Said,
+    pub method: Option<cart.types.PaymentCode> = .None,
+    pub action: Option<cart.types.PaymentAction> = .None,
+    pub last_error: Option<cart.types.PaymentError> = .None,
+    /// Money taken in other orders of this payment at the provider, each not yet on a payment row.
+    /// `after` writes a payment row of its own for every one (`paid`, late, `hold =
+    /// late_payment`), whatever `said` is. `decide` does not see them.
+    pub others: Vec<Capture> = [],
+}
+
+/// What was heard about a refund.
+pub struct RefundReport {
+    pub refund_id: str,
+    pub payment_id: str,
+    pub ref: str = "",
+    pub said: RefundSaid,
+    /// What the provider holds as done for this refund, all its refunds under our ID added up,
+    /// and how many it holds that have not failed. More than one is logged and marked.
+    pub paid_out: i64 = 0i64,
+    pub sent: u64 = 0u64,
+}
+
+/// What `after` of `with_payment` is given: what was heard and what it means, decided under the
+/// locks. `Declined` and `Closed` are already written; every other decision is a ledger flow of
+/// `docs/data-model.md`, to be run in the same transaction.
+pub struct Verdict {
+    pub report: Report,
+    pub decision: Decision,
+    /// Another payment of this order that must be closed now: the order no longer waits for it.
+    /// It may be the payment of the report itself. A call of `Want.Close` already tried.
+    pub close: Option<str> = .None,
+    /// Another payment of this order holds money that is not written yet: the order gets no other
+    /// payment, is not cancelled, not reopened and does not expire.
+    pub unrecorded: bool = false,
+}
+
+/// The same for a refund.
+pub struct RefundVerdict {
+    pub report: RefundReport,
+    pub decision: RefundDecision,
+}

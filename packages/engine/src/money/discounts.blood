@@ -111,6 +111,12 @@ pub struct RefusedDiscount {
     pub title: Option<str>,
     /// Why.
     pub reason: DiscountRefusal,
+    /// With `BelowMinimum`, the money still needed in the lines the discount covers.
+    pub missing: Option<i64> = .None,
+    /// With `NotCombinable`, the id of the discount used instead.
+    pub kept: Option<str> = .None,
+    /// And by how much more that one lowers the total.
+    pub more: Option<i64> = .None,
 }
 
 /// What the discount rules need to know about one line whose price is known.
@@ -132,6 +138,22 @@ priv fn covers(d: Discount, item: Goods) -> bool {
     false
 }
 
+/// The value of the goods `d` covers.
+priv fn covered_value(d: Discount, goods: [Goods]) -> i64 fails { std.Overflow } {
+    let value: i64 = 0
+    for item in goods {
+        if covers(d, item) { value = value.checked_add(item.amount)? }
+    }
+    value
+}
+
+/// The money still needed to reach `min_subtotal`, in the goods `d` covers.
+priv fn shortfall(d: Discount, goods: [Goods]) -> Option<i64> fails { std.Overflow } {
+    let .Some(least) = d.min_subtotal else { return .None }
+    let value = covered_value(d, goods)?
+    if value < least { .Some(least.checked_sub(value)?) } else { .None }
+}
+
 /// Why `d` cannot apply to this cart at all, or `None` when it can.
 priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<DiscountRefusal> fails { std.Overflow, BadMoneyInput } {
     // A discount that is off or out of date is never validated, so it cannot fail a cart.
@@ -148,14 +170,13 @@ priv fn refusal(d: Discount, goods: [Goods], currency: str, now: i64) -> Option<
         .None => { if d.kind is .Amount || d.min_subtotal.is_some() { return .Some(.WrongCurrency) } },
     }
     let lines: u64 = 0
-    let value: i64 = 0
     let units: i64 = 0
     for item in goods {
         if !covers(d, item) { continue }
         lines += 1
-        value = value.checked_add(item.amount)?
         units = units.checked_add(item.quantity)?
     }
+    let value: i64 = covered_value(d, goods)?
     if lines == 0 { return .Some(.NoMatchingLines) }
     if d.min_subtotal is .Some(least) && value < least { return .Some(.BelowMinimum) }
     if d.min_quantity is .Some(least) && units < least { return .Some(.BelowMinimum) }

@@ -137,6 +137,11 @@ pub service Ctx {
     fn reset()
     /// Clears the busy mark only: `kit.tx` keeps what an earlier transaction made.
     fn clear_busy()
+    /// For `kit.tx`: a transaction body starts or ends.
+    fn enter_tx()
+    fn leave_tx()
+    /// Whether the code runs inside a `kit.tx` body, where nothing outside may be called.
+    fn in_tx() -> bool
 }
 
 pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: u64, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): Ctx {
@@ -151,6 +156,8 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
     let resource: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     let busy: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    let bodies: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
 
     let adopted: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
@@ -194,6 +201,17 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
     }
     fn set_committed() {
         std.sync.Mutex.with<bool, ()>(wrote, |mut held: bool| { held = true })
+    }
+    fn enter_tx() {
+        std.sync.Mutex.with<u64, ()>(bodies, |mut held: u64| { held += 1u64 })
+    }
+    fn leave_tx() {
+        std.sync.Mutex.with<u64, ()>(bodies, |mut held: u64| { if held > 0u64 { held -= 1u64 } })
+    }
+    fn in_tx() -> bool {
+        let out = false
+        std.sync.Mutex.with<u64, ()>(bodies, |mut held: u64| { out = held > 0u64 })
+        out
     }
     fn mark_busy() {
         std.sync.Mutex.with<bool, ()>(busy, |mut held: bool| { held = true })

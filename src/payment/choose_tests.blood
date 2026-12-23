@@ -1,0 +1,92 @@
+namespace payment
+
+priv fn at(ref: str, said: Said) -> Found { Found { ref: ref.clone(), said: said.clone() } }
+
+priv fn paid_of(ref: str) -> Found { at(ref, .Captured { amount: 10i64, currency: "GBP" }) }
+
+/// `ours|close,..|others,..`
+priv fn shape(stored: str, paid: bool, seen: Vec<Found>) -> str {
+    let s = sort_out(stored, paid, seen)
+    let out: str = match s.ours {
+        .Some(i) => seen[i].ref.clone(),
+        .None => "-",
+    }
+    out = "$out|"
+    for r in s.close { out = "$out$r," }
+    out = "$out|"
+    for c in s.others { out = "$out${c.ref}," }
+    out
+}
+
+test "the stored order stays ours over open and ended ones" {
+    assert shape("b", false, [at("a", .NeedsAction), at("b", .Closed), at("c", .Waits)]) == "b|a,c,|"
+    assert shape("a", false, [paid_of("a"), at("b", .Authorised)]) == "a|b,|"
+}
+
+test "a captured order replaces a stored one that took nothing" {
+    assert shape("a", false, [at("a", .NeedsAction), paid_of("b")]) == "b|a,|"
+    assert shape("a", false, [paid_of("b")]) == "b||"
+}
+
+test "a paid row or a captured stored order is never replaced" {
+    assert shape("a", true, [at("a", .Waits), paid_of("b")]) == "a||b,"
+    assert shape("a", true, [paid_of("b")]) == "-||b,"
+    assert shape("b", false, [paid_of("a"), paid_of("b"), paid_of("c")]) == "b||a,c,"
+}
+
+test "with none stored ours is captured then open then unknown then ended" {
+    assert shape("", false, [at("a", .Closed), at("b", .Waits), paid_of("c"), paid_of("d")]) == "c|b,|d,"
+    assert shape("", false, [at("a", .Closed), at("b", .Waits), at("c", .NeedsAction)]) == "b|c,|"
+    assert shape("", false, [at("a", .Expired), at("b", .Unknown)]) == "b||"
+    assert shape("", false, [at("a", .Declined { error: .Declined }), at("b", .Closed)]) == "a||"
+    assert shape("", false, []) == "-||"
+}
+
+test "a stored order that is not seen is not replaced by one that took nothing" {
+    assert shape("a", false, [at("b", .Waits)]) == "-|b,|"
+}
+
+priv fn back(ref: str, said: RefundSaid, amount: i64) -> RefundFound { RefundFound { ref: ref.clone(), said, amount } }
+
+test "every refund under our id counts" {
+    assert sum_up("", []) is .None
+    let .Some(two) = sum_up("a", [back("a", .Failed, 4i64), back("b", .Done, 4i64), back("c", .Done, 4i64)]) else {
+        assert false
+        return
+    }
+    assert two.ref == "a" && two.said == .Done && two.paid_out == 8i64 && two.sent == 2u64
+    let .Some(wait) = sum_up("", [back("a", .Unknown, 4i64), back("b", .Pending, 4i64)]) else {
+        assert false
+        return
+    }
+    assert wait.said == .Pending && wait.paid_out == 0i64 && wait.sent == 2u64
+    let .Some(no) = sum_up("", [back("a", .Failed, 4i64)]) else {
+        assert false
+        return
+    }
+    assert no.said == .Failed && no.sent == 0u64
+}
+
+test "a capture of nothing is not understood and only money or a close is certain" {
+    assert sane(at("a", .Captured { amount: 0i64, currency: "GBP" })).said == .Unknown
+    assert sane(paid_of("a")).said == paid_of("a").said
+    assert close_wanted(.Expired) && close_wanted(.Declined { error: .Declined }) && close_wanted(.Unknown)
+    assert !close_wanted(.Closed) && !close_wanted(paid_of("a").said)
+}
+
+test "a close that is not certain and not read back is not known" {
+    assert after_close(false, .None, .Some(at("a", .Closed)), "a").said == .Unknown
+    assert after_close(true, .None, .Some(at("a", .Closed)), "a").said == .Closed
+    assert after_close(false, .Some(at("a", .Closed)), .None, "a").said == .Closed
+}
+
+test "ours is closed too when it is closed or its row has ended, and what a close reveals" {
+    let open: Vec<Found> = [Found { ref: "a", said: .NeedsAction }]
+    assert targets(false, true, "a", false, open).len() == 0u64
+    assert targets(true, true, "a", false, open) == ["a"]
+    // A late order on an ended payment.
+    assert targets(false, false, "a", false, open) == ["a"]
+    // The other one turned out paid: the stored, still open one must go.
+    let turned: Vec<Found> = [Found { ref: "a", said: .NeedsAction }, Found { ref: "b", said: .Captured { amount: 1i64, currency: "GBP" } }]
+    assert targets(false, true, "a", false, turned) == ["a"]
+}

@@ -1,0 +1,175 @@
+/// THE decision: what a provider's report means for an order and a payment. Pure; pay, webhook,
+/// poll, expiry and the runner all ask here. It names what is to be done; the ledger flows of
+/// `docs/data-model.md` do it.
+namespace payment
+
+/// The order as it is, under its lock.
+pub struct OrderNow {
+    pub status: cart.types.OrderStatus,
+    pub held: bool,
+    /// The ledger's `owed` in the order's currency.
+    pub owed: i64,
+    pub currency: str,
+    /// Another payment of this order that can still take money.
+    pub other_live: Option<str> = .None,
+}
+
+/// The payment as it is, under its lock.
+pub struct PaymentNow {
+    pub status: cart.types.PaymentStatus,
+    /// What the provider was asked for.
+    pub amount: i64,
+    /// What it captured, once `paid`.
+    pub captured_amount: i64 = 0i64,
+    pub captured_currency: Option<str> = .None,
+    /// Seconds since the payment was made, for when to look again.
+    pub age_s: i64 = 0i64,
+}
+
+/// What is to be done about a payment.
+@derive(Eq)
+pub enum Decision {
+    NothingNew,
+    /// Record the capture and change nothing else: the order has a hold.
+    Record { amount: i64, currency: str },
+    /// Record the capture; the order is paid.
+    Confirm { amount: i64, currency: str },
+    /// Record the capture on an order that is not waiting for money (s1b flow 5).
+    Late { amount: i64, currency: str },
+    /// Record it; `hold = amount_mismatch`.
+    WrongAmount { amount: i64, currency: str },
+    WrongCurrency { amount: i64, currency: str },
+    /// The payment is `failed`.
+    Declined { error: cart.types.PaymentError },
+    /// The payment is `cancelled`.
+    Closed,
+    /// Look again in `seconds`.
+    AskAgain { seconds: i64 },
+    /// A recorded capture or refund is being taken back: nothing is written, staff see it.
+    Contradicts,
+}
+
+/// How long until a live payment is read again: its age, from 2 minutes to an hour.
+pub fn next_look(age_s: i64) -> i64 {
+    if age_s < 120i64 { return 120i64 }
+    if age_s > 3600i64 { return 3600i64 }
+    age_s
+}
+
+/// Whether a payment of this status can still take money by our doing.
+pub fn is_live(status: cart.types.PaymentStatus) -> bool {
+    status == .Created || status == .RequiresAction || status == .Authorised
+}
+
+priv fn capture_of(order: OrderNow, pay: PaymentNow, amount: i64, currency: str) -> Decision {
+    let money: str = currency.clone()
+    // Not money: ask the provider again.
+    if amount <= 0i64 { return .AskAgain { seconds: next_look(pay.age_s) } }
+    if pay.status == .Paid {
+        // A repeat of what is recorded; anything else does not add up with it.
+        if amount == pay.captured_amount && (pay.captured_currency ?? "") == currency { return .NothingNew }
+        return .Contradicts
+    }
+    if order.status != .PendingPayment { return .Late { amount, currency: money } }
+    if order.held { return .Record { amount, currency: money } }
+    if currency != order.currency { return .WrongCurrency { amount, currency: money } }
+    // The provider was asked for `pay.amount`, and paid means nothing is owed after it.
+    if amount != pay.amount || amount != order.owed { return .WrongAmount { amount, currency: money } }
+    .Confirm { amount, currency: money }
+}
+
+/// What `said` means. A report repeated after it was applied is `NothingNew`, except the two that
+/// write nothing: `AskAgain` and `Contradicts`.
+pub fn decide(order: OrderNow, pay: PaymentNow, said: Said) -> Decision {
+    let again: Decision = .AskAgain { seconds: next_look(pay.age_s) }
+    match said {
+        Said.Captured { amount, currency } => capture_of(order, pay, amount, currency),
+        Said.Declined { error } => match pay.status {
+            .Paid => .Contradicts,
+            .Failed | .Cancelled => .NothingNew,
+            _ => .Declined { error },
+        },
+        Said.Closed => match pay.status {
+            .Paid => .Contradicts,
+            .Failed | .Cancelled => .NothingNew,
+            _ => .Closed,
+        },
+        Said.Expired => match pay.status {
+            .Paid => .Contradicts,
+            .Failed | .Cancelled => .NothingNew,
+            _ => .Closed,
+        },
+        // An older read never takes a payment back from `paid`, or reopens an ended one.
+        Said.Waits | Said.NeedsAction | Said.Authorised | Said.Unknown => {
+            if is_live(pay.status) { again } else { .NothingNew }
+        },
+    }
+}
+
+/// The payment that can still take money although, after this decision, its order no longer
+/// waits for it: it must be closed. That is the payment `own` itself while it stays live on an
+/// order that is over or held, else another live one of the order.
+pub fn to_close(order: OrderNow, own: str, status: cart.types.PaymentStatus, decision: Decision) -> Option<str> {
+    let waits: bool = order.status == .PendingPayment && !order.held
+    let nothing_ended: bool = match decision {
+        .NothingNew | .AskAgain { .. } | .Contradicts => true,
+        _ => false,
+    }
+    if !waits && nothing_ended && is_live(status) { return .Some(own.clone()) }
+    let .Some(other) = order.other_live else { return .None }
+    let settled: bool = match decision {
+        .Record { .. } | .Confirm { .. } | .Late { .. } | .WrongAmount { .. } | .WrongCurrency { .. } => true,
+        _ => !waits,
+    }
+    if settled { .Some(other.clone()) } else { .None }
+}
+
+/// The status a live payment moves forward to on a report that moves no money. Never back.
+pub fn progressed(status: cart.types.PaymentStatus, said: Said) -> cart.types.PaymentStatus {
+    if !is_live(status) { return status }
+    match said {
+        Said.NeedsAction => if status == .Created { .RequiresAction } else { status },
+        Said.Authorised => .Authorised,
+        _ => status,
+    }
+}
+
+/// The `refund.status` column.
+@derive(Copy, Eq)
+pub enum RefundStatus {
+    Pending,
+    Done,
+    Failed,
+}
+
+/// What is to be done about a refund.
+@derive(Copy, Eq)
+pub enum RefundDecision {
+    NothingNew,
+    /// It is `done`: book it (`flow_settle`).
+    Settle,
+    /// It is `failed` (`flow_fail`).
+    Fail,
+    AskAgain,
+    /// The provider takes back what was recorded, or did what was recorded as failed.
+    Contradicts,
+}
+
+/// What a provider's word on a refund means.
+pub fn decide_refund(status: RefundStatus, said: RefundSaid) -> RefundDecision {
+    match status {
+        .Pending => match said {
+            .Done => .Settle,
+            .Failed => .Fail,
+            .Pending | .Unknown => .AskAgain,
+        },
+        .Done => match said {
+            .Failed => .Contradicts,
+            _ => .NothingNew,
+        },
+        .Failed => match said {
+            .Done => .Contradicts,
+            _ => .NothingNew,
+        },
+    }
+}
