@@ -547,7 +547,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             image: good.image.clone(),
             quantity: line.quantity,
             unit: ink.of(unit),
-            total: ink.of(match total { .Some(t) => t.total, .None => .None }),
+            total: ink.of(subtotal),
+            tax: ink.of(match total { .Some(t) => t.tax, .None => .None }),
             subtotal: ink.of(subtotal),
             discount: match total {
                 .Some(t) => ink.of(if (t.discount ?? 0) > 0 { t.discount } else { .None }),
@@ -764,6 +765,11 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
     } else {
         .None
     }
+    let withheld: Vec<cart.types.WithheldMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
+        let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
+        payment.cart_withheld(f.money, f.company.clone(), total_minor, due, currency, unsettled, locale)
+    }
+    let tax_words = cart.tax_words(f.country, locale, f.tax_inclusive, match f.company { .Some(c) => c.tax_exempt, .None => false })
     let notices: Vec<cart.types.CartNotice> = []
     if methods.len() > 0u64 && credit_notice(f.company.clone(), total_minor, currency, locale) is .Some(n) { notices.push(n) }
     let setup: Vec<cart.types.PaymentSetup> = payment.setups(f.money, methods)
@@ -806,6 +812,8 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         lines,
         totals: sums,
         tax_included: f.tax_inclusive,
+        tax_words,
+        withheld_methods: withheld,
         prices_hidden: f.hidden,
         taxes,
         tax_estimated,

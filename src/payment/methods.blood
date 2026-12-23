@@ -118,10 +118,92 @@ pub fn cart_methods(settings: Settings, company: Option<cart.types.Company>, tot
     }
     let out: Vec<cart.types.PaymentMethod> = []
     if terms_cover(company, total, currency) { out.push(invoice_method(locale)) }
+    for m in online_for(settings, due, currency, locale) { out.push(m.clone()) }
+    out
+}
+
+/// The ways of paying this sum now.
+pub fn online_for(settings: Settings, due: i64, currency: str, locale: str) -> Vec<cart.types.PaymentMethod> {
+    let out: Vec<cart.types.PaymentMethod> = []
     for m in online_methods(settings, locale) {
         // Stripe is not offered for a sum it cannot be asked for exactly.
         if m.provider == .Some("stripe") && !stripe_takes(due, currency) { continue }
         out.push(m.clone())
     }
+    out
+}
+
+priv fn said(locale: str, en: str, fr: str, de: str) -> str {
+    let text: str = if locale.starts_with("fr") { fr.clone() } else if locale.starts_with("de") { de.clone() } else { en.clone() }
+    text
+}
+
+priv fn not_offered(code: cart.types.PaymentCode, reason: cart.types.WithheldReason, message: str) -> cart.types.WithheldMethod {
+    cart.types.WithheldMethod { code, reason, message: message.clone() }
+}
+
+/// Why this member may not put `total` on account; none when they may, and for whoever could not
+/// expect to (no company, or a viewer). Both limits in the way: the credit limit is said, since
+/// approval does not lift it.
+pub fn invoice_withheld(company: Option<cart.types.Company>, total: i64, currency: str, needs_confirmation: bool, locale: str) -> Option<cart.types.WithheldMethod> {
+    let .Some(c) = company else { return .None }
+    if c.role is cart.types.CompanyRole.Viewer || total == 0 { return .None }
+    let invoice = cart.types.PaymentCode.Invoice
+    if !(c.status is cart.types.CompanyStatus.Approved) {
+        return .Some(not_offered(invoice, .NotApproved, said(locale, "Your company account is not approved, so this cannot be paid on account.",
+            "Le compte de votre société n'est pas approuvé : le paiement en compte n'est pas possible.",
+            "Ihr Firmenkonto ist nicht freigeschaltet, daher ist kein Kauf auf Rechnung möglich.")))
+    }
+    if c.terms_days is .None || c.currency is .None {
+        return .Some(not_offered(invoice, .NoTerms, said(locale, "Your company has no terms to pay on account.",
+            "Votre société n'a pas de conditions de paiement en compte.",
+            "Ihr Unternehmen hat keine Zahlungsbedingungen für den Kauf auf Rechnung.")))
+    }
+    let theirs: str = (c.currency ?? currency).clone()
+    if theirs != currency {
+        return .Some(not_offered(invoice, .OtherCurrency, said(locale, "Your company pays on account in $theirs only; this order is in $currency.",
+            "Votre société paie en compte en $theirs seulement ; cette commande est en $currency.",
+            "Ihr Unternehmen kauft auf Rechnung nur in $theirs; diese Bestellung ist in $currency.")))
+    }
+    if needs_confirmation {
+        return .Some(not_offered(invoice, .OnRequest, said(locale, "Paying on account is offered once the shop has confirmed the price.",
+            "Le paiement en compte sera proposé quand la boutique aura confirmé le prix.",
+            "Kauf auf Rechnung ist möglich, sobald der Shop den Preis bestätigt hat.")))
+    }
+    let sum: str = kit.money(total, currency, locale).display.clone()
+    if c.credit_available is .Some(left) && total > left.amount {
+        let have: str = left.display.clone()
+        return .Some(not_offered(invoice, .CreditLimit, said(locale, "$have of the company's credit is left; this order is $sum.",
+            "Il reste $have de crédit à la société ; cette commande est de $sum.",
+            "Dem Unternehmen bleiben $have Kredit; diese Bestellung beträgt $sum.")))
+    }
+    if c.order_limit is .Some(limit) && total > limit.amount {
+        let most: str = limit.display.clone()
+        let withheld = not_offered(invoice, .OrderLimit, said(locale, "This order is $sum; your limit for one order on account is $most.",
+            "Cette commande est de $sum ; votre plafond par commande en compte est de $most.",
+            "Diese Bestellung beträgt $sum; Ihr Limit je Bestellung auf Rechnung ist $most."))
+        withheld.operation = .Some("carts.request_approval")
+        return .Some(move withheld)
+    }
+    .None
+}
+
+/// Card payment left out because the sum is under the provider's smallest charge.
+pub fn card_withheld(settings: Settings, due: i64, currency: str, locale: str) -> Option<cart.types.WithheldMethod> {
+    let least: i64 = engine.smallest_charge(currency)
+    if due <= 0 || due >= least || online_provider(settings) != "stripe" { return .None }
+    let sum: str = kit.money(due, currency, locale).display.clone()
+    let floor: str = kit.money(least, currency, locale).display.clone()
+    .Some(not_offered(.Card, .BelowSmallest, said(locale, "$sum is below the smallest card payment, $floor.",
+        "$sum est inférieur au plus petit paiement par carte, $floor.",
+        "$sum liegt unter der kleinsten Kartenzahlung von $floor.")))
+}
+
+/// `withheld_methods[]` of a cart, beside [[cart_methods]].
+pub fn cart_withheld(settings: Settings, company: Option<cart.types.Company>, total: i64, due: i64, currency: str, needs_confirmation: bool, locale: str) -> Vec<cart.types.WithheldMethod> {
+    let out: Vec<cart.types.WithheldMethod> = []
+    if due == 0 { return out }
+    if invoice_withheld(company, total, currency, needs_confirmation, locale) is .Some(w) { out.push(w.clone()) }
+    if !needs_confirmation && card_withheld(settings, due, currency, locale) is .Some(w) { out.push(w.clone()) }
     out
 }

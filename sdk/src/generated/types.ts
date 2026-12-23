@@ -3934,6 +3934,15 @@ export interface PriceLine {
   included: boolean;
 }
 
+/**
+ * What says whether an amount holds tax, in the reply's language: beside `lines[].unit` and
+ * `total` and `totals.subtotal`, and beside `totals.total` (contract section 25).
+ */
+export interface TaxWords {
+  lines: string;
+  total: string;
+}
+
 /** Why something has no price yet. */
 export interface PriceReason {
   /** A sentence for the shopper, in the reply's language. */
@@ -3965,6 +3974,8 @@ export interface Configuration {
   unit: Money | null;
   line_charge: Money | null;
   line_total: Money | null;
+  /** In the reply of `products.configure`: whether these amounts hold tax. */
+  tax_words: TaxWords | null;
   /** Days. */
   lead_days: LeadRange | null;
   /**
@@ -5261,6 +5272,8 @@ export interface Line {
   unit: Money | null;
   /** After discount; holds tax only where the market is exclusive. */
   total: Money | null;
+  /** The tax on this line; `total` holds it only where prices include tax. */
+  tax: Money | null;
   /** Goods before discount, and before tax in an exclusive market. */
   subtotal: Money | null;
   discount: Money | null;
@@ -5291,6 +5304,19 @@ export interface Line {
   shipped: number | null;
   /** Units returned; set on an order only. */
   returned: number | null;
+}
+
+/** Why a way of paying is not offered (contract section 25). */
+export type WithheldReason = "credit_limit" | "order_limit" | "no_terms" | "not_approved" | "other_currency" | "on_request" | "below_smallest";
+
+/** A way of paying the shop has and this shopper could expect, and why it is not offered. */
+export interface WithheldMethod {
+  code: PaymentCode;
+  reason: WithheldReason;
+  /** A sentence for the shopper, in the reply's language. */
+  message: string;
+  /** What to call about it, when there is something. */
+  operation: string | null;
 }
 
 /** One tax rate's share (contract section 19, `taxes[]`). */
@@ -5538,6 +5564,9 @@ export interface Cart {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -5907,6 +5936,9 @@ export interface Order {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -6064,6 +6096,9 @@ export interface Quote {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.

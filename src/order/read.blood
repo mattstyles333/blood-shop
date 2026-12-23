@@ -31,7 +31,7 @@ priv fn lines_of(store: str, order: str) -> Vec<SoldLine> needs { sql.Db } fails
         out.push(SoldLine {
             id: r.id.clone(), sku: r.sku.clone(), variant: r.variant.clone(), handle: r.handle.clone(),
             shown: decoded<Shown>(r.shown)?, quantity: r.quantity, unit: r.unit, line_charge: r.line_charge,
-            discount: r.discount, total: r.total, configuration, reference: r.reference.clone(),
+            discount: r.discount, total: r.total, tax: r.tax, configuration, reference: r.reference.clone(),
             shipped: r.shipped, returned: r.returned,
             answers: if r.answers == "{}" { .None } else { .Some(r.answers.clone()) },
         })
@@ -174,8 +174,26 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     // An order that waits for money says how it may be paid (`orders.pay`).
     if out.status is cart.types.OrderStatus.PendingPayment && sees {
         let methods: Vec<cart.types.PaymentMethod> = []
-        if pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
-        for m in payment.online_methods(payment.Desk.settings(), out.locale) { methods.push(m.clone()) }
+        let settings = payment.Desk.settings()
+        let currency: str = out.currency.clone()
+        let owed: i64 = match out.totals.due { .Some(m) => m.amount, .None => 0 }
+        let withheld: Vec<cart.types.WithheldMethod> = []
+        // What `orders.pay` would refuse is said with its reason, never offered.
+        if who.company is .Some(member) && kit.signed_in() is .Some(person) {
+            let company = cart.member_company(store, member.company_id, person.id(), currency, out.locale)?
+            if company is .Some(c) && out.company is .Some(theirs) && c.id == theirs.id {
+                if payment.invoice_withheld(company, owed, currency, false, out.locale) is .Some(w) {
+                    let said: cart.types.WithheldMethod = w.clone()
+                    // An order already placed cannot be sent for approval.
+                    said.operation = .None
+                    withheld.push(move said)
+                }
+            }
+        }
+        if withheld.len() == 0u64 && pays_on_account(store, out.id, who.company)? { methods.push(payment.invoice_method(out.locale)) }
+        for m in payment.online_for(settings, owed, currency, out.locale) { methods.push(m.clone()) }
+        if payment.card_withheld(settings, owed, currency, out.locale) is .Some(w) { withheld.push(w.clone()) }
+        out.withheld_methods = move withheld
         out.payment_setup = payment.setups(payment.Desk.settings(), methods)
         out.payment_methods = move methods
     }
