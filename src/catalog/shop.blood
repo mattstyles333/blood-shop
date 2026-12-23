@@ -211,6 +211,41 @@ pub fn product_page(store: str, storefront: str, at: price.Context, locale: str,
     ProductList { data, page: kit.PageInfo { next_cursor: next, has_more: more, total: .Some(listed.total) }, facets, searched_for }
 }
 
+/// Cards of these products, in this order.
+pub fn cards_of(store: str, at: price.Context, locale: str, ids: Vec<str>) -> Vec<ProductCard> needs { sql.Db } fails { sql.Error } {
+    let data: Vec<ProductCard> = []
+    if ids.len() == 0u64 { return data }
+    let products = product_docs(store, std.json.encode(ids))?
+    let paths = card_paths(products)
+    let show = showing(store, at, locale, products, .Some(paths), false)?
+    for p in products { data.push(card(show, p, false)) }
+    data
+}
+
+/// The linked products of `id` as this storefront sells them.
+priv fn links_of(store: str, storefront: str, at: price.Context, locale: str, id: str) -> Vec<ProductLink> needs { sql.Db } fails { sql.Error } {
+    let rows = linked_ids(store, storefront, id)?
+    let ids: Vec<str> = []
+    for r in rows { if !ids.contains(r.id) { ids.push(r.id.clone()) } }
+    let cards = cards_of(store, price.Context {
+        store_id: at.store_id.clone(), market_id: at.market_id.clone(), currency: at.currency.clone(),
+        base_currency: at.base_currency.clone(), tax_inclusive: at.tax_inclusive, company: at.company.clone(),
+        sees: at.sees, locale: at.locale.clone(), now: at.now.clone(),
+    }, locale, ids)?
+    let out: Vec<ProductLink> = []
+    for r in rows {
+        let kind: ProductLinkKind = match r.doc {
+            "goes_with" => ProductLinkKind.GoesWith,
+            "replaces" => ProductLinkKind.Replaces,
+            _ => ProductLinkKind.Related,
+        }
+        for c in cards {
+            if c.id == r.id { out.push(ProductLink { kind: kind.clone(), product: c.clone() }) }
+        }
+    }
+    out
+}
+
 /// A sort key as the cursor `kit.cursor_key` reads back.
 priv fn cursor_of(key: str) -> str {
     let bytes: [u8] = key
@@ -282,5 +317,7 @@ pub fn product_of(store: str, storefront: str, at: price.Context, locale: str, i
             links.push(CollectionLink { handle: c.handle.clone(), title: words.pick(c.id, "title", c.title) })
         }
     }
-    .Some(product_view(show, products[0u64], links))
+    let out = product_view(show, products[0u64], links)
+    out.links = links_of(store, storefront, at, locale, id)?
+    .Some(out)
 }
