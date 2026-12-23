@@ -167,3 +167,13 @@ pub fn own_orders(store: str, customer: str, company: str, after: str, count: u6
             and (${after} = '' or (created_at, id) < (nullif(split_part(${after}, ' ', 1), '')::timestamptz, split_part(${after}, ' ', 2)))
         order by created_at desc, id desc limit $take".query_as<ListRow>()?
 }
+
+/// Whether the caller buys for the order's company, which has terms, and no hold stands.
+fn pays_on_account(store: str, order: str, member: Option<kit.Membership>) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(m) = member else { return false }
+    if m.role is kit.Role.Viewer { return false }
+    let company: str = m.company_id.clone()
+    sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
+        where o.store_id = $store and o.id = $order and o.company_id = $company and o.hold is null
+            and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
+}

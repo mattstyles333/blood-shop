@@ -30,13 +30,14 @@ priv fn refused_code() -> http.Answered { kit.refuse("code_refused", "The code o
 priv fn front_id() -> str needs { kit.Ctx } fails { http.Answered } { kit.need_storefront()?.id.clone() }
 
 /// What the request is checked for before anything is read or written.
-priv fn request_faults(input: CodeRequest) -> Vec<engine.ProblemField> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn request_faults(input: CodeRequest) -> Vec<engine.ProblemField> needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let front = kit.need_storefront()?
     let faults: Vec<engine.ProblemField> = []
     if !usable_email(input.email) { faults.push(kit.field_error("email", "invalid", "Give an email address.")) }
     if input.return_url is .Some(url) {
-        if !return_url_ok(url, front.urls) { faults.push(kit.field_error("return_url", "not_allowed", "Use a page of this storefront: at most 500 characters, no spaces, no signin parameter.")) }
+        let local: bool = !(payment.Desk.settings().mode is payment.Mode.Live)
+        if !return_url_ok(url, front.urls, local) { faults.push(kit.field_error("return_url", "not_allowed", RETURN_URL_REFUSED)) }
     }
     if input.sign_up is .Some(form) {
         for f in name_faults("sign_up.", .Some(form.first_name.clone()), .Some(form.last_name.clone()), form.phone.clone()) { faults.push(f.clone()) }
@@ -132,7 +133,7 @@ pub fn sent_reply(request_id: str, letter: Option<mail.Letter>) -> CodeSent need
     CodeSent { request_id: request_id.clone(), code, link }
 }
 
-pub fn request_code(input: CodeRequest) -> CodeSent needs { sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } fails { http.Answered } {
+pub fn request_code(input: CodeRequest) -> CodeSent needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let front = front_id()?
     let faults = request_faults(input)?

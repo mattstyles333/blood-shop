@@ -1,14 +1,14 @@
 /// Runs the cart operations, and adds them to the server.
 namespace cart
 
-priv fn answer(mut at: http.At<CartApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn answer(mut at: http.At<CartApi.Routes>) -> http.Response needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { CartApi.Live } { CartApi.handle(mut at) }
 }
 
 /// A repeated `carts.create` is known only by the publishable key and the caller's
 /// `Idempotency-Key`, so it hands the cart out again only while nothing of anybody is on it, to the
 /// signed-in customer it belongs to, or to a secret key.
-priv fn may_replay(id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn may_replay(id: str) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let head = head_now(id)?
     let who = kit.Ctx.caller()
     if who.kind == kit.Kind.Secret { return }
@@ -38,11 +38,11 @@ priv fn changes_nothing(head: HeadRow, input: CartPatch) -> bool {
 }
 
 /// Adds the domain to the server. `src/app/wiring.blood` calls it.
-pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub fn mount(mut w: kit.Walk) needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<CartApi.Routes>(mut w, { () -> http.ApiContract => CartApi.contract() }, { () -> Vec<kit.OpDoc> => CartApi.docs() }, []) { mut at => answer(mut at) }
 }
 
-pub layer CartApi.Live: CartApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+pub layer CartApi.Live: CartApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn countries_list(locale: Option<str>, market: Option<str>) -> Vec<cart.types.Country> fails { http.Answered } {
         let store = kit.need_store()?
         let chosen = kit.need_market(market.clone(), .None)?

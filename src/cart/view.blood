@@ -49,7 +49,8 @@ pub struct Facts {
     /// Credit the signed-in owner can spend on this cart, minor units.
     pub credit_available: Option<i64>,
     /// Filled by the payment code; empty until there is one.
-    pub payment_methods: Vec<cart.types.PaymentMethod>,
+    /// The server's payment settings: what may be offered.
+    pub money: payment.Settings = payment.Settings {},
     pub dispatch: Option<engine.Dispatch>,
     /// The shop's local date and time, for `arrives`.
     pub today: str,
@@ -728,6 +729,10 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         sums.due = ink.of(.Some(total_minor - spent_of(a, total_minor)))
     }
     if f.hidden { blockers.push(next_of(.SignInRequired, locale, .None)) }
+    let methods: Vec<cart.types.PaymentMethod> = if f.hidden || f.lines.len() == 0u64 || totals is .None { [] } else {
+        let due: i64 = if f.head.use_credit && f.credit_available is .Some(a) { total_minor - spent_of(a, total_minor) } else { total_minor }
+        payment.cart_methods(f.money, f.company.clone(), total_minor, due, currency, needs_confirmation || on_request, locale)
+    }
     if totals is .None { blockers.push(next_of(.TooLarge, locale, .None)) }
     let ready = blockers.len() == 0u64
     // Shown as "from" while there is no address, and never part of a total.
@@ -786,7 +791,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         credit,
         discounts,
         shipping_options: options,
-        payment_methods: f.payment_methods.clone(),
+        payment_methods: methods,
         blockers,
         ready,
         expires_at: head.expires_at.clone(),
