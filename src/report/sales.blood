@@ -1,0 +1,166 @@
+/// The sums. One statement per report, so every row is of the same moment.
+namespace report
+
+@derive(sql.Row)
+priv struct Days {
+    first: str,
+    last: str,
+    fine: bool,
+}
+
+/// The days asked for, checked, in the store's time zone.
+priv fn days_of(from: Option<str>, to: Option<str>, zone: str) -> Days needs { sql.Db } fails { sql.Error } {
+    let a: str = from ?? ""
+    let b: str = to ?? ""
+    sql"with asked as (
+            select $a as a, $b as b,
+                ($a = '' or ($a ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid($a, 'date')))
+                    and ($b = '' or ($b ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid($b, 'date'))) as ok),
+        ends as (select case when ok and b <> '' then b::date else (now() at time zone $zone)::date end as last, a, ok from asked),
+        both_ends as (select case when ok and a <> '' then a::date else last - 29 end as first, last, ok from ends)
+        select first::text as first, last::text as last, (ok and first <= last and last - first < 366) as fine from both_ends".query_one<Days>()?
+}
+
+@derive(sql.Row)
+priv struct Summed {
+    day: Option<str>,
+    market: Option<str>,
+    product_id: Option<str>,
+    title: Option<str>,
+    currency: str,
+    orders: i64,
+    units: i64,
+    goods: i64,
+    discount: i64,
+    delivery: i64,
+    tax: i64,
+    charged: i64,
+    credited: i64,
+    refunds: i64,
+}
+
+/// `by` is `day`, `market` or `product`.
+///
+/// `entry` is the ledger without its payments, each entry on its day. An order never placed has
+/// charges and notes that cancel out and is left out; one cancelled with money kept is not. `head`
+/// marks the order's last charge, which alone carries its lines, so a revived order counts once.
+priv fn summed(store: str, zone: str, first: str, last: str, by: str) -> Vec<Summed> needs { sql.Db } fails { sql.Error } {
+    sql"with entry as (
+            select m.kind, m.amount, m.currency, m.order_id, o.market_code, o.shipping_total, o.tax_total,
+                (case when m.kind = 'refund' then m.created_at else greatest(m.created_at, o.placed_at) end at time zone $zone)::date as day,
+                m.kind = 'charge' and not exists (select 1 from money_entry n where n.store_id = m.store_id and n.order_id = m.order_id
+                    and n.kind = 'charge' and (n.created_at, n.id) > (m.created_at, m.id)) as head
+            from money_entry m join orders o on o.store_id = m.store_id and o.id = m.order_id
+            where m.store_id = $store and m.kind <> 'payment'
+                and (m.kind = 'refund' or o.placed_at is not null or (o.status = 'cancelled' and 0 <> (
+                    select coalesce(sum(case when c.kind = 'charge' then c.amount else -c.amount end), 0) from money_entry c
+                    where c.store_id = m.store_id and c.order_id = m.order_id and c.kind in ('charge', 'credit_note'))))
+        ), picked as (
+            select * from entry where day between $first::date and $last::date
+        ), line as (
+            select p.order_id, p.market_code, p.currency, pr.id as product_id, l.title, l.quantity::bigint as units,
+                (coalesce(l.unit_amount, 0) * l.quantity + l.line_charge_amount)::bigint as goods,
+                l.discount_amount as discount, l.tax_amount as tax, l.total
+            from picked p join order_line l on l.store_id = $store and l.order_id = p.order_id
+                left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+                left join product pr on pr.store_id = v.store_id and pr.id = v.product_id
+            where p.head
+        ), part as (
+            -- One row for each ledger entry, with what its order's lines add to it.
+            select p.day, p.market_code, null::text as product_id, null::text as title, p.currency,
+                p.head::int::bigint as orders, coalesce(s.units, 0) as units, coalesce(s.goods, 0) as goods,
+                coalesce(s.discount, 0) as discount, case when p.head then p.shipping_total else 0 end as delivery,
+                case when p.head then p.tax_total else 0 end as tax,
+                case when p.kind = 'charge' then p.amount else 0 end as charged,
+                case when p.kind = 'credit_note' then p.amount else 0 end as credited,
+                case when p.kind = 'refund' then p.amount else 0 end as refunds
+            from picked p left join lateral (select sum(units)::bigint as units, sum(goods)::bigint as goods,
+                    sum(discount)::bigint as discount from line where line.order_id = p.order_id and p.head) s on true
+            where $by <> 'product'
+            union all
+            -- By product: the lines, then what no line carries.
+            select null, null, line.product_id, line.title, line.currency, 0, units, goods, discount, 0, tax, total, 0, 0
+            from line where $by = 'product'
+            union all
+            select null, null, null, null, p.currency, 0, 0, 0, 0,
+                case when p.head then p.shipping_total else 0 end,
+                case when p.head then p.tax_total - coalesce((select sum(tax) from line where line.order_id = p.order_id), 0) else 0 end,
+                case when p.kind = 'charge' then p.amount else 0 end
+                    - case when p.head then coalesce((select sum(total) from line where line.order_id = p.order_id), 0) else 0 end,
+                case when p.kind = 'credit_note' then p.amount else 0 end,
+                case when p.kind = 'refund' then p.amount else 0 end
+            from picked p where $by = 'product'
+        ), counted as (
+            -- Orders of a product: each once, however many of its lines.
+            select product_id, title, currency, count(distinct order_id) as orders from line group by 1, 2, 3
+        ), grouped as (
+            select case when $by = 'day' then day::text end as day,
+                case when $by <> 'product' then market_code end as market,
+                product_id, case when product_id is null then title end as custom, max(title) as title, currency,
+                sum(orders)::bigint as orders, sum(units)::bigint as units, sum(goods)::bigint as goods,
+                sum(discount)::bigint as discount, sum(delivery)::bigint as delivery, sum(tax)::bigint as tax,
+                sum(charged)::bigint as charged, sum(credited)::bigint as credited, sum(refunds)::bigint as refunds
+            from part group by 1, 2, 3, 4, currency
+        )
+        select g.day, g.market, g.product_id, g.title, g.currency,
+            case when $by = 'product' and g.title is not null then
+                (select count(distinct l.order_id) from line l where l.currency = g.currency
+                    and l.product_id is not distinct from g.product_id and (g.product_id is not null or l.title = g.custom))
+                else g.orders end::bigint as orders,
+            g.units, g.goods, g.discount, g.delivery, g.tax, g.charged, g.credited, g.refunds
+        from grouped g order by g.day, g.market, g.currency, g.title nulls last, g.product_id".query_as<Summed>()?
+}
+
+priv fn row_of(s: Summed) -> SalesRow {
+    SalesRow {
+        day: s.day.clone(), market: s.market.clone(), product_id: s.product_id.clone(), title: s.title.clone(),
+        currency: s.currency.clone(), orders: s.orders, units: s.units, goods: s.goods, discount: s.discount,
+        delivery: s.delivery, tax: s.tax, charged: s.charged, credited: s.credited, refunds: s.refunds,
+        net: s.charged - s.credited,
+    }
+}
+
+priv fn totals_of(rows: Vec<SalesRow>) -> Vec<SalesRow> {
+    let totals: Vec<SalesRow> = []
+    let currencies: Vec<str> = []
+    for r in rows {
+        if !currencies.any({ c => c == r.currency }) { currencies.push(r.currency.clone()) }
+    }
+    for currency in currencies {
+        let t = SalesRow { currency: currency.clone(), orders: 0, units: 0, goods: 0, discount: 0, delivery: 0, tax: 0, charged: 0, credited: 0, refunds: 0, net: 0 }
+        for r in rows {
+            if r.currency == currency {
+                t.orders += r.orders
+                t.units += r.units
+                t.goods += r.goods
+                t.discount += r.discount
+                t.delivery += r.delivery
+                t.tax += r.tax
+                t.charged += r.charged
+                t.credited += r.credited
+                t.refunds += r.refunds
+                t.net += r.net
+            }
+        }
+        totals.push(t)
+    }
+    totals
+}
+
+/// The report, for a key that reads. By product an order is counted once in each of its products'
+/// rows, so the `orders` of the totals is not the number of orders.
+pub fn sales(from: Option<str>, to: Option<str>, by: Option<str>) -> SalesReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let grouping: str = by ?? "day"
+    if grouping != "day" && grouping != "market" && grouping != "product" {
+        fail kit.refuse("invalid_input", "`by` is `day`, `market` or `product`.")
+    }
+    let days = try { days_of(from, to, zone)? } catch { e => fail kit.db_error(e) }
+    if !days.fine { fail kit.refuse("invalid_input", "`from` and `to` are days as `YYYY-MM-DD`, `from` not after `to`, at most 366 days.") }
+    let found = try { summed(store, zone, days.first, days.last, grouping)? } catch { e => fail kit.db_error(e) }
+    let rows: Vec<SalesRow> = []
+    for s in found { rows.push(row_of(s)) }
+    let totals = totals_of(rows)
+    SalesReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), by: grouping.clone(), rows, totals }
+}
