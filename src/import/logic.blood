@@ -238,6 +238,62 @@ pub fn number_of(json: str, name: str) -> str {
     }
 }
 
+/// Every text inside a value.
+priv fn texts(value: std.json.Value, mut out: Vec<str>) {
+    match value {
+        std.json.Value.Str { value: text } => if !text.contains("\0") { out.push(text.clone()) },
+        std.json.Value.List { items } => for i in 0u64..items.len() { texts(items[i], mut out) },
+        std.json.Value.Object { keys, values } => for i in 0u64..keys.len() { texts(values[i], mut out) },
+        _ => (),
+    }
+}
+
+/// The texts of `body` in the fields a refusal names (`items[0].handle`): what a missing
+/// reference would be among.
+pub fn named_texts(body: str, problem: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(fields) = field(problem, "fields") else { return out }
+    let std.json.Value.List { items } = fields else { return out }
+    for i in 0u64..items.len() {
+        let path: str = match (try items[i].get("path")) {
+            .Ok(found) => match found {
+                std.json.Value.Str { value: text } => text.clone(),
+                _ => "",
+            },
+            .Err(_) => "",
+        }
+        let dotted: str = path.replace("]", "").replace("[", ".")
+        let steps: Vec<str> = []
+        for step in dotted.split(".") { steps.push(step.clone()) }
+        if steps.len() > 0u64 { walk(body, steps, mut out) }
+    }
+    out
+}
+
+/// The texts at `steps` under the body; a number steps into a list.
+priv fn walk(body: str, steps: Vec<str>, mut out: Vec<str>) {
+    let here: str = body.clone()
+    for i in 0u64..steps.len() {
+        let index: Option<u64> = try std.text.parse_u64(steps[i])
+        let next: Option<std.json.Value> = match index {
+            .Some(at) => {
+                let held = elements(here)
+                if at < held.len() { here = held[at].clone() } else { return }
+                continue
+            },
+            .None => field(here, steps[i]),
+        }
+        let .Some(value) = next else { return }
+        here = std.json.encode(value)
+    }
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(here, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    if parsed is .Some(value) { texts(value, mut out) }
+}
+
 /// The body of `POST /v1/admin/stock` a `stock` line stands for, and which level it sets.
 pub struct StockLine {
     pub sku: str,
