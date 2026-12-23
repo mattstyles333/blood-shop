@@ -1,0 +1,79 @@
+/// The sales report, read from the ledger (contract section 7, "Ledger").
+namespace report
+
+/// One row of the sales report. Money is in minor units of `currency`.
+@derive(std.Json, kit.Shape)
+pub struct SalesRow {
+    /// The day in the store's time zone, with `by=day`.
+    @kit.Shape(example: "2026-12-23")
+    pub day: Option<str> = .None,
+    /// The market's code, with `by=day` and `by=market`.
+    @kit.Shape(example: "uk")
+    pub market: Option<str> = .None,
+    /// With `by=product`: none on a custom line and on the row of whole-order amounts.
+    pub product_id: Option<str> = .None,
+    /// With `by=product`: the line's title; none on the row of whole-order amounts (delivery,
+    /// credit notes and refunds), which no product carries.
+    pub title: Option<str> = .None,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Orders whose sale is in this row.
+    pub orders: i64,
+    /// Units ordered.
+    pub units: i64,
+    /// Goods before discounts, custom charges included.
+    pub goods: i64,
+    pub discount: i64,
+    pub delivery: i64,
+    /// Tax of the sales, delivery tax included.
+    pub tax: i64,
+    /// Charges in the ledger.
+    pub charged: i64,
+    /// Credit notes in the ledger: goods taken off or returned, sums given off, cancellations.
+    pub credited: i64,
+    /// Money sent back.
+    pub refunds: i64,
+    /// `charged` less `credited`.
+    pub net: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct SalesReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "day")
+    pub by: str,
+    pub rows: Vec<SalesRow>,
+    /// The rows added up, one for each currency.
+    pub totals: Vec<SalesRow>,
+}
+
+/// Reports.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Reports")
+pub service ReportApi {
+    /// Sales from the ledger, by day and market, by market or by product. A sale counts on the day
+    /// its order was placed (or charged, when that came later), a credit note on the day it was
+    /// written, a refund on the day the money went. An order never placed is left out. Days are of
+    /// the store's time zone.
+    /// - `from`: the first day, `YYYY-MM-DD`; 29 days before `to` when not given.
+    /// - `to`: the last day, today when not given. At most 366 days.
+    /// - `by`: `day` (default), `market` or `product`.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/sales")
+    fn reports_sales(from: Option<str>, to: Option<str>, by: Option<str>) -> SalesReport fails { http.Answered }
+
+    /// The same report as a CSV file, for a bookkeeper: amounts in major units.
+    /// - `from`: as above.
+    /// - `to`: as above.
+    /// - `by`: as above.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/admin/reports/sales.csv")
+    fn reports_sales_csv(from: Option<str>, to: Option<str>, by: Option<str>) -> http.Response fails { http.Answered }
+}

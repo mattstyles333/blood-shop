@@ -142,3 +142,68 @@ pub fn answer_needed_facts(store: str, order: str, address: str, secret: str) ->
     if asked.len() == 0u64 { return Loaded.Stale }
     Loaded.Ready(Facts.AnswerNeeded { number, page: page_of(store, order, secret)?, asked }, address.clone())
 }
+
+/// An order paid after it was placed: the same facts, told as payment received.
+pub fn paid_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    match placed_facts(store, order, address, secret)? {
+        Loaded.Ready(Facts.OrderPlaced { order: facts }, to) => Loaded.Ready(Facts.OrderPaid { order: facts.clone() }, to.clone()),
+        other => other.clone(),
+    }
+}
+
+@derive(sql.Row)
+priv struct OrderHead {
+    number: str,
+    currency: str,
+}
+
+/// Every unit taken off the order so far, and what is still to come. No money: a refund has its
+/// own mail.
+pub fn units_off_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select coalesce(number::text, '') as number, currency from orders
+        where store_id = $store and id = $order and status <> 'cancelled'".query_opt<OrderHead>()?
+    let .Some(o) = found else { return Loaded.Stale }
+    let gone = sql"select title, variant_title, image_url as picture, cancelled_quantity::bigint as quantity,
+            (total * cancelled_quantity / quantity)::bigint as total
+        from order_line where store_id = $store and order_id = $order and cancelled_quantity > 0 order by position, id".query_as<SoldRow>()?
+    let taken: Vec<Item> = []
+    for r in gone {
+        let details: Vec<str> = []
+        if r.variant_title is .Some(v) { details.push(v.clone()) }
+        taken.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone() })
+    }
+    let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity
+        from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity
+        order by position, id".query_as<ItemRow>()?
+    Loaded.Ready(Facts.Refunded { refund: RefundFacts {
+        number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(),
+        taken_off: move taken, parts: [], to_come: items(left),
+    } }, address.clone())
+}
+
+@derive(sql.Row)
+priv struct SentBack {
+    order_id: str,
+    number: str,
+    currency: str,
+    amount: i64,
+    provider: str,
+    by_hand: bool,
+}
+
+/// Money that has gone back: one refund, and where it went.
+pub fn refunded_facts(store: str, refund: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select r.order_id, coalesce(o.number::text, '') as number, p.captured_currency as currency, r.amount,
+            p.provider, r.by_hand
+        from refund r join orders o on o.store_id = r.store_id and o.id = r.order_id
+            join payment p on p.store_id = r.store_id and p.id = r.payment_id
+        where r.store_id = $store and r.id = $refund and r.status = 'done'".query_opt<SentBack>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let order: str = r.order_id.clone()
+    let to: RefundTo = if r.provider == "store_credit" { RefundTo.StoreCredit }
+        else if r.by_hand || r.provider == "manual" { RefundTo.ByHand }
+        else { RefundTo.Card }
+    Loaded.Ready(Facts.Refunded { refund: RefundFacts {
+        number: r.number.clone(), page: page_of(store, order, secret)?, currency: r.currency.clone(), parts: [(to, r.amount)],
+    } }, address.clone())
+}
