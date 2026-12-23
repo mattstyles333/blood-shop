@@ -9,6 +9,9 @@ priv struct Found {
     stale: bool,
     kind: str,
     scopes: str,
+    actor_name: str,
+    staff_role: str,
+    staff_session: str,
     customer_id: str,
     session_id: str,
     company_id: str,
@@ -61,8 +64,8 @@ pub fn identify_session(key_id: str, session_id: str, request_id: str) -> Option
 }
 
 priv fn identify_by(key_id: str, key: str, session: str, session_id: str, request_id: str, note: bool) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
-    let row = sql"select k.store_id, k.id as key_id,
-            (k.last_used_at is null or k.last_used_at < now() - interval '1 minute') as stale, k.kind, array_to_json(k.scopes)::text as scopes,
+    let row = sql"select k.store_id, k.key_id, k.actor_name, k.staff_role, k.staff_session,
+            coalesce(k.used_at < now() - interval '1 minute', true) as stale, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
             coalesce(m.company_id, '') as company_id, coalesce(m.role, '') as role, to_jsonb(now()) #>> '{}' as now,
             st.locale as store_locale, coalesce(f.id, '') as storefront_id, coalesce(f.code, '') as storefront_code,
@@ -70,7 +73,19 @@ priv fn identify_by(key_id: str, key: str, session: str, session_id: str, reques
             coalesce(f.status, '') as storefront_status, coalesce(to_json(f.urls)::text, '[]') as storefront_urls,
             coalesce(to_json(f.locales)::text, '[]') as storefront_locales, coalesce(f.default_market_id, '') as default_market_id,
             coalesce(st.settings->>'timezone', 'UTC') as zone
-        from api_key k
+        from (
+            select a.store_id, a.id as key_id, a.name as actor_name, '' as staff_role, '' as staff_session, a.kind, a.scopes,
+                    a.storefront_id, a.last_used_at as used_at
+                from api_key a where a.token_hash = coalesce((select token_hash from api_key where id = ${key_id}), digest(${key}, 'sha256')) and a.revoked_at is null
+            union all
+            select m.store_id, m.id, coalesce(nullif(m.name, ''), m.email::text), m.role, s.id, 'secret', '{}'::text[], null, s.last_seen_at
+                from staff_session s join staff m on m.store_id = s.store_id and m.id = s.staff_id and m.status = 'active'
+                where s.token_hash = digest(${key}, 'sha256') and s.expires_at > now() and s.last_seen_at > now() - interval '12 hours'
+            union all
+            -- A job started by a member of staff runs as them while they are active.
+            select m.store_id, m.id, coalesce(nullif(m.name, ''), m.email::text), m.role, '', 'secret', '{}'::text[], null, now()
+                from staff m where m.id = ${key_id} and m.status = 'active'
+        ) k
         join store st on st.id = k.store_id
         left join storefront f on f.store_id = k.store_id
             and f.id = coalesce(k.storefront_id, (select id from storefront where store_id = k.store_id and code = 'main'))
@@ -79,15 +94,19 @@ priv fn identify_by(key_id: str, key: str, session: str, session_id: str, reques
             where cs.store_id = k.store_id and (cs.token_hash = digest(${session}, 'sha256') or cs.id = ${session_id}) and cs.expires_at > now()) s on true
         left join lateral (select cm.company_id, cm.role from company_member cm
             join company co on co.store_id = cm.store_id and co.id = cm.company_id and co.status = 'approved'
-            where cm.store_id = k.store_id and cm.customer_id = s.customer_id and cm.company_id = s.company_id) m on true
-        where k.token_hash = coalesce((select token_hash from api_key where id = ${key_id}), digest(${key}, 'sha256')) and k.revoked_at is null".query_opt<Found>()?
+            where cm.store_id = k.store_id and cm.customer_id = s.customer_id and cm.company_id = s.company_id) m on true".query_opt<Found>()?
     let .Some(f) = row else { return .None }
     // Once a minute at most, and never waiting for another request that is noting the same.
-    if note && f.stale {
-        let _ = sql"update api_key set last_used_at = now() where store_id = ${f.store_id} and id = (select id from api_key where store_id = ${f.store_id} and id = ${f.key_id}
+    if note && f.stale && f.staff_session.len() > 0u64 {
+        let _ = sql"update staff_session set last_seen_at = now() where id = (select id from staff_session where store_id = ${f.store_id} and id = ${f.staff_session}
+                and last_seen_at < now() - interval '1 minute' for no key update skip locked)".exec()?
+    } else if note && f.stale {
+        let _ = sql"update api_key set last_used_at = now(),
+                public_token = case when public_token is null and kind = 'publishable' and token_hash = digest(${key}, 'sha256') then ${key} else public_token end
+            where store_id = ${f.store_id} and id = (select id from api_key where store_id = ${f.store_id} and id = ${f.key_id}
                 and (last_used_at is null or last_used_at < now() - interval '1 minute') for no key update skip locked)".exec()?
     }
-    let scopes = texts(f.scopes)?
+    let scopes = if f.staff_role.len() > 0u64 { kit.role_scopes(f.staff_role) } else { texts(f.scopes)? }
     let company: Option<kit.Membership> = if f.company_id.len() == 0u64 {
         .None
     } else {
@@ -115,6 +134,10 @@ priv fn identify_by(key_id: str, key: str, session: str, session_id: str, reques
         kind: if f.kind == "secret" { kit.Kind.Secret } else { kit.Kind.Publishable },
         // A publishable key has no scopes, whatever its row says.
         scopes: if f.kind == "secret" { scopes } else { [] },
+        actor_id: f.key_id.clone(),
+        actor_name: f.actor_name.clone(),
+        staff_role: f.staff_role.clone(),
+        staff_session: f.staff_session.clone(),
         customer_id: present(f.customer_id),
         session_id: present(f.session_id),
         company,

@@ -9,7 +9,7 @@ shop=$2
 store=${3:-demo}
 "$bin" store create "$store" >&2
 key_of() { grep -o "$1_[A-Za-z0-9_-]*" | head -1; }
-secret=$("$bin" keys create "$store" --kind secret --scopes read,write | key_of sk)
+secret=$("$bin" keys create "$store" --kind secret --scopes read,write,manage | key_of sk)
 public=$("$bin" keys create "$store" --kind publishable | key_of pk)
 put() {
     curl -sS --fail-with-body -X "$1" "$shop/v1/admin/$2" -H "Authorization: Bearer $secret" \

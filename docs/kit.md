@@ -237,8 +237,10 @@ alone. A handler never reads it, or a token, from the request.
   anywhere else.
 - **Holder calls take the row's ID only** (`cart_..`, `ord_..`, `quo_..`). A handler that accepts
   a number or a handle reads the row first. Anything else is answered `internal` and logged.
-- A secret key on `/v1/admin` needs `read` to GET or HEAD and `write` for every other method; the
-  server checks it before the handler. `private` is yours: `kit.need_scope("private")`.
+- On `/v1/admin` the server checks one rule before the handler (`kit.admin_scope`, for secret keys
+  and staff sessions alike): `read` to GET or HEAD, `write` for every other method, `manage` to
+  change a resource in `kit.MANAGED`. **A new admin resource is added to `MANAGED` or `WRITTEN` in
+  `src/kit/access.blood`, or the server does not start.** `private` is yours: `kit.need_scope("private")`.
 - `kit.Ctx.caller().now` is the request's one "now"; bind it as `${now}::timestamptz`.
 - `company` is the company the session acts for (`customer_session.company_id`), with the member's
   `role`: none when acting for oneself, and as soon as the membership or the approval ends. A cart

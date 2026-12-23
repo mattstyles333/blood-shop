@@ -12,6 +12,11 @@ pub struct OrderView {
     pub refusal: Refusal = Refusal {},
     /// Where the answers, the parcel number and "order again" post.
     pub order_url: str,
+    /// The publishable key and the order's own token: with both, what is still needed is asked by
+    /// `<shop-configurator>`, and the plain form inside it stays for a page without script.
+    pub parts: Option<(str, str)> = .None,
+    /// Per line, its title and what its buyer answered in private.
+    pub read_back: Vec<(str, Vec<(str, str)>)> = [],
 }
 
 /// Only an order that is waiting for money reads as money to pay.
@@ -85,6 +90,19 @@ priv fn parcels(lang: cart.words.Lang, list: Vec<cart.types.Shipment>) -> cart.h
         if s.carrier is .Some(c) { said.push(c.clone()) }
         if s.tracking_number is .Some(n) { said.push(n.clone()) }
         if !said.is_empty() { out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(std.text.join(said, " · "))])) }
+    }
+    cart.html.join(out)
+}
+
+priv fn read_back(lang: cart.words.Lang, list: Vec<(str, Vec<(str, str)>)>) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for (title, rows) in list {
+        let said: Vec<cart.html.Html> = [cart.html.el("b", [], [cart.html.text(cart.words.word(lang, .AnswersYours))]), cart.html.el("br", [], []), cart.html.text(title.clone())]
+        for (label, value) in rows {
+            said.push(cart.html.el("br", [], []))
+            said.push(cart.html.text("$label: $value"))
+        }
+        out.push(cart.html.el("p", [cart.html.attr("class", "address")], said))
     }
     cart.html.join(out)
 }
@@ -365,7 +383,7 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
                 .None => cart.words.word(lang, .Onaccount),
             }
             body.push(cart.html.el("p", [cart.html.attr("class", "lead")], [cart.html.text(said)]))
-        } else if o.payment_status == .Paid {
+        } else if o.payment_status == .Paid && site.mail {
             body.push(cart.html.el("p", [cart.html.attr("class", "lead")], [cart.html.text(cart.words.filled(lang, .PaidLead, [("email", o.email.clone())]))]))
         }
         body.push(refunds(lang, o))
@@ -387,7 +405,8 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         let list1: Vec<cart.types.Need> = o.needs.clone()
         for n in list1 {
             index += 1u64
-            body.push(need(lang, site.post(v.order_url, "orders.answer"), n.clone(), index, v.refusal.clone()))
+            let lens: Option<(str, str)> = match v.parts { .Some((_, token)) => .Some((o.id.clone(), token.clone())), .None => .None }
+            body.push(need(lang, site.post(v.order_url, "orders.answer"), n.clone(), index, v.refusal.clone(), lens))
         }
         if o.intakes.is_empty() && o.payment_status != .Refunded { body.push(track(lang, o)) }
         body.push(parcels(lang, o.shipments.clone()))
@@ -395,10 +414,18 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         body.push(delivery_to(lang, v))
         if o.status == .Completed || o.payment_status == .Refunded { body.push(reorder(lang, site, v)) }
     }
+    body.push(read_back(lang, v.read_back.clone()))
     let s: Sums = order_sums(o)
     let n: i64 = 0i64
     for l in o.lines { n += l.quantity }
-    page(lang, site, PageView { title: title, body: body, aside: .Some(order_aside(lang, o.lines.clone(), order_sums(o), why)), top: .Some(peek(lang, s, n, "summary")), err: !v.refusal.fields.is_empty() })
+    let framed: Site = site.clone()
+    if v.parts is .Some((key, _)) {
+        let asked: Vec<cart.types.Need> = o.needs.clone()
+        for wanted in asked {
+            if wanted.status == .Open && wanted.input is .Some(_) { framed.parts = .Some((key.clone(), o.locale.clone())) }
+        }
+    }
+    page(lang, framed, PageView { title: title, body: body, aside: .Some(order_aside(lang, o.lines.clone(), order_sums(o), why)), top: .Some(peek(lang, s, n, "summary")), err: !v.refusal.fields.is_empty() })
 }
 
 /// A quote as it stands.

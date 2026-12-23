@@ -9,7 +9,7 @@ STORE="${1:-demo}"
 . ./mail.sh
 
 cli() { docker compose run --rm --no-deps -T app "$@"; }
-secret=$(cli keys create "$STORE" --kind secret --scopes read,write | grep -o 'sk_[0-9a-f]*')
+secret=$(cli keys create "$STORE" --kind secret --scopes read,write,manage | grep -o 'sk_[0-9a-f]*')
 # The key is only for this import, so it is revoked however the script ends.
 revoke() {
     id=$(cli keys list "$STORE" | grep -F "${secret#"${secret%????}"}" | grep -o 'key_[0-9a-z]*' | head -1)

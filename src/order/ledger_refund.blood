@@ -166,6 +166,8 @@ pub struct RefundAsk {
     pub reference: str = "",
     /// The request's idempotency key, written on the refund rows.
     pub key: str = "",
+    /// More lines of the same call follow: its credit note is written once, after the last.
+    pub more: bool = false,
 }
 
 /// d9a, `orders.refund {amount | lines, for?, to?, payment_id?, currency?, reference?, money?}`.
@@ -219,7 +221,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         }
         if amount > charge_left(store, order, o.currency)? { fail kit.refuse("invalid_input", "Above what is left of the charge.") }
         ledger(store, order, "credit_note", amount, o.currency)?
-        after_ledger(store, order)?
+        after_ledger(store, order, !ask.more)?
         return "noted $amount ${o.currency}"
     }
     if to == "manual" && ask.reference == "" { fail kit.refuse("invalid_input", "`to: manual` needs a reference.") }
@@ -277,7 +279,7 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
     let .Some(note) = due else { fail kit.refuse("invalid_input", "Above what is left of the charge, or above what is owed back.") }
     ledger(store, order, "credit_note", note, currency)?
     let said = send_back(store, order, o.currency, currency, amount, note > 0, to, ask.key, ask.payment_id, ask.reference, ask.purpose == "payment")?
-    after_ledger(store, order)?
+    after_ledger(store, order, !ask.more)?
     said
 }
 
