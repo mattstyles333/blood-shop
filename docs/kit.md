@@ -121,7 +121,10 @@ The table needs a `store_id` column, and its constraints names.
 - Every operation runs on a worker thread. You cannot forget it.
 - Every method but GET runs in one transaction, committed only when the answer is below 400. Never
   begin, commit or roll back in such a handler. A GET runs without one: it must not write. Both
-  change for an operation named in `own_tx`.
+  change for an operation named in `own_tx`. The one exception is `products.list`, which remembers
+  the facet counts of an unfiltered list (`catalog_counts`). That is safe: one statement, a cache
+  that any server can make again, written under the number read before counting, and replaced only
+  by a newer number.
 - A statement, a lock wait and an idle transaction are each cut off (`STATEMENT_TIMEOUT_MS` 10000,
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
@@ -131,7 +134,10 @@ The table needs a `store_id` column, and its constraints names.
   and what the object takes; a wrong kind or word says what is expected; a missing field gives its
   kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
   `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
-  message repeats a value the caller sent. Work happens only for a request already refused. The
+  message repeats a value the caller sent. A
+  field a product leaves to another operation says which (`src/kit/teach_elsewhere.blood`; the
+  server does not start when a row of that table is out of date), and a wrong rule shows a whole
+  one. Work happens only for a request already refused. The
   first round of `tools/hostile.mjs` checks these promises for every operation of the spec.
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
@@ -1070,7 +1076,7 @@ copies the company's name afterwards.
 
 Company addresses and a person's are one book: `people.owned_addresses`, `save_owned_address` and
 `remove_owned_address` take an `AddressOwner`, and `people.postal_faults` is the only set of address
-rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
+rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Which countries there are, and their names, is one list: `cart.address.exists`, `cart.address.name(lang, code)` and, for a list in the reader's order, `cart.address.sorted(lang, codes)`. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
 default passes to another address. `me.addresses` of a session acting for a company lists the
 company's first, with `company_id`; `me` operations cannot change them.
 

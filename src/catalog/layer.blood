@@ -65,16 +65,22 @@ priv fn sort_of(sort: Option<str>, searching: bool, in_collection: bool) -> str 
     }
 }
 
-/// The sort key and product ID that a cursor of this sort stands for.
-priv fn cursor_parts(cursor: Option<str>, sort: str) -> (str, str) fails { http.Answered } {
+/// The sort key and product ID that a cursor of this scope (`cursor_scope`) stands for.
+priv fn cursor_parts(cursor: Option<str>, scope: str) -> (str, str) fails { http.Answered } {
     let held = kit.cursor_key(cursor)?
     if held.len() == 0u64 { return ("", "") }
     let parts: Vec<str> = []
     for part in held.split("\n") { parts.push(part.clone()) }
-    if parts.len() != 3u64 || parts[0u64] != sort {
-        fail kit.refuse("bad_request", "The cursor belongs to another list or sort: start again without it.")
+    if parts.len() != 3u64 || parts[0u64] != scope {
+        fail stale_cursor()
     }
     (parts[1u64].clone(), parts[2u64].clone())
+}
+
+priv fn stale_cursor() -> http.Answered {
+    let p = kit.problem("bad_request", "The cursor belongs to another list, sort, market, currency or language.")
+    p.fix = "Start again without `cursor`."
+    http.Answered { answer: kit.problem_response(p) }
 }
 
 /// A price list `PUT` takes the store's price lock and then marks products, so a product write
@@ -109,6 +115,8 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
     let defined = all_attributes(store)?
     let faults = product_faults(handle, input, defined)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
+    // Before the checks: a publish or an archive cannot then commit between a check and the write.
+    lock_before_products(store)?
     let configurator: Option<str> = .None
     if input.configurator is .Some(code) {
         let .Some(found) = configurator_id(store, code)? else {
@@ -127,7 +135,6 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
         let unknown = unknown_storefronts(store, std.json.encode(codes))?
         if unknown != "[]" { fail kit.invalid([kit.field_error("storefronts", "unknown_value", "No storefront has these codes: $unknown.")]) }
     }
-    lock_before_products(store)?
     let before_id = lock_product(store, handle)?
     let taken = taken_skus(store, handle, body)?
     if taken != "[]" { fail kit.invalid([kit.field_error("variants", "duplicate", "Another product has these SKUs: $taken.")]) }
@@ -163,6 +170,8 @@ priv fn stored_json(store: str, id: str) -> str needs { sql.Db } fails { sql.Err
 /// Translating a product refreshes its search document in that language, and no other.
 pub layer text.ProductSearch.Catalog: text.ProductSearch needs { sql.Db } {
     fn translated(store: str, product_id: str, locale: str) fails { sql.Error } {
+        // A product write that is under way commits first, so the document is made of its title.
+        lock_product_id(store, product_id)?
         reindex(store, product_id, .Some(locale.clone()))?
     }
 }
@@ -206,7 +215,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         }
         let codes: Vec<str> = []
         for (code, _) in filters { codes.push(code.clone()) }
-        let after = cursor_parts(cursor, order)?
+        let after = cursor_parts(cursor, cursor_scope(order, at.market_id, at.currency, locale))?
         let size = kit.page_limit(limit)
         let brand_asked: Option<str> = .None
         if brand is .Some(b) { brand_asked = .Some(b.clone()) }
@@ -380,9 +389,11 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
         try {
             lock_before_products(store)?
             let .Some(id) = lock_product(store, handle)? else { fail missing("product") }
-            remove_product(store, id)?
-            price.changed(store, [id.clone()])?
-            kit.emit("product.deleted", "product", id, kit.empty_object())?
+            // Deleting an archived product again changes nothing and says nothing.
+            if remove_product(store, id)? {
+                price.changed(store, [id.clone()])?
+                kit.emit("product.deleted", "product", id, kit.empty_object())?
+            }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
