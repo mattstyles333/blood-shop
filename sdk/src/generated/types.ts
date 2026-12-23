@@ -233,6 +233,8 @@ export interface StoreMarket {
   tax_inclusive: boolean;
   /** Who sees prices. */
   price_access: PriceAccess;
+  /** Whether to show `price.price_label` beside a `compare_at`, as the law there asks. */
+  show_lowest_price: boolean;
   /**
    * The market of a call that names none.
    * @example true
@@ -736,6 +738,12 @@ export interface Market {
   /** Who sees prices. */
   price_access: PriceAccess;
   /**
+   * Whether a storefront must show `price_label`, the lowest price of the 30 days before a
+   * reduction.
+   * @example true
+   */
+  show_lowest_price: boolean;
+  /**
    * The market used when a request names none.
    * @example true
    */
@@ -783,6 +791,11 @@ export interface MarketInput {
   tax_inclusive: boolean;
   /** Who sees prices. */
   price_access?: PriceAccess;
+  /**
+   * Whether a storefront must show the lowest price of the 30 days before a reduction. Left
+   * out: yes when `countries` has a country of the EU.
+   */
+  show_lowest_price?: boolean | null;
   /**
    * The market used when a request names none.
    * @example true
@@ -1068,6 +1081,23 @@ export type PriceStatus = "priced" | "from" | "sign_in" | "on_request" | "unpric
 /** Whether the amounts of this market already hold tax. */
 export type PriceTax = "included" | "excluded";
 
+/** The price per unit of measure, which the law asks to be shown beside the price. */
+export interface PerUnit {
+  price: Money;
+  /**
+   * The amount of `unit` this is the price of.
+   * @example 100
+   */
+  per: number;
+  /** @example "ml" */
+  unit: string;
+  /**
+   * Ready to show: `£5.33 / 100 ml`.
+   * @example "£5.33 / 100 ml"
+   */
+  display: string;
+}
+
 /** A quantity at which the price changes. */
 export interface PriceStep {
   /**
@@ -1078,6 +1108,8 @@ export interface PriceStep {
   status: PriceStatus;
   /** Price of one unit from that quantity; `null` unless `status` is `priced`. */
   unit: Money | null;
+  /** `unit` per unit of measure; `null` for a variant without a measure. */
+  per_unit: PerUnit | null;
 }
 
 /** The price of a product or variant, for this caller, market and currency. */
@@ -1095,6 +1127,18 @@ export interface Price {
   min_quantity: number;
   /** Where the price changes with quantity, smallest first; empty on a product's `from`. */
   breaks: PriceStep[];
+  /** `unit` per unit of measure; show it beside the price. `null` for a variant without a measure. */
+  per_unit: PerUnit | null;
+  /**
+   * Only beside a `compare_at`: the lowest price of the 30 days before the reduction began.
+   * `null` when that is not known, and always for a company.
+   */
+  lowest_30_days: Money | null;
+  /**
+   * `lowest_30_days` as a sentence in the shopper's language. Show it where the market's
+   * `show_lowest_price` is true.
+   */
+  price_label: string | null;
 }
 
 export interface LeadDays {
@@ -1402,6 +1446,9 @@ export interface AdminVariant {
   /** @example {"frame_shape":"round","lens_width":52} */
   attributes: JsonValue;
   weight_g: number | null;
+  measure_amount: number | null;
+  measure_unit: string | null;
+  measure_per: number | null;
   stock_policy: StockPolicy;
   status: ProductStatus;
   position: number;
@@ -1517,6 +1564,21 @@ export interface VariantInput {
    */
   attributes?: JsonValue;
   weight_g?: number | null;
+  /**
+   * How much it holds, for the price per unit the law asks for: 75 with `measure_unit` `ml`.
+   * @example 75
+   */
+  measure_amount?: number | null;
+  /**
+   * `ml`, `l`, `g`, `kg`, `cm`, `m`, `m2` or `piece`. Given with `measure_amount`.
+   * @example "ml"
+   */
+  measure_unit?: string | null;
+  /**
+   * The amount the price is shown per. Left out: 100 for `ml`, `g` and `cm`, else 1.
+   * @example 100
+   */
+  measure_per?: number | null;
   stock_policy?: StockPolicy;
   status?: ProductStatus;
   /** Left out: the order in the list. */
