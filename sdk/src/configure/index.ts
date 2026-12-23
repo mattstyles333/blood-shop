@@ -62,6 +62,10 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     private drawn: Drawn | undefined;
     private steps: any[] = [];
     private variants: any[] | undefined;
+    private variantsOf = "";
+    /** What the drawn form is about: its entries are carried only to a redraw of the same. */
+    private about = "";
+    private loads = 0;
     private visible: Set<string> | null = null;
     private reply: any = null;
     /** The answers the last reply was for, as text. */
@@ -116,12 +120,14 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
     }
 
     private async load() {
-      const round = ++this.round;
-      const before = this.drawn?.read(() => false) ?? {};
+      const round = ++this.loads;
+      clearTimeout(this.timer);
+      const about = ["product", "line", "order", "need"].map((a) => this.getAttribute(a) ?? "").join("\n");
+      const before = about === this.about ? (this.drawn?.read(() => false) ?? {}) : {};
       this.root.classList.toggle("form", this.getAttribute("layout") === "form");
       if (!this.drawn) this.root.replaceChildren(el("p", { class: "note", role: "status" }, say("loading")));
       const found = await this.find().catch(() => null);
-      if (round !== this.round) return;
+      if (round !== this.loads) return;
       if (found === "gone") return this.root.replaceChildren(el("p", { class: "note" }, say("gone")));
       if (!found) {
         const again = el("button", { type: "button" }, say("again"));
@@ -130,6 +136,7 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
         return this.root.replaceChildren(el("p", { class: "status bad", role: "alert" }, say("failed")), again);
       }
       this.steps = found.steps;
+      this.about = about;
       this.reply = null;
       this.visible = null;
       this.asked = "";
@@ -174,9 +181,12 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       const chosen = options.market;
       const [doc, info] = await Promise.all([
         this.get(`/v1/products/${encodeURIComponent(product)}/configurator${query({ market: chosen, variant, locale })}`),
-        this.variants ? null : this.get(`/v1/products/${encodeURIComponent(product)}${query({ market: chosen, locale })}`),
+        this.variants && this.variantsOf === product ? null : this.get(`/v1/products/${encodeURIComponent(product)}${query({ market: chosen, locale })}`),
       ]);
-      if (info) this.variants = info.variants;
+      if (info) {
+        this.variants = info.variants;
+        this.variantsOf = product;
+      }
       return doc ? { steps: doc.steps, answers } : null;
     }
 
@@ -406,19 +416,13 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
       const reference = this.parts!.reference?.value.trim() || undefined;
       const item = { ...this.variant(), quantity: this.quantity(), answers, reference };
       const line = this.getAttribute("line");
-      const shop = (window as any).shop;
-      // A file lives in one basket, so an add that names one goes there itself.
-      const attached = this.steps.some((s) => s.kind === "file" && answers[s.id]);
-      if (!line && !attached && shop?.cart?.add) {
-        const { answers: configuration, ...rest } = item;
-        shop.cart.add({ ...rest, configuration });
-        this.opened();
-        return this.done("added", item);
-      }
       let id = kept.get("id");
       let reply;
       for (let tries = 0; tries < 2; tries++) {
-        const cart = id ? await this.get(`/v1/carts/${id}`) : null;
+        const read = id ? await ask("GET", `/v1/carts/${id}`) : null;
+        // A basket that could not be read is not one that is gone: starting another would lose it.
+        if (read && read.status !== 200 && read.status !== 404) return this.refused(read);
+        const cart = read?.status === 200 ? read.body : null;
         const version = cart?.version;
         let method = "POST";
         let path = "/v1/carts";

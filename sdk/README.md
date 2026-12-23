@@ -168,7 +168,7 @@ The server serves a second script. One tag draws every step of a product with ch
 
 `data-api`, `data-market` and `data-locale` work as they do for `cart.js`, and so do the style
 variables, set on `shop-configurator`. The server decides what applies and what it costs: the
-page evaluates nothing. An option marked `preselect` is chosen and the others fold away. The button adds to the basket, through `cart.js` when it is on the page.
+page evaluates nothing. An option marked `default` is chosen and the others fold away. The button adds to the basket; `cart.js`, when on the page, shows it.
 
 | Attribute | Effect |
 | --- | --- |

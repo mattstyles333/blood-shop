@@ -104,12 +104,14 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
     const many = step.kind === "multi_choice";
     const list = el("div", { class: "options" });
     const inputs: [HTMLInputElement, any, HTMLElement][] = [];
-    for (const option of step.options) {
+    // A radio cannot be unticked, so one that need not be answered offers "none".
+    const offered = many || step.required ? step.options : [{ id: "", label: say("none"), available: true }, ...step.options];
+    for (const option of offered) {
       const input = el("input", { type: many ? "checkbox" : "radio", name: `${uid}-${step.id}`, value: option.id });
       const why = el("small", { class: "why" });
       const words = el("span", { class: "words" }, el("span", { class: "name" }, option.label));
       if (option.help) words.append(el("small", {}, option.help));
-      const cost = option.price_when?.length ? "" : price(option.price);
+      const cost = !option.price || option.price_when?.length ? "" : price(option.price);
       if (cost) words.append(el("small", { class: "price" }, cost));
       words.append(why);
       const label = el("label", { class: "option" }, input);
@@ -124,13 +126,13 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
       }
       label.append(words);
       list.append(label);
-      if (option.preselect === true && option.available) input.checked = true;
+      if ((option.default === true && option.available) || (!option.id && !step.options.some((o: any) => o.default === true))) input.checked = true;
       input.addEventListener("change", () => touch(step.id));
       inputs.push([input, option, why]);
     }
     // What is recommended stands alone, a long list shows its first four, and an optional one is closed.
     let open = !fold;
-    const preselected = () => inputs.some(([i, o]) => i.checked && o.preselect === true);
+    const preselected = () => inputs.some(([i, o]) => i.checked && o.default === true);
     const more = el("button", { type: "button", class: "more" });
     const fewer = () => {
       const twins = new Set(inputs.filter(([i]) => !i.disabled).map(([, o]) => o.label));
@@ -157,7 +159,7 @@ export function draw(into: HTMLElement, steps: any[], say: Say, locale: string, 
     fewer();
     readers.set(step.id, () => {
       const picked = inputs.filter(([i]) => i.checked && !i.disabled).map(([i]) => i.value);
-      return many ? (picked.length ? picked : undefined) : picked[0];
+      return many ? (picked.length ? picked : undefined) : picked[0] || undefined;
     });
     fillers.set(step.id, (value) => {
       for (const [input] of inputs) input.checked = many ? [value].flat().includes(input.value) : input.value === value;
