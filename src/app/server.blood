@@ -682,12 +682,14 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
     let front_bodies = std.sync.Shared.share(bodies)
     let sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>> = kit.new_sending()
     let front_sending = std.sync.Shared.share(sending)
-    provide { mail.LogMailer(config.echo_codes), http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending) } {
+    // At most half the workers may wait for the mail receiver at once.
+    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
             let running = fork { workers.run() }
             let database = fork { run_lane(config, handle, events.Lane.Database) }
             let calls = fork { run_lane(config, handle, events.Lane.Calls) }
+            let mailer = fork { run_mailer(config, handle) }
             let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0u64..SENDERS {
                 let sender: std.tasks.Task<(), std.tasks.NoError> = fork { run_sender(config, handle) }
@@ -707,6 +709,7 @@ pub fn serve(config: Config) needs { http.HostLookup, std.sys.Net, std.sys.Dns, 
             running.join_ok()
             database.join_ok()
             calls.join_ok()
+            mailer.join_ok()
             for sender in move senders { std.tasks.Task.join_ok<()>(move sender) }
         }
     }

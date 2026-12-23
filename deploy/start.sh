@@ -5,6 +5,7 @@
 set -eu
 cd "$(dirname "$0")"
 STORE="${1:-demo}"
+. ./mail.sh
 
 # `up --build` stops the running server before it migrates, so an update goes through upgrade.sh.
 if [ -n "$(docker compose ps -q --status running app)" ]; then

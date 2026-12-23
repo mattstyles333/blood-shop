@@ -178,6 +178,49 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
                 and order_line_id in (select id from order_line where store_id = $store and order_id = any(string_to_array($o, ','))))".exec()?
 }
 
+/// The `message` IDs about the person's own rows, comma separated.
+priv fn mail_about(store: str, customer: str) -> str needs { sql.Db } fails { sql.Error } {
+    let found: str = ""
+    let asked: Vec<mail.Subject> = []
+    for kind in mail.all_kinds() {
+        asked.push(mail.subject_of(kind))
+    }
+    // No kind tells of a return yet.
+    asked.push(mail.Subject.Return)
+    for subject in asked {
+        let ids: str = match subject {
+            mail.Subject.Customer => sql"select coalesce(string_agg(id, ','), '') from message
+                where store_id = $store and subject_type = 'customer' and subject_id = $customer".scalar<str>()?,
+            mail.Subject.Order => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join orders o on o.store_id = m.store_id and o.id = m.subject_id
+                where m.store_id = $store and m.subject_type = 'order' and o.customer_id = $customer".scalar<str>()?,
+            mail.Subject.Shipment => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join shipment s on s.store_id = m.store_id and s.id = m.subject_id
+                join orders o on o.store_id = s.store_id and o.id = s.order_id
+                where m.store_id = $store and m.subject_type = 'shipment' and o.customer_id = $customer".scalar<str>()?,
+            mail.Subject.Refund => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join refund r on r.store_id = m.store_id and r.id = m.subject_id
+                join orders o on o.store_id = r.store_id and o.id = r.order_id
+                where m.store_id = $store and m.subject_type = 'refund' and o.customer_id = $customer".scalar<str>()?,
+            mail.Subject.Return => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join return_request r on r.store_id = m.store_id and r.id = m.subject_id
+                join orders o on o.store_id = r.store_id and o.id = r.order_id
+                where m.store_id = $store and m.subject_type in ('return', 'return_request') and o.customer_id = $customer".scalar<str>()?,
+            mail.Subject.Quote => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join quote q on q.store_id = m.store_id and q.id = m.subject_id
+                where m.store_id = $store and m.subject_type = 'quote' and q.customer_id = $customer".scalar<str>()?,
+            mail.Subject.CreditEntry => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join credit_entry e on e.store_id = m.store_id and e.id = m.subject_id
+                join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+                where m.store_id = $store and m.subject_type = 'credit_entry' and a.customer_id = $customer".scalar<str>()?,
+            // Told to members and invitees, several people about one row: found by address.
+            mail.Subject.CompanyInvite | mail.Subject.Company => "",
+        }
+        if ids != "" { found.push(",$ids") }
+    }
+    found
+}
+
 priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fails { sql.Error } {
     // Invites to an address the person had before, while the notices still name it. Every address was
     // proved by code, so there is no earliest time. A code from the notice's request lasts 10 minutes:
@@ -188,16 +231,13 @@ priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fa
             revoked_at = case when i.accepted_at is null and i.revoked_at is null then now() else i.revoked_at end
         where i.store_id = $store and exists (select 1 from former f where i.email = f.to_email::citext
             and i.created_at <= f.created_at + interval '10 minutes')".exec()?
+    let about: str = mail_about(store, customer)?
     // By subject as well: notices went to addresses the person had before. The notice of each change
     // names one, and whatever went there before it counts as this person's.
     let _ = sql"with former as (select to_email, created_at from message
                 where store_id = $store and subject_type = 'customer' and subject_id = $customer and to_email is not null),
             mine as (select id from message where store_id = $store and to_email = nullif($email, '')::citext
-                union select id from message where store_id = $store and subject_type = 'customer' and subject_id = $customer
-                union select id from message where store_id = $store and subject_type = 'order'
-                    and subject_id in (select id from orders where store_id = $store and customer_id = $customer)
-                union select id from message where store_id = $store and subject_type = 'quote'
-                    and subject_id in (select id from quote where store_id = $store and customer_id = $customer)
+                union select id from message where store_id = $store and id = any(string_to_array($about, ','))
                 union select m.id from former f join message m on m.store_id = $store and m.to_email = f.to_email
                     and m.created_at <= f.created_at + interval '10 minutes')
         update message set to_email = null, status = case when status = 'queued' then 'skipped' else status end

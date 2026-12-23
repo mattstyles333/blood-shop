@@ -1,0 +1,78 @@
+/// What staff see of outgoing mail, and how a mail looks before anyone gets it.
+namespace mail
+
+/// Outgoing mail.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Mail")
+pub service Api {
+    /// The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
+    /// - `status`: `queued`, `sent`, `failed` or `skipped`; left out, all.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/messages")
+    fn messages_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<MessageView> fails { http.Answered }
+
+    /// The mail that would go out now for one subject. Sends nothing and stores nothing.
+    /// Reads only.
+    /// - `kind`: `invite`, `email_change`, `company_approved` or `credit_issued`.
+    /// Refuses: not_found, invalid_input.
+    @http.post(path: "/mail_previews")
+    fn mail_preview(input: PreviewInput) -> Preview fails { http.Answered }
+}
+
+/// One message of the outbox.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct MessageView {
+    @kit.Shape(example: "msg_2f9c1a")
+    pub id: str,
+    @kit.Shape(example: "company_approved")
+    pub kind: str,
+    /// Empty once the person has been erased.
+    @kit.Shape(example: "buyer@example.com")
+    pub to: str,
+    @kit.Shape(example: "en-GB")
+    pub locale: str,
+    @kit.Shape(example: "company")
+    pub subject_type: str,
+    @kit.Shape(example: "comp_2f9c1a")
+    pub subject_id: str,
+    @kit.Shape(example: "failed")
+    pub status: str,
+    /// Attempts made.
+    @kit.Shape(example: "3")
+    pub attempt: i64,
+    /// Why the last attempt did not send it, as a short code (the list in `docs/operate.md`);
+    /// none once sent. `interrupted`: an attempt that is under way or never ended.
+    @kit.Shape(example: "connect")
+    pub last_error: Option<str>,
+    @kit.Shape(example: "2026-07-01T15:04:00Z")
+    pub created_at: str,
+    pub sent_at: Option<str>,
+}
+
+/// The body of `POST /v1/admin/mail_previews`.
+@derive(std.Json, kit.Shape)
+pub struct PreviewInput {
+    @kit.Shape(example: "company_approved")
+    pub kind: str,
+    /// The ID of what the mail tells: the invite, customer, company or credit entry.
+    @kit.Shape(example: "comp_2f9c1a")
+    pub subject_id: str,
+    /// The storefront's code; left out, `main`.
+    @kit.Shape(example: "main")
+    pub storefront: Option<str> = .None,
+    /// BCP 47; left out, the store's.
+    @kit.Shape(example: "de")
+    pub locale: Option<str> = .None,
+}
+
+/// A rendered mail.
+@derive(std.Json, kit.Shape)
+pub struct Preview {
+    @kit.Shape(example: "Example Trading Ltd is approved at Acme Supplies")
+    pub subject: str,
+    @kit.Shape(example: "Hello, ...")
+    pub text: str,
+    @kit.Shape(example: "<!doctype html>...")
+    pub html: str,
+}
