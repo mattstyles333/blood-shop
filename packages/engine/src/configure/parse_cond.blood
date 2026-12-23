@@ -1,0 +1,265 @@
+/// Reading conditions, which may only name steps that are already read.
+namespace engine.configure
+
+priv fn set_of(list: Vec<str>) -> Map<str, bool> {
+    let set: Map<str, bool> = Map.new()
+    for x in list { set.insert(x.clone(), true) }
+    set
+}
+
+priv fn nothing() -> Expr { .Any([]) }
+
+/// Reads `step.field` (or `step`) and faults unless the step is in `steps` and the field is one of
+/// its form fields. With `number` the field must be a number.
+priv fn read_path(mut f: Faults, text: str, path: str, steps: Vec<Step>, number: bool) -> (str, str) {
+    let step: str = text.clone()
+    let field: str = ""
+    for i in 0..text.len() {
+        if text.byte(i) == '.' {
+            step = text[0..i].clone()
+            field = text[i + 1..].clone()
+            break
+        }
+    }
+    // `side.field` is this eye's field of the one form that has it.
+    if step == "side" && !f.side.is_empty() && find_step(steps, step).is_none() {
+        f.used_side = true
+        let own: str = "${f.side}_$field"
+        let found: u64 = 0
+        for s in steps {
+            if find_field(s.fields, "right_$field").is_some() && find_field(s.fields, "left_$field").is_some() {
+                step = s.id.clone()
+                found += 1
+            }
+        }
+        if found != 1 {
+            f.add(path, "unknown_id", "One form must have this field for each side.")
+            return (step, field)
+        }
+        field = own
+    }
+    if holds(f.broken, step) { return (step, field) }
+    let .Some(at) = find_step(steps, step) else {
+        f.add(path, "unknown_id", "Names a step that is not an earlier step.")
+        return (step, field)
+    }
+    if field.is_empty() {
+        if number { f.add(path, "invalid_value", "Must name a number field as step.field.") }
+    } else {
+        match find_field(steps[at].fields, field) {
+            .Some(i) => {
+                if number && steps[at].fields[i].kind != .Number {
+                    f.add(path, "invalid_value", "Must name a number field.")
+                } else if number && unclear_when_blank(f, steps[at], steps[at].fields[i]) {
+                    f.add(path, "blank_undefined",
+                        "`$step.$field` is compared, so it must be required or say blank: zero.")
+                }
+            },
+            .None => f.add(path, "unknown_id", "Names a field the step does not have."),
+        }
+    }
+    (step, field)
+}
+
+/// True when a condition could not tell what a blank in this field means. A form rule may read the
+/// preset's optional PDs: it charges nothing, and waits while one is blank.
+priv fn unclear_when_blank(f: Faults, step: Step, field: Field) -> bool {
+    if field.required || field.blank_zero { return false }
+    !(f.in_rule && step.optical && (field.id == "pd" || field.id == "right_pd" || field.id == "left_pd"))
+}
+
+priv fn read_chosen(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, one: bool) -> Expr {
+    let parts: u64 = if v.is_array() { v.len() } else { 0 }
+    if parts != 2 {
+        f.add(path, "invalid_value", "Must be a step id and what it is compared with.")
+        return nothing()
+    }
+    let step: str = text_of(v.at_view(0))
+    let options: Vec<str> = []
+    if one {
+        options.push(text_of(v.at_view(1)))
+    } else {
+        match v.at_view(1) {
+            .Some(list) => {
+                if !list.is_array() || list.len() == 0 || list.len() > MAX_OPTIONS {
+                    f.add(path, "invalid_value", "Must list 1 to 200 option ids.")
+                } else {
+                    for i in 0..list.len() { options.push(text_of(list.at_view(i))) }
+                }
+            },
+            .None => {},
+        }
+    }
+    if holds(f.broken, step) { return .Chosen { step: step, options: set_of(options) } }
+    let .Some(at) = find_step(steps, step) else {
+        f.add(path, "unknown_id", "Names a step that is not an earlier step.")
+        return nothing()
+    }
+    if steps[at].kind != .Choice && steps[at].kind != .MultiChoice {
+        f.add(path, "invalid_value", "The step is not a choice step.")
+    }
+    for id in options {
+        if !steps[at].ids.contains(id) {
+            f.add(path, "unknown_id", "Names an option the step does not have.")
+        }
+    }
+    .Chosen { step: step, options: set_of(options) }
+}
+
+/// The text of a JSON string, else `""`.
+priv fn text_of(v: Option<view std.json.Value>) -> str {
+    match v {
+        .Some(found) => found.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn read_bound(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, least: bool) -> Expr {
+    let parts: u64 = if v.is_array() { v.len() } else { 0 }
+    let name: str = text_of(v.at_view(0))
+    let bound: Option<i64> = match v.at_view(1) {
+        .Some(found) => number_of(found),
+        .None => .None,
+    }
+    if parts != 2 || bound.is_none() {
+        f.add(path, "invalid_value", "Must be a number field path and a number.")
+        return nothing()
+    }
+    let (step, field) = read_path(mut f, name, path, steps, true)
+    if least {
+        .Gte { step: step, field: field, bound: bound ?? 0 }
+    } else {
+        .Lte { step: step, field: field, bound: bound ?? 0 }
+    }
+}
+
+/// One field path of a `sum` or `abs_diff`, or of a side written as a bare path.
+priv fn read_term(
+    mut f: Faults, written: str, path: str, steps: Vec<Step>, mut nodes: u64,
+) -> Path {
+    nodes += 1
+    let (step, field) = read_path(mut f, written, path, steps, true)
+    Path { step: step, field: field }
+}
+
+priv fn read_side(
+    mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, mut nodes: u64,
+) -> Operand {
+    if number_of(v) is .Some(n) { return .Number(n) }
+    if v.as_str() is .Some(text) {
+        return .Sum([read_term(mut f, text, path, steps, mut nodes)])
+    }
+    if v.is_object() && member_count(v) == 1 {
+        let key: str = member_key(v, 0)
+        if v.get_view(key) is .Some(list) {
+            let count: u64 = if list.is_array() { list.len() } else { 0 }
+            if (key == "sum" && count >= 1 && count <= MAX_SUM) || (key == "abs_diff" && count == 2) {
+                let terms: Vec<Path> = []
+                for i in 0..count {
+                    terms.push(read_term(mut f, text_of(list.at_view(i)), "$path.$key[$i]", steps, mut nodes))
+                }
+                return if key == "sum" { .Sum(terms) } else { .AbsDiff(terms) }
+            }
+        }
+    }
+    f.add(path, "invalid_value",
+        "Must be a number, a field path, {sum: 1 to 10 paths} or {abs_diff: 2 paths}.")
+    .Number(0)
+}
+
+/// `gte`, `lte`, `gt`, `lt` or `eq` of two operands.
+priv fn read_compare(
+    mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, op: CmpOp, mut nodes: u64,
+) -> Expr {
+    if !v.is_array() || v.len() != 2 {
+        f.add(path, "invalid_value", "Must compare two things.")
+        return nothing()
+    }
+    let first: std.json.Value = match v.at_view(0) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    let second: std.json.Value = match v.at_view(1) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    // A field path at least a number keeps its older reading, where a blank value is just false.
+    if first.as_str_view().is_some() && number_of(second).is_some() && (op == .Gte || op == .Lte) {
+        return read_bound(mut f, v, path, steps, op == .Gte)
+    }
+    let left: Operand = read_side(mut f, first, "$path[0]", steps, mut nodes)
+    let right: Operand = read_side(mut f, second, "$path[1]", steps, mut nodes)
+    .Compare { op: op, left: left, right: right }
+}
+
+priv fn read_expr(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>, depth: u64, mut nodes: u64) -> Expr {
+    nodes += 1
+    if depth > MAX_COND_DEPTH || nodes > MAX_COND_NODES {
+        if nodes <= MAX_COND_NODES + 1 {
+            f.add(path, "too_deep", "A condition has at most 8 levels and 100 parts.")
+        }
+        return nothing()
+    }
+    if !v.is_object() || member_count(v) != 1 {
+        f.add(path, "invalid_value", "A condition is an object with exactly one key.")
+        return nothing()
+    }
+    let key: str = member_key(v, 0)
+    let .Some(body) = v.get_view(key) else { return nothing() }
+    let here: str = "$path.$key"
+    if key == "is" { return read_chosen(mut f, body, here, steps, true) }
+    if key == "in" { return read_chosen(mut f, body, here, steps, false) }
+    let op: Option<CmpOp> = if key == "gte" { .Some(.Gte) } else if key == "lte" { .Some(.Lte) }
+        else if key == "gt" { .Some(.Gt) } else if key == "lt" { .Some(.Lt) }
+        else if key == "eq" { .Some(.Eq) } else { .None }
+    if op is .Some(how) { return read_compare(mut f, body.to_owned(), here, steps, how, mut nodes) }
+    if key == "answered" {
+        let step: str = body.as_str() ?? ""
+        if find_step(steps, step).is_none() {
+            f.add(here, "unknown_id", "Names a step that is not an earlier step.")
+        }
+        return .Answered(step)
+    }
+    if key == "present" {
+        let (step, field) = read_path(mut f, body.as_str() ?? "", here, steps, false)
+        return .Present { step: step, field: field }
+    }
+    if key == "product" {
+        let parts: u64 = if body.is_array() { body.len() } else { 0 }
+        let attribute: str = text_of(body.at_view(0))
+        let value: str = match body.at_view(1) {
+            .Some(found) => match found {
+                std.json.Value.Str { value } => value.clone(),
+                std.json.Value.Number { value } => value.text.clone(),
+                std.json.Value.Bool { value } => "$value",
+                _ => "",
+            },
+            .None => "",
+        }
+        if parts != 2 || attribute.is_empty() || value.is_empty() {
+            f.add(here, "invalid_value", "Must be an attribute code and a value.")
+        }
+        return .Product { attribute: attribute, value: value }
+    }
+    if key == "not" {
+        let inner: Expr = read_expr(mut f, body, here, steps, depth + 1, mut nodes)
+        return .Not([inner])
+    }
+    if key == "all" || key == "any" {
+        if !body.is_array() || body.len() == 0 || body.len() > MAX_COND_NODES {
+            f.add(here, "invalid_value", "Must list 1 to 100 conditions.")
+            return nothing()
+        }
+        let parts: Vec<Expr> = []
+        for i in 0..body.len() {
+            let .Some(part) = body.at_view(i) else { continue }
+            parts.push(read_expr(mut f, part, "$here[$i]", steps, depth + 1, mut nodes))
+            if nodes > MAX_COND_NODES { break }
+        }
+        return if key == "all" { .All(parts) } else { .Any(parts) }
+    }
+    f.add(here, "unknown_field", "Not a kind of condition.")
+    nothing()
+}
+
+/// Reads the condition in member `key`, if there is one.
+pub fn read_cond(mut f: Faults, v: std.json.Value, path: str, key: str, steps: Vec<Step>) -> Option<Cond> {
+    let .Some(found) = member(v, key) else { return .None }
+    let nodes: u64 = 0
+    let expr: Expr = read_expr(mut f, found, "$path.$key", steps, 1, mut nodes)
+    .Some(Cond { expr: expr, source: found.to_owned() })
+}

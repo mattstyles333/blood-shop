@@ -58,6 +58,12 @@ priv fn cursor_parts(cursor: Option<str>, sort: str) -> (str, str) fails { http.
     (parts[1u64].clone(), parts[2u64].clone())
 }
 
+/// A price list `PUT` takes the store's price lock and then marks products, so a product write
+/// takes it before it locks any product row. The one place for it.
+priv fn lock_before_products(store: str) needs { sql.Db } fails { sql.Error } {
+    price.lock_prices(store)?
+}
+
 /// Limits must fit the live version of their configurator, else they would narrow nothing.
 priv fn check_product_limits(store: str, configurator_id: str, limits: kit.Json) needs { sql.Db } fails { http.Answered, sql.Error } {
     let live = sql"select v.doc::text from configurator c join configurator_version v
@@ -73,7 +79,7 @@ priv fn check_product_limits(store: str, configurator_id: str, limits: kit.Json)
         engine.configure.DocFault { faults } => faults,
     }
     if found.len() > 0u64 {
-        let out: Vec<kit.FieldError> = []
+        let out: Vec<engine.ProblemField> = []
         for p in found { out.push(kit.field_error("configurator_limits.${p.path}", p.code.clone(), p.message.clone())) }
         fail kit.invalid(out)
     }
@@ -102,6 +108,7 @@ priv fn save_product(store: str, handle: str, input: ProductInput) -> AdminProdu
         let unknown = unknown_storefronts(store, std.json.encode(codes))?
         if unknown != "[]" { fail kit.invalid([kit.field_error("storefronts", "unknown_value", "No storefront has these codes: $unknown.")]) }
     }
+    lock_before_products(store)?
     let before_id = lock_product(store, handle)?
     let taken = taken_skus(store, handle, body)?
     if taken != "[]" { fail kit.invalid([kit.field_error("variants", "duplicate", "Another product has these SKUs: $taken.")]) }
@@ -346,6 +353,7 @@ pub layer Catalog.Live: Catalog needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdi
     fn products_delete(handle: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
         try {
+            lock_before_products(store)?
             let .Some(id) = lock_product(store, clean(handle))? else { fail missing("product") }
             remove_product(store, id)?
             price.changed(store, [id.clone()])?

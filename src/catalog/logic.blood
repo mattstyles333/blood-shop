@@ -46,25 +46,25 @@ priv fn is_object(value: std.json.Value) -> bool {
     }
 }
 
-priv fn fault(mut faults: Vec<kit.FieldError>, path: str, code: str, message: str) {
+priv fn fault(mut faults: Vec<engine.ProblemField>, path: str, code: str, message: str) {
     faults.push(kit.field_error(path, code, message))
 }
 
-priv fn need_text(mut faults: Vec<kit.FieldError>, path: str, value: str) {
+priv fn need_text(mut faults: Vec<engine.ProblemField>, path: str, value: str) {
     if value.trim().len() == 0u64 { fault(mut faults, path, "required", "Write something.") }
     else if value.contains("\0") { fault(mut faults, path, "invalid", "A NUL character cannot be stored.") }
 }
 
-priv fn need_key(mut faults: Vec<kit.FieldError>, path: str, value: str) {
+priv fn need_key(mut faults: Vec<engine.ProblemField>, path: str, value: str) {
     if !is_key(value) { fault(mut faults, path, "invalid", "Use 1 to 200 letters, digits, `-` or `_`.") }
 }
 
-priv fn need_count(mut faults: Vec<kit.FieldError>, path: str, value: Option<i64>) {
+priv fn need_count(mut faults: Vec<engine.ProblemField>, path: str, value: Option<i64>) {
     let n = value ?? 0i64
     if n < 0i64 || n > INT_MAX { fault(mut faults, path, "out_of_range", "Give a whole number from 0 to 2147483647.") }
 }
 
-priv fn need_object(mut faults: Vec<kit.FieldError>, path: str, value: kit.Json) {
+priv fn need_object(mut faults: Vec<engine.ProblemField>, path: str, value: kit.Json) {
     if !is_object(json_value(value.text)) { fault(mut faults, path, "invalid", "Give a JSON object.") }
 }
 
@@ -96,7 +96,7 @@ priv fn fits(t: AttributeType, value: std.json.Value) -> bool {
 }
 
 /// `attributes` is an object, and each defined attribute holds a value of its type.
-priv fn attribute_faults(mut faults: Vec<kit.FieldError>, path: str, attributes: kit.Json, defined: Vec<Attribute>) {
+priv fn attribute_faults(mut faults: Vec<engine.ProblemField>, path: str, attributes: kit.Json, defined: Vec<Attribute>) {
     match json_value(attributes.text) {
         std.json.Value.Object { keys, values } => {
             for i in 0u64..keys.len() {
@@ -111,15 +111,15 @@ priv fn attribute_faults(mut faults: Vec<kit.FieldError>, path: str, attributes:
     }
 }
 
-pub fn attribute_input_faults(code: str, input: AttributeInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn attribute_input_faults(code: str, input: AttributeInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     need_key(mut faults, "code", code)
     need_text(mut faults, "label", input.label)
     need_count(mut faults, "position", .Some(input.position))
     faults
 }
 
-priv fn option_faults(mut faults: Vec<kit.FieldError>, options: Vec<OptionInput>) {
+priv fn option_faults(mut faults: Vec<engine.ProblemField>, options: Vec<OptionInput>) {
     let codes: Map<str, bool> = Map.new()
     for i in 0u64..options.len() {
         need_key(mut faults, "options[$i].code", options[i].code)
@@ -149,7 +149,7 @@ priv fn has_value(options: Vec<OptionInput>, code: str, value: str) -> bool {
     false
 }
 
-priv fn variant_faults(mut faults: Vec<kit.FieldError>, input: ProductInput, defined: Vec<Attribute>) {
+priv fn variant_faults(mut faults: Vec<engine.ProblemField>, input: ProductInput, defined: Vec<Attribute>) {
     let skus: Map<str, bool> = Map.new()
     for i in 0u64..input.variants.len() {
         let path = "variants[$i]"
@@ -190,8 +190,8 @@ priv fn has_intake_instructions(content: kit.Json) -> bool {
 }
 
 /// Every fault of a product body that can be seen without the database.
-pub fn product_faults(handle: str, input: ProductInput, defined: Vec<Attribute>) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn product_faults(handle: str, input: ProductInput, defined: Vec<Attribute>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     need_key(mut faults, "handle", handle)
     need_text(mut faults, "title", input.title)
     if input.title.contains("\n") { fault(mut faults, "title", "invalid", "A title is one line.") }
@@ -236,7 +236,7 @@ pub fn product_faults(handle: str, input: ProductInput, defined: Vec<Attribute>)
     faults
 }
 
-priv fn term_faults(mut faults: Vec<kit.FieldError>, path: str, t: RuleTerm) {
+priv fn term_faults(mut faults: Vec<engine.ProblemField>, path: str, t: RuleTerm) {
     let named: u64 = 0u64
     if t.brand is .Some(_) { named = named + 1u64 }
     if t.kind is .Some(_) { named = named + 1u64 }
@@ -252,8 +252,8 @@ priv fn term_faults(mut faults: Vec<kit.FieldError>, path: str, t: RuleTerm) {
     if t.attribute is .Some(_) && listed == ranged { fault(mut faults, path, "invalid", "An `attribute` term takes `in`, or `gte` and `lte`.") }
 }
 
-pub fn collection_faults(handle: str, input: CollectionInput) -> Vec<kit.FieldError> {
-    let faults: Vec<kit.FieldError> = []
+pub fn collection_faults(handle: str, input: CollectionInput) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
     need_key(mut faults, "handle", handle)
     need_text(mut faults, "title", input.title)
     need_object(mut faults, "content", input.content)

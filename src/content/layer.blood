@@ -1,0 +1,417 @@
+/// Runs the content operations, and adds them to the server.
+namespace content
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+priv fn missing(what: str) -> http.Answered { kit.refuse("not_found", what) }
+
+/// The two parts of a cursor key, cut at the first `separator`.
+priv fn cursor_pair(key: str, separator: str) -> (str, str) {
+    let parts: Vec<str> = []
+    for p in key.split(separator) { parts.push(p.clone()) }
+    ((parts.get_view(0u64) ?? "").to_owned(), (parts.get_view(1u64) ?? "").to_owned())
+}
+
+/// The menu as read, with the links that lead nowhere.
+priv fn admin_menu(store: str, front: Option<str>, menu: StoredMenu) -> AdminMenu needs { sql.Db } fails { sql.Error } {
+    let (flat, _) = menu_links(menu.handle, menu.links)
+    let warnings: Vec<LinkWarning> = []
+    let kinds = [LinkKind.Product, LinkKind.Collection, LinkKind.Page]
+    let messages = ["No product has this handle.", "No collection has this handle.", "No page has this handle."]
+    for k in 0u64..3u64 {
+        let handles: Vec<str> = []
+        for link in flat {
+            let (kind, handle) = link_target(link.url)
+            if kind == kinds[k] && handle is .Some(h) { handles.push(h.clone()) }
+        }
+        let gone = missing_handles(store, front.clone(), kinds[k], handles)?
+        for link in flat {
+            let (kind, handle) = link_target(link.url)
+            if kind == kinds[k] && handle is .Some(h) && gone.contains(h) {
+                warnings.push(LinkWarning { path: "${link.at}.url", url: link.url.clone(), message: messages[k].clone() })
+            }
+        }
+    }
+    AdminMenu {
+        handle: menu.handle.clone(),
+        storefront: menu.storefront.clone(),
+        items: menu_entries(menu.links, menu_words(menu.links)),
+        warnings,
+    }
+}
+
+priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("write")?
+    let done = kit.replay()
+    try {
+        // A repeat of an old publish must not undo a later hide.
+        if done is .Some(made) {
+            let .Some(review) = find_admin_review(store, made)? else { fail missing("No review has this ID.") }
+            kit.Ctx.made(made)
+            return review
+        }
+        if !set_review_status(store, id, status)? { fail missing("No review has this ID.") }
+        kit.emit(event, "review", id, kit.empty_object())?
+        kit.Ctx.made(id)
+        let .Some(review) = find_admin_review(store, id)? else { fail missing("No review has this ID.") }
+        review
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn pages_list(kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<PageCard> fails { http.Answered } {
+        let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
+        let front = kit.need_storefront()?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let locale = kit.Ctx.locale()
+        try {
+            let rows = published_cards(store, front.id, kind ?? "", after, size + 1u64, locale, zone)?
+            kit.page(move rows, size, |p: PageCard| p.handle.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn pages_get(handle: str) -> ContentPage fails { http.Answered } {
+        let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
+        let front = kit.need_storefront()?
+        let locale = kit.Ctx.locale()
+        let found = try { published_page(store, front.id, handle, locale, zone)? } catch { e => fail kit.db_error(e) }
+        let .Some(page) = found else { fail missing("No page has this handle.") }
+        page
+    }
+
+    fn menus_get(handle: str) -> Menu fails { http.Answered } {
+        let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        let locale = kit.Ctx.locale()
+        try {
+            let .Some(menu) = shown_menu(store, front.id, handle)? else { fail missing("No menu has this handle.") }
+            let (flat, _) = menu_links(menu.handle, menu.links)
+            let urls: Vec<str> = []
+            for link in flat { urls.push(link.url.clone()) }
+            let paths = text.menu_label_paths(urls)
+            let texts = text.overlay(store, text.Kind.Menu, [menu.id.clone()], locale)?
+            let words = menu_words(menu.links)
+            let labels: Vec<str> = []
+            for i in 0u64..words.len() {
+                let path: str = (paths.get_view(i) ?? "").to_owned()
+                labels.push(texts.pick(menu.id, path, words[i]))
+            }
+            Menu { handle: menu.handle.clone(), items: menu_entries(menu.links, labels) }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn redirects_resolve(path: str) -> RedirectTarget fails { http.Answered } {
+        let store = kit.need_store()?
+        let front = kit.need_storefront()?
+        if !path.starts_with("/") || path.len() > 4000u64 {
+            fail kit.invalid([kit.field_error("path", "invalid", "Give a path that starts with /.")])
+        }
+        let start = lookup_path(path)
+        // Postgres takes no NUL in text.
+        if start.contains("\0") { fail kit.invalid([kit.field_error("path", "invalid", "Give a path that starts with /.")]) }
+        if dot_segments(start) { fail missing("Nothing redirects from this path.") }
+        let hops = try { walk(store, .Some(front.id.clone()), [start.clone()])? } catch { e => fail kit.db_error(e) }
+        // None, or a chain that is a loop or grows without end.
+        let endless: bool = hops.len() > 20u64
+        for hop in hops {
+            if hop.overlong { endless = true }
+        }
+        if hops.len() == 0u64 || endless { fail missing("Nothing redirects from this path.") }
+        let carried = query_of(path)
+        let to_path: str = ""
+        let code: i64 = 301
+        for hop in hops {
+            to_path = with_query(hop.to_path, carried)
+            carried = query_of(to_path)
+            if hop.code == 302 { code = 302 }
+        }
+        RedirectTarget { to_path, code }
+    }
+
+    fn products_reviews(handle: str, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered } {
+        let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
+        let front = kit.need_storefront()?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
+            let rows = product_reviews(store, product, after, size + 1u64, zone)?
+            let listed = kit.page(move rows, size, |r: Review| r.id.clone())
+            ReviewList { rating: rating_of(store, product)?, data: listed.data.clone(), page: listed.page.clone() }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reviews_create(handle: str, input: ReviewInput) -> Review fails { http.Answered } {
+        let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
+        let front = kit.need_storefront()?
+        let customer = kit.need_customer()?
+        let done = kit.replay()
+        try {
+            if done is .Some(id) {
+                let .Some(review) = find_review(store, id, zone)? else { fail missing("The review is gone.") }
+                kit.Ctx.made(id)
+                return review
+            }
+            let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
+            let (first, last) = lock_customer(store, customer)?
+            let faults = review_faults(input, last)
+            if faults.len() > 0u64 { fail kit.invalid(faults) }
+            if has_reviewed(store, customer, product)? { fail kit.refuse("conflict", "You have reviewed this product already.") }
+            let author: str = match input.author {
+                .Some(a) => a.trim().clone(),
+                .None => shown_name(first, last),
+            }
+            let id = insert_review(store, customer, product, author, input)?
+            kit.emit("review.created", "review", id, kit.empty_object())?
+            kit.Ctx.made(id)
+            let .Some(review) = find_review(store, id, zone)? else { fail kit.refuse("internal", "The review was not saved.") }
+            review
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn pages_admin_list(storefront: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminPage> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let (after_handle, after_code) = cursor_pair(kit.cursor_key(cursor)?, "/")
+        try {
+            let front = storefront_id_of(store, storefront)?
+            let rows = stored_pages(store, front, after_handle, after_code, size + 1u64)?
+            kit.page(move rows, size, |p: AdminPage| "${p.handle}/${p.storefront.clone() ?? ""}")
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn pages_admin_get(handle: str, storefront: Option<str>) -> AdminPage fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let front = storefront_id_of(store, storefront)?
+            let .Some(page) = stored_page(store, front, handle)? else { fail missing("No page has this handle.") }
+            page
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn pages_put(handle: str, storefront: Option<str>, input: PageInput) -> AdminPage fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = page_faults(handle, input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            if input.published_at is .Some(at) && !is_time(at)? {
+                fail kit.invalid([kit.field_error("published_at", "invalid", "Use a time such as 2026-01-05T09:00:00Z.")])
+            }
+            let front = storefront_id_of(store, storefront)?
+            upsert_page(store, front.clone(), handle, input)?
+            kit.emit("page.updated", "page", handle, kit.empty_object())?
+            let .Some(page) = stored_page(store, front, handle)? else { fail kit.refuse("internal", "The page was not saved.") }
+            page
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn pages_delete(handle: str, storefront: Option<str>) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let front = storefront_id_of(store, storefront)?
+            if !delete_page(store, front, handle)? { fail missing("No page has this handle.") }
+            kit.emit("page.deleted", "page", handle, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn menus_admin_list(storefront: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminMenu> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let (after_handle, after_code) = cursor_pair(kit.cursor_key(cursor)?, "/")
+        try {
+            let front = storefront_id_of(store, storefront)?
+            let rows = stored_menus(store, front, after_handle, after_code, size + 1u64)?
+            let out: Vec<AdminMenu> = []
+            for menu in rows {
+                let own = storefront_id_of(store, menu.storefront.clone())?
+                let links = menu.links.clone()
+                out.push(admin_menu(store, own, StoredMenu { id: menu.id.clone(), handle: menu.handle.clone(), storefront: menu.storefront.clone(), links })?)
+            }
+            kit.page(move out, size, |m: AdminMenu| "${m.handle}/${m.storefront.clone() ?? ""}")
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn menus_admin_get(handle: str, storefront: Option<str>) -> AdminMenu fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try {
+            let front = storefront_id_of(store, storefront)?
+            let .Some(menu) = stored_menu(store, front.clone(), handle)? else { fail missing("No menu has this handle.") }
+            admin_menu(store, front, menu)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn menus_put(handle: str, storefront: Option<str>, input: MenuInput) -> AdminMenu fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let (_, faults) = menu_links(handle, input.items)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        try {
+            let front = storefront_id_of(store, storefront)?
+            upsert_menu(store, front.clone(), handle, input.items)?
+            kit.emit("menu.updated", "menu", handle, kit.empty_object())?
+            let .Some(menu) = stored_menu(store, front.clone(), handle)? else { fail kit.refuse("internal", "The menu was not saved.") }
+            admin_menu(store, front, menu)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn menus_delete(handle: str, storefront: Option<str>) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        try {
+            let front = storefront_id_of(store, storefront)?
+            if !delete_menu(store, front, handle)? { fail missing("No menu has this handle.") }
+            kit.emit("menu.deleted", "menu", handle, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn redirects_list(storefront: Option<str>, from_path: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Redirect> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        // A canonical path has no space, so the first one ends it.
+        let (after_path, after_code) = cursor_pair(kit.cursor_key(cursor)?, " ")
+        let only: str = match from_path {
+            .Some(p) => redirect_path(p),
+            .None => "",
+        }
+        try {
+            let front = storefront_id_of(store, storefront)?
+            let rows = stored_redirects(store, front, only, after_path, after_code, size + 1u64)?
+            kit.page(move rows, size, |r: Redirect| "${r.from_path} ${r.storefront.clone() ?? ""}")
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn redirects_put(storefront: Option<str>, input: RedirectInput) -> Redirect fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let faults = redirect_faults(input)
+        if faults.len() > 0u64 { fail kit.invalid(faults) }
+        let from_path = redirect_path(input.from_path)
+        let to_path = encoded(input.to_path)
+        try {
+            let front = storefront_id_of(store, storefront)?
+            lock_redirects(store)?
+            let id = upsert_redirect(store, front.clone(), from_path, to_path, input.code)?
+            // Where the new row can take part: its own storefront, or the shared rows and every
+            // storefront that lays its own over them.
+            let views: Vec<Option<str>> = []
+            views.push(front.clone())
+            if front == .None {
+                for other in redirect_fronts(store)? { views.push(.Some(other.clone())) }
+            }
+            // A pattern that keeps the rest may meet itself again at another path and still end,
+            // so only a chain that does not end refuses it. Any other row that is met again loops.
+            let rest = is_pattern(from_path) && keeps_rest(to_path)
+            let starts: Vec<str> = []
+            if shop_path(to_path) {
+                if rest {
+                    starts = loop_starts(store, id, stem(from_path), stem(to_path))?
+                } else {
+                    starts.push(lookup_path(to_path))
+                }
+            }
+            let groups = batches(starts, 10000u64)
+            for view in views {
+                let looped: bool = false
+                for group in groups {
+                    for hop in walk(store, view.clone(), group.clone())? {
+                        // The new row is one step itself, and a chain is followed for 20.
+                        if hop.step > 19 || hop.overlong || (!rest && hop.rule_id == id) { looped = true }
+                    }
+                }
+                if looped {
+                    fail kit.invalid([kit.field_error("to_path", "loop", "This redirect would lead back to itself, or through more than 20 others.")])
+                }
+            }
+            kit.emit("redirect.updated", "redirect", id, kit.empty_object())?
+            Redirect { from_path: from_path.clone(), to_path: to_path.clone(), code: input.code, storefront: storefront.clone() }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn redirects_delete(from_path: str, storefront: Option<str>) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let path = redirect_path(from_path)
+        try {
+            let front = storefront_id_of(store, storefront)?
+            lock_redirects(store)?
+            let gone = delete_redirect(store, front, path)?
+            let .Some(id) = gone else { fail missing("No redirect starts at this path.") }
+            kit.emit("redirect.deleted", "redirect", id, kit.empty_object())?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reviews_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminReview> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = queued_reviews(store, status ?? "", after, size + 1u64)?
+            kit.page(move rows, size, |r: AdminReview| r.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn reviews_publish(id: str) -> AdminReview fails { http.Answered } {
+        moderate(id, "published", "review.published")?
+    }
+
+    fn reviews_hide(id: str) -> AdminReview fails { http.Answered } {
+        moderate(id, "hidden", "review.hidden")?
+    }
+}
