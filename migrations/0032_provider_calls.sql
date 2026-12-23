@@ -49,7 +49,9 @@ CREATE TABLE test_proof (
     create_fault text NOT NULL DEFAULT '',
     refund_fault text NOT NULL DEFAULT '',
     read_fault text NOT NULL DEFAULT '',
-    close_fault text NOT NULL DEFAULT ''
+    close_fault text NOT NULL DEFAULT '',
+    -- A list by our ID longer than this cannot be read whole; 0 is no limit.
+    page bigint NOT NULL DEFAULT 0
 );
 
 -- How many times a create was about to be sent. Above one, the provider may hold two orders, and
@@ -63,9 +65,15 @@ ALTER TABLE payment ADD COLUMN read_at timestamptz;
 ALTER TABLE payment ADD COLUMN unrecorded_at timestamptz;
 -- Another order at the provider for this payment has not ended.
 ALTER TABLE payment ADD COLUMN extra_open boolean NOT NULL DEFAULT false;
--- Query: the runner's search, whatever the status (`lost_payments`).
+-- What a create was asked with, so that a resume from elsewhere asks the same (`method` too).
+ALTER TABLE payment ADD COLUMN return_url text;
+ALTER TABLE payment ADD COLUMN test_outcome text;
+-- The provider takes back what is recorded. Staff settle it; it is read for a day.
+ALTER TABLE payment ADD COLUMN contradicts_at timestamptz;
+-- Query: what `payment.due` finds beyond the live ones.
 CREATE INDEX payment_search_idx ON payment (next_at)
-    WHERE unrecorded_at IS NOT NULL OR extra_open OR sends > 1 OR (sends > 0 AND provider_ref IS NULL);
+    WHERE unrecorded_at IS NOT NULL OR extra_open OR contradicts_at IS NOT NULL OR sends > 1
+        OR (sends > 0 AND provider_ref IS NULL);
 
 -- A refund's first send, and two marks staff see: it was refused when sent again, and the
 -- provider holds more than one.
@@ -73,10 +81,15 @@ ALTER TABLE refund ADD COLUMN first_sent_at timestamptz;
 ALTER TABLE refund ADD COLUMN refused_at timestamptz;
 ALTER TABLE refund ADD COLUMN extra_at timestamptz;
 UPDATE refund SET first_sent_at = sent_at WHERE sent_at IS NOT NULL;
+-- Done at the provider and not yet booked; and the same as on a payment.
+ALTER TABLE refund ADD COLUMN unrecorded_at timestamptz;
+ALTER TABLE refund ADD COLUMN contradicts_at timestamptz;
+CREATE INDEX refund_contradicts_idx ON refund (next_at) WHERE contradicts_at IS NOT NULL;
 
--- One payment row for each order at a provider. No code before this migration could reach a
+-- One payment row for each order at a provider (`manual` references are what staff typed). No code before this migration could reach a
 -- provider, so a filled database holds no reference twice. Should one do, building the index
 -- fails, the whole migration is rolled back and names it: nothing is changed.
 -- `provider_ref` comes first for the webhook, which does not know the store yet.
-CREATE UNIQUE INDEX payment_provider_ref_key ON payment (provider_ref, provider, store_id) WHERE provider_ref IS NOT NULL;
+CREATE UNIQUE INDEX payment_provider_ref_key ON payment (provider_ref, provider, store_id)
+    WHERE provider_ref IS NOT NULL AND provider <> 'manual';
 DROP INDEX payment_provider_ref_idx;

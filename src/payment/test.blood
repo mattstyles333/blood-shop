@@ -18,10 +18,12 @@ priv struct Proof {
     refund_fault: str,
     read_fault: str,
     close_fault: str,
+    /// A list by our ID longer than this is cut: its next page cannot be had. 0 is no limit.
+    page: i64,
 }
 
 priv fn honest() -> Proof {
-    Proof { create_ms: 0i64, read_ms: 0i64, close_ms: 0i64, refund_ms: 0i64, overrun: false, ignore_key: false, lag_s: 0i64, create_fault: "", refund_fault: "", read_fault: "", close_fault: "" }
+    Proof { create_ms: 0i64, read_ms: 0i64, close_ms: 0i64, refund_ms: 0i64, overrun: false, ignore_key: false, lag_s: 0i64, create_fault: "", refund_fault: "", read_fault: "", close_fault: "", page: 0i64 }
 }
 
 /// How long the order of a `timeout` stays out of a lookup, so that the caller sees `poll`.
@@ -33,7 +35,7 @@ priv fn refused() -> ProviderError { ProviderError { refused: true, status: 400u
 priv fn proof(settings: Settings) -> Proof needs { sql.Db } fails { ProviderError } {
     if !settings.proof { return honest() }
     try {
-        sql"select create_ms, read_ms, close_ms, refund_ms, overrun, ignore_key, lag_s, create_fault, refund_fault, read_fault, close_fault from test_proof".query_opt<Proof>()? ?? honest()
+        sql"select create_ms, read_ms, close_ms, refund_ms, overrun, ignore_key, lag_s, create_fault, refund_fault, read_fault, close_fault, page from test_proof".query_opt<Proof>()? ?? honest()
     } catch {
         _ => fail silent(),
     }
@@ -169,6 +171,8 @@ fn test_find(settings: Settings, store: str, payment_id: str) -> Vec<Found> need
     } catch {
         _ => fail silent(),
     }
+    // Every page or an error: never the first one as if it were all.
+    if how.page > 0i64 && rows.len() > how.page.to_u64() { fail silent() }
     let out: Vec<Found> = Vec.new()
     for row in rows { out.push(found(settings, row)) }
     out
@@ -234,6 +238,7 @@ fn test_read_refund(settings: Settings, store: str, payment_ref: str, refund_id:
     } catch {
         _ => fail silent(),
     }
+    if how.page > 0i64 && rows.len() > how.page.to_u64() { fail silent() }
     let out: Vec<RefundFound> = Vec.new()
     for r in rows { out.push(refund_found(r)) }
     out

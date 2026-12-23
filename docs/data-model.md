@@ -593,9 +593,10 @@ priv fn give_back_parts(store: str, order: str, o: FlowOrder, currency: str, amo
                         values ($store, $payment, $order, ${part.amount}, 'done', $key, now()) returning id".scalar<str>()?
                     book_refund(store, order, payment, row, part.amount, currency)?
                 } else {
-                    // `pending`, with its lease taken: no entry, note or total until the provider says done.
-                    let _ = sql"insert into refund (store_id, payment_id, order_id, amount, idempotency_key, sent_at, leased_until)
-                        values ($store, $payment, $order, ${part.amount}, $key, now(), now() + interval '60 seconds')".exec()?
+                    // `pending` and free: `with_refund` claims it in the same transaction and writes
+                    // `sent_at` when it sends. No entry, note or total until the provider says done.
+                    let _ = sql"insert into refund (store_id, payment_id, order_id, amount, idempotency_key)
+                        values ($store, $payment, $order, ${part.amount}, $key)".exec()?
                     said = "$said pending $payment ${part.amount} $currency;"
                     continue
                 }
@@ -1105,8 +1106,9 @@ HAVING a.balance <> coalesce(sum(CASE WHEN e.kind IN ('issue', 'return') THEN e.
 
 ## What the database does not hold
 
-A request that writes a `refund` sets `leased_until` in the insert, so the runner does not look it
-up while the request is still calling the provider.
+A request that writes a `refund` inserts it free, without `sent_at` or `leased_until`:
+`with_refund` takes the lease in the same transaction, so nobody sees it free before its first call,
+and `sent_at` set on insert would hold the first send back for ten minutes.
 
 Reserving more than is on hand is stopped by the guarded update (`on_hand - reserved >= quantity`
 unless the variant is `backorder`), not by a constraint, because backorders are allowed.

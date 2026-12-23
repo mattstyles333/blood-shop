@@ -39,3 +39,21 @@ test "half the workers may wait, and one of one" {
     assert waiting_limit(1u64) == 1u64 && waiting_limit(3u64) == 1u64
     assert waiting_limit(8u64) == 4u64 && waiting_limit(9u64) == 4u64
 }
+
+test "the runner closes what is over, creates what has no reference and only looks at the rest" {
+    for has_ref in [true, false] {
+        assert payment_call(true, true, has_ref) == .Close
+        for over in [true, false] { assert payment_call(false, over, has_ref) == .Look }
+    }
+    assert payment_call(true, false, false) == .Create && payment_call(true, false, true) == .Look
+    assert refund_call(true, false) == .Send && refund_call(true, true) == .Look
+    assert refund_call(false, false) == .Look && refund_call(false, true) == .Look
+}
+
+test "refunds that all failed say nothing about a send without an answer" {
+    assert too_soon_to_fail(false, .Some(599i64), 5i64)
+    assert !too_soon_to_fail(false, .Some(600i64), 5i64)
+    assert too_soon_to_fail(false, .Some(600i64), 700i64)
+    assert !too_soon_to_fail(true, .Some(0i64), 5i64)
+    assert !too_soon_to_fail(false, .None, 5i64)
+}

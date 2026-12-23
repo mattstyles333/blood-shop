@@ -1,0 +1,62 @@
+/// The runner's list (contract section 7): every payment and refund that needs a call, with the
+/// call to make. What is not in it is settled. All stores: for the job runner only.
+namespace payment
+
+/// How long a row that was handed out stays away, so that a runner that dies, is refused or finds
+/// the row busy is given it again, and one row cannot hold up the rest. The call moves it anew.
+pub const DUE_GAP_S: i64 = 120i64
+
+@derive(sql.Row)
+priv struct DuePayment {
+    store_id: str,
+    id: str,
+    order_id: str,
+    live: bool,
+    over: bool,
+    has_ref: bool,
+}
+
+@derive(sql.Row)
+priv struct DueRefund {
+    store_id: str,
+    id: str,
+    order_id: str,
+    pending: bool,
+    has_ref: bool,
+}
+
+/// Up to `limit` payments and up to `limit` refunds that need a call now, each at most once until
+/// its `next_at`. A payment: live ones; money not yet written; another order not ended; for a day
+/// after the last send, one sent more than once or never answered; for a day, one the provider
+/// contradicts. A refund: pending ones, and for a day a contradicted one. Waits for no lock and
+/// takes no claim: a claimed row is left out.
+pub fn due(limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
+    let payments = sql"update payment p set next_at = now() + make_interval(secs => $DUE_GAP_S)
+        from (select c.id, c.store_id, o.status <> 'pending_payment' or o.hold is not null as over from payment c
+            join orders o on o.store_id = c.store_id and o.id = c.order_id
+            where c.next_at <= now() and c.provider in ('test', 'stripe', 'revolut') and (c.leased_until is null or c.leased_until < now())
+                and (c.status in ('created', 'requires_action', 'authorised') or c.unrecorded_at is not null or c.extra_open
+                    or c.contradicts_at > now() - interval '24 hours'
+                    or (c.sends > 0 and (c.sends > 1 or c.provider_ref is null) and c.sent_at > now() - interval '24 hours'))
+            order by c.next_at limit $limit for no key update of c skip locked) d
+        where p.store_id = d.store_id and p.id = d.id
+        returning p.store_id, p.id, p.order_id, p.status in ('created', 'requires_action', 'authorised') as live, d.over,
+            p.provider_ref is not null as has_ref".query_as<DuePayment>()?
+    let refunds = sql"update refund r set next_at = now() + make_interval(secs => $DUE_GAP_S)
+        from (select c.id, c.store_id from refund c join payment p on p.store_id = c.store_id and p.id = c.payment_id
+            where c.next_at <= now() and p.provider in ('test', 'stripe', 'revolut') and (c.leased_until is null or c.leased_until < now())
+                and (c.status = 'pending' or c.contradicts_at > now() - interval '24 hours')
+            order by c.next_at limit $limit for no key update of c skip locked) d
+        where r.store_id = d.store_id and r.id = d.id
+        returning r.store_id, r.id, r.order_id, r.status = 'pending' as pending, r.provider_ref is not null as has_ref".query_as<DueRefund>()?
+    let out: Vec<Due> = Vec.new()
+    for p in payments {
+        let call: DueCall = .Payment(payment_call(p.live, p.over, p.has_ref), Go { id: p.id.clone(), force: true })
+        out.push(Due { store_id: p.store_id.clone(), order_id: p.order_id.clone(), call })
+    }
+    for r in refunds {
+        let call: DueCall = .Refund(refund_call(r.pending, r.has_ref), Go { id: r.id.clone(), force: true })
+        out.push(Due { store_id: r.store_id.clone(), order_id: r.order_id.clone(), call })
+    }
+    out
+}

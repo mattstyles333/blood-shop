@@ -21,6 +21,12 @@ pub struct PaymentClaim {
     /// The order's `payment_due_at`, RFC 3339.
     pub due_at: Option<str>,
     pub age_s: i64,
+    /// The order no longer waits for money, or is held.
+    pub over: bool,
+    /// What a create was asked with before; empty when never asked.
+    pub method: str,
+    pub return_url: str,
+    pub test_outcome: str,
 }
 
 @derive(sql.Row)
@@ -49,7 +55,10 @@ fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } f
             (unrecorded_at is not null or extra_open) as marked,
             (select to_char(o.payment_due_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from orders o
                 where o.store_id = payment.store_id and o.id = payment.order_id) as due_at,
-            floor(extract(epoch from now() - created_at))::bigint as age_s".query_opt<PaymentClaim>()?
+            floor(extract(epoch from now() - created_at))::bigint as age_s,
+            (select o.status <> 'pending_payment' or o.hold is not null from orders o
+                where o.store_id = payment.store_id and o.id = payment.order_id) as over,
+            coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome".query_opt<PaymentClaim>()?
 }
 
 /// A payment as a reader finds it, with no claim (`until` is empty). Stamps `read_at`; `false`
@@ -60,7 +69,10 @@ fn look_payment(store: str, id: str, force: bool) -> Option<(PaymentClaim, bool)
     let row = sql"select '' as until, order_id, provider, status, amount, currency, coalesce(provider_ref, '') as ref,
             floor(extract(epoch from now() - sent_at))::bigint as sent_age, sends::bigint as sends,
             (unrecorded_at is not null or extra_open) as marked, null::text as due_at,
-            floor(extract(epoch from now() - created_at))::bigint as age_s
+            floor(extract(epoch from now() - created_at))::bigint as age_s,
+            (select o.status <> 'pending_payment' or o.hold is not null from orders o
+                where o.store_id = payment.store_id and o.id = payment.order_id) as over,
+            coalesce(method, '') as method, coalesce(return_url, '') as return_url, coalesce(test_outcome, '') as test_outcome
         from payment where store_id = $store and id = $id".query_opt<PaymentClaim>()?
     let .Some(claim) = row else { return .None }
     .Some((claim, due))
@@ -80,7 +92,28 @@ fn claim_refund(store: str, id: str) -> Option<RefundClaim> needs { sql.Db } fai
 /// row has ended: then nothing may be sent.
 fn mark_payment_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"update payment set sent_at = now(), sends = sends + 1 where store_id = $store and id = $id and leased_until = ${until}::timestamptz
-        and leased_until > now() and status in ('created', 'requires_action')".exec()? == 1
+        and leased_until > now() and status in ('created', 'requires_action')
+        and not exists (select 1 from payment q where q.store_id = payment.store_id and q.order_id = payment.order_id
+            and q.id <> payment.id and q.unrecorded_at is not null)".exec()? == 1
+}
+
+/// Keeps what a create is asked with, for a resume that does not know it.
+fn keep_asked(store: str, id: str, method: str, return_url: str, test_outcome: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set method = coalesce(nullif($method, ''), method), return_url = coalesce(nullif($return_url, ''), return_url),
+        test_outcome = coalesce(nullif($test_outcome, ''), test_outcome) where store_id = $store and id = $id".exec()?
+}
+
+/// Whether a payment of the order other than `id` holds money that is not written yet.
+fn marked_elsewhere(store: str, order_id: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment where store_id = $store and order_id = $order_id and id <> $id and unrecorded_at is not null)".scalar<bool>()?
+}
+
+/// Whether no payment of the order is live or holds money that is not written yet. Ask under the
+/// order's lock before it is cancelled, reopened, expired or given another payment: `false` means
+/// wait, and the shopper reads "checking".
+pub fn settled(store: str, order_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select not exists (select 1 from payment where store_id = $store and order_id = $order_id
+        and (status in ('created', 'requires_action', 'authorised') or unrecorded_at is not null))".scalar<bool>()?
 }
 
 fn mark_refund_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -89,12 +122,12 @@ fn mark_refund_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fa
 }
 
 /// Gives a claim back without writing anything else.
-fn free_payment(store: str, id: str, until: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update payment set leased_until = null where store_id = $store and id = $id and leased_until = ${until}::timestamptz".exec()?
+fn free_payment(store: str, id: str, until: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set leased_until = null, next_at = now() + make_interval(secs => $seconds) where store_id = $store and id = $id and leased_until = ${until}::timestamptz".exec()?
 }
 
-fn free_refund(store: str, id: str, until: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update refund set leased_until = null where store_id = $store and id = $id and leased_until = ${until}::timestamptz".exec()?
+fn free_refund(store: str, id: str, until: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update refund set leased_until = null, next_at = now() + make_interval(secs => $seconds) where store_id = $store and id = $id and leased_until = ${until}::timestamptz".exec()?
 }
 
 /// Locks what comes before the payment in the lock order (quote, cart, order), then the payment.
@@ -139,7 +172,7 @@ fn keep_ref_claimed(store: str, id: str, ref: str, until: str) -> bool needs { s
 
 /// Whether a `paid` payment row stands for this order at the provider.
 fn is_recorded(store: str, provider: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select exists (select 1 from payment where store_id = $store and provider = $provider and provider_ref = $ref and status = 'paid')".scalar<bool>()?
+    sql"select exists (select 1 from payment where store_id = $store and provider = $provider and provider <> 'manual' and provider_ref = $ref and status = 'paid')".scalar<bool>()?
 }
 
 /// Money the provider took that could not be written: the mark, where it is (`ref`, empty to leave
@@ -147,14 +180,46 @@ fn is_recorded(store: str, provider: str, ref: str) -> bool needs { sql.Db } fai
 fn mark_unrecorded(store: str, id: str, until: str, ref: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update payment set unrecorded_at = coalesce(unrecorded_at, now()), next_at = now() + make_interval(secs => $seconds),
         provider_ref = case when status = 'paid' then provider_ref else coalesce(nullif($ref, ''), provider_ref) end,
+        action = case when status = 'paid' then action else '{\"kind\":\"poll\"}'::jsonb end,
         leased_until = case when leased_until = nullif($until, '')::timestamptz then null else leased_until end
+        where store_id = $store and id = $id".exec()?
+}
+
+/// Marks money that was heard and is on no `paid` row yet, before it is written: a process that
+/// dies in between leaves the mark behind.
+fn mark_heard(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set unrecorded_at = coalesce(unrecorded_at, now()),
+        action = case when status = 'paid' then action else '{\"kind\":\"poll\"}'::jsonb end
         where store_id = $store and id = $id".exec()?
 }
 
 /// The money is on the books: the mark goes, and so does the error of an earlier refused attempt.
 fn clear_recorded(store: str, id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update payment set unrecorded_at = null, error_code = null where store_id = $store and id = $id and status = 'paid'
-        and (unrecorded_at is not null or error_code is not null)".exec()?
+    let _ = sql"update payment set unrecorded_at = null, error_code = case when status = 'paid' then null else error_code end,
+        action = case when status = 'paid' then null else action end
+        where store_id = $store and id = $id and (unrecorded_at is not null or (status = 'paid' and error_code is not null))".exec()?
+}
+
+fn mark_contradicts(store: str, id: str, contradicts: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set contradicts_at = case when $contradicts then coalesce(contradicts_at, now()) end
+        where store_id = $store and id = $id and (contradicts_at is null) = $contradicts".exec()?
+}
+
+fn mark_refund_contradicts(store: str, id: str, contradicts: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update refund set contradicts_at = case when $contradicts then coalesce(contradicts_at, now()) end
+        where store_id = $store and id = $id and (contradicts_at is null) = $contradicts".exec()?
+}
+
+/// A refund done at the provider that could not be booked: the mark and when to try again.
+fn mark_refund_unrecorded(store: str, id: str, until: str, ref: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update refund set unrecorded_at = coalesce(unrecorded_at, now()), next_at = now() + make_interval(secs => $seconds),
+        provider_ref = case when status = 'pending' then coalesce(nullif($ref, ''), provider_ref) else provider_ref end,
+        leased_until = case when leased_until = nullif($until, '')::timestamptz then null else leased_until end
+        where store_id = $store and id = $id".exec()?
+}
+
+fn clear_refund_recorded(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update refund set unrecorded_at = null where store_id = $store and id = $id and status = 'done' and unrecorded_at is not null".exec()?
 }
 
 fn mark_refund_refused(store: str, id: str) needs { sql.Db } fails { sql.Error } {
@@ -197,30 +262,13 @@ fn order_now(store: str, order_id: str, payment_id: str) -> OrderNow needs { sql
     OrderNow { status, held: r.held, owed: r.owed, currency: r.currency.clone(), other_live: r.other_live.clone() }
 }
 
-/// A payment the runner should ask the provider about whatever its status.
-@derive(sql.Row)
-pub struct LostPayment {
-    pub store_id: str,
-    pub payment_id: str,
-}
-
-/// Payments due for a `Look` beyond the live ones: money not yet written, another order not ended,
-/// or (for 24 hours from the last send) sent more than once, or sent and never found. All stores:
-/// for the job runner only. A `Look` moves `next_at` on.
-pub fn lost_payments(limit: i64) -> Vec<LostPayment> needs { sql.Db } fails { sql.Error } {
-    sql"select store_id, id as payment_id from payment where next_at <= now()
-        and (unrecorded_at is not null or extra_open or sends > 1 or (sends > 0 and provider_ref is null))
-        and (unrecorded_at is not null or extra_open or sent_at > now() - interval '24 hours')
-        order by next_at limit $limit".query_as<LostPayment>()?
-}
-
 fn payment_status(store: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"select status from payment where store_id = $store and id = $id".scalar<str>()?
 }
 
 /// Whether another payment row already stands for this order at the provider.
 fn on_another_row(store: str, id: str, provider: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select exists (select 1 from payment where store_id = $store and provider = $provider and provider_ref = $ref and id <> $id)".scalar<bool>()?
+    sql"select exists (select 1 from payment where store_id = $store and provider = $provider and provider <> 'manual' and provider_ref = $ref and id <> $id)".scalar<bool>()?
 }
 
 /// Writes what was heard and gives the claim `until` back, if it is still the row's. The status

@@ -79,6 +79,27 @@ pub fn waiting_limit(workers: u64) -> u64 {
     workers / 2u64
 }
 
+/// What the runner does with a payment it was handed: close a live one whose order is over, make
+/// the order of a live one that has no reference (`Look` never creates), else look.
+pub fn payment_call(live: bool, over: bool, has_ref: bool) -> Want {
+    if live && over { return .Close }
+    if live && !has_ref { return .Create }
+    .Look
+}
+
+/// The same for a refund: one not yet known at the provider is looked up and sent, one that
+/// contradicts or has a reference is read.
+pub fn refund_call(pending: bool, has_ref: bool) -> RefundWant {
+    if pending && !has_ref { .Send } else { .Look }
+}
+
+/// Whether "every refund the provider shows has failed" must still be read as unknown: a send
+/// with no stored answer may have made one that the list does not show yet.
+pub fn too_soon_to_fail(has_ref: bool, since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
+    let .Some(age) = since_sent_s else { return false }
+    !has_ref && (age < REFUND_RESEND_S || age < seen_after(lookup_lag_s))
+}
+
 /// The `error_code` column's word for a failure.
 pub fn error_code(error: cart.types.PaymentError) -> str {
     match error {

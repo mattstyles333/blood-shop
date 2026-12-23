@@ -4,10 +4,10 @@ test "a capture of nothing is not money, and a settled order closes the other pa
     let order = OrderNow { status: .PendingPayment, held: false, owed: 10i64, currency: "GBP", other_live: .Some("pay_b") }
     let pay = PaymentNow { status: .Cancelled, amount: 10i64 }
     assert decide(order, pay, .Captured { amount: 0i64, currency: "GBP" }) is Decision.AskAgain { .. }
-    assert to_close(order, decide(order, pay, .Captured { amount: 10i64, currency: "GBP" })) == .Some("pay_b")
-    assert to_close(order, .NothingNew) == .None && to_close(order, .Closed) == .None
+    assert to_close(order, "pay_a", .Paid, decide(order, pay, .Captured { amount: 10i64, currency: "GBP" })) == .Some("pay_b")
+    assert to_close(order, "pay_a", .Cancelled, .NothingNew) == .None && to_close(order, "pay_a", .Cancelled, .Closed) == .None
     let done = OrderNow { status: .Confirmed, held: false, owed: 0i64, currency: "GBP", other_live: .Some("pay_b") }
-    assert to_close(done, .NothingNew) == .Some("pay_b")
+    assert to_close(done, "pay_a", .Paid, .NothingNew) == .Some("pay_b")
 }
 
 priv fn order(status: cart.types.OrderStatus, held: bool, owed: i64) -> OrderNow {
@@ -153,4 +153,16 @@ test "every refund status with every report" {
         assert got == expected[i]
         i += 1u64
     }
+}
+
+test "a live payment of an order that is over or held names itself to be closed" {
+    let over = [order(.Confirmed, false, 0i64), order(.Cancelled, false, 0i64), order(.PendingPayment, true, 1000i64)]
+    for o in over {
+        assert to_close(o, "pay_a", .RequiresAction, .AskAgain { seconds: 120i64 }) == .Some("pay_a")
+        assert to_close(o, "pay_a", .Created, .NothingNew) == .Some("pay_a")
+        // Ended by this very decision, or already: nothing to close.
+        assert to_close(o, "pay_a", .Cancelled, .Closed) == .None
+        assert to_close(o, "pay_a", .Paid, .NothingNew) == .None
+    }
+    assert to_close(waiting(), "pay_a", .RequiresAction, .AskAgain { seconds: 120i64 }) == .None
 }

@@ -106,13 +106,20 @@ pub fn decide(order: OrderNow, pay: PaymentNow, said: Said) -> Decision {
     }
 }
 
-/// The payment of this order that can still take money although, after this decision, the order
-/// no longer waits for it: it must be closed.
-pub fn to_close(order: OrderNow, decision: Decision) -> Option<str> {
+/// The payment that can still take money although, after this decision, its order no longer
+/// waits for it: it must be closed. That is the payment `own` itself while it stays live on an
+/// order that is over or held, else another live one of the order.
+pub fn to_close(order: OrderNow, own: str, status: cart.types.PaymentStatus, decision: Decision) -> Option<str> {
+    let waits: bool = order.status == .PendingPayment && !order.held
+    let nothing_ended: bool = match decision {
+        .NothingNew | .AskAgain { .. } | .Contradicts => true,
+        _ => false,
+    }
+    if !waits && nothing_ended && is_live(status) { return .Some(own.clone()) }
     let .Some(other) = order.other_live else { return .None }
     let settled: bool = match decision {
         .Record { .. } | .Confirm { .. } | .Late { .. } | .WrongAmount { .. } | .WrongCurrency { .. } => true,
-        _ => order.status != .PendingPayment || order.held,
+        _ => !waits,
     }
     if settled { .Some(other.clone()) } else { .None }
 }
