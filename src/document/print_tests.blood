@@ -1,0 +1,64 @@
+namespace document
+
+priv fn address() -> cart.types.Address {
+    cart.types.Address { first_name: "Łucja", last_name: "Nowak", line1: "1 Długa", city: "Łódź", country: "PL" }
+}
+
+priv fn sample(rows: u64, locale: str, name: str) -> Printed {
+    let lines: Vec<Line> = []
+    for i in 0u64..rows {
+        lines.push(Line { kind: "goods", title: "Lamp $i with a very long title (brass) that has to be wrapped onto a second line", sku: .Some("SKU-$i"), quantity: 2, net: 1000, tax: 200, rate_ppm: 200000, gross: 1200 })
+    }
+    Printed {
+        kind: "invoice", number: "INV-00001", issued: "2026-12-23T12:00:00+00:00", supplied: "2026-12-23T12:00:00+00:00", due: "",
+        corrects: "", currency: "EUR", locale: locale.clone(), lines,
+        taxes: [TaxSum { name: "VAT", rate_ppm: 200000, net: 1000, tax: 200, gross: 1200 }],
+        seller: PrintedSeller { name: "Example Shop Ltd", address: "1 Example Street\nLondon", vat_number: "GB123456789", registration_number: "", note: "", terms: "" },
+        buyer: PrintedBuyer { name: name.clone(), email: "ada@example.test", address: .Some(address()), order_number: 1001 },
+        paid: [("store_credit", 500), ("test", 700)],
+    }
+}
+
+/// The pages and the text that the `pdf` library reads back.
+priv fn read_back(bytes: Vec<u8>) -> (u64, str) fails { pdf.Error } {
+    let doc = pdf.parse_doc(bytes.view_of())?
+    let _ = pdf.check_doc(bytes.view_of(), mut doc)?
+    let pages = pdf.collect_pages(bytes.view_of(), mut doc)?
+    let out = std.bytes.Bytes.new()
+    pdf.extract_all_text(bytes.view_of(), mut doc, pages.view_of(), mut out)?
+    // The text comes back in WinAnsi: keep the plain letters.
+    let plain = std.bytes.Bytes.new()
+    for b in out.view_of() {
+        if b < 128u8 { plain.push_bytes([b]) }
+    }
+    (pages.len(), std.bytes.to_str(plain.view_of()) ?? "")
+}
+
+test "forty lines run over several pages that a reader can read" {
+    let bytes = file(sheet(sample(40u64, "en-GB", "Ada Byron")), "lost")
+    let (pages, text) = try { read_back(bytes)? } catch { _ => (0u64, "") }
+    assert pages > 1u64
+    assert text.contains("Lamp 0 with") && text.contains("Lamp 39 with") && text.contains("Store credit") && text.contains("Ada Byron")
+}
+
+test "letters the faces lack lose their marks or are said to be lost" {
+    assert EXTENDED_A.len() == 128u64
+    let (marks, lost) = encoded("Łódź")
+    assert marks.len() == 4u64 && !lost && marks[0u64] == 76u8 && marks[3u64] == 122u8
+    let (_, greek) = encoded("Ω")
+    assert greek
+    let (pages, text) = try { read_back(file(sheet(sample(1u64, "en-GB", "Ωμέγα")), "Some letters are missing"))? } catch { _ => (0u64, "") }
+    assert pages == 1u64 && text.contains("Some letters are missing")
+}
+
+test "the page says it in the order's language and escapes what was typed" {
+    let html = page(sheet(sample(1u64, "de-DE", "<b>x</b>")))
+    assert html.contains("Rechnung") && html.contains("&lt;b&gt;x") && !html.contains("<b>x") && html.contains("Łódź")
+    assert rate_text(55000, "de") == "5,5%" && rate_text(200000, "en") == "20%"
+}
+
+test "a currency whose sign the faces lack is written with its code" {
+    assert amount_text(123450, "ILS", "en-GB") == "1234.50 ILS"
+    assert amount_text(-5, "ILS", "de-DE") == "-0,05 ILS"
+    assert amount_text(100, "GBP", "en-GB") == "£1.00"
+}

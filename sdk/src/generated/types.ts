@@ -133,6 +133,8 @@ export interface Brand {
   muted: string;
   paper: string;
   wash: string;
+  /** Behind product pictures; empty for the wash. */
+  picture_bg: string;
   line: string;
   edge: string;
   head_bg: string;
@@ -186,10 +188,19 @@ export interface Policy {
 
 export type PriceAccess = "public" | "signed_in" | "approved_company";
 
-/** What delivery costs in a market's own currency, before there is an address. */
+/**
+ * What delivery costs in a market's own currency, before there is an address. Null in a market
+ * whose prices a visitor may not see.
+ */
 export interface MarketDelivery {
   /** The cheapest rate to any of the market's countries. */
   from: Money;
+  /**
+   * Days in transit of that cheapest rate, after dispatch; null when the shop gave none. Say no
+   * time for a product made to order or one sent in first.
+   */
+  min_days: number | null;
+  max_days: number | null;
   /** The lowest basket at which a rate becomes free. Null: none does. */
   free_from: Money | null;
 }
@@ -327,6 +338,52 @@ export interface PaymentMethod {
   label: string;
 }
 
+/** Where a shop's note is drawn. */
+export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail";
+
+/** When a note applies. */
+export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open";
+
+export type NoteTone = "plain" | "important";
+
+/** One note of a storefront: `settings.notes[]`. */
+export interface NoteSetting {
+  /**
+   * Yours, unique among the storefront's notes; translations are filed under it.
+   * @example "post_in"
+   */
+  key: string;
+  place: NotePlace;
+  when: NoteWhen;
+  /** @example "How to send your frame" */
+  title: string | null;
+  /**
+   * Up to 600 characters: paragraphs, lines starting `- `, and `[words](https://…)` links.
+   * @example "Pack it in a hard box.\n- Keep the proof of postage."
+   */
+  text: string;
+  tone: NoteTone;
+}
+
+/** One note of a storefront: `settings.notes[]`. */
+export interface NoteSettingInput {
+  /**
+   * Yours, unique among the storefront's notes; translations are filed under it.
+   * @example "post_in"
+   */
+  key: string;
+  place: NotePlace;
+  when?: NoteWhen;
+  /** @example "How to send your frame" */
+  title?: string | null;
+  /**
+   * Up to 600 characters: paragraphs, lines starting `- `, and `[words](https://…)` links.
+   * @example "Pack it in a hard box.\n- Keep the proof of postage."
+   */
+  text: string;
+  tone?: NoteTone;
+}
+
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -375,6 +432,11 @@ export interface Store {
    */
   capabilities: string[];
   /**
+   * The storefront's notes as written, in this language. Carts and orders say which apply.
+   * @example [{"key":"post_in","place":"basket","when":"posts_in","text":"Pack it well.","tone":"plain"}]
+   */
+  notes: NoteSetting[];
+  /**
    * Whether the server sends mail. When false no receipt, sign-in code or other mail reaches
    * anybody, so a page should not say one was sent or offer to send one.
    */
@@ -422,6 +484,11 @@ export interface BrandSettings {
    * @example "#f4f2ee"
    */
   wash: string | null;
+  /**
+   * Behind product pictures, which are often photographed on white; the wash when not said.
+   * @example "#ffffff"
+   */
+  picture_bg: string | null;
   /**
    * Dividing lines.
    * @example "#d5d1c9"
@@ -497,6 +564,11 @@ export interface BrandSettingsInput {
    */
   wash?: string | null;
   /**
+   * Behind product pictures, which are often photographed on white; the wash when not said.
+   * @example "#ffffff"
+   */
+  picture_bg?: string | null;
+  /**
    * Dividing lines.
    * @example "#d5d1c9"
    */
@@ -533,6 +605,9 @@ export interface BrandSettingsInput {
   case_head?: HeadCase | null;
 }
 
+/** Whose order page a shopper is sent to after paying. */
+export type OrderPage = "hosted" | "own";
+
 /** What a storefront says differently from the store's settings, field by field. */
 export interface StorefrontSettings {
   /** @example {"email":"hello@example.com","phone":"+44 20 7946 0000","hours":"Mon to Fri, 9 to 5","address":"1 Example Street, London"} */
@@ -548,6 +623,16 @@ export interface StorefrontSettings {
    * @example {"enabled":true}
    */
   checkout: JsonValue;
+  /**
+   * Your own words at fixed places: how to send an item in, a warning at the pay button. At
+   * most 20.
+   */
+  notes: NoteSetting[];
+  /**
+   * `hosted` when not said: the hosted checkout shows its own order page.
+   * @example "own"
+   */
+  order_page: OrderPage | null;
 }
 
 /** What a storefront says differently from the store's settings, field by field. */
@@ -565,6 +650,16 @@ export interface StorefrontSettingsInput {
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
+  /**
+   * Your own words at fixed places: how to send an item in, a warning at the pay button. At
+   * most 20.
+   */
+  notes?: NoteSettingInput[];
+  /**
+   * `hosted` when not said: the hosted checkout shows its own order page.
+   * @example "own"
+   */
+  order_page?: OrderPage | null;
 }
 
 /** One site or channel of the store. */
@@ -1404,6 +1499,17 @@ export interface CollectionLink {
   title: string;
 }
 
+/** The shop's own words for the present cart or order. */
+export interface ShopNote {
+  key: string;
+  place: NotePlace;
+  title: string | null;
+  text: string;
+  /** `text` as markup, escaped; draw it under `title`. */
+  html: string;
+  tone: NoteTone;
+}
+
 /** One product, with all a product page shows. */
 export interface Product {
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
@@ -1441,6 +1547,11 @@ export interface Product {
   /** Cannot be bought without those choices. */
   requires_configuration: boolean;
   intake_required: boolean;
+  /**
+   * The shop's notes for `product` (`products.get` only).
+   * @example [{"key":"post_in","place":"product","title":null,"text":"Pack it well.","html":"<p>Pack it well.</p>","tone":"plain"}]
+   */
+  notes: ShopNote[];
 }
 
 export interface CollectionMedia {
@@ -1636,7 +1747,9 @@ export interface AdminProduct {
   configurator: string | null;
   configurator_limits: JsonValue;
   requires_configuration: boolean;
+  /** Fewest working days before it can be sent; a week is 5. */
   lead_min_days: number | null;
+  /** Most working days before it can be sent. */
   lead_max_days: number | null;
   intake_required: boolean;
   rank: number;
@@ -1788,7 +1901,9 @@ export interface ProductInput {
   /** What this product narrows in its configurator. */
   configurator_limits?: JsonValue;
   requires_configuration?: boolean;
+  /** Fewest working days before it can be sent; a week is 5. */
   lead_min_days?: number | null;
+  /** Most working days before it can be sent. */
   lead_max_days?: number | null;
   /** The shopper sends their own item in; needs `content.intake_instructions` to be active. */
   intake_required?: boolean;
@@ -3754,11 +3869,11 @@ export interface ResolvedPriceWhen {
   price: ResolvedPrice | null;
 }
 
-/** How long something takes to be ready, as a range. */
+/** How long something takes to be ready, as a range of the shop's working days. */
 export interface LeadRange {
-  /** Fewest days. */
+  /** Fewest working days. */
   min: number;
-  /** Most days, never less than `min`. */
+  /** Most working days, never less than `min`. */
   max: number;
 }
 
@@ -4063,6 +4178,15 @@ export interface PriceLine {
   included: boolean;
 }
 
+/**
+ * What says whether an amount holds tax, in the reply's language: beside `lines[].unit` and
+ * `total` and `totals.subtotal`, and beside `totals.total` (contract section 25).
+ */
+export interface TaxWords {
+  lines: string;
+  total: string;
+}
+
 /** Why something has no price yet. */
 export interface PriceReason {
   /** A sentence for the shopper, in the reply's language. */
@@ -4099,6 +4223,8 @@ export interface Configuration {
   unit: Money | null;
   line_charge: Money | null;
   line_total: Money | null;
+  /** In the reply of `products.configure`: whether these amounts hold tax. */
+  tax_words: TaxWords | null;
   /** Days. */
   lead_days: LeadRange | null;
   /**
@@ -5329,6 +5455,12 @@ export interface CartCreate {
   attribution?: JsonValue;
   /** A cart of its own for one product bought with a wallet. */
   express?: boolean;
+  /**
+   * Where this shopper's pages are, for a storefront with addresses per market or language:
+   * up to three parts of `a-z0-9-`, e.g. `/eu/fr`. Links to the cart and order pages start with it.
+   * @example "/eu/fr"
+   */
+  page_base?: string | null;
 }
 
 /** Where a cart is (contract section 4). */
@@ -5393,8 +5525,13 @@ export interface Line {
   quantity: number;
   /** One unit. */
   unit: Money | null;
-  /** After discount; holds tax only where the market is exclusive. */
+  /**
+   * Unit times quantity plus the line charge, before discount, in the basis of `unit`:
+   * the lines add up to `totals.subtotal`.
+   */
   total: Money | null;
+  /** The tax on this line, after discount. */
+  tax: Money | null;
   /** Goods before discount, and before tax in an exclusive market. */
   subtotal: Money | null;
   discount: Money | null;
@@ -5425,6 +5562,19 @@ export interface Line {
   shipped: number | null;
   /** Units returned; set on an order only. */
   returned: number | null;
+}
+
+/** Why a way of paying is not offered (contract section 25). */
+export type WithheldReason = "credit_limit" | "order_limit" | "no_terms" | "not_approved" | "other_currency" | "on_request" | "below_smallest";
+
+/** A way of paying the shop has and this shopper could expect, and why it is not offered. */
+export interface WithheldMethod {
+  code: PaymentCode;
+  reason: WithheldReason;
+  /** A sentence for the shopper, in the reply's language. */
+  message: string;
+  /** What to call about it, when there is something. */
+  operation: string | null;
 }
 
 /** One tax rate's share (contract section 19, `taxes[]`). */
@@ -5481,6 +5631,12 @@ export interface DeliveryFrom {
   amount: Money | null;
   /** ISO 3166 alpha-2. */
   country: string;
+  /**
+   * Days in transit of that rate, after dispatch. Null when the shop gave none, and while the
+   * basket holds something made to order or sent in first: then promise no time.
+   */
+  min_days: number | null;
+  max_days: number | null;
 }
 
 /** The unpaid order a cart is waiting on; the cart then shows its lines and sums (contract section 19). */
@@ -5672,6 +5828,9 @@ export interface Cart {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -5710,6 +5869,8 @@ export interface Cart {
   approval: CartApproval | null;
   quote: CartQuote | null;
   notices: CartNotice[];
+  /** The shop's notes that apply to this cart, for `basket`, `checkout` and `pay`. */
+  notes: ShopNote[];
   /**
    * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
    * puts it in its shadow root.
@@ -5744,6 +5905,8 @@ export interface CartPatch {
   market?: string | null;
   currency?: string | null;
   locale?: string | null;
+  /** As in `carts.create`. */
+  page_base?: string | null;
   po_number?: string | null;
   note?: string | null;
   marketing_consent?: boolean | null;
@@ -5764,6 +5927,39 @@ export interface CartLinePatch {
   version?: number | null;
 }
 
+/** The file behind a row of kind `file`. */
+export interface AnswerFile {
+  /** @example "rx.jpg" */
+  name: string;
+  /**
+   * Where the signed-in customer downloads it; `null` for a guest.
+   * @example "/v1/me/files/file_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  url: string | null;
+}
+
+/** One entered value, ready to draw, in the reply's language. Show it as it is. */
+export interface AnswerRow {
+  /**
+   * Step id.
+   * @example "rx"
+   */
+  step: string;
+  /** @example "SPH" */
+  label: string;
+  /**
+   * `text`, `choice`, `pair` (`right` and `left`), `file` or `later` (to be sent later).
+   * @example "pair"
+   */
+  kind: string;
+  value: string | null;
+  /** @example "−1.25" */
+  right: string | null;
+  /** @example "−1.00" */
+  left: string | null;
+  file: AnswerFile | null;
+}
+
 /**
  * Everything entered for one line, private values included (`carts.line_answers`,
  * `orders.line_answers`).
@@ -5781,6 +5977,8 @@ export interface LineAnswers {
    * @example "rx"
    */
   purged: string[];
+  /** What was entered, ready to draw, in the document's order. */
+  rows: AnswerRow[];
 }
 
 /** What `carts.request_approval` takes. */
@@ -5916,6 +6114,10 @@ export interface Return {
   id: string;
   status: ReturnStatus;
   lines: Quantity[];
+  /** What was paid back for it. */
+  refunded: Money | null;
+  /** What its units are worth of what was charged; for the shop only. */
+  worth: Money | null;
 }
 
 /** An invoice or credit note of an order (contract section 23b). */
@@ -6055,6 +6257,9 @@ export interface Order {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -6081,6 +6286,8 @@ export interface Order {
   payment_setup: PaymentSetup[];
   /** The date it should leave the shop; absent while something is awaited. */
   expected_dispatch: string | null;
+  /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
+  notes: ShopNote[];
 }
 
 export interface OrderList {
@@ -6214,6 +6421,9 @@ export interface Quote {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -6463,6 +6673,10 @@ export interface ReturnSummary {
    * @example "2026-01-31T12:00:00Z"
    */
   created_at: string;
+  /** What its units are worth of what was charged. */
+  worth: Money;
+  /** What was paid back for it. */
+  refunded: Money;
 }
 
 export interface ReturnSummaryList {
@@ -6630,6 +6844,8 @@ export interface RefundLine {
 
 export interface RefundInput {
   amount?: number | null;
+  /** A received return: pays its `worth` less its `refunded`; `amount` beside it says less. */
+  return_id?: string | null;
   /** Units not shipped to take off the order. */
   lines?: RefundLine[] | null;
   /** `goods` or `payment`. */
@@ -7284,6 +7500,53 @@ export interface NewApiKey {
    */
   key: string;
   details: ApiKey;
+}
+
+/** One admin write that succeeded. */
+export interface AuditEntry {
+  /** @example "aud_1f0c" */
+  id: string;
+  /**
+   * `staff`, `key` or `system`.
+   * @example "staff"
+   */
+  actor_kind: string;
+  /**
+   * The staff member's ID, or the key's.
+   * @example "stf_1f0c"
+   */
+  actor_id: string;
+  /**
+   * Their name then, or their address; empty once erased.
+   * @example "Sam Lee"
+   */
+  actor_name: string;
+  /** @example "orders.ship" */
+  operation: string;
+  /** @example "orders" */
+  subject_type: string;
+  /**
+   * What was changed or made; empty for a thing the store has one of.
+   * @example "ord_1f0c"
+   */
+  subject_id: string;
+  /**
+   * The names of the fields sent. Never their values.
+   * @example ["carrier"]
+   */
+  changed: string[];
+  /** @example "req_1f0c" */
+  request_id: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  at: DateTime;
+}
+
+export interface AuditEntryList {
+  data: AuditEntry[];
+  page: PageInfo;
 }
 
 /** Every `code` a refusal of this server can carry. */

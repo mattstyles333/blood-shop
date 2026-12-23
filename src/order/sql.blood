@@ -11,7 +11,8 @@ pub fn head_of(store: str, id: str, zone: str) -> Option<HeadRow> needs { sql.Db
             o.customer_id, o.company_id, (select c.name from company c where c.store_id = o.store_id and c.id = o.company_id) as company_name,
             o.po_number, o.note, o.shipping_address::text as shipping_address, o.billing_address::text as billing_address,
             o.shipping_rate::text as shipping_rate, o.discounts::text as discounts, o.taxes::text as taxes,
-            o.tax_inclusive, o.tax_exempt, false as tax_estimated, o.duties_unpaid, o.total_is_partial, o.subtotal,
+            o.tax_inclusive, (select m.countries[1] from market m where m.store_id = o.store_id and m.code = o.market_code) as country,
+            o.tax_exempt, false as tax_estimated, o.duties_unpaid, o.total_is_partial, o.subtotal,
             o.discount_total, o.shipping_total, o.tax_total, o.total, o.refunded_total
         from orders o where o.store_id = $store and o.id = $id".query_opt<HeadRow>()?
 }
@@ -28,6 +29,7 @@ pub struct LineRow {
     pub line_charge: i64,
     pub discount: i64,
     pub total: i64,
+    pub tax: i64,
     pub configuration: Option<str>,
     pub reference: Option<str>,
     pub shipped: i64,
@@ -40,7 +42,7 @@ pub fn line_rows(store: str, order: str) -> Vec<LineRow> needs { sql.Db } fails 
     sql"select l.id, l.sku, l.variant_id as variant, l.handle,
             coalesce(l.shown, jsonb_build_object('title', l.title, 'variant_title', l.variant_title))::text as shown,
             l.quantity::bigint as quantity, l.unit_amount as unit, l.line_charge_amount as line_charge,
-            l.discount_amount as discount, l.total, l.configuration::text as configuration, l.reference,
+            l.discount_amount as discount, l.total, l.tax_amount as tax, l.configuration::text as configuration, l.reference,
             l.shipped_quantity::bigint as shipped, l.returned_quantity::bigint as returned,
             (coalesce(c.answers, '{}'::jsonb) || coalesce(l.answers, '{}'::jsonb))::text as answers
         from order_line l
@@ -205,6 +207,7 @@ fn pays_on_account(store: str, order: str, member: Option<kit.Membership>) -> bo
     let company: str = m.company_id.clone()
     sql"select exists (select 1 from orders o join company c on c.store_id = o.store_id and c.id = o.company_id
         where o.store_id = $store and o.id = $order and o.company_id = $company and o.hold is null
+            and o.payment_status = 'unpaid' and o.terms_due_at is null
             and c.status = 'approved' and c.terms_days is not null and c.currency = o.currency)".scalar<bool>()?
 }
 

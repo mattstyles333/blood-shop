@@ -87,7 +87,9 @@ pub fn visit(secret: str, storefront: str, header: str) -> Option<Visit> needs {
     let same = sql"select encode(hmac(${id}, ${secret}, 'sha256'), 'hex') = $mac".scalar<bool>()?
     if !same { return .None }
     sql"select h.id, h.store_id, h.storefront_id, coalesce(h.cart_id, '') as cart_id, coalesce(h.order_id, '') as order_id,
-            coalesce(h.customer_session_id, '') as session_id, coalesce(h.return_url, (select sf.urls[1] from storefront sf where sf.store_id = h.store_id and sf.id = h.storefront_id), '/') as return_url,
+            coalesce(h.customer_session_id, '') as session_id, coalesce(h.return_url, (select case when coalesce(c.page_base, '') = '' then sf.urls[1] else rtrim(sf.urls[1], '/') || c.page_base || '/' end
+                from storefront sf left join cart c on c.store_id = sf.store_id and c.id = h.cart_id
+                where sf.store_id = h.store_id and sf.id = h.storefront_id), '/') as return_url,
             coalesce((select k.id from api_key k join storefront f on f.store_id = k.store_id and f.id = h.storefront_id
                 where k.store_id = h.store_id and k.kind = 'publishable' and k.revoked_at is null
                     and (k.storefront_id = h.storefront_id or (k.storefront_id is null and f.code = 'main'))
@@ -117,6 +119,17 @@ pub fn keep_session(v: Visit, token: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update handoff set customer_session_id = (select id from customer_session
             where store_id = ${v.store_id} and token_hash = digest(${token}, 'sha256'))
         where store_id = ${v.store_id} and id = ${v.id}".exec()?
+}
+
+/// The order's page on the storefront itself, when the storefront says it has one
+/// (`settings.order_page`). A guest's link holds the order token, as the mail's does.
+pub fn own_order_page(secret: str, v: Visit) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql"select rtrim(urls[1], '/') from storefront where store_id = ${v.store_id} and id = ${v.storefront_id}
+            and settings->>'order_page' = 'own' and coalesce(urls[1], '') <> ''".scalar_opt<str>()?
+    let .Some(url) = held else { return .None }
+    let guest = sql"select count(*) from orders where store_id = ${v.store_id} and id = ${v.order_id} and customer_id is null".scalar<i64>()?
+    let token: str = if guest > 0i64 { "#token=${order_token(secret, v.order_id)?}" } else { "" }
+    .Some("$url/orders/${v.order_id}$token")
 }
 
 /// An `Idempotency-Key` that is the same for the same press, so pressing twice places one order.

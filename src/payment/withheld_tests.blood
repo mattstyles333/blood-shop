@@ -1,0 +1,36 @@
+namespace payment
+
+priv fn buyer(credit: i64, limit: i64) -> cart.types.Company {
+    cart.types.Company {
+        id: "cmp_1", name: "Harbour", status: .Approved, role: .Buyer, currency: .Some("GBP"), terms_days: .Some(30),
+        order_limit: .Some(kit.money(limit, "GBP", "en-GB")), credit_available: .Some(kit.money(credit, "GBP", "en-GB")),
+        tax_exempt: false,
+    }
+}
+
+test "with both limits in the way the credit limit is said" {
+    let said = invoice_withheld(.Some(buyer(2006, 1000)), 4794, "GBP", false, "en-GB")
+    let .Some(w) = said else {
+        assert false
+        return
+    }
+    assert w.reason is cart.types.WithheldReason.CreditLimit
+    assert w.message == "£20.06 of the company's credit is left; this order is £47.94."
+    assert w.operation is .None
+}
+
+test "over the member's limit alone names the call in operation, not in the sentence" {
+    let said = invoice_withheld(.Some(buyer(100000, 1000)), 4794, "GBP", false, "en-GB")
+    let .Some(w) = said else {
+        assert false
+        return
+    }
+    assert w.reason is cart.types.WithheldReason.OrderLimit
+    assert w.operation == .Some("carts.request_approval")
+    assert !w.message.contains("carts.")
+}
+
+test "within both limits, or with no company, nothing is withheld" {
+    assert invoice_withheld(.Some(buyer(100000, 100000)), 4794, "GBP", false, "en-GB") is .None
+    assert invoice_withheld(.None, 4794, "GBP", false, "en-GB") is .None
+}
