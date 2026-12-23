@@ -69,6 +69,7 @@ The browser code finds things by these, which stay stable:
 | `data-step` | a − or + button |
 | `data-live` | the page's one polite live region: write changed amounts here |
 | `data-errors` | the error list; focus it after a refused send |
+| `data-max-bytes` | a file input, when the step has an upload limit: refuse a larger file before sending |
 | `data-basket` | the button that opens the drawer |
 | `data-gallery` | a part on the page of parts |
 
