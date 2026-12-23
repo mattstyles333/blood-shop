@@ -1,0 +1,106 @@
+/// What is kept between two messages: the page's entries, and the server's replies as they came.
+namespace configure
+
+/// What the element was told, and what the shopper did.
+@derive(std.Json)
+pub struct Ui {
+    pub url: str = "",
+    pub key: str = "",
+    pub market: str = "",
+    pub locale: str = "",
+    /// The element's attributes.
+    pub attrs: Map<str, str> = Map.new(),
+    /// `loading`, `ready`, `failed` or `gone`.
+    pub phase: str = "loading",
+    /// Typed text by `step` or `step.field`.
+    pub values: Map<str, str> = Map.new(),
+    /// The chosen options by step.
+    pub picks: Map<str, Vec<str>> = Map.new(),
+    /// Choice steps opened again to show all they offer.
+    pub open: Vec<str> = [],
+    /// Choice steps answered by a tap.
+    pub answered: Vec<str> = [],
+    /// Paths the shopper has used.
+    pub used: Vec<str> = [],
+    /// How a form is given, by step: `type`, `file` or `later`.
+    pub how: Map<str, str> = Map.new(),
+    /// Steps other than forms to be answered after ordering.
+    pub later: Vec<str> = [],
+    pub two_pd: Vec<str> = [],
+    pub same: Vec<str> = [],
+    /// Attached files by step.
+    pub files: Map<str, str> = Map.new(),
+    pub file_names: Map<str, str> = Map.new(),
+    pub quantity: str = "1",
+    pub reference: str = "",
+    pub tried: bool = false,
+    pub status: str = "",
+    pub bad: bool = false,
+    /// Said under a step: the choices the last reply took away.
+    pub note: str = "",
+    /// The step touched last.
+    pub at: str = "",
+    /// The body the last reply was for.
+    pub asked: str = "",
+    /// The body of the price asked for now.
+    pub asking: str = "",
+    pub round: i64 = 0,
+    /// The price asked for is out of date.
+    pub stale: bool = true,
+    /// What the button is doing: empty, `price`, `read` or `write`.
+    pub doing: str = "",
+    pub tries: i64 = 0,
+    /// The body last written and its idempotency key.
+    pub sent: str = "",
+    pub sent_key: str = "",
+}
+
+/// The whole state: `ui`, and the raw replies it was made from.
+pub struct State {
+    pub ui: Ui,
+    /// The configurator document, the steps drawn.
+    pub doc: str = "",
+    /// The last reply of `configure`.
+    pub reply: str = "",
+    /// The product.
+    pub info: str = "",
+    /// The basket line or the need being worked on.
+    pub target: str = "",
+}
+
+pub fn State.new() -> State { State { ui: Ui {} } }
+
+/// One line. Compact JSON holds no raw tab or newline inside a string, so both part it safely.
+pub fn State.write(s: State) -> str {
+    "${std.json.encode(s.ui)}\t${flat(s.doc)}\t${flat(s.reply)}\t${flat(s.info)}\t${flat(s.target)}"
+}
+
+priv fn flat(json: str) -> str {
+    let a: str = std.text.replace(json, "\n", " ")
+    let b: str = std.text.replace(a, "\t", " ")
+    std.text.replace(b, "\r", " ")
+}
+
+/// What `write` wrote; a new state for anything else.
+pub fn State.read(line: str) -> State {
+    let parts = std.text.split(line, "\t")
+    if parts.len() != 5u64 { return State.new() }
+    let ui: Ui = try { std.json.decode<Ui>(parts[0])? } catch { std.json.Bad { .. } => return State.new() }
+    State { ui: ui, doc: parts[1].clone(), reply: parts[2].clone(), info: parts[3].clone(), target: parts[4].clone() }
+}
+
+pub fn State.attr(s: State, name: str) -> str { s.ui.attrs.lookup(name) ?? "" }
+
+pub fn State.value(s: State, path: str) -> str { s.ui.values.lookup(path) ?? "" }
+
+pub fn State.picked(s: State, step: str) -> Vec<str> { s.ui.picks.lookup(step) ?? [] }
+
+pub fn State.how(s: State, step: str) -> str { s.ui.how.lookup(step) ?? "type" }
+
+/// Puts `item` in the list or takes it out.
+pub fn put_in(mut list: Vec<str>, item: str, on: bool) {
+    let out: Vec<str> = []
+    for x in list { if x != item { out.push(x.clone()) } }
+    if on { out.push(item.clone()) }
+    list = out
+}
