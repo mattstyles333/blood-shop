@@ -210,7 +210,7 @@ export function express(sheet: Sheet): Promise<{ ending: Ending; reply?: any }> 
       }
       box.remove();
       const waits = reply?.payment?.action?.kind === "widget";
-      done({ ending: waits ? await confirm(sheet.api, sheet.name, reply.payment, `To pay ${wanted.due.display}`) : "approved", reply });
+      done({ ending: waits ? await confirm(sheet.api, sheet.name, reply.payment, `To pay ${wanted.due.display}`, sheet.into) : "approved", reply });
     });
 
     const close = button("Close", leave);
