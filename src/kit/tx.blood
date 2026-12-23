@@ -37,11 +37,12 @@ pub fn tx<T>(
         kit.Ctx.cut()
         match ran {
             .Ok(out) => {
-                let record = record_made(tx)
+                let record = last_writes(tx)
                 match record {
-                    .Ok(recorded) => match (try sql.Db.commit(tx)) {
+                    .Ok((recorded, audited)) => match (try sql.Db.commit(tx)) {
                         .Ok(_) => {
                             done = true
+                            if audited { kit.Ctx.set_audited() }
                             if recorded.key { kit.Ctx.set_recorded() }
                             if recorded.wrote { kit.Ctx.set_committed() }
                             return out
@@ -67,6 +68,19 @@ pub fn tx<T>(
             },
         }
         left -= 1u64
+    }
+}
+
+/// The last writes of a transaction about to commit: the key's row, then the record of changes.
+priv fn last_writes(tx: u64) -> Result<(Recorded, bool), http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let recorded = match record_made(tx) {
+        .Ok(done) => done,
+        .Err(answered) => return .Err(answered),
+    }
+    try {
+        .Ok((recorded, record_audit(tx)?))
+    } catch {
+        e => .Err(db_error(e)),
     }
 }
 

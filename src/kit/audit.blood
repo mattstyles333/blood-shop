@@ -1,0 +1,67 @@
+/// The record of who changed what: one row for every successful admin write, in the write's own
+/// transaction. `src/app/server.blood` says what the request is; `kit.tx` and the server's own
+/// transaction write the row. No handler does anything for it.
+namespace kit
+
+/// What the row of this request says, besides who asked.
+pub struct Audit {
+    pub operation: str,
+    pub subject_type: str,
+    /// Empty when the path names nothing: the handler's `Ctx.made` says which.
+    pub subject_id: str,
+    /// The names of the body's top-level fields. Never a value.
+    pub changed: Vec<str>,
+}
+
+/// The type and ID of what a path is about: `/v1/admin/orders/{id}/ship` of `orders`, and the
+/// first parameter's value. An address is not taken for an ID: the record holds none.
+pub fn subject_of(pattern: str, path: str) -> (str, str) {
+    let parts: Vec<str> = []
+    for part in path.split("/") { parts.push(part.clone()) }
+    let n: u64 = 0u64
+    let id: str = ""
+    for part in pattern.split("/") {
+        if id.len() == 0u64 && part.starts_with("{") && n < parts.len() {
+            let sent: str = parts[n].clone()
+            if !sent.contains("@") && !sent.contains("%40") { id = sent }
+        }
+        n += 1u64
+    }
+    (resource_of(pattern), id)
+}
+
+/// The names of a JSON object's fields; none for anything else.
+pub fn fields_of(body: [u8]) -> Vec<str> {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let out: Vec<str> = []
+    if parsed is .Some(value) {
+        if value is std.json.Value.Object { keys, .. } {
+            for i in 0u64..keys.len() { out.push(keys[i].clone()) }
+        }
+    }
+    out
+}
+
+/// Writes this request's row in the transaction `tx`, if it has written anything and none is
+/// written yet. True when it wrote the row: call `Ctx.set_audited` once it has committed.
+pub fn record_audit(tx: u64) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let .Some(entry) = kit.Ctx.held().audit else { return false }
+    if kit.Ctx.audited() { return false }
+    let who = kit.Ctx.caller()
+    let store: str = (who.store_id ?? "").clone()
+    let kind: str = if who.staff_role.len() > 0u64 { "staff" } else { "key" }
+    let subject: str = if entry.subject_id.len() > 0u64 { entry.subject_id.clone() } else { kit.Ctx.resource_made() }
+    let changed: str = std.json.encode(entry.changed)
+    provide { sql.InTx(tx) } {
+        // A transaction has an ID only once it has written or locked a row.
+        if !sql"select pg_current_xact_id_if_assigned() is not null".scalar<bool>()? { return false }
+        let _ = sql"insert into audit_entry (store_id, actor_kind, actor_id, actor_name, operation, subject_type, subject_id, changed, request_id)
+            values ($store, $kind, ${who.actor_id}, ${who.actor_name}, ${entry.operation}, ${entry.subject_type}, $subject,
+                array(select jsonb_array_elements_text(${changed}::jsonb)), ${who.request_id})".exec()?
+    }
+    true
+}

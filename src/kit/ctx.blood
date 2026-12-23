@@ -76,6 +76,9 @@ pub struct Held {
     pub done: str = "",
     /// SHA-256 of the `Idempotency-Key`, in hex; empty when none applies. `kit.need_key()`.
     pub key: str = "",
+    /// What the record of changes says if this request writes; None for anything but an admin
+    /// write.
+    pub audit: Option<kit.Audit> = .None,
 }
 
 /// The caller, given to every handler. Add `kit.Ctx` to a layer's `needs` to read it.
@@ -131,6 +134,9 @@ pub service Ctx {
     /// Whether what was made is committed beside the key.
     fn recorded() -> bool
     fn set_recorded()
+    /// Whether the request's row of the record of changes has committed.
+    fn audited() -> bool
+    fn set_audited()
     /// Whether a `kit.tx` of this request committed a write while it held a key.
     fn committed() -> bool
     fn set_committed()
@@ -186,6 +192,8 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
 
     let stored: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
+    let noted: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
     let wrote: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
     fn replay() -> Option<str> {
@@ -204,6 +212,14 @@ pub layer Request(who: Caller, tokens: Held, secret: str, address: str, now_ms: 
     }
     fn set_recorded() {
         std.sync.Mutex.with<bool, ()>(stored, |mut held: bool| { held = true })
+    }
+    fn audited() -> bool {
+        let out = false
+        std.sync.Mutex.with<bool, ()>(noted, |mut held: bool| { out = held })
+        out
+    }
+    fn set_audited() {
+        std.sync.Mutex.with<bool, ()>(noted, |mut held: bool| { held = true })
     }
     fn committed() -> bool {
         let out = false

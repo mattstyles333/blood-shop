@@ -6949,6 +6949,53 @@ export interface NewApiKey {
   details: ApiKey;
 }
 
+/** One admin write that succeeded. */
+export interface AuditEntry {
+  /** @example "aud_1f0c" */
+  id: string;
+  /**
+   * `staff`, `key` or `system`.
+   * @example "staff"
+   */
+  actor_kind: string;
+  /**
+   * The staff member's ID, or the key's.
+   * @example "stf_1f0c"
+   */
+  actor_id: string;
+  /**
+   * Their name then, or their address; empty once erased.
+   * @example "Sam Lee"
+   */
+  actor_name: string;
+  /** @example "orders.ship" */
+  operation: string;
+  /** @example "orders" */
+  subject_type: string;
+  /**
+   * What was changed or made; empty for a thing the store has one of.
+   * @example "ord_1f0c"
+   */
+  subject_id: string;
+  /**
+   * The names of the fields sent. Never their values.
+   * @example ["carrier"]
+   */
+  changed: string[];
+  /** @example "req_1f0c" */
+  request_id: string;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  at: DateTime;
+}
+
+export interface AuditEntryList {
+  data: AuditEntry[];
+  page: PageInfo;
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
