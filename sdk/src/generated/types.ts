@@ -370,6 +370,11 @@ export interface Store {
    * @example ["configurators"]
    */
   capabilities: string[];
+  /**
+   * Whether the server sends mail. When false no receipt, sign-in code or other mail reaches
+   * anybody, so a page should not say one was sent or offer to send one.
+   */
+  sends_mail: boolean;
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -957,6 +962,120 @@ export interface SearchSettingsInput {
   other_languages?: SameWordsInput[];
 }
 
+/** Who sells, as every document says it. */
+export interface Seller {
+  /**
+   * The legal name of the business.
+   * @example "Example Shop Ltd"
+   */
+  name: string;
+  /**
+   * The registered or business address, a line each.
+   * @example "1 Example Street\nLondon\nEC1A 1AA\nUnited Kingdom"
+   */
+  address: string;
+  /**
+   * The VAT number, when the business is registered for VAT.
+   * @example "GB123456789"
+   */
+  vat_number: string;
+  /**
+   * The company registration number.
+   * @example "01234567"
+   */
+  registration_number: string;
+}
+
+/** Who sells, as every document says it. */
+export interface SellerInput {
+  /**
+   * The legal name of the business.
+   * @example "Example Shop Ltd"
+   */
+  name?: string;
+  /**
+   * The registered or business address, a line each.
+   * @example "1 Example Street\nLondon\nEC1A 1AA\nUnited Kingdom"
+   */
+  address?: string;
+  /**
+   * The VAT number, when the business is registered for VAT.
+   * @example "GB123456789"
+   */
+  vat_number?: string;
+  /**
+   * The company registration number.
+   * @example "01234567"
+   */
+  registration_number?: string;
+}
+
+/** Invoices and credit notes. Off unless `enabled`. */
+export interface InvoiceSettings {
+  /** Issue invoices and credit notes. What was confirmed before gets none by itself. */
+  enabled: boolean;
+  /**
+   * When an invoice is issued: `confirmed`, one for the order, or `shipped`, one for each parcel.
+   * @example "confirmed"
+   */
+  issue: string;
+  /**
+   * Written before an invoice's number.
+   * @example "INV-"
+   */
+  prefix: string;
+  /**
+   * Written before a credit note's number.
+   * @example "CN-"
+   */
+  credit_prefix: string;
+  /** Needed to turn invoices on. */
+  seller: Seller;
+  /**
+   * A sentence printed on every document.
+   * @example "Thank you for your order."
+   */
+  note: string;
+  /**
+   * Payment terms printed on an invoice.
+   * @example "Payment due within 30 days."
+   */
+  terms: string;
+}
+
+/** Invoices and credit notes. Off unless `enabled`. */
+export interface InvoiceSettingsInput {
+  /** Issue invoices and credit notes. What was confirmed before gets none by itself. */
+  enabled?: boolean;
+  /**
+   * When an invoice is issued: `confirmed`, one for the order, or `shipped`, one for each parcel.
+   * @example "confirmed"
+   */
+  issue?: string;
+  /**
+   * Written before an invoice's number.
+   * @example "INV-"
+   */
+  prefix?: string;
+  /**
+   * Written before a credit note's number.
+   * @example "CN-"
+   */
+  credit_prefix?: string;
+  /** Needed to turn invoices on. */
+  seller?: SellerInput;
+  /**
+   * A sentence printed on every document.
+   * @example "Thank you for your order."
+   */
+  note?: string;
+  /**
+   * Payment terms printed on an invoice.
+   * @example "Payment due within 30 days."
+   */
+  terms?: string;
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -1002,6 +1121,8 @@ export interface Settings {
   dispatch: DispatchSettings | null;
   /** How products are searched. */
   search: SearchSettings;
+  /** Invoices and credit notes. */
+  invoices: InvoiceSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -1050,6 +1171,8 @@ export interface SettingsInput {
   dispatch?: DispatchSettingsInput | null;
   /** How products are searched. */
   search?: SearchSettingsInput;
+  /** Invoices and credit notes; left out, they stay as they are. */
+  invoices?: InvoiceSettingsInput | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -5784,6 +5907,20 @@ export interface Return {
   lines: Quantity[];
 }
 
+/** An invoice or credit note of an order (contract section 23b). */
+export interface OrderDocument {
+  id: string;
+  /** `invoice` or `credit_note`. */
+  kind: string;
+  /** The number as printed. */
+  number: string;
+  issued_at: string;
+  /** Null where the caller may not see prices. */
+  gross: Money | null;
+  /** Where to fetch it, with the same headers as the order. */
+  url: string;
+}
+
 /** Where the customer's own item is (contract section 4). */
 export type IntakeStatus = "awaiting_item" | "on_its_way" | "received" | "in_work" | "ready" | "returned";
 
@@ -5923,6 +6060,8 @@ export interface Order {
   refunds: Refund[];
   shipments: Shipment[];
   returns: Return[];
+  /** Invoices and credit notes, oldest first. */
+  documents: OrderDocument[];
   intakes: Intake[];
   needs: Need[];
   /** The newest one with a provider. */
@@ -6889,6 +7028,251 @@ export interface Asset {
 export interface AssetList {
   data: Asset[];
   page: PageInfo;
+}
+
+export interface DocumentRow {
+  /** @example "inv_0123456789abcdef" */
+  id: string;
+  /**
+   * `invoice` or `credit_note`.
+   * @example "invoice"
+   */
+  kind: string;
+  /**
+   * The number as printed; numbers of a kind run without gaps.
+   * @example "INV-00001"
+   */
+  number: string;
+  /** @example "ord_0123456789abcdef" */
+  order_id: string;
+  /** @example "1001" */
+  order_number: string;
+  /** @example "2026-12-23T12:00:00+00:00" */
+  issued_at: string;
+  /**
+   * The company's name, else the buyer's.
+   * @example "Ada Lovelace"
+   */
+  buyer: string;
+  /** @example "GBP" */
+  currency: string;
+  /** Without tax, minor units; positive on a credit note too. */
+  net: number;
+  tax: number;
+  /** With tax. */
+  gross: number;
+  /**
+   * On a credit note, the number of the invoice it corrects.
+   * @example "INV-00001"
+   */
+  corrects: string | null;
+}
+
+export interface DocumentRowList {
+  data: DocumentRow[];
+  page: PageInfo;
+}
+
+/** An order's documents. */
+export interface Issued {
+  documents: DocumentRow[];
+}
+
+/** The body of `POST /v1/admin/sign_in/code`. */
+export interface StaffCodeInput {
+  /**
+   * Where the code goes.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * The store's handle; needed only when the server has several stores.
+   * @example "demo"
+   */
+  store?: string | null;
+}
+
+/** The body of `POST /v1/admin/sign_in`: `email` and `code`, or `link`. */
+export interface StaffSignInInput {
+  /** @example "demo" */
+  store?: string | null;
+  /**
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email?: string | null;
+  /**
+   * The six digits from the mail.
+   * @example "123456"
+   */
+  code?: string | null;
+  /**
+   * The `signin` value of a sign-in link. No link is mailed yet.
+   * @example "sil_9a2b"
+   */
+  link?: string | null;
+  /**
+   * The `request_id` the code request answered: a link signs in only with it.
+   * @example "sir_1f0c"
+   */
+  request_id?: string | null;
+}
+
+/**
+ * What a member of staff may do: a viewer reads; staff also change the shop's things; a manager
+ * and an owner also change settings, keys, staff, webhooks, storefronts and markets.
+ */
+export type StaffRole = "owner" | "manager" | "staff" | "viewer";
+
+export type StaffStatus = "active" | "disabled";
+
+/** A member of the shop's staff. */
+export interface StaffMember {
+  /** @example "stf_1f0c" */
+  id: string;
+  /**
+   * The address they sign in with.
+   * Format: email.
+   * @example "sam@example.com"
+   */
+  email: string;
+  /**
+   * The name the record of changes shows; empty shows the address.
+   * @example "Sam Lee"
+   */
+  name: string;
+  role: StaffRole;
+  /** A disabled person cannot sign in, and their sessions have ended. */
+  status: StaffStatus;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * When they were last seen, to the minute; `null` with no live session.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  last_seen_at: string | null;
+}
+
+export interface StaffSession {
+  /**
+   * Send as `Authorization: Bearer`, wherever a secret key goes. Shown once.
+   * @example "st_9a2b"
+   */
+  token: string;
+  /**
+   * The latest it can last; it also ends after 12 hours without use.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  expires_at: DateTime;
+  staff: StaffMember;
+}
+
+/** Who is signed in. */
+export interface StaffSessionInfo {
+  staff: StaffMember;
+  /**
+   * What the role allows: `read`, `write`, `private`, `manage`.
+   * @example ["read"]
+   */
+  scopes: string[];
+  /**
+   * The store's handle.
+   * @example "demo"
+   */
+  store: string;
+}
+
+export interface StaffMemberList {
+  data: StaffMember[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/staff/{email}`. What is left out stays as it is. */
+export interface StaffMemberInput {
+  /** @example "Sam Lee" */
+  name?: string | null;
+  role: StaffRole;
+}
+
+export type ApiKeyKind = "publishable" | "secret";
+
+/** An API key. The key itself is shown only when it is made. */
+export interface ApiKey {
+  /** @example "key_1f0c" */
+  id: string;
+  kind: ApiKeyKind;
+  /** @example "warehouse" */
+  name: string;
+  /**
+   * The last four characters of the key.
+   * @example "9a2b"
+   */
+  last4: string;
+  /**
+   * Empty for a publishable key.
+   * @example ["read"]
+   */
+  scopes: string[];
+  /**
+   * The storefront code of a publishable key.
+   * @example "main"
+   */
+  storefront: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  created_at: DateTime;
+  /**
+   * To the minute.
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  last_used_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00+00:00"
+   */
+  revoked_at: string | null;
+}
+
+export interface ApiKeyList {
+  data: ApiKey[];
+  page: PageInfo;
+}
+
+export interface ApiKeyInput {
+  kind: ApiKeyKind;
+  /**
+   * What the key is for; the record of changes shows it.
+   * @example "warehouse"
+   */
+  name: string;
+  /**
+   * Of a secret key: at most what you hold yourself, which is also the default.
+   * @example ["read","write"]
+   */
+  scopes?: string[] | null;
+  /**
+   * Of a publishable key; `main` when left out.
+   * @example "main"
+   */
+  storefront?: string | null;
+}
+
+export interface NewApiKey {
+  /**
+   * The key. It is stored only as a hash: copy it now.
+   * @example "sk_9a2b"
+   */
+  key: string;
+  details: ApiKey;
 }
 
 /** Every `code` a refusal of this server can carry. */

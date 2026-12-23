@@ -1,0 +1,73 @@
+/// Invoices and credit notes for staff (contract section 23b).
+namespace document
+
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct DocumentRow {
+    @kit.Shape(example: "inv_0123456789abcdef")
+    pub id: str,
+    /// `invoice` or `credit_note`.
+    @kit.Shape(example: "invoice")
+    pub kind: str,
+    /// The number as printed; numbers of a kind run without gaps.
+    @kit.Shape(example: "INV-00001")
+    pub number: str,
+    @kit.Shape(example: "ord_0123456789abcdef")
+    pub order_id: str,
+    @kit.Shape(example: "1001")
+    pub order_number: str,
+    @kit.Shape(example: "2026-12-23T12:00:00+00:00")
+    pub issued_at: str,
+    /// The company's name, else the buyer's.
+    @kit.Shape(example: "Ada Lovelace")
+    pub buyer: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Without tax, minor units; positive on a credit note too.
+    pub net: i64,
+    pub tax: i64,
+    /// With tax.
+    pub gross: i64,
+    /// On a credit note, the number of the invoice it corrects.
+    @kit.Shape(example: "INV-00001")
+    pub corrects: Option<str> = .None,
+}
+
+/// An order's documents.
+@derive(std.Json, kit.Shape)
+pub struct Issued {
+    pub documents: Vec<DocumentRow>,
+}
+
+/// Invoices and credit notes, for staff.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1/admin", summary: "Documents")
+pub service DocumentsAdminApi {
+    /// Invoices and credit notes, newest first. Days are of the store's time zone.
+    /// - `from`: the first day of issue, `YYYY-MM-DD`.
+    /// - `to`: the last day of issue.
+    /// - `kind`: `invoice` or `credit_note`.
+    /// - `limit`: rows in a page.
+    /// - `cursor`: from `page.next_cursor`.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/documents")
+    fn documents_list(from: Option<str>, to: Option<str>, kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<DocumentRow> fails { http.Answered }
+
+    /// The same as a CSV file, oldest first, for a bookkeeper: amounts in major units, positive on
+    /// credit notes too. Up to 50000 rows: narrow the days for more.
+    /// - `from`: as above.
+    /// - `to`: as above.
+    /// - `kind`: as above.
+    ///
+    /// Refuses: invalid_input.
+    @http.get(path: "/documents.csv")
+    fn documents_list_csv(from: Option<str>, to: Option<str>, kind: Option<str>) -> http.Response fails { http.Answered }
+
+    /// Issues what an order lacks: for one confirmed before invoices were switched on, which gets
+    /// none by itself. Calling it again issues nothing more.
+    /// - `id`: the order.
+    ///
+    /// Refuses: not_found, invalid_state.
+    @http.post(path: "/orders/{id}/documents")
+    fn documents_issue(id: str) -> Issued fails { http.Answered }
+}
