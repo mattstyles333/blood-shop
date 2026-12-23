@@ -1,0 +1,98 @@
+/// The part of the server's cart the machine reads, so a frame does not parse the whole cart again.
+/// Written once, from the reply that brought it; `pricing` is that reply's own, as it came.
+namespace cart.wire
+
+fn flag(b: bool) -> i64 { if b { 1 } else { 0 } }
+
+fn amount_of(m: Option<cart.types.Money>) -> str {
+    match m { .Some(x) => "${x.amount}", .None => "null" }
+}
+
+/// `pricing` is the JSON text of the reply's `pricing`, or `null`.
+pub fn slim(c: cart.types.Cart, pricing: str) -> str {
+    let lines: Vec<str> = []
+    for l in c.lines {
+        lines.push("[${q(l.id)},${q_opt(l.sku)},${q_opt(l.variant)},${l.quantity},${q_opt(l.reference)},${n_opt(l.max_quantity)},${flag(l.configuration.is_some())},${amount_of(l.unit)},${amount_of(l.total)}]")
+    }
+    let t = c.totals.clone()
+    let sums: str = "[${amount_of(t.subtotal)},${amount_of(t.discount)},${amount_of(t.shipping)},${amount_of(t.tax)},${amount_of(t.total)},${amount_of(t.due)}]"
+    let discounts: Vec<str> = []
+    for d in c.discounts {
+        let source: i64 = match d.source { .Typed => 0, .Link => 1, .Automatic => 2 }
+        discounts.push("[${q_opt(d.code)},$source]")
+    }
+    let status: i64 = match c.status { .Open => 0, .Quoted => 1, .Completed => 2, .Expired => 3 }
+    let open: str = match c.open_order { .Some(o) => q(o.id), .None => "null" }
+    let placed: str = match c.placed {
+        .Some(p) => "[${q(p.order_id)},${q_opt(p.number)},${q(p.order_token)}]",
+        .None => "null",
+    }
+    "[${q(c.id)},${c.version},$status,${q(c.currency)},${q(c.locale)},${flag(c.prices_hidden)},${flag(c.use_credit)},${array(lines)},$sums,${array(discounts)},$open,$placed,$pricing]"
+}
+
+fn money_at(v: std.json.Value, i: u64) -> Option<cart.types.Money> fails { cart.read.Bad } {
+    let .Some(n) = on_at(v, i)? else { return .None }
+    .Some(cart.types.Money { amount: n, currency: "", display: "" })
+}
+
+fn line_at(v: std.json.Value) -> cart.types.Line fails { cart.read.Bad } {
+    let configuration: Option<cart.types.Configuration> = .None
+    if n_at(v, 6u64)? == 1 {
+        configuration = .Some(cart.types.Configuration {
+            complete: true, valid: true, status: .Priced, visible_steps: [], problems: [], summary: [],
+            price_lines: [], unit: .None, line_charge: .None, line_total: .None, lead_days: .None,
+        })
+    }
+    cart.types.Line {
+        id: s_at(v, 0u64)?, sku: os_at(v, 1u64)?, variant: os_at(v, 2u64)?, product: .None, title: "",
+        variant_title: .None, options: [], image: .None, quantity: n_at(v, 3u64)?,
+        unit: money_at(v, 7u64)?, total: money_at(v, 8u64)?, subtotal: .None, discount: .None,
+        compare_at: .None, was: .None, configuration: move configuration, availability: .None,
+        reference: os_at(v, 4u64)?, max_quantity: on_at(v, 5u64)?, url: .None, problems: [],
+        shipped: .None, returned: .None,
+    }
+}
+
+/// The cart `slim` wrote, with everything the machine does not read left empty.
+pub fn unslim(v: std.json.Value) -> cart.types.Cart fails { cart.read.Bad } {
+    let lines: Vec<cart.types.Line> = []
+    for i in 0u64..len_at(v, 7u64)? { lines.push(line_at(at(at(v, 7u64)?, i)?)?) }
+    let t = at(v, 8u64)?
+    let totals = cart.types.Totals {
+        subtotal: money_at(t, 0u64)?, discount: money_at(t, 1u64)?, shipping: money_at(t, 2u64)?,
+        tax: money_at(t, 3u64)?, total: money_at(t, 4u64)?, due: money_at(t, 5u64)?,
+    }
+    let discounts: Vec<cart.types.Discount> = []
+    for i in 0u64..len_at(v, 9u64)? {
+        let d = at(at(v, 9u64)?, i)?
+        let source: cart.types.DiscountSource = match n_at(d, 1u64)? { 0 => .Typed, 1 => .Link, _ => .Automatic }
+        discounts.push(cart.types.Discount {
+            code: os_at(d, 0u64)?, title: "", source: source, applied: false, amount: .None,
+            line_ids: [], reason: .None, min_subtotal: .None, missing: .None, kept: .None,
+        })
+    }
+    let status: cart.types.CartStatus = match n_at(v, 2u64)? { 0 => .Open, 1 => .Quoted, 2 => .Completed, _ => .Expired }
+    let open_order: Option<cart.types.OpenOrder> = .None
+    if os_at(v, 10u64)? is .Some(id) {
+        open_order = .Some(cart.types.OpenOrder { id: id, due: .None, payment_due_at: .None, express: false })
+    }
+    let placed: Option<cart.types.CartPlaced> = .None
+    if !at(v, 11u64)?.is_null() {
+        let p = at(v, 11u64)?
+        placed = .Some(cart.types.CartPlaced { order_id: s_at(p, 0u64)?, number: os_at(p, 1u64)?, order_token: s_at(p, 2u64)? })
+    }
+    let pricing: Option<cart.types.Pricing> = .None
+    if !at(v, 12u64)?.is_null() { pricing = .Some(cart.read.pricing(at(v, 12u64)?)?) }
+    cart.types.Cart {
+        id: s_at(v, 0u64)?, status: status, version: n_at(v, 1u64)?, market: "", currency: s_at(v, 3u64)?,
+        locale: s_at(v, 4u64)?, storefront: "", customer: .None, company: .None, email: .None,
+        phone: .None, first_name: .None, last_name: .None, shipping_address: .None,
+        billing_address: .None, po_number: .None, note: .None, marketing_consent: false, lines: lines,
+        totals: totals, tax_included: false, prices_hidden: n_at(v, 5u64)? == 1, taxes: [],
+        tax_estimated: false, tax_exempt: false, total_is_partial: false, needs_confirmation: false,
+        duties_unpaid: false, use_credit: n_at(v, 6u64)? == 1, credit: .None, discounts: discounts,
+        shipping_options: [], delivery_from: .None, open_order: move open_order, placed: move placed,
+        payment_methods: [], payment_setup: [], blockers: [], ready: false, expires_at: "",
+        pricing: move pricing,
+    }
+}

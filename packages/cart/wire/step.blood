@@ -1,4 +1,4 @@
-/// One frame as the page calls it: the state, the server's cart and an event go in as text; the
+/// One frame as the page calls it: the state, the slim cart and an event go in as text; the
 /// state, the work as ready requests and the drawer come out.
 namespace cart.wire
 
@@ -97,12 +97,19 @@ fn effect(e: cart.state.Effect) -> str {
     }
 }
 
-/// What the page holds of the server: a reply's whole text, the cart being it or its `cart`.
+/// The slim cart the last frame that took one gave out.
 fn held(text: str) -> Option<cart.types.Cart> fails { cart.read.Bad, std.json.Bad } {
     if text == "" { return .None }
-    let root = std.json.Value.parse(text)?
-    if cart.read.opt(root, "cart") is .Some(inner) { return .Some(cart.read.cart(inner)?) }
-    .Some(cart.read.cart(root)?)
+    .Some(unslim(std.json.Value.parse(text)?)?)
+}
+
+/// The `pricing` of the cart a reply event carries, as it came.
+fn pricing_of(event: std.json.Value) -> str {
+    let .Some(body) = event.at_view(3u64) else { return "null" }
+    if cart.read.opt(body, "cart") is .Some(inner) {
+        return match cart.read.opt(inner, "pricing") { .Some(p) => p.encode(), .None => "null" }
+    }
+    match cart.read.opt(body, "pricing") { .Some(p) => p.encode(), .None => "null" }
 }
 
 /// A new machine: `["new",nonce,cart_id|null,reloaded]`.
@@ -117,6 +124,8 @@ pub struct Frame {
     pub effects: Vec<cart.state.Effect> = [],
     /// `same`, `new` (keep the reply just given) or `none`.
     pub keep: str,
+    /// The slim cart to give back from now on, with `new`; else empty.
+    pub slim: str = "",
 }
 
 pub fn frame(state_text: str, server_text: str, event_text: str) -> Frame fails { cart.read.Bad, std.json.Bad } {
@@ -125,9 +134,12 @@ pub fn frame(state_text: str, server_text: str, event_text: str) -> Frame fails 
     let server: Option<cart.types.Cart> = held(server_text)?
     let before: Option<cart.types.Cart> = server.clone()
     let state = in_state(std.json.Value.parse(state_text)?, move server)?
-    let (next, effects) = cart.state.step(move state, in_event(event)?)
+    let happened = in_event(event)?
+    let (next, effects) = cart.state.step(move state, move happened)
     let keep: str = if next.server.is_none() { "none" } else if next.server == before { "same" } else { "new" }
-    Frame { state: move next, effects: effects, keep: keep }
+    let kept: str = ""
+    if keep == "new" && next.server is .Some(c) { kept = slim(c, pricing_of(event)) }
+    Frame { state: move next, effects: effects, keep: keep, slim: kept }
 }
 
 /// An amount for the screen: its text, `null` when there is none, `false` while it is checked.
@@ -191,9 +203,10 @@ fn said(s: cart.state.State) -> str {
     array(out)
 }
 
-/// The frame as the answer.
+/// The frame as the answer: the state on the first line and the slim cart (or nothing) on the
+/// second, both to give back as they are, then the rest.
 pub fn answer(f: Frame) -> str {
     let work: Vec<str> = []
     for e in f.effects { work.push(effect(e)) }
-    "{\"state\":${state(f.state)},\"keep\":\"${f.keep}\",\"saved\":${cart.state.saved(f.state)},\"effects\":${array(work)},\"screen\":${screen(f.state)},\"said\":${said(f.state)}}"
+    "${state(f.state)}\n${f.slim}\n{\"keep\":\"${f.keep}\",\"saved\":${cart.state.saved(f.state)},\"effects\":${array(work)},\"screen\":${screen(f.state)},\"said\":${said(f.state)}}"
 }

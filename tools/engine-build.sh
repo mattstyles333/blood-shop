@@ -17,7 +17,7 @@ over=0
 for entry in cart_file.bs_totals configure_file.bs_configure; do
     name=${entry%%_file*}
     wasm="$out/$name.wasm"
-    case $name in cart) budget=180000 ;; *) budget=130000 ;; esac
+    case $name in cart) budget=160000 ;; *) budget=130000 ;; esac
     "${BLOOD:-blood}" build "browser.$entry" --emit cdylib --target wasm32-unknown-unknown --opt z -o "$wasm"
     if command -v brotli >/dev/null 2>&1; then
         brotli -q 11 -c "$wasm" >"$wasm.br"
