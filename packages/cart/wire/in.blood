@@ -1,0 +1,269 @@
+/// The state as `out.blood` wrote it, and the events the page sends.
+namespace cart.wire
+
+fn at(v: std.json.Value, i: u64) -> view std.json.Value fails { cart.read.Bad } {
+    let .Some(x) = v.at_view(i) else { fail cart.read.Bad { at: "state" } }
+    x
+}
+
+fn s_at(v: std.json.Value, i: u64) -> str fails { cart.read.Bad } {
+    let .Some(x) = at(v, i)?.as_str() else { fail cart.read.Bad { at: "text" } }
+    x
+}
+
+fn os_at(v: std.json.Value, i: u64) -> Option<str> fails { cart.read.Bad } {
+    if at(v, i)?.is_null() { return .None }
+    .Some(s_at(v, i)?)
+}
+
+fn n_at(v: std.json.Value, i: u64) -> i64 fails { cart.read.Bad } {
+    let .Some(x) = at(v, i)?.as_i64() else { fail cart.read.Bad { at: "number" } }
+    x
+}
+
+fn on_at(v: std.json.Value, i: u64) -> Option<i64> fails { cart.read.Bad } {
+    if at(v, i)?.is_null() { return .None }
+    .Some(n_at(v, i)?)
+}
+
+fn b_at(v: std.json.Value, i: u64) -> bool fails { cart.read.Bad } {
+    let .Some(x) = at(v, i)?.as_bool() else { fail cart.read.Bad { at: "flag" } }
+    x
+}
+
+fn len_at(v: std.json.Value, i: u64) -> u64 fails { cart.read.Bad } {
+    let x = at(v, i)?
+    if !x.is_array() { fail cart.read.Bad { at: "list" } }
+    x.len()
+}
+
+fn new_line(v: std.json.Value) -> cart.state.NewLine fails { cart.read.Bad } {
+    cart.state.NewLine {
+        sku: cart.read.opt_text(v, "sku")?, variant: cart.read.opt_text(v, "variant")?,
+        quantity: cart.read.whole(v, "quantity")?, answers: cart.read.opt_text(v, "answers")?,
+        reference: cart.read.opt_text(v, "reference")?,
+    }
+}
+
+fn new_lines(v: std.json.Value) -> Vec<cart.state.NewLine> fails { cart.read.Bad } {
+    let out: Vec<cart.state.NewLine> = []
+    for i in 0u64..v.len() { out.push(new_line(at(v, i)?)?) }
+    out
+}
+
+/// A field by its name and value, as the page sends it.
+fn in_field(name: str, v: std.json.Value) -> cart.state.Field fails { cart.read.Bad } {
+    if name == "shipping_address" { return .ShippingAddress(cart.read.address_of(v)?) }
+    if name == "billing_address" { return .BillingAddress(cart.read.address_of(v)?) }
+    if name == "marketing_consent" || name == "use_credit" {
+        let .Some(on) = v.as_bool() else { fail cart.read.Bad { at: "field" } }
+        return if name == "use_credit" { .UseCredit(on) } else { .MarketingConsent(on) }
+    }
+    let .Some(t) = v.as_str() else { fail cart.read.Bad { at: "field" } }
+    match name {
+        "email" => .Email(t),
+        "phone" => .Phone(t),
+        "first_name" => .FirstName(t),
+        "last_name" => .LastName(t),
+        "po_number" => .PoNumber(t),
+        "note" => .Note(t),
+        "shipping_option" => .ShippingOption(t),
+        "add_code" => .AddCode(t),
+        "remove_code" => .RemoveCode(t),
+        "link_code" => .LinkCode(t),
+        "market" => .Market(t),
+        "currency" => .Currency(t),
+        "locale" => .Locale(t),
+        _ => fail cart.read.Bad { at: "field" },
+    }
+}
+
+fn in_method(word: str) -> cart.types.PaymentCode fails { cart.read.Bad } {
+    match word {
+        "apple_pay" => .ApplePay,
+        "google_pay" => .GooglePay,
+        "revolut_pay" => .RevolutPay,
+        "link" => .Link,
+        "card" => .Card,
+        "page" => .Page,
+        "invoice" => .Invoice,
+        "none" => .NoPayment,
+        _ => fail cart.read.Bad { at: "method" },
+    }
+}
+
+fn in_press(v: std.json.Value) -> cart.state.PayPress fails { cart.read.Bad } {
+    let how: Option<cart.types.PaymentCode> = .None
+    if cart.read.opt_text(v, "method")? is .Some(word) { how = .Some(in_method(word)?) }
+    let express: Option<cart.state.Express> = .None
+    if cart.read.opt(v, "express") is .Some(e) {
+        express = .Some(cart.state.Express {
+            email: cart.read.text(e, "email")?, phone: cart.read.opt_text(e, "phone")?,
+            shipping_address: cart.read.address_of(cart.read.need(e, "shipping_address")?)?,
+            billing_address: cart.read.address(e, "billing_address")?,
+            shipping_option: cart.read.text(e, "shipping_option")?,
+        })
+    }
+    cart.state.PayPress {
+        shown_total: cart.read.whole(v, "shown_total")?, shown_due: cart.read.opt_whole(v, "shown_due")?,
+        method: move how, express: move express, return_url: cart.read.opt_text(v, "return_url")?,
+        test_outcome: cart.read.opt_text(v, "test_outcome")?,
+    }
+}
+
+fn in_intent(v: std.json.Value) -> cart.state.Intent fails { cart.read.Bad } {
+    match n_at(v, 0u64)? {
+        0 => .Add(new_line(at(v, 1u64)?)?),
+        1 => .Set { line: s_at(v, 1u64)?, quantity: n_at(v, 2u64)? },
+        2 => .SetAdded { seq: n_at(v, 1u64)?, quantity: n_at(v, 2u64)? },
+        3 => .Remove(s_at(v, 1u64)?),
+        4 => {
+            let f = at(v, 1u64)?
+            .Change(in_field(s_at(f, 0u64)?, at(f, 1u64)?)?)
+        },
+        _ => fail cart.read.Bad { at: "intent" },
+    }
+}
+
+fn in_op(v: std.json.Value) -> cart.state.Op fails { cart.read.Bad } {
+    match n_at(v, 0u64)? {
+        0 => .Read { cart: s_at(v, 1u64)? },
+        1 => .Create { lines: new_lines(at(v, 1u64)?)? },
+        2 => .AddLines { cart: s_at(v, 1u64)?, version: n_at(v, 2u64)?, lines: new_lines(at(v, 3u64)?)? },
+        3 => .SetLine { cart: s_at(v, 1u64)?, version: n_at(v, 2u64)?, line: s_at(v, 3u64)?, quantity: n_at(v, 4u64)? },
+        4 => .RemoveLine { cart: s_at(v, 1u64)?, version: n_at(v, 2u64)?, line: s_at(v, 3u64)? },
+        5 => {
+            let f = at(v, 3u64)?
+            let codes: Option<Vec<str>> = .None
+            if !at(v, 4u64)?.is_null() {
+                let out: Vec<str> = []
+                for i in 0u64..len_at(v, 4u64)? { out.push(s_at(at(v, 4u64)?, i)?) }
+                codes = .Some(out)
+            }
+            .Update { cart: s_at(v, 1u64)?, version: n_at(v, 2u64)?, field: in_field(s_at(f, 0u64)?, at(f, 1u64)?)?, codes: move codes }
+        },
+        6 => .Checkout { cart: s_at(v, 1u64)?, version: n_at(v, 2u64)?, press: in_press(at(v, 3u64)?)?, use_credit: b_at(v, 4u64)? },
+        7 => .Reopen { cart: s_at(v, 1u64)?, order: s_at(v, 2u64)? },
+        _ => fail cart.read.Bad { at: "op" },
+    }
+}
+
+fn in_flight(v: std.json.Value) -> cart.state.Flight fails { cart.read.Bad } {
+    let tickets: Vec<i64> = []
+    for i in 0u64..len_at(v, 3u64)? { tickets.push(n_at(at(v, 3u64)?, i)?) }
+    cart.state.Flight {
+        op: in_op(at(v, 0u64)?)?, key: os_at(v, 1u64)?, seq: on_at(v, 2u64)?, tickets: tickets,
+        first_sent: n_at(v, 4u64)?, sent_at: n_at(v, 5u64)?, retry_at: on_at(v, 6u64)?,
+    }
+}
+
+fn in_paying(v: std.json.Value) -> cart.state.Paying fails { cart.read.Bad } {
+    match n_at(v, 0u64)? {
+        0 => .Idle,
+        1 => .Sheet,
+        2 => .Sent(in_press(at(v, 1u64)?)?),
+        3 => .Order(s_at(v, 1u64)?),
+        4 => .Confirming { order: s_at(v, 1u64)?, since: n_at(v, 2u64)?, reads: n_at(v, 3u64)? },
+        _ => fail cart.read.Bad { at: "paying" },
+    }
+}
+
+fn in_place(v: std.json.Value) -> cart.state.Place fails { cart.read.Bad } {
+    match n_at(v, 0u64)? {
+        0 => .Cart,
+        1 => .Line(s_at(v, 1u64)?),
+        2 => .Item(s_at(v, 1u64)?),
+        3 => .Input(s_at(v, 1u64)?),
+        4 => .Code(s_at(v, 1u64)?),
+        5 => .Pay,
+        6 => .Placed,
+        _ => fail cart.read.Bad { at: "place" },
+    }
+}
+
+fn in_notice(v: std.json.Value) -> cart.state.Notice fails { cart.read.Bad } {
+    let fields: Vec<engine.ProblemField> = []
+    for i in 0u64..len_at(v, 3u64)? {
+        let f = at(at(v, 3u64)?, i)?
+        fields.push(engine.ProblemField { path: cart.read.text(f, "path")?, code: cart.read.text(f, "code")?, message: cart.read.text(f, "message")? })
+    }
+    let price: Option<cart.types.PriceChange> = .None
+    if !at(v, 4u64)?.is_null() { price = .Some(cart.read.price_change(at(v, 4u64)?)?) }
+    let order: Option<cart.types.CartPlaced> = .None
+    if !at(v, 5u64)?.is_null() { order = .Some(cart.read.placed_of(at(v, 5u64)?)?) }
+    cart.state.Notice { place: in_place(at(v, 0u64)?)?, code: s_at(v, 1u64)?, message: os_at(v, 2u64)?, fields: fields, price: move price, order: move order }
+}
+
+/// The machine `out.state` wrote, with the server's cart the page holds beside it.
+pub fn in_state(v: std.json.Value, move server: Option<cart.types.Cart>) -> cart.state.State fails { cart.read.Bad } {
+    let queue: Vec<cart.state.Queued> = []
+    for i in 0u64..len_at(v, 4u64)? {
+        let x = at(at(v, 4u64)?, i)?
+        queue.push(cart.state.Queued { seq: n_at(x, 0u64)?, intent: in_intent(at(x, 1u64)?)?, sent_at: on_at(x, 2u64)? })
+    }
+    let flying: Option<cart.state.Flight> = .None
+    if !at(v, 5u64)?.is_null() { flying = .Some(in_flight(at(v, 5u64)?)?) }
+    let notices: Vec<cart.state.Notice> = []
+    for i in 0u64..len_at(v, 7u64)? { notices.push(in_notice(at(at(v, 7u64)?, i)?)?) }
+    let aliases: Vec<cart.state.Alias> = []
+    for i in 0u64..len_at(v, 8u64)? {
+        let x = at(at(v, 8u64)?, i)?
+        aliases.push(cart.state.Alias { from: s_at(x, 0u64)?, to: s_at(x, 1u64)? })
+    }
+    let revive: Vec<cart.state.Revive> = []
+    for i in 0u64..len_at(v, 9u64)? {
+        let x = at(at(v, 9u64)?, i)?
+        revive.push(cart.state.Revive { line: s_at(x, 0u64)?, item: new_line(at(x, 1u64)?)? })
+    }
+    let reloaded: cart.state.Reloaded = match n_at(v, 17u64)? { 1 => .Cart, 2 => .Checkout, _ => .No }
+    cart.state.State {
+        nonce: s_at(v, 0u64)?, cart_id: os_at(v, 1u64)?, server: move server, seen_at: n_at(v, 2u64)?,
+        old_facts: b_at(v, 3u64)?, queue: queue, flight: move flying, paying: in_paying(at(v, 6u64)?)?,
+        notices: notices, aliases: aliases, revive: revive, pricing_asked: b_at(v, 10u64)?,
+        now: n_at(v, 11u64)?, online: b_at(v, 12u64)?, read_wanted: b_at(v, 13u64)?,
+        reopen_wanted: os_at(v, 14u64)?, doubt_at: on_at(v, 15u64)?, held: b_at(v, 16u64)?,
+        reloaded: reloaded, broken: b_at(v, 18u64)?, next: n_at(v, 19u64)?,
+    }
+}
+
+/// What a reply's text came to. A reply that cannot be read is `Unreadable`, never an error.
+fn reply(kind: str, v: std.json.Value) -> cart.state.Reply fails { cart.read.Bad } {
+    match kind {
+        "cart" => .Cart(cart.read.cart(v)?),
+        "created" => .Created { cart: cart.read.cart(cart.read.need(v, "cart")?)?, token: cart.read.text(v, "token")? },
+        "ordered" => .Ordered(cart.read.order_reply(v)?),
+        "reopened" => {
+            let (status, found) = cart.read.reopened(v)?
+            .Reopened { status: status, cart: move found }
+        },
+        "refused" => .Refused(cart.read.problem(v)?),
+        "unreached" => .Unreached,
+        _ => .Unreadable,
+    }
+}
+
+/// One event: `["name",…]`. A reply is `["reply",ticket,kind,body]`.
+pub fn in_event(v: std.json.Value) -> cart.state.Event fails { cart.read.Bad } {
+    match s_at(v, 0u64)? {
+        "tick" => .Tick(n_at(v, 1u64)?),
+        "online" => .Online(b_at(v, 1u64)?),
+        "refresh" => .Refresh,
+        "switch" => .SwitchCart(os_at(v, 1u64)?),
+        "add" => .Add(new_line(at(v, 1u64)?)?),
+        "qty" => .SetQuantity { line: s_at(v, 1u64)?, quantity: n_at(v, 2u64)? },
+        "typed" => .TypedQuantity { line: s_at(v, 1u64)?, text: s_at(v, 2u64)? },
+        "remove" => .Remove(s_at(v, 1u64)?),
+        "field" => .Change(in_field(s_at(v, 1u64)?, at(v, 2u64)?)?),
+        "pay" => .Pay(in_press(at(v, 1u64)?)?),
+        "cancelpay" => .CancelPay,
+        "sheet" => .Sheet(b_at(v, 1u64)?),
+        "ended" => .PaymentEnded,
+        "reopen" => .Reopen(s_at(v, 1u64)?),
+        "reply" => {
+            let kind: str = s_at(v, 2u64)?
+            let came: cart.state.Reply = try { reply(kind, at(v, 3u64)?)? } catch { cart.read.Bad { .. } => cart.state.Reply.Unreadable }
+            .Reply { ticket: n_at(v, 1u64)?, reply: move came }
+        },
+        _ => fail cart.read.Bad { at: "event" },
+    }
+}

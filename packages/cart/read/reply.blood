@@ -210,6 +210,18 @@ pub fn reopened(v: std.json.Value) -> (cart.types.ReopenStatus, Option<cart.type
     (status, move found)
 }
 
+pub fn price_change(p: std.json.Value) -> cart.types.PriceChange fails { Bad } {
+    let lines: Vec<cart.types.LinePriceChange> = []
+    for i in 0u64..count(p, "lines")? {
+        let l = item(p, "lines", i)?
+        lines.push(cart.types.LinePriceChange { line_id: text(l, "line_id")?, was: opt_money(l, "was")?, now: opt_money(l, "now")? })
+    }
+    cart.types.PriceChange {
+        expected_total: opt_money(p, "expected_total")?, expected_due: opt_money(p, "expected_due")?,
+        totals: totals(p)?, currency: text(p, "currency")?, lines: lines,
+    }
+}
+
 /// A refusal, `application/problem+json`.
 pub fn problem(v: std.json.Value) -> cart.types.Problem fails { Bad } {
     let status: i64 = whole(v, "status")?
@@ -220,17 +232,7 @@ pub fn problem(v: std.json.Value) -> cart.types.Problem fails { Bad } {
         fields.push(engine.ProblemField { path: text(f, "path")?, code: text(f, "code")?, message: text(f, "message")? })
     }
     let price: Option<cart.types.PriceChange> = .None
-    if opt(v, "price") is .Some(p) {
-        let lines: Vec<cart.types.LinePriceChange> = []
-        for i in 0u64..count(p, "lines")? {
-            let l = item(p, "lines", i)?
-            lines.push(cart.types.LinePriceChange { line_id: text(l, "line_id")?, was: opt_money(l, "was")?, now: opt_money(l, "now")? })
-        }
-        price = .Some(cart.types.PriceChange {
-            expected_total: opt_money(p, "expected_total")?, expected_due: opt_money(p, "expected_due")?,
-            totals: totals(p)?, currency: text(p, "currency")?, lines: lines,
-        })
-    }
+    if opt(v, "price") is .Some(p) { price = .Some(price_change(p)?) }
     let request_id: str = match opt_text(v, "request_id")? { .Some(s) => s, .None => "" }
     cart.types.Problem {
         status: status.to_u16(), code: text(v, "code")?, title: text(v, "title")?,

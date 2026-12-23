@@ -1,0 +1,199 @@
+/// One frame as the page calls it: the state, the server's cart and an event go in as text; the
+/// state, the work as ready requests and the drawer come out.
+namespace cart.wire
+
+fn line_body(l: cart.state.NewLine) -> str {
+    let out: str = "\"quantity\":${l.quantity}"
+    if l.sku is .Some(x) { out = "\"sku\":${q(x)},$out" }
+    if l.variant is .Some(x) { out = "\"variant\":${q(x)},$out" }
+    if l.answers is .Some(x) { out = "$out,\"answers\":$x" }
+    if l.reference is .Some(x) { out = "$out,\"reference\":${q(x)}" }
+    "{$out}"
+}
+
+fn lines_body(lines: Vec<cart.state.NewLine>) -> str {
+    let out: Vec<str> = []
+    for l in lines { out.push(line_body(l)) }
+    array(out)
+}
+
+fn checkout_body(version: i64, p: cart.state.PayPress, use_credit: bool) -> str {
+    let out: str = "\"version\":$version,\"expected_total\":${p.shown_total}"
+    if p.method is .Some(m) { out = "$out,\"payment_method\":${q(method(m))}" }
+    if use_credit { out = "$out,\"use_credit\":true" }
+    if p.shown_due is .Some(due) { out = "$out,\"expected_due\":$due" }
+    if p.return_url is .Some(x) { out = "$out,\"return_url\":${q(x)}" }
+    if p.test_outcome is .Some(x) { out = "$out,\"test_outcome\":${q(x)}" }
+    if p.express is .Some(e) {
+        let inner: str = "\"email\":${q(e.email)},\"shipping_address\":${address(e.shipping_address)},\"shipping_option\":${q(e.shipping_option)}"
+        if e.phone is .Some(x) { inner = "$inner,\"phone\":${q(x)}" }
+        if e.billing_address is .Some(a) { inner = "$inner,\"billing_address\":${address(a)}" }
+        out = "$out,\"express\":{$inner}"
+    }
+    "{$out}"
+}
+
+/// Method, path and body (empty for none) of a request.
+pub fn http(op: cart.state.Op) -> (str, str, str) {
+    match op {
+        .Read { cart } => ("GET", "/v1/carts/$cart", ""),
+        .Create { lines } => ("POST", "/v1/carts", "{\"lines\":${lines_body(lines)}}"),
+        .AddLines { cart, version, lines } => ("POST", "/v1/carts/$cart/lines", "{\"version\":$version,\"lines\":${lines_body(lines)}}"),
+        .SetLine { cart, version, line, quantity } => ("PATCH", "/v1/carts/$cart/lines/$line", "{\"version\":$version,\"quantity\":$quantity}"),
+        .RemoveLine { cart, version, line } => ("DELETE", "/v1/carts/$cart/lines/$line", "{\"version\":$version}"),
+        .Update { cart, version, field, codes } => {
+            let (name, value) = field_of(field)
+            let member: str = match field {
+                .AddCode(_) => "\"discount_codes\":${typed(codes)}",
+                .RemoveCode(_) => if codes.is_some() { "\"discount_codes\":${typed(codes)}" } else { "\"link_code\":null" },
+                _ => "\"$name\":$value",
+            }
+            ("PATCH", "/v1/carts/$cart", "{\"version\":$version,$member}")
+        },
+        .Checkout { cart, version, press, use_credit } => ("POST", "/v1/carts/$cart/checkout", checkout_body(version, press, use_credit)),
+        .Reopen { cart, order } => ("POST", "/v1/carts/$cart/reopen", "{\"order_id\":${q(order)}}"),
+    }
+}
+
+fn typed(codes: Option<Vec<str>>) -> str {
+    let out: Vec<str> = []
+    if codes is .Some(list) {
+        for c in list { out.push(q(c)) }
+    }
+    array(out)
+}
+
+/// `["send",ticket,key,method,path,body]` and the other work, each its name first.
+fn effect(e: cart.state.Effect) -> str {
+    match e {
+        .Send(r) => {
+            let (verb, path, body) = http(r.op)
+            let full: str = if r.include_pricing { "$path?include=pricing" } else { path }
+            "[\"send\",${r.ticket},${q_opt(r.key)},\"$verb\",${q(full)},${q(body)}]"
+        },
+        .Say(n) => "[\"say\",${q(n.code)}]",
+        .SaveCart { cart, token } => "[\"save\",${q(cart)},${q(token)}]",
+        .ForgetCart => "[\"forget\"]",
+        .ForgetSession => "[\"signout\"]",
+        .Pay(order) => {
+            let kind: str = "none"
+            if order.payment is .Some(p) && p.action is .Some(a) {
+                kind = match a.kind {
+                    .Widget => "widget",
+                    .Redirect => "redirect",
+                    .Poll => "poll",
+                    .NoAction => "none",
+                }
+            }
+            "[\"pay\",${q(order.order.id)},${q(order.order_token)},\"$kind\"]"
+        },
+        .ShowOrder { order, token } => "[\"order\",${q(order)},${q_opt(token)}]",
+        .Reload(why) => {
+            let n: i64 = match why { .No => 0, .Cart => 1, .Checkout => 2 }
+            "[\"reload\",$n]"
+        },
+        .ShowHosted => "[\"hosted\"]",
+        .Readable => "[\"readable\"]",
+    }
+}
+
+/// What the page holds of the server: a reply's whole text, the cart being it or its `cart`.
+fn held(text: str) -> Option<cart.types.Cart> fails { cart.read.Bad, std.json.Bad } {
+    if text == "" { return .None }
+    let root = std.json.Value.parse(text)?
+    if cart.read.opt(root, "cart") is .Some(inner) { return .Some(cart.read.cart(inner)?) }
+    .Some(cart.read.cart(root)?)
+}
+
+/// A new machine: `["new",nonce,cart_id|null,reloaded]`.
+pub fn start(event: std.json.Value) -> cart.state.State fails { cart.read.Bad } {
+    let reloaded: cart.state.Reloaded = match n_at(event, 3u64)? { 1 => .Cart, 2 => .Checkout, _ => .No }
+    cart.state.State.new(s_at(event, 1u64)?, os_at(event, 2u64)?, reloaded)
+}
+
+/// What a frame came to.
+pub struct Frame {
+    pub state: cart.state.State,
+    pub effects: Vec<cart.state.Effect> = [],
+    /// `same`, `new` (keep the reply just given) or `none`.
+    pub keep: str,
+}
+
+pub fn frame(state_text: str, server_text: str, event_text: str) -> Frame fails { cart.read.Bad, std.json.Bad } {
+    let event = std.json.Value.parse(event_text)?
+    if state_text == "" { return Frame { state: start(event)?, keep: "none" } }
+    let server: Option<cart.types.Cart> = held(server_text)?
+    let before: Option<cart.types.Cart> = server.clone()
+    let state = in_state(std.json.Value.parse(state_text)?, move server)?
+    let (next, effects) = cart.state.step(move state, in_event(event)?)
+    let keep: str = if next.server.is_none() { "none" } else if next.server == before { "same" } else { "new" }
+    Frame { state: move next, effects: effects, keep: keep }
+}
+
+/// An amount for the screen: its text, `null` when there is none, `false` while it is checked.
+fn amount(a: cart.state.Amount, currency: str, locale: str) -> str {
+    match a {
+        .Is(n) => q(engine.money_display(n, currency, locale)),
+        .None => "null",
+        .Checking => "false",
+    }
+}
+
+fn texts(items: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for x in items { out.push(q(x)) }
+    array(out)
+}
+
+/// What the page paints over the server's drawer: `[id,quantity,aliases,unit,total]` per line,
+/// `[id,aliases,sku,variant,quantity]` per line still being added, the sums in the order
+/// subtotal, discount, shipping, tax, total, due, and the units in the basket.
+fn screen(s: cart.state.State) -> str {
+    let v: cart.state.Shown = cart.state.shown(s)
+    let currency: str = ""
+    let locale: str = ""
+    if s.server is .Some(c) {
+        currency = c.currency.clone()
+        locale = c.locale.clone()
+    }
+    let units: i64 = 0
+    let lines: Vec<str> = []
+    for l in v.lines {
+        units += l.quantity
+        lines.push("[${q(l.id)},${l.quantity},${texts(l.aliases.clone())},${amount(l.unit, currency, locale)},${amount(l.total, currency, locale)}]")
+    }
+    let adding: Vec<str> = []
+    for a in v.adding {
+        units += a.item.quantity
+        adding.push("[${q(a.id)},${texts(a.aliases.clone())},${q_opt(a.item.sku)},${q_opt(a.item.variant)},${a.item.quantity}]")
+    }
+    let sums: Vec<str> = []
+    for x in [v.subtotal, v.discount, v.shipping, v.tax, v.total, v.due] { sums.push(amount(x, currency, locale)) }
+    "{\"lines\":${array(lines)},\"adding\":${array(adding)},\"sums\":${array(sums)},\"units\":$units}"
+}
+
+/// `[place,id,code,message]` for each thing to say; the sentences of our own codes are the
+/// server's, in the drawer it drew.
+fn said(s: cart.state.State) -> str {
+    let out: Vec<str> = []
+    for n in s.notices {
+        let (kind, id) = match n.place {
+            .Cart => ("cart", ""),
+            .Line(x) => ("line", x.clone()),
+            .Item(x) => ("item", x.clone()),
+            .Input(x) => ("input", x.clone()),
+            .Code(x) => ("code", x.clone()),
+            .Pay => ("pay", ""),
+            .Placed => ("placed", ""),
+        }
+        out.push("[\"$kind\",${q(id)},${q(n.code)},${q_opt(n.message)}]")
+    }
+    array(out)
+}
+
+/// The frame as the answer.
+pub fn answer(f: Frame) -> str {
+    let work: Vec<str> = []
+    for e in f.effects { work.push(effect(e)) }
+    "{\"state\":${state(f.state)},\"keep\":\"${f.keep}\",\"saved\":${cart.state.saved(f.state)},\"effects\":${array(work)},\"screen\":${screen(f.state)},\"said\":${said(f.state)}}"
+}
