@@ -242,7 +242,12 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             }
             let .Some(tree) = tree else { fail unusable() }
             let steps: Vec<engine.configure.ResolvedStep> = []
-            for s in tree.steps { steps.push(kit.with_upload_limit(s.clone())) }
+            let locale = kit.Ctx.locale()
+            for s in tree.steps { steps.push(kit.sent_step(s.clone(), locale)) }
+            for i in 0u64..tree.fees.len() {
+                let price = kit.shown_price(tree.fees[i].price.clone(), locale)
+                tree.fees[i].price = price
+            }
             tree.steps = steps
             tree
         } catch {
@@ -261,9 +266,11 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             let a = asked(handle, input.market.clone(), input.currency.clone(), input.variant.clone(), quantity)?
             let files = usable_files(a.ctx.store_id, answers)?
             let .Some(found) = evaluate(a.ctx, a.setup, a.base, quantity.to_u32(), files, answers)? else { fail unusable() }
-            let reply = found.configuration.clone()
-            reply.answers = .Some(shown_answers(reply, answers.clone()))
-            reply
+            let out = found.configuration.clone()
+            out.market = a.market.clone()
+            out.currency = a.ctx.currency.clone()
+            out.answers = .Some(shown_answers(out, answers.clone()))
+            out
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

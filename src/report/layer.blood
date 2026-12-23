@@ -1,0 +1,24 @@
+/// Runs the report operations, and adds them to the server.
+namespace report
+
+priv fn answer(mut at: http.At<ReportApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { ReportApi.Live } { ReportApi.handle(mut at) }
+}
+
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<ReportApi.Routes>(mut w, { () -> http.ApiContract => ReportApi.contract() }, { () -> Vec<kit.OpDoc> => ReportApi.docs() }, []) { mut at => answer(mut at) }
+}
+
+pub layer ReportApi.Live: ReportApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn reports_sales(from: Option<str>, to: Option<str>, by: Option<str>) -> SalesReport fails { http.Answered } {
+        sales(from, to, by)?
+    }
+
+    fn reports_sales_csv(from: Option<str>, to: Option<str>, by: Option<str>) -> http.Response fails { http.Answered } {
+        let report = sales(from, to, by)?
+        let name: str = "sales-${report.from}-to-${report.to}.csv"
+        http.Response { status: 200u16, content_type: "text/csv; charset=utf-8", headers: "", body: http.Body.Bytes(bytes_of(csv_of(report))) }
+            .with_header("Content-Disposition", "attachment; filename=\"$name\"")
+            .with_header("Cache-Control", "no-store")
+    }
+}

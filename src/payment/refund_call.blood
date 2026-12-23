@@ -98,6 +98,16 @@ priv fn claim_refund_step<T>(
     }
 }
 
+/// `refund.reversed`: the provider's money moved against what we recorded. Staff see it on the
+/// order; nothing is written by itself. `direction` is `paid_twice`, `paid_although_failed` or
+/// `taken_back`.
+priv fn reversed(store: str, order: str, refund: str, direction: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    // The event belongs to the store of the context.
+    kit.adopt_store(store)?
+    let data = sql"select jsonb_build_object('refund_id', ${refund}::text, 'direction', ${direction}::text)::text".scalar<str>()?
+    kit.emit("refund.reversed", "order", order, kit.json(data))?
+}
+
 priv fn finish_refund<T>(
     tx: u64, store: str, claim: RefundClaim, report: RefundReport,
     after: |u64, RefundVerdict| -> Result<T, http.Answered> from { after },
@@ -108,7 +118,7 @@ priv fn finish_refund<T>(
             let id = report.refund_id.clone()
             if report.sent > 1u64 {
                 std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"refund_sent_twice\",\"refund_id\":\"$id\",\"count\":${report.sent}}")
-                mark_refund_extra(store, id)?
+                if mark_refund_extra(store, id)? { reversed(store, claim.order_id, id, "paid_twice")? }
             }
             let status: str = match refund_still(store, id, claim.until)? {
                 .Some(status) => {
@@ -123,12 +133,14 @@ priv fn finish_refund<T>(
             }
             let decision = decide_refund(refund_status_of(status), report.said)
             if decision == .Contradicts {
-                mark_refund_contradicts(store, id, true)?
+                let way: str = if status == "done" { "taken_back" } else { "paid_although_failed" }
+                if mark_refund_contradicts(store, id, true)? { reversed(store, claim.order_id, id, way)? }
             } else if report.said != .Unknown {
-                mark_refund_contradicts(store, id, false)?
+                let _ = mark_refund_contradicts(store, id, false)?
             }
             .Ok(.Some(RefundVerdict { report: report.clone(), decision }))
         } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
             e => .Err(kit.db_error(e)),
         }
     }

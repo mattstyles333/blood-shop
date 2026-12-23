@@ -1,6 +1,13 @@
 /// Staff's writes that need no provider: refund and units off, hold, release, note, waive.
 namespace order
 
+@derive(sql.Row)
+priv struct ToldBuyer {
+    email: str,
+    locale: str,
+    storefront_id: str,
+}
+
 /// `orders.refund`: an amount, or units taken off line by line.
 pub fn refund_order(store: str, order: str, input: RefundInput, key: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
     let lines: Vec<RefundLine> = input.lines ?? []
@@ -18,7 +25,19 @@ pub fn refund_order(store: str, order: str, input: RefundInput, key: str) needs 
         close_emptied(store, order, l.line_id)?
     }
     kit.emit("order.lines_cancelled", "order", order, kit.empty_object())?
+    tell_units_off(store, order)?
     after_ledger(store, order)?
+}
+
+/// The `units_off` mail.
+priv fn tell_units_off(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let found = sql"select email::text as email, locale, storefront_id from orders
+        where store_id = $store and id = $order and email <> ''".query_opt<ToldBuyer>()?
+    let .Some(b) = found else { return }
+    let _ = mail.queue(store, mail.Notice {
+        kind: mail.Kind.UnitsOff, to: b.email.clone(), locale: b.locale.clone(), storefront_id: .Some(b.storefront_id.clone()),
+        subject_id: order.clone(),
+    })?
 }
 
 /// One call of the flow: an amount, or `units` of one line.
