@@ -24,15 +24,16 @@ pub struct Transport {
     pub proxy: str,
 }
 
-/// What became of one attempt.
-@derive(Copy, std.Eq)
+/// What became of one attempt. `why` is our own short code (see "Why a mail waits" in
+/// `docs/operate.md`), never an address or the receiver's words.
+@derive(std.Eq)
 pub enum Delivery {
     Sent,
     /// The receiver will not take this recipient however often it is asked. A fault of the shop's
     /// own settings or of its relay is never this: it is `Failed`, and tried again.
-    Refused,
+    Refused { why: str },
     /// Try again later. It may have arrived when only the answer was lost.
-    Failed,
+    Failed { why: str },
 }
 
 /// `Sent`, `Refused` or `Failed`, within `timeout_ms`. In `log` mode nothing is sent and the
@@ -44,8 +45,12 @@ pub fn deliver(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs {
         Mode.Webhook => webhook(t, out, timeout_ms),
     }
     let how: str = match t.mode { Mode.Log => "log", Mode.Smtp => "smtp", Mode.Webhook => "webhook" }
-    let what: str = match result { Delivery.Sent => if t.mode == Mode.Log { "not sent" } else { "sent" }, Delivery.Refused => "refused", Delivery.Failed => "failed" }
-    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"mail\",\"mode\":\"$how\",\"kind\":\"${out.kind}\",\"store\":\"${out.store_id}\",\"id\":\"${out.id}\",\"result\":\"$what\"}")
+    let what: str = match result {
+        Delivery.Sent => if t.mode == Mode.Log { "not sent\"" } else { "sent\"" },
+        Delivery.Refused { why } => "refused\",\"error\":\"$why\"",
+        Delivery.Failed { why } => "failed\",\"error\":\"$why\"",
+    }
+    std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"mail\",\"mode\":\"$how\",\"kind\":\"${out.kind}\",\"store\":\"${out.store_id}\",\"id\":\"${out.id}\",\"result\":\"$what}")
     result
 }
 
@@ -89,12 +94,19 @@ pub fn dotted(data: str) -> str {
     out
 }
 
-/// Why a conversation stopped.
+/// Why a conversation stopped. An empty `why` is named by whoever knows the step.
 priv struct Lost {
     refused: bool,
+    why: str,
 }
 
-priv fn lost() -> Lost { Lost { refused: false } }
+priv fn lost() -> Lost { Lost { refused: false, why: "" } }
+
+priv fn late() -> Lost { Lost { refused: false, why: "timeout" } }
+
+priv fn at_step(refused: bool, why: str, step: str) -> Lost {
+    Lost { refused, why: if why == "" { step.clone() } else { why.clone() } }
+}
 
 /// Waits until the socket is ready for `want`, or fails at the deadline.
 priv fn wait(fd: std.os.BorrowedFd, mut poll: std.sys.Poller, want: std.sys.Interest, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Lost } {
@@ -102,12 +114,12 @@ priv fn wait(fd: std.os.BorrowedFd, mut poll: std.sys.Poller, want: std.sys.Inte
         std.sys.Poll.modify_fd(mut poll, fd, std.sys.Token { raw: 1u64 }, want)?
         loop {
             let now: u64 = std.sys.Clock.now()
-            if now >= deadline { fail lost() }
+            if now >= deadline { fail late() }
             let events: Vec<std.sys.PollEvent> = []
             if std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now))? > 0u64 { return }
         }
     } catch {
-        Lost { refused } => fail Lost { refused },
+        Lost { refused, why } => fail Lost { refused, why },
         _ => fail lost(),
     }
 }
@@ -141,22 +153,31 @@ priv fn read_reply(fd: std.os.Fd, mut poll: std.sys.Poller, deadline: u64) -> (u
     }
 }
 
-/// Whether the reply to `RCPT TO` says that this recipient will never be taken. Not so for a
-/// refusal by policy (`5.7.x`: relaying, sign-in, an unverified sender) or of the sender
-/// (`5.1.7`, `5.1.8`), which the shop can put right.
+/// Whether the reply to `RCPT TO` says that this recipient will never be taken: only with one of
+/// these enhanced codes. Anything else may be the shop's, its relay's or its provider's fault,
+/// which can be put right, so the mail is tried again until its time is over.
 pub fn recipient_refused(reply: str) -> bool {
     let code: u64 = reply_code(reply) ?? 0u64
-    (code == 550u64 || code == 551u64 || code == 553u64)
-        && !reply.contains(" 5.7.") && !reply.contains(" 5.1.7") && !reply.contains(" 5.1.8")
+    if code / 100u64 != 5u64 { return false }
+    let final: Vec<str> = ["5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10", "5.2.1"]
+    for status in final {
+        if reply.contains("$code $status ") || reply.contains("$code $status\r")
+            || reply.contains("$code-$status ") || reply.contains("$code-$status\r") { return true }
+    }
+    false
 }
 
-/// Sends `command` and wants a reply of the class of `class` (2 or 3). `final` marks the command
-/// that names the recipient.
-priv fn say_smtp(fd: std.os.Fd, mut poll: std.sys.Poller, command: str, class: u64, final: bool, deadline: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost } {
-    write_all(fd, mut poll, command, deadline)?
-    let (code, text) = read_reply(fd, mut poll, deadline)?
-    if code / 100u64 != class { fail Lost { refused: final && recipient_refused(text) } }
-    text
+/// Sends `command` and wants a reply of the class of `class` (2 or 3). `step` names it;
+/// `rcpt_to` is the one whose refusal can be for good.
+priv fn say_smtp(fd: std.os.Fd, mut poll: std.sys.Poller, command: str, class: u64, step: str, deadline: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost } {
+    try {
+        write_all(fd, mut poll, command, deadline)?
+        let (code, text) = read_reply(fd, mut poll, deadline)?
+        if code / 100u64 != class { fail at_step(step == "rcpt_to" && recipient_refused(text), "", step) }
+        text
+    } catch {
+        Lost { refused, why } => fail at_step(refused, why, step),
+    }
 }
 
 priv fn resolve_v4(host: str) -> Option<std.sys.Ipv4Addr> needs { std.sys.Dns } {
@@ -171,25 +192,29 @@ priv fn resolve_v4(host: str) -> Option<std.sys.Ipv4Addr> needs { std.sys.Dns } 
 }
 
 priv fn converse(fd: std.os.Fd, mut poll: std.sys.Poller, out: Outgoing, data: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost } {
-    let (hello, _) = read_reply(fd, mut poll, deadline)?
-    if hello != 220u64 { fail lost() }
+    try {
+        let (hello, _) = read_reply(fd, mut poll, deadline)?
+        if hello != 220u64 { fail lost() }
+    } catch {
+        Lost { refused, why } => fail at_step(refused, why, "greeting"),
+    }
     // Strict relays want a full name: that of the address the mail comes from.
     let me: str = if ascii_only(out.from_address) { domain_of(out.from_address) } else { "localhost.localdomain" }
-    let features: str = say_smtp(fd, mut poll, "EHLO $me\r\n", 2u64, false, deadline)?
+    let features: str = say_smtp(fd, mut poll, "EHLO $me\r\n", 2u64, "ehlo", deadline)?
     let utf8: str = ""
     if !ascii_only(out.to) || !ascii_only(out.from_address) {
-        // Without the extension, such a recipient cannot be reached; such a sender is ours to fix.
-        if !features.contains("SMTPUTF8") { fail Lost { refused: !ascii_only(out.to) } }
+        // The relay or provider lacks the extension: it can be given one.
+        if !features.contains("SMTPUTF8") { fail at_step(false, "", "no_smtputf8") }
         utf8 = " SMTPUTF8"
     }
     let from: str = out.from_address.clone()
     let to: str = out.to.clone()
-    let _ = say_smtp(fd, mut poll, "MAIL FROM:<$from>$utf8\r\n", 2u64, false, deadline)?
-    let _ = say_smtp(fd, mut poll, "RCPT TO:<$to>\r\n", 2u64, true, deadline)?
-    let _ = say_smtp(fd, mut poll, "DATA\r\n", 3u64, false, deadline)?
+    let _ = say_smtp(fd, mut poll, "MAIL FROM:<$from>$utf8\r\n", 2u64, "mail_from", deadline)?
+    let _ = say_smtp(fd, mut poll, "RCPT TO:<$to>\r\n", 2u64, "rcpt_to", deadline)?
+    let _ = say_smtp(fd, mut poll, "DATA\r\n", 3u64, "data", deadline)?
     let body: str = dotted(data)
     body.push(".\r\n")
-    let _ = say_smtp(fd, mut poll, body, 2u64, false, deadline)?
+    let _ = say_smtp(fd, mut poll, body, 2u64, "final_reply", deadline)?
     // The message is taken; what happens to the goodbye changes nothing.
     try { write_all(fd, mut poll, "QUIT\r\n", deadline)? } catch { _ => () }
 }
@@ -203,19 +228,19 @@ priv fn ascii_only(text: str) -> bool {
 }
 
 priv fn smtp(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock } {
-    if !usable_address(out.to) { return Delivery.Refused }
-    if !usable_address(out.from_address) { return Delivery.Failed }
+    if !usable_address(out.to) { return Delivery.Refused { why: "bad_recipient" } }
+    if !usable_address(out.from_address) { return Delivery.Failed { why: "bad_mail_from" } }
     let deadline: u64 = std.sys.Clock.now() + timeout_ms * 1000000u64
-    let .Some(ip) = resolve_v4(t.smtp_host) else { return Delivery.Failed }
+    let .Some(ip) = resolve_v4(t.smtp_host) else { return Delivery.Failed { why: "dns" } }
     let date: str = std.time.format_civil(now_utc(), "%a, %d %b %Y %H:%M:%S +0000")
     let data: str = message_bytes(out, date)
     let now: u64 = std.sys.Clock.now()
-    if now >= deadline { return Delivery.Failed }
+    if now >= deadline { return Delivery.Failed { why: "timeout" } }
     let left: u64 = deadline - now
     let limit = std.os.Timespec { sec: (left / 1000000000u64).to_i64(), nsec: (left % 1000000000u64).to_i64() }
     let fd: std.os.Fd = match (try std.sys.Net.connect(std.sys.SocketAddr.v4(ip, t.smtp_port), .Some(limit))) {
         .Ok(fd) => move fd,
-        .Err(_) => return Delivery.Failed,
+        .Err(_) => return Delivery.Failed { why: if std.sys.Clock.now() >= deadline { "timeout" } else { "connect" } },
     }
     defer { let _ = (try std.sys.Net.close(move fd)).ok() }
     try {
@@ -226,8 +251,11 @@ priv fn smtp(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs { s
         converse(fd, mut poll, out, data, deadline)?
         Delivery.Sent
     } catch {
-        Lost { refused } => if refused { Delivery.Refused } else { Delivery.Failed },
-        _ => Delivery.Failed,
+        Lost { refused, why } => {
+            let code: str = if why == "" { "connect" } else { why.clone() }
+            if refused { Delivery.Refused { why: code } } else { Delivery.Failed { why: code } }
+        },
+        _ => Delivery.Failed { why: "connect" },
     }
 }
 
@@ -261,7 +289,7 @@ pub fn signature(secret: str, at: i64, body: str) -> str {
 
 priv fn webhook(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let parsed: Option<http.Url> = try { .Some(http.parse_url(t.webhook_url)?) } catch { _ => .None }
-    let .Some(u) = parsed else { return Delivery.Failed }
+    let .Some(u) = parsed else { return Delivery.Failed { why: "webhook_url" } }
     let proxied = t.proxy.len() > 0u64
     let proxy: str = t.proxy.clone()
     let target: str = if proxied { "$proxy/${u.host}${u.target}" } else { t.webhook_url.clone() }
@@ -282,10 +310,10 @@ priv fn webhook(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs 
                 .with_max_response_bytes(1048576u64)
             let status: u16 = http.Client.execute(request)?.status
             if status >= 200u16 && status < 300u16 { Delivery.Sent }
-            else if status == 400u16 || status == 422u16 { Delivery.Refused }
-            else { Delivery.Failed }
+            else if status == 400u16 || status == 422u16 { Delivery.Refused { why: "webhook_$status" } }
+            else { Delivery.Failed { why: "webhook_$status" } }
         } catch {
-            _ => Delivery.Failed,
+            _ => Delivery.Failed { why: "webhook_unreachable" },
         }
     }
 }

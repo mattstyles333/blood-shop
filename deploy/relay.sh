@@ -3,13 +3,32 @@
 # verified certificate and your login. It never sends in plain text. Then keeps its queue clean.
 set -eu
 
+# The healthcheck, `relay.sh check`: listening, and no mail waits longer than 15 minutes. A mail
+# whose recipient the provider says does not exist is left out: it says nothing about the relay.
+if [ "${1:-}" = check ]; then
+    [ -n "${RELAY_HOST:-}" ] || exit 0
+    netstat -lnt | grep -q ':25 ' || { echo "not listening"; exit 1; }
+    old=$(($(date +%s) - 900))
+    stuck=$(postqueue -j |
+        grep -Ev 'said: 5[0-9][0-9][ -]5\.(1\.(1|2|3|6|10)|2\.1)[^0-9]' |
+        sed -n 's/.*"arrival_time": \([0-9]*\),.*/\1/p' |
+        awk -v old="$old" '$1 < old' | wc -l)
+    [ "$stuck" -eq 0 ] || { echo "$stuck mail(s) waiting over 15 minutes: see postqueue -p"; exit 1; }
+    exit 0
+fi
+
 fail() {
     echo "relay: $1" >&2
     exit 2
 }
 host=${RELAY_HOST:-}
 port=${RELAY_PORT:-587}
-[ -n "$host" ] || fail "set RELAY_HOST in deploy/.env"
+# Without a provider there is nothing to do: taking RELAY_HOST out stops the relay. What waits
+# in its queue stays there.
+if [ -z "$host" ]; then
+    echo "relay: off, RELAY_HOST is not set"
+    exec sleep 2147483647
+fi
 case "$host" in *[!A-Za-z0-9.-]*) fail "RELAY_HOST is not a host name" ;; esac
 case "$port" in *[!0-9]*) fail "RELAY_PORT is not a number" ;; esac
 [ -n "${RELAY_USER:-}" ] && [ -n "${RELAY_PASSWORD:-}" ] || fail "set RELAY_USER and RELAY_PASSWORD in deploy/.env"
@@ -24,6 +43,8 @@ inside=$(getent hosts relay-inside | awk '{ print $1; exit }')
 cidr=$(ip -o -4 addr show | awk -v ip="$inside" '{ split($4, a, "/"); if (a[1] == ip) print $4 }')
 [ -n "$cidr" ] || fail "cannot tell which network the server is on"
 eval "$(ipcalc -n -p "$cidr")"
+# Docker gives the host the network's first address: processes on the host may not send.
+gateway="${NETWORK%.*}.$((${NETWORK##*.} + 1))"
 
 name=${MAIL_FROM:-}
 name=${name##*@}
@@ -43,14 +64,15 @@ postconf -e \
     "inet_protocols = ipv4" \
     "inet_interfaces = $inside" \
     "smtp_bind_address = 0.0.0.0" \
-    "mynetworks = $NETWORK/$PREFIX" \
+    "mynetworks = !$gateway, $NETWORK/$PREFIX" \
     "smtpd_relay_restrictions = permit_mynetworks, reject" \
     "smtpd_recipient_restrictions = permit_mynetworks, reject" \
     "relayhost = [$host]:$port" \
     "smtp_tls_security_level = secure" \
     "smtp_tls_secure_cert_match = nexthop" \
     "smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt" \
-    "smtp_tls_protocols = >=TLSv1.2" \
+    "smtp_tls_mandatory_protocols = >=TLSv1.2" \
+    "soft_bounce = yes" \
     "smtp_tls_wrappermode = $wrapper" \
     "smtp_tls_loglevel = 1" \
     "smtp_sasl_auth_enable = yes" \
@@ -59,6 +81,7 @@ postconf -e \
     "smtp_sasl_tls_security_options = noanonymous" \
     "maximal_queue_lifetime = 3d" \
     "bounce_queue_lifetime = 1d" \
+    "delay_warning_time = 0" \
     "queue_run_delay = 60s" \
     "minimal_backoff_time = 60s" \
     "maximal_backoff_time = 1h" \
@@ -79,6 +102,9 @@ sweep() {
             fi
         done
 }
+
+# Before anything is delivered: codes that died while the relay was stopped are thrown away.
+sweep || echo "relay: could not look through the queue" >&2
 
 postfix start-fg &
 server=$!

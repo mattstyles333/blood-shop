@@ -5,10 +5,7 @@
 set -eu
 cd "$(dirname "$0")"
 STORE="${1:-demo}"
-# The mail relay runs when a provider is named (see "Mail" in docs/operate.md).
-if [ -n "${RELAY_HOST:-}" ] || grep -qs '^[[:space:]]*RELAY_HOST=[^[:space:]#]' .env; then
-    export COMPOSE_PROFILES=mail
-fi
+. ./mail.sh
 
 # `up --build` stops the running server before it migrates, so an update goes through upgrade.sh.
 if [ -n "$(docker compose ps -q --status running app)" ]; then

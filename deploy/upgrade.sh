@@ -4,10 +4,7 @@
 # does not become healthy, the image it replaced is put back. Only the server's own health decides.
 set -eu
 cd "$(dirname "$0")"
-# The mail relay runs when a provider is named (see "Mail" in docs/operate.md).
-if [ -n "${RELAY_HOST:-}" ] || grep -qs '^[[:space:]]*RELAY_HOST=[^[:space:]#]' .env; then
-    export COMPOSE_PROFILES=mail
-fi
+. ./mail.sh
 running=$(docker compose ps -q app)
 [ -n "$running" ] || { echo "nothing is running; use start.sh" >&2; exit 1; }
 image=$(docker inspect -f '{{.Config.Image}}' "$running")
@@ -51,6 +48,8 @@ if docker compose config --services | grep -qx relay; then
     relay=relay
     docker compose build relay
 fi
+# Without the switch a plain `up` would leave an earlier relay running.
+[ -n "$relay" ] || docker compose --profile mail rm -sf relay >/dev/null 2>&1 || true
 new_id=$(docker image inspect -f '{{.Id}}' "$image")
 # `previous` is the last healthy version that differs from the one just built, so running this
 # again, or after a version that came up broken, keeps the way back.

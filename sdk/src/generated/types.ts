@@ -4747,6 +4747,12 @@ export interface MessageView {
    * @example 3
    */
   attempt: number;
+  /**
+   * Why the last attempt did not send it, as a short code (the list in `docs/operate.md`);
+   * none once sent. `interrupted`: an attempt that is under way or never ended.
+   * @example "connect"
+   */
+  last_error: string | null;
   /** @example "2026-07-01T15:04:00Z" */
   created_at: string;
   sent_at: string | null;

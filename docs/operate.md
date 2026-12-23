@@ -239,6 +239,7 @@ The stack:
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
+| `COMPOSE_PROFILES` | | `mail` runs the relay (see "Mail") |
 | `RELAY_HOST`, `RELAY_PORT` | , `587` | your mail provider; `465` for TLS from the first byte |
 | `RELAY_USER`, `RELAY_PASSWORD` | | your login there; only `relay` gets the password |
 | `RELAY_IMAGE` | `bloodshop-relay:local` | name of the relay image built and run |
@@ -295,37 +296,91 @@ Set up SPF, DKIM and DMARC for the domain of `MAIL_FROM` at your provider or mai
 2. SPF: set a "custom MAIL FROM" subdomain in SES and add its `MX` and `TXT` (`v=spf1 include:amazonses.com ~all`).
 3. DMARC: add `TXT` at `_dmarc.<domain>`: `v=DMARC1; p=none; rua=mailto:<you>`.
 4. Make SMTP credentials in SES (they are not your AWS keys).
-5. In `deploy/.env`: `MAIL_MODE=smtp`, `MAIL_FROM=<a mailbox you read, on that domain>`,
-6. `RELAY_HOST=email-smtp.<region>.amazonaws.com`, `RELAY_USER=...`, `RELAY_PASSWORD='...'`.
-7. Run `deploy/start.sh`.
-8. Test: `POST /v1/auth/codes` with `{"email":"success@simulator.amazonses.com"}`, then your own address.
-9. `docker compose --profile mail logs relay` shows `status=sent` and `Verified TLS connection`.
-10. Ask SES for production access: until then it delivers only to addresses you verified.
+5. In `deploy/.env` (then `chmod 600 deploy/.env`; `start.sh` and `upgrade.sh` do it too):
+
+   ```
+   MAIL_MODE=smtp
+   MAIL_FROM=<a mailbox you read, on that domain>
+   COMPOSE_PROFILES=mail
+   RELAY_HOST=email-smtp.<region>.amazonaws.com
+   RELAY_USER=...
+   RELAY_PASSWORD='...'
+   ```
+
+6. **Ask SES for production access now.** Until you have it, SES delivers only to addresses and
+   domains you verified, "your own address" too.
+7. Run `deploy/start.sh`, or `deploy/upgrade.sh` when the shop is already running.
+8. Test with your publishable key (`pk_...`, printed by `start.sh`) and your shop's address:
+
+   ```
+   curl -sS https://<your shop>/v1/auth/codes \
+     -H 'Authorization: Bearer pk_...' -H 'Content-Type: application/json' \
+     -d '{"email":"success@simulator.amazonses.com"}'
+   ```
+
+   Then the same with your own address, verified in SES if you are still in test mode.
+9. `docker compose logs relay` shows `status=sent` and `Verified TLS connection`.
 
 The simulator (also `bounce@simulator.amazonses.com`) reaches no person. Never test with a
 customer's address.
 
 ### The relay
 
-`deploy/start.sh` and `deploy/upgrade.sh` turn it on when `RELAY_HOST` is set; a `docker compose`
-command of your own needs `--profile mail`. It takes mail only from the server, on a network the
-two share, and sends only over TLS 1.2 or newer with a certificate that is valid for `RELAY_HOST`.
-There is no plain-text fallback: with a bad certificate, no TLS or a wrong password, the mail waits
-in its queue (the `mailqueue` volume). To use a relay of your own instead, set `SMTP_HOST`: the
-server speaks plain SMTP, so it must be on a private network you control.
+`COMPOSE_PROFILES=mail` in `deploy/.env` is the one switch: with it every `docker compose` command
+handles the relay. Without `RELAY_HOST` the relay is off and does nothing. To remove it, take the
+switch out and run `deploy/upgrade.sh`. It takes mail only from the server, on a network the two
+share (not from the host), and sends only over TLS 1.2 or newer with a certificate that is valid
+for `RELAY_HOST`. There is no plain-text fallback. To use a relay of your own instead, set
+`SMTP_HOST`: the server speaks plain SMTP, so it must be on a private network you control.
 
-- **`sent` means the relay took the mail,** not that the provider did. Look at what waits with
-  `docker compose --profile mail exec relay postqueue -p`; after a fix,
-  `... exec relay postqueue -f` sends it at once. Mail held there is not checked again: it goes out
-  as it was written.
-- **It gives up after three days.** A sign-in mail is deleted after 10 minutes (the code is dead by
-  then); the sweep runs once a minute.
-- **Bounces are not read by the shop.** When the provider refuses a mail, the relay sends a report
-  (reason and headers, not the text) to `MAIL_FROM`, so read that mailbox. A later bounce, after
-  the provider accepted, goes wherever the provider sends it (SES: forwarded to `MAIL_FROM` by
-  default). Staff see `sent` in both cases. If the report cannot be sent either, the only trace is
-  the relay's log.
+- **`sent` means the relay took the mail,** not that the provider did. Mail held in the relay is
+  not checked again: it goes out as it was written.
+- **A refusal loses nothing.** Whatever the provider refuses, and whatever fails (certificate, TLS,
+  password, an unverified `MAIL_FROM`), the mail waits in the relay's queue (the `mailqueue`
+  volume) for three days. A sign-in mail is deleted after 10 minutes, as its code is dead by then.
+- **Watch it.** `docker compose ps` shows the relay `unhealthy` while a mail has waited more than
+  15 minutes (a recipient the provider says does not exist does not count; `upgrade.sh` ends with
+  a warning while the relay is unhealthy). Read the queue and the reason, repair, and send again:
+
+  ```
+  docker compose exec relay postqueue -p    # what waits, and why
+  docker compose exec relay postqueue -f    # send it all now
+  ```
+
+- **A refusal is not bounced at once** (Postfix `soft_bounce`). After three days the relay gives
+  the mail up and sends a report (reason and headers, not the text) to `MAIL_FROM`; if the report
+  cannot be sent either, the only trace is the relay's log. A bounce after the provider accepted
+  goes wherever the provider sends it (SES: forwarded to `MAIL_FROM` by default). Read that
+  mailbox. Staff see `sent` in all these cases.
 - Its log names every recipient, and its queue holds mail that a privacy erasure does not reach.
+
+### Why a mail waits
+
+`GET /v1/admin/messages` shows `last_error` for each mail. A sign-in mail has no row: the server's
+log line for it carries the same code as `error`. With the stack's relay, the server talks to the
+relay only: what the provider says is in the relay's queue (above).
+
+| `last_error` | What it means and what to do |
+|---|---|
+| `dns` | The name in `SMTP_HOST` does not resolve. Check the spelling and your DNS. |
+| `connect` | No connection to the mail server, or it broke. Is the relay running, and the port right? |
+| `greeting` | It answered but did not greet as a mail server. Check `SMTP_HOST` and `SMTP_PORT`. |
+| `ehlo` | It refused the hello. Read its log for the reason. |
+| `no_smtputf8` | An address has letters outside ASCII and the server cannot carry them. Use an ASCII `MAIL_FROM`, or a relay and provider with `SMTPUTF8`. |
+| `mail_from` | It refused your sender. Verify `MAIL_FROM` with your provider. |
+| `rcpt_to` | It refused the recipient. A `failed` mail: the address does not exist or takes no mail. A `queued` one: usually the server is not allowed to relay; check its settings. |
+| `data`, `final_reply` | It refused the message itself. Read its log for the reason (size, content, limits). |
+| `timeout` | It did not answer in time. It is tried again; if it goes on, check the server and the network. |
+| `bad_mail_from` | `MAIL_FROM` is not a usable address. Correct it in `deploy/.env`. |
+| `bad_recipient` | The recipient's address is not one mail can be sent to. Correct it with the customer. |
+| `webhook_url` | `MAIL_WEBHOOK_URL` is not a URL. |
+| `webhook_unreachable` | Your mailer did not answer. Is it up, and its host in `EGRESS_HOSTS`? |
+| `webhook_<number>` | Your mailer answered with this HTTP status. 400 and 422 end the mail; others are retried. |
+| `no_storefront` | The store has no storefront to take the name and links from. Add one. |
+| `no_facts` | This version cannot write that kind of mail. Upgrade. |
+| `stale` | Not sent: no longer true, or no longer for that person. Nothing to do. |
+| `given_up` | Tried too often without an end. Read the server's log. |
+| `interrupted` | Being sent now, or the server stopped during the attempt. It is tried again. |
 
 The server looks up `SMTP_HOST` outside the 5 s limit of a sign-in mail: Blood's lookup takes no
 deadline, so the system resolver's applies (by default 5 s, two attempts for each name server).
@@ -335,9 +390,10 @@ server that is down makes the whole server wait.
 A sign-in mail is sent during the request, with 5 seconds for the receiver; at most half of
 `WORKERS` wait at once and further requests are told to try again. It is never stored or retried:
 the person asks again. All other mail waits in an outbox and is retried with growing pauses for
-three days, then `failed`: `GET /v1/admin/messages?status=failed`. Only a receiver that refuses
-the recipient makes a mail `failed` at once; a fault of your settings or relay is retried, and
-shows as `queued` with attempts above 0. A mail whose receiver took it
+three days, then `failed`: `GET /v1/admin/messages?status=failed`. Only a receiver that says the
+recipient does not exist or takes no mail (`5.1.1`, `5.1.2`, `5.1.3`, `5.1.6`, `5.1.10`, `5.2.1`
+at `RCPT TO`) makes a mail `failed` at once; anything else is retried, and shows as `queued` with
+`last_error`. A mail whose receiver took it
 but whose answer was lost goes twice, with the same `Message-ID`. A mail that is no longer true
 when its turn comes (a withdrawn invite) is `skipped`.
 

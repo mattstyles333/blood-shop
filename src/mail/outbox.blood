@@ -39,7 +39,8 @@ priv struct Claimed {
 
 priv fn claim() -> Option<Claimed> needs { sql.Db } fails { sql.Error } {
     sql"update message set attempt = attempt + 1, leased_until = now() + make_interval(secs => $LEASE_SECONDS),
-            next_at = now() + make_interval(secs => $LEASE_SECONDS)
+            next_at = now() + make_interval(secs => $LEASE_SECONDS),
+            last_error = 'interrupted'
         where id = (select id from message where status = 'queued' and next_at <= now()
             order by next_at for update skip locked limit 1)
         returning id, store_id, storefront_id, kind, to_email::text as to_email, locale, subject_id,
@@ -47,9 +48,10 @@ priv fn claim() -> Option<Claimed> needs { sql.Db } fails { sql.Error } {
 }
 
 /// Records the end of an attempt, unless the row has moved on (taken again, or erased).
-/// `to` is the address the attempt was for, so that staff see where a mail went.
-priv fn finish(c: Claimed, status: str, pause: i64, to: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"update message set status = $status, leased_until = null, to_email = $to,
+/// `to` is the address the attempt was for, so that staff see where a mail went; `why` is the code
+/// of what went wrong, none once it is sent.
+priv fn finish(c: Claimed, status: str, pause: i64, to: str, why: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update message set status = $status, leased_until = null, to_email = $to, last_error = $why,
             sent_at = case when $status = 'sent' then now() end,
             next_at = now() + make_interval(mins => ${pause}::int)
         where store_id = ${c.store_id} and id = ${c.id} and status = 'queued' and attempt = ${c.attempt}".exec()?
@@ -60,8 +62,8 @@ priv fn note(c: Claimed, what: str) needs { std.sys.Stdio } {
 }
 
 /// Later again, for three days.
-priv fn retry(c: Claimed, to: str) needs { sql.Db } fails { sql.Error } {
-    if c.old { finish(c, "failed", 0i64, to)? } else { finish(c, "queued", pause_minutes(c.attempt), to)? }
+priv fn retry(c: Claimed, to: str, why: str) needs { sql.Db } fails { sql.Error } {
+    if c.old { finish(c, "failed", 0i64, to, .Some(why.clone()))? } else { finish(c, "queued", pause_minutes(c.attempt), to, .Some(why.clone()))? }
 }
 
 /// Works on one message that is due and returns 1, or 0 when none is. In `log` mode a message
@@ -69,35 +71,35 @@ priv fn retry(c: Claimed, to: str) needs { sql.Db } fails { sql.Error } {
 pub fn send_next(transport: Transport) -> u64 needs { sql.Db, http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { sql.Error } {
     let .Some(c) = claim()? else { return 0u64 }
     if c.attempt > MOST_ATTEMPTS {
-        finish(c, "failed", 0i64, c.to_email)?
+        finish(c, "failed", 0i64, c.to_email, .Some("given_up"))?
         note(c, "given up")
         return 1u64
     }
     let (facts, to): (Facts, str) = match load_facts(c.store_id, c.kind, c.subject_id, .Some(c.to_email.clone()))? {
         .Ready(f, address) => (f.clone(), address.clone()),
         .Stale => {
-            finish(c, "skipped", 0i64, c.to_email)?
+            finish(c, "skipped", 0i64, c.to_email, .Some("stale"))?
             note(c, "skipped")
             return 1u64
         },
         .Unknown => {
-            finish(c, "failed", 0i64, c.to_email)?
+            finish(c, "failed", 0i64, c.to_email, .Some("no_facts"))?
             note(c, "no facts for this kind")
             return 1u64
         },
     }
     let .Some(shop) = shop_of(c.store_id, c.storefront_id.clone(), c.locale)? else {
         // The shop's fault, not the recipient's: tried again like a receiver that is down.
-        retry(c, to)?
+        retry(c, to, "no_storefront")?
         note(c, "no storefront")
         return 1u64
     }
     let out = outgoing(transport, shop, c.id, c.kind, c.store_id, c.locale, to, facts)
     let delivery: Delivery = deliver(transport, out, SEND_MS)
     match delivery {
-        Delivery.Sent => finish(c, if transport.mode == Mode.Log { "skipped" } else { "sent" }, 0i64, to)?,
-        Delivery.Refused => finish(c, "failed", 0i64, to)?,
-        Delivery.Failed => retry(c, to)?,
+        Delivery.Sent => finish(c, if transport.mode == Mode.Log { "skipped" } else { "sent" }, 0i64, to, .None)?,
+        Delivery.Refused { why } => finish(c, "failed", 0i64, to, .Some(why.clone()))?,
+        Delivery.Failed { why } => retry(c, to, why)?,
     }
     1u64
 }
