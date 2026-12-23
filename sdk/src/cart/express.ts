@@ -21,6 +21,8 @@ export interface Purchase {
 interface Held {
   key: string;
   body: string;
+  /** What was bought, to tell a repeat from the next purchase. */
+  lines?: string;
   id?: string;
   token?: string;
 }
@@ -39,7 +41,7 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
   };
 
   /** Ends what an earlier press left behind: false when that cannot be found out yet, the order
-   * when it turns out to have been paid. */
+   * when it turns out to have been placed. */
   const settle = async (): Promise<any> => {
     let record = held();
     if (!record) return true;
@@ -55,17 +57,19 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
     const cart = read.body?.cart ?? read.body;
     if (read.status !== 200 || !cart) return false;
     let order: any = null;
-    if (cart.status === "completed") order = cart.placed ?? {};
-    else if (cart.open_order) {
+    if (cart.open_order) {
+      // Made and not paid: it is ended, unless the money was faster.
       const body = JSON.stringify({ order_id: cart.open_order.id });
       const reply = await ask("POST", `/v1/carts/${record.id}/reopen`, body, random(), record.token);
-      const status = reply.body?.status;
-      if (status === "paid") order = reply.body.cart?.placed ?? { order_id: cart.open_order.id };
+      const { status, code, cart: after, order: paidOrder } = reply.body ?? {};
+      if (status === "paid" || code === "order_fixed") order = after?.placed ?? { order_id: paidOrder?.id ?? cart.open_order.id };
       else if (status !== "open") return false;
-    }
+    } else if (cart.status === "completed") order = cart.placed ?? {};
+    // No order yet: the record stays, as another tab may be paying with it.
+    else if (cart.status === "open") return true;
     keep(null);
     if (order) paid(order);
-    return order ?? true;
+    return order ? { order, lines: record.lines } : true;
   };
 
   /** One at a time: a second press while the first runs is the same purchase. */
@@ -76,9 +80,10 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
   const purchase = async (wanted: Purchase): Promise<any> => {
     const earlier = await settled();
     if (!earlier) throw { code: "unreached" };
-    if (earlier !== true) return { order: earlier, already_paid: true };
     const { lines, ...press } = wanted;
-    const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }) };
+    // The same thing again is that purchase; anything else is the next one.
+    if (earlier !== true && earlier.lines === JSON.stringify(lines)) return { order: earlier.order, already_paid: true };
+    const first: Held = { key: random(), body: JSON.stringify({ ...create(lines), express: true }), lines: JSON.stringify(lines) };
     keep(first);
     const record = await made(first);
     if (!record) throw { code: "unreached" };
@@ -94,7 +99,11 @@ export function express(ask: Ask, kept: Saved, create: (lines: unknown[]) => Rec
       ...expected,
     });
     const reply = await ask("POST", `/v1/carts/${record.id}/checkout`, body, random(), record.token);
-    if (reply.status >= 200 && reply.status < 300) return reply.body;
+    if (reply.status >= 200 && reply.status < 300) {
+      // Nothing left to pay: it is placed, and the next press is another purchase.
+      if (reply.body?.payment?.action?.kind === "none") keep(null);
+      return reply.body;
+    }
     throw reply.body ?? { code: "unreached" };
   };
 

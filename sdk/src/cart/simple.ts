@@ -32,8 +32,12 @@ export interface Carrier {
   /** No reply: it will be sent again. */
   waiting(): void;
   drained(): void;
-  /** The cart is an order or gone: the next add makes a new one. */
+  /** A reply said yes and cannot be read. */
+  unreadable(): void;
+  /** The cart is gone: the next add makes a new one. */
   forget(): void;
+  /** The cart's order is placed: it is said, and the next add makes a new cart. */
+  placed(order: unknown): void;
 }
 
 const WAITS = ["idempotency_in_flight", "rate_limited", "unavailable", "payment_in_progress"];
@@ -68,49 +72,72 @@ export function simple(carrier: Carrier): Simple {
     return ["PATCH", `/v1/carts/${id}`, JSON.stringify({ version, discount_codes: typed })];
   };
 
+  const read = (): Promise<Answer> => carrier.ask("GET", `/v1/carts/${carrier.id()}?include=pricing,drawer`);
+
   const send = async (job: Job): Promise<void> => {
-    // An order waiting for payment is ended before the basket changes.
-    const open = carrier.cart()?.open_order;
-    if (open && job.kind !== "read") {
-      const reply = await carrier.ask("POST", `/v1/carts/${carrier.id()}/reopen?include=pricing,drawer`, JSON.stringify({ order_id: open.id }), random());
-      if (reply.body?.cart) carrier.took(reply.body.cart, { kind: "read" });
-    }
-    let made = request(job);
-    let key = random();
+    /** Kept, with its key, for as long as the same thing is to be sent. */
+    let made: [string, string, string?] | null | undefined;
+    let key = "";
     let wait = 1000;
-    for (let read = 0; made; ) {
-      const [method, path, body] = made;
-      const answer: Answer = await carrier.ask(method, `${path}?include=pricing,drawer`, body, method === "GET" ? null : key);
-      const code: string = answer.body?.code ?? "";
-      if (answer.status >= 200 && answer.status < 300 && answer.body) {
-        answered = job;
-        return carrier.took(answer.body, job);
-      }
-      if (code === "cart_completed" || (answer.status === 404 && job.kind === "add" && carrier.id())) {
-        carrier.forget();
-        made = request(job);
-        key = random();
-        if (made) continue;
-        return;
-      }
-      if (answer.status === 409 && code === "version" && read++ < 3) {
-        const now = await carrier.ask("GET", `/v1/carts/${carrier.id()}?include=pricing,drawer`);
-        if (now.status === 200 && now.body) {
-          carrier.took(now.body, { kind: "read" });
-          made = request(job);
-          key = random();
-          continue;
-        }
-      } else if (answer.status >= 400 && answer.status < 500 && !WAITS.includes(code)) {
-        answered = job;
-        return carrier.refused(answer.body ?? { status: answer.status }, job);
-      }
+    let reads = 0;
+    const pause = async () => {
       carrier.waiting();
       await new Promise<void>((done) => {
         wake = done;
         setTimeout(done, wait);
       });
       wait = Math.min(wait * 2, 15000);
+    };
+    for (;;) {
+      // An order waiting for payment is ended first. Until it has, the basket is not changed.
+      const open = job.kind === "read" ? null : carrier.cart()?.open_order;
+      if (open) {
+        const reply = await carrier.ask("POST", `/v1/carts/${carrier.id()}/reopen?include=pricing,drawer`, JSON.stringify({ order_id: open.id }), random());
+        const { status, code, cart, order } = reply.body ?? {};
+        if (status === "paid" || code === "order_fixed") carrier.placed(cart?.placed ?? { order_id: order?.id ?? open.id });
+        else if (status === "open" && cart) carrier.took(reply.body.cart, { kind: "read" });
+        else await pause();
+        made = undefined;
+        continue;
+      }
+      if (made === undefined) {
+        made = request(job);
+        key = random();
+      }
+      if (!made) return;
+      const [method, path, body] = made;
+      const answer: Answer = await carrier.ask(method, `${path}?include=pricing,drawer`, body, method === "GET" ? null : key);
+      const code: string = answer.body?.code ?? "";
+      if (answer.status >= 200 && answer.status < 300) {
+        if (answer.body) {
+          answered = job;
+          return carrier.took(answer.body, job);
+        }
+        // What it did is unknown: nothing behind it is sent, and the page starts again.
+        jobs.length = 0;
+        return carrier.unreadable();
+      }
+      // The cart may be an order, unpaid or not, or gone: only reading it says which.
+      const moved = code === "cart_completed" || (answer.status === 404 && job.kind === "add" && !!carrier.id());
+      if ((moved || (answer.status === 409 && code === "version")) && reads++ < 3) {
+        const now = await read();
+        if (now.status === 404) carrier.forget();
+        else if (now.status === 200 && now.body) {
+          carrier.took(now.body, { kind: "read" });
+          // A 404 with the cart still there was about the thing added.
+          if (answer.status === 404 && carrier.id()) {
+            answered = job;
+            return carrier.refused(answer.body ?? { status: 404 }, job);
+          }
+        } else await pause();
+        made = undefined;
+        continue;
+      }
+      if (answer.status >= 400 && answer.status < 500 && !WAITS.includes(code)) {
+        answered = job;
+        return carrier.refused(answer.body ?? { status: answer.status }, job);
+      }
+      await pause();
     }
   };
 

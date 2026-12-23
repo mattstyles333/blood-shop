@@ -158,17 +158,25 @@ export function createCart(options: CartOptions) {
     id: () => id,
     create,
     forget,
+    placed,
+    unreadable() {
+      // One reload, then the hosted cart: never a loop.
+      if (session.get("reloaded")) {
+        broken = true;
+        hosted();
+      } else {
+        session.set("reloaded", "1");
+        location.reload();
+      }
+    },
     took(body, job) {
+      session.set("reloaded", null);
       keepToken(body);
       const { cart: got } = show(body);
-      if (got && got.status !== "open" && got.status !== "quoted") {
-        const placed = got.placed;
-        forget();
-        if (got.status === "completed") {
-          ordered = true;
-          drawer.note("order_placed");
-          emit("paid", placed ?? {});
-        }
+      // A completed cart still waiting for payment names its order: it is not placed.
+      if (got && got.status !== "open" && got.status !== "quoted" && !got.open_order) {
+        if (got.status === "completed") placed(got.placed);
+        else forget();
       }
       count();
       changed();
@@ -189,6 +197,13 @@ export function createCart(options: CartOptions) {
       if (checkout && plain.idle()) void leave();
     },
   });
+
+  function placed(order: unknown) {
+    forget();
+    ordered = true;
+    drawer.note("order_placed");
+    emit("paid", order ?? {});
+  }
 
   function forget() {
     // Another tab may already have kept a new cart.
@@ -411,26 +426,27 @@ export function createCart(options: CartOptions) {
   function start(): Promise<void> {
     return (loading ??= (async () => {
       const where = `?${new URLSearchParams({ ...(options.market && { market: options.market }), ...(locale && { locale }) })}`;
-      const asked = (async () => {
-        // Until it comes there is no drawer to show, so it is asked again.
+      /** Asked until it comes: without it there is no drawer, or never an engine. */
+      const fetched = async (path: string) => {
         for (let wait = 500; ; wait = Math.min(wait * 2, 15000)) {
-          const reply = await ask("GET", `/v1/cart_drawer${where}`);
+          const reply = await ask("GET", path);
           if (reply.status === 200 && reply.body) return reply.body;
           await new Promise<void>((again) => {
             setTimeout(again, wait);
             addEventListener("online", () => again(), { once: true });
           });
         }
-      })().then((body) => {
+      };
+      const asked = fetched(`/v1/cart_drawer${where}`).then((body) => {
         empty = body.drawer;
         drawer.setUp(body.drawer, body.adding, body.css, body.texts);
         count();
         drawn();
       });
-      const store = ask("GET", `/v1/store${locale ? `?locale=${encodeURIComponent(locale)}` : ""}`);
+      const store = fetched(`/v1/store${locale ? `?locale=${encodeURIComponent(locale)}` : ""}`);
       await asked;
       if (id && !cart) plain.push({ kind: "read" });
-      engine = (await store).body?.engine?.cart;
+      engine = (await store).engine?.cart;
       if (engine) {
         try {
           step = await load(new URL(engine.url, api + "/").href, engine.hash);
@@ -458,6 +474,11 @@ export function createCart(options: CartOptions) {
         run(["switch", now]);
       } else run(["refresh"]);
     } else if (loading) {
+      if (now !== id) {
+        cart = null;
+        if (!now && empty) drawer.draw(empty);
+        count();
+      }
       id = now;
       plain.push({ kind: "read" });
     }
