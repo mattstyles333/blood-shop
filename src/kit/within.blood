@@ -1,0 +1,66 @@
+/// Counting how often one person or client does a thing.
+namespace kit
+
+/// The windows kept at once.
+pub const WINDOWS: u64 = 8192u64
+
+/// One name and person, and what they did since their window opened.
+pub struct Window {
+    pub name: str,
+    pub who: str,
+    pub until_ms: u64,
+    pub count: u64,
+}
+
+/// One answer `kit.Ctx.count` has given in this request.
+pub struct Counted {
+    pub name: str,
+    pub who: str,
+    pub within: bool,
+}
+
+/// A long `who` is kept by its hash, so that the table stays small.
+priv fn short(who: str) -> str {
+    if who.len() <= 64u64 { return who.clone() }
+    std.enc.hex_str(std.crypto.sha256(who))
+}
+
+/// The server's counts, shared by its workers.
+pub fn new_counts() -> std.sync.Shared<std.sync.Mutex<Vec<Window>>> { std.sync.Shared.new_mutex(Vec.new()) }
+
+/// Counts one more and says whether it is within `limit` in this window. The oldest window makes
+/// room in a full table, so nobody is ever refused for what others did.
+pub fn count_in(mut table: Vec<Window>, name: str, who: str, limit: u64, seconds: u64, now_ms: u64) -> bool {
+    let who: str = short(who)
+    let i: u64 = 0u64
+    while i < table.len() {
+        if table[i].who == who && table[i].name == name {
+            if table[i].until_ms > now_ms {
+                if table[i].count >= limit { return false }
+                table[i].count += 1u64
+                return true
+            }
+            try { let _ = table.remove(i)? } catch { _ => () }
+            break
+        }
+        i += 1u64
+    }
+    if table.len() >= WINDOWS { try { let _ = table.remove(0u64)? } catch { _ => () } }
+    let first: u64 = if limit > 0u64 { 1u64 } else { 0u64 }
+    table.push(Window { name: name.clone(), who: who.clone(), until_ms: now_ms + seconds * 1000u64, count: first })
+    limit > 0u64
+}
+
+/// Whether `who` may do `name` once more: at most `limit` times in a window of `seconds`, which
+/// opens with the first. Every call counts, whatever comes of the request. True for an empty `who`,
+/// such as `kit.Ctx.client()` of a server that names no shopper.
+///
+/// The count is in this server's memory: two servers count apart, and a restart forgets. `who` is a
+/// person or a client, never a store: a stranger could use a store's limit up.
+pub fn within(name: str, who: str, limit: u64, seconds: u64) -> bool needs { kit.Ctx } {
+    who.len() == 0u64 || kit.Ctx.count(name, who, limit, seconds)
+}
+
+pub fn close_counts(move counts: std.sync.Shared<std.sync.Mutex<Vec<Window>>>) {
+    std.sync.Shared.release_mutex(move counts)
+}
