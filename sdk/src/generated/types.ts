@@ -6279,6 +6279,11 @@ export interface StaffPayment {
   currency: string;
   /** Arrived when the order no longer waited for it. */
   late: boolean;
+  /**
+   * A dispute (chargeback) on this payment as the provider has it: `needs_response`,
+   * `under_review`, `won` or `lost`. Nothing is written in the money records for it.
+   */
+  dispute: string | null;
 }
 
 /** One refund, failed ones included. */
