@@ -110,6 +110,9 @@ export interface Engine {
 /** Room for one input and one answer. A larger one goes to the server. */
 const ROOM = 1 << 20;
 
+/** A file that did not load is asked for again after these waits, then no more. */
+const RETRY_AFTER_MS = [5_000, 30_000];
+
 interface Exports {
   memory: WebAssembly.Memory;
   __wasm_call_ctors(): void;
@@ -157,14 +160,32 @@ function module<E extends Exports>(options: EngineOptions, part: EnginePart) {
     }
   }
 
-  const machine = () => (loading ??= load());
+  let failures = 0;
+  let notBefore = 0;
+
+  function machine(): Promise<Machine<E> | null> {
+    if (loading) return loading;
+    if (failures > RETRY_AFTER_MS.length || Date.now() < notBefore) return Promise.resolve(null);
+    loading = load().then((m) => {
+      if (m) failures = 0;
+      else {
+        notBefore = Date.now() + (RETRY_AFTER_MS[failures++] ?? 0);
+        loading = undefined;
+      }
+      return m;
+    });
+    return loading;
+  }
 
   return {
     ready: async () => (await machine()) !== null && !broken,
 
     /** Writes the parts one after another, runs, and reads the answer; null asks the server. */
     async run(parts: string[], go: (m: Machine<E>, lengths: number[]) => number): Promise<unknown> {
-      const m = await machine();
+      // After a failure nobody waits for the next try: it runs while the server answers.
+      const retrying = failures > 0;
+      const next = machine();
+      const m = retrying ? null : await next;
       if (!m || broken) return null;
       try {
         const into = new Uint8Array(m.exports.memory.buffer, m.input, ROOM);
@@ -208,7 +229,9 @@ export function createEngine(options: EngineOptions): Engine {
       );
       if (local) return local;
       const operation = { method: "POST", path: "/v1/products/{handle}/configure", body: "json" as const, tokens: ["customer" as const] };
-      return call(options, storage, "products", operation, [handle, { market, variant, quantity, answers }]);
+      // The server's messages in the same language as the engine's.
+      const asked = locale ? { query: { locale } } : {};
+      return call(options, storage, "products", operation, [handle, { market, variant, quantity, answers }, asked]);
     },
 
     async money(amount, currency, locale) {

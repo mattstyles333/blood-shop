@@ -2,12 +2,39 @@
 /// is its content, so it is cached for ever. It needs no key and no database.
 namespace app
 
+/// True unless the weight after a coding is zero: `q=0`, `q=0.0`.
+priv fn refused(parameter: str) -> bool {
+    let bytes: [u8] = parameter
+    if bytes.len < 3u64 || (bytes[0u64] != 'q' && bytes[0u64] != 'Q') || bytes[1u64] != '=' { return false }
+    for i in 2u64..bytes.len {
+        if bytes[i] != '0' && bytes[i] != '.' { return false }
+    }
+    true
+}
+
+/// Whether an `Accept-Encoding` header takes `coding`: named with a weight above zero, or not
+/// named and `*` is. So `br;q=0` refuses brotli.
+pub fn takes(accepts: str, coding: str) -> bool {
+    let any = false
+    for item in accepts.split(",") {
+        let parts: Vec<str> = item.split(";")
+        let name: str = std.text.ascii_lower_str(parts[0u64].trim())
+        let ok = true
+        for i in 1u64..parts.len() {
+            if refused(parts[i].replace(" ", "")) { ok = false }
+        }
+        if name == coding { return ok }
+        if name == "*" { any = ok }
+    }
+    any
+}
+
 /// The compressed file for a client that says `accepts`; 406 for one that takes neither, and it
 /// then asks the server for prices.
 pub fn engine_response(file: built.EngineFile, accepts: str) -> http.Response {
-    let (coding, packed): (str, str) = if accepts.contains("br") {
+    let (coding, packed): (str, str) = if takes(accepts, "br") {
         ("br", file.br.clone())
-    } else if accepts.contains("gzip") {
+    } else if takes(accepts, "gzip") {
         ("gzip", file.gz.clone())
     } else {
         return http.Response.status(406u16)

@@ -1,7 +1,65 @@
 # @bloodshop/sdk
 
 Typed client of a bloodshop server. No runtime dependencies; browsers, Workers and Node 20+.
-`npm install` builds `dist/`; a bundler can also take `src/` as it is.
+`npm install` in this folder builds `dist/`; a bundler can also take `src/` as it is.
+
+## From a key to a price
+
+On the server's side, once: make the tables, a store and a publishable key (`bloodshop migrate`,
+`bloodshop store create demo`, then `bloodshop keys create demo --kind publishable`).
+
+<!-- quickstart -->
+```ts
+import { createShop, webStorage } from "@bloodshop/sdk";
+import { createEngine } from "@bloodshop/sdk/engine";
+
+const url = "https://shop.example.com";
+const key = "pk_…";
+const storage = webStorage(localStorage);
+const shop = createShop({ url, key, storage });
+const store = await shop.store.get();
+
+// The server's own pricing, run in the page. `store.engine` is null on a server without it.
+const engine = createEngine({ url, key, storage, engine: store.engine });
+
+// A product's configurator: one choice, the gold one costing 15.00 more than the base 49.00.
+const configured = (await engine.configure({
+  handle: "ring",
+  market: "gb",
+  quantity: 1,
+  currency: "GBP",
+  locale: "en-GB",
+  base: 4900,
+  answers: { colour: "gold" },
+  attributes: {},
+  files: {},
+  prices: {},
+  doc: JSON.stringify({
+    steps: [
+      {
+        id: "colour",
+        label: "Colour",
+        kind: "choice",
+        required: true,
+        options: [
+          { id: "black", label: "Black" },
+          { id: "gold", label: "Gold", price: { GBP: 1500 } },
+        ],
+      },
+    ],
+  }),
+})) as { line_total: { amount: number; currency: string } };
+
+const { amount, currency } = configured.line_total;
+document.body.textContent = `${store.name}: ${await engine.money(amount, currency, "en-GB")}`;
+```
+
+The server does not serve a product list, a product's configurator document or a `configure`
+reply yet: here the document is written by hand, and a page whose engine cannot load gets a
+`ShopProblem` from `configure`. `engine.totals(cart)` previews a cart the same way, and
+`engine.ready("cart")` loads that file while the page is idle.
+
+## The client
 
 ```ts
 import { createShop, ShopProblem, webStorage } from "@bloodshop/sdk";
