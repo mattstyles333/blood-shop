@@ -251,7 +251,7 @@
   "payment_in_progress": {
    "status": 409,
    "title": "Payment in progress",
-   "fix": "Wait, then read the order again before paying or cancelling."
+   "fix": "Call payments.get with the order's payment.id until it settles (or read the order until being_checked is false), then send the request again."
   },
   "idempotency_mismatch": {
    "status": 409,
@@ -1647,7 +1647,7 @@
     ],
     "operationId": "products.list",
     "summary": "Products on this storefront, with search, filters and facets.",
-    "description": "Products on this storefront, with search, filters and facets.\n\nFollow `page.next_cursor` with the same parameters until `page.has_more` is false. Filter\nby any attribute or option code: `filter[colour]=black,brown&filter[frame_shape]=round`.\nValues of one code are alternatives; codes must all hold. A code the shop never defined is\nrefused, naming those this storefront shows; one it knows that nothing here has gives an\nempty list.\n`searched_for` in the reply says what was searched instead.\nOnly the first 200 bytes and 12 words count.\nmade to order.\n`relevance` without `q` is `rank`. `title` goes by the title in the reply's language,\ncase and accents second.\nand the price sort are in it.\ncurrency (a title sort: the same `locale` too); with another, 400 `bad_request`.",
+    "description": "Products on this storefront, with search, filters and facets.\n\nFollow `page.next_cursor` with the same parameters until `page.has_more` is false. Filter\nby any attribute or option code: `filter[colour]=black,brown&filter[frame_shape]=round`.\nValues of one code are alternatives; codes must all hold. A code the shop never defined is\nrefused, naming those this storefront shows; one it knows that nothing here has gives an\nempty list.\n`searched_for` in the reply says what was searched instead.\nOnly the first 200 bytes and 12 words count.\n`filter[brand]=A,B`.\nmade to order.\n`relevance` without `q` is `rank`. `title` goes by the title in the reply's language,\ncase and accents second.\nand the price sort are in it.\ncurrency (a title sort: the same `locale` too); with another, 400 `bad_request`.",
     "tags": [
      "products"
     ],
@@ -1695,7 +1695,7 @@
       "schema": {
        "type": "string"
       },
-      "description": "exact brand."
+      "description": "a brand, exactly as the `brand` facet's `value`. Several:"
      },
      {
       "name": "price_min",
@@ -2138,6 +2138,9 @@
   },
   "/v1/collections": {
    "get": {
+    "x-problem-codes": [
+     "bad_request"
+    ],
     "security": [
      {
       "publishableKey": []
@@ -2156,11 +2159,31 @@
     ],
     "operationId": "collections.list",
     "summary": "Every collection of this storefront with its number of products. `parent` makes the tree.",
-    "description": "Every collection of this storefront with its number of products. `parent` makes the tree.\nNot paged.",
+    "description": "Every collection of this storefront with its number of products. `parent` makes the tree.",
     "tags": [
      "collections"
     ],
-    "parameters": [],
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "description": "page size, 1 to 100; left out, 100."
+     },
+     {
+      "name": "cursor",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "`page.next_cursor` of the page before."
+     }
+    ],
     "responses": {
      "200": {
       "description": "OK",
@@ -11235,7 +11258,6 @@
   "/v1/redirects": {
    "get": {
     "x-problem-codes": [
-     "not_found",
      "invalid_input"
     ],
     "security": [
@@ -11256,7 +11278,7 @@
     ],
     "operationId": "redirects.resolve",
     "summary": "Where an old address goes. Ask only when the storefront has no page for the path. A row",
-    "description": "Where an old address goes. Ask only when the storefront has no page for the path. A row\nmatches its exact path; a `from_path` ending in `/*` matches every path below it. The exact\nrow wins, then the longer pattern, then the storefront's own row over a shared one. Chains\nare followed to their end and the visitor's query is kept.",
+    "description": "Where an old address goes. Ask only when the storefront has no page for the path. A row\nmatches its exact path; a `from_path` ending in `/*` matches every path below it. The exact\nrow wins, then the longer pattern, then the storefront's own row over a shared one. Chains\nare followed to their end and the visitor's query is kept. No redirect is not a failure:\nthe answer is 200 with `to_path` null.",
     "tags": [
      "redirects"
     ],
@@ -19511,7 +19533,7 @@
     ],
     "operationId": "orders.answer",
     "summary": "Answers what an order still asks, or names the parcel the shopper sent in.",
-    "description": "Answers what an order still asks, or names the parcel the shopper sent in.",
+    "description": "Answers what an order still asks, or names the parcel the shopper sent in.\nA need with `missing: [\"pd\"]` takes the PD alone, as `{\"<field>\":{\"pd\":63}}`: what was stored\nstays, and is not sent back.",
     "tags": [
      "orders"
     ],
@@ -35698,6 +35720,17 @@
       ],
       "description": "One charge in minor units; `null` unless `status` is `priced`."
      },
+     "display": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "`amount` written in the reply's language; show it as it is. `null` without an `amount`."
+     },
      "charge": {
       "allOf": [
        {
@@ -35710,6 +35743,7 @@
     "required": [
      "status",
      "amount",
+     "display",
      "charge"
     ]
    },
@@ -36158,7 +36192,7 @@
         "type": "null"
        }
       ],
-      "description": "Largest file a file step takes, in bytes. The engine leaves it null; the server fills it\nfrom its upload limit (`kit.with_upload_limit`)."
+      "description": "Largest file a file step takes, in bytes. The engine leaves it null; the server fills it\nfrom its upload limit (`kit.sent_step`)."
      },
      "lead_days": {
       "anyOf": [
@@ -36600,6 +36634,14 @@
     "description": "The answers on a line and their price; never holds a private answer (contract section 6).",
     "additionalProperties": false,
     "properties": {
+     "market": {
+      "type": "string",
+      "description": "`products.configure` only: the market's code the answers were priced for."
+     },
+     "currency": {
+      "type": "string",
+      "description": "`products.configure` only: ISO 4217, the currency of every amount."
+     },
      "complete": {
       "type": "boolean"
      },
@@ -36621,6 +36663,13 @@
        "type": "string"
       },
       "description": "Form fields not to show now, as `step.field`."
+     },
+     "hidden_options": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Options of a shown step that these answers rule out, as `step.option`: choosing one is\nrefused. Options a product never offers are `available: false` in its configurator."
      },
      "confirm_pd": {
       "type": "array",
@@ -36690,11 +36739,14 @@
      }
     },
     "required": [
+     "market",
+     "currency",
      "complete",
      "valid",
      "status",
      "visible_steps",
      "hidden_fields",
+     "hidden_options",
      "confirm_pd",
      "problems",
      "summary",
@@ -37374,15 +37426,29 @@
     "additionalProperties": false,
     "properties": {
      "to_path": {
-      "type": "string",
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "example": "/pages/delivery?utm_source=mail",
-      "description": "The address to send the visitor to, with the query."
+      "description": "The address to send the visitor to, with the query; `null` when nothing redirects from the\npath: show your own 404 page."
      },
      "code": {
-      "type": "integer",
-      "format": "int64",
+      "anyOf": [
+       {
+        "type": "integer",
+        "format": "int64"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "example": 301,
-      "description": "The status to answer with: 302 when any step is temporary."
+      "description": "The status to answer with: 302 when any step is temporary. `null` with a `null` `to_path`."
      }
     },
     "required": [
@@ -40202,6 +40268,17 @@
        }
       ]
      },
+     "message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "`reason` as a sentence in the cart's language, naming the code; show it as it is."
+     },
      "min_subtotal": {
       "anyOf": [
        {
@@ -40242,6 +40319,7 @@
      "amount",
      "line_ids",
      "reason",
+     "message",
      "min_subtotal",
      "missing",
      "kept"
@@ -41885,6 +41963,13 @@
      "status": {
       "$ref": "#/components/schemas/NeedStatus"
      },
+     "missing": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The parts of an answer already given that are still wanted: `[\"pd\"]`. Send only those to\n`orders.answer`, as `{\"<field>\":{\"pd\":63}}`; the rest is kept."
+     },
      "input": {
       "anyOf": [
        {
@@ -41903,6 +41988,7 @@
      "line_id",
      "operation",
      "status",
+     "missing",
      "input"
     ]
    },
@@ -42044,6 +42130,17 @@
        }
       ]
      },
+     "message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "`error_code` as a sentence for the shopper; show it as it is."
+     },
      "action": {
       "anyOf": [
        {
@@ -42060,6 +42157,7 @@
      "status",
      "method",
      "error_code",
+     "message",
      "action"
     ]
    },
@@ -42094,6 +42192,17 @@
         "type": "null"
        }
       ]
+     },
+     "cancel_message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "`cancel_reason` as a sentence for the shopper."
      },
      "payment_status": {
       "$ref": "#/components/schemas/OrderPaymentStatus"
@@ -42359,6 +42468,7 @@
      "number",
      "status",
      "cancel_reason",
+     "cancel_message",
      "payment_status",
      "fulfilment_status",
      "being_checked",

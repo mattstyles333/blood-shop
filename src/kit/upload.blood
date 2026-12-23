@@ -4,9 +4,26 @@ namespace kit
 /// The largest file `files.create` takes: 15 MB.
 pub const MAX_UPLOAD_BYTES: u64 = 15728640u64
 
-/// `step` as a reply sends it: a file step says the largest file it takes. Use it on every step
-/// of a configurator tree and on `Need.input`.
-pub fn with_upload_limit(move step: engine.configure.ResolvedStep) -> engine.configure.ResolvedStep {
+/// `step` as a reply sends it: a file step says the largest file it takes, and every price is
+/// written in `locale`. Use it on every step of a configurator tree and on `Need.input`.
+pub fn sent_step(move step: engine.configure.ResolvedStep, locale: str) -> engine.configure.ResolvedStep {
     if step.kind == .File { step.max_bytes = .Some(MAX_UPLOAD_BYTES) }
+    step.price = shown_price(step.price.clone(), locale)
+    for i in 0u64..step.options.len() {
+        let price = shown_price(step.options[i].price.clone(), locale)
+        step.options[i].price = price
+        for j in 0u64..step.options[i].price_when.len() {
+            let other = shown_price(step.options[i].price_when[j].price.clone(), locale)
+            step.options[i].price_when[j].price = other
+        }
+    }
     step
+}
+
+/// `price` with its amount written in `locale`.
+pub fn shown_price(price: Option<engine.configure.ResolvedPrice>, locale: str) -> Option<engine.configure.ResolvedPrice> {
+    let .Some(held) = price else { return .None }
+    let out = held.clone()
+    if out.amount is .Some(m) { out.display = .Some(engine.money_display(m.amount, m.currency, locale)) }
+    .Some(out)
 }
