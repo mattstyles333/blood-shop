@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { EventList, FileInfo, Market, MarketInput, MarketList, OrderPrivateData, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { EventList, FileInfo, Market, MarketInput, MarketList, MyStoreCredit, OrderPrivateData, Settings, SettingsInput, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -135,6 +135,22 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     file(id: string, options?: CallOptions): Promise<Response>;
+    /**
+     * The signed-in customer's store credit: balances and history, newest first.
+     *
+     * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    credit(query?: {
+      /** the market whose locale the amounts are written in; the store's default without it. */
+      market?: string;
+      /** entries per page, 1 to 100, default 20. */
+      limit?: number;
+      /** `entries.page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<MyStoreCredit>;
   };
   orders: {
     /**
@@ -145,6 +161,34 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     private_answers(id: string, options?: CallOptions): Promise<OrderPrivateData>;
+  };
+  customers: {
+    /**
+     * A customer's store credit: balances and history, newest first.
+     *
+     * `GET /v1/admin/customers/{id}/credit`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    credit(id: string, query?: {
+      /** entries per page, 1 to 100, default 20. */
+      limit?: number;
+      /** `entries.page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<StoreCreditHistory>;
+    /**
+     * Gives a customer store credit, or takes it away with a negative amount. Needs an
+     * `Idempotency-Key`: a repeat answers with the entry already made. Removing more than the
+     * balance, or any change for a deleted customer, is a `conflict`.
+     *
+     * `POST /v1/admin/customers/{id}/credit`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
+     */
+    change_credit(id: string, body: StoreCreditInput, options?: CallOptions): Promise<StoreCreditChanged>;
   };
   events: {
     /**
@@ -272,9 +316,14 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   me: {
     file: {"method":"GET","path":"/v1/me/files/{id}","tokens":["customer"],"needs":[["customer"]],"response":"raw"},
+    credit: {"method":"GET","path":"/v1/me/credit","query":true,"tokens":["customer"],"needs":[["customer"]]},
   },
   orders: {
     private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
+  },
+  customers: {
+    credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
+    change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
   },
   events: {
     list: {"method":"GET","path":"/v1/admin/events","query":true},
