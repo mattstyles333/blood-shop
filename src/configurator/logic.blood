@@ -1,0 +1,156 @@
+/// The pure part: texts laid over a document, answers split by privacy, the wire form of a
+/// `Configuration`.
+namespace configurator
+
+/// Answers of the steps that are not private, and of those that are. Keys that are no step of the
+/// document are in neither: nothing keeps or repeats them.
+pub struct Split {
+    pub public: kit.Json,
+    pub private: kit.Json,
+}
+
+pub fn split_answers(doc: engine.configure.Doc, answers: std.json.Value) -> Split {
+    let open: Vec<str> = []
+    let hidden: Vec<str> = []
+    for step in doc.steps {
+        let .Some(found) = answers.get_view(step.id) else { continue }
+        if found.is_null() { continue }
+        let member: str = "${std.json.encode(step.id)}:${std.json.encode(found.to_owned())}"
+        if step.private { hidden.push(member) } else { open.push(member) }
+    }
+    Split { public: object_of(open), private: object_of(hidden) }
+}
+
+/// An object from members already written as `"key":value`.
+priv fn object_of(members: Vec<str>) -> kit.Json { kit.json("{${std.text.join(members, ",")}}") }
+
+/// THE one place a `Configuration` becomes what a reply carries: the engine's own messages in the
+/// shopper's language (staff texts were translated in the document before) and amounts written.
+pub fn wire(c: engine.Configuration, locale: str) -> cart.types.Configuration {
+    let problems: Vec<engine.Next> = []
+    for p in c.problems {
+        let n = p.clone()
+        n.message = engine.words.say(locale, n.message)
+        problems.push(n)
+    }
+    let summary: Vec<engine.SummaryRow> = []
+    for s in c.summary {
+        let row = s.clone()
+        if row.value is .Some(v) { row.value = .Some(engine.words.say(locale, v)) }
+        summary.push(row)
+    }
+    let lines: Vec<cart.types.PriceLine> = []
+    for l in c.price_lines {
+        lines.push(cart.types.PriceLine {
+            id: l.id.clone(),
+            label: l.label.clone(),
+            charge: l.charge,
+            amount: written(l.amount.clone(), locale),
+            included: l.included,
+        })
+    }
+    cart.types.Configuration {
+        complete: c.complete,
+        valid: c.valid,
+        status: c.status,
+        visible_steps: c.visible_steps.clone(),
+        problems,
+        summary,
+        price_lines: lines,
+        unit: written(c.unit.clone(), locale),
+        line_charge: written(c.line_charge.clone(), locale),
+        line_total: written(c.line_total.clone(), locale),
+        lead_days: c.lead_days,
+    }
+}
+
+priv fn written(money: Option<engine.Money>, locale: str) -> Option<cart.types.Money> {
+    match money {
+        .Some(m) => .Some(kit.money_of(m, locale)),
+        .None => .None,
+    }
+}
+
+/// `words` (the translations of one configurator, under `id`) laid over every text of `doc` that
+/// a shopper reads.
+pub fn translate(mut doc: engine.configure.Doc, words: text.Texts, id: str) {
+    for step in mut doc.steps {
+        let at: str = "steps.${step.id}"
+        step.label = words.pick(id, "$at.label", step.label)
+        step.help = words.pick(id, "$at.help", step.help)
+        for option in mut step.options {
+            let here: str = "$at.options.${option.id}"
+            option.label = words.pick(id, "$here.label", option.label)
+            option.help = words.pick(id, "$here.help", option.help)
+            option.unavailable = words.pick_opt(id, "$here.unavailable", option.unavailable.clone())
+            option.unavailable_message = words.pick_opt(id, "$here.unavailable_message", option.unavailable_message.clone())
+            option.media = with_alt(option.media, words, id, "$here.media.alt")
+        }
+        for field in mut step.fields {
+            let here: str = "$at.fields.${field.id}"
+            field.label = words.pick(id, "$here.label", field.label)
+            field.help = words.pick(id, "$here.help", field.help)
+            for o in mut field.options { o.label = words.pick(id, "$here.options.${o.id}.label", o.label) }
+        }
+        for rule in mut step.rules { rule.message = words.pick(id, "$at.rules.${rule.id}.message", rule.message) }
+        let needed = step.pd_needed.clone()
+        if needed is .Some(rule) {
+            let own = rule.clone()
+            own.message = words.pick(id, "$at.rules.${own.id}.message", own.message)
+            step.pd_needed = .Some(own)
+        }
+    }
+    for table in mut doc.tables { table.label = words.pick_opt(id, "price_tables.${table.id}.label", table.label.clone()) }
+    for fee in mut doc.fees { fee.label = words.pick(id, "fees.${fee.id}.label", fee.label) }
+}
+
+/// `media` with its `alt` text in the shopper's language, everything else as written.
+priv fn with_alt(media: std.json.Value, words: text.Texts, id: str, path: str) -> std.json.Value {
+    match media {
+        std.json.Value.Object { keys, values } => {
+            let members: Vec<str> = []
+            for i in 0u64..keys.len() {
+                let written: str = if keys[i] == "alt" && values[i].as_str_view() is .Some(own) {
+                    std.json.encode(words.pick(id, path, own.to_owned()))
+                } else {
+                    std.json.encode(values[i])
+                }
+                members.push("${std.json.encode(keys[i])}:$written")
+            }
+            // Written here a moment ago, so it reads.
+            try { std.json.decode<std.json.Value>(object_of(members).text)? } catch { _ => media.clone() }
+        },
+        _ => media.clone(),
+    }
+}
+
+/// The product's own reasons in the shopper's language; `words` are the product's, under `id`.
+pub fn translate_limits(mut limits: engine.ConfiguratorLimits, words: text.Texts, id: str) {
+    let steps: Map<str, str> = Map.new()
+    limits.unavailable_steps.for_each { step, reason =>
+        steps.insert(step.clone(), words.pick(id, "limits.unavailable_steps.$step", reason))
+    }
+    limits.unavailable_steps = steps
+    let options: Map<str, Map<str, str>> = Map.new()
+    limits.unavailable_options.for_each { step, held =>
+        let own: Map<str, str> = Map.new()
+        held.for_each { option, reason =>
+            own.insert(option.clone(), words.pick(id, "limits.unavailable_options.$step.$option", reason))
+        }
+        options.insert(step.clone(), own)
+    }
+    limits.unavailable_options = options
+}
+
+/// The paths [[translate_limits]] reads.
+pub fn limit_paths(limits: engine.ConfiguratorLimits) -> Vec<str> {
+    let out: Vec<str> = []
+    limits.unavailable_steps.for_each { step, _ => out.push("limits.unavailable_steps.$step") }
+    limits.unavailable_options.for_each { step, held =>
+        held.for_each { option, _ => out.push("limits.unavailable_options.$step.$option") }
+    }
+    out
+}
+
+/// What a warning says of a price, limit or rule that reads an answer which may be sent later.
+pub const DEFERRED_ADVICE: str = "Waits until the answer that may be sent later arrives, and staff confirm the order. To charge a fee at once use `answered`."

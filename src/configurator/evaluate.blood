@@ -1,0 +1,116 @@
+/// THE one way a product's configurator is read and its answers are checked and priced:
+/// `products.configurator`, `products.configure`, the cart, checkout and later answers.
+///
+/// Call `kit.need_market`, `kit.need_locale`, `kit.need_currency` and `price.context` (or
+/// `price.cart_context`) first. A caller who may not see prices gets no amount from any of it.
+namespace configurator
+
+/// What a line was configured against. A new line takes it from `product_setup`; an order line
+/// keeps `configurator_id`, `version`, `limits` and `attributes` and is checked against those.
+pub struct Setup {
+    pub configurator_id: str,
+    pub version: i64,
+    /// The document as stored.
+    pub doc: str,
+    pub product_id: str,
+    /// The product's `configurator_limits` as JSON.
+    pub limits: Option<str>,
+    /// The variant's attributes over the product's.
+    pub attributes: Map<str, Vec<str>>,
+}
+
+/// The answers of one line, checked and priced, already split: keep `public` on the line and
+/// `private` in the private table, and answer with `configuration` only.
+pub struct Evaluated {
+    pub configuration: cart.types.Configuration,
+    pub public: kit.Json,
+    pub private: kit.Json,
+}
+
+@derive(sql.Row)
+priv struct SetupRow {
+    configurator_id: str,
+    version: i64,
+    doc: str,
+    limits: Option<str>,
+    attributes: str,
+}
+
+priv fn attributes_of(text: str) -> Map<str, Vec<str>> fails { sql.Error } {
+    try { std.json.decode<Map<str, Vec<str>>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// The live setup of an active variant of a product; `.None` when the product has no published
+/// configurator. That the caller may see the product is the caller's to check.
+pub fn product_setup(store: str, product_id: str, variant_id: str) -> Option<Setup> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select c.id as configurator_id, v.version::bigint as version, v.doc::text as doc,
+            p.configurator_limits::text as limits, price_attributes(p.attributes, x.attributes)::text as attributes
+        from product p
+        join variant x on x.store_id = p.store_id and x.product_id = p.id and x.id = $variant_id and x.status = 'active'
+        join configurator c on c.store_id = p.store_id and c.id = p.configurator_id and c.archived_at is null
+        join configurator_version v on v.store_id = c.store_id and v.configurator_id = c.id and v.version = c.live_version
+        where p.store_id = $store and p.id = $product_id".query_opt<SetupRow>()?
+    let .Some(r) = row else { return .None }
+    .Some(Setup {
+        configurator_id: r.configurator_id.clone(),
+        version: r.version,
+        doc: r.doc.clone(),
+        product_id: product_id.clone(),
+        limits: r.limits.clone(),
+        attributes: attributes_of(r.attributes)?,
+    })
+}
+
+/// The document of one version, for answers that arrive after the order.
+pub fn version_doc(store: str, configurator_id: str, version: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select doc::text from configurator_version
+        where store_id = $store and configurator_id = $configurator_id and version = $version".scalar_opt<str>()?
+}
+
+/// Everything the engine takes, in the shopper's language and currency.
+pub struct Ready {
+    pub doc: engine.configure.Doc,
+    pub limits: engine.ConfiguratorLimits,
+    pub facts: engine.ProductFacts,
+    pub prices: engine.PriceMap,
+}
+
+/// `base` is the variant's own price at this quantity (`price.key_price` of `price.rows`), and
+/// `files` the content type of every file the caller may name. A stored document or limits the
+/// engine refuses is `.None`.
+pub fn ready(
+    ctx: price.Context, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
+) -> Option<Ready> needs { sql.Db } fails { sql.Error } {
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    let .Some(doc) = doc else { return .None }
+    let limits: Option<engine.ConfiguratorLimits> = match setup.limits {
+        .Some(json) => try { .Some(engine.configure.parse_limits(json)?) } catch { _ => .None },
+        .None => .Some(engine.ConfiguratorLimits.new()),
+    }
+    let .Some(limits) = limits else { return .None }
+    let store = ctx.store_id.clone()
+    let ids: Vec<str> = [setup.configurator_id.clone()]
+    translate(mut doc, text.overlay(store, text.Kind.Configurator, ids, ctx.locale)?, setup.configurator_id)
+    let paths = limit_paths(limits)
+    if paths.len() > 0u64 {
+        let products: Vec<str> = [setup.product_id.clone()]
+        translate_limits(mut limits, text.overlay_paths(store, text.Kind.Product, products, ctx.locale, paths)?, setup.product_id)
+    }
+    let prices = price.configurator(ctx, setup.configurator_id, mut doc)?
+    let facts = engine.ProductFacts.new(ctx.currency, base)
+    facts.quantity = quantity
+    setup.attributes.for_each { code, values => facts.attributes.insert(code.clone(), values.clone()) }
+    files.for_each { id, kind => facts.files.insert(id.clone(), kind.clone()) }
+    .Some(Ready { doc, limits, facts, prices })
+}
+
+/// Checks and prices `answers` (step ID to value) and splits them. Writes nothing.
+pub fn evaluate(
+    ctx: price.Context, setup: Setup, base: Option<engine.KeyPrice>, quantity: u32, files: Map<str, str>,
+    answers: std.json.Value,
+) -> Option<Evaluated> needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = ready(ctx, setup, base, quantity, files)? else { return .None }
+    let split = split_answers(r.doc, answers)
+    let found = engine.configure.configure(r.doc, r.limits, r.facts, r.prices, answers)
+    .Some(Evaluated { configuration: wire(found, ctx.locale), public: split.public.clone(), private: split.private.clone() })
+}

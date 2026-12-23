@@ -755,7 +755,7 @@ The overlay compares the asked locale with `store.locale` as written, so whoever
 | `Product` | product ID | `title`, `subtitle`, `description`, `seo.title`, `seo.description`, `content.<key>`, `options.<code>.label`, `options.<code>.values.<code>.label`, `media.<media id>.alt`, `limits.unavailable_steps.<step>`, `limits.unavailable_options.<step>.<option>` |
 | `Collection` | collection ID | `title`, `description`, `seo.title`, `seo.description`, `content.<key>` |
 | `Attribute` | attribute ID | `label`, `unit`, and for `choice` and `multi_choice` `values.<value>`; the value stays what is filtered by |
-| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
+| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `.media.alt`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
 | `Page` | page ID | `title`, `summary`, `body_markdown`, `seo.title`, `seo.description` |
 | `Menu` | menu ID | what `text.menu_label_paths(urls)` gives for the url of every item in reading order: `items.<url>.label`, the second of one url `items.<url>~2.label`. Never build it by hand |
 | `Discount` | discount ID | `title` |

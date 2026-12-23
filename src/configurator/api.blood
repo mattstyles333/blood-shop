@@ -1,0 +1,119 @@
+/// Configurators: staff publish documents, shoppers read the tree of a product and check answers.
+namespace configurator
+
+/// Configurators.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Configurators")
+pub service Api {
+    /// The configurator of a product as this caller sees it: the steps with the product's limits,
+    /// the market's prices and the shopper's language. A caller who may not see prices gets none.
+    /// Refuses: not_found, invalid_input, conflict.
+    /// - `handle`: the product's handle or ID.
+    /// - `market`: the market's code; left out, the storefront's default.
+    /// - `variant`: the variant's ID or SKU; left out, the first one.
+    @http.get(path: "/products/{handle}/configurator")
+    fn products_configurator(handle: str, market: Option<str>, variant: Option<str>) -> engine.configure.ResolvedDoc fails { http.Answered }
+
+    /// Checks and prices one set of answers. Reads only. A file answer counts only with the
+    /// `Cart-Token` of the cart the file was uploaded to.
+    /// Refuses: not_found, invalid_input, conflict.
+    /// - `handle`: the product's handle or ID.
+    @http.post(path: "/products/{handle}/configure")
+    fn products_configure(handle: str, input: ConfigureInput) -> cart.types.Configuration fails { http.Answered }
+
+    /// The store's configurators, by code, without their documents.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/configurators")
+    fn configurators_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<ConfiguratorSummary> fails { http.Answered }
+
+    /// One configurator with its live document.
+    /// - `code`: the configurator's code.
+    @http.get(path: "/admin/configurators/{code}")
+    fn configurators_get(code: str) -> Configurator fails { http.Answered }
+
+    /// Creates a configurator or publishes a new version of it; the same document again changes
+    /// nothing. A document with a fault, or one that a price list's rows do not fit, is refused with
+    /// every fault and its path. `warnings` never refuse.
+    /// Refuses: invalid_input.
+    /// - `code`: the configurator's code.
+    @http.put(path: "/admin/configurators/{code}")
+    fn configurators_put(code: str, input: ConfiguratorInput) -> Configurator fails { http.Answered }
+
+    /// Archives a configurator; its versions are kept for what was sold. 409 while a product that is
+    /// not archived names it.
+    /// - `code`: the configurator's code.
+    @http.delete(path: "/admin/configurators/{code}")
+    fn configurators_delete(code: str) fails { http.Answered }
+}
+
+/// One set of answers to check.
+@derive(std.Json, kit.Shape)
+pub struct ConfigureInput {
+    /// The market's code; left out, the storefront's default.
+    @kit.Shape(example: "uk")
+    pub market: Option<str> = .None,
+    /// The variant's ID or SKU; left out, the first one.
+    @kit.Shape(example: "FRAME-1")
+    pub variant: Option<str> = .None,
+    /// Units, 1 or more; 1 when left out.
+    @kit.Shape(example: "1")
+    pub quantity: Option<i64> = .None,
+    /// Step ID to value: an option ID, a list of them, text, an object of field values, a file ID,
+    /// or `{"defer":true}`.
+    @kit.Shape(example: "{\"lens_use\":\"distance\"}")
+    pub answers: Option<kit.Json> = .None,
+}
+
+/// A configurator as written.
+@derive(std.Json, kit.Shape)
+pub struct ConfiguratorInput {
+    /// The name staff see.
+    @kit.Shape(example: "Single vision lenses")
+    pub name: str,
+    /// The document: steps, price tables, fees and sides. At most 100,000 bytes.
+    @kit.Shape(example: "{\"steps\":[{\"id\":\"lens_use\",\"label\":\"What are they for?\",\"kind\":\"choice\",\"options\":[{\"id\":\"distance\",\"label\":\"Distance\"}]}]}")
+    pub doc: kit.Json,
+}
+
+/// A configurator in a list.
+@derive(std.Json, kit.Shape)
+pub struct ConfiguratorSummary {
+    @kit.Shape(example: "single-vision")
+    pub code: str,
+    @kit.Shape(example: "Single vision lenses")
+    pub name: str,
+    /// The live version, from 1.
+    @kit.Shape(example: "3")
+    pub version: i64,
+    @kit.Shape(format: "date-time", example: "2026-12-23T10:00:00Z")
+    pub updated_at: str,
+}
+
+/// Something in a published document that works, but perhaps not as meant.
+@derive(std.Json, kit.Shape)
+pub struct ConfiguratorWarning {
+    @kit.Shape(example: "doc.fees[0].when")
+    pub path: str,
+    @kit.Shape(example: "waits_for_deferred")
+    pub code: str,
+    @kit.Shape(example: "Waits until the answer that may be sent later arrives.")
+    pub message: str,
+}
+
+/// One configurator.
+@derive(std.Json, kit.Shape)
+pub struct Configurator {
+    @kit.Shape(example: "single-vision")
+    pub code: str,
+    @kit.Shape(example: "Single vision lenses")
+    pub name: str,
+    @kit.Shape(example: "3")
+    pub version: i64,
+    /// The live document.
+    pub doc: kit.Json,
+    @kit.Shape(format: "date-time", example: "2026-12-23T10:00:00Z")
+    pub updated_at: str,
+    /// Filled by `PUT` and `GET`.
+    pub warnings: Vec<ConfiguratorWarning> = [],
+}

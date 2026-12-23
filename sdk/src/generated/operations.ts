@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { EventList, Market, MarketInput, MarketList, MyStoreCredit, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, Settings, SettingsInput, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, EventList, Market, MarketInput, MarketList, MyStoreCredit, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, ResolvedDoc, Settings, SettingsInput, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -309,6 +309,73 @@ export interface Shop {
       storefront?: string;
     }, options?: CallOptions): Promise<Translation>;
   };
+  products: {
+    /**
+     * The configurator of a product as this caller sees it: the steps with the product's limits,
+     * the market's prices and the shopper's language. A caller who may not see prices gets none.
+     *
+     * `GET /v1/products/{handle}/configurator`. Any key of the store. Also reads the customer token.
+     * @param handle the product's handle or ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    configurator(handle: string, query?: {
+      /** the market's code; left out, the storefront's default. */
+      market?: string;
+      /** the variant's ID or SKU; left out, the first one. */
+      variant?: string;
+    }, options?: CallOptions): Promise<ResolvedDoc>;
+    /**
+     * Checks and prices one set of answers. Reads only. A file answer counts only with the
+     * `Cart-Token` of the cart the file was uploaded to.
+     *
+     * `POST /v1/products/{handle}/configure`. Any key of the store. Also reads the customer token.
+     * @param handle the product's handle or ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    configure(handle: string, body: ConfigureInput, options?: CallOptions): Promise<Configuration>;
+  };
+  configurators: {
+    /**
+     * The store's configurators, by code, without their documents.
+     *
+     * `GET /v1/admin/configurators`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ConfiguratorSummaryList>;
+    /**
+     * One configurator with its live document.
+     *
+     * `GET /v1/admin/configurators/{code}`. Needs the secret key.
+     * @param code the configurator's code.
+     */
+    get(code: string, options?: CallOptions): Promise<Configurator>;
+    /**
+     * Creates a configurator or publishes a new version of it; the same document again changes
+     * nothing. A document with a fault, or one that a price list's rows do not fit, is refused with
+     * every fault and its path. `warnings` never refuse.
+     *
+     * `PUT /v1/admin/configurators/{code}`. Needs the secret key.
+     * @param code the configurator's code.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    put(code: string, body: ConfiguratorInput, options?: CallOptions): Promise<Configurator>;
+    /**
+     * Archives a configurator; its versions are kept for what was sold. 409 while a product that is
+     * not archived names it.
+     *
+     * `DELETE /v1/admin/configurators/{code}`. Needs the secret key.
+     * @param code the configurator's code.
+     */
+    delete(code: string, options?: CallOptions): Promise<void>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -357,5 +424,15 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},
     get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
     put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true},
+  },
+  products: {
+    configurator: {"method":"GET","path":"/v1/products/{handle}/configurator","query":true,"tokens":["customer"]},
+    configure: {"method":"POST","path":"/v1/products/{handle}/configure","body":"json","tokens":["customer"]},
+  },
+  configurators: {
+    list: {"method":"GET","path":"/v1/admin/configurators","query":true},
+    get: {"method":"GET","path":"/v1/admin/configurators/{code}"},
+    put: {"method":"PUT","path":"/v1/admin/configurators/{code}","body":"json"},
+    delete: {"method":"DELETE","path":"/v1/admin/configurators/{code}","response":"none"},
   },
 };
