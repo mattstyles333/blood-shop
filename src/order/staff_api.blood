@@ -1,0 +1,238 @@
+/// Orders as staff read them and act on them (contract section 7), with a secret key.
+namespace order
+
+/// One provider or manual payment, or spent store credit.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StaffPayment {
+    @kit.Shape(example: "pay_0123456789abcdef")
+    pub id: str,
+    @kit.Shape(example: "test")
+    pub provider: str,
+    @kit.Shape(example: "paid")
+    pub status: str,
+    pub amount: i64,
+    pub captured: Option<i64>,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Arrived when the order no longer waited for it.
+    pub late: bool,
+}
+
+/// One refund, failed ones included.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StaffRefund {
+    @kit.Shape(example: "rfnd_0123456789abcdef")
+    pub id: str,
+    @kit.Shape(example: "pay_0123456789abcdef")
+    pub payment_id: str,
+    pub amount: i64,
+    /// What of it was written as a credit note.
+    pub note: i64,
+    @kit.Shape(example: "paid")
+    pub status: str,
+    pub by_hand: bool,
+}
+
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StaffNote {
+    @kit.Shape(example: "Called the shopper")
+    pub note: str,
+    @kit.Shape(example: "2026-01-05T10:00:00+00:00")
+    pub created_at: str,
+}
+
+/// Units of one line taken off the order.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StaffLine {
+    @kit.Shape(example: "oln_0123456789abcdef")
+    pub line_id: str,
+    pub quantity: i64,
+    pub shipped: i64,
+    pub cancelled: i64,
+}
+
+/// One order as staff see it. Sums are minor units in the order's currency.
+@derive(std.Json, kit.Shape)
+pub struct StaffOrder {
+    pub order: cart.types.Order,
+    pub hold: Option<str>,
+    /// All money received before refunds, store credit included: what `release_hold` takes.
+    pub captured: i64,
+    /// Below 0: the shop owes this.
+    pub owed: i64,
+    /// What `orders.refund {amount, for: payment}` would settle now; 0 when nothing is due.
+    pub refund_due: i64,
+    /// Credit notes less the price of units taken off: money already given back by amount.
+    pub given_off: i64,
+    pub lines: Vec<StaffLine>,
+    pub payments: Vec<StaffPayment>,
+    pub refunds: Vec<StaffRefund>,
+    pub notes: Vec<StaffNote>,
+}
+
+/// One row of staff's order list.
+@derive(std.Json, kit.Shape)
+pub struct StaffOrderRow {
+    @kit.Shape(example: "ord_0123456789abcdef")
+    pub id: str,
+    pub number: Option<str>,
+    @kit.Shape(example: "sam@example.test")
+    pub email: str,
+    @kit.Shape(example: "paid")
+    pub status: str,
+    @kit.Shape(example: "paid")
+    pub payment_status: str,
+    @kit.Shape(example: "unfulfilled")
+    pub fulfilment_status: str,
+    pub hold: Option<str>,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub total: i64,
+    @kit.Shape(example: "2026-01-05T10:00:00+00:00")
+    pub created_at: str,
+}
+
+/// The price of a line that was on request.
+@derive(std.Json, kit.Shape)
+pub struct ConfirmLine {
+    /// The order line.
+    @kit.Shape(example: "oln_0123456789abcdef")
+    pub line: str,
+    pub unit_amount: i64,
+    pub line_charge_amount: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ConfirmInput {
+    /// Every line without a price, and any to reprice.
+    pub lines: Option<Vec<ConfirmLine>> = .None,
+    /// Required when the delivery was on request.
+    pub shipping_amount: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct StaffCancelInput {
+    /// `full` or `none`; required when money was taken.
+    pub refund: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct RefundLine {
+    @kit.Shape(example: "oln_0123456789abcdef")
+    pub line_id: str,
+    pub quantity: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct RefundInput {
+    pub amount: Option<i64> = .None,
+    /// Units not shipped to take off the order.
+    pub lines: Option<Vec<RefundLine>> = .None,
+    /// `goods` or `payment`.
+    pub r#for: Option<str> = .None,
+    /// `original`, `store_credit`, `manual` or `account`.
+    pub to: Option<str> = .None,
+    pub payment_id: Option<str> = .None,
+    pub currency: Option<str> = .None,
+    /// Of a refund sent by hand.
+    pub reference: Option<str> = .None,
+    /// False: take units off without sending money.
+    pub money: Option<bool> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct MarkPaidInput {
+    pub amount: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct HoldInput {
+    /// `stock_short`.
+    @kit.Shape(example: "stock_short")
+    pub reason: str,
+    pub note: Option<str> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct ReleaseInput {
+    /// `captured` of the order as staff read it; not needed for `stock_short`.
+    pub captured: Option<i64> = .None,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct NoteInput {
+    @kit.Shape(example: "Called the shopper")
+    pub note: str,
+}
+
+/// Orders, for staff.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Staff orders")
+pub service StaffOrderApi {
+    /// Orders, newest first.
+    /// - `status`: only this status.
+    /// - `payment_status`: only this.
+    /// - `fulfilment_status`: only this.
+    /// - `hold`: `stock_short`, `amount_mismatch`, `late_payment` or `any`.
+    /// - `email`: only this shopper's.
+    /// - `short`: true for orders holding stock that is counted below what is reserved.
+    /// - `limit`: 1 to 100, 20 by default.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    /// Refuses: bad_request.
+    @http.get(path: "/admin/orders")
+    fn orders_list(status: Option<str>, payment_status: Option<str>, fulfilment_status: Option<str>, hold: Option<str>, email: Option<str>, short: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StaffOrderRow> fails { http.Answered }
+
+    /// One order with its money.
+    /// - `id`: the order.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/orders/{id}")
+    fn orders_admin_get(id: str) -> StaffOrder fails { http.Answered }
+
+    /// Prices an order awaiting confirmation and charges it.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input, credit_limit, order_limit.
+    @http.post(path: "/admin/orders/{id}/confirm")
+    fn orders_confirm(id: str, input: ConfirmInput) -> StaffOrder fails { http.Answered }
+
+    /// Cancels an order with nothing shipped; closes a live payment first.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input, payment_in_progress.
+    @http.post(path: "/admin/orders/{id}/cancel")
+    fn orders_admin_cancel(id: str, input: StaffCancelInput) -> StaffOrder fails { http.Answered }
+
+    /// Gives money back, or takes unshipped units off.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input.
+    @http.post(path: "/admin/orders/{id}/refund")
+    fn orders_refund(id: str, input: RefundInput) -> StaffOrder fails { http.Answered }
+
+    /// Records money received outside the shop's providers.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input, conflict, payment_in_progress.
+    @http.post(path: "/admin/orders/{id}/mark_paid")
+    fn orders_mark_paid(id: str, input: MarkPaidInput) -> StaffOrder fails { http.Answered }
+
+    /// Stops shipping: stock is short.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, invalid_input.
+    @http.post(path: "/admin/orders/{id}/hold")
+    fn orders_hold(id: str, input: HoldInput) -> StaffOrder fails { http.Answered }
+
+    /// Ends a hold; for a payment hold, keeps the money.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state, conflict.
+    @http.post(path: "/admin/orders/{id}/release_hold")
+    fn orders_release_hold(id: str, input: ReleaseInput) -> StaffOrder fails { http.Answered }
+
+    /// Adds a staff note.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_input.
+    @http.post(path: "/admin/orders/{id}/note")
+    fn orders_note(id: str, input: NoteInput) -> StaffOrder fails { http.Answered }
+
+    /// On terms: keeps what a failed refund left as the company's credit.
+    /// - `id`: the order.
+    /// Refuses: not_found, invalid_state.
+    @http.post(path: "/admin/orders/{id}/needs/refund_due/waive")
+    fn orders_waive_refund(id: str) -> StaffOrder fails { http.Answered }
+}

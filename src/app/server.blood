@@ -19,7 +19,13 @@ priv fn answer(move res: http.Response, id: str, cors: bool) -> http.Outcome {
 }
 
 priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response {
-    let out = kit.finish_problem(move res, id).with_header("X-Request-Id", id)
+    // An MCP error is JSON-RPC's, not a problem document.
+    let rpc: bool = match res.body {
+        http.Body.Text(text) => text.starts_with("{\"jsonrpc\""),
+        _ => false,
+    }
+    let shaped: http.Response = if rpc { res } else { kit.finish_problem(move res, id) }
+    let out = shaped.with_header("X-Request-Id", id)
     if !cors { return move out }
     out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After")
 }
@@ -324,6 +330,44 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
     }
 }
 
+/// An agent operation: who is calling is checked by the calls it makes with the same key.
+priv fn for_agents(plan: Plan, req: http.Request, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+    let sent: Option<str> = sent_header(req, "authorization")
+    let key: str = match sent {
+        .Some(header) => match kit.bearer(header) {
+            .Some(key) => key.clone(),
+            .None => return refused_key(),
+        },
+        .None => "",
+    }
+    let keyed: bool = sent is .Some(_)
+    if !keyed && !kit.keyless(plan.path) { return refused_key() }
+    let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
+    let query: str = std.bytes.to_str(req.query()) ?? ""
+    let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
+        agent_reply(plan.operation, keyed, query_value(query, "storefront"))
+    }
+    Done { res, store: "" }
+}
+
+/// `POST /mcp`. The key is looked up for the tool list, and again by every tool call.
+priv fn for_mcp(req: http.Request, spec: str, routes: Vec<kit.Route>, plans: Vec<Plan>, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+    let .Some(key) = kit.bearer(sent_header(req, "authorization") ?? "") else { return refused_key() }
+    let who: Option<kit.Caller> = try { identify(key, "", "req_mcp")? } catch { e => return broken(e) }
+    let .Some(who) = who else { return refused_key() }
+    let message = (try std.json.Value.parse_bytes(req.body_bytes())).ok() ?? std.json.Value.Null
+    if !(message is std.json.Value.Object { .. }) {
+        return Done { res: json_response(400u16, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"The body is one JSON-RPC object.\"}}"), store: "" }
+    }
+    let headers: [str; 3] = [sent_header(req, "mcp-protocol-version") ?? "", sent_header(req, "mcp-method") ?? "", sent_header(req, "mcp-name") ?? ""]
+    let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
+    let store: str = (who.store_id ?? "").clone()
+    let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key: key.clone() }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
+        mcp_reply(message, headers, spec, who)
+    }
+    Done { res, store }
+}
+
 priv fn broken(e: sql.Error) -> Done needs { sql.pg.Pg, std.sys.Stdio } {
     Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } { kit.db_error(e).answer }, store: "" }
 }
@@ -447,7 +491,7 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
             }
             teach(plan, mut w)
             if settle(plan, status) { w.response = .Some(kit.unrecorded()) }
-            if !kit.admin_path(plan.path) { localise(mut w) }
+            if !kit.admin_path(plan.path) { localise(mut w, plan.operation == "store.cart_drawer") }
         }
         Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store, retry }
 }
@@ -506,7 +550,7 @@ priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead
 }
 
 /// Runs on a worker thread: the one place a request meets the database.
-priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, money: payment.Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, may_wait: u64): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<Plan>, spec: str, secret: str, behind_proxy: bool, move counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, money: payment.Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, may_wait: u64): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     defer close_slots(move slots)
     defer kit.close_counts(move counts)
     defer close_bodies(move bodies)
@@ -526,10 +570,15 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_pr
         let method = method_name(req.head.method)
         // The route after the last operation is `/readyz`.
         let at = meta.route_id.to_u64()
-        let operation: str = if at < plans.len() { plans[at].operation.clone() } else { "readyz" }
+        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else { "readyz" }
         let cors = at >= plans.len() || !kit.admin_path(plans[at].path)
         if at < plans.len() && req.body_bytes().len > plans[at].limit {
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${plans[at].limit} bytes."))
+            log_request(id, method, operation, res.status, started, "")
+            return answer(move res, id, cors)
+        }
+        if at == plans.len() + MCP_ROUTE && req.body_bytes().len > kit.MAX_BODY {
+            let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
             log_request(id, method, operation, res.status, started, "")
             return answer(move res, id, cors)
         }
@@ -541,15 +590,23 @@ priv layer Work(move slots: Slots, move plans: Vec<Plan>, secret: str, behind_pr
             Done { res: unavailable(), store: "" }
         } else {
             provide { sql.pg.Pooled(slots.pools[slot]), payment.Counter(money.clone(), std.sync.Shared.share(waiting), may_wait) } {
-                if at < plans.len() { dispatch(plans[at], mut req, secret, id, behind_proxy, counts, meta.request_id, sending) } else { Done { res: ready(), store: "" } }
+                if at == plans.len() + MCP_ROUTE {
+                    for_mcp(req, spec, routes, plans, secret, behind_proxy, counts, sending)
+                } else if at >= plans.len() {
+                    Done { res: ready(), store: "" }
+                } else if is_agent_operation(plans[at].operation) {
+                    for_agents(plans[at], req, routes, plans, secret, behind_proxy, counts, sending)
+                } else {
+                    dispatch(plans[at], mut req, secret, id, behind_proxy, counts, meta.request_id, sending)
+                }
             }
         }
         let Done { res, store } = move done
         // An upload, or a file that may have been read, whatever the answer came to.
         let read = is_download(operation) && std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| -> bool { kit.had_room(list, meta.request_id) })
         if big_body || read { recycle_slot(slots, slot) }
-        let res = if operation == "orders.private_answers" { res.with_header("Cache-Control", "no-store") } else { move res }
-        if at < plans.len() || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
+        let res = if operation == "orders.private_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
+        if at < plans.len() || at == plans.len() + MCP_ROUTE || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         if !is_download(operation) { return answer(move res, id, cors) }
         if res.status == 200u16 && res.body is http.Body.Bytes(_) {
             let http.Response { status, content_type, headers, body } = finished(move res, id, cors)
@@ -584,6 +641,10 @@ priv fn unmatched(routes: Vec<kit.Route>, req: http.Request, status: u16) -> htt
     if status == 405u16 { res.with_header("Allow", req.allow) } else { res }
 }
 
+/// `/mcp`'s route, counted from the last route of the table: its tool calls need a transaction of
+/// their own and the whole table, so it is not an operation of it.
+priv const MCP_ROUTE: u64 = 5u64
+
 /// Runs on the reactor: routing, and the answers that need no database.
 priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>, move sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>): http.Exchange needs { std.sys.Stdio, std.sys.Clock } {
     defer close_bodies(move bodies)
@@ -600,12 +661,16 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
+        b.add_with_plan(http.Method.Post, "/mcp", routes.len().to_u32() + MCP_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(transport_cap(kit.MAX_BODY)) })?
         // Both files or neither: `serve` has refused anything between.
         let cart: built.EngineFile = built.cart_file()
         if built.carried(cart) {
             let configure: built.EngineFile = built.configure_file()
             b.add_with_plan(http.Method.Get, built.engine_path(cart.hash), i + 3u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, built.engine_path(configure.hash), i + 4u32, http.BodyPlan.Discard)?
+        }
+        if built.carried(built.script_file()) {
+            b.add_with_plan(http.Method.Get, "/cart.js", i + 6u32, http.BodyPlan.Discard)?
         }
     }
 
@@ -636,6 +701,25 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         let cors = !kit.admin_path(path)
         if meta.match_status == 405u16 {
             let res = unmatched(routes, req, 405u16)
+            return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+        }
+        if meta.match_status == 200u16 && at == routes.len() + MCP_ROUTE {
+            if !chunked && declared > kit.MAX_BODY {
+                let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
+                return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+            }
+            if req.header("authorization") == .None {
+                let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
+                return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
+            }
+            // Counted with the other large bodies.
+            let bytes: u64 = if chunked { transport_cap(kit.MAX_BODY) } else { declared }
+            if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
+            let now: u64 = std.sys.Clock.now() / 1000000u64
+            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: false, client, import: false }
+            let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
+            if fits { return http.ExchangeHeadVerdict.Proceed }
+            let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
         if meta.match_status != 200u16 || at >= routes.len() {
@@ -726,6 +810,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             engine_response(built.cart_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 3u32 {
             engine_response(built.configure_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 5u32 {
+            script_response(built.script_file(), req.header("accept-encoding") ?? "")
         } else {
             // A route that needs a worker reached the reactor: the worker lane is missing.
             kit.problem_response(kit.problem("internal", "The request was not dispatched."))
@@ -813,14 +899,17 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>> = kit.new_sending()
     let front_sending = std.sync.Shared.share(sending)
     // At most half the workers may wait for the mail receiver at once.
+    let runner_money = money.clone()
+    let work_routes = routes.clone()
     let import_money = money.clone()
-    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
+    provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, spec.clone(), config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
             let running = fork { workers.run() }
             let database = fork { run_lane(config, handle, events.Lane.Database) }
             let calls = fork { run_lane(config, handle, events.Lane.Calls) }
             let mailer = fork { run_mailer(config, handle) }
+            let payments = fork { run_payments(config, runner_money, handle) }
             let importer = fork { run_importer(config, import_money, job_routes, handle) }
             let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0u64..SENDERS {
@@ -842,6 +931,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
             database.join_ok()
             calls.join_ok()
             mailer.join_ok()
+            payments.join_ok()
             importer.join_ok()
             for sender in move senders { std.tasks.Task.join_ok<()>(move sender) }
         }
