@@ -1,0 +1,187 @@
+/// What a shopper entered for one line, as rows ready to draw: the one place that formats answers,
+/// for `carts.line_answers`, `orders.line_answers` and the hosted order page.
+namespace configurator
+
+/// The words of a row that are ours, not the document's.
+priv fn said(locale: str, en: str, fr: str, de: str) -> str {
+    let text: str = if locale.starts_with("fr") { fr.clone() } else if locale.starts_with("de") { de.clone() } else { en.clone() }
+    text
+}
+
+/// A written number with `places` decimals, `,` in French and German, and a true minus sign.
+/// `signed` adds `+` to what is above zero.
+priv fn number(written: str, places: u64, signed: bool, locale: str) -> str {
+    let plain: str = written.replace("−", "-").replace(",", ".")
+    let below: bool = plain.starts_with("-")
+    let bare: str = plain.replace("-", "").replace("+", "")
+    let parts: Vec<str> = []
+    for p in bare.split(".") { parts.push(p.clone()) }
+    let whole: str = if parts.is_empty() { "0" } else { parts[0u64].clone() }
+    let part: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
+    while part.len() < places { part.push("0") }
+    let point: str = if locale.starts_with("fr") || locale.starts_with("de") { "," } else { "." }
+    let out: str = if part.is_empty() { whole.clone() } else { "$whole$point$part" }
+    let zero: bool = bare.replace("0", "").replace(".", "").is_empty()
+    if below && !zero { "−$out" } else if signed && !zero { "+$out" } else { out }
+}
+
+priv fn text_of(v: std.json.Value) -> str {
+    if v.as_str_view() is .Some(own) { return own.to_owned() }
+    std.json.encode(v)
+}
+
+priv fn option_label(step: engine.configure.Step, id: str) -> str {
+    for o in step.options {
+        if o.id == id { return o.label.clone() }
+    }
+    id.clone()
+}
+
+/// A number or choice of a form's field as it is shown.
+priv fn field_value(field: engine.configure.Field, v: std.json.Value, optical: bool, locale: str) -> str {
+    let raw: str = text_of(v)
+    for o in field.options {
+        if o.id == raw { return o.label.clone() }
+    }
+    if field.kind != .Number { return raw }
+    if !optical { return number(raw, 0u64, false, locale) }
+    if field.id.ends_with("pd") { return "${number(raw, 0u64, false, locale)} mm" }
+    if field.id.ends_with("axis") { return number(raw, 0u64, false, locale) }
+    let signed: bool = !field.id.contains("prism")
+    number(raw, 2u64, signed, locale)
+}
+
+/// What the two eyes' fields of one quantity are called together.
+priv fn quantity_label(id: str, label: str, locale: str) -> str {
+    match id {
+        "sphere" => "SPH",
+        "cylinder" => "CYL",
+        "axis" => "AXIS",
+        "add" => "ADD",
+        "prism" => "Prism",
+        "base" => "Base",
+        "prism_2" => said(locale, "Second prism", "Second prisme", "Zweites Prisma"),
+        "base_2" => said(locale, "Second base", "Seconde base", "Zweite Basis"),
+        "pd" => said(locale, "Pupil distance", "Écart pupillaire", "Pupillendistanz"),
+        _ => label.clone(),
+    }
+}
+
+priv fn form_rows(mut out: Vec<files.AnswerRow>, step: engine.configure.Step, held: std.json.Value, locale: str) {
+    let done: Set<str> = Set.new()
+    for field in step.fields {
+        if done.contains(field.id) { continue }
+        let quantity: str = field.id.replace("right_", "").replace("left_", "")
+        let paired: bool = field.id == "right_$quantity" || field.id == "left_$quantity"
+        if paired && step.optical {
+            done.insert("right_$quantity")
+            done.insert("left_$quantity")
+            let right: Option<str> = match held.get_view("right_$quantity") {
+                .Some(v) => .Some(field_value(field, v.to_owned(), true, locale)),
+                .None => .None,
+            }
+            let left: Option<str> = match held.get_view("left_$quantity") {
+                .Some(v) => .Some(field_value(field, v.to_owned(), true, locale)),
+                .None => .None,
+            }
+            if right is .None && left is .None { continue }
+            out.push(files.AnswerRow { step: step.id.clone(), label: quantity_label(quantity, field.label, locale), kind: "pair", right, left })
+        } else {
+            let .Some(v) = held.get_view(field.id) else { continue }
+            let label: str = if step.optical && field.id == "pd" { quantity_label("pd", field.label, locale) } else { field.label.clone() }
+            let value: str = field_value(field, v.to_owned(), step.optical, locale)
+            out.push(files.AnswerRow { step: step.id.clone(), label, kind: "text", value: .Some(value) })
+        }
+    }
+}
+
+/// The rows of `answers`, in the document's order. `doc` is in the shopper's language already,
+/// `purged` names the steps whose answer is no longer kept, and `names` the files by ID.
+pub fn answer_rows(
+    doc: engine.configure.Doc, answers: std.json.Value, purged: Vec<str>, locale: str,
+    names: Map<str, str>, signed_in: bool,
+) -> Vec<files.AnswerRow> {
+    let out: Vec<files.AnswerRow> = []
+    for step in doc.steps {
+        if listed(purged, step.id) {
+            let gone: str = said(locale, "No longer kept", "N’est plus conservé", "Nicht mehr gespeichert")
+            out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "text", value: .Some(gone) })
+            continue
+        }
+        let .Some(found) = answers.get_view(step.id) else { continue }
+        let held: std.json.Value = found.to_owned()
+        if held.get_view("defer") is .Some(_) {
+            let later: str = said(locale, "To be sent later", "À envoyer plus tard", "Wird nachgereicht")
+            out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "later", value: .Some(later) })
+            continue
+        }
+        match step.kind {
+            .Form => form_rows(mut out, step, held, locale),
+            .File => {
+                let id: str = text_of(held)
+                let name: str = match names.get_view_str(id) { .Some(n) => n.to_owned(), .None => said(locale, "File received", "Fichier reçu", "Datei erhalten") }
+                let url: Option<str> = if signed_in && names.get_view_str(id) is .Some(_) { .Some("/v1/me/files/$id") } else { .None }
+                out.push(files.AnswerRow {
+                    step: step.id.clone(), label: step.label.clone(), kind: "file", value: .Some(name.clone()),
+                    file: .Some(files.AnswerFile { name, url }),
+                })
+            },
+            .Choice => {
+                let value: str = option_label(step, text_of(held))
+                out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "choice", value: .Some(value) })
+            },
+            .MultiChoice => {
+                let labels: Vec<str> = []
+                if held is std.json.Value.List { items } {
+                    for i in 0u64..items.len() { labels.push(option_label(step, text_of(items[i].clone()))) }
+                }
+                if labels.is_empty() { continue }
+                let value: str = std.text.join(labels, ", ")
+                out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "choice", value: .Some(value) })
+            },
+            .Text => out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "text", value: .Some(text_of(held)) }),
+        }
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct LineSetup {
+    configurator_id: str,
+    doc: str,
+    locale: str,
+}
+
+/// `answers` of a cart line, or with `ordered` an order line, filled with their rows in the
+/// language of that cart or order. A line without a configurator has none.
+pub fn with_rows(store: str, line_id: str, ordered: bool, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    let held: Option<LineSetup> = if ordered {
+        sql"select v.configurator_id, v.doc::text as doc, o.locale from order_line l
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+            join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+            where l.store_id = $store and l.id = $line_id".query_opt<LineSetup>()?
+    } else {
+        sql"select v.configurator_id, v.doc::text as doc, coalesce(c.locale, '') as locale from cart_line l
+            join cart c on c.store_id = l.store_id and c.id = l.cart_id
+            join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+            where l.store_id = $store and l.id = $line_id".query_opt<LineSetup>()?
+    }
+    let .Some(setup) = held else { return found }
+    let locale: str = kit.need_locale(.None, if setup.locale.is_empty() { .None } else { .Some(setup.locale.clone()) })
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    let .Some(doc) = doc else { return found }
+    let words = text.overlay(store, text.Kind.Configurator, [setup.configurator_id.clone()], locale)?
+    translate(mut doc, words, setup.configurator_id)
+    let answers: std.json.Value = try { std.json.decode<std.json.Value>(found.answers.text)? } catch { _ => fail sql.Error.Decode }
+    let names: Map<str, str> = Map.new()
+    for step in doc.steps {
+        if step.kind != .File { continue }
+        let .Some(value) = answers.get_view(step.id) else { continue }
+        let id: str = text_of(value.to_owned())
+        let name = sql"select filename from file where store_id = $store and id = $id".scalar_opt<str>()?
+        if name is .Some(n) { names.insert(id.clone(), n.clone()) }
+    }
+    let out = found
+    out.rows = answer_rows(doc, answers, out.purged, locale, names, kit.signed_in() is .Some(_))
+    out
+}
