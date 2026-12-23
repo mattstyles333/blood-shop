@@ -1,0 +1,206 @@
+/// The address form of each country and the check that goes with it (contract section 19,
+/// Addresses), used by the server and by the pages.
+///
+/// Which fields a country has, their order, which are required and what a postcode looks like
+/// follow Google's libaddressinput data (https://chromium-i18n.appspot.com/ssl-address/data) and
+/// the Universal Postal Union's addressing guides (https://www.upu.int, "Postal addressing
+/// systems"). Region codes are ISO 3166-2 without the country.
+namespace cart.address
+
+/// The countries with a form of their own.
+pub fn codes() -> Vec<str> {
+    ["GB", "IE", "FR", "DE", "ES", "IT", "NL", "BE", "AT", "CH", "SE", "DK", "NO", "FI", "PL", "PT", "US", "CA", "AU", "NZ", "JP"]
+}
+
+/// The name of `code` in `lang`; a country without a row is its code.
+pub fn name(lang: cart.words.Lang, code: str) -> str {
+    let key: cart.words.Key = match code {
+        "GB" => .CGb, "IE" => .CIe, "FR" => .CFr, "DE" => .CDe, "ES" => .CEs, "IT" => .CIt, "NL" => .CNl,
+        "BE" => .CBe, "AT" => .CAt, "CH" => .CCh, "SE" => .CSe, "DK" => .CDk, "NO" => .CNo, "FI" => .CFi,
+        "PL" => .CPl, "PT" => .CPt, "US" => .CUs, "CA" => .CCa, "AU" => .CAu, "NZ" => .CNz, "JP" => .CJp,
+        _ => return code.clone(),
+    }
+    cart.words.word(lang, key)
+}
+
+/// What a postcode of `code` looks like: `9` a digit, `A` a letter, `X` either, anything else as
+/// written, spaces and hyphens included. Empty where the country has no row.
+priv fn masks(code: str) -> Vec<str> {
+    match code {
+        "GB" => ["AA9 9AA", "AA99 9AA", "A9 9AA", "A99 9AA", "A9A 9AA", "AA9A 9AA"],
+        "IE" => ["A99 XXXX", "A9X XXXX"],
+        "FR" | "DE" | "ES" | "IT" | "FI" => ["99999"],
+        "NL" => ["9999 AA"],
+        "BE" | "AT" | "CH" | "DK" | "NO" | "AU" | "NZ" => ["9999"],
+        "SE" => ["999 99"],
+        "PL" => ["99-999"],
+        "PT" => ["9999-999"],
+        "US" => ["99999", "99999-9999"],
+        "CA" => ["A9A 9A9"],
+        "JP" => ["999-9999"],
+        _ => [],
+    }
+}
+
+priv fn example(code: str) -> str {
+    match code {
+        "GB" => "SY8 1AB", "IE" => "D02 X285", "FR" => "75001", "DE" => "10115", "ES" => "28013",
+        "IT" => "00184", "FI" => "00100", "NL" => "1012 AB", "BE" => "1000", "AT" => "1010",
+        "CH" => "8001", "DK" => "1050", "NO" => "0150", "AU" => "2000", "NZ" => "6011",
+        "SE" => "111 22", "PL" => "00-001", "PT" => "1000-001", "US" => "94103", "CA" => "K1A 0B1",
+        "JP" => "100-0001", _ => "",
+    }
+}
+
+/// Whether `text` is a postcode of `code`, whatever its case and however it is spaced. A country
+/// without a row accepts anything.
+pub fn postcode_ok(code: str, text: str) -> bool {
+    let all: Vec<str> = masks(code)
+    if all.is_empty() { return true }
+    let typed: str = squeezed(std.text.lower(text))
+    for mask in all {
+        if fits(squeezed(mask.clone()), typed) { return true }
+    }
+    false
+}
+
+priv fn squeezed(s: str) -> str {
+    std.text.replace(std.text.replace(s, " ", ""), "-", "")
+}
+
+priv fn fits(mask: str, typed: str) -> bool {
+    if mask.len() != typed.len() { return false }
+    for i in 0u64..mask.len() {
+        let m = mask.byte(i)
+        let c = typed.byte(i)
+        let digit = c >= 48u8 && c <= 57u8
+        let letter = c >= 97u8 && c <= 122u8
+        let ok = if m == 57u8 { digit } else if m == 65u8 { letter } else if m == 88u8 { digit || letter } else { c == m + 32u8 }
+        if !ok { return false }
+    }
+    true
+}
+
+/// The masks as one regular expression, for a browser's `pattern`.
+pub fn pattern(code: str) -> str {
+    let each: Vec<str> = []
+    for mask in masks(code) {
+        let out: str = ""
+        for i in 0u64..mask.len() {
+            let piece: str = match mask[i..i + 1u64] {
+                "9" => "[0-9]", "A" => "[A-Za-z]", "X" => "[A-Za-z0-9]", " " => " ?", "-" => "-?",
+                _ => mask[i..i + 1u64].clone(),
+            }
+            out.push(piece)
+        }
+        each.push(out)
+    }
+    std.text.join(each, "|")
+}
+
+/// A field as `"name label required autocomplete"` in the order to show: `!` marks a required one.
+priv fn layout(code: str) -> str {
+    match code {
+        "GB" => "first_name! last_name! company postcode! line1! line2 city!town",
+        "IE" => "first_name! last_name! company line1! line2 city!town region:county postcode:eircode",
+        "US" => "first_name! last_name! company line1!street line2:apt city! region!state postcode!zip",
+        "CA" => "first_name! last_name! company line1! line2:apt city! region!province postcode!",
+        "AU" => "first_name! last_name! company line1! line2 city!suburb region!state postcode!",
+        "JP" => "last_name! first_name! company postcode! region!prefecture city!ward line1!block line2:building",
+        "FR" => "first_name! last_name! company line1! line2:complement postcode! city!town",
+        "IT" => "first_name! last_name! company line1! line2 postcode! city!town region:province",
+        "NZ" => "first_name! last_name! company line1! line2:suburb city!town postcode!",
+        _ => "first_name! last_name! company line1! line2 postcode! city!",
+    }
+}
+
+priv fn autocomplete(field: str) -> str {
+    match field {
+        "first_name" => "given-name", "last_name" => "family-name", "company" => "organization",
+        "line1" => "address-line1", "line2" => "address-line2", "city" => "address-level2",
+        "region" => "address-level1", "postcode" => "postal-code", _ => "off",
+    }
+}
+
+priv fn label(lang: cart.words.Lang, field: str, say: str) -> str {
+    let key: cart.words.Key = match say {
+        "town" => .Town, "county" => .County, "eircode" => .Eircode, "street" => .Street, "apt" => .Apt,
+        "state" => .State, "zip" => .Zip, "province" => .Province, "suburb" => .Suburb,
+        "prefecture" => .Prefecture, "ward" => .Ward, "block" => .Block, "building" => .Building,
+        "complement" => .Complement,
+        _ => match field {
+            "first_name" => .First, "last_name" => .Last, "company" => .Company, "line1" => .Line1,
+            "line2" => .Line2, "city" => .City, "region" => .State, _ => .Postcode,
+        },
+    }
+    cart.words.word(lang, key)
+}
+
+/// The form of `code`. A country without a row of its own gets the general form.
+pub fn country(lang: cart.words.Lang, code: str) -> cart.types.Country {
+    let fields: Vec<cart.types.CountryField> = []
+    for spec in std.text.split(layout(code), " ") {
+        // `name!say` required, `name:say` optional, `name!` or `name` with the usual label.
+        let required = spec.contains("!")
+        let halves = std.text.split(spec.clone(), if required { "!" } else { ":" })
+        let field: str = halves[0].clone()
+        let say: str = if halves.len() > 1u64 { halves[1].clone() } else { "" }
+        let numbers = field == "postcode" && (code == "FR" || code == "DE" || code == "ES" || code == "IT" || code == "FI" || code == "US" || code == "JP" || code == "BE" || code == "AT" || code == "CH" || code == "DK" || code == "NO" || code == "AU" || code == "NZ")
+        let inputmode: Option<str> = if numbers { Option<str>.Some("numeric") } else { .None }
+        let choices: Vec<cart.types.CountryChoice> = if field == "region" { regions(code) } else { [] }
+        let options: Option<Vec<cart.types.CountryChoice>> = if choices.is_empty() { .None } else { Option<Vec<cart.types.CountryChoice>>.Some(choices) }
+        fields.push(cart.types.CountryField { name: field.clone(), label: label(lang, field, say), required: required, autocomplete: autocomplete(field), inputmode: inputmode, options: options })
+    }
+    let postcode: Option<cart.types.Postcode> = if masks(code).is_empty() { .None } else { Option<cart.types.Postcode>.Some(cart.types.Postcode { pattern: pattern(code), example: example(code) }) }
+    cart.types.Country { code: code.clone(), name: name(lang, code), fields: fields, postcode: postcode }
+}
+
+/// Every country with a row, for `countries.list`.
+pub fn countries(lang: cart.words.Lang) -> Vec<cart.types.Country> {
+    let out: Vec<cart.types.Country> = []
+    for code in codes() { out.push(country(lang, code)) }
+    out
+}
+
+priv fn given(a: cart.types.Address, field: str) -> str {
+    match field {
+        "first_name" => a.first_name.clone(),
+        "last_name" => a.last_name.clone(),
+        "company" => a.company.clone() ?? "",
+        "line1" => a.line1.clone(),
+        "line2" => a.line2.clone() ?? "",
+        "city" => a.city.clone(),
+        "region" => a.r#region.clone() ?? "",
+        "postcode" => a.postcode.clone() ?? "",
+        _ => "",
+    }
+}
+
+/// What is wrong with an address, one entry per field: `path` is the `Address` field and `code`
+/// is `required` or `invalid`.
+pub fn check(lang: cart.words.Lang, a: cart.types.Address) -> Vec<engine.ProblemField> {
+    let out: Vec<engine.ProblemField> = []
+    let form: cart.types.Country = country(lang, a.country)
+    for f in form.fields {
+        let value: str = std.text.trim_bytes(given(a, f.name), |b| b == 32u8)
+        if value.is_empty() {
+            if f.required {
+                out.push(engine.ProblemField { path: f.name.clone(), code: "required", message: cart.words.filled(lang, .ERequired, [("x", f.label.clone())]) })
+            }
+            continue
+        }
+        if f.name == "postcode" && !postcode_ok(a.country, value) {
+            out.push(engine.ProblemField { path: "postcode", code: "invalid", message: cart.words.filled(lang, .EPostcodeLike, [("x", example(a.country))]) })
+        }
+        if f.options is .Some(list) {
+            let listed = false
+            for o in list {
+                if o.value == value { listed = true }
+            }
+            if !listed {
+                out.push(engine.ProblemField { path: f.name.clone(), code: "invalid", message: cart.words.filled(lang, .ERequired, [("x", f.label.clone())]) })
+            }
+        }
+    }
+    out
+}
