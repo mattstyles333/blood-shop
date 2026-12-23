@@ -4,6 +4,9 @@ namespace app
 @derive(sql.Row)
 priv struct Found {
     store_id: str,
+    key_id: str,
+    /// Not noted as used within the last minute.
+    stale: bool,
     kind: str,
     scopes: str,
     customer_id: str,
@@ -47,7 +50,8 @@ pub fn identify_key(key_id: str, request_id: str) -> Option<kit.Caller> needs { 
 }
 
 priv fn identify_by(key_id: str, key: str, session: str, request_id: str) -> Option<kit.Caller> needs { sql.Db } fails { sql.Error } {
-    let row = sql"select k.store_id, k.kind, array_to_json(k.scopes)::text as scopes,
+    let row = sql"select k.store_id, k.id as key_id,
+            (k.last_used_at is null or k.last_used_at < now() - interval '1 minute') as stale, k.kind, array_to_json(k.scopes)::text as scopes,
             coalesce(s.customer_id, '') as customer_id, coalesce(s.id, '') as session_id,
             coalesce(m.company_id, '') as company_id, coalesce(m.role, '') as role, to_jsonb(now()) #>> '{}' as now,
             st.locale as store_locale, coalesce(f.id, '') as storefront_id, coalesce(f.code, '') as storefront_code,
@@ -67,6 +71,11 @@ priv fn identify_by(key_id: str, key: str, session: str, request_id: str) -> Opt
             where cm.store_id = k.store_id and cm.customer_id = s.customer_id and cm.company_id = s.company_id) m on true
         where k.token_hash = coalesce((select token_hash from api_key where id = ${key_id}), digest(${key}, 'sha256')) and k.revoked_at is null".query_opt<Found>()?
     let .Some(f) = row else { return .None }
+    // Once a minute at most, and never waiting for another request that is noting the same.
+    if f.stale {
+        let _ = sql"update api_key set last_used_at = now() where store_id = ${f.store_id} and id = (select id from api_key where store_id = ${f.store_id} and id = ${f.key_id}
+                and (last_used_at is null or last_used_at < now() - interval '1 minute') for no key update skip locked)".exec()?
+    }
     let scopes = texts(f.scopes)?
     let company: Option<kit.Membership> = if f.company_id.len() == 0u64 {
         .None
