@@ -6,13 +6,19 @@ namespace people
 pub const CODE_MAILS_A_CLIENT: u64 = 20u64
 pub const WRONG_A_CLIENT: u64 = 60u64
 
-pub fn limit_code_mail() needs { kit.Ctx } fails { http.Answered } {
-    if !kit.within("code_mail", kit.Ctx.client(), CODE_MAILS_A_CLIENT, 3600u64) { fail kit.refuse("rate_limited", "Too many codes asked for: try again later.") }
+priv fn slow_down(name: str, detail: str) -> http.Answered needs { kit.Ctx } {
+    let seconds: u64 = kit.wait(name, kit.Ctx.client())
+    let refused = kit.refuse("rate_limited", detail)
+    http.Answered { answer: refused.answer.with_header("Retry-After", "$seconds") }
 }
 
-/// Before a code or link is looked at: a client that has had its wrong tries gets no more.
+pub fn limit_code_mail() needs { kit.Ctx } fails { http.Answered } {
+    if !kit.within("code_mail", kit.Ctx.client(), CODE_MAILS_A_CLIENT, 3600u64) { fail slow_down("code_mail", "Too many codes asked for: try again later.") }
+}
+
+/// Before a typed code is looked at: a client that has had its wrong tries gets no more.
 pub fn limit_wrong_tries() needs { kit.Ctx } fails { http.Answered } {
-    if kit.spent("wrong_code", kit.Ctx.client(), WRONG_A_CLIENT) { fail kit.refuse("rate_limited", "Too many wrong codes: try again later.") }
+    if kit.spent("wrong_code", kit.Ctx.client(), WRONG_A_CLIENT) { fail slow_down("wrong_code", "Too many wrong codes: try again later.") }
 }
 
 pub fn count_wrong_try() needs { kit.Ctx } {
@@ -331,12 +337,13 @@ pub fn sign_in(input: SignInInput) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ct
     if by_code == (input.link is .Some(_)) {
         fail kit.invalid([kit.field_error("code", "required", "Send email and code, or link.")])
     }
-    limit_wrong_tries()?
+    // A link cannot be guessed: it keeps working for an office whose typed codes are used up.
+    if by_code { limit_wrong_tries()? }
     let outcome: Outcome = kit.tx { tx => try attempt(tx, store, front, input) }?
     match outcome {
         Outcome.Done(done) => done.clone(),
         Outcome.Refused => {
-            count_wrong_try()
+            if by_code { count_wrong_try() }
             fail refused_code()
         },
         Outcome.OtherDevice => fail kit.refuse("link_other_device", "Open the link in the browser that asked for it, or type the code."),
