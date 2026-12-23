@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, FileInfo, Import, ImportList, ImportResultList, InviteRequest, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, Order, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Redirect, RedirectInput, RedirectList, RedirectTarget, ReopenInput, Reopened, ResolvedDoc, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, SignInInput, SignedIn, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -733,6 +733,19 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     confirm_email(body: EmailConfirm, options?: CallOptions): Promise<Me>;
+    /**
+     * The signed-in shopper's own orders, newest first.
+     *
+     * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    orders(query?: {
+      /** 1 to 100, 20 by default. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<OrderList>;
   };
   orders: {
     /**
@@ -743,6 +756,40 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     private_answers(id: string, options?: CallOptions): Promise<OrderPrivateData>;
+    /**
+     * One order, for the holder of its `Order-Token`, its customer or a member of its company.
+     *
+     * `GET /v1/orders/{id}`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Order>;
+    /**
+     * Another attempt, or another way of paying, for an order that waits for money.
+     *
+     * `POST /v1/orders/{id}/pay`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `price_changed` (409 Price changed). Show the new amount, then send again with it.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_offered` (409 Not offered). This is not available here; choose another way.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    pay(id: string, body: PayInput, options?: CallOptions): Promise<OrderReply>;
+    /**
+     * Cancels an order of which nothing has shipped.
+     *
+     * `POST /v1/orders/{id}/cancel`. Any key of the store. Also reads the order or customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `payment_in_progress` (409 Payment in progress). Wait, then read the order again before paying or cancelling.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    cancel(id: string, body: CancelInput, options?: CallOptions): Promise<OrderReply>;
   };
   companies: {
     /**
@@ -1624,6 +1671,15 @@ export interface Shop {
       /** `approve` or `decline`. */
       outcome: string;
     }, options?: CallOptions): Promise<Response>;
+    /**
+     * One payment of an order, for whoever may read the order. A live one is read at its
+     * provider first, and what is heard is written.
+     *
+     * `GET /v1/payments/{id}`. Any key of the store. Also reads the order or customer token.
+     * @param id the payment.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Payment>;
   };
   auth: {
     /**
@@ -1769,6 +1825,37 @@ export interface Shop {
       /** `pricing` adds what the browser needs to total the cart itself. */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Places the cart as an order and starts its payment. Send an `Idempotency-Key`; a repeat
+     * answers the same order.
+     *
+     * `POST /v1/carts/{id}/checkout`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `cart_not_ready` (409 Cart not ready). Correct what `fields` lists, then check out again.
+     * Refuses: `price_changed` (409 Price changed). Show the new amount, then send again with it.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     * Refuses: `payment_method_required` (422 Payment method required). Send `payment_method`, one the cart offers.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_offered` (409 Not offered). This is not available here; choose another way.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `order_limit` (409 Over your order limit). Pay now instead, or ask a company admin.
+     * Refuses: `credit_limit` (409 Over the credit limit). Pay now instead, or pay what the company owes first.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    checkout(id: string, body: CheckoutInput, options?: CallOptions): Promise<OrderReply>;
+    /**
+     * Ends the cart's unpaid order and gives the cart back.
+     *
+     * `POST /v1/carts/{id}/reopen`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `order_fixed` (409 Order fixed). Leave it and start a new cart.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    reopen(id: string, body: ReopenInput, options?: CallOptions): Promise<Reopened>;
   };
   messages: {
     /**
@@ -1946,9 +2033,13 @@ export const operations: Record<string, Record<string, Operation>> = {
     carts: {"method":"GET","path":"/v1/me/carts","tokens":["customer"],"needs":[["customer"]]},
     change_email: {"method":"POST","path":"/v1/me/email","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     confirm_email: {"method":"POST","path":"/v1/me/email/confirm","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    orders: {"method":"GET","path":"/v1/me/orders","query":true,"tokens":["customer"],"needs":[["customer"]]},
   },
   orders: {
     private_answers: {"method":"GET","path":"/v1/admin/orders/{id}/private_answers"},
+    get: {"method":"GET","path":"/v1/orders/{id}","tokens":["order","customer"],"needs":[["order"],["customer"]]},
+    pay: {"method":"POST","path":"/v1/orders/{id}/pay","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
+    cancel: {"method":"POST","path":"/v1/orders/{id}/cancel","body":"json","tokens":["order","customer"],"needs":[["order"],["customer"]],"idempotent":true},
   },
   companies: {
     apply: {"method":"POST","path":"/v1/companies","body":"json","tokens":["customer"],"idempotent":true},
@@ -2064,6 +2155,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   payments: {
     test_page: {"method":"GET","path":"/v1/test_payments/{id}","response":"raw"},
     test_submit: {"method":"POST","path":"/v1/test_payments/{id}","query":true,"response":"raw"},
+    get: {"method":"GET","path":"/v1/payments/{id}","tokens":["order","customer"],"needs":[["order"],["customer"]]},
   },
   auth: {
     request_code: {"method":"POST","path":"/v1/auth/codes","body":"json"},
@@ -2080,6 +2172,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     add_lines: {"method":"POST","path":"/v1/carts/{id}/lines","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     update_line: {"method":"PATCH","path":"/v1/carts/{id}/lines/{line_id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     remove_line: {"method":"DELETE","path":"/v1/carts/{id}/lines/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    checkout: {"method":"POST","path":"/v1/carts/{id}/checkout","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    reopen: {"method":"POST","path":"/v1/carts/{id}/reopen","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},

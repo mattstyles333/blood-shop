@@ -1,0 +1,70 @@
+/// What is still wanted after an order (contract sections 7 and 19, `needs[]`).
+namespace order
+
+/// A row of `order_need`.
+@derive(sql.Row)
+pub struct NeedRow {
+    pub line_id: str,
+    /// The step of the line's configurator.
+    pub field: str,
+    pub label: str,
+    /// `open`, `answered` or `waived`.
+    pub status: str,
+}
+
+/// A step of a line as it was sold.
+pub struct SoldStep {
+    pub line_id: str,
+    pub step: engine.configure.ResolvedStep,
+    /// The step's `read_from` file is on the order: staff type the values in.
+    pub read_there: bool,
+}
+
+pub fn need_status(row_status: str, read_there: bool) -> cart.types.NeedStatus {
+    if row_status != "open" { return cart.types.NeedStatus.Answered }
+    if read_there { cart.types.NeedStatus.WithUs } else { cart.types.NeedStatus.Open }
+}
+
+priv fn need_code(input: Option<engine.configure.ResolvedStep>) -> str {
+    let .Some(step) = input else { return "answer_needed" }
+    if step.kind is engine.configure.StepKind.File { "file_needed" } else { "answer_needed" }
+}
+
+/// One need of `orders.get`. `input` is the step as sold, only while something is still asked.
+pub fn need_of(row: NeedRow, steps: Vec<SoldStep>, message: str) -> cart.types.Need {
+    let input: Option<engine.configure.ResolvedStep> = .None
+    let there = false
+    for s in steps {
+        if s.line_id == row.line_id && s.step.id == row.field {
+            input = .Some(s.step.clone())
+            there = s.read_there
+        }
+    }
+    let status = need_status(row.status, there)
+    let code: str = need_code(input)
+    cart.types.Need {
+        code,
+        message: message.clone(),
+        field: .Some(row.field.clone()),
+        line_id: .Some(row.line_id.clone()),
+        operation: "orders.answer",
+        status,
+        input: if status is cart.types.NeedStatus.Open { move input } else { .None },
+    }
+}
+
+/// The phone number, which is worked out and not stored: asked for on an order without one
+/// whose country requires it. It holds up nothing.
+pub fn phone_need(phone: Option<str>, required: bool, cancelled: bool, message: str) -> Option<cart.types.Need> {
+    if !required || cancelled { return .None }
+    if phone is .Some(held) {
+        if held.len() > 0u64 { return .None }
+    }
+    .Some(cart.types.Need {
+        code: "phone_needed",
+        message: message.clone(),
+        field: .Some("phone"),
+        operation: "orders.answer",
+        status: cart.types.NeedStatus.Open,
+    })
+}

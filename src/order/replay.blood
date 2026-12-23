@@ -1,0 +1,41 @@
+/// What `carts.checkout` answers for a cart that already became an order (contract section 7,
+/// step 1). A repeat of the same `Idempotency-Key` never comes here: it gets its own order as it
+/// is now.
+namespace order
+
+/// The order the cart became.
+pub struct Placed {
+    /// `cart.version` now; it does not rise when the order is placed or expires.
+    pub cart_version: i64,
+    pub express: bool,
+    pub cancelled: bool,
+    pub total: i64,
+    /// What was left to pay after the store credit the checkout took: what its button showed.
+    pub due: i64,
+}
+
+/// What another request sent.
+pub struct Pressed {
+    pub version: Option<i64>,
+    pub expected_total: i64,
+    pub expected_due: Option<i64>,
+}
+
+pub enum Again {
+    /// The same order, its token and its payment.
+    Same,
+    /// 409 `price_changed` with the order's sums; nothing is written.
+    PriceChanged,
+    /// 409 `cart_completed`: the caller drops the key and asks `carts.reopen`.
+    Completed,
+}
+
+/// Only an ordinary checkout of the same cart, with the same version and the same two sums, is
+/// given the order. A cancelled order answers no press.
+pub fn again(placed: Placed, sent: Pressed) -> Again {
+    if placed.cancelled || placed.express || sent.version != .Some(placed.cart_version) { return Again.Completed }
+    // Without `expected_due` the caller expects to pay the whole total.
+    let due: i64 = sent.expected_due ?? sent.expected_total
+    if sent.expected_total != placed.total || due != placed.due { return Again.PriceChanged }
+    Again.Same
+}

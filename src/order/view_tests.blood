@@ -1,0 +1,77 @@
+namespace order
+
+priv fn head() -> HeadRow {
+    HeadRow {
+        id: "ord_1", number: .Some("1001"), status: "confirmed", cancel_reason: .None, payment_status: "paid",
+        fulfilment_status: "unfulfilled", held: false, created_at: "2026-12-23T10:00:00+00:00", placed_at: .None,
+        payment_due_at: .None, terms_due_at: .None, completed_at: .None, cancelled_at: .None, market_code: "uk",
+        currency: "GBP", locale: "en-GB", email: "a@b.test", phone: .None, customer_id: .None, company_id: .None,
+        company_name: .None, po_number: .None, note: .None, shipping_address: .None, billing_address: .None,
+        shipping_rate: .None, discounts: "[]", taxes: "[]", tax_inclusive: true, tax_exempt: false,
+        tax_estimated: false, duties_unpaid: false, total_is_partial: false, subtotal: 2500, discount_total: 0,
+        shipping_total: 395, tax_total: 482, total: 2895, refunded_total: 0,
+    }
+}
+
+priv fn parts() -> Parts {
+    let line = SoldLine {
+        id: "oln_1", sku: .Some("TEE-M"), variant: .Some("var_1"), handle: .Some("tee"),
+        shown: Shown { title: "Tee", variant_title: .Some("M") }, quantity: 2, unit: .Some(1000), line_charge: 500,
+        discount: 0, total: 2500, configuration: .None, reference: .None, shipped: 1, returned: 0,
+    }
+    let lines: Vec<SoldLine> = [line]
+    Parts {
+        lines, shipping_address: .None, billing_address: .None, shipping_option: .None, discounts: [], taxes: [],
+    }
+}
+
+priv fn viewed(owed: i64, sees: bool, balance: Option<i64>) -> cart.types.Order {
+    order_view(head(), parts(), Ledger { owed, credit_applied: 100 }, Reader { sees, credit_balance: balance })
+}
+
+priv fn amount(m: Option<cart.types.Money>) -> i64 {
+    match m { .Some(x) => x.amount, .None => -1 }
+}
+
+test "a line shows what was sold, goods and line charge in its subtotal" {
+    let v = viewed(0, true, .None)
+    let line = v.lines[0u64]
+    assert amount(line.unit.clone()) == 1000
+    assert amount(line.subtotal.clone()) == 2500
+    assert line.shipped == .Some(1)
+    assert amount(v.totals.discount.clone()) == -1
+}
+
+test "due is what is owed, and nothing when the shop owes" {
+    assert amount(viewed(2895, true, .None).totals.due.clone()) == 2895
+    assert amount(viewed(-200, true, .None).totals.due.clone()) == 0
+}
+
+test "hidden prices leave no amount" {
+    let v = viewed(2895, false, .Some(500))
+    assert v.prices_hidden
+    assert amount(v.totals.total.clone()) == -1
+    assert amount(v.totals.due.clone()) == -1
+    assert amount(v.lines[0u64].unit.clone()) == -1
+    assert amount(v.lines[0u64].subtotal.clone()) == -1
+    let .Some(credit) = v.credit else {
+        assert false
+        return
+    }
+    assert amount(credit.available.clone()) == -1
+}
+
+test "credit is shown to its owner only, with what would be left to pay" {
+    assert viewed(600, true, .None).credit is .None
+    let .Some(some) = viewed(600, true, .Some(450)).credit else {
+        assert false
+        return
+    }
+    assert amount(some.applied.clone()) == 100
+    assert amount(some.due_with_credit.clone()) == 150
+    let .Some(more) = viewed(600, true, .Some(900)).credit else {
+        assert false
+        return
+    }
+    assert amount(more.due_with_credit.clone()) == 0
+}

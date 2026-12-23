@@ -1,0 +1,65 @@
+namespace order
+
+priv fn sums(total: i64, due: i64, expected_total: i64, expected_due: Option<i64>, use_credit: bool) -> str {
+    match check_sums(Sums { total, due, expected_total, expected_due, use_credit }) {
+        .Agreed => "ok",
+        .DueNeeded => "due needed",
+        .PriceChanged => "price",
+    }
+}
+
+test "the total shown must be the total now" {
+    assert sums(600, 600, 600, .None, false) == "ok"
+    assert sums(601, 601, 600, .None, false) == "price"
+}
+
+test "a due that is sent is compared also without credit" {
+    assert sums(600, 600, 600, .Some(600), false) == "ok"
+    // Credit was turned off elsewhere: the button said 450.
+    assert sums(600, 600, 600, .Some(450), false) == "price"
+}
+
+test "credit needs the due the button showed" {
+    assert sums(600, 450, 600, .None, true) == "due needed"
+    assert sums(600, 450, 600, .Some(450), true) == "ok"
+    assert sums(600, 500, 600, .Some(450), true) == "price"
+}
+
+priv fn start(method: Option<cart.types.PaymentCode>, offered: Vec<cart.types.PaymentCode>, due: i64, confirm: bool, express: bool) -> str {
+    match way(method, offered, due, confirm, express) {
+        .Confirm => "confirm",
+        .Free => "free",
+        .OnAccount => "account",
+        .Pay(code) => if code is cart.types.PaymentCode.Card { "pay card" } else if code is cart.types.PaymentCode.Page { "pay page" } else { "pay other" },
+        .Required => "required",
+        .NotOffered => "not offered",
+    }
+}
+
+test "leaving the method out takes the first online one" {
+    assert start(.None, [.Invoice, .Card, .Page], 100, false, false) == "pay card"
+}
+
+test "leaving the method out never places an order" {
+    assert start(.None, [.Invoice], 100, false, false) == "required"
+    assert start(.None, [.Card], 0, false, false) == "required"
+    assert start(.None, [.Card], 100, true, false) == "required"
+    assert start(.None, [.Card], 100, false, true) == "required"
+}
+
+test "confirmation takes no payment whatever was sent" {
+    assert start(.Some(.Card), [.NoPayment], 100, true, false) == "confirm"
+    assert start(.Some(.NoPayment), [.NoPayment], 0, true, false) == "confirm"
+}
+
+test "nothing due is free and money due cannot be none" {
+    assert start(.Some(.NoPayment), [.NoPayment], 0, false, false) == "free"
+    assert start(.Some(.NoPayment), [.Card], 100, false, false) == "not offered"
+}
+
+test "a method must be offered" {
+    assert start(.Some(.Invoice), [.Card], 100, false, false) == "not offered"
+    assert start(.Some(.Invoice), [.Invoice, .Card], 100, false, false) == "account"
+    assert start(.Some(.Page), [.Card], 100, false, false) == "not offered"
+    assert start(.Some(.Page), [.Card, .Page], 100, false, false) == "pay page"
+}

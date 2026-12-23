@@ -1,0 +1,168 @@
+/// The ways an order ends or a hold is released.
+namespace order
+
+/// Expiry (and d8's `carts.reopen`): an ordinary cart is `open` again, a quote's cart `quoted`,
+/// never `open`, and its quote `offered`, or `expired` when past its date. `version` stays.
+pub fn reopen_cart(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart c set status = case when o.quote_id is null then 'open' else 'quoted' end, order_id = null,
+            expires_at = now() + interval '30 days'
+        from orders o where o.store_id = $store and o.id = $order and c.store_id = o.store_id and c.id = o.cart_id".exec()?
+    let _ = sql"update quote q set order_id = null,
+            status = case when q.expires_at < now() then 'expired' else 'offered' end,
+            ended_at = case when q.expires_at < now() then now() end
+        from orders o where o.store_id = $store and o.id = $order and q.store_id = o.store_id and q.id = o.quote_id".exec()?
+}
+
+/// The order is `cancelled`, with the reason.
+pub fn end_order(store: str, order: str, reason: str) needs { sql.Db } fails { sql.Error } {
+    // Not on terms any more: the excess speaks from now on.
+    let _ = sql"update orders set status = 'cancelled', cancelled_at = now(), cancel_reason = $reason, refund_unsent = 0
+        where store_id = $store and id = $order".exec()?
+}
+
+/// d8, the expiry runner, after the live payment `closed` was closed at the provider and read
+/// back. Never an order on account: it is `confirmed`. As a cancel with `refund: full`: a note
+/// for everything left of the charge, and the store credit goes back. `reason` is `expired`, or
+/// `reopened` when d8's `carts.reopen` ends the order this way.
+pub fn flow_expire(store: str, order: str, closed: str, reason: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    if o.status == "pending_payment" && o.hold != .None {
+        // Held: staff decide. Move the next look on, so that the runner does not take it each pass.
+        let _ = sql"update orders set next_at = now() + interval '1 day' where store_id = $store and id = $order".exec()?
+        return "unchanged: held"
+    }
+    if o.status != "pending_payment" { fail kit.refuse("invalid_state", "Only an order that waits for payment expires.") }
+    if !still_as_closed(store, order, o, closed, "")? { return "unchanged" }
+    end_order(store, order, reason)?
+    let note = std.num.max(charge_left(store, order, o.currency)?, 0)
+    ledger(store, order, "credit_note", note, o.currency)?
+    // Only an order with a store_credit payment has an account to lock. A guest's or a company's
+    // order has none, and `lock_order` would refuse it.
+    if spent_credit(store, order)? {
+        let held = credit.lock_order(store, order)?
+        for p in payments_of(store, order, o.currency)? {
+            let left = p.captured - p.refunded
+            if p.provider != "store_credit" || left == 0 { continue }
+            let _ = credit.give_back(held, p.id, left, "expiry", "expired", "runner")?
+            count_refunded(store, order, left, o.currency)?
+        }
+    }
+    release_uses_and_stock(store, order)?
+    let _ = files.to_cart(store, order)?
+    reopen_cart(store, order)?
+    after_ledger(store, order)?
+    "expired, note $note"
+}
+
+/// d8, `orders.cancel`, BEFORE the provider close: a hold stops the shopper, and money taken
+/// needs a refund choice, while the live payment is still open. `flow_cancel` checks again.
+pub fn before_close_cancel(store: str, order: str, choice: str, by: str) -> str needs { sql.Db } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    may_ask_cancel(store, order, o, choice, by)?
+    "close"
+}
+
+/// What refuses a cancel before anything is closed.
+priv fn may_ask_cancel(store: str, order: str, o: OrderNow, choice: str, by: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if by == "shopper" && o.hold != .None { fail kit.refuse("invalid_state", "Staff decide about this order.") }
+    if o.status == "cancelled" || o.status == "completed" { fail kit.refuse("invalid_state", "This order is over.") }
+    if shipped_units(store, order)? > 0 { fail kit.refuse("invalid_state", "Units have shipped: return them, or take the rest off.") }
+    if choice != "full" && choice != "none" && (choice != "" || money_held(store, order, o.currency)?) {
+        fail kit.refuse("invalid_input", "Money was taken: choose refund full or none.")
+    }
+}
+
+priv fn money_held(store: str, order: str, currency: str) -> bool needs { sql.Db } fails { sql.Error } {
+    for c in captured_in(store, order, currency)? {
+        if c.remaining > 0 { return true }
+    }
+    false
+}
+
+/// An order that waits for payment is checked against the closed payment. A confirmed one (also on
+/// account) or one awaiting confirmation is stopped by money recorded since staff asked, and by a
+/// live payment other than the one just closed, which is now `cancelled`.
+priv fn may_cancel(store: str, order: str, o: OrderNow, closed: str, seen: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if o.status == "pending_payment" { return still_as_closed(store, order, o, closed, seen)? }
+    let moved = sql"select exists (select 1 from payment where store_id = $store and order_id = $order
+            and provider <> 'store_credit' and status = 'paid' and id <> all(string_to_array($seen, ',')))
+        or exists (select 1 from payment where store_id = $store and order_id = $order
+            and status in ('created', 'requires_action', 'authorised') and id <> $closed)".scalar<bool>()?
+    if moved { return false }
+    let _ = sql"update payment set status = 'cancelled' where store_id = $store and order_id = $order and id = $closed
+        and status in ('created', 'requires_action', 'authorised')".exec()?
+    true
+}
+
+/// d8, `orders.cancel {refund: full|none}`, by `shopper` or `staff`, of an order with nothing
+/// shipped, after the live payment `closed` was closed. A hold stops the shopper, not staff; for a
+/// held or confirmed order d8 reads `seen` (see `still_as_closed`) when the cancel is asked. The
+/// cart stays `completed` and the quote `accepted`: only expiry and `carts.reopen` give them back.
+pub fn flow_cancel(store: str, order: str, closed: str, choice: str, by: str, seen: str, key: str) -> str needs { sql.Db } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.RefundTooLarge } {
+    let o = lock_rows(store, order)?
+    may_ask_cancel(store, order, o, choice, by)?
+    if !may_cancel(store, order, o, closed, seen)? { return "unchanged" }
+    let money = money_held(store, order, o.currency)?
+    end_order(store, order, by)?
+    let said: str = ""
+    if choice == "full" && money {
+        // Everything left of the charge is noted at once; the money that goes back carries no note,
+        // and refunds already pending need no change.
+        let note = std.num.max(charge_left(store, order, o.currency)?, 0)
+        ledger(store, order, "credit_note", note, o.currency)?
+        said = "note $note;"
+        for c in captured_in(store, order, o.currency)? {
+            if c.remaining > 0 { said = "$said ${send_back(store, order, o.currency, c.currency, c.remaining, false, "original", key, "", "")?}" }
+        }
+    } else {
+        // What the shop keeps, or what was never paid, is no longer owed to it.
+        let note = std.num.max(credit.owed(store, order, o.currency)? + pending_in(store, order, o.currency)?, 0)
+        ledger(store, order, "credit_note", note, o.currency)?
+        said = "note $note;"
+    }
+    let hold: str = o.hold ?? ""
+    if hold == "stock_short" || hold == "amount_mismatch" { end_hold(store, order)? }
+    release_uses_and_stock(store, order)?
+    after_ledger(store, order)?
+    said
+}
+
+/// d8, `release_hold {captured}`. `captured` is all money received in the order's currency before
+/// refunds, store credit included, as the order shows it to staff.
+pub fn flow_release(store: str, order: str, captured: i64) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let o = lock_rows(store, order)?
+    let hold: str = o.hold ?? ""
+    if hold == "stock_short" {
+        end_hold(store, order)?
+        after_ledger(store, order)?
+        return "stock released"
+    }
+    if hold != "amount_mismatch" && hold != "late_payment" { fail kit.refuse("invalid_state", "There is no hold to release.") }
+    let received = sql"select coalesce(sum(captured_amount), 0)::bigint from payment where store_id = $store
+        and order_id = $order and status = 'paid' and captured_currency = ${o.currency}".scalar<i64>()?
+    if received != captured { fail kit.refuse("conflict", "Not what has arrived: read the order again.") }
+    if hold == "late_payment" {
+        // Only on terms may money be kept, and only of the order's currency.
+        let elsewhere = sql"select exists (select 1 from payment p where p.store_id = $store and p.order_id = $order
+                and p.late and p.status = 'paid' and p.captured_currency <> ${o.currency}
+                and p.captured_amount > coalesce((select sum(r.amount) from refund r where r.store_id = p.store_id
+                    and r.payment_id = p.id and r.status = 'done'), 0))".scalar<bool>()?
+        if !on_terms(store, order)? || elsewhere || refund_pending(store, order)? { fail kit.refuse("invalid_state", "Refund it first.") }
+        let _ = sql"update payment set late = false where store_id = $store and order_id = $order".exec()?
+        let _ = sql"update orders set hold = null where store_id = $store and id = $order".exec()?
+        after_ledger(store, order)?
+        return "released"
+    }
+    let live = sql"select count(*) from payment where store_id = $store and order_id = $order
+        and status in ('created', 'requires_action', 'authorised')".scalar<i64>()?
+    if live != 0 { fail kit.refuse("conflict", "Close the order's live payment first.") }
+    for c in captured_in(store, order, o.currency)? {
+        if c.currency != o.currency && c.remaining > 0 { fail kit.refuse("invalid_state", "The money came in another currency: cancel with a full refund.") }
+    }
+    let short = std.num.max(credit.owed(store, order, o.currency)?, 0)
+    ledger(store, order, "credit_note", short, o.currency)?
+    end_hold(store, order)?
+    confirm_paid(store, order)?
+    after_ledger(store, order)?
+    "accepted, note $short"
+}
