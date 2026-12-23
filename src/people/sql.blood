@@ -101,6 +101,14 @@ pub fn sent_in_the_hour(store: str, email: str) -> i64 needs { sql.Db } fails { 
     sql"select count(*) from sign_in_code where store_id = $store and email = ${email}::citext and created_at > now() - interval '1 hour'".scalar<i64>()?
 }
 
+/// Whole seconds until the address may be mailed again: when the fifth newest send of the hour
+/// leaves it.
+pub fn send_wait(store: str, email: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select greatest(1, ceil(extract(epoch from created_at + interval '1 hour' - now())))::bigint from sign_in_code
+        where store_id = $store and email = ${email}::citext and created_at > now() - interval '1 hour'
+        order by created_at desc offset 4 limit 1".scalar_opt<i64>()?.unwrap_or(3600i64)
+}
+
 pub fn wrong_today(store: str, email: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"select coalesce(sum(attempts), 0)::bigint from sign_in_code where store_id = $store and email = ${email}::citext and created_at > now() - interval '1 day'".scalar<i64>()?
 }

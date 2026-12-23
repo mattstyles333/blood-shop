@@ -52,7 +52,16 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
-        let (made, skipped) = reorder_into_cart(id, market, order.locale.clone(), repeat)?
+        // Private answers go only into a cart of the same person or company as the order.
+        let acting: Option<str> = match kit.Ctx.caller().company {
+            .Some(m) => .Some(m.company_id.clone()),
+            .None => .None,
+        }
+        let mine: bool = match kit.signed_in() {
+            .Some(who) => acting == order.company_id && (order.company_id is .Some(_) || order.customer_id == .Some(who.id())),
+            .None => false,
+        }
+        let (made, skipped) = reorder_into_cart(id, market, order.locale.clone(), repeat, mine)?
         kit.Ctx.made(made)
         Reordered { cart: cart.view_of(made, .None)?, token: kit.holder_token(kit.Holder.Cart, made)?, skipped }
     }
