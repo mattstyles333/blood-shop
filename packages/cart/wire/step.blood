@@ -40,7 +40,8 @@ pub fn http(op: cart.state.Op) -> (str, str, str) {
         .Create { lines } => ("POST", "/v1/carts", "{\"lines\":${lines_body(lines)}}"),
         .AddLines { cart, version, lines } => ("POST", "/v1/carts/$cart/lines", "{\"version\":$version,\"lines\":${lines_body(lines)}}"),
         .SetLine { cart, version, line, quantity } => ("PATCH", "/v1/carts/$cart/lines/$line", "{\"version\":$version,\"quantity\":$quantity}"),
-        .RemoveLine { cart, version, line } => ("DELETE", "/v1/carts/$cart/lines/$line", "{\"version\":$version}"),
+        // A `DELETE` takes no body: the server answers one with 413.
+        .RemoveLine { cart, version, line } => ("DELETE", "/v1/carts/$cart/lines/$line?version=$version", ""),
         .Update { cart, version, field, codes } => {
             let (name, value) = field_of(field)
             let member: str = match field {
@@ -68,7 +69,8 @@ fn effect(e: cart.state.Effect) -> str {
     match e {
         .Send(r) => {
             let (verb, path, body) = http(r.op)
-            let full: str = if r.include_pricing { "$path?include=pricing,drawer" } else { path }
+            let joint: str = if path.contains("?") { "&" } else { "?" }
+            let full: str = if r.include_pricing { "$path${joint}include=pricing,drawer" } else { path }
             "[\"send\",${r.ticket},${q_opt(r.key)},\"$verb\",${q(full)},${q(body)}]"
         },
         .Say(n) => "[\"say\",${q(n.code)}]",
