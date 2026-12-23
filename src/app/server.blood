@@ -727,12 +727,13 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         b.add_with_plan(http.Method.Get, "/checkout/{storefront_id}/go", first + 6u32, form)?
         b.add_with_plan(http.Method.Get, "/checkout.css", first + 7u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/checkout.js", first + 8u32, http.BodyPlan.Discard)?
-        // Both files or neither: `serve` has refused anything between.
+        // All of the files or none: `serve` has refused anything between.
         let cart: built.EngineFile = built.cart_file()
         if built.carried(cart) {
             let configure: built.EngineFile = built.configure_file()
             b.add_with_plan(http.Method.Get, built.engine_path(cart.hash), i + 3u32, http.BodyPlan.Discard)?
             b.add_with_plan(http.Method.Get, built.engine_path(configure.hash), i + 4u32, http.BodyPlan.Discard)?
+            b.add_with_plan(http.Method.Get, built.engine_path(built.drawer_file().hash), i + 24u32, http.BodyPlan.Discard)?
         }
         if built.carried(built.script_file()) {
             b.add_with_plan(http.Method.Get, "/cart.js", i + 6u32, http.BodyPlan.Discard)?
@@ -906,6 +907,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             engine_response(built.cart_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 3u32 {
             engine_response(built.configure_file(), req.header("accept-encoding") ?? "")
+        } else if meta.route_id == health + 23u32 {
+            engine_response(built.drawer_file(), req.header("accept-encoding") ?? "")
         } else if meta.route_id == health + 17u32 {
             checkout_asset(true)
         } else if meta.route_id == health + 18u32 {
@@ -966,7 +969,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     if config.token_secret.len() < 32u64 {
         fail Stop { code: 2u8, message: "TOKEN_SECRET must be set to at least 32 characters" }
     }
-    if built.engine_fault(built.cart_file(), built.configure_file(), config.engine_required) is .Some(why) {
+    if built.engine_fault(built.cart_file(), built.configure_file(), built.drawer_file(), config.engine_required) is .Some(why) {
         fail Stop { code: 1u8, message: why }
     }
     let pool = open_pool(config, 1u64)?
