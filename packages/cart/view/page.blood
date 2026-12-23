@@ -1,0 +1,135 @@
+/// The frame of every page: head, header, the total at the top of a phone, the main column, the
+/// summary beside it and the footer.
+namespace cart.view
+
+/// What is the same on every page of one shop.
+pub struct Site {
+    pub name: str,
+    pub brand: Option<cart.types.Brand> = .None,
+    /// Where shoppers write.
+    pub email: Option<str> = .None,
+    pub policies: Vec<cart.types.Policy> = [],
+    /// Address of `cart.css`.
+    pub css: str,
+    /// Address of the script that enhances the pages; without it they work all the same.
+    pub script: Option<str> = .None,
+    /// Where the basket page is.
+    pub cart_url: str,
+    /// Where the checkout posts and is read.
+    pub checkout_url: str,
+    /// The shop outside the cart.
+    pub shop_url: str,
+    /// Sent with every form, for example a form token.
+    pub hidden: Vec<(str, str)> = [],
+}
+
+/// A form of this site.
+pub fn Site.post(s: Site, action: str, operation: str) -> Post {
+    let hidden: Vec<(str, str)> = []
+    for h in s.hidden { hidden.push(h.clone()) }
+    Post { action: action.clone(), operation: operation.clone(), hidden: hidden }
+}
+
+/// What one page holds.
+pub struct PageView {
+    pub title: str,
+    pub body: Vec<cart.html.Html>,
+    pub aside: Option<cart.html.Html> = .None,
+    pub top: Option<cart.html.Html> = .None,
+    /// The checkout step, 1 to 4; 0 for none.
+    pub step: u64 = 0u64,
+    /// The page lists errors.
+    pub err: bool = false,
+}
+
+/// The CSS variables a shop's brand sets. An empty value leaves the default.
+pub fn brand_variables(b: cart.types.Brand) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [
+        ("accent", b.accent.clone()),
+        ("on-accent", b.on_accent.clone()),
+        ("ink", b.ink.clone()),
+        ("muted", b.muted.clone()),
+        ("paper", b.paper.clone()),
+        ("wash", b.wash.clone()),
+        ("line", b.line.clone()),
+        ("edge", b.edge.clone()),
+        ("head-bg", b.head_bg.clone()),
+        ("head-ink", b.head_ink.clone()),
+    ]
+    if b.radius_px >= 0i64 { out.push(("radius", "${b.radius_px}px")) }
+    if !b.font.family.is_empty() { out.push(("font", b.font.family.clone())) }
+    if !b.font_head.family.is_empty() { out.push(("font-head", b.font_head.family.clone())) }
+    if b.weight_head > 0i64 { out.push(("weight-head", "${b.weight_head}")) }
+    if b.case_head == cart.types.HeadCase.Uppercase { out.push(("case-head", "uppercase")) }
+    out
+}
+
+/// The whole document.
+pub fn page(lang: cart.words.Lang, site: Site, v: PageView) -> str {
+    let code: str = match lang { .En => "en", .Fr => "fr", .De => "de" }
+    let title: str = if v.err { "${cart.words.word(lang, .ErrPrefix)} ${v.title} – ${site.name}" } else { "${v.title} – ${site.name}" }
+    let head: Vec<cart.html.Html> = [
+        cart.html.el("meta", [cart.html.attr("charset", "utf-8")], []),
+        cart.html.el("meta", [cart.html.attr("name", "viewport"), cart.html.attr("content", "width=device-width,initial-scale=1")], []),
+        cart.html.el("title", [], [cart.html.text(title)]),
+        cart.html.el("meta", [cart.html.attr("name", "robots"), cart.html.attr("content", "noindex")], []),
+        cart.html.el("link", [cart.html.attr("rel", "stylesheet"), cart.html.attr("href", site.css)], []),
+    ]
+    let logo: cart.html.Html = cart.html.text(site.name)
+    if site.brand is .Some(b) {
+        head.push(cart.html.css_variables(brand_variables(b.clone())))
+        head.push(cart.html.font_faces([b.font.clone(), b.font_head.clone()]))
+        if b.logo is .Some(l) {
+            logo = cart.html.el("img", [cart.html.attr("src", l.url), cart.html.attr("alt", site.name), cart.html.attr("width", "${l.width}"), cart.html.attr("height", "${l.height}")], [])
+        }
+    }
+    if site.script is .Some(src) { head.push(cart.html.script_src(src)) }
+    let body: Vec<cart.html.Html> = [
+        cart.html.el("a", [cart.html.attr("class", "skip"), cart.html.attr("href", "#main")], [cart.html.text(cart.words.word(lang, .Skip))]),
+        cart.html.el("header", [], [cart.html.el("div", [], [
+            cart.html.el("a", [cart.html.attr("href", site.shop_url)], [logo]),
+            cart.html.el("span", [], [cart.html.text(cart.words.word(lang, .Secure))]),
+        ])]),
+    ]
+    if v.top is .Some(t) { body.push(t.clone()) }
+    let main: Vec<cart.html.Html> = []
+    if v.step > 0u64 { main.push(steps(lang, v.step)) }
+    main.push(cart.html.el("h1", [cart.html.attr("tabindex", "-1")], [cart.html.text(v.title)]))
+    for part in v.body { main.push(part.clone()) }
+    let columns: Vec<cart.html.Html> = [cart.html.el("main", [cart.html.attr("id", "main"), cart.html.attr("tabindex", "-1")], main)]
+    let class: str = if v.aside is .Some(_) { "page" } else { "page solo" }
+    if v.aside is .Some(a) { columns.push(a.clone()) }
+    body.push(cart.html.el("div", [cart.html.attr("class", class)], columns))
+    body.push(footer(lang, site))
+    body.push(live())
+    cart.html.document(cart.html.el("html", [cart.html.attr("lang", code)], [cart.html.el("head", [], head), cart.html.el("body", [], body)]))
+}
+
+priv fn footer(lang: cart.words.Lang, site: Site) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    if site.email is .Some(mail) {
+        let link = cart.html.el("a", [cart.html.attr("href", "mailto:$mail")], [cart.html.text(mail)])
+        out.push(cart.html.el("p", [], [cart.words.filled_html(lang, .Help, [("mail", link)])]))
+    }
+    let links: Vec<cart.html.Html> = []
+    for p in site.policies {
+        links.push(cart.html.el("li", [], [cart.html.el("a", [cart.html.attr("href", p.url)], [cart.html.text(p.title)])]))
+    }
+    if !links.is_empty() { out.push(cart.html.el("ul", [], links)) }
+    cart.html.el("footer", [], out)
+}
+
+/// The four steps of the checkout, with the one the shopper is on.
+pub fn steps(lang: cart.words.Lang, at: u64) -> cart.html.Html {
+    let names: Vec<cart.words.Key> = [.StepDetails, .StepAddress, .StepDelivery, .StepPay]
+    let items: Vec<cart.html.Html> = []
+    let n: u64 = 0u64
+    for key in names {
+        n += 1u64
+        let attrs: Vec<cart.html.Attr> = []
+        if n < at { attrs.push(cart.html.attr("class", "past")) }
+        if n == at { attrs.push(cart.html.attr("aria-current", "step")) }
+        items.push(cart.html.el("li", attrs, [cart.html.el("span", [], [cart.html.text(cart.words.word(lang, key))])]))
+    }
+    cart.html.el("nav", [cart.html.attr("aria-label", cart.words.word(lang, .Steps))], [cart.html.el("ol", [cart.html.attr("class", "steps")], items)])
+}
