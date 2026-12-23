@@ -156,3 +156,24 @@ DIR` writes `cart.js`) from your own origin or the shop's:
 - Content Security Policy: `script-src` needs `'wasm-unsafe-eval'`; with Trusted Types allow the
   policy `bloodshop`. No inline style is needed. Where the engine cannot run, the server draws every
   change: slower, the same result.
+
+## `<shop-configurator>`
+
+The server serves a second script. One tag draws every step of a product with choices:
+
+```html
+<shop-configurator product="handle" variant="SKU"></shop-configurator>
+<script type="module" src="https://shop.example.com/configure.js" data-key="pk_…"></script>
+```
+
+`data-api`, `data-market` and `data-locale` work as they do for `cart.js`, and so do the style
+variables, set on `shop-configurator`. The server decides what applies and what it costs: the
+page evaluates nothing. The button adds to the basket, through `cart.js` when it is on the page.
+
+| Attribute | Effect |
+| --- | --- |
+| `line="line_…"` | changes that basket line |
+| `order="ord_…" need="<step>"` | answers what an order still waits for; `token` is the order's token, `line` picks the line when two ask for the same step |
+| `layout="form"` | compact, with job reference and quantity, cleared after each add |
+
+Events: `shop:change` (answers without private ones, total), `shop:added`, `shop:refused`.
