@@ -1020,7 +1020,7 @@ caller's transaction.
 |---|---|
 | `company.memberships(store, customer_id)` | `Vec<company.Company>`: `companies[]` of `me.get`, every status |
 | `company.apply_from_sign_up(store, customer_id, application)` | the company ID; 409 `not_offered` on a retail storefront |
-| `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
+| `company.application_faults(lang, "sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
 | `company.offered()` | whether this storefront takes applications |
 | `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
 | `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule (buyer or admin, `use_credit` off), after you checked the `Cart-Token` |
@@ -1063,7 +1063,7 @@ copies the company's name afterwards.
 
 Company addresses and a person's are one book: `people.owned_addresses`, `save_owned_address` and
 `remove_owned_address` take an `AddressOwner`, and `people.postal_faults` is the only set of address
-rules (applications too). Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
+rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
 default passes to another address. `me.addresses` of a session acting for a company lists the
 company's first, with `company_id`; `me` operations cannot change them.
 

@@ -108,3 +108,36 @@ test "removing an address that is no default, or the last one, moves nothing" {
     assert default_heir(false, false, ["b"]) == .None
     assert default_heir(true, true, []) == .None
 }
+
+priv fn postal(country: str, area: Option<str>, postcode: Option<str>) -> company.Address {
+    company.Address { first_name: "Sam", last_name: "Reed", line1: "1 Mill Lane", city: "Leeds", r#region: area.clone(), postcode: postcode.clone(), country: country.clone() }
+}
+
+priv fn found(a: company.Address) -> str {
+    let faults: Vec<engine.ProblemField> = []
+    postal_faults(cart.words.Lang.En, mut faults, "address", a)
+    let out: str = ""
+    for f in faults { out.push("${f.path}:${f.code};") }
+    out
+}
+
+test "an address needs what a cart needs of its country" {
+    assert found(postal("GB", .None, .Some("LS1 4AB"))) == ""
+    assert found(postal("GB", .None, .Some("12345"))) == "address.postcode:invalid;"
+    assert found(postal("GB", .None, .None)) == "address.postcode:required;"
+    assert found(postal("US", .None, .Some("94103"))) == "address.region:required;"
+    assert found(postal("US", .Some("California"), .Some("94103"))) == "address.region:invalid;"
+    assert found(postal("US", .Some("CA"), .Some("94103"))) == ""
+}
+
+test "a country has to exist, and one without a form of its own is taken" {
+    assert found(postal("XX", .None, .None)) == "address.country:invalid;"
+    assert found(postal("gb", .None, .None)) == "address.country:invalid;"
+    assert found(postal("LU", .None, .Some("1009"))) == ""
+    assert found(postal("XK", .None, .Some("10000"))) == ""
+}
+
+test "a blank name in any whitespace is one fault" {
+    let a = company.Address { first_name: "\t", last_name: "", line1: "1 Mill Lane", city: "Leeds", postcode: .Some("LS1 4AB"), country: "GB" }
+    assert found(a) == "address.last_name:required;address.first_name:required;"
+}
