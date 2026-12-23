@@ -17,6 +17,15 @@ pub fn shop_of(tenant: str, storefront: Option<str>, locale: str) -> Option<Shop
     let .Some(r) = row else { return .None }
     let .Some(front) = store.find_front(tenant, r.id)? else { return .None }
     let names = text.overlay(tenant, text.Kind.Storefront, [r.id.clone()], locale)?
+    // The hours are the shop's own words: shown in its own language, or translated, or not at all.
+    let own = sql"select locale from store where id = $tenant".scalar<str>()?
+    let contact = front.contact.clone()
+    if contact.hours is .Some(h) && cart.words.Lang.of(own) != cart.words.Lang.of(locale) {
+        let translated: str = names.pick(r.id, "contact.hours", "")
+        contact.hours = if translated.len() > 0u64 { .Some(translated) } else { .None }
+    } else if contact.hours is .Some(h) {
+        contact.hours = .Some(names.pick(r.id, "contact.hours", h.clone()))
+    }
     let origin: str = r.url.clone()
     let bytes: [u8] = origin
     if bytes.len > 0u64 && bytes[bytes.len - 1u64] == '/' {
@@ -33,7 +42,7 @@ pub fn shop_of(tenant: str, storefront: Option<str>, locale: str) -> Option<Shop
         paper: front.brand.paper.clone(),
         wash: front.brand.wash.clone(),
         line: front.brand.line.clone(),
-        contact: front.contact.clone(),
+        contact,
         timezone: front.timezone.clone(),
     })
 }

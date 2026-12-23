@@ -1105,12 +1105,31 @@ arm, in the same change:
 
 | Kind | Queued by | `subject_id` | Facts to read |
 |---|---|---|---|
-| `OrderPlaced`, `OrderPaid` | d8, d9 | the order | `OrderFacts` |
+| `OrderPlaced` | d8 | the order | `OrderFacts`, with what was paid by then |
+| `OrderPaid` | d9a | the order | `OrderFacts` |
 | `AnswerNeeded` | d8 | the order | labels of what is missing, never an answer |
-| `Shipped` | d9 | the shipment | its lines, carrier, tracking |
-| `Refunded` | d10 | the refund | amount, and whether it went to store credit |
-| `QuoteOffered` | d10 | the quote | total and expiry |
+| `Shipped` | d9b | the shipment | its lines, carrier, tracking, what is still to come |
+| `Refunded` | d9a, d9b | the refund | `RefundFacts` |
+| `QuoteOffered` | d10 | the quote | lines, sums and expiry |
 | `CreditIssued` | d3b | the `credit_entry` of kind `issue` | written; nothing queues it yet |
+
+**One moment, one mail.** An order that is paid as it is placed (card, wallet, store credit) gets
+one mail: d8 queues `OrderPlaced`, and it shows the paid row. It does not also queue `OrderPaid`.
+`OrderPaid` is only for money that comes later, after that mail went without it: an invoice, a
+bank transfer, an order staff confirmed first (d9a). When a provider confirms a checkout's payment
+a moment after the order exists, queue `OrderPlaced` with the confirmation, not before it.
+
+`OrderFacts` keeps paid and owed apart: `credit_used` is store credit, `paid` is money received by
+card, wallet, bank or hand, `due` is the ledger's `owed` (shown only above 0). `RefundFacts` lists
+the units `taken_off` (not shipped) or `returned` with their amounts, `delivery`, what is still
+`to_come`, and in `parts` where the money went: `Card`, `ByHand`, `StoreCredit` or `Invoice`
+(`to: account`, which is never worded as a refund). Units taken off with `money: false` have no
+parts; if that leaves no `refund` row, d9a picks the row that names them (the `order_event`) as
+`subject_id`, and the loader tells the two apart by the ID's prefix.
+
+An `Item.picture` is the line's picture, a path of the storefront or an `https` address; the mail
+shows it 64 px square. `Sums.tax_name` is the order's name for its tax when it has one, and
+`tax_included` false puts the tax above the total.
 
 Return `Loaded.Stale` when what the mail tells is no longer true (a cancelled order sends no
 "order placed"), and filter every read by the store. `page` is the storefront path of the page the

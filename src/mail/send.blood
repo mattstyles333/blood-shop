@@ -129,7 +129,13 @@ priv fn read_reply(fd: std.os.Fd, mut poll: std.sys.Poller, deadline: u64) -> (u
         wait(fd.borrow(), mut poll, std.sys.Interest.of(.Readable), deadline)?
         let n: u64 = try { std.sys.Net.recv_upto(fd, mut got, 4096u64)? } catch { _ => fail lost() }
         if n == 0u64 || got.len() > 16384u64 { fail lost() }
-        let text: str = std.bytes.to_str(got.view_of()) ?? ""
+        // Only the code and the ASCII feature names matter: an error text in another encoding
+        // must not hide them.
+        let bytes: [u8] = got.view_of()
+        let text: str = ""
+        for i in 0u64..bytes.len {
+            if bytes[i] < 128u8 { text.push_byte(bytes[i]) }
+        }
         if reply_code(text) is .Some(code) { return (code, text) }
     }
 }
@@ -157,9 +163,12 @@ priv fn resolve_v4(host: str) -> Option<std.sys.Ipv4Addr> needs { std.sys.Dns } 
 priv fn converse(fd: std.os.Fd, mut poll: std.sys.Poller, out: Outgoing, data: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Lost } {
     let (hello, _) = read_reply(fd, mut poll, deadline)?
     if hello != 220u64 { fail lost() }
-    let features: str = say_smtp(fd, mut poll, "EHLO bloodshop\r\n", 2u64, false, deadline)?
+    // Strict relays want a full name: that of the address the mail comes from.
+    let me: str = if ascii_only(out.from_address) { domain_of(out.from_address) } else { "localhost.localdomain" }
+    let features: str = say_smtp(fd, mut poll, "EHLO $me\r\n", 2u64, false, deadline)?
     let utf8: str = ""
-    if !ascii_only(out.to) || !ascii_only(out.from_address) {
+    let foreign_reply = out.reply_to is .Some(r) && !ascii_only(r)
+    if !ascii_only(out.to) || !ascii_only(out.from_address) || foreign_reply {
         if !features.contains("SMTPUTF8") { fail Lost { refused: true } }
         utf8 = " SMTPUTF8"
     }
@@ -259,7 +268,7 @@ priv fn webhook(t: Transport, out: Outgoing, timeout_ms: u64) -> Delivery needs 
                 .with_header("Bloodshop-Signature", signed)?
                 .with_text_body(body)
                 .with_timeout(http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms })
-                .with_max_response_bytes(65536u64)
+                .with_max_response_bytes(1048576u64)
             let status: u16 = http.Client.execute(request)?.status
             if status >= 200u16 && status < 300u16 { Delivery.Sent }
             else if status == 400u16 || status == 422u16 { Delivery.Refused }

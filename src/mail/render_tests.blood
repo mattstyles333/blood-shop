@@ -10,7 +10,8 @@ test "every kind renders in every language with a subject, the reason and no hol
             assert mail.text.contains("\n-- \n")
             assert mail.text.contains("Acme Supplies")
             assert mail.html.contains("<h1")
-            assert !mail.html.contains("<img")
+            // No tracking picture: only a line's own, at its fixed size.
+            assert mail.html.split("<img ").len() == mail.html.split("width=\"64\" height=\"64\" alt=\"\"").len()
             assert mail.html.len() < HTML_LIMIT
         }
     }
@@ -80,4 +81,54 @@ test "retries grow to six hours" {
     assert pause_minutes(1i64) == 1i64
     assert pause_minutes(9i64) == 240i64
     assert pause_minutes(40i64) == 360i64
+}
+
+test "every other form renders in every language with no hole left" {
+    for (name, facts) in sample_forms() {
+        for locale in ["en", "fr", "de"] {
+            let mail = render(sample_shop(), locale, facts.clone())
+            assert mail.subject.len() > 0u64
+            assert !mail.subject.contains("{")
+            assert !mail.text.contains("{")
+            assert !mail.text.contains("mail.")
+        }
+    }
+}
+
+test "a paid order shows what was paid and never an open amount" {
+    let order = sample_order()
+    for facts in [Facts.OrderPlaced { order: order.clone() }, Facts.OrderPaid { order: order.clone() }] {
+        let mail = render(sample_shop(), "en", facts.clone())
+        assert mail.text.contains("Paid")
+        assert mail.text.contains("Store credit")
+        assert !mail.text.contains("Still to pay")
+    }
+}
+
+test "a part payment shows both what was paid and what is still owed" {
+    let order = sample_order()
+    order.paid = .Some(2000)
+    order.due = .Some(4495)
+    let mail = render(sample_shop(), "en", Facts.OrderPaid { order })
+    assert mail.text.contains("Paid")
+    assert mail.text.contains("Still to pay")
+}
+
+test "money taken off an invoice is never called a refund" {
+    for (name, facts) in sample_forms() {
+        if name != "refunded.invoice" { continue }
+        let mail = render(sample_shop(), "en", facts.clone())
+        assert mail.text.contains("off your invoice")
+        assert !mail.subject.contains("efund")
+        assert !mail.text.contains("efund")
+    }
+}
+
+test "a parcel shows no prices and says what is still to come" {
+    for (name, facts) in sample_forms() {
+        if name != "shipped.part" { continue }
+        let mail = render(sample_shop(), "en", facts.clone())
+        assert mail.text.contains("Still to come")
+        assert !mail.text.contains("£")
+    }
 }

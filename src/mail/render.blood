@@ -8,6 +8,13 @@ namespace mail
 /// Gmail clips a message above 102 KB; the HTML stays under this by showing fewer lines.
 pub const HTML_LIMIT: u64 = 90000u64
 
+/// The picture cell of a line: a list shows one for every line or for none.
+priv enum Picture {
+    None
+    Empty
+    At(str)
+}
+
 priv enum Part {
     Title(str)
     Para(str)
@@ -15,10 +22,14 @@ priv enum Part {
     /// A button in HTML, the address on its own line in text.
     Action(str, str)
     Heading(str)
-    /// Lines of goods: name, what was chosen, quantity, amount.
-    Goods(str, str, str)
+    /// A line of goods: name, what was chosen, amount or empty, picture.
+    Goods(str, str, str, Picture)
     /// A label and an amount; the last flag makes it stand out.
     Sum(str, str, bool)
+    /// An address shown as a plain link.
+    Link(str, str)
+    /// Room between the lines and their sums.
+    Gap
     Quiet(str)
 }
 
@@ -111,8 +122,19 @@ priv fn button(mut parts: Vec<Part>, label: str, url: Option<str>) {
     if url is .Some(u) { parts.push(Part.Action(label.clone(), u.clone())) }
 }
 
-priv fn goods(mut parts: Vec<Part>, locale: str, currency: str, items: Vec<Item>, most: u64) {
+/// Where a picture is fetched from: an `https` address, or a path of the storefront.
+priv fn picture_address(shop: Shop, given: str) -> Option<str> {
+    if given.starts_with("/") { return address(shop, given) }
+    if !store.link_ok(given) || !given.starts_with("https://") { return .None }
+    .Some(given.clone())
+}
+
+priv fn goods(mut parts: Vec<Part>, shop: Shop, locale: str, currency: str, items: Vec<Item>, priced: bool, most: u64) {
     let shown: u64 = std.num.min(items.len(), most)
+    let pictured = false
+    for i in 0u64..shown {
+        if items[i].picture is .Some(p) && picture_address(shop, p) is .Some(_) { pictured = true }
+    }
     for i in 0u64..shown {
         let item = items[i].clone()
         let chosen: str = ""
@@ -123,11 +145,25 @@ priv fn goods(mut parts: Vec<Part>, locale: str, currency: str, items: Vec<Item>
         let label: str = say(locale, "quantity", [("n", "${item.quantity}")])
         if chosen.len() > 0u64 { label.push(" · ") }
         label.push(chosen)
-        parts.push(Part.Goods(clean(item.title, 200u64), label, engine.money_display(item.total, currency, locale)))
+        let picture: Picture = if !pictured { Picture.None } else {
+            match item.picture {
+                .Some(p) => match picture_address(shop, p) { .Some(u) => Picture.At(u.clone()), .None => Picture.Empty },
+                .None => Picture.Empty,
+            }
+        }
+        let amount: str = if priced { engine.money_display(item.total, currency, locale) } else { "" }
+        parts.push(Part.Goods(clean(item.title, 200u64), label, amount, picture))
     }
     if items.len() > shown {
         parts.push(Part.Para(say(locale, "more_lines", [("n", "${items.len() - shown}")])))
     }
+}
+
+/// A heading and its lines, when there are any.
+priv fn listed(mut parts: Vec<Part>, shop: Shop, locale: str, key: str, currency: str, items: Vec<Item>, priced: bool, most: u64) {
+    if items.len() == 0u64 { return }
+    parts.push(Part.Heading(say(locale, key, [])))
+    goods(mut parts, shop, locale, currency, items, priced, most)
 }
 
 priv fn sum(mut parts: Vec<Part>, locale: str, key: str, amount: Option<i64>, currency: str, strong: bool) {
@@ -136,13 +172,26 @@ priv fn sum(mut parts: Vec<Part>, locale: str, key: str, amount: Option<i64>, cu
     }
 }
 
+priv fn sum_parts(mut parts: Vec<Part>, locale: str, currency: str, sums: Sums) {
+    parts.push(Part.Gap)
+    sum(mut parts, locale, "subtotal", sums.subtotal, currency, false)
+    if sums.discount is .Some(d) && d > 0 { sum(mut parts, locale, "discount", .Some(0 - d), currency, false) }
+    sum(mut parts, locale, "delivery", sums.delivery, currency, false)
+    let tax_name: str = match sums.tax_name { .Some(n) => clean(n, 60u64), .None => say(locale, "tax_name", []) }
+    if !sums.tax_included && sums.tax is .Some(t) {
+        parts.push(Part.Sum(tax_name.clone(), engine.money_display(t, currency, locale), false))
+    }
+    sum(mut parts, locale, "total", .Some(sums.total), currency, true)
+    if sums.tax_included && sums.tax is .Some(t) && t > 0 {
+        parts.push(Part.Sum(say(locale, "tax_included", [("tax", tax_name)]), engine.money_display(t, currency, locale), false))
+    }
+}
+
 priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderFacts, most: u64) {
-    goods(mut parts, locale, order.currency, order.items, most)
-    sum(mut parts, locale, "subtotal", order.subtotal, order.currency, false)
-    if order.discount is .Some(d) && d > 0 { sum(mut parts, locale, "discount", .Some(0 - d), order.currency, false) }
-    sum(mut parts, locale, "delivery", order.delivery, order.currency, false)
-    sum(mut parts, locale, "total", .Some(order.total), order.currency, true)
-    sum(mut parts, locale, "tax", order.tax, order.currency, false)
+    goods(mut parts, shop, locale, order.currency, order.items, true, most)
+    sum_parts(mut parts, locale, order.currency, order.sums)
+    if order.credit_used is .Some(c) && c > 0 { sum(mut parts, locale, "credit_used", .Some(0 - c), order.currency, false) }
+    if order.paid is .Some(p) && p > 0 { sum(mut parts, locale, "paid", .Some(p), order.currency, false) }
     if order.due is .Some(d) && d > 0 { sum(mut parts, locale, "due", .Some(d), order.currency, true) }
     if order.ship_to.len() > 0u64 {
         parts.push(Part.Heading(say(locale, "ship_to", [])))
@@ -151,6 +200,60 @@ priv fn order_parts(mut parts: Vec<Part>, shop: Shop, locale: str, order: OrderF
         }
     }
     button(mut parts, say(locale, "order_button", []), address(shop, order.page))
+}
+
+priv fn refund_key(to: RefundTo) -> str {
+    match to {
+        RefundTo.Card => "to.card",
+        RefundTo.ByHand => "to.by_hand",
+        RefundTo.StoreCredit => "to.store_credit",
+        RefundTo.Invoice => "to.invoice",
+    }
+}
+
+/// The subject, parts and reason of money going back. Money only taken off an invoice is never
+/// called a refund.
+priv fn refund_content(shop: Shop, locale: str, r: RefundFacts, most: u64) -> (str, Vec<Part>, str) {
+    let total: i64 = 0
+    let only_invoice = r.parts.len() > 0u64
+    for (to, amount) in r.parts {
+        total += amount
+        if to != RefundTo.Invoice { only_invoice = false }
+    }
+    // What came off an invoice was never paid, so it is not counted as refunded.
+    let refunded: i64 = total
+    for (to, amount) in r.parts {
+        if to == RefundTo.Invoice && !only_invoice { refunded -= amount }
+    }
+    let name: str = clean(shop.name, 100u64)
+    let values: Vec<(str, str)> = [("shop", name), ("number", clean(r.number, 40u64)), ("amount", engine.money_display(refunded, r.currency, locale))]
+    let kind: str = if r.parts.len() == 0u64 { "changed" } else if only_invoice { "invoice" } else { "refunded" }
+    let intro: str = if r.parts.len() == 0u64 { "changed.intro" }
+        else if only_invoice { "invoice.intro" }
+        else if r.parts.len() > 1u64 { "refunded.split" }
+        else {
+            match r.parts[0u64].0 {
+                RefundTo.StoreCredit => "refunded.as_credit",
+                RefundTo.ByHand => "refunded.by_hand",
+                _ => "refunded.intro",
+            }
+        }
+    let parts: Vec<Part> = []
+    parts.push(Part.Title(say(locale, "$kind.title", [])))
+    parts.push(Part.Para(say(locale, intro, values)))
+    listed(mut parts, shop, locale, "taken_off", r.currency, r.taken_off, true, most)
+    listed(mut parts, shop, locale, "returned", r.currency, r.returned, true, most)
+    if r.parts.len() > 0u64 {
+        parts.push(Part.Gap)
+        sum(mut parts, locale, "delivery", r.delivery, r.currency, false)
+        for (to, amount) in r.parts {
+            sum(mut parts, locale, refund_key(to), .Some(amount), r.currency, r.parts.len() == 1u64)
+        }
+        if r.parts.len() > 1u64 { sum(mut parts, locale, "to.sum", .Some(total), r.currency, true) }
+    }
+    listed(mut parts, shop, locale, "to_come", r.currency, r.to_come, false, most)
+    button(mut parts, say(locale, "order_button", []), address(shop, r.page))
+    (say(locale, "$kind.subject", values), parts, say(locale, "order.why", values))
 }
 
 priv fn day(locale: str, at: str) -> str { cart.words.date(cart.words.Lang.of(locale), at, .None) }
@@ -224,7 +327,8 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
         Facts.OrderPaid { order } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(order.number, 40u64))]
             parts.push(Part.Title(say(locale, "order_paid.title", [])))
-            parts.push(Part.Para(say(locale, "order_paid.intro", values)))
+            let part_paid = order.due is .Some(d) && d > 0
+            parts.push(Part.Para(say(locale, if part_paid { "order_paid.part" } else { "order_paid.intro" }, values)))
             order_parts(mut parts, shop, locale, order, most)
             (say(locale, "order_paid.subject", values), parts, say(locale, "order.why", values))
         },
@@ -240,34 +344,61 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             button(mut parts, say(locale, "order_button", []), address(shop, page))
             (say(locale, "answer_needed.subject", values), parts, say(locale, "order.why", values))
         },
-        Facts.Shipped { number, page, currency, items, carrier, tracking_number, tracking_url } => {
+        Facts.Shipped { number, page, items, to_come, carrier, tracking_number, tracking_url } => {
             let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
             parts.push(Part.Title(say(locale, "shipped.title", [])))
             parts.push(Part.Para(say(locale, "shipped.intro", values)))
-            goods(mut parts, locale, currency, items, most)
+            goods(mut parts, shop, locale, "", items, false, most)
+            parts.push(Part.Gap)
             if carrier is .Some(c) { parts.push(Part.Sum(say(locale, "shipped.carrier", []), clean(c, 100u64), false)) }
             if tracking_number is .Some(n) { parts.push(Part.Sum(say(locale, "shipped.tracking", []), clean(n, 100u64), false)) }
-            if tracking_url is .Some(u) && store.link_ok(u) && u.starts_with("https://") {
+            // One button: the parcel when it can be tracked, else the order.
+            let tracked = tracking_url is .Some(u) && store.link_ok(u) && u.starts_with("https://")
+            if tracked && tracking_url is .Some(u) {
                 parts.push(Part.Action(say(locale, "shipped.button", []), u.clone()))
+                if address(shop, page) is .Some(o) { parts.push(Part.Link(say(locale, "order_link", []), o.clone())) }
+            } else {
+                button(mut parts, say(locale, "order_button", []), address(shop, page))
             }
-            button(mut parts, say(locale, "order_button", []), address(shop, page))
+            listed(mut parts, shop, locale, "to_come", "", to_come, false, most)
             (say(locale, "shipped.subject", values), parts, say(locale, "order.why", values))
         },
-        Facts.Refunded { number, page, currency, amount, as_credit } => {
-            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64)), ("amount", engine.money_display(amount, currency, locale))]
-            parts.push(Part.Title(say(locale, "refunded.title", [])))
-            parts.push(Part.Para(say(locale, if as_credit { "refunded.credit" } else { "refunded.intro" }, values)))
-            button(mut parts, say(locale, "order_button", []), address(shop, page))
-            (say(locale, "refunded.subject", values), parts, say(locale, "order.why", values))
-        },
-        Facts.QuoteOffered { number, page, currency, total, expires_at } => {
-            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64)), ("amount", engine.money_display(total, currency, locale))]
+        Facts.Refunded { refund } => refund_content(shop, locale, refund, most),
+        Facts.QuoteOffered { number, page, currency, items, sums, expires_at } => {
+            let values: Vec<(str, str)> = [("shop", name.clone()), ("number", clean(number, 40u64))]
             parts.push(Part.Title(say(locale, "quote_offered.title", [])))
             parts.push(Part.Para(say(locale, "quote_offered.intro", values)))
+            goods(mut parts, shop, locale, currency, items, true, most)
+            sum_parts(mut parts, locale, currency, sums)
             if expires_at is .Some(at) { parts.push(Part.Para(say(locale, "quote_offered.until", [("date", day(locale, at))]))) }
             button(mut parts, say(locale, "quote_button", []), address(shop, page))
             (say(locale, "quote_offered.subject", values), parts, say(locale, "quote_offered.why", at_shop))
         },
+    }
+}
+
+/// `html`, already escaped, with each number of `keep` held on one line.
+priv fn unbroken(html: str, keep: str) -> str {
+    if keep.len() == 0u64 { return html.clone() }
+    let pieces = html.split(keep)
+    let out: str = pieces[0u64].clone()
+    for i in 1u64..pieces.len() {
+        out.push("<span style=\"white-space:nowrap\">$keep</span>")
+        out.push(pieces[i])
+    }
+    out
+}
+
+/// The order or quote number of the facts, empty when they have none.
+priv fn number_of(facts: Facts) -> str {
+    match facts {
+        Facts.OrderPlaced { order } => order.number.clone(),
+        Facts.OrderPaid { order } => order.number.clone(),
+        Facts.AnswerNeeded { number, .. } => number.clone(),
+        Facts.Shipped { number, .. } => number.clone(),
+        Facts.Refunded { refund } => refund.number.clone(),
+        Facts.QuoteOffered { number, .. } => number.clone(),
+        _ => "",
     }
 }
 
@@ -276,7 +407,7 @@ pub fn render(shop: Shop, locale: str, facts: Facts) -> Mail {
     let most: u64 = 100u64
     loop {
         let (subject, parts, why) = content(shop, locale, facts.clone(), most)
-        let html: str = html_of(shop, locale, subject, parts, why)
+        let html: str = html_of(shop, locale, subject, parts, why, escaped(clean(number_of(facts), 40u64)))
         if html.len() <= HTML_LIMIT || most == 0u64 {
             return Mail { subject: clean(subject, 250u64), text: text_of(shop, locale, parts, why), html }
         }
@@ -306,7 +437,12 @@ priv fn text_of(shop: Shop, locale: str, parts: Vec<Part>, why: str) -> str {
             Part.Code(c) => out.push("\n    $c\n"),
             Part.Action(label, url) => out.push("\n$label$colon\n$url\n"),
             Part.Heading(t) => out.push("\n$t$colon\n"),
-            Part.Goods(title, chosen, amount) => out.push("\n$title\n  $chosen\n  $amount\n"),
+            Part.Goods(title, chosen, amount, _) => {
+                out.push("\n$title\n  $chosen\n")
+                if amount.len() > 0u64 { out.push("  $amount\n") }
+            },
+            Part.Link(label, url) => out.push("\n$label$colon\n$url\n"),
+            Part.Gap => out.push("\n"),
             Part.Sum(label, value, _) => out.push("$label$colon $value\n"),
             Part.Quiet(t) => out.push("$t\n"),
         }
@@ -372,7 +508,7 @@ priv fn row(mut out: str, style: str, inner: str) {
     out.push("<tr><td class=\"pad\" style=\"padding:0 32px;$style\">$inner</td></tr>")
 }
 
-priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: str) -> str {
+priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: str, number: str) -> str {
     let k = look_of(shop)
     let lang: str = escaped(clean(locale, 35u64))
     let title: str = escaped(subject)
@@ -402,11 +538,11 @@ priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: st
     for part in parts {
         match part {
             Part.Title(t) => {
-                let t: str = escaped(t)
+                let t: str = unbroken(escaped(t), number)
                 row(mut out, "padding-top:20px", "<h1 class=\"ink\" style=\"margin:0;font-size:24px;line-height:1.3;color:$ink\">$t</h1>")
             },
             Part.Para(t) => {
-                let t: str = escaped(t)
+                let t: str = unbroken(escaped(t), number)
                 row(mut out, "padding-top:14px", "<p class=\"ink\" style=\"margin:0;font-size:16px;line-height:1.5;color:$ink\">$t</p>")
             },
             Part.Code(c) => {
@@ -422,12 +558,27 @@ priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: st
                 let t: str = escaped(t)
                 row(mut out, "padding-top:20px", "<h2 class=\"ink\" style=\"margin:0;font-size:17px;color:$ink\">$t</h2>")
             },
-            Part.Goods(goods_title, chosen, amount) => {
+            Part.Goods(goods_title, chosen, amount, picture) => {
                 let t: str = escaped(goods_title)
                 let c: str = escaped(chosen)
                 let a: str = escaped(amount)
-                row(mut out, "padding-top:14px", "<div class=\"rule ink\" style=\"border-top:1px solid $line;padding-top:12px;font-size:16px;line-height:1.4;color:$ink\"><strong>$t</strong><br><span class=\"muted\" style=\"font-size:14px;color:$muted\">$c</span><br>$a</div>")
+                let cells: str = match picture {
+                    Picture.None => "",
+                    Picture.Empty => "<td width=\"76\" valign=\"top\" style=\"width:76px\"></td>",
+                    Picture.At(u) => {
+                        let src: str = escaped(u)
+                        "<td width=\"76\" valign=\"top\" style=\"width:76px\"><img src=\"$src\" width=\"64\" height=\"64\" alt=\"\" style=\"display:block;width:64px;height:64px;border:0\"></td>"
+                    },
+                }
+                let price: str = if a.len() > 0u64 { "<td class=\"ink\" align=\"right\" valign=\"top\" style=\"font-size:16px;line-height:1.4;color:$ink;padding-left:12px;white-space:nowrap\">$a</td>" } else { "" }
+                row(mut out, "padding-top:14px", "<table role=\"presentation\" class=\"rule\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"border-top:1px solid $line\"><tr><td style=\"padding-top:12px\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>$cells<td class=\"ink\" valign=\"top\" style=\"font-size:16px;line-height:1.4;color:$ink\"><strong>$t</strong><br><span class=\"muted\" style=\"font-size:14px;color:$muted\">$c</span></td>$price</tr></table></td></tr></table>")
             },
+            Part.Link(label, url) => {
+                let label: str = escaped(label)
+                let url: str = escaped(url)
+                row(mut out, "padding-top:14px", "<p class=\"ink\" style=\"margin:0;font-size:16px\"><a class=\"ink\" href=\"$url\" style=\"color:$ink;text-decoration:underline\">$label</a></p>")
+            },
+            Part.Gap => row(mut out, "padding-top:14px", ""),
             Part.Sum(label, value, strong) => {
                 let label: str = escaped(label)
                 let value: str = escaped(value)
@@ -453,7 +604,7 @@ priv fn html_of(shop: Shop, locale: str, subject: str, parts: Vec<Part>, why: st
         }
         foot.push("<br><br>")
     }
-    let because: str = escaped(why)
+    let because: str = unbroken(escaped(why), number)
     foot.push(because)
     row(mut out, "padding-bottom:24px", "<div class=\"rule muted\" style=\"border-top:1px solid $line;padding-top:14px;font-size:13px;line-height:1.5;color:$muted\">$foot</div>")
     out.push("</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>\n")

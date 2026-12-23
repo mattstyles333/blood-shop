@@ -291,6 +291,10 @@ when its turn comes (a withdrawn invite) is `skipped`.
 `bloodshop mails <folder>` writes an example of every mail in every language, to look at.
 `POST /v1/admin/mail_previews` renders one for your own data without sending it.
 
+Opening hours are your own words. A mail in the store's language shows them as written; a mail in
+another language shows their translation, and leaves them out when there is none. Translate them
+like other texts: `resource` `storefront`, the storefront's code as `key`, field `contact.hours`.
+
 ## What you still do yourself
 
 - Copy backups and the secrets off the machine.
