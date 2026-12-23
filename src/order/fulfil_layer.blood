@@ -5,10 +5,15 @@ namespace order
 pub fn mount_fulfil(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     kit.serve<FulfilApi.Routes>(mut w, { () -> http.ApiContract => FulfilApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilApi.docs() }, []) { mut at => fulfil_answer(mut at) }
     kit.serve<FulfilAdminApi.Routes>(mut w, { () -> http.ApiContract => FulfilAdminApi.contract() }, { () -> Vec<kit.OpDoc> => FulfilAdminApi.docs() }, []) { mut at => fulfil_staff(mut at) }
+    kit.serve<ReturnsApi.Routes>(mut w, { () -> http.ApiContract => ReturnsApi.contract() }, { () -> Vec<kit.OpDoc> => ReturnsApi.docs() }, []) { mut at => fulfil_returns(mut at) }
 }
 
 priv fn fulfil_answer(mut at: http.At<FulfilApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { FulfilApi.Live } { FulfilApi.handle(mut at) }
+}
+
+priv fn fulfil_returns(mut at: http.At<ReturnsApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { ReturnsApi.Live } { ReturnsApi.handle(mut at) }
 }
 
 /// The order, locked, once the holder of its token, its customer or a company member asks.
@@ -37,6 +42,24 @@ priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sq
 }
 
 pub layer FulfilApi.Live: FulfilApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn orders_request_return(id: str, input: ReturnInput) -> cart.types.Order fails { http.Answered } {
+        let store = kit.need_store()?
+        let order = own_order(id)?
+        if kit.replay() is .None {
+            if order.status != "confirmed" && order.status != "completed" { fail kit.refuse("conflict", "Nothing of this order can be returned.") }
+            let wanted: Vec<(str, i64)> = []
+            for l in input.lines { wanted.push((l.line_id.clone(), l.quantity)) }
+            try {
+                ask_return(store, id, wanted, input.reason.clone())?
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        }
+        kit.Ctx.made(id)
+        read_order(id)?
+    }
+
     fn orders_answer(id: str, input: OrderAnswerInput) -> cart.types.Order fails { http.Answered } {
         let store = kit.need_store()?
         let order = own_order(id)?
@@ -155,5 +178,54 @@ pub layer FulfilAdminApi.Live: FulfilAdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx
             }
         }
         staff_done(store, id, changed)?
+    }
+}
+
+/// Locks the order of a return and runs one step on it.
+priv fn return_step(id: str, from: str, to: str, restock: Vec<str>, note: Option<str>) -> cart.types.Order needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    kit.need_scope("write")?
+    try {
+        let order = order_of_return(store, id)?
+        let changed = kit.replay() is .None
+        if changed {
+            let _ = lock_order_row(store, order)?
+            if to == "received" { receive_return(store, order, id, restock, note)? } else { move_return(store, order, id, from, to, note)? }
+        }
+        staff_done(store, order, changed)?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+pub layer ReturnsApi.Live: ReturnsApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn returns_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<ReturnSummary> fails { http.Answered } {
+        let store = kit.need_store()?
+        kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        try {
+            let rows = return_page(store, status ?? "", after, (size + 1u64).to_i64())?
+            kit.page(move rows, size, |r: ReturnSummary| r.id.clone())
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn returns_approve(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "requested", "approved", [], input.note.clone())?
+    }
+
+    fn returns_reject(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "requested", "rejected", [], input.note.clone())?
+    }
+
+    fn returns_receive(id: str, input: ReturnReceiveInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "approved", "received", input.restock.clone(), input.note.clone())?
+    }
+
+    fn returns_close(id: str, input: ReturnNoteInput) -> cart.types.Order fails { http.Answered } {
+        return_step(id, "approved,received", "closed", [], input.note.clone())?
     }
 }

@@ -5532,6 +5532,13 @@ export interface LineUnits {
   quantity: number;
 }
 
+/** What the shopper sends back. */
+export interface ReturnInput {
+  lines: LineUnits[];
+  /** @example "Does not fit." */
+  reason: string;
+}
+
 /** One parcel. */
 export interface ShipInput {
   /** What is in it; left out, everything still to send. */
@@ -5586,6 +5593,41 @@ export interface NeedAnswerInput {
 export interface NeedWaiveInput {
   /** @example "oln_01" */
   line: string;
+}
+
+/** One return as staff list it. */
+export interface ReturnSummary {
+  id: string;
+  order_id: string;
+  order_number: string | null;
+  /** `requested`, `approved`, `received`, `closed` or `rejected`. */
+  status: string;
+  reason: string;
+  note: string | null;
+  /** UTC. */
+  created_at: string;
+}
+
+export interface ReturnSummaryList {
+  data: ReturnSummary[];
+  page: PageInfo;
+}
+
+/** A note for staff. */
+export interface ReturnNoteInput {
+  /** @example "Agreed by phone." */
+  note?: string | null;
+}
+
+/** What came back. */
+export interface ReturnReceiveInput {
+  /**
+   * The line IDs to put back in stock.
+   * @example ["oln_01"]
+   */
+  restock?: string[];
+  /** @example "Box opened." */
+  note?: string | null;
 }
 
 /** One message of the outbox. */
