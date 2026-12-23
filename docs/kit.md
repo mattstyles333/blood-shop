@@ -1087,12 +1087,15 @@ checkout or by `confirm`, so there are two checks:
 
 | Operation | Check | Then, in the same transaction |
 |---|---|---|
-| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
-| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
-| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
 
 The database refuses `confirmed` without a number (`orders_number_needed_check`), so the number comes
 before it or in the same statement.
+
+After the writes of each of the three, `payment_status` then comes from the ledger's one function (`after_ledger`, data-model.md): never set it by hand
+(`on_account`, or `paid` at a total of 0).
 
 `orders.pay` with `invoice`, in this order (contract section 12):
 
@@ -1100,7 +1103,7 @@ before it or in the same statement.
    `check_terms_to_pay`: a refusal then closes nothing.
 2. Close a live payment (section 7, second attempt).
 3. In the next transaction, check the order as section 7 says and run `check_terms_to_pay` again.
-4. In one statement give the number and set `status`, `payment_status` and `terms_due_at`.
+4. In one statement give the number and set `status` and `terms_due_at`.
 5. The rest of `place_order()`: `placed_at`, `order.placed`.
 
 An order left `pending_payment` would be cancelled by expiry although the buyer was told it is on
@@ -1126,7 +1129,7 @@ themselves, so a viewer or somebody with only a link cannot order on account in 
 - `lock_company` outside a transaction, or a lock kept past it, is refused by the checks (500), so
   it cannot pass a limit unnoticed.
 - `company.company_exposure(locked)` is what the company owes on account. It counts orders with
-  `terms_due_at` or `payment_status = 'on_account'`, so **set one of them when an order goes on
+  `terms_due_at` or `payment_status = 'on_account'`, so **set `terms_due_at` when an order goes on
   account and never clear `terms_due_at`**.
 - Paying now needs no check: `order_limit` and the credit limit cover orders on account only. That a
   member with an `order_limit` orders in the company's currency only (contract section 12) is the

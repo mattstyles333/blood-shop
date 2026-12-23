@@ -70,15 +70,24 @@ pub fn payment_status_of(s: Standing) -> str {
     if s.cancelled { "unpaid" } else { "paid" }
 }
 
-/// What a refund of `amount` notes as less to pay, or none when it is refused. `purpose` is the
-/// request's `for`; `excess` what the shop owes and has not sent; `charge_left` the charges less
-/// the notes, 0 in a currency that is not the order's. `goods` is all note, `payment` none, and
-/// without either the excess goes first.
+/// What a refund of an amount is, `goods` or `payment`, never both, or none when it is refused.
+/// `asked` is the request's `for`; `due` the need `refund_due` in the order's currency. Without
+/// `for` it sends what is due, at most that, and is goods when nothing is. Another currency has no
+/// charge: all of it is money owed back.
+pub fn refund_purpose(asked: str, amount: i64, due: i64, order_currency: bool) -> Option<str> {
+    if asked != "" { return .Some(asked.clone()) }
+    if !order_currency { return .Some("payment") }
+    if due <= 0 { return .Some("goods") }
+    if amount <= due { .Some("payment") } else { .None }
+}
+
+/// What a refund of `amount` notes as less to pay, all of it (`goods`) or nothing (`payment`), or
+/// none when it is refused. `excess` is what the shop owes and has not sent; `charge_left` the
+/// charges less the notes, 0 in a currency that is not the order's.
 pub fn refund_note(purpose: str, amount: i64, excess: i64, charge_left: i64, on_terms: bool) -> Option<i64> {
     if amount <= 0 { return .None }
     if purpose == "payment" {
         return if on_terms || amount <= excess { .Some(0) } else { .None }
     }
-    let note: i64 = if purpose == "goods" { amount } else { amount - std.num.min(amount, excess) }
-    if note > std.num.max(charge_left, 0) { .None } else { .Some(note) }
+    if amount > std.num.max(charge_left, 0) { .None } else { .Some(amount) }
 }

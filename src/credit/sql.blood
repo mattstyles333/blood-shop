@@ -160,7 +160,7 @@ pub fn spend(held: LockedAccount, who: kit.SignedIn, order: str, amount: i64) ->
 pub fn retake(held: LockedAccount, order: str) -> Option<str> needs { sql.Db } fails { sql.Error, http.Answered } {
     if held.order != order { fail refuse("internal", "Lock the order first: credit.lock_order.") }
     let balance = balance_of(held)?
-    let o = spendable(held, order)?
+    let o = spendable(held, order, true)?
     if o.status != "confirmed" { fail refuse("conflict", "Revive the order first.") }
     // A refund still pending is money that is already leaving.
     let leaving = sql"select coalesce(sum(r.amount), 0)::bigint from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
@@ -176,15 +176,16 @@ pub fn retake(held: LockedAccount, order: str) -> Option<str> needs { sql.Db } f
     .Some(take(held, order, amount)?)
 }
 
-/// The order, when credit of this account may pay it now.
-priv fn spendable(held: LockedAccount, order: str) -> OrderRow needs { sql.Db } fails { sql.Error, http.Answered } {
+/// The order, when credit of this account may pay it now. A revival asks about money, not about the
+/// hold: it takes credit also on an order held as `late_payment`.
+priv fn spendable(held: LockedAccount, order: str, revival: bool = false) -> OrderRow needs { sql.Db } fails { sql.Error, http.Answered } {
     if held.order.len() > 0u64 && held.order != order { fail refuse("conflict", "The lock is another order's.") }
     let found = read_order(held.store, order)?
     let .Some(o) = found else { fail refuse("not_found", "This store has no such order.") }
     if o.company_id != .None { fail refuse("not_offered", "A company's order takes no store credit.") }
     if (o.customer_id ?? "") != held.customer { fail refuse("conflict", "This order is another customer's.") }
     if o.currency != held.currency { fail refuse("conflict", "Credit is never used in another currency.") }
-    if o.hold != .None { fail refuse("conflict", "A held order takes no payment.") }
+    if o.hold != .None && !(revival && (o.hold ?? "") == "late_payment") { fail refuse("conflict", "A held order takes no payment.") }
     let live = sql"select count(*) from payment where store_id = ${held.store} and order_id = $order
         and status in ('created', 'requires_action', 'authorised')".scalar<i64>()?
     if live != 0 { fail refuse("conflict", "Close the order's live payment first.") }

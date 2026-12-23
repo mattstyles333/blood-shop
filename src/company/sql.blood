@@ -15,20 +15,10 @@ priv struct MembershipRow {
     tax_exempt: bool,
 }
 
-/// What the company owes on its orders on account: charges less credit notes and payments, plus
-/// refunds (the ledger's `owed`), plus the refunds still pending, in the company's currency.
-/// Negative when the shop owes it and has not sent it.
+/// What the company owes on its orders on account, pending refunds included: `company_owed`
+/// (`0030`), the one sum. Negative when the shop owes it.
 priv fn exposure_of(store: str, company: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"with theirs as (
-            select o.store_id, o.id, o.currency from orders o
-            join company co on co.store_id = o.store_id and co.id = o.company_id and co.currency = o.currency
-            where o.store_id = $store and o.company_id = $company
-                and (o.terms_due_at is not null or o.payment_status = 'on_account'))
-        select (coalesce((select sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end)
-                from theirs o join money_entry m on m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency), 0)
-            + coalesce((select sum(r.amount) from theirs o
-                join refund r on r.store_id = o.store_id and r.order_id = o.id and r.status = 'pending'
-                join payment p on p.store_id = r.store_id and p.id = r.payment_id and p.captured_currency = o.currency), 0))::bigint".scalar<i64>()?
+    sql"select coalesce(company_owed($store, $company), 0)".scalar<i64>()?
 }
 
 priv fn view_of(store: str, row: MembershipRow) -> Company needs { kit.Ctx, sql.Db } fails { sql.Error } {
