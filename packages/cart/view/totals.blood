@@ -28,11 +28,16 @@ pub enum Settle {
     Stated
 }
 
+/// What the total is called: whether all of it is known is said here alone.
+priv fn total_key(s: Sums) -> cart.words.Key {
+    if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
+}
+
 /// The sum that matters now: its label and its words. Only `Due` reads as money to pay.
 pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
     let credit_used: bool = s.credit is .Some(_)
     if s.settle == .Due {
-        let key: cart.words.Key = if credit_used { .Due } else if s.partial { .TotalKnown } else if s.totals.shipping is .None { .TotalSofar } else { .Total }
+        let key: cart.words.Key = if credit_used { .Due } else { total_key(s) }
         let amount: Option<cart.types.Money> = if credit_used { s.totals.due.clone() } else { s.totals.total.clone() }
         return (cart.words.word(lang, key), written(lang, amount, s.why))
     }
@@ -51,7 +56,7 @@ pub fn sum(lang: cart.words.Lang, s: Sums) -> (str, str) {
 pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
     let parts: Vec<str> = []
     if s.tax_included {
-        if s.totals.tax is .Some(t) {
+        if s.totals.tax is .Some(t) && t.amount != 0i64 {
             let key: cart.words.Key = if s.tax_estimated { .TaxEst } else { .TaxIncl }
             parts.push(cart.words.filled(lang, key, [("x", t.display.clone())]))
         }
@@ -60,6 +65,11 @@ pub fn tax_hint(lang: cart.words.Lang, s: Sums) -> str {
     if s.partial { parts.push(cart.words.word(lang, .TotalPartial)) }
     if s.duties_unpaid { parts.push(cart.words.word(lang, .Duties)) }
     std.text.join(parts, " ")
+}
+
+/// No tax at all, on a sum that is whole.
+priv fn untaxed(s: Sums) -> bool {
+    match s.totals.tax { .Some(t) => !s.partial && t.amount == 0i64, .None => false }
 }
 
 priv fn row(class: str, term: str, hook: str, value: str) -> cart.html.Html {
@@ -124,7 +134,9 @@ priv fn discount_rows(lang: cart.words.Lang, s: Sums) -> Vec<cart.html.Html> {
 pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
     let rows: Vec<cart.html.Html> = []
     let subtotal: cart.words.Key = if s.tax_included { .Subtotal } else { .SubtotalEx }
-    rows.push(row("", cart.words.word(lang, subtotal), "subtotal", written(lang, s.totals.subtotal, s.why)))
+    // A sum that leaves lines out and comes to nothing has no price in it at all.
+    let goods: Option<cart.types.Money> = match s.totals.subtotal { .Some(m) => if s.partial && m.amount == 0i64 { .None } else { .Some(m.clone()) }, .None => .None }
+    rows.push(row("", cart.words.word(lang, subtotal), "subtotal", written(lang, goods, s.why)))
     for part in discount_rows(lang, s) { rows.push(part.clone()) }
     let delivery: cart.words.Key = if s.tax_included { .Delivery } else { .DeliveryEx }
     let carriage: str = match s.totals.shipping {
@@ -138,7 +150,7 @@ pub fn totals(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
         },
     }
     rows.push(delivery_row(cart.words.word(lang, delivery), carriage, s.totals.shipping is .Some(_)))
-    if !s.tax_included {
+    if !s.tax_included && !untaxed(s) {
         rows.push(row("", cart.words.word(lang, .Tax), "tax", written(lang, s.totals.tax, s.why)))
     }
     if s.credit is .Some(used) && s.settle != .Stated {
@@ -164,12 +176,12 @@ pub fn recap(lang: cart.words.Lang, s: Sums) -> cart.html.Html {
 
 /// The total at the top of a phone's page, which leads to the summary.
 pub fn peek(lang: cart.words.Lang, s: Sums, items: i64, target: str) -> cart.html.Html {
-    let (_, due) = sum(lang, s)
-    let value: str = if s.settle == .Due { due } else { written(lang, s.totals.total.clone(), s.why) }
-    cart.html.el("a", [cart.html.attr("class", "peek"), cart.html.attr("href", "#$target")], [
-        cart.html.el("span", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, items, .PeekOne, .Peek), [("n", "$items")]))]),
-        cart.html.el("b", [cart.html.attr("data-amount", "peek")], [cart.html.text(value)]),
-    ])
+    let (label, value) = sum(lang, s)
+    let said: Vec<cart.html.Html> = []
+    if s.partial { said.push(cart.html.el("small", [], [cart.html.text(cart.words.word(lang, .TotalPartial))])) }
+    said.push(cart.html.el("span", [], [cart.html.text(cart.words.filled(lang, cart.words.plural(lang, items, .PeekOne, .Peek), [("t", label), ("n", "$items")]))]))
+    said.push(cart.html.el("b", [cart.html.attr("data-amount", "peek")], [cart.html.text(value)]))
+    cart.html.el("a", [cart.html.attr("class", "peek"), cart.html.attr("href", "#$target")], said)
 }
 
 /// Every state of the sums, named.
