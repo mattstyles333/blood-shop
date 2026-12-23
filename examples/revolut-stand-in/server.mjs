@@ -2,6 +2,7 @@
 // without an account. Orders are kept in memory and every name, key and number is invented.
 //   node server.mjs [port]
 // Control: POST /_/pay/<order id> {"outcome":"paid"|"declined","reason":…,"method":"card"|…},
+//          POST /_/dispute/<order id> {"state":…,"id":<to change one>},
 //          POST /_/fault {"create":"lost"}, GET /_/state.
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
@@ -9,6 +10,7 @@ import { randomUUID } from "node:crypto";
 const port = Number(process.argv[2] ?? 8282);
 const orders = new Map();
 const refundKeys = new Map();
+const disputes = new Map();
 const fault = {};
 const log = [];
 
@@ -19,6 +21,12 @@ function control(path, body) {
   if (path[1] === "fault") return [200, Object.assign(fault, body)];
   const order = orders.get(path[2]);
   if (!order) return [404, problem("not_found")];
+  if (path[1] === "dispute") {
+    const id = body.id ?? randomUUID();
+    const payment = { order_id: order.id, amount: order.amount, currency: order.currency };
+    disputes.set(id, { id, state: body.state ?? "needs_response", amount: order.amount, currency: order.currency, payment });
+    return [200, disputes.get(id)];
+  }
   const paid = body.outcome === "paid";
   order.payments.push({
     id: randomUUID(),
@@ -75,6 +83,10 @@ function answer(method, url, headers, body) {
   log.push(`${method} ${url.pathname}${url.search}${method === "POST" ? ` ${JSON.stringify(body)}` : ""}`);
   if (url.pathname === "/api/apple-pay/domains/register" && method === "POST") {
     return body.domain ? [204] : [400, problem("validation")];
+  }
+  if (path[0] === "api" && path[1] === "disputes" && method === "GET") {
+    const found = disputes.get(path[2]);
+    return found ? [200, found] : [404, problem("not_found")];
   }
   if (path[0] !== "api" || path[1] !== "orders") return [404, problem("not_found")];
   if (path.length === 2) {
