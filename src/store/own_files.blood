@@ -1,0 +1,64 @@
+/// The files the shop uploaded, at `/media/...` on the server's own address (`PUBLIC_URL`).
+/// Settings keep the path, so that it survives a change of address; what a page or a mail reads
+/// has the address in front.
+namespace store
+
+/// `public_url` without a closing slash.
+priv fn server(public_url: str) -> str {
+    let bytes: [u8] = public_url
+    if !public_url.ends_with("/") { return public_url.clone() }
+    (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone()
+}
+
+/// The path of a file of ours given by path or by its full address; else `.None`.
+pub fn own_path(url: str, public_url: str) -> Option<str> {
+    let base = server(public_url)
+    let bytes: [u8] = url
+    let path: str = if !base.is_empty() && url.starts_with("$base/media/") {
+        (std.bytes.to_str(bytes[base.len()..bytes.len]) ?? "").clone()
+    } else {
+        url.clone()
+    }
+    if path.starts_with("/media/") && link_ok(path) { .Some(path) } else { .None }
+}
+
+/// `url` as a page or a mail fetches it: a file of ours on the server's address.
+pub fn own_address(url: str, public_url: str) -> str {
+    let base = server(public_url)
+    match own_path(url, public_url) {
+        .Some(path) => "$base$path",
+        .None => url.clone(),
+    }
+}
+
+/// What `url` is kept as.
+priv fn kept_url(url: str, public_url: str) -> str { own_path(url, public_url) ?? url.clone() }
+
+priv fn kept_font(font: Option<cart.types.Font>, public_url: str, served: bool) -> Option<cart.types.Font> {
+    let .Some(f) = font else { return .None }
+    let url: Option<str> = match f.url {
+        .Some(u) => .Some(if served { own_address(u, public_url) } else { kept_url(u, public_url) }),
+        .None => .None,
+    }
+    .Some(cart.types.Font { family: f.family.clone(), url })
+}
+
+priv fn moved(look: BrandSettings, public_url: str, served: bool) -> BrandSettings {
+    let out: BrandSettings = look.clone()
+    if look.logo is .Some(l) {
+        let url: str = if served { own_address(l.url, public_url) } else { kept_url(l.url, public_url) }
+        out.logo = .Some(cart.types.Logo { url, alt: l.alt.clone(), width: l.width, height: l.height })
+    }
+    out.font = kept_font(look.font, public_url, served)
+    out.font_head = kept_font(look.font_head, public_url, served)
+    out
+}
+
+/// A brand as it is saved: files of ours by their path.
+pub fn kept_brand(look: Option<BrandSettings>, public_url: str) -> Option<BrandSettings> {
+    let .Some(own) = look else { return .None }
+    .Some(moved(own, public_url, false))
+}
+
+/// A brand as a page reads it.
+pub fn served_brand(look: BrandSettings, public_url: str) -> BrandSettings { moved(look, public_url, true) }

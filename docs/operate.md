@@ -764,3 +764,12 @@ like other texts: `resource` `storefront`, the storefront's code as `key`, field
 - Update the base images (their digests are pinned in `deploy/`) and the machine.
 
 `configure::cheapest` in a release build (measured once, 2026-12): under 1 ms on a 24 KB configurator document and 35-39 ms on a 41 KB one.
+
+## Logo, fonts and a storefront's addresses
+
+A shop's logo and web fonts are files it uploads (`POST /v1/admin/assets`: JPEG, PNG, WebP, or WOFF2
+up to 300 KB); put the reply's `url` in `brand.logo.url`, `brand.font.url` or `brand.font_head.url`.
+They are served from `PUBLIC_URL`, on hosted pages and in mails.
+
+A storefront's `urls` list only the shop's own pages, since sign-in links may lead to each of them.
+Never add a CDN or another host there to load a file: upload it.

@@ -30,7 +30,7 @@ pub fn run_lane(config: Config, server: http.ServerHandle, lane: events.Lane) ne
 
 /// Sends the queued mail, one message at a time, until the server begins to stop. A thread of its
 /// own, so a slow relay holds up nothing else.
-pub fn run_mailer(config: Config, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn run_mailer(config: Config, public_url: str, server: http.ServerHandle) needs { http.HostLookup, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     let .Some(slots) = own_slots(config) else { return }
     defer close_slots(move slots)
     let down = false
@@ -39,7 +39,7 @@ pub fn run_mailer(config: Config, server: http.ServerHandle) needs { http.HostLo
         down = events.note_ready(down, ok, "mailer")
         let sent: u64 = if ok {
             provide { sql.pg.Pooled(slots.pools[0u64]) } {
-                match (try mail.send_next(config.mail, config.token_secret)) {
+                match (try mail.send_next(config.mail, config.token_secret, public_url)) {
                     .Ok(n) => n,
                     .Err(e) => {
                         std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"job\",\"job\":\"mail\",\"error\":\"$e\"}")
