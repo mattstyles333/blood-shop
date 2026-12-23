@@ -139,3 +139,141 @@ pub fn company_of(store: str, company: str, customer: str) -> Option<CompanyRow>
         left join company_member m on m.store_id = c.store_id and m.company_id = c.id and m.customer_id = $customer
         where c.store_id = $store and c.id = $company".query_opt<CompanyRow>()?
 }
+
+/// The storefront a cart goes on when the key names none (a secret key): `main`.
+pub fn main_storefront(store: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select id from storefront where store_id = $store and code = 'main'".scalar_opt<str>()?
+}
+
+pub struct NewCart {
+    pub storefront_id: str,
+    pub market_id: str,
+    pub currency: str,
+    pub locale: str,
+    pub customer_id: Option<str>,
+    pub company_id: Option<str>,
+    pub attribution: Option<str>,
+    pub express: bool,
+}
+
+pub fn insert_cart(store: str, c: NewCart, now: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into cart (store_id, storefront_id, market_id, currency, locale, customer_id, company_id, attribution, express, expires_at)
+        values ($store, ${c.storefront_id}, ${c.market_id}, ${c.currency}, ${c.locale}, ${c.customer_id}, ${c.company_id},
+            ${c.attribution}::jsonb, ${c.express}, ${now}::timestamptz + interval '30 days') returning id".scalar<str>()?
+}
+
+/// Every write of a shopper: the version goes up and the cart's 30 days start again.
+pub fn touch(store: str, id: str, now: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set version = version + 1, expires_at = ${now}::timestamptz + interval '30 days'
+        where store_id = $store and id = $id".exec()?
+}
+
+pub struct SeenPrice {
+    pub line: str,
+    pub unit: Option<i64>,
+    pub charge: Option<i64>,
+}
+
+/// What the shopper is now shown, for `price_changed`.
+pub fn save_seen(store: str, cart_id: str, seen: Vec<SeenPrice>) needs { sql.Db } fails { sql.Error } {
+    if seen.len() == 0u64 { return }
+    let rows: Vec<str> = []
+    for s in seen {
+        let unit: str = match s.unit { .Some(u) => "$u", .None => "null" }
+        let charge: str = match s.charge { .Some(c) => "$c", .None => "null" }
+        rows.push("{\"line\":${std.json.encode(s.line)},\"unit\":$unit,\"charge\":$charge}")
+    }
+    let text: str = "[${std.text.join(rows, ",")}]"
+    let _ = sql"update cart_line l set seen_unit_amount = s.unit, seen_line_charge = s.charge
+        from jsonb_to_recordset(${text}::jsonb) s(line text, unit bigint, charge bigint)
+        where l.store_id = $store and l.cart_id = $cart_id and l.id = s.line".exec()?
+}
+
+pub fn insert_line(store: str, cart_id: str, variant: str, quantity: i64, answers: str, version_id: Option<str>, reference: Option<str>) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into cart_line (store_id, cart_id, variant_id, quantity, answers, configurator_version_id, reference, position)
+        values ($store, $cart_id, $variant, $quantity, nullif($answers, '')::jsonb, $version_id, $reference,
+            (select coalesce(max(position), 0) + 1 from cart_line where store_id = $store and cart_id = $cart_id))
+        returning id".scalar<str>()?
+}
+
+/// A line that is the same thing: variant, public answers and reference. The private answers are
+/// compared by the caller.
+@derive(sql.Row)
+pub struct TwinRow {
+    pub id: str,
+    pub quantity: i64,
+}
+
+pub fn twins(store: str, cart_id: str, variant: str, answers: str, reference: Option<str>) -> Vec<TwinRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, quantity::bigint as quantity from cart_line where store_id = $store and cart_id = $cart_id
+            and source = 'product' and variant_id = $variant and fixed_unit_amount is null
+            and answers is not distinct from nullif($answers, '')::jsonb and reference is not distinct from $reference
+        order by position, id".query_as<TwinRow>()?
+}
+
+pub fn set_quantity(store: str, cart_id: str, line: str, quantity: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line set quantity = $quantity where store_id = $store and cart_id = $cart_id and id = $line".exec()?
+}
+
+pub fn set_reference(store: str, cart_id: str, line: str, reference: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line set reference = nullif($reference, '') where store_id = $store and cart_id = $cart_id and id = $line".exec()?
+}
+
+pub fn set_answers(store: str, cart_id: str, line: str, answers: str, version_id: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart_line set answers = nullif($answers, '')::jsonb, configurator_version_id = $version_id
+        where store_id = $store and cart_id = $cart_id and id = $line".exec()?
+}
+
+pub fn delete_line(store: str, cart_id: str, line: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"delete from cart_line where store_id = $store and cart_id = $cart_id and id = $line".exec()? > 0
+}
+
+/// The fields of `PATCH /v1/carts/{id}` that are plain columns: none leaves one as it is, empty
+/// text clears it.
+pub struct Fields {
+    pub email: Option<str> = .None,
+    pub phone: Option<str> = .None,
+    pub first_name: Option<str> = .None,
+    pub last_name: Option<str> = .None,
+    pub shipping_address: Option<str> = .None,
+    pub billing_address: Option<str> = .None,
+    pub shipping_rate_code: Option<str> = .None,
+    pub po_number: Option<str> = .None,
+    pub note: Option<str> = .None,
+    pub marketing_consent: Option<bool> = .None,
+    pub use_credit: Option<bool> = .None,
+    pub market_id: Option<str> = .None,
+    pub currency: Option<str> = .None,
+    pub locale: Option<str> = .None,
+}
+
+pub fn update_fields(store: str, id: str, f: Fields) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set
+            email = case when ${f.email}::text is null then email else nullif(${f.email}, '')::citext end,
+            phone = case when ${f.phone}::text is null then phone else nullif(${f.phone}, '') end,
+            first_name = case when ${f.first_name}::text is null then first_name else nullif(${f.first_name}, '') end,
+            last_name = case when ${f.last_name}::text is null then last_name else nullif(${f.last_name}, '') end,
+            shipping_address = case when ${f.shipping_address}::text is null then shipping_address else nullif(${f.shipping_address}, '')::jsonb end,
+            billing_address = case when ${f.billing_address}::text is null then billing_address else nullif(${f.billing_address}, '')::jsonb end,
+            shipping_rate_code = case when ${f.shipping_rate_code}::text is null then shipping_rate_code else nullif(${f.shipping_rate_code}, '') end,
+            po_number = case when ${f.po_number}::text is null then po_number else nullif(${f.po_number}, '') end,
+            note = case when ${f.note}::text is null then note else nullif(${f.note}, '') end,
+            marketing_consent = coalesce(${f.marketing_consent}, marketing_consent),
+            use_credit = coalesce(${f.use_credit}, use_credit),
+            market_id = coalesce(${f.market_id}, market_id),
+            currency = coalesce(${f.currency}, currency),
+            locale = coalesce(${f.locale}, locale)
+        where store_id = $store and id = $id".exec()?
+}
+
+/// Replaces the cart's codes, in the order given.
+pub fn save_codes(store: str, cart_id: str, codes: Vec<HeldCode>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from cart_discount where store_id = $store and cart_id = $cart_id".exec()?
+    let position: i64 = 0
+    for c in codes {
+        let source: str = if c.from_link { "link" } else { "typed" }
+        let _ = sql"insert into cart_discount (store_id, cart_id, code, source, position)
+            values ($store, $cart_id, ${c.code}, $source, $position)".exec()?
+        position += 1
+    }
+}

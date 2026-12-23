@@ -380,3 +380,165 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
     }
     Goods { sees: ctx.sees, by_line }
 }
+
+/// What a write asks a line to become.
+pub struct Wish {
+    /// The variant by ID, or by `sku`.
+    pub variant_id: Option<str>,
+    pub sku: Option<str>,
+    pub quantity: i64,
+    /// The answers as one JSON object, private ones among them.
+    pub answers: str,
+    /// Where a fault is reported, for example `lines[0]`.
+    pub path: str,
+}
+
+/// A wish that can be bought, with its answers checked and split.
+pub struct Picked {
+    pub variant_id: str,
+    /// The public answers as JSON, empty for none.
+    pub public: str,
+    /// NEVER put these in a reply, a log, an event or an error.
+    pub private: Vec<files.Answer>,
+    pub version_id: Option<str>,
+    /// Units that can be had now; none where stock sets no limit.
+    pub free: Option<i64>,
+}
+
+pub struct Picks {
+    /// One per wish, in order; empty when anything is faulty.
+    pub lines: Vec<Picked>,
+    pub faults: Vec<engine.ProblemField>,
+}
+
+@derive(sql.Row)
+priv struct SkuRow {
+    asked: str,
+    id: str,
+}
+
+priv fn ids_of_skus(store: str, skus: Vec<str>) -> Map<str, str> needs { sql.Db } fails { sql.Error } {
+    let out: Map<str, str> = Map.new()
+    if skus.len() == 0u64 { return out }
+    let wanted = std.json.encode(skus)
+    let rows = sql"select w.sku as asked, v.id from jsonb_array_elements_text(${wanted}::jsonb) w(sku)
+        join variant v on v.store_id = $store and v.sku = w.sku::citext".query_as<SkuRow>()?
+    for r in rows { out.insert(r.asked.clone(), r.id.clone()) }
+    out
+}
+
+priv fn fault(path: str, code: str, message: str) -> engine.ProblemField {
+    engine.ProblemField { path: path.clone(), code: code.clone(), message: message.clone() }
+}
+
+/// Checks every wish at once, in a fixed number of queries. Anything that cannot be bought here,
+/// or answers that are wrong or missing, is a fault, and then nothing is picked.
+pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart_id: str, wishes: Vec<Wish>) -> Picks needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let ctx = price_context(move company, move currency)?
+    let store = ctx.store_id.clone()
+    let skus: Vec<str> = []
+    for w in wishes {
+        if w.variant_id is .None && w.sku is .Some(sku) { skus.push(sku.clone()) }
+    }
+    let by_sku = ids_of_skus(store, skus)?
+    let ids: Vec<str> = []
+    for w in wishes {
+        let id: str = match w.variant_id {
+            .Some(v) => v.clone(),
+            .None => match by_sku.get_view_str((w.sku ?? "").clone()) {
+                .Some(v) => v.to_owned(),
+                .None => "",
+            },
+        }
+        ids.push(id)
+    }
+    let known: Vec<str> = []
+    for id in ids {
+        if id.len() > 0u64 { known.push(id.clone()) }
+    }
+    let found = variants(store, storefront, known)?
+
+    let wanted: Vec<price.Wanted> = []
+    for i in 0u64..wishes.len() { wanted.push(price.Wanted { variant_id: ids[i].clone(), quantity: wishes[i].quantity }) }
+    let rows = price.rows(ctx, wanted)?
+    let setups = configurator.product_setups(store, known)?
+    let used: Vec<configurator.Setup> = []
+    for id in known {
+        if setups.get_view_str(id) is .Some(s) { used.push(s.to_owned()) }
+    }
+    let held = configurator.shelf(ctx, used)?
+    let uploads: Map<str, str> = Map.new()
+    for f in configurator.cart_files_of(store, cart_id)? { uploads.insert(f.id.clone(), f.content_type.clone()) }
+
+    let picked: Vec<Picked> = []
+    let faults: Vec<engine.ProblemField> = []
+    for i in 0u64..wishes.len() {
+        let id: str = ids[i].clone()
+        let path: str = wishes[i].path.clone()
+        let at: str = if wishes[i].variant_id is .Some(_) { "$path.variant" } else { "$path.sku" }
+        let gone = fault(at, "unknown", "Nothing with this can be bought here.")
+        let .Some(row) = found.get_view_str(id) else {
+            faults.push(move gone)
+            continue
+        }
+        let v: VariantRow = row.to_owned()
+        if !v.shown {
+            faults.push(move gone)
+            continue
+        }
+        let free: Option<i64> = if policy_of(v.stock_policy) == catalog.StockPolicy.Tracked { .Some(if v.free > 0 { v.free } else { 0 }) } else { .None }
+        let own: kit.Price = rows[i].clone()
+        if own.status is kit.PriceStatus.Unpriced {
+            faults.push(fault(at, "unpriced", "This has no price and cannot be bought."))
+            continue
+        }
+        let .Some(found_setup) = setups.get_view_str(id) else {
+            faults.push(move gone)
+            continue
+        }
+        let setup: configurator.Setup = found_setup.to_owned()
+        let sent: std.json.Value = try {
+            std.json.decode<std.json.Value>(if wishes[i].answers.len() == 0u64 { "{}" } else { wishes[i].answers.clone() })?
+        } catch {
+            _ => {
+                faults.push(fault("$path.answers", "invalid", "Send the answers as an object."))
+                continue
+            },
+        }
+        if setup.configurator_id.len() == 0u64 {
+            if wishes[i].answers.len() > 0u64 && wishes[i].answers != "{}" && wishes[i].answers != "null" {
+                faults.push(fault("$path.answers", "unknown", "This product takes no answers."))
+                continue
+            }
+            picked.push(Picked { variant_id: id.clone(), public: "", private: [], version_id: .None, free })
+            continue
+        }
+        let quantity: i64 = wishes[i].quantity
+        if quantity < 1 || quantity > 4000000000 { fail sql.Error.Decode }
+        let base = price.key_price(own)
+        let done = match configurator.evaluate_on(ctx, held, setup, base, quantity.to_u32(), uploads, sent)? {
+            .Some(d) => d.clone(),
+            .None => {
+                faults.push(move gone)
+                continue
+            },
+        }
+        let c = done.configuration.clone()
+        if !c.valid || !c.complete {
+            for p in c.problems {
+                let tail: str = (p.field ?? "").clone()
+                let where_at: str = if tail.len() == 0u64 { "$path.answers" } else if tail.starts_with("answers.") { "$path.$tail" } else { "$path.answers.$tail" }
+                faults.push(fault(where_at, p.code, p.message))
+            }
+            if c.problems.len() == 0u64 { faults.push(fault("$path.answers", "invalid", "Check the choices for this line.")) }
+            continue
+        }
+        let secret: Vec<files.Answer> = []
+        let held_back: Map<str, kit.Json> = try { std.json.decode<Map<str, kit.Json>>(done.private.text)? } catch { _ => fail sql.Error.Decode }
+        held_back.for_each { field, value => secret.push(files.Answer { field: field.clone(), value: kit.json(value.text.clone()) }) }
+        let open: str = if done.public.text == "{}" { "" } else { done.public.text.clone() }
+        picked.push(Picked { variant_id: id.clone(), public: open, private: secret, version_id: done.version_id.clone(), free })
+    }
+    if faults.len() > 0u64 { return Picks { lines: [], faults } }
+    Picks { lines: picked, faults }
+}
