@@ -3,14 +3,12 @@
  * a wallet can show: `shop` for a page with `cart.js` (the drawer's slot and `<shop-express>`),
  * `hosted` for the server's own checkout pages. Each provider's part is `<api>/pay-<provider>.js`.
  */
-import type { ExpressHooks, Method, PayAdapter, PayPage, Setup } from "./adapter.ts";
+import type { Ending, ExpressHooks, Method, PayAdapter, PayPage, Setup } from "./adapter.ts";
 
 /** A provider's script that has not come by now is given up (contract section 18). */
 const LOAD_MS = 5000;
 /** When the order is read after the shopper approved. */
 const READS = [1000, 1000, 2000, 4000, 7000, 15000, 30000];
-/** What a sheet asks for, so no blocker of the basket. */
-const SUPPLIED = ["email_missing", "shipping_address_missing", "shipping_address_invalid", "shipping_option_missing"];
 
 const adapters = new Map<string, Promise<PayAdapter>>();
 
@@ -29,15 +27,13 @@ function adapterFor(api: string, setup: Setup): Promise<PayAdapter> {
   return made;
 }
 
-/** Draws the express buttons of every provider the methods name into `box`. */
+/** Draws the express buttons of every provider into `box`; the server named only wallets. */
 async function wallets(box: HTMLElement, methods: Method[], setups: Setup[], page: Omit<PayPage, "setup">, hooks: ExpressHooks) {
   const drawn: { remove(): void }[] = [];
   for (const setup of setups) {
-    const own = methods.filter((each) => each.express && each.provider === setup.provider);
-    if (!own.length) continue;
     try {
       const adapter = await adapterFor(page.api, setup);
-      drawn.push(await adapter.express(box, own, { ...page, setup }, hooks));
+      drawn.push(await adapter.express(box, methods, { ...page, setup }, hooks));
     } catch {
       // Blocked, slow or broken: the ordinary way to pay is there.
     }
@@ -60,17 +56,22 @@ export interface Shop {
   locale: string;
   market?: string | undefined;
   ask(method: string, path: string, body?: string, key?: string | null, token?: string): Promise<{ status: number; body: any }>;
-  random(): string;
   /** `cart/express.ts`: the only way a product's attempt is made and settled. */
   attempts: { buy(wanted: any): Promise<any>; settle(): Promise<unknown>; done(): void };
   cart(): any;
-  /** The drawer's place for wallets. */
-  slot(): HTMLElement | null;
+  /** The drawer's place, as the drawn drawer describes it; null where it drew none. */
+  drawn(): { box: HTMLElement; key: string; due: string; declined: string } | null;
+  /** The cart's machine: its sheet opened, the wallet authorised, the provider's step ended. */
+  sheet: {
+    open(): void;
+    pay(press: Record<string, unknown>): Promise<any>;
+    ended(ending: Ending, order: string | undefined): void;
+  };
   /** The drawer is on screen. */
   shown(): boolean;
   /** The sentence of a code, once the drawer is here. */
   text(code: string): string | undefined;
-  /** The order is placed: the drawer says so and `paid` is told. */
+  /** A product's order is placed: the drawer says so and `paid` is told. */
   placed(order: { order_id: string; order_token?: string }): void;
   /** The basket is read again. */
   refresh(): void;
@@ -87,20 +88,41 @@ export function shop(ctx: Shop) {
   /** While a sheet is open nothing under it is drawn again. */
   let open = false;
   let again = false;
-
-  const eligible = (cart: any) =>
-    cart?.status === "open" && cart.lines?.length && !cart.open_order && !cart.prices_hidden && (cart.blockers ?? []).every((each: any) => SUPPLIED.includes(each.code));
-
-  const country = async (el: HTMLElement) => {
-    const own = el.getAttribute("country") ?? ctx.cart()?.shipping_address?.country;
-    if (own) return own as string;
-    const store = (await ctx.ask("GET", "/v1/store")).body;
-    const market = store?.markets?.find((each: any) => (ctx.market ? each.code === ctx.market : each.is_default));
-    return (market?.countries?.[0] ?? "GB") as string;
+  const settled = () => {
+    open = false;
+    if (again) update();
   };
 
-  /** The order is read until the money is seen; the provider's word is no proof. */
-  const follow = async (reply: any, say: (text: string) => void, done: () => void) => {
+  /** The drawer's sheet: the machine pays, reads the order and reopens, and says what happened. */
+  const basket = (declined: string, say: (text: string) => void): ExpressHooks => ({
+    async quote(address) {
+      const reply = await ctx.ask("POST", "/v1/express_quote", JSON.stringify({ cart: ctx.cart()?.id, ...address }));
+      if (reply.status !== 200) throw reply.body ?? { code: "unreached" };
+      return reply.body;
+    },
+    async authorise(answer) {
+      const { payment_method, expected_total, expected_due, return_url, test_outcome, ...express } = answer;
+      try {
+        return await ctx.sheet.pay({ method: payment_method, shown_total: expected_total, shown_due: expected_due, return_url, test_outcome, express });
+      } catch (problem: any) {
+        say(problem?.detail ?? "");
+        throw problem;
+      }
+    },
+    opened() {
+      open = true;
+      say("");
+      ctx.sheet.open();
+    },
+    ended(ending, reply) {
+      if (ending === "declined") say(declined);
+      ctx.sheet.ended(ending, reply?.order?.id);
+      settled();
+    },
+  });
+
+  /** The order of a product is read until the money is seen; the provider's word is no proof. */
+  const follow = async (reply: any, say: (text: string) => void) => {
     const { order, order_token } = reply;
     say(ctx.text("confirming") ?? "");
     for (const wait of READS) {
@@ -108,7 +130,7 @@ export function shop(ctx: Shop) {
       const read = await ctx.ask("GET", `/v1/orders/${order.id}`, undefined, null, order_token);
       const now = read.body?.order ?? read.body;
       if (now?.payment_status === "paid" || now?.status === "confirmed") {
-        done();
+        ctx.attempts.done();
         ctx.placed({ order_id: order.id, order_token });
         say(ctx.text("order_placed") ?? "");
         return;
@@ -116,24 +138,19 @@ export function shop(ctx: Shop) {
     }
   };
 
-  const hooks = (el: HTMLElement, lines: any[] | null, say: (text: string) => void): ExpressHooks => ({
+  /** A product's sheet, the basket left alone. */
+  const product = (lines: unknown[], say: (text: string) => void): ExpressHooks => ({
     async quote(address) {
-      const what = lines ? { lines, market: ctx.market, locale: ctx.locale || undefined } : { cart: ctx.cart()?.id };
-      const reply = await ctx.ask("POST", "/v1/express_quote", JSON.stringify({ ...what, ...address }));
+      const body = { lines, market: ctx.market, locale: ctx.locale || undefined, ...address };
+      const reply = await ctx.ask("POST", "/v1/express_quote", JSON.stringify(body));
       if (reply.status !== 200) throw reply.body ?? { code: "unreached" };
       return reply.body;
     },
     async authorise(answer) {
       try {
-        if (lines) return await ctx.attempts.buy({ lines, ...answer });
-        const { email, phone, shipping_address, billing_address, shipping_option, ...rest } = answer;
-        const cart = ctx.cart();
-        const body = { version: cart.version, express: { email, phone, shipping_address, billing_address, shipping_option }, ...rest };
-        const reply = await ctx.ask("POST", `/v1/carts/${cart.id}/checkout`, JSON.stringify(body), ctx.random());
-        if (reply.status >= 200 && reply.status < 300 && reply.body) return reply.body;
-        throw reply.body ?? { code: "unreached" };
+        return await ctx.attempts.buy({ lines, ...answer });
       } catch (problem: any) {
-        say(problem?.detail ?? ctx.text("check_basket") ?? "");
+        say(problem?.detail ?? "");
         ctx.refresh();
         throw problem;
       }
@@ -143,20 +160,14 @@ export function shop(ctx: Shop) {
       say("");
     },
     async ended(ending, reply) {
-      open = false;
       if (ending === "declined") say(ctx.text("declined") ?? "");
       if (reply?.already_paid) say(ctx.text("order_placed") ?? "");
       else if (reply?.order) {
-        if (ending === "approved" || ending === "waiting") {
-          await follow(reply, say, () => lines && ctx.attempts.done());
-        } else if (lines) await ctx.attempts.settle();
-        else {
-          const id = ctx.cart()?.id;
-          await ctx.ask("POST", `/v1/carts/${id}/reopen`, JSON.stringify({ order: reply.order.id }), ctx.random());
-        }
+        if (ending === "approved" || ending === "waiting") await follow(reply, say);
+        else await ctx.attempts.settle();
         ctx.refresh();
       }
-      if (again) update();
+      settled();
     },
   });
 
@@ -170,24 +181,19 @@ export function shop(ctx: Shop) {
   };
 
   /** Draws, redraws or takes away the buttons of one place. */
-  const at = async (el: HTMLElement, key: string, lines: any[] | null) => {
+  const at = async (el: HTMLElement, key: string, lines: unknown[] | null, due = "", declined = "") => {
     if (targets.get(el)?.key === key) return;
     targets.get(el)?.remove();
     const target: Target = { key, remove: () => {} };
     targets.set(el, target);
     if (!key) return;
-    let methods: Method[];
-    let setups: Setup[];
-    let shown = "";
+    let from: any = ctx.cart();
     if (lines) {
-      const reply = await ctx.ask("POST", "/v1/express_quote", JSON.stringify({ lines, market: ctx.market, locale: ctx.locale || undefined, country: await country(el) }));
-      if (reply.status !== 200 || reply.body.prices_hidden) return none(el);
-      ({ payment_methods: methods = [], payment_setup: setups = [] } = reply.body);
-      shown = reply.body.due?.display ?? "";
-    } else {
-      const cart = ctx.cart();
-      ({ payment_methods: methods = [], payment_setup: setups = [] } = cart);
-      shown = cart.totals?.due?.display ?? "";
+      const country = el.getAttribute("country") ?? undefined;
+      const reply = await ctx.ask("POST", "/v1/express_quote", JSON.stringify({ lines, market: ctx.market, locale: ctx.locale || undefined, country }));
+      if (reply.status !== 200) return none(el);
+      from = reply.body;
+      due = from.due?.display ?? "";
     }
     // The drawer's words say why a press did not go through.
     await ctx.ready();
@@ -196,18 +202,19 @@ export function shop(ctx: Shop) {
     row.style.cssText = "display:flex;gap:8px;width:100%;min-height:48px";
     el.append(row);
     const said = teller(row);
-    target.remove = () => {
-      row.remove();
-      said.remove();
-    };
-    const remove = await wallets(row, methods, setups, { api: ctx.api, locale: ctx.locale, shown, returnUrl: location.href }, hooks(el, lines, said.say));
     const gone = () => {
-      remove();
       row.remove();
       said.remove();
     };
-    if (targets.get(el) !== target) return gone();
     target.remove = gone;
+    const hooks = lines ? product(lines, said.say) : basket(declined, said.say);
+    const remove = await wallets(row, from?.payment_methods ?? [], from?.payment_setup ?? [], { api: ctx.api, locale: ctx.locale, shown: due, returnUrl: location.href }, hooks);
+    const all = () => {
+      remove();
+      gone();
+    };
+    if (targets.get(el) !== target) return all();
+    target.remove = all;
     if (row.childElementCount) el.parentElement?.removeAttribute("data-nowallet");
     else {
       row.remove();
@@ -218,16 +225,14 @@ export function shop(ctx: Shop) {
   const update = () => {
     if (open) return void (again = true);
     again = false;
-    const cart = ctx.cart();
-    const basket = eligible(cart) ? `cart:${cart.id}:${cart.totals?.due?.amount}:${(cart.payment_methods ?? []).map((each: Method) => each.code)}` : "";
-    const places = new Set<HTMLElement>(document.querySelectorAll<HTMLElement>("shop-express"));
-    const slot = ctx.slot();
-    if (slot) void at(slot, basket, null);
-    for (const el of places) {
+    const drawn = ctx.drawn();
+    const basketAt = (el: HTMLElement) => void at(el, drawn?.key ?? "", null, drawn?.due, drawn?.declined);
+    if (drawn) basketAt(drawn.box);
+    for (const el of document.querySelectorAll<HTMLElement>("shop-express")) {
       const variant = el.getAttribute("variant");
       const sku = el.getAttribute("sku");
       if (!variant && !sku) {
-        void at(el, basket, null);
+        basketAt(el);
         continue;
       }
       const quantity = Number(el.getAttribute("quantity") || 1);
