@@ -1,0 +1,34 @@
+/// What a page folds, and what another step already asks.
+namespace engine.configure.tests
+
+priv const SHOW_RX: str = r#"{"steps":[
+{"id":"method","label":"How","kind":"choice","options":[{"id":"manual","label":"Type"},{"id":"send-later","label":"Later"}]},
+{"id":"prism","label":"Prism","kind":"choice","options":[{"id":"no-prism","label":"No"},{"id":"prism-required","label":"Yes"}]},
+{"id":"rx","label":"Rx","kind":"form","may_defer":true,"when":{"in":["method",["manual","send-later"]]},"fields":[{"id":"right_prism","label":"Prism","kind":"number","min":0,"max":10},{"id":"right_sph","label":"SPH","kind":"number","min":-20,"max":20},{"id":"fitting_height","label":"Height","kind":"number","min":10,"max":40}]}]}"#
+
+priv fn asked(a: Option<engine.configure.AskedBy>) -> str {
+    match a {
+        .Some(by) => "${by.step}:${std.text.join(by.options.clone(), ",")}",
+        .None => "-",
+    }
+}
+
+test "rare optional values are folded and the usual ones are not" {
+    let doc = doc_of(SHOW_RX)
+    let fields = doc.steps[2].fields.clone()
+    assert engine.configure.folded(fields[0])
+    assert !engine.configure.folded(fields[1])
+    assert engine.configure.folded(fields[2])
+}
+
+test "a prism step asks for prism, so the form does not ask again" {
+    let doc = doc_of(SHOW_RX)
+    let fields = doc.steps[2].fields.clone()
+    assert asked(engine.configure.prism_asked_by(doc.steps.clone(), fields[0])) == "prism:prism-required"
+    assert asked(engine.configure.prism_asked_by(doc.steps.clone(), fields[1])) == "-"
+}
+
+test "a step that offers sending later is the one that asks it" {
+    let doc = doc_of(SHOW_RX)
+    assert asked(engine.configure.later_asked_by(doc.steps.clone(), doc.steps[2].clone())) == "method:send-later"
+}
