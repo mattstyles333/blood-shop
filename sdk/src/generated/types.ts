@@ -1060,6 +1060,8 @@ export interface ShownMedia {
    * @example "var_01mag26dnhas5wt37rgh3wd9qv"
    */
   variant_id: string | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 /** Whether there is an amount, and if not why. */
@@ -1279,6 +1281,8 @@ export interface CollectionMedia {
   width: number | null;
   height: number | null;
   position: number | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 export interface CollectionMediaInput {
@@ -1292,6 +1296,8 @@ export interface CollectionMediaInput {
   width?: number | null;
   height?: number | null;
   position?: number | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset?: string | null;
 }
 
 /** A collection as a shopper sees it. Its products: `products.list?collection=<handle>`. */
@@ -1422,6 +1428,8 @@ export interface AdminMedia {
   width: number | null;
   height: number | null;
   position: number;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 /** A product as staff see it: the body of its `PUT`, with its IDs. */
@@ -5133,6 +5141,8 @@ export interface Media {
   height: number | null;
   kind: MediaKind;
   role: string | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture. */
+  srcset: string | null;
 }
 
 /** What a line cost before its price moved (contract section 19). */
