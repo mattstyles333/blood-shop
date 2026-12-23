@@ -32,7 +32,7 @@ function patch(old, next, focused) {
     return;
   }
   // `open` is the shopper's on a <details>, and `data-typed` is ours.
-  const mine = (name) => (name == "open" && old.nodeName == "DETAILS") || name == "data-typed";
+  const mine = (name) => (name == "open" && old.nodeName == "DETAILS") || name == "data-typed" || name == "data-quiet";
   const was = attr(old, "value");
   for (const { name, value } of next.attributes) if (!mine(name) && attr(old, name) !== value) old.setAttribute(name, value);
   for (const { name } of [...old.attributes]) if (!mine(name) && !next.hasAttribute(name)) old.removeAttribute(name);
@@ -263,7 +263,7 @@ export function start(config) {
     else if (kind === "reload") {
       // A reload that cannot be remembered could go on for ever.
       try {
-        sessionStorage.setItem(config.prefix + "reloaded", "1");
+        sessionStorage.setItem(config.prefix + "reloaded", a);
         location.reload();
       } catch {
         send("call", { name: "noreload" });
@@ -271,6 +271,9 @@ export function start(config) {
     } else if (kind === "go") {
       if (/^https?:|^[/#?]/.test(a)) location.assign(a);
     } else if (kind === "focus") {
+      // Never taken from the page: only from the app, or from nowhere.
+      const at = D.activeElement;
+      if (at && at !== D.body && at !== host && !host.contains(at)) return;
       const el = box.querySelector(a);
       el?.toggleAttribute("data-quiet", !keyed);
       el?.focus({ preventScroll: !el.matches("h3,a") });
@@ -315,7 +318,7 @@ export function start(config) {
     const form = el.closest("form");
     const fields = {};
     if (form) for (const [name, value] of new FormData(form)) fields[name] = value;
-    return { data, fields, name: el.name ?? "", value: el.value ?? "", form: !!form, key: keyed };
+    return { data, fields, name: el.name ?? "", value: el.value ?? "", href: el.getAttribute("href") ?? "", form: !!form, key: keyed };
   }
 
   const busy = (el) => {
@@ -386,9 +389,9 @@ export function start(config) {
         if (dead) for (const [, more] of queue.splice(0)) lost(more);
         return;
       }
-      let reloaded = false;
+      let reloaded = 0;
       try {
-        reloaded = sessionStorage.getItem(config.prefix + "reloaded") === "1";
+        reloaded = Number(sessionStorage.getItem(config.prefix + "reloaded"));
         sessionStorage.removeItem(config.prefix + "reloaded");
       } catch {
         // It was not reloaded by us.

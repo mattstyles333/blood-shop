@@ -47,8 +47,8 @@ as it is now.
 
 | kind | when | in the body |
 |---|---|---|
-| `start` | first | `start` (the config's), `url`, `lang`, `reloaded` |
-| `press` | a button, `[data-on]` or `#` link; with `outside`, a press on the page | `data`, `fields`, `name`, `value`, `key` (by keyboard) |
+| `start` | first | `start` (the config's), `url`, `lang`, `reloaded` (what `Reload` was given, else 0) |
+| `press` | a button, `[data-on]` or `#` link; with `outside`, a press on the page | `data`, `fields`, `name`, `value`, `href`, `key` (by keyboard) |
 | `submit` | a form in the root | the same, of the button that sent it |
 | `leave` | a field that was typed in is left | the same |
 | `toggle` | a popover opened or closed | the same and `open` |
