@@ -1,0 +1,81 @@
+/// The handlers of the test provider's page.
+namespace payment
+
+/// Adds the domain to the server.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() }, []) { mut at => answer(mut at) }
+}
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+@derive(sql.Row)
+priv struct PageRow {
+    store_id: str,
+    shop: str,
+    amount: i64,
+    currency: str,
+    state: str,
+    return_url: Option<str>,
+}
+
+/// The newest order of the payment at the test provider. Only where `test` is offered.
+priv fn page_row(id: str) -> PageRow needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } fails { http.Answered } {
+    let settings = Desk.settings()
+    if !offered("test", settings.mode, real_keys(settings)) { fail kit.not_found() }
+    try {
+        let row = sql"select t.store_id, s.name as shop, t.amount, t.currency, t.state, t.return_url from test_order t
+            join store s on s.id = t.store_id where t.payment_id = $id and t.visible_at <= now()
+            order by (t.state = 'paid') desc, (t.state = 'waiting') desc, t.id desc limit 1".query_opt<PageRow>()?
+        let .Some(found) = row else { fail kit.not_found() }
+        kit.adopt_store(found.store_id)?
+        found
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn escaped(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn html(status: u16, lines: str, body: str) -> http.Response {
+    http.Response { status, content_type: "text/html; charset=utf-8", headers: lines.clone(), body: http.Body.Text(body.clone()) }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Stdio } {
+    fn payments_test_page(id: str) -> http.Response fails { http.Answered } {
+        let row = page_row(id)?
+        let money = kit.money(row.amount, row.currency, kit.Ctx.locale())
+        let forms: str = if row.state == "waiting" {
+            let at = escaped(id)
+            "<form method=\"post\" action=\"/v1/test_payments/$at?outcome=approve\"><button>Approve</button></form><form method=\"post\" action=\"/v1/test_payments/$at?outcome=decline\"><button>Decline</button></form>"
+        } else {
+            "<p>This test payment is ${escaped(row.state)}.</p>"
+        }
+        html(200u16, "", "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Test payment</title></head><body><main><h1>Test payment</h1><p>${escaped(row.shop)}</p><p>${escaped(money.display)}</p>$forms</main></body></html>")
+    }
+
+    fn payments_test_submit(id: str, outcome: str) -> http.Response fails { http.Answered } {
+        // A decline refuses this attempt only: the same order can still be paid.
+        let state: str = match outcome {
+            "approve" => "paid",
+            "decline" => "waiting",
+            _ => fail kit.refuse("invalid_input", "outcome is approve or decline."),
+        }
+        let row = page_row(id)?
+        try {
+            let _ = sql"update test_order set state = $state, error = case when $state = 'waiting' then 'declined' end
+                where store_id = ${row.store_id} and payment_id = $id and state = 'waiting'".exec()?
+        } catch {
+            e => fail kit.db_error(e),
+        }
+        // Back to the shop when it named an address a redirect can carry, else the page again.
+        let back: str = row.return_url ?? "/v1/test_payments/$id"
+        let safe: bool = !back.contains("\r") && !back.contains("\n")
+        if !safe { return html(200u16, "", "<!doctype html><title>Test payment</title><p>Done.</p>") }
+        html(303u16, "", "").with_header("Location", back)
+    }
+}

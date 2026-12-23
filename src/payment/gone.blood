@@ -1,0 +1,74 @@
+/// Money heard and then gone (contract section 7): a capture the provider takes back before it
+/// could be written. The mark stays while the runner reads on; once given up, the payment ends
+/// `failed` and `payment.reversed` is the trace. No ledger entry: nothing was ever written.
+namespace payment
+
+/// Keeps what was heard of money not written yet. It is heard again, so any count of readings
+/// that said otherwise starts over.
+fn keep_heard(store: str, id: str, ref: str, amount: i64, currency: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set gone_at = null, gone_reads = 0,
+        heard = case when heard @> jsonb_build_array(jsonb_build_object('ref', $ref::text)) then heard
+            else heard || jsonb_build_array(jsonb_build_object('ref', $ref::text, 'amount', $amount::bigint, 'currency', $currency::text)) end
+        where store_id = $store and id = $id".exec()?
+}
+
+@derive(sql.Row)
+priv struct Gone {
+    since_s: i64,
+    reads: i64,
+}
+
+@derive(sql.Row)
+priv struct Taken {
+    ref: str,
+    data: str,
+}
+
+priv fn heard_orders(claim: PaymentClaim) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for ref in claim.heard_refs.split(",") {
+        if ref.len() > 0u64 { out.push("$ref") }
+    }
+    out
+}
+
+/// Whether money is marked on the payment, as the row is now.
+fn has_heard(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment where store_id = $store and id = $id and unrecorded_at is not null and heard <> '[]')".scalar<bool>()?
+}
+
+/// Counts what one reading says about the marked money, under the payment's lock. True when the
+/// money was given up just now: the mark is gone, the event is written and a row that is not
+/// `paid` is `failed`.
+fn count_reading(store: str, id: str, claim: PaymentClaim, asked: Asked) -> bool needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let unbooked: Vec<str> = Vec.new()
+    for ref in heard_orders(claim) {
+        if !is_recorded(store, claim.provider, ref)? { unbooked.push(ref.clone()) }
+    }
+    let seen: Vec<Found> = Vec.new()
+    for f in asked.seen {
+        if !is_recorded(store, claim.provider, f.ref)? { seen.push(f.clone()) }
+    }
+    let said = reading(unbooked, seen, asked.by_id == .Some(true))
+    if said == .Nothing { return false }
+    if said == .Otherwise {
+        let _ = sql"update payment set gone_at = null, gone_reads = 0 where store_id = $store and id = $id".exec()?
+        return false
+    }
+    let count = sql"update payment set gone_at = coalesce(gone_at, now()), gone_reads = gone_reads + 1 where store_id = $store and id = $id
+        returning floor(extract(epoch from now() - gone_at))::bigint as since_s, gone_reads::bigint as reads".query_one<Gone>()?
+    if !given_up(count.since_s, count.reads) { return false }
+    // The event belongs to the store of the context.
+    kit.adopt_store(store)?
+    let taken = sql"select x->>'ref' as ref, jsonb_build_object('payment_id', p.id, 'provider_ref', x->>'ref', 'amount', (x->'amount'), 'currency', x->>'currency')::text as data
+        from payment p, jsonb_array_elements(p.heard) x where p.store_id = $store and p.id = $id".query_as<Taken>()?
+    for money in taken {
+        if unbooked.contains(money.ref) { kit.emit("payment.reversed", "payment", id, kit.json(money.data))? }
+    }
+    let _ = sql"update payment set unrecorded_at = null, heard = '[]', gone_at = null, gone_reads = 0,
+        status = case when status = 'paid' then status else 'failed' end,
+        error_code = case when status = 'paid' then error_code else 'provider_error' end,
+        action = case when status = 'paid' then action end
+        where store_id = $store and id = $id".exec()?
+    true
+}

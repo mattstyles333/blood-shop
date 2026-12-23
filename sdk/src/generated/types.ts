@@ -5598,6 +5598,8 @@ export type ProblemCode =
   | "price_changed"
   /** 409 Invalid state. Read the resource again: it cannot take this now. */
   | "invalid_state"
+  /** 409 Payment in progress. Wait, then read the order again before paying or cancelling. */
+  | "payment_in_progress"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
@@ -5622,8 +5624,6 @@ export type ProblemCode =
   | "version"
   /** 409 Cart already ordered. Reopen the order to change it, or start a new cart. */
   | "cart_completed"
-  /** 409 Payment in progress. A payment is still being checked: read the order again in a few seconds. */
-  | "payment_in_progress"
   /** 422 Too many codes. A cart takes at most 5 discount codes. */
   | "too_many_codes"
   /** 409 Currency fixed. A cart with a custom line keeps its market and currency. */
