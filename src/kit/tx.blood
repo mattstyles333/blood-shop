@@ -4,7 +4,7 @@ namespace kit
 /// Runs `body` in one transaction: commits on `.Ok`, rolls back on `.Err`. After a deadlock or
 /// serialisation failure it runs `body` again, up to 3 times; then it answers 503.
 ///
-/// Write it as `kit.tx { tx => try my_step(tx, ..) }?`. The step is a named function that does
+/// Write it as `kit.tx { tx => my_step(tx, ..) }?`. The step is a named function that does
 /// its work inside `provide { sql.InTx(tx) } { .. }` (without that line each statement commits on
 /// its own) and turns `sql.Error` into an answer with `kit.db_error`, as a handler does. It may
 /// run more than once, so it must only touch the database.
@@ -40,6 +40,9 @@ pub fn tx<T>(
                         },
                         .Err(e) => {
                             let answered = db_error(e)
+                            // Unless Postgres says it rolled back, the COMMIT may have happened and
+                            // only its reply been lost.
+                            if recorded.wrote && !kit.Ctx.was_busy() && !broke_constraint(e) { kit.Ctx.set_committed() }
                             kit.Ctx.made(before)
                             if left == 0u64 || !kit.Ctx.was_busy() { fail answered }
                         },

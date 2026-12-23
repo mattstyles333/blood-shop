@@ -74,7 +74,7 @@ pub fn find_webhook(store: str, id: str) -> Option<Webhook> needs { sql.Db } fai
 }
 
 /// Writes the whole endpoint and returns its secret: kept from the first write unless `rotate`.
-/// A new address, status or secret ends the backoff. `.None` while the endpoint is being deleted.
+/// Every call ends the backoff, of the endpoint and of the rows waiting for a retry. `.None` while the endpoint is being deleted.
 pub fn upsert_webhook(store: str, id: str, input: WebhookInput) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let types = std.json.encode(input.types)
     let status: str = match input.status {
@@ -83,15 +83,19 @@ pub fn upsert_webhook(store: str, id: str, input: WebhookInput) -> Option<str> n
     }
     let rotate = input.rotate_secret
     let secret = kit.new_token("whsec")?
-    sql"insert into webhook_endpoint as w (id, store_id, url, secret, types, status)
+    let saved = sql"insert into webhook_endpoint as w (id, store_id, url, secret, types, status)
         values ($id, $store, ${input.url}, $secret, array(select jsonb_array_elements_text(${types}::jsonb)), $status)
         on conflict (store_id, id) do update set url = excluded.url, types = excluded.types, status = excluded.status,
             secret = case when $rotate then excluded.secret else w.secret end,
-            next_at = case when $rotate or w.url <> excluded.url or w.status <> excluded.status then now() else w.next_at end,
-            failures = case when $rotate or w.url <> excluded.url or w.status <> excluded.status then 0 else w.failures end,
-            failing_since = case when $rotate or w.url <> excluded.url or w.status <> excluded.status then null else w.failing_since end
+            next_at = now(), failures = 0, failing_since = null
         where not w.deleting
         returning secret".scalar_opt<str>()?
+    if saved is .Some(_) {
+        // Only rows waiting for a retry: never the one a sender has in hand, which is due.
+        let _ = sql"update webhook_delivery set next_at = now()
+            where store_id = $store and endpoint_id = $id and status = 'pending' and next_at > now()".exec()?
+    }
+    saved
 }
 
 /// How an endpoint is doing.
@@ -101,13 +105,16 @@ pub struct Health {
     pub last_response_code: Option<i64>,
     pub waiting: i64,
     pub failed: i64,
+    pub expired: i64,
 }
 
 pub fn health_of(store: str, id: str) -> Option<Health> needs { sql.Db } fails { sql.Error } {
     sql"select to_char(w.failing_since at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as failing_since,
             w.last_response_code::bigint as last_response_code,
             (select count(*) from webhook_delivery d where d.store_id = w.store_id and d.endpoint_id = w.id and d.status = 'pending') as waiting,
-            (select count(*) from webhook_delivery d where d.store_id = w.store_id and d.endpoint_id = w.id and d.status = 'failed') as failed
+            (select count(*) from webhook_delivery d where d.store_id = w.store_id and d.endpoint_id = w.id and d.status = 'failed') as failed,
+            -- Failed before its last attempt: only age does that.
+            (select count(*) from webhook_delivery d where d.store_id = w.store_id and d.endpoint_id = w.id and d.status = 'failed' and d.attempt < ${MAX_ATTEMPTS}) as expired
         from webhook_endpoint w where w.store_id = $store and w.id = $id".query_opt<Health>()?
 }
 
@@ -123,6 +130,11 @@ pub fn drop_deliveries(store: str, id: str) -> i64 needs { sql.Db } fails { sql.
     // of the batch per row when statistics are old.
     sql"delete from webhook_delivery where store_id = $store and endpoint_id = $id and event_id = any (array(
             select event_id from webhook_delivery where store_id = $store and endpoint_id = $id limit 5000))".exec()?
+}
+
+/// Whether an endpoint still has deliveries.
+pub fn has_deliveries(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from webhook_delivery where store_id = $store and endpoint_id = $id)".scalar<bool>()?
 }
 
 pub fn delete_webhook(store: str, id: str) needs { sql.Db } fails { sql.Error } {
@@ -205,19 +217,38 @@ pub fn parcel_of(t: Turn, c: Claim) -> Option<Parcel> needs { sql.Db } fails { s
 }
 
 /// Records an attempt on the delivery and on its endpoint, and gives the endpoint back.
-/// `backoff_minutes` is 0 after a delivery. A lease someone else holds by now is left alone.
+/// `backoff_minutes` is 0 after a delivery. A lease someone else holds by now is left alone. A
+/// retry of a row three days old is not scheduled: it fails. A `PUT` made during the send keeps
+/// its reset of `next_at`.
 pub fn record_attempt(t: Turn, c: Claim, outcome: Outcome, backoff_minutes: i64, code: Option<i64>) needs { sql.Db } fails { sql.Error } {
     let delivered = outcome.status == "delivered"
     let _ = sql"with sent as (
-            update webhook_delivery set status = ${outcome.status}, next_at = now() + make_interval(mins => ${outcome.wait_minutes}::int),
+            -- A row is made with its event, so the event's age is its age.
+            update webhook_delivery set status = case when ${outcome.status} = 'pending' and exists (
+                    select 1 from event e where e.store_id = ${t.store_id} and e.id = ${c.event_id} and e.created_at < now() - interval '3 days')
+                    then 'failed' else ${outcome.status} end, next_at = now() + make_interval(mins => ${outcome.wait_minutes}::int),
                 response_code = ${code}::int
             where store_id = ${t.store_id} and endpoint_id = ${t.endpoint_id} and event_id = ${c.event_id}
               and attempt = ${c.attempt} and status = 'pending')
         update webhook_endpoint set leased_until = null, last_response_code = ${code}::int,
             failures = case when $delivered then 0 else failures + 1 end,
             failing_since = case when $delivered then null else coalesce(failing_since, now()) end,
-            next_at = now() + make_interval(mins => ${backoff_minutes}::int)
+            next_at = case when failures = ${t.failures} then now() + make_interval(mins => ${backoff_minutes}::int) else next_at end
         where store_id = ${t.store_id} and id = ${t.endpoint_id} and leased_until = ${t.lease}::timestamptz".exec()?
+}
+
+/// Gives up to 1000 deliveries, of any store, that have been due for three days: they become
+/// `failed`. The events stay in the log. `next_at` is never before the row was made, so the index
+/// finds them without reading the younger ones; a row being retried is failed by `record_attempt`.
+pub fn expire_deliveries() -> u64 needs { sql.Db } fails { sql.Error } {
+    let gone = sql"update webhook_delivery set status = 'failed'
+        where status = 'pending' and ctid = any (array(
+            select old.ctid from webhook_endpoint w cross join lateral (
+                select d.ctid from webhook_delivery d
+                where d.store_id = w.store_id and d.endpoint_id = w.id and d.status = 'pending' and d.next_at < now() - interval '3 days'
+                order by d.next_at limit 1000 for no key update skip locked) old
+            limit 1000))".exec()?
+    std.num.max(gone, 0i64).to_u64()
 }
 
 /// Drops up to 1000 deliveries, of any store, finished more than 30 days ago.

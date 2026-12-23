@@ -50,8 +50,8 @@ priv fn admin_review_of(r: ReviewRow) -> AdminReview {
 }
 
 /// One review. `verified` is true while an order line of a standing order proves the purchase.
-priv fn review_row(store: str, id: str) -> Option<ReviewRow> needs { sql.Db } fails { sql.Error } {
-    let rows = review_rows(store, id, "", "", "", 1u64)?
+priv fn review_row(store: str, id: str, zone: str) -> Option<ReviewRow> needs { sql.Db } fails { sql.Error } {
+    let rows = review_rows(store, id, "", "", "", 1u64, zone)?
     match (try rows.pop()).ok() {
         .Some(r) => .Some(r),
         .None => .None,
@@ -59,12 +59,13 @@ priv fn review_row(store: str, id: str) -> Option<ReviewRow> needs { sql.Db } fa
 }
 
 /// Reviews by one of: `id`; `product_id` (published, newest first, after the review `after`); or
-/// the moderation queue (`status` or all, oldest first). Empty text means not asked.
-priv fn review_rows(store: str, id: str, product_id: str, status: str, after: str, limit: u64) -> Vec<ReviewRow> needs { sql.Db } fails { sql.Error } {
+/// the moderation queue (`status` or all, oldest first). Empty text means not asked. Times are the
+/// shop's in `zone`, UTC with none.
+priv fn review_rows(store: str, id: str, product_id: str, status: str, after: str, limit: u64, zone: str) -> Vec<ReviewRow> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let newest = product_id.len() > 0u64
     sql"select r.id, p.handle as product, r.customer_id, r.author, r.rating, r.title, r.body, r.status,
-            to_json(r.created_at) #>> '{}' as created_at,
+            case when $zone = '' then to_json(r.created_at) #>> '{}' else shop_time(r.created_at, $zone) end as created_at,
             (exists (select 1 from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
                 where l.store_id = r.store_id and l.id = r.order_line_id and o.status in ('confirmed', 'completed') and o.payment_status <> 'refunded')
              or exists (select 1 from orders o join order_line l on l.store_id = o.store_id and l.order_id = o.id
@@ -81,28 +82,28 @@ priv fn review_rows(store: str, id: str, product_id: str, status: str, after: st
 }
 
 /// Published reviews of a product, newest first.
-pub fn product_reviews(store: str, product_id: str, after: str, limit: u64) -> Vec<Review> needs { sql.Db } fails { sql.Error } {
+pub fn product_reviews(store: str, product_id: str, after: str, limit: u64, zone: str) -> Vec<Review> needs { sql.Db } fails { sql.Error } {
     let out: Vec<Review> = []
-    for r in review_rows(store, "", product_id, "published", after, limit)? { out.push(review_of(r)) }
+    for r in review_rows(store, "", product_id, "published", after, limit, zone)? { out.push(review_of(r)) }
     out
 }
 
 /// The moderation queue, oldest first.
 pub fn queued_reviews(store: str, status: str, after: str, limit: u64) -> Vec<AdminReview> needs { sql.Db } fails { sql.Error } {
     let out: Vec<AdminReview> = []
-    for r in review_rows(store, "", "", status, after, limit)? { out.push(admin_review_of(r)) }
+    for r in review_rows(store, "", "", status, after, limit, "")? { out.push(admin_review_of(r)) }
     out
 }
 
-pub fn find_review(store: str, id: str) -> Option<Review> needs { sql.Db } fails { sql.Error } {
-    match review_row(store, id)? {
+pub fn find_review(store: str, id: str, zone: str) -> Option<Review> needs { sql.Db } fails { sql.Error } {
+    match review_row(store, id, zone)? {
         .Some(r) => .Some(review_of(r)),
         .None => .None,
     }
 }
 
 pub fn find_admin_review(store: str, id: str) -> Option<AdminReview> needs { sql.Db } fails { sql.Error } {
-    match review_row(store, id)? {
+    match review_row(store, id, "")? {
         .Some(r) => .Some(admin_review_of(r)),
         .None => .None,
     }

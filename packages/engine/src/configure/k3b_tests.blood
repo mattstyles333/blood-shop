@@ -1,0 +1,304 @@
+/// One hand-worked case for each gap the shop seeds reported.
+namespace engine.configure.tests
+
+/// A trade shop's fee for a power the list prices only for trade: a lens of 1000 on a base of 100.
+const POWER_FEE: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","fields":[{"id":"s","label":"SPH","kind":"number","required":true}]}],"fees":[{"id":"power_check","label":"Power check","status":"on_request","when":{"gte":["rx.s",10]}}]}"#
+
+test "a fee must carry a price or a status, so no caller gets it free for lack of a price list" {
+    let bare: str = POWER_FEE.replace("\"status\":\"on_request\",", "")
+    assert faults_of(bare) == "[fees[0] required]"
+    let doc = doc_of(POWER_FEE)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"s":12}}"#)) == "on_request unit=- line=- total=- valid=true complete=true"
+    assert shown(priced(doc, facts("GBP", 100, 1), "fees.power_check", .Amount(250), r#"{"rx":{"s":12}}"#)) == "priced unit=100 line=250 total=350 valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"s":2}}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+}
+
+test "an option or step with a status waits for staff unless a price list prices it" {
+    let doc = doc_of(r#"{"steps":[{"id":"coat","label":"C","kind":"choice","options":[{"id":"oil","label":"Oil","status":"needs_confirmation"},{"id":"ask","label":"Ask","status":"on_request"},{"id":"none","label":"None"}]},{"id":"note","label":"N","kind":"text","status":"needs_confirmation"}]}"#)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"coat":"oil"}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"coat":"ask"}"#)) == "on_request unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"note":"hello"}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"coat":"none"}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+    assert shown(priced(doc, facts("GBP", 100, 1), "coat.oil", .Amount(30), r#"{"coat":"oil"}"#)) == "priced unit=100 line=30 total=130 valid=true complete=true"
+    assert faults_of(r#"{"steps":[{"id":"c","label":"C","kind":"choice","options":[{"id":"a","label":"A","status":"on_request","price":{"GBP":1}}]}]}"#) == "[steps[0].options[0].status invalid_value]"
+}
+
+test "a price list key the document neither prices nor marks is a fault" {
+    let doc = doc_of(r#"{"steps":[{"id":"coat","label":"C","kind":"choice","options":[{"id":"oil","label":"Oil"},{"id":"ar","label":"AR","price":{"GBP":5}},{"id":"ask","label":"Ask","status":"on_request"}]},{"id":"note","label":"N","kind":"text"}]}"#)
+    let got: str = ""
+    for x in engine.configure.check_prices(doc, ["coat.oil", "coat.ar", "coat.ask", "note", "tables.t.a", "fees.x"]) { got.push("[${x.path} ${x.code}]") }
+    assert got == "[coat.oil unpriced_in_document][note unpriced_in_document]"
+}
+
+test "a refused value is reported once: a CYL out of range does not also say the AXIS needs a CYL" {
+    let doc = doc_of(EYEWEAR)
+    let c = run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2,"right_cylinder":-9,"right_axis":90,"left_sphere":-2,"pd":63}}"#)
+    assert problems(c) == "[out_of_range answers.rx.right_cylinder]"
+    // The other eye's own fault is still reported.
+    let two = run(doc, facts("GBP", 4000, 1), r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2,"right_cylinder":-9,"right_axis":90,"left_sphere":-2,"left_axis":90,"pd":63}}"#)
+    assert problems(two) == "[out_of_range answers.rx.right_cylinder][rule_failed answers.rx.left_cylinder]"
+}
+
+fn limits_from(text: str) -> engine.ConfiguratorLimits needs { std.test.Asserts } {
+    try {
+        engine.configure.parse_limits(text)?
+    } catch {
+        engine.configure.DocFault { faults } => {
+            for f in faults { std.test.fail_msg("${f.path} ${f.code}") }
+            engine.ConfiguratorLimits.new()
+        },
+    }
+}
+
+fn limited(doc: engine.configure.Doc, limits: str, answers: str) -> engine.Configuration needs { std.test.Asserts } {
+    engine.configure.configure(doc, limits_from(limits), facts("GBP", 4000, 1), engine.PriceMap.new(), json_of(answers))
+}
+
+fn misfit(doc: engine.configure.Doc, limits: str) -> str needs { std.test.Asserts } {
+    let out: str = ""
+    for x in engine.configure.check_limits(doc, limits_from(limits)) { out.push("[${x.path} ${x.code}]") }
+    out
+}
+
+test "a product may set a coarser step: AO Vantage is made in 0.50 spheres, so -2.25 is refused" {
+    let doc = doc_of(EYEWEAR)
+    let half: str = r#"{"fields":{"rx.right_sphere":{"step":0.5},"rx.left_sphere":{"step":0.5}}}"#
+    let head: str = r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"left_sphere":-2,"pd":63,"right_sphere":"#
+    assert problems(limited(doc, half, "$head-2.25}}")) == "[wrong_step answers.rx.right_sphere]"
+    assert shown(limited(doc, half, "$head-2.5}}")) == "priced unit=4000 line=2000 total=6000 valid=true complete=true"
+    assert misfit(doc, r#"{"fields":{"rx.right_sphere":{"step":0.3}}}"#) == "[limits.fields.rx.right_sphere.step widens]"
+    assert misfit(doc, half) == ""
+}
+
+test "a product may require a field the document leaves optional, never the reverse" {
+    let doc = doc_of(EYEWEAR)
+    let need: str = r#"{"fields":{"rx.right_add":{"required":true}}}"#
+    let c = limited(doc, need, r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2,"left_sphere":-2,"pd":63}}"#)
+    assert problems(c) == "[required answers.rx.right_add]"
+    assert !c.complete
+    assert problems(limited(doc, r#"{"fields":{"rx.pd":{"required":true}}}"#, r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-2,"left_sphere":-2,"right_pd":31.5,"left_pd":31.5}}"#)) == ""
+    let loose: str = r#"{"fields":{"rx.right_sphere":{"required":false}}}"#
+    let got: str = try {
+        let _ = engine.configure.parse_limits(loose)?
+        "accepted"
+    } catch {
+        engine.configure.DocFault { faults } => faults[0].code.clone(),
+    }
+    assert got == "widens"
+}
+
+test "the combined SPH and CYL range is its own: AO allows -6.00 with -2.00 where the product says -8" {
+    let answers: str = r#"{"lens_use":"distance","index":"1.50","coating":"none","rx":{"right_sphere":-6,"right_cylinder":-2,"right_axis":90,"left_sphere":-2,"pd":63}}"#
+    let narrow: str = r#"{"fields":{"rx.right_sphere":{"min":-6,"max":0}}}"#
+    // Absent, it is not checked and never borrowed from SPH.
+    assert problems(limited(doc_of(EYEWEAR), narrow, answers)) == "[warning answers.rx]"
+    let combined: str = r#"{"fields":{"rx.right_sphere":{"min":-6,"max":0}},"sph_cyl":{"rx":{"min":-7.75}}}"#
+    assert problems(limited(doc_of(EYEWEAR), combined, answers)).starts_with("[out_of_range answers.rx.right_cylinder]")
+    let doc = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","preset":"optical_rx","sph_cyl":{"min":-8,"max":4}}]}"#)
+    assert problems(run(doc, facts("GBP", 1, 1), r#"{"rx":{"right_sphere":-6,"right_cylinder":-2,"right_axis":90,"left_sphere":-8.25,"pd":63}}"#)) == "[out_of_range answers.rx.left_sphere]"
+    assert misfit(doc, r#"{"sph_cyl":{"rx":{"min":-9}}}"#) == "[limits.sph_cyl.rx.min widens]"
+}
+
+fn pd_doc(mode: str) -> engine.configure.Doc needs { std.test.Asserts } {
+    doc_of("{\"steps\":[{\"id\":\"rx\",\"label\":\"R\",\"kind\":\"form\",\"preset\":\"optical_rx\",\"pd\":\"$mode\"}]}")
+}
+
+test "PD may be required, optional or none: AO measures a blank PD itself" {
+    let blank: str = r#"{"rx":{"right_sphere":-2,"left_sphere":-2}}"#
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert problems(run(pd_doc("required"), f, blank)) == "[rule_failed answers.rx]"
+    assert problems(run(pd_doc("optional"), f, blank)) == ""
+    assert problems(run(pd_doc("none"), f, blank)) == ""
+    assert problems(run(pd_doc("none"), f, r#"{"rx":{"right_sphere":-2,"left_sphere":-2,"pd":63}}"#)) == "[unknown_field answers.rx.pd]"
+    assert problems(run(pd_doc("optional"), f, r#"{"rx":{"right_sphere":-2,"left_sphere":-2,"right_pd":31.5}}"#)) == "[rule_failed answers.rx.left_pd]"
+    // A product may require what the document leaves optional.
+    let need: str = r#"{"fields":{"rx.pd":{"required":true}}}"#
+    assert problems(limited(pd_doc("optional"), need, blank)) == "[rule_failed answers.rx]"
+    assert problems(limited(pd_doc("optional"), need, r#"{}"#)) == "[required answers.rx]"
+}
+
+const GREY: str = r#"{"steps":[{"id":"tint","label":"T","kind":"choice","required":true,"options":[{"id":"grey","label":"Grey","default":true},{"id":"flex","label":"Super Flex","unavailable":"Not made at the moment."},{"id":"blue","label":"Blue","when":{"product":["index","1.5"]},"unavailable_message":"Not on 1.67 lenses."},{"id":"none","label":"None","default":{"product":["rim","rimless"]}}]}]}"#
+
+test "an option can be shown as not available with its reason, and is refused with it" {
+    let doc = doc_of(GREY)
+    let c = run(doc, facts("GBP", 100, 1), r#"{"tint":"flex"}"#)
+    assert c.problems[0].code == "not_available" && c.problems[0].message == "Not made at the moment."
+    let limited_ = limited(doc, r#"{"unavailable_options":{"tint":{"grey":"Too curved for this frame."}}}"#, r#"{"tint":"grey"}"#)
+    assert limited_.problems[0].message == "Too curved for this frame." && !limited_.valid
+    assert misfit(doc, r#"{"unavailable_options":{"tint":{"pink":"x"}}}"#) == "[limits.unavailable_options.tint[0] unknown_id]"
+}
+
+test "an option ruled out by its when or by a limit says its unavailable_message" {
+    let doc = doc_of(GREY)
+    let c = run(doc, facts("GBP", 100, 1), r#"{"tint":"blue"}"#)
+    assert c.problems[0].code == "not_applicable" && c.problems[0].message == "Not on 1.67 lenses."
+    let gone = limited(doc, r#"{"remove_options":{"tint":["blue"]}}"#, r#"{"tint":"blue"}"#)
+    assert gone.problems[0].code == "not_available" && gone.problems[0].message == "Not on 1.67 lenses."
+}
+
+test "a default is advice: true or a condition, carried to the storefront and never answered" {
+    let doc = doc_of(GREY)
+    let tree: str = resolved(doc, engine.PriceMap.new())
+    assert tree.contains("\"default\":true") && tree.contains("\"default\":{\"product\":[\"rim\",\"rimless\"]}")
+    assert problems(run(doc, facts("GBP", 100, 1), r#"{}"#)) == "[required answers.tint]"
+    assert faults_of(GREY.replace("\"label\":\"Super Flex\"", "\"label\":\"F\",\"default\":true")) == "[steps[0].options invalid_value]"
+}
+
+/// A reglazing shop's rules: a combined wrap limit, equal ADD, and a PD difference of at most 2.
+const WRAP: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","preset":"optical_rx","rules":[{"id":"wrap","require":{"lte":[{"abs_diff":["rx.right_pd","rx.left_pd"]},2]},"message":"PDs differ by more than 2."},{"id":"add","require":{"eq":["rx.right_add","rx.left_add"]},"message":"ADD must match."},{"id":"power","require":{"gte":[{"sum":["rx.right_sphere","rx.right_cylinder"]},-8]},"message":"Too strong for a wrap."}]}],"fees":[{"id":"strong","label":"S","price":{"GBP":500},"when":{"lt":[{"sum":["rx.right_sphere","rx.right_cylinder"]},-6]}}]}"#
+
+fn wrap(rx: str) -> engine.Configuration needs { std.test.Asserts } {
+    run(doc_of(WRAP), facts("GBP", 100, 1), "{\"rx\":$rx}")
+}
+
+test "a sum of powers is exact and a blank CYL counts as 0" {
+    assert shown(wrap(r#"{"right_sphere":-6,"right_cylinder":-0.25,"right_axis":1,"left_sphere":0,"pd":60}"#)) == "priced unit=100 line=500 total=600 valid=true complete=true"
+    // Exactly -6 is not below -6.
+    assert shown(wrap(r#"{"right_sphere":-6,"left_sphere":0,"pd":60}"#)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+    assert problems(wrap(r#"{"right_sphere":-7,"right_cylinder":-1.25,"right_axis":1,"left_sphere":0,"pd":60}"#)) == "[rule_failed answers.rx]"
+}
+
+test "two fields can be compared: unequal ADD and a PD difference over 2 are refused" {
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"right_add":2,"left_add":2,"right_pd":33,"left_pd":31}"#)) == ""
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"right_add":2,"pd":63}"#)) == "[rule_failed answers.rx]"
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"right_pd":34,"left_pd":31}"#)) == "[rule_failed answers.rx]"
+    // One PD given: there is no difference to compare, so the rule waits.
+    assert problems(wrap(r#"{"right_sphere":0,"left_sphere":0,"pd":63}"#)) == ""
+}
+
+test "a sum with an unknown part is unknown: nothing is priced until staff see it" {
+    let doc = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"a","label":"A","kind":"number","required":true},{"id":"b","label":"B","kind":"number","required":true}]}],"fees":[{"id":"f","label":"F","price":{"GBP":500},"when":{"gt":[{"sum":["rx.a","rx.b"]},6]}}]}"#)
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"defer":true}}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"a":7}}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=false"
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{"rx":{"a":7,"b":0}}"#)) == "priced unit=100 line=500 total=600 valid=true complete=true"
+    // No form at all reads as an empty one.
+    assert shown(run(doc, facts("GBP", 100, 1), r#"{}"#)) == "needs_confirmation unit=- line=- total=- valid=true complete=false"
+}
+
+const POWERS: str = r#"{"steps":[{"id":"mat","label":"M","kind":"choice","required":true,"options":[{"id":"cr","label":"CR39"}]},{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"s","label":"SPH","kind":"number","required":true}]}],"price_tables":[{"id":"lens","keys":["mat"],"rows":[{"at":["cr"],"price":{"GBP":900},"when":{"gte":["rx.s",10]}},{"at":["cr"],"price":{"GBP":600},"when":{"gte":["rx.s",6]}},{"at":["cr"],"price":{"GBP":200}}]}]}"#
+
+test "the first row whose when holds prices a combination, and an unknown power waits" {
+    let doc = doc_of(POWERS)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":12}}"#)) == "priced unit=100 line=900 total=1000 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":7}}"#)) == "priced unit=100 line=600 total=700 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"mat":"cr","rx":{"s":1}}"#)) == "priced unit=100 line=200 total=300 valid=true complete=true"
+    // Sent later, the power is unknown: never the cheaper default.
+    let c = run(doc, f, r#"{"mat":"cr","rx":{"defer":true}}"#)
+    assert shown(c) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert c.price_lines.len() == 1 && c.price_lines[0].amount.is_none()
+    assert shown(priced(doc, f, "tables.lens.cr", .Amount(50), r#"{"mat":"cr","rx":{"defer":true}}"#)) == "priced unit=100 line=50 total=150 valid=true complete=true"
+    assert faults_of(POWERS.replace("{\"gte\":[\"rx.s\",10]}", "{\"gte\":[\"rx.s\",10]}},{\"at\":[\"cr\"],\"price\":{\"GBP\":1}},{\"at\":[\"cr\"],\"price\":{\"GBP\":1},\"when\":{\"gte\":[\"rx.s\",11]}")) == "[price_tables[0].rows[2].at duplicate][price_tables[0].rows[3].at duplicate][price_tables[0].rows[4].at duplicate]"
+}
+
+/// A reglazing shop: clear lenses cost 4 alone and 9 with extras; a frame shop: a blue-light coating costs 30, or 15
+/// on a thinner lens.
+const BY_CONTEXT: str = r#"{"steps":[{"id":"lens","label":"L","kind":"choice","required":true,"options":[{"id":"clear","label":"Clear","price":{"GBP":400},"price_when":[{"id":"with_extras","when":{"is":["extra","tint"]},"price":{"GBP":900}}]}]},{"id":"index","label":"I","kind":"choice","required":true,"options":[{"id":"std","label":"1.5"},{"id":"thin","label":"1.6"}]},{"id":"coat","label":"C","kind":"choice","options":[{"id":"blue","label":"Blue","price":{"GBP":3000},"price_when":[{"id":"thin","when":{"is":["index","thin"]},"price":{"GBP":1500}}]}]},{"id":"extra","label":"E","kind":"choice","options":[{"id":"tint","label":"Tint"}]}]}"#
+
+test "an option has another price by context: A reglazing shop's clear lens with extras" {
+    let doc = doc_of(BY_CONTEXT)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std"}"#)) == "priced unit=100 line=400 total=500 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std","extra":"tint"}"#)) == "priced unit=100 line=900 total=1000 valid=true complete=true"
+    assert shown(priced(doc, f, "lens.clear.with_extras", .Amount(50), r#"{"lens":"clear","index":"std","extra":"tint"}"#)) == "priced unit=100 line=50 total=150 valid=true complete=true"
+}
+
+test "an option has another price by context: frame shop's blue-light coating on thinner lenses" {
+    let doc = doc_of(BY_CONTEXT)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"std","coat":"blue"}"#)) == "priced unit=100 line=3400 total=3500 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"lens":"clear","index":"thin","coat":"blue"}"#)) == "priced unit=100 line=1900 total=2000 valid=true complete=true"
+    // An unknown condition never takes the lower price.
+    let later = doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","may_defer":true,"fields":[{"id":"s","label":"S","kind":"number","required":true}]},{"id":"c","label":"C","kind":"choice","options":[{"id":"a","label":"A","price":{"GBP":1},"price_when":[{"id":"x","when":{"gte":["rx.s",6]},"price":{"GBP":2}}]}]}]}"#)
+    let c = run(later, f, r#"{"rx":{"defer":true},"c":"a"}"#)
+    assert shown(c) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert c.price_lines[0].id == "c.a" && c.price_lines[0].amount.is_none()
+}
+
+/// A trade shop's surcharge for a strong lens, written once and charged for each eye that has one.
+const PER_EYE: str = r#"{"steps":[{"id":"eye","label":"E","kind":"choice","options":[{"id":"both","label":"Both"},{"id":"right","label":"Right"},{"id":"left","label":"Left"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","may_defer":true}],"sides":{"step":"eye","left":["both","left"],"right":["both","right"]},"fees":[{"id":"strong","label":"S","charge":"side","price":{"GBP":500},"when":{"lte":["side.sphere",-6]}}]}"#
+
+test "a fee written once per eye is tested and charged for each eye in the job" {
+    let doc = doc_of(PER_EYE)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    let one = run(doc, f, r#"{"eye":"both","rx":{"right_sphere":-7,"left_sphere":-2,"pd":63}}"#)
+    assert shown(one) == "priced unit=600 line=0 total=600 valid=true complete=true"
+    assert one.price_lines.len() == 1 && one.price_lines[0].id == "fees.strong.right"
+    assert shown(run(doc, f, r#"{"eye":"both","rx":{"right_sphere":-7,"left_sphere":-8,"pd":63}}"#)) == "priced unit=1100 line=0 total=1100 valid=true complete=true"
+    assert shown(run(doc, f, r#"{"eye":"left","rx":{"left_sphere":-8,"pd":63}}"#)) == "priced unit=600 line=0 total=600 valid=true complete=true"
+    let later = run(doc, f, r#"{"eye":"left","rx":{"defer":true}}"#)
+    assert shown(later) == "needs_confirmation unit=- line=- total=- valid=true complete=true"
+    assert later.price_lines.len() == 1 && later.price_lines[0].id == "fees.strong.left"
+    assert faults_of(PER_EYE.replace("side.sphere", "side.nothing")) == "[fees[0].when.lte unknown_id]"
+}
+
+fn from_price(doc: engine.configure.Doc, base: i64) -> str {
+    match engine.configure.cheapest(doc, engine.ConfiguratorLimits.new(), facts("GBP", base, 1), engine.PriceMap.new(), .Amount(base)) {
+        .Some(found) => "${found.amount}",
+        .None => "-",
+    }
+}
+
+test "the from price is the cheapest thing that can be bought: AO lists a frame at 69.97 that costs 128.97" {
+    let doc = doc_of(r#"{"steps":[{"id":"use","label":"U","kind":"choice","required":true,"options":[{"id":"varifocal","label":"V","price":{"GBP":12000}},{"id":"single","label":"S","price":{"GBP":5900}},{"id":"none","label":"Frame","status":"on_request"}]},{"id":"coat","label":"C","kind":"choice","options":[{"id":"ar","label":"AR","price":{"GBP":900}}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","required":true}]}"#)
+    assert from_price(doc, 6997) == "12897"
+    let found = engine.configure.cheapest(doc, engine.ConfiguratorLimits.new(), facts("GBP", 6997, 1), engine.PriceMap.new(), .Amount(6997))
+    let text: str = match found { .Some(f) => f.answers.clone(), .None => "" }
+    assert shown(run(doc, facts("GBP", 6997, 1), text)) == "priced unit=6997 line=5900 total=12897 valid=true complete=true"
+}
+
+test "the from price follows conditions on choices and table rows" {
+    assert from_price(doc_of(BY_CONTEXT), 100) == "500"
+    assert from_price(doc_of(POWERS), 100) == "300"
+}
+
+test "there is no from price rather than a guess" {
+    // Staff price the only choice.
+    assert from_price(doc_of(r#"{"steps":[{"id":"c","label":"C","kind":"choice","required":true,"options":[{"id":"a","label":"A","status":"on_request"}]}]}"#), 100) == "-"
+    // The placeholder power pays a surcharge that another power would not: unsettled.
+    assert from_price(doc_of(r#"{"steps":[{"id":"rx","label":"R","kind":"form","required":true,"fields":[{"id":"s","label":"S","kind":"number","required":true}]}],"fees":[{"id":"f","label":"F","price":{"GBP":500},"when":{"lte":["rx.s",0]}}]}"#), 100) == "-"
+}
+
+test "a blank power never takes the cheapest row: the price waits" {
+    let doc = doc_of(POWERS)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    for answers in [r#"{"mat":"cr","rx":{}}"#, r#"{"mat":"cr"}"#, r#"{"mat":"cr","rx":{"s":""}}"#] {
+        assert shown(run(doc, f, answers)) == "needs_confirmation unit=- line=- total=- valid=true complete=false"
+    }
+    // Where blank means none, it reads 0, whether the form is sent empty or left out.
+    let none = doc_of(POWERS.replace("\"kind\":\"number\",\"required\":true", "\"kind\":\"number\",\"blank\":\"zero\""))
+    for answers in [r#"{"mat":"cr","rx":{}}"#, r#"{"mat":"cr"}"#] {
+        assert shown(run(none, f, answers)) == "priced unit=100 line=200 total=300 valid=true complete=true"
+    }
+}
+
+test "publish refuses a compared number field that is neither required nor blank zero" {
+    let bare: str = POWER_FEE.replace(",\"required\":true", "")
+    assert faults_of(bare) == "[fees[0].when.gte blank_undefined]"
+    let fee: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","preset":"optical_rx"}],"fees":[{"id":"f","label":"F","price":{"GBP":1},"when":{"gt":["rx.right_pd",30]}}]}"#
+    assert faults_of(fee) == "[fees[0].when.gt[0] blank_undefined]"
+    assert faults_of(fee.replace("right_pd", "right_axis")) == "[fees[0].when.gt[0] blank_undefined]"
+    assert faults_of(fee.replace("right_pd", "right_prism")) == "accepted"
+}
+
+/// A fee on the prism of both eyes together.
+const PRISMS: str = r#"{"steps":[{"id":"eye","label":"E","kind":"choice","required":true,"options":[{"id":"both","label":"B"},{"id":"left","label":"L"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","required":true}],"sides":{"step":"eye","left":["both","left"],"right":["both"]},"fees":[{"id":"prism","label":"P","price":{"GBP":500},"when":{"gt":[{"sum":["rx.right_prism","rx.left_prism"]},5]}}]}"#
+
+test "a sum over both eyes still charges a one eye job" {
+    let doc = doc_of(PRISMS)
+    let f: engine.ProductFacts = facts("GBP", 100, 1)
+    let left: str = r#"{"eye":"left","rx":{"left_sphere":0,"left_prism":8,"left_base":"up","pd":63}}"#
+    assert shown(run(doc, f, left)) == "priced unit=100 line=500 total=600 valid=true complete=true"
+    // A difference needs both eyes.
+    let gap = doc_of(PRISMS.replace("\"sum\"", "\"abs_diff\""))
+    assert shown(run(gap, f, left)) == "priced unit=100 line=0 total=100 valid=true complete=true"
+}
+
+test "a list that prices an option must price its conditional prices, and price_when needs a price" {
+    let doc = doc_of(BY_CONTEXT)
+    let got: str = ""
+    for x in engine.configure.check_prices(doc, ["coat.blue"]) { got.push("[${x.path} ${x.code}]") }
+    assert got == "[coat.blue.thin uncovered_price_when]"
+    assert engine.configure.check_prices(doc, ["coat.blue", "coat.blue.thin"]).is_empty()
+    assert faults_of(BY_CONTEXT.replace("\"price\":{\"GBP\":3000},", "")) == "[steps[2].options[0].price required]"
+}

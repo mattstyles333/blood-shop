@@ -71,12 +71,13 @@ priv fn moderate(id: str, status: str, event: str) -> AdminReview needs { sql.Db
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn pages_list(kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<PageCard> fails { http.Answered } {
         let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
         let front = kit.need_storefront()?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
         let locale = kit.Ctx.locale()
         try {
-            let rows = published_cards(store, front.id, kind ?? "", after, size + 1u64, locale)?
+            let rows = published_cards(store, front.id, kind ?? "", after, size + 1u64, locale, zone)?
             kit.page(move rows, size, |p: PageCard| p.handle.clone())
         } catch {
             e => fail kit.db_error(e),
@@ -85,9 +86,10 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn pages_get(handle: str) -> ContentPage fails { http.Answered } {
         let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
         let front = kit.need_storefront()?
         let locale = kit.Ctx.locale()
-        let found = try { published_page(store, front.id, handle, locale)? } catch { e => fail kit.db_error(e) }
+        let found = try { published_page(store, front.id, handle, locale, zone)? } catch { e => fail kit.db_error(e) }
         let .Some(page) = found else { fail missing("No page has this handle.") }
         page
     }
@@ -146,12 +148,13 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn products_reviews(handle: str, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered } {
         let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
         let front = kit.need_storefront()?
         let size = kit.page_limit(limit)
         let after = kit.cursor_key(cursor)?
         try {
             let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
-            let rows = product_reviews(store, product, after, size + 1u64)?
+            let rows = product_reviews(store, product, after, size + 1u64, zone)?
             let listed = kit.page(move rows, size, |r: Review| r.id.clone())
             ReviewList { rating: rating_of(store, product)?, data: listed.data.clone(), page: listed.page.clone() }
         } catch {
@@ -162,12 +165,13 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn reviews_create(handle: str, input: ReviewInput) -> Review fails { http.Answered } {
         let store = kit.need_store()?
+        let zone = kit.Ctx.zone()
         let front = kit.need_storefront()?
         let customer = kit.need_customer()?
         let done = kit.replay()
         try {
             if done is .Some(id) {
-                let .Some(review) = find_review(store, id)? else { fail missing("The review is gone.") }
+                let .Some(review) = find_review(store, id, zone)? else { fail missing("The review is gone.") }
                 kit.Ctx.made(id)
                 return review
             }
@@ -183,7 +187,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             let id = insert_review(store, customer, product, author, input)?
             kit.emit("review.created", "review", id, kit.empty_object())?
             kit.Ctx.made(id)
-            let .Some(review) = find_review(store, id)? else { fail kit.refuse("internal", "The review was not saved.") }
+            let .Some(review) = find_review(store, id, zone)? else { fail kit.refuse("internal", "The review was not saved.") }
             review
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

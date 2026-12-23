@@ -1,0 +1,233 @@
+/// HTML that cannot carry a shopper's or a shop's text as markup.
+///
+/// `Html` holds a private field, so this file's builder is the only way to make one: text is
+/// always escaped, names are checked, and an address that is not `http`, `https` or relative is
+/// written as `#`; `mailto` and `tel` pass in `href` only. A bad element or attribute name is a mistake in the code,
+/// never data, so it traps.
+///
+/// Example: `el("a", [attr("href", url)], [text(name)])`.
+namespace cart.html
+
+/// A piece of markup that is safe to send.
+pub struct Html {
+    priv markup: str,
+}
+
+/// One attribute of an element.
+pub struct Attr {
+    priv markup: str,
+}
+
+/// The markup as text, for the response.
+pub fn Html.render(h: Html) -> str { h.markup.clone() }
+
+/// A whole page: the doctype and then `root`, the `html` element.
+pub fn document(root: Html) -> str { "<!doctype html>\n${root.markup}" }
+
+/// Nothing.
+pub fn none() -> Html { Html { markup: "" } }
+
+/// Text, escaped.
+pub fn text(s: str) -> Html { Html { markup: escaped(s) } }
+
+/// Several pieces one after the other.
+pub fn join(parts: Vec<Html>) -> Html {
+    let out: str = ""
+    for p in parts { out.push(p.markup) }
+    Html { markup: out }
+}
+
+/// An element. `script` and `style` are refused: see `script_src` and `css_variables`. A void
+/// element (`br`, `img`, `input`, `meta`, `link`, `hr`, `source`) takes no children.
+pub fn el(name: str, attrs: Vec<Attr>, children: Vec<Html>) -> Html {
+    assert plain_name(name) && name != "script" && name != "style"
+    let out: str = "<$name"
+    for a in attrs { out.push(a.markup) }
+    out.push(">")
+    if is_void(name) {
+        assert children.is_empty()
+    } else {
+        for c in children { out.push(c.markup) }
+        out.push("</$name>")
+    }
+    Html { markup: out }
+}
+
+/// An attribute with a value. In `href`, `src`, `action`, `formaction`, `poster` and `cite` the
+/// value is an address and is checked as one: `href` as `safe_link`, the others as `safe_url`. `style`, `srcdoc` and event handlers are refused.
+pub fn attr(name: str, value: str) -> Attr {
+    assert allowed_attr(name)
+    let v: str = if name == "href" {
+        escaped(safe_link(value))
+    } else if is_address(name) {
+        escaped(safe_url(value))
+    } else {
+        escaped(value)
+    }
+    Attr { markup: " $name=\"$v\"" }
+}
+
+/// An attribute with no value, such as `required` or `disabled`.
+pub fn flag(name: str) -> Attr {
+    assert allowed_attr(name) && !is_address(name)
+    Attr { markup: " $name" }
+}
+
+/// A script served from a file: a path on this shop, or an `https` address such as a payment
+/// provider's (`PaymentSetup.script`). There are no inline scripts.
+pub fn script_src(src: str) -> Html {
+    let checked = safe_url(src)
+    let plain = std.text.lower(checked).starts_with("http:")
+    let url = escaped(if plain { "#" } else { checked })
+    Html { markup: "<script src=\"$url\" defer></script>" }
+}
+
+/// `<style>:root{--name:value;...}</style>`, for a shop's `Brand`. A variable whose name is not
+/// a plain name is left out, and so is a value that holds anything a colour, length or font list
+/// does not need: `url(`, a comment, `//`, or a quote or bracket left open.
+pub fn css_variables(variables: Vec<(str, str)>) -> Html {
+    let out: str = "<style>:root{"
+    for (name, value) in variables {
+        if plain_name(name) && css_value(value) { out.push("--$name:$value;") }
+    }
+    out.push("}</style>")
+    Html { markup: out }
+}
+
+/// `<style>` with one `@font-face` for each font that has a file (`Brand.font`, `font_head`), named
+/// by the first family of its list; nothing when none has. A font whose address is not `https`,
+/// `http` or a path is left out.
+pub fn font_faces(fonts: Vec<cart.types.Font>) -> Html {
+    let rules: str = ""
+    for font in fonts {
+        let .Some(url) = font.url.clone() else { continue }
+        let address = safe_url(url)
+        let family = first_family(font.family)
+        if address == "#" || family.is_empty() || has_control(family) { continue }
+        rules.push("@font-face{font-family:\"${css_string(family)}\";src:url(\"${css_address(address)}\") format(\"woff2\");font-display:swap}")
+    }
+    if rules.is_empty() { return none() }
+    Html { markup: "<style>$rules</style>" }
+}
+
+/// `url` when it is `https`, `http` or relative (a path, `?...` or `#...`), else `#`. An address
+/// that names another host without a scheme (`//host`) is refused too.
+pub fn safe_url(url: str) -> str { checked_address(url, false) }
+
+/// `safe_url` for a link a shopper follows, which may also be `mailto:` or `tel:`.
+pub fn safe_link(url: str) -> str { checked_address(url, true) }
+
+priv fn checked_address(url: str, contact: bool) -> str {
+    // Browsers drop tabs and line ends inside a scheme, so any control byte is refused.
+    if has_control(url) { return "#" }
+    let trimmed: str = std.text.trim_bytes(url, |b| b == 32u8)
+    // Browsers read a backslash as a slash.
+    if trimmed.len() >= 2u64 && is_slash(trimmed.byte(0u64)) && is_slash(trimmed.byte(1u64)) { return "#" }
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 { break }
+        if b == 58u8 {
+            let scheme: str = std.text.lower(trimmed[0u64..i])
+            return match scheme {
+                "http" | "https" => trimmed,
+                "mailto" | "tel" => if contact { trimmed } else { "#" },
+                _ => "#",
+            }
+        }
+    }
+    trimmed
+}
+
+priv fn is_slash(b: u8) -> bool { b == 47u8 || b == 92u8 }
+
+priv fn has_control(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 32u8 || b == 127u8 { return true }
+    }
+    false
+}
+
+/// The first name of a CSS family list, without its quotes.
+priv fn first_family(list: str) -> str {
+    let end: u64 = list.len()
+    for i in 0u64..list.len() {
+        if list.byte(i) == 44u8 {
+            end = i
+            break
+        }
+    }
+    std.text.trim_bytes(list[0u64..end], |b| b == 32u8 || b == 34u8 || b == 39u8)
+}
+
+/// `s` inside a double-quoted CSS string in a `style` element: nothing in it ends the string or
+/// the element.
+priv fn css_string(s: str) -> str {
+    let a: str = std.text.replace(s, "\\", "\\5C ")
+    let b: str = std.text.replace(a, "\"", "\\22 ")
+    std.text.replace(b, "<", "\\3C ")
+}
+
+/// An address for `url("...")`: what could end the string or the element is percent-encoded.
+priv fn css_address(url: str) -> str {
+    let a: str = std.text.replace(url, "\\", "%5C")
+    let b: str = std.text.replace(a, "\"", "%22")
+    let c: str = std.text.replace(b, "<", "%3C")
+    std.text.replace(c, ">", "%3E")
+}
+
+priv fn escaped(s: str) -> str {
+    let a: str = std.text.replace(s, "&", "&amp;")
+    let b: str = std.text.replace(a, "<", "&lt;")
+    let c: str = std.text.replace(b, ">", "&gt;")
+    let d: str = std.text.replace(c, "\"", "&quot;")
+    std.text.replace(d, "'", "&#39;")
+}
+
+/// A lower-case letter, then lower-case letters, digits and hyphens.
+priv fn plain_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let letter = b >= 97u8 && b <= 122u8
+        if !letter && (i == 0u64 || (b != 45u8 && (b < 48u8 || b > 57u8))) { return false }
+    }
+    true
+}
+
+priv fn allowed_attr(name: str) -> bool {
+    plain_name(name) && !name.starts_with("on") && name != "style" && name != "srcdoc"
+}
+
+priv fn is_address(name: str) -> bool {
+    match name { "href" | "src" | "action" | "formaction" | "poster" | "cite" | "data" => true, _ => false }
+}
+
+priv fn is_void(name: str) -> bool {
+    match name { "br" | "img" | "input" | "meta" | "link" | "hr" | "source" => true, _ => false }
+}
+
+priv fn css_value(value: str) -> bool {
+    if value.is_empty() || value.contains("//") || value.contains("/*") || std.text.lower(value).contains("url(") { return false }
+    // The closing byte each open quote or bracket waits for.
+    let open: Vec<u8> = []
+    for i in 0u64..value.len() {
+        let b = value.byte(i)
+        if b == 60u8 || b == 62u8 || b == 59u8 || b == 123u8 || b == 125u8 || b == 92u8 || b == 58u8 || b < 32u8 { return false }
+        let waited: u8 = if open.len() > 0u64 { open[open.len() - 1u64] } else { 0u8 }
+        if b == waited {
+            let _ = open.pop() ?? 0u8
+        } else if waited == 34u8 || waited == 39u8 {
+            continue
+        } else if b == 34u8 || b == 39u8 {
+            open.push(b)
+        } else if b == 40u8 {
+            open.push(41u8)
+        } else if b == 91u8 {
+            open.push(93u8)
+        } else if b == 41u8 || b == 93u8 {
+            return false
+        }
+    }
+    open.is_empty()
+}

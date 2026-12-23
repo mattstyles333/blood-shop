@@ -1,0 +1,154 @@
+/// Store credit beside a payment provider: how much of each pays, and how money goes back.
+/// All amounts are minor units of the order's currency.
+namespace engine
+
+/// What store credit pays and what is left for a payment method.
+@derive(Copy, Eq)
+pub struct Tender {
+    /// Credit to take.
+    pub applied: i64,
+    /// What a provider is asked for. 0 means no provider is needed.
+    pub due: i64,
+}
+
+/// The smallest charge to split `owed` with, given that of each payment method: methods whose
+/// smallest charge is above `owed` are not on offer, and the largest of the rest counts. `.None`
+/// when no method is left. A negative input fails with `BadMoneyInput`.
+///
+/// Cart and checkout call this first and pass what it gives to `split_tender`, whatever method is
+/// then chosen, so they never disagree. On `.None` no method can take a part of `owed`, so
+/// `split_tender` is not called: credit is taken only when `balance >= owed`, and then all of
+/// `owed`; else 0, and the cart has the blocker `amount_too_small`.
+///
+/// Example: 40 owed, methods at 30 and 50: 30, so 10 of credit leaves 30 to pay.
+pub fn smallest_on_offer(owed: i64, smallest_charges: [i64]) -> Option<i64> fails { BadMoneyInput } {
+    if owed < 0 { fail BadMoneyInput { what: "negative amount owed" } }
+    let out: Option<i64> = .None
+    for s in smallest_charges {
+        if s < 0 { fail BadMoneyInput { what: "negative smallest charge" } }
+        if s <= owed { out = .Some(std.num.max(out ?? 0, s)) }
+    }
+    out
+}
+
+/// Splits `owed` between a credit `balance` and a provider whose smallest charge is `smallest`
+/// (0 when there is none), as `smallest_on_offer` gives it.
+///
+/// Credit pays as much as it can. When that would leave less than `smallest` for the provider,
+/// less credit is used, never below 0, so that `due` is `smallest`.
+///
+/// Promises: `applied + due = owed`; `applied` is from 0 to `balance`; `due` is 0 or at least
+/// `smallest` whenever `owed` is. The one exception: `owed` under `smallest` with a balance that
+/// does not cover it all gives `applied` 0 and `due` equal to `owed`, and a provider with that
+/// smallest charge cannot be offered. A negative input fails with `BadMoneyInput`.
+///
+/// Example: 1000 owed, balance 990, smallest 30: 970 of credit and 30 to pay.
+pub fn split_tender(owed: i64, balance: i64, smallest: i64) -> Tender fails { BadMoneyInput } {
+    if owed < 0 || balance < 0 || smallest < 0 { fail BadMoneyInput { what: "negative value in a split" } }
+    let applied = std.num.min(owed, balance)
+    if applied < owed && owed - applied < smallest { applied = std.num.max(owed - smallest, 0) }
+    Tender { applied: applied, due: owed - applied }
+}
+
+/// How a payment was made.
+@derive(Copy, Eq)
+pub enum TenderKind {
+    /// Through a payment provider, or by hand (`mark_paid`).
+    Provider
+    /// From the customer's store credit.
+    StoreCredit
+}
+
+/// What one payment of an order took and has given back.
+pub struct CapturedPayment {
+    /// Id of the payment, unique in the list.
+    pub payment: str,
+    /// How it was made.
+    pub tender: TenderKind,
+    /// Money the payment captured.
+    pub captured: i64,
+    /// Refunds against it that are pending or done.
+    pub refunded: i64,
+}
+
+/// Where the shop asked a refund to go.
+@derive(Copy, Eq)
+pub enum RefundTo {
+    /// The way it was paid.
+    Original
+    /// All of it to store credit.
+    StoreCredit
+}
+
+/// What has to be done with one part of a refund.
+@derive(Copy, Eq)
+pub enum RefundRoute {
+    /// Send it back through the payment's provider.
+    Provider
+    /// Money a provider captured becomes new store credit (`issue`).
+    IssueCredit
+    /// Credit that was spent goes back to the account (`return`).
+    ReturnCredit
+}
+
+/// The part of a refund that counts against one payment: one refund row.
+@derive(Eq)
+pub struct RefundPart {
+    /// Id of the payment.
+    pub payment: str,
+    /// Money to give back, above 0.
+    pub amount: i64,
+    /// What to do with it.
+    pub route: RefundRoute,
+}
+
+/// More was asked than the payments still hold.
+pub struct RefundTooLarge {
+    /// The most that can be refunded now.
+    pub refundable: i64,
+}
+
+/// Splits a refund of `amount` over what an order's payments still hold: the provider payments
+/// first, in the order given, then the store credit ones.
+///
+/// `to` changes only what is done with the parts, never their size: with `StoreCredit` the
+/// provider's money is issued as credit, and spent credit is returned to the account either way.
+/// Whether a store credit refund is allowed at all (the customer, a company order) is the caller's
+/// to decide.
+///
+/// Promises: the parts add up to `amount`, no part is 0, and no payment gives back more than
+/// `captured - refunded`. Fails with `RefundTooLarge` when the payments hold less than `amount`,
+/// and with `BadMoneyInput` for an amount that is not above 0, a payment listed twice or one that
+/// has given back less than 0 or more than it captured.
+///
+/// Example: 700 by card and 300 of credit, refunding 800: 700 by card and 100 back to the account.
+pub fn split_refund(paid: [CapturedPayment], amount: i64, to: RefundTo) -> Vec<RefundPart> fails { BadMoneyInput, RefundTooLarge } {
+    if amount <= 0 { fail BadMoneyInput { what: "refund must be above 0" } }
+    let seen: Set<str> = []
+    for p in paid {
+        if p.refunded < 0 || p.refunded > p.captured { fail BadMoneyInput { what: "impossible payment" } }
+        if seen.contains(p.payment) { fail BadMoneyInput { what: "payment listed twice" } }
+        seen.insert(p.payment.clone())
+    }
+    let parts: Vec<RefundPart> = []
+    let left: i64 = amount
+    let kinds: Vec<TenderKind> = [.Provider, .StoreCredit]
+    for kind in kinds {
+        for p in paid {
+            if p.tender != kind { continue }
+            let share = std.num.min(left, p.captured - p.refunded)
+            if share == 0 { continue }
+            let route: RefundRoute = match kind {
+                .StoreCredit => .ReturnCredit,
+                .Provider => match to {
+                    .Original => .Provider,
+                    .StoreCredit => .IssueCredit,
+                },
+            }
+            parts.push(RefundPart { payment: p.payment.clone(), amount: share, route: route })
+            left -= share
+        }
+    }
+    if left > 0 { fail RefundTooLarge { refundable: amount - left } }
+    parts
+}

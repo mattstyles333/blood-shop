@@ -78,9 +78,9 @@ priv fn admin_page_of(r: PageRow) -> AdminPage {
 }
 
 /// The published page of `handle` on the storefront, its own before the shared one.
-pub fn published_page(store: str, front: str, handle: str, locale: str) -> Option<ContentPage> needs { sql.Db } fails { sql.Error } {
+pub fn published_page(store: str, front: str, handle: str, locale: str, zone: str) -> Option<ContentPage> needs { sql.Db } fails { sql.Error } {
     let row = sql"select p.id, p.handle, null::text as storefront, p.kind, p.title, p.summary, p.body_markdown, p.sections::text as sections,
-            p.seo::text as seo, p.status, to_json(p.published_at) #>> '{}' as published_at, to_json(p.updated_at) #>> '{}' as updated_at
+            p.seo::text as seo, p.status, shop_time(p.published_at, $zone) as published_at, shop_time(p.updated_at, $zone) as updated_at
         from page p where p.store_id = $store and p.handle = $handle and p.status = 'published'
             and (p.storefront_id is null or p.storefront_id = $front)
         order by p.storefront_id nulls last limit 1".query_opt<PageRow>()?
@@ -104,11 +104,11 @@ pub fn published_page(store: str, front: str, handle: str, locale: str) -> Optio
 }
 
 /// Up to `limit` published pages of the storefront, one per handle, after the handle `after`.
-pub fn published_cards(store: str, front: str, kind: str, after: str, limit: u64, locale: str) -> Vec<PageCard> needs { sql.Db } fails { sql.Error } {
+pub fn published_cards(store: str, front: str, kind: str, after: str, limit: u64, locale: str, zone: str) -> Vec<PageCard> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let rows = sql"select * from (select distinct on (p.handle) p.id, p.handle, null::text as storefront, p.kind, p.title, p.summary,
-                '' as body_markdown, '[]' as sections, '{}' as seo, p.status, to_json(p.published_at) #>> '{}' as published_at,
-                to_json(p.updated_at) #>> '{}' as updated_at
+                '' as body_markdown, '[]' as sections, '{}' as seo, p.status, shop_time(p.published_at, $zone) as published_at,
+                shop_time(p.updated_at, $zone) as updated_at
             from page p where p.store_id = $store and p.status = 'published' and p.handle > $after
                 and (p.storefront_id is null or p.storefront_id = $front)
             order by p.handle, p.storefront_id nulls last) w
