@@ -2,16 +2,19 @@
 /// it declares, before any of its body is read.
 namespace app
 
-/// Uploads (`files.create`) being received or waiting for a worker. Four full ones.
-pub const UPLOAD_BUDGET: u64 = 67108864u64
+/// Uploads (`files.create`) being received or waiting for a worker. Three full ones.
+pub const UPLOAD_BUDGET: u64 = 50331648u64
 
 /// All other bodies, apart from uploads so that uploads never stop anything else.
 pub const OTHER_BUDGET: u64 = 16777216u64
 
+/// What one client address may have under way in other bodies.
+pub const OTHER_PER_CLIENT: u64 = 4194304u64
+
 /// Uploads one client address may have under way.
 pub const UPLOADS_PER_CLIENT: u64 = 2u64
 
-/// Bodies this small are not counted: the connection limit bounds them.
+/// Bodies this small are not counted: the connection limit bounds them, to 16 MB together.
 pub const UNCOUNTED: u64 = 16384u64
 
 /// One admitted body.
@@ -44,31 +47,25 @@ pub fn admit(mut held: Vec<Hold>, new: Hold, now_ms: u64) -> bool {
     let kept: Vec<Hold> = []
     let sum: u64 = 0u64
     let theirs: u64 = 0u64
+    let their_bytes: u64 = 0u64
     for h in held {
         if h.until_ms <= now_ms { continue }
         if h.upload == new.upload {
             sum += h.bytes
-            if h.client == new.client { theirs += 1u64 }
+            if h.client == new.client {
+                theirs += 1u64
+                their_bytes += h.bytes
+            }
         }
         kept.push(h.clone())
     }
     let budget: u64 = if new.upload { UPLOAD_BUDGET } else { OTHER_BUDGET }
-    let crowded = new.upload && new.client.len() > 0u64 && theirs >= UPLOADS_PER_CLIENT
+    let over = if new.upload { theirs >= UPLOADS_PER_CLIENT } else { their_bytes + new.bytes > OTHER_PER_CLIENT }
+    let crowded = new.client.len() > 0u64 && over
     let fits = !crowded && sum + new.bytes <= budget
     if fits { kept.push(new.clone()) }
     held = move kept
     fits
-}
-
-/// The address the proxy put last in `X-Forwarded-For`; an earlier one is the client's own claim.
-pub fn client_address(forwarded: str) -> str {
-    let bytes: [u8] = forwarded
-    let from: u64 = 0u64
-    for i in 0u64..bytes.len {
-        if bytes[i] == 44u8 || bytes[i] == 32u8 { from = i + 1u64 }
-    }
-    let tail: str = std.bytes.to_str(bytes[from..bytes.len]) ?? ""
-    tail
 }
 
 /// The worker is done with the request, or the server turned it away.
@@ -90,7 +87,6 @@ pub fn mark_queued(mut held: Vec<Hold>, request: u64) {
     }
     held = move kept
 }
-
 
 pub fn close_bodies(move bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>>) {
     std.sync.Shared.release_mutex(move bodies)

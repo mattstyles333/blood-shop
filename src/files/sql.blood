@@ -88,25 +88,25 @@ priv fn binary(bytes: [u8]) -> sql.Val {
     sql.ext(sql.Dialect.Postgres, 17u32, true, move held)
 }
 
-priv fn insert_file(store: str, cart: Option<str>, order: Option<str>, purpose: str, filename: str, content_type: str, bytes: [u8]) -> FileInfo needs { sql.Db } fails { sql.Error } {
+priv fn insert_file(store: str, cart: Option<str>, order: Option<str>, purpose: str, filename: str, content_type: str, bytes: [u8], zone: str) -> FileInfo needs { sql.Db } fails { sql.Error } {
     let content = binary(bytes)
     sql"insert into file (store_id, cart_id, order_id, purpose, filename, content_type, size, sha256, content, purge_at, created_at)
         select $store, $cart, $order, $purpose, $filename, $content_type, octet_length(b.c), digest(b.c, 'sha256'), b.c,
             now() + interval '1 day', clock_timestamp()
         from (select $content::bytea as c) b
         returning id, purpose, filename, content_type, size, false as purged,
-            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at".query_one<FileInfo>()?
+            case when $zone = '' then to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(created_at, $zone) end as created_at".query_one<FileInfo>()?
 }
 
-priv fn files_of(store: str, parent: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
+priv fn files_of(store: str, parent: str, zone: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
     sql"select id, purpose, filename, content_type, size, content is null as purged,
-            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+            case when $zone = '' then to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(created_at, $zone) end as created_at
         from file where store_id = $store and (cart_id = $parent or order_id = $parent) order by id".query_as<FileInfo>()?
 }
 
-priv fn live_files_of(store: str, parent: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
+priv fn live_files_of(store: str, parent: str, zone: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
     sql"select id, purpose, filename, content_type, size, false as purged,
-            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+            case when $zone = '' then to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(created_at, $zone) end as created_at
         from file where store_id = $store and (cart_id = $parent or order_id = $parent) and content is not null
         order by id".query_as<FileInfo>()?
 }
@@ -115,14 +115,15 @@ priv fn live_files_of(store: str, parent: str) -> Vec<FileInfo> needs { sql.Db }
 priv struct Download {
     filename: str,
     content_type: str,
+    size: i64,
 }
 
 priv fn find_download(store: str, id: str) -> Option<Download> needs { sql.Db } fails { sql.Error } {
-    sql"select filename, content_type from file where store_id = $store and id = $id and content is not null for share".query_opt<Download>()?
+    sql"select filename, content_type, size from file where store_id = $store and id = $id and content is not null for share".query_opt<Download>()?
 }
 
-priv fn content_of(store: str, id: str) -> Vec<u8> needs { sql.Db } fails { sql.Error } {
-    sql"select content from file where store_id = $store and id = $id".scalar<Vec<u8>>()?
+priv fn content_of(store: str, id: str) -> Option<Vec<u8>> needs { sql.Db } fails { sql.Error } {
+    sql"select content from file where store_id = $store and id = $id and content is not null".scalar_opt<Vec<u8>>()?
 }
 
 /// The ID of the live API key with this text.
@@ -253,6 +254,51 @@ priv fn erase_answers(store: str, customer: str, orders: bool) needs { sql.Db } 
                 where l.store_id = $store and o.customer_id = $customer)))".exec()?
 }
 
+/// Takes the name the shopper gave a file, and its label, off the row, purged or not.
+priv fn anonymise_file(id: str, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update file set filename = case when content is null then '' else $name end, purpose = 'file' where id = $id".exec()?
+}
+
+/// A private answer of the person's orders, with the document its line was sold from.
+@derive(sql.Row)
+priv struct OnOrder {
+    id: str,
+    field: str,
+    doc: Option<str>,
+    order: str,
+}
+
+priv fn held_answers(store: str, customer: str) -> Vec<OnOrder> needs { sql.Db } fails { sql.Error } {
+    sql"select a.id, a.field, v.doc::text as doc, o.id as \"order\" from private_answer a
+        join order_line l on l.store_id = a.store_id and l.id = a.order_line_id
+        join orders o on o.store_id = l.store_id and o.id = l.order_id
+        left join configurator_version v on v.store_id = l.store_id and v.id = l.configurator_version_id
+        where a.store_id = $store and o.customer_id = $customer and a.value is not null".query_as<OnOrder>()?
+}
+
+priv fn empty_answer(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update private_answer set value = null, purge_at = null where id = $id".exec()?
+}
+
+/// Leaves only `fields` of a form's answer, and nothing when none of them is there.
+priv fn keep_fields(id: str, fields: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    // A field ID holds no comma.
+    let names: str = ""
+    for f in fields { names.push("$f,") }
+    let _ = sql"update private_answer a set value = case when jsonb_typeof(a.value) = 'object' then
+            (select jsonb_object_agg(e.key, e.value) from jsonb_each(a.value) e where e.key = any(string_to_array($names, ','))) end
+        where a.id = $id".exec()?
+    let _ = sql"update private_answer set purge_at = null where id = $id and value is null".exec()?
+}
+
+/// Locks the carts the person can still check out, before their orders: a checkout under way ends
+/// first, and its order is then seen.
+priv fn lock_carts(store: str, customer: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select id from cart where store_id = $store and status in ('open', 'quoted') and (customer_id = $customer
+            or id in (select cart_id from quote where store_id = $store and customer_id = $customer))
+        order by id for no key update".query_as<IdRow>()?
+}
+
 /// Locks the person's orders and counts those neither completed nor cancelled.
 priv fn unfinished_orders(store: str, customer: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"select count(*) filter (where status not in ('completed', 'cancelled')) from (
@@ -265,7 +311,7 @@ priv fn order_of_file(store: str, id: str) -> Option<str> needs { sql.Db } fails
 
 priv fn kept_orders(store: str, customer: str, days: i64) -> Vec<KeptOrder> needs { sql.Db } fails { sql.Error } {
     sql"select o.id as \"order\", to_char((coalesce(o.cancelled_at, o.completed_at) + make_interval(days => ${days}::int))
-            at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as until
+            at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as until, false as unread
         from orders o where o.store_id = $store and o.customer_id = $customer and (
             exists (select 1 from file f where f.store_id = $store and f.order_id = o.id and f.content is not null)
             or exists (select 1 from order_line l join private_answer a on a.store_id = l.store_id and a.order_line_id = l.id
@@ -275,7 +321,7 @@ priv fn kept_orders(store: str, customer: str, days: i64) -> Vec<KeptOrder> need
 
 /// A live file on a cart, order or quote of this customer.
 priv fn own_download(store: str, customer: str, id: str) -> Option<Download> needs { sql.Db } fails { sql.Error } {
-    sql"select f.filename, f.content_type from file f where f.store_id = $store and f.id = $id and f.content is not null and (
+    sql"select f.filename, f.content_type, f.size from file f where f.store_id = $store and f.id = $id and f.content is not null and (
             f.cart_id in (select id from cart where store_id = $store and customer_id = $customer
                 union select cart_id from quote where store_id = $store and customer_id = $customer)
             or f.order_id in (select id from orders where store_id = $store and customer_id = $customer))".query_opt<Download>()?
@@ -424,17 +470,17 @@ priv fn given_on_order(store: str, order: str, id: str) -> bool needs { sql.Db }
                 and jsonb_path_exists(a.value, '$$.** ? (@ == $$id)', jsonb_build_object('id', ${id}::text))))".scalar<i64>()? > 0
 }
 
-priv fn owned_file(store: str, parent: str, id: str) -> Option<FileInfo> needs { sql.Db } fails { sql.Error } {
+priv fn owned_file(store: str, parent: str, id: str, zone: str) -> Option<FileInfo> needs { sql.Db } fails { sql.Error } {
     sql"select id, purpose, filename, content_type, size, content is null as purged,
-            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+            case when $zone = '' then to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(created_at, $zone) end as created_at
         from file where store_id = $store and id = $id and (cart_id = $parent or order_id = $parent)
         for no key update".query_opt<FileInfo>()?
 }
 
 /// Every file of a customer, whichever cart, order or quote holds it.
-priv fn customer_files(store: str, customer: str, company_too: bool) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
+priv fn customer_files(store: str, customer: str, company_too: bool, zone: str) -> Vec<FileInfo> needs { sql.Db } fails { sql.Error } {
     sql"select f.id, f.purpose, f.filename, f.content_type, f.size, f.content is null as purged,
-            to_char(f.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+            case when $zone = '' then to_char(f.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(f.created_at, $zone) end as created_at
         from file f where f.store_id = $store and (
             f.cart_id in (select id from cart where store_id = $store and customer_id = $customer and ($company_too or company_id is null)
                 union select cart_id from quote where store_id = $store and customer_id = $customer and ($company_too or company_id is null))

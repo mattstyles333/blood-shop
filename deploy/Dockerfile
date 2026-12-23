@@ -17,8 +17,16 @@ ENV BLOOD_CPU=$BLOOD_CPU
 WORKDIR /src
 COPY workspace.blood package.blood package.lock ./
 COPY packages packages
+COPY src/browser/package.blood src/browser/
 RUN /opt/blood/blood pkg fetch
 COPY src src
+# The browser's engine, built here so the server and the file it serves are one build. Only this
+# step uses Clang and LLD 23 (Blood's WebAssembly link asks for them).
+RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
+    && echo "deb https://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" > /etc/apt/sources.list.d/llvm.list \
+    && apt-get update && apt-get install -y --no-install-recommends brotli clang-23 lld-23
+COPY tools/engine.sh tools/engine-build.sh tools/
+RUN BLOOD=/opt/blood/blood BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
 RUN /opt/blood/blood build shop.main -o /out/bloodshop
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
@@ -29,6 +37,8 @@ COPY --chmod=755 deploy/shop.sh /app/shop
 # each worker's arena and the app passes its memory limit.
 ENV MALLOC_MMAP_THRESHOLD_=1048576
 ENV MIGRATIONS_DIR=/app/migrations
+# The server does not start without both engine files, each matching its hash.
+ENV ENGINE_REQUIRED=true
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/app/shop"]

@@ -8,7 +8,9 @@ namespace files
 pub service Api {
     /// Uploads a file for a cart or an order; it is ready when the call returns.
     /// The body is the file: JPEG, PNG, WebP, HEIC or PDF, up to 15 MB, typed by its content.
-    /// Refuses: not_found, sign_in_required, forbidden, conflict, invalid_input, payload_too_large, rate_limited.
+    /// One address may have two uploads under way: send more photos two at a time, and on
+    /// `unavailable` wait and try again.
+    /// Refuses: not_found, sign_in_required, forbidden, conflict, invalid_input, payload_too_large, rate_limited, unavailable.
     /// - `cart`: the cart's ID, with its `Cart-Token`; or send `order`.
     /// - `order`: the order's ID, with its `Order-Token`.
     /// - `purpose`: what the file is for, usually the configurator step's ID.
@@ -28,15 +30,17 @@ pub service Api {
     @http.query_params(cart: "cart", order: "order")
     fn files_delete(id: str, cart: Option<str>, order: Option<str>) -> FileInfo fails { http.Answered }
 
-    /// Downloads a file. Needs the `private` scope; the read is recorded first.
-    /// Refuses: not_found.
+    /// Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
+    /// one address.
+    /// Refuses: not_found, unavailable.
     /// - `id`: the file's ID.
     @http.get(path: "/admin/files/{id}")
     @http.request(req)
     fn files_get(req: http.Request, id: str) -> http.Response fails { http.Answered }
 
     /// Downloads one of the signed-in customer's own files, from their cart, order or quote.
-    /// Refuses: not_found, sign_in_required.
+    /// Two at a time from one address.
+    /// Refuses: not_found, sign_in_required, unavailable.
     /// - `id`: the file's ID.
     @http.get(path: "/me/files/{id}")
     fn me_file(id: str) -> http.Response fails { http.Answered }
@@ -159,6 +163,9 @@ pub struct KeptOrder {
     /// When the purge takes it.
     @kit.Shape(example: "2028-12-22T10:00:00Z", format: "date-time")
     pub until: str,
+    /// An answer on it stayed whole, free text and all, because its configurator version or step
+    /// could not be read: a person should look.
+    pub unread: bool,
 }
 
 /// What one purge batch did.

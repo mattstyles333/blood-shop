@@ -1,0 +1,87 @@
+/// Reading the engine's inputs from JSON by hand: deriving a decoder for each type would add more
+/// to the download than the engine's own money rules.
+namespace browser
+
+/// An input that cannot be used; `at` names the member.
+pub struct Refused {
+    pub at: str,
+}
+
+/// `{"error":{"code":…,"at":…}}`.
+pub fn refusal(code: str, at: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"at\":${std.json.encode(at)}}}"
+}
+
+/// The member `key`, when it is there and not null.
+pub fn member(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    match v.get_view(key) {
+        .Some(x) => if x.is_null() { .None } else { .Some(x) },
+        .None => .None,
+    }
+}
+
+pub fn need(v: std.json.Value, key: str) -> view std.json.Value fails { Refused } {
+    let .Some(x) = member(v, key) else { fail Refused { at: key.clone() } }
+    x
+}
+
+pub fn text(v: std.json.Value, key: str) -> str fails { Refused } {
+    let .Some(s) = need(v, key)?.as_str() else { fail Refused { at: key.clone() } }
+    s
+}
+
+pub fn opt_text(v: std.json.Value, key: str) -> Option<str> fails { Refused } {
+    let .Some(x) = member(v, key) else { return .None }
+    let .Some(s) = x.as_str() else { fail Refused { at: key.clone() } }
+    .Some(s)
+}
+
+pub fn whole(v: std.json.Value, key: str) -> i64 fails { Refused } {
+    let .Some(n) = need(v, key)?.as_i64() else { fail Refused { at: key.clone() } }
+    n
+}
+
+pub fn opt_whole(v: std.json.Value, key: str) -> Option<i64> fails { Refused } {
+    let .Some(x) = member(v, key) else { return .None }
+    let .Some(n) = x.as_i64() else { fail Refused { at: key.clone() } }
+    .Some(n)
+}
+
+pub fn flag(v: std.json.Value, key: str) -> bool fails { Refused } {
+    let .Some(b) = need(v, key)?.as_bool() else { fail Refused { at: key.clone() } }
+    b
+}
+
+/// The array `key`; its items are read with `at`.
+pub fn list(v: std.json.Value, key: str) -> view std.json.Value fails { Refused } {
+    let x = need(v, key)?
+    if !x.is_array() { fail Refused { at: key.clone() } }
+    x
+}
+
+pub fn at(v: std.json.Value, i: u64) -> view std.json.Value fails { Refused } {
+    let .Some(x) = v.at_view(i) else { fail Refused { at: "item" } }
+    x
+}
+
+pub fn texts(v: std.json.Value, key: str) -> Vec<str> fails { Refused } {
+    let items = list(v, key)?
+    let out: Vec<str> = []
+    for i in 0u64..items.len() {
+        let .Some(s) = at(items, i)?.as_str() else { fail Refused { at: key.clone() } }
+        out.push(s)
+    }
+    out
+}
+
+/// Items of the list `key`, 0 when it is absent.
+pub fn count(v: std.json.Value, key: str) -> u64 fails { Refused } {
+    if member(v, key) is .None { return 0u64 }
+    list(v, key)?.len()
+}
+
+pub fn opt_texts(v: std.json.Value, key: str) -> Vec<str> fails { Refused } {
+    let none: Vec<str> = []
+    if member(v, key) is .None { return none }
+    texts(v, key)?
+}

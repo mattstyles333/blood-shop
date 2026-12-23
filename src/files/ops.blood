@@ -108,7 +108,7 @@ pub fn read_answers(line: Line) -> Vec<Answer> needs { sql.Db, sql.pg.Pg, kit.Ct
 pub fn attached(parent: Parent) -> Vec<FileInfo> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
     let row = need_parent(store, parent, false, false)?
-    try { live_files_of(store, row.id)? } catch { e => fail kit.db_error(e) }
+    try { live_files_of(store, row.id, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
 }
 
 /// Why nothing moved. A caller cannot ignore it: roll the transaction back.
@@ -230,14 +230,14 @@ pub fn take_back(store: str, parent: Parent, id: str) -> FileInfo needs { sql.Db
         Parent.Order(_) => row.status != "cancelled",
     }
     try {
-        let found = owned_file(store, row.id, id)?
+        let found = owned_file(store, row.id, id, kit.Ctx.zone())?
         let .Some(held) = found else { fail kit.not_found() }
         if !open { fail kit.refuse("conflict", "This cart or order takes no more changes.") }
         if parent is Parent.Order(_) && given_on_order(store, row.id, id)? {
             fail kit.refuse("conflict", "This file has answered its question.")
         }
         purge_file(held.id)?
-        let after = owned_file(store, row.id, id)?
+        let after = owned_file(store, row.id, id, kit.Ctx.zone())?
         let .Some(gone) = after else { fail kit.not_found() }
         gone.clone()
     } catch {
@@ -259,25 +259,47 @@ priv fn need_customer_or(customer: str, scope: str) -> str needs { kit.Ctx } fai
 /// every file never given as an answer. What finished orders hold follows the store setting
 /// `private_on_delete`; what stays is returned, with when the purge takes it. Refuses with
 /// `open_orders` while an order is unfinished, for staff too.
+/// What stays loses its file name, label and free text.
 pub fn erase_customer(customer: str) -> Vec<KeptOrder> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let mine = need_customer_or(customer, "write")?
     let settings = try { store.find_settings(mine)? } catch { e => fail kit.db_error(e) }
     let .Some(s) = settings else { fail kit.not_found() }
     let erase = s.private_on_delete == "erase"
     try {
+        lock_carts(mine, customer)?
         if unfinished_orders(mine, customer)? > 0 {
             fail kit.refuse("open_orders", "An order is not finished yet.")
         }
-        for f in customer_files(mine, customer, true)? {
+        for f in customer_files(mine, customer, true, "")? {
             let on_order = order_of_file(mine, f.id)?
             let stays: bool = match on_order {
                 .Some(order) => !erase && given_on_order(mine, order, f.id)?,
                 .None => false,
             }
             if !stays { purge_file(f.id)? }
+            anonymise_file(f.id, neutral_name(f.content_type))?
         }
         erase_answers(mine, customer, erase)?
-        kept_orders(mine, customer, s.private_retention_days)?
+        let unread: Vec<str> = []
+        if !erase {
+            for a in held_answers(mine, customer)? {
+                let doc: Option<engine.configure.Doc> = match a.doc {
+                    .Some(json) => try { .Some(engine.configure.parse(json)?) } catch { _ => .None },
+                    .None => .None,
+                }
+                match stays(doc, a.field) {
+                    .All => {},
+                    .Unread => unread.push(a.order.clone()),
+                    .Nothing => empty_answer(a.id)?,
+                    .Fields(fields) => keep_fields(a.id, fields)?,
+                }
+            }
+        }
+        let kept = kept_orders(mine, customer, s.private_retention_days)?
+        for i in 0u64..kept.len() {
+            kept[i].unread = unread.contains(kept[i].order)
+        }
+        move kept
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
@@ -294,8 +316,9 @@ pub fn export_customer(customer: str, staff_key: str) -> CustomerData needs { sq
         record(store, staff_key, customer, "me.export")?
     }
     try {
+        let zone: str = if staff { "" } else { kit.Ctx.zone() }
         let files: Vec<ExportedFile> = []
-        for f in customer_files(store, customer, false)? {
+        for f in customer_files(store, customer, false, zone)? {
             let url: Option<str> = if f.purged { .None } else if staff { .Some("/v1/admin/files/${f.id}") } else { .Some("/v1/me/files/${f.id}") }
             files.push(ExportedFile {
                 id: f.id.clone(),
