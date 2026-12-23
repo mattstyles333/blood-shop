@@ -48,17 +48,8 @@ priv fn facts_of(row: QuoteRow) -> cart.Facts needs { sql.Db, sql.pg.Pg, kit.Ctx
     let who = kit.Ctx.caller()
     let shown: bool = row.offered_total.is_some() || who.kind == kit.Kind.Secret
     let facts = cart.load_shown(row.cart_id, head, false, shown)?
-    let prices: Vec<Price> = []
-    try {
-        for o in offered_lines(store, row.id)? {
-            if o.unit_amount is .Some(unit) {
-                prices.push(Price { line: o.cart_line_id.clone(), unit, charge: o.line_charge_amount ?? 0 })
-            }
-        }
-    } catch {
-        e => fail kit.db_error(e),
-    }
-    frozen(move facts, prices)
+    let prices = try { cart.offered_prices(store, row.id)? } catch { e => fail kit.db_error(e) }
+    cart.frozen(move facts, prices)
 }
 
 /// The whole quote, for a caller already let into it.
@@ -67,29 +58,18 @@ priv fn view_of(id: str) -> cart.types.Quote needs { sql.Db, sql.pg.Pg, kit.Ctx,
     let row = row_of(store, id, false)?
     let facts = facts_of(row)?
     let owner: bool = kit.signed_in() is .Some(who) && row.customer_id == .Some(who.id())
-    let view = cart.cart_view(move facts)
-
-    let offered: Set<str> = Set.new()
-    try {
-        for o in offered_lines(store, row.id)? {
-            if o.unit_amount is .Some(_) { offered.insert(o.cart_line_id.clone()) }
-        }
-    } catch {
-        e => fail kit.db_error(e),
-    }
+    let prices = try { cart.offered_prices(store, row.id)? } catch { e => fail kit.db_error(e) }
+    let view = cart.without_list_amounts(cart.cart_view(move facts), prices)
     let lines: Vec<cart.types.Line> = []
     for line in view.lines {
         let kept: cart.types.Line = line.clone()
         kept.max_quantity = .None
-        // The configurator's own amounts would contradict the offered ones.
-        if offered.contains(kept.id) && kept.configuration is .Some(c) {
-            kept.configuration = .Some(cart.unpriced_form(c.clone()))
-        }
         lines.push(move kept)
     }
 
     let status: str = row.status.clone()
-    let blockers = blockers_of(status, view.blockers.clone())
+    let waiting: bool = row.ordered && status != "accepted"
+    let blockers = if waiting { awaiting_payment() } else { blockers_of(status, view.blockers.clone()) }
     let ready = status == "offered" && blockers.len() == 0u64
     let chosen: Option<str> = .None
     for o in view.shipping_options {
@@ -149,6 +129,11 @@ priv fn created(id: str) -> cart.types.QuoteCreated needs { sql.Db, sql.pg.Pg, k
     cart.types.QuoteCreated { quote: view_of(id)?, quote_token: kit.holder_token(kit.Holder.Quote, id)? }
 }
 
+/// Fails while an order of this quote waits for its payment: the quote stays as it was ordered.
+priv fn unordered(ordered: bool) needs { kit.Ctx } fails { http.Answered } {
+    if ordered { fail kit.refuse("conflict", "An order of this quote exists already: pay it.") }
+}
+
 priv fn text_of(sent: Option<str>, field: str) -> Option<str> fails { http.Answered } {
     let .Some(t) = sent else { return .None }
     if t.len() > 4000u64 { fail kit.invalid([kit.field_error(field, "too_long", "Use at most 4000 characters.")]) }
@@ -206,6 +191,7 @@ priv fn ask(source: str, head: cart.HeadRow, input: QuoteRequest) -> str needs {
 
 priv fn offer(row: QuoteRow, input: QuoteOffer) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
+    unordered(row.ordered)?
     let open = row.status == "requested" || row.status == "offered" || (row.status == "expired" && row.ended_at is .None)
     if !open { fail kit.refuse("conflict", "This quote takes no more offers.") }
     if input.valid_days < 1 || input.valid_days > 365 {
@@ -282,6 +268,7 @@ pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
     fn quotes_update(id: str, input: QuotePatch) -> cart.types.Quote fails { http.Answered } {
         let row = opened(id, true, true)?
         if row.status != "requested" && row.status != "offered" { fail kit.refuse("conflict", "This quote takes no more changes.") }
+        unordered(row.ordered)?
         let store = kit.need_store()?
         let address = cart.address_text(input.shipping_address.clone(), "shipping_address", row.locale)?
         let po = input.po_number
@@ -331,6 +318,7 @@ pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.St
             return view_of(id)?
         }
         if row.status != "requested" && row.status != "offered" { fail kit.refuse("conflict", "This quote can no longer be declined.") }
+        unordered(row.ordered)?
         let store = kit.need_store()?
         try {
             set_declined(store, id)?
