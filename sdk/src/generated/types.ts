@@ -7028,6 +7028,8 @@ export interface StaffNote {
 /** One order as staff see it. Sums are minor units in the order's currency. */
 export interface StaffOrder {
   order: Order;
+  /** Send it as `expected_version` to `orders.change`. */
+  version: number;
   hold: string | null;
   /** All money received before refunds, store credit included: what `release_hold` takes. */
   captured: number;
@@ -7069,6 +7071,79 @@ export interface ConfirmInput {
 export interface StaffCancelInput {
   /** `full` or `none`; required when money was taken. */
   refund?: string | null;
+}
+
+/** How many units of one line the order should still have. */
+export interface ChangeQuantity {
+  /**
+   * The order line.
+   * @example "oln_0123456789abcdef"
+   */
+  line: string;
+  /** Units to keep, from 0. Fewer takes units off; more adds them as a new line at today's price. */
+  quantity: number;
+}
+
+/** What `orders.change` takes. */
+export interface ChangeInput {
+  /** The `version` of the order as you read it. */
+  expected_version: number;
+  /** A new delivery address. Delivery is priced again. */
+  shipping_address?: AddressInput | null;
+  /** The code of another delivery option, such as `standard`. Delivery is priced again. */
+  shipping_option?: string | null;
+  /** Products to add, at today's price. */
+  add?: CartLineInput[] | null;
+  /** IDs of lines to take off altogether. */
+  remove?: string[] | null;
+  /** New quantities of lines. */
+  quantity?: ChangeQuantity[] | null;
+  /**
+   * Why, for the record. Required.
+   * @example "Buyer phoned: one mug, not two"
+   */
+  note: string;
+  /** Answer with what would happen and change nothing. */
+  dry_run?: boolean;
+}
+
+/** What happens to one discount of the order. */
+export interface ChangeDiscount {
+  /** @example "Discounts on the order's lines" */
+  title: string;
+  before: number;
+  after: number;
+}
+
+/** The difference a change makes. Sums are minor units in the order's currency. */
+export interface ChangeSummary {
+  /** What the order was worth: its lines still wanted, and delivery. */
+  before: number;
+  after: number;
+  delivery_before: number;
+  delivery_after: number;
+  /** What the buyer still has to pay after the change. */
+  to_pay: number;
+  /** What the shop has to give back after the change. */
+  to_refund: number;
+  /**
+   * What was added and taken off, one sentence each.
+   * @example "Taken off: 1 x Mug"
+   */
+  lines: string[];
+  discounts: ChangeDiscount[];
+  /**
+   * What happens to a company's credit and to an approval, one sentence each.
+   * @example "The approval still covers the order."
+   */
+  terms: string[];
+}
+
+/** `orders.change` answered: the difference, and the order as it is, or would be on a dry run. */
+export interface OrderChange {
+  dry_run: boolean;
+  change: ChangeSummary;
+  order: StaffOrder;
 }
 
 export interface RefundLine {

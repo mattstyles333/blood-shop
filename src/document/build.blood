@@ -70,6 +70,8 @@ pub struct Facts {
     pub tax_names: Vec<(i64, str)> = [],
     /// Charges less credit notes in the order's currency.
     pub ledger: i64,
+    /// All charges, which invoices add up to; used for the second invoice of a changed order.
+    pub charged: i64 = 0,
     /// True: one invoice for each shipment. False: one for the order.
     pub by_shipment: bool = false,
     pub shipments: Vec<Sent> = [],
@@ -215,12 +217,37 @@ priv fn delivery_line(f: Facts) -> Option<Line> {
     .Some(Line { kind: "delivery", net: gross - f.delivery_tax, tax: f.delivery_tax, rate_ppm: f.delivery_rate, gross })
 }
 
+/// The second invoice of an order staff changed: the lines no invoice has, and delivery that
+/// costs more than it did. None when the ledger charges nothing beyond what is documented.
+priv fn supplement(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
+    let lines: Vec<Line> = []
+    let fresh: i64 = 0
+    for s in f.lines {
+        let (units, _, _) = on_line(all.clone(), "invoice", s.id.clone())
+        if units > 0 { continue }
+        lines.push(goods_line(s, s.quantity, s.total, s.tax, s.discount))
+        fresh += s.total
+    }
+    // Charged and on no invoice yet: delivery that costs more.
+    let gap: i64 = f.charged - gross_of(all.clone(), "invoice") - fresh
+    if gap > 0 && f.delivery > 0 {
+        let tax: i64 = tax_in(gap, f.delivery_tax, f.delivery)
+        lines.push(Line { kind: "delivery", net: gap - tax, tax, rate_ppm: f.delivery_rate, gross: gap })
+    }
+    let out: Vec<Doc> = []
+    if lines.len() > 0u64 {
+        out.push(Doc { kind: "invoice", lines: lines.clone() })
+        all.push(Doc { kind: "invoice", lines })
+    }
+    out
+}
+
 /// The invoices that are missing, appended to `all` and returned.
 priv fn invoices(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
     let out: Vec<Doc> = []
     let first: bool = !all.any({ d => d.kind == "invoice" })
     if !f.by_shipment {
-        if !first { return out }
+        if !first { return supplement(f, mut all) }
         let lines: Vec<Line> = []
         for s in f.lines { lines.push(goods_line(s, s.quantity, s.total, s.tax, s.discount)) }
         if delivery_line(f) is .Some(d) { lines.push(d) }
