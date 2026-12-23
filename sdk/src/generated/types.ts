@@ -2139,6 +2139,24 @@ export interface CompanyInvitation {
   expires_at: DateTime;
 }
 
+/** A saved address. */
+export interface SavedAddress {
+  /** @example "addr_06c3w8kqjz0000000000000000" */
+  id: string;
+  /**
+   * The company whose address it is; null for a person's own.
+   * @example "comp_06c3w8kqjz0000000000000000"
+   */
+  company_id: string | null;
+  /** @example "Work" */
+  label: string | null;
+  address: Address;
+  /** @example true */
+  is_default_shipping: boolean;
+  /** @example false */
+  is_default_billing: boolean;
+}
+
 /** What `me.company` returns. */
 export interface MyCompany {
   /** Null when the person belongs to no company. */
@@ -2149,6 +2167,8 @@ export interface MyCompany {
   invites: CompanyInvite[];
   /** Invites that wait for the person. */
   my_invites: CompanyInvitation[];
+  /** The company's addresses when it is the one acted for, the default ones first; else empty. */
+  addresses: SavedAddress[];
 }
 
 /** The body of `me.select_company`. */
@@ -2220,6 +2240,25 @@ export interface SameTaxId {
   status: CompanyStatus;
 }
 
+/** Something the shop still has to do for a company. */
+export interface CompanyNeed {
+  /**
+   * Stable machine code, for example `no_admin`.
+   * @example "no_admin"
+   */
+  code: string;
+  /**
+   * Plain sentence for a person.
+   * @example "Nobody administers this company."
+   */
+  message: string;
+  /**
+   * The operation that clears it.
+   * @example "companies.invite"
+   */
+  operation: string;
+}
+
 /** A company as the shop sees it. */
 export interface CompanyRecord {
   /** @example "comp_06c3w8kqjz0000000000000000" */
@@ -2252,6 +2291,10 @@ export interface CompanyRecord {
   invites: CompanyInvite[];
   /** Other companies of the store with the same VAT or company number. */
   same_tax_id: SameTaxId[];
+  /** The company's addresses, the default ones first. */
+  addresses: SavedAddress[];
+  /** What the shop still has to do: `no_admin` when no active member administers it. */
+  needs: CompanyNeed[];
   /**
    * Format: date-time.
    * @example "2026-12-22T10:00:00Z"
@@ -2285,6 +2328,42 @@ export interface CompanyTermsInput {
   tax_exempt?: boolean;
   /** @example "References checked" */
   note?: string | null;
+}
+
+/** The body of `PATCH /v1/admin/companies/{id}`: what is left out stays as it is. */
+export interface CompanyChange {
+  /**
+   * The business's name, 1 to 200 characters.
+   * @example "Reed & Daughters Ltd"
+   */
+  name?: string | null;
+  /**
+   * Empty removes it.
+   * @example "GB123456789"
+   */
+  vat_number?: string | null;
+  /**
+   * Empty removes it.
+   * @example "01234567"
+   */
+  registration_number?: string | null;
+  /**
+   * Empty removes it.
+   * @example "https://example.com"
+   */
+  website?: string | null;
+}
+
+/** A saved address as it is written. */
+export interface AddressBookEntry {
+  /**
+   * The person's own name for it.
+   * @example "Work"
+   */
+  label?: string | null;
+  address: AddressInput;
+  is_default_shipping?: boolean;
+  is_default_billing?: boolean;
 }
 
 /** A place stock is held. */
@@ -4637,31 +4716,6 @@ export interface PersonalData {
   private_data: CustomerData;
 }
 
-/** A saved address. */
-export interface SavedAddress {
-  /** @example "addr_06c3w8kqjz0000000000000000" */
-  id: string;
-  /** @example "Work" */
-  label: string | null;
-  address: Address;
-  /** @example true */
-  is_default_shipping: boolean;
-  /** @example false */
-  is_default_billing: boolean;
-}
-
-/** A saved address as it is written. */
-export interface AddressBookEntry {
-  /**
-   * The person's own name for it.
-   * @example "Work"
-   */
-  label?: string | null;
-  address: AddressInput;
-  is_default_shipping?: boolean;
-  is_default_billing?: boolean;
-}
-
 /** One open cart of the signed-in person on this storefront. */
 export interface MyCart {
   /** @example "cart_06c3w8kqjz0000000000000000" */
@@ -4721,6 +4775,77 @@ export interface CustomerChange {
 export interface Erasure {
   /** Erase although store credit is left; it is removed. */
   forfeit_credit?: boolean;
+}
+
+/** One message of the outbox. */
+export interface MessageView {
+  /** @example "msg_2f9c1a" */
+  id: string;
+  /** @example "company_approved" */
+  kind: string;
+  /**
+   * Empty once the person has been erased.
+   * @example "buyer@example.com"
+   */
+  to: string;
+  /** @example "en-GB" */
+  locale: string;
+  /** @example "company" */
+  subject_type: string;
+  /** @example "comp_2f9c1a" */
+  subject_id: string;
+  /** @example "failed" */
+  status: string;
+  /**
+   * Attempts made.
+   * @example 3
+   */
+  attempt: number;
+  /**
+   * Why the last attempt did not send it, as a short code (the list in `docs/operate.md`);
+   * none once sent. `interrupted`: an attempt that is under way or never ended.
+   * @example "connect"
+   */
+  last_error: string | null;
+  /** @example "2026-07-01T15:04:00Z" */
+  created_at: string;
+  sent_at: string | null;
+}
+
+export interface MessageViewList {
+  data: MessageView[];
+  page: PageInfo;
+}
+
+/** The body of `POST /v1/admin/mail_previews`. */
+export interface PreviewInput {
+  /** @example "company_approved" */
+  kind: string;
+  /**
+   * The ID of what the mail tells: the invite, customer, company or credit entry.
+   * @example "comp_2f9c1a"
+   */
+  subject_id: string;
+  /**
+   * The storefront's code; left out, `main`.
+   * @example "main"
+   */
+  storefront?: string | null;
+  /**
+   * BCP 47; left out, the store's.
+   * @example "de"
+   */
+  locale?: string | null;
+}
+
+/** A rendered mail. */
+export interface Preview {
+  /** @example "Example Trading Ltd is approved at Acme Supplies" */
+  subject: string;
+  /** @example "Hello, ..." */
+  text: string;
+  /** @example "<!doctype html>..." */
+  html: string;
 }
 
 /** Every `code` a refusal of this server can carry. */

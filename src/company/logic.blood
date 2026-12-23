@@ -61,33 +61,56 @@ priv fn optional_faults(mut faults: Vec<engine.ProblemField>, path: str, value: 
     }
 }
 
-priv fn country_code(value: str) -> bool {
-    let bytes: [u8] = value
-    bytes.len() == 2u64 && bytes[0u64] >= 'A' && bytes[0u64] <= 'Z' && bytes[1u64] >= 'A' && bytes[1u64] <= 'Z'
-}
-
 /// What is wrong with an application, with paths under `prefix` (`""` for `companies.apply`,
 /// `"sign_up.company."` for a sign-up form). `auth.request_code` calls this, so that a bad form is
 /// refused when it is sent and not when the code comes back.
-pub fn application_faults(prefix: str, input: CompanyApplication) -> Vec<engine.ProblemField> {
+pub fn application_faults(lang: cart.words.Lang, prefix: str, input: CompanyApplication) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
     text_faults(mut faults, "${prefix}name", input.name, 200u64)
     optional_faults(mut faults, "${prefix}vat_number", input.vat_number, 40u64)
     optional_faults(mut faults, "${prefix}registration_number", input.registration_number, 40u64)
     optional_faults(mut faults, "${prefix}website", input.website, 200u64)
-    if input.address is .Some(a) {
-        text_faults(mut faults, "${prefix}address.first_name", a.first_name, 100u64)
-        text_faults(mut faults, "${prefix}address.last_name", a.last_name, 100u64)
-        text_faults(mut faults, "${prefix}address.line1", a.line1, 200u64)
-        text_faults(mut faults, "${prefix}address.city", a.city, 100u64)
-        optional_faults(mut faults, "${prefix}address.company", a.company, 200u64)
-        optional_faults(mut faults, "${prefix}address.line2", a.line2, 200u64)
-        optional_faults(mut faults, "${prefix}address.region", a.r#region, 100u64)
-        optional_faults(mut faults, "${prefix}address.postcode", a.postcode, 20u64)
-        optional_faults(mut faults, "${prefix}address.phone", a.phone, 40u64)
-        if !country_code(a.country) { faults.push(kit.field_error("${prefix}address.country", "invalid", "Use two letters, such as GB.")) }
-    }
+    if input.address is .Some(a) { people.postal_faults(lang, mut faults, "${prefix}address", a) }
     faults
+}
+
+/// What is wrong with a change of a company's own facts.
+pub fn change_faults(input: CompanyChange) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.name is .Some(name) { text_faults(mut faults, "name", name, 200u64) }
+    optional_faults(mut faults, "vat_number", input.vat_number, 40u64)
+    optional_faults(mut faults, "registration_number", input.registration_number, 40u64)
+    optional_faults(mut faults, "website", input.website, 200u64)
+    faults
+}
+
+/// A field as it is after a change: left out it stays, empty it goes.
+priv fn changed_field(was: Option<str>, asked: Option<str>) -> Option<str> {
+    let .Some(value) = asked else { return was.clone() }
+    if value.len() == 0u64 { .None } else { .Some(value.clone()) }
+}
+
+/// The facts after a change; only what the request names moves, so that two people changing
+/// different fields do not undo each other.
+pub fn changed_facts(was: CompanyFacts, input: CompanyChange) -> CompanyFacts {
+    let name: str = match input.name {
+        .Some(n) => n.trim().clone(),
+        .None => was.name.clone(),
+    }
+    CompanyFacts {
+        name,
+        vat_number: changed_field(was.vat_number.clone(), input.vat_number.clone()),
+        registration_number: changed_field(was.registration_number.clone(), input.registration_number.clone()),
+        website: changed_field(was.website.clone(), input.website.clone()),
+    }
+}
+
+/// What the shop still has to do for a company. `admins` is how many active admins it has and
+/// `members` how many people are in it.
+pub fn company_needs(admins: u64, members: u64) -> Vec<CompanyNeed> {
+    if admins > 0u64 { return [] }
+    let operation: str = if members > 0u64 { "companies.set_member" } else { "companies.invite" }
+    [CompanyNeed { code: "no_admin", message: "Nobody administers this company.", operation }]
 }
 
 /// Who orders on account, for `company.check_terms`.

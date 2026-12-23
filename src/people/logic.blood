@@ -299,22 +299,89 @@ pub fn name_faults(prefix: str, first: Option<str>, last: Option<str>, phone: Op
 }
 
 /// What is wrong with a saved address.
-pub fn address_faults(input: AddressBookEntry) -> Vec<engine.ProblemField> {
+pub fn address_faults(lang: cart.words.Lang, input: AddressBookEntry) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
-    let a = input.address
     check_text(mut faults, "label", input.label ?? "", false, 100u64)
-    check_text(mut faults, "address.first_name", a.first_name, true, 100u64)
-    check_text(mut faults, "address.last_name", a.last_name, true, 100u64)
-    check_text(mut faults, "address.company", a.company ?? "", false, 200u64)
-    check_text(mut faults, "address.line1", a.line1, true, 200u64)
-    check_text(mut faults, "address.line2", a.line2 ?? "", false, 200u64)
-    check_text(mut faults, "address.city", a.city, true, 100u64)
-    check_text(mut faults, "address.region", a.r#region ?? "", false, 100u64)
-    check_text(mut faults, "address.postcode", a.postcode ?? "", false, 20u64)
-    check_text(mut faults, "address.phone", a.phone ?? "", false, 40u64)
-    let code: [u8] = a.country
-    if code.len != 2u64 || code[0u64] < 'A' || code[0u64] > 'Z' || code[1u64] < 'A' || code[1u64] > 'Z' {
-        faults.push(kit.field_error("address.country", "invalid", "Use two capital letters, for example GB."))
-    }
+    postal_faults(lang, mut faults, "address", input.address)
     faults
+}
+
+/// What is wrong with the postal address itself, with paths under `path`. Saved addresses and the
+/// address of a company application follow these same rules: our length limits, a country that
+/// exists, and what a cart asks of that country (`cart.address.check`).
+pub fn postal_faults(lang: cart.words.Lang, mut faults: Vec<engine.ProblemField>, path: str, a: company.Address) {
+    check_length(lang, mut faults, "${path}.first_name", a.first_name, 100u64)
+    check_length(lang, mut faults, "${path}.last_name", a.last_name, 100u64)
+    check_length(lang, mut faults, "${path}.company", a.company ?? "", 200u64)
+    check_length(lang, mut faults, "${path}.line1", a.line1, 200u64)
+    check_length(lang, mut faults, "${path}.line2", a.line2 ?? "", 200u64)
+    check_length(lang, mut faults, "${path}.city", a.city, 100u64)
+    check_length(lang, mut faults, "${path}.region", a.r#region ?? "", 100u64)
+    check_length(lang, mut faults, "${path}.postcode", a.postcode ?? "", 20u64)
+    check_length(lang, mut faults, "${path}.phone", a.phone ?? "", 40u64)
+    let known = country_exists(a.country)
+    if known {
+        let typed = cart.types.Address {
+            first_name: a.first_name.clone(), last_name: a.last_name.clone(), company: a.company.clone(), line1: a.line1.clone(),
+            line2: a.line2.clone(), city: a.city.clone(), r#region: a.r#region.clone(), postcode: a.postcode.clone(),
+            country: a.country.clone(), phone: a.phone.clone(),
+        }
+        for fault in cart.address.check(lang, typed) {
+            add_fault(mut faults, "${path}.${fault.path}", fault.code, fault.message)
+        }
+    }
+    // Blank in any whitespace, and whatever the country.
+    let form: cart.types.Country = cart.address.country(lang, a.country)
+    for field in form.fields {
+        let value: str = match field.name {
+            "first_name" => a.first_name.clone(),
+            "last_name" => a.last_name.clone(),
+            "line1" => a.line1.clone(),
+            "city" => a.city.clone(),
+            _ => continue,
+        }
+        if value.trim().len() == 0u64 {
+            add_fault(mut faults, "${path}.${field.name}", "required", cart.words.filled(lang, .ERequired, [("x", field.label.clone())]))
+        }
+    }
+    if !known {
+        let message: str = match lang {
+            cart.words.Lang.En => "Use a country's two capital letters, for example GB.",
+            cart.words.Lang.Fr => "Indiquez les deux lettres majuscules d’un pays, par exemple FR.",
+            cart.words.Lang.De => "Geben Sie die zwei Großbuchstaben eines Landes an, z. B. DE.",
+        }
+        add_fault(mut faults, "${path}.country", "invalid", message)
+    }
+}
+
+/// An ISO 3166-1 alpha-2 code, or `XK` (Kosovo), which shops and carriers use.
+priv fn country_exists(code: str) -> bool {
+    let all: str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW"
+    code.len() == 2u64 && !code.contains(" ") && all.contains(code)
+}
+
+/// One fault per field: the first one stands.
+priv fn add_fault(mut faults: Vec<engine.ProblemField>, path: str, code: str, message: str) {
+    for f in faults {
+        if f.path == path { return }
+    }
+    faults.push(kit.field_error(path, code, message))
+}
+
+priv fn check_length(lang: cart.words.Lang, mut faults: Vec<engine.ProblemField>, path: str, value: str, most: u64) {
+    if value.len() <= most { return }
+    let message: str = match lang {
+        cart.words.Lang.En => "This is too long.",
+        cart.words.Lang.Fr => "Ce texte est trop long.",
+        cart.words.Lang.De => "Diese Angabe ist zu lang.",
+    }
+    faults.push(kit.field_error(path, "too_long", message))
+}
+
+/// Which address takes over when a default one is removed: the first of those left, which are
+/// listed as `owned_addresses` lists them (one that is already a default, else the oldest). None
+/// when the one removed was no default or nothing is left.
+pub fn default_heir(was_shipping: bool, was_billing: bool, rest: Vec<str>) -> Option<str> {
+    if !was_shipping && !was_billing || rest.len() == 0u64 { return .None }
+    .Some(rest[0u64].clone())
 }
