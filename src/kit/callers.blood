@@ -37,6 +37,25 @@ pub fn need_customer() -> str needs { kit.Ctx } fails { http.Answered } {
     customer.clone()
 }
 
+/// Proof that this request is signed in as a customer (a live `Customer-Token`): only
+/// `signed_in` makes one. Ask for it wherever a holder token (cart, order) must not be enough,
+/// as for spending store credit.
+pub struct SignedIn {
+    priv customer: str,
+}
+
+/// The signed-in customer, or none for a guest, whatever holder tokens came.
+pub fn signed_in() -> Option<SignedIn> needs { kit.Ctx } {
+    let who = kit.Ctx.caller()
+    match who.customer_id {
+        .Some(id) => .Some(SignedIn { customer: id.clone() }),
+        .None => .None,
+    }
+}
+
+/// The signed-in customer's ID.
+pub fn SignedIn.id(who: SignedIn) -> str { who.customer.clone() }
+
 /// The signed-in customer's approved company, for a member of at least `role`.
 pub fn need_company(role: Role) -> Membership needs { kit.Ctx } fails { http.Answered } {
     let _ = need_customer()?
@@ -87,9 +106,17 @@ pub fn holder_token(kind: Holder, id: str) -> str needs { kit.Ctx, sql.Db, sql.p
     try { sql"select ${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex')".scalar<str>()? } catch { e => fail kit.db_error(e) }
 }
 
-/// Whether the request carries the holder token of this row. It says nothing about whether the
-/// row exists or belongs to this store: filter by the store as well.
-pub fn holds(kind: Holder, id: str) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+/// What the sent token is worth for a row.
+@derive(sql.Row)
+priv struct Token {
+    /// It is the row's token, and the key's storefront may see the row.
+    matches: bool,
+    /// The row is a company's cart and no member acting for that company is signed in: the token
+    /// alone opens nothing.
+    barred: bool,
+}
+
+priv fn token_of(kind: Holder, id: str) -> Token needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
     need_row_id(kind, id)?
     let held = kit.Ctx.held()
     let given: str = match kind {
@@ -97,39 +124,148 @@ pub fn holds(kind: Holder, id: str) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, 
         Holder.Order => held.order.clone(),
         Holder.Quote => held.quote.clone(),
     }
-    if given.len() == 0u64 { return false }
+    if given.len() == 0u64 { return Token { matches: false, barred: false } }
     let prefix = prefix_of(kind)
     let secret = kit.Ctx.token_secret()
+    let (store, front) = fenced_to(kind)
+    let who = kit.Ctx.caller()
+    let cart_store: str = if kind is Holder.Cart { (who.store_id ?? "").clone() } else { "" }
+    let acting: str = match who.company {
+        .Some(m) => m.company_id.clone(),
+        .None => "",
+    }
     // Digests are compared, so the time taken says nothing about how much of a token matched.
-    try { sql"select digest(${given}, 'sha256') = digest(${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex'), 'sha256')".scalar<bool>()? } catch { e => fail kit.db_error(e) }
+    try {
+        let found = sql"select digest(${given}, 'sha256') = digest(${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex'), 'sha256')
+                and not exists (select 1 from cart where ${front} <> '' and store_id = ${store} and id = ${id} and storefront_id <> ${front}) as matches,
+            exists (select 1 from cart where ${cart_store} <> '' and store_id = ${cart_store} and id = ${id} and company_id is not null and company_id <> ${acting}) as barred".query_opt<Token>()?
+        let .Some(token) = found else { return Token { matches: false, barred: false } }
+        token
+    } catch {
+        e => fail kit.db_error(e),
+    }
 }
 
-/// Fails with `kit.not_found()` unless the request carries the holder token of this row.
+/// Whether the request carries the holder token of this row, and the token opens it: a company's
+/// cart needs a member acting for that company as well. It says nothing about whether the row
+/// exists or belongs to this store: filter by the store as well.
+pub fn holds(kind: Holder, id: str) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let token = token_of(kind, id)?
+    token.matches && !token.barred
+}
+
+/// The store and storefront a cart must be on to open: a publishable key sees its own storefront's
+/// carts only. Empty strings fence nothing.
+priv fn fenced_to(kind: Holder) -> (str, str) needs { kit.Ctx } {
+    let who = kit.Ctx.caller()
+    if !(kind is Holder.Cart) || who.kind != kit.Kind.Publishable { return ("", "") }
+    let store: str = (who.store_id ?? "").clone()
+    match who.storefront {
+        .Some(front) => (store, front.id.clone()),
+        .None => (store, ""),
+    }
+}
+
+priv fn on_this_storefront(kind: Holder, holder_id: Option<str>) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let (store, front) = fenced_to(kind)
+    if front.len() == 0u64 { return true }
+    let .Some(id) = holder_id else { return true }
+    try {
+        sql"select not exists (select 1 from cart where store_id = $store and id = $id and storefront_id <> $front)".scalar<bool>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn company_cart() -> http.Answered {
+    kit.refuse("sign_in_required", "This cart belongs to a company: send the Customer-Token of a member acting for it.")
+}
+
+@derive(sql.Row)
+priv struct Home {
+    id: str,
+    code: str,
+}
+
+/// The storefront the cart, order or quote is on.
+priv fn home_of(store: str, kind: Holder, id: str) -> Option<Home> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        match kind {
+            Holder.Cart => sql"select f.id, f.code from cart c join storefront f on f.store_id = c.store_id and f.id = c.storefront_id where c.store_id = $store and c.id = $id".query_opt<Home>()?,
+            Holder.Order => sql"select f.id, f.code from orders o join storefront f on f.store_id = o.store_id and f.id = o.storefront_id where o.store_id = $store and o.id = $id".query_opt<Home>()?,
+            Holder.Quote => sql"select f.id, f.code from quote q join cart c on c.store_id = q.store_id and c.id = q.cart_id join storefront f on f.store_id = c.store_id and f.id = c.storefront_id where q.store_id = $store and q.id = $id".query_opt<Home>()?,
+        }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Once a row is open: a secret key takes its storefront, and a publishable key of another one may
+/// read an order or quote but not pay, cancel, accept or decline it (403).
+priv fn settle_home(kind: Holder, id: str) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
+    let who = kit.Ctx.caller()
+    let secret = who.kind == kit.Kind.Secret
+    if !secret && !(who.acts_on_holder && !(kind is Holder.Cart)) { return }
+    let store = need_store()?
+    let .Some(home) = home_of(store, kind, id)? else { return }
+    if secret {
+        kit.adopt_storefront(.None, .Some(home.id.clone()))?
+        return
+    }
+    let own: str = match who.storefront {
+        .Some(f) => f.id.clone(),
+        .None => "",
+    }
+    if own != home.id { fail kit.refuse("forbidden", "This belongs to the storefront ${home.code}: use a key of that storefront.") }
+}
+
+/// Fails unless the request carries the holder token of this row: `kit.not_found()`, or 401
+/// `sign_in_required` for the token of a company's cart without a member acting for it.
 pub fn need_holder(kind: Holder, id: str) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
-    if !holds(kind, id)? { fail not_found() }
+    let token = token_of(kind, id)?
+    if !token.matches { fail not_found() }
+    if token.barred { fail company_cart() }
+    settle_home(kind, id)?
 }
 
 /// THE rule for carts, orders, quotes, payments and files: open to the holder token of the cart,
 /// order or quote it is or belongs to, to its customer, and to a member of its company. Pass the
 /// row's own columns; what the row does not have opens nothing. Read the row by store first.
+///
+/// A cart of a company opens only to a member acting for that company: neither its token nor its
+/// customer is enough. A publishable key opens no cart of another storefront.
 pub fn open_to(kind: Holder, holder_id: Option<str>, customer_id: Option<str>, company_id: Option<str>) -> bool needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
     let who = kit.Ctx.caller()
     let company: Option<str> = match who.company {
         .Some(m) => .Some(m.company_id.clone()),
         .None => .None,
     }
-    if owns(who.customer_id, company, customer_id, company_id) { return true }
+    let of_company = kind is Holder.Cart && company_id is .Some(_)
+    if signed_in_opens(kind is Holder.Cart, who.customer_id, company, customer_id, company_id) {
+        return on_this_storefront(kind, holder_id)?
+    }
+    if of_company { return false }
     match holder_id {
         .Some(id) => holds(kind, id)?,
         .None => false,
     }
 }
 
-/// `open_to`, failing with `kit.not_found()`.
+/// `open_to`, failing with `kit.not_found()`; 401 `sign_in_required` for the token of a company's
+/// cart without a member acting for that company. It also applies the storefront rules of the row:
+/// a secret key takes its storefront (`adopt_storefront`), and paying, cancelling, accepting and
+/// declining with another storefront's publishable key is 403. It does not say who sees prices.
 pub fn need_open(kind: Holder, holder_id: Option<str>, customer_id: Option<str>, company_id: Option<str>) needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
-    if !open_to(kind, holder_id, customer_id, company_id)? { fail not_found() }
+    if open_to(kind, holder_id, customer_id, company_id)? {
+        if holder_id is .Some(id) { settle_home(kind, id)? }
+        return
+    }
+    if kind is Holder.Cart && holder_id is .Some(id) {
+        let token = token_of(Holder.Cart, id)?
+        if token.matches && (token.barred || company_id is .Some(_)) { fail company_cart() }
+    }
+    fail not_found()
 }
-
 /// Whether a market's prices are for everyone.
 @derive(std.Eq)
 pub enum Access {
@@ -147,6 +283,9 @@ pub struct Market {
     pub countries: Vec<str>,
     pub tax_inclusive: bool,
     pub price_access: Access,
+    /// False only for a cart's own market that has been switched off or taken off its storefront:
+    /// the cart is shown with the blocker `market_closed` and cannot be checked out.
+    pub open: bool,
 }
 
 @derive(sql.Row)
@@ -159,31 +298,48 @@ priv struct MarketFound {
     tax_inclusive: bool,
     price_access: str,
     status: str,
+    listed: bool,
 }
 
 /// THE choice of market: the `market` parameter, else the cart's (`cart.market_id`), else the
-/// store's default. An unknown or disabled one is refused. The choice is kept in `kit.Ctx`.
+/// storefront's default. A `market` that is unknown, disabled or not on the storefront is 422. A
+/// cart's own market is returned even when it has closed, with `open` false. The choice is kept in
+/// `kit.Ctx`, and its currency in `kit.Ctx.currency()`.
 pub fn need_market(asked: Option<str>, cart_market_id: Option<str>) -> Market needs { kit.Ctx, sql.Db, sql.pg.Pg, std.sys.Stdio } fails { http.Answered } {
     let store = need_store()?
+    let who = kit.Ctx.caller()
+    let front: str = match who.storefront {
+        .Some(f) => f.id.clone(),
+        .None => "",
+    }
+    let fallback: str = match who.storefront {
+        .Some(f) => (f.default_market_id ?? "").clone(),
+        .None => "",
+    }
+    // A cart's market was checked against its own storefront, which a secret key that has not
+    // adopted it need not share.
+    let elsewhere: bool = who.kind == kit.Kind.Secret && !kit.Ctx.adopted_storefront()
+    let fence: str = if asked == .None && cart_market_id is .Some(_) && elsewhere { "" } else { front.clone() }
+    let code: str = (asked ?? "").clone()
+    let id: str = if asked is .Some(_) { "" } else { (cart_market_id ?? (if front.len() > 0u64 { fallback } else { "" })).clone() }
+    let by_default = asked == .None && cart_market_id == .None && front.len() == 0u64
+    let by_code = asked is .Some(_)
     let found: Option<MarketFound> = try {
-        if asked is .Some(code) {
-            sql"select id, code, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, status from market where store_id = $store and code = $code".query_opt<MarketFound>()?
-        } else if cart_market_id is .Some(id) {
-            sql"select id, code, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, status from market where store_id = $store and id = $id".query_opt<MarketFound>()?
-        } else {
-            sql"select id, code, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, status from market where store_id = $store and is_default and status = 'active'".query_opt<MarketFound>()?
-        }
+        sql"select id, code, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, status,
+                (${fence} = '' or exists (select 1 from storefront_market sm where sm.store_id = market.store_id and sm.storefront_id = ${fence} and sm.market_id = market.id)) as listed
+            from market where store_id = $store
+                and case when ${by_code} then code = ${code} when ${by_default} then is_default else id = ${id} end".query_opt<MarketFound>()?
     } catch {
         e => fail kit.db_error(e),
     }
+    let of_cart = asked == .None && cart_market_id is .Some(_)
     let usable: Option<MarketFound> = match found {
-        .Some(m) => if m.status == "active" { .Some(m.clone()) } else { .None },
+        .Some(m) => if of_cart || (m.status == "active" && m.listed) { .Some(m.clone()) } else { .None },
         .None => .None,
     }
     let .Some(m) = usable else {
-        if asked is .Some(_) { fail kit.invalid([kit.field_error("market", "unknown", "The store has no active market with this code.")]) }
-        if cart_market_id is .Some(_) { fail kit.refuse("conflict", "The cart's market is no longer open.") }
-        fail kit.refuse("conflict", "The store has no default market.")
+        if asked is .Some(_) { fail kit.invalid([kit.field_error("market", "unknown", "The storefront has no active market with this code.")]) }
+        fail kit.refuse("conflict", "The storefront has no open default market.")
     }
     let countries: Vec<str> = try { std.json.decode<Vec<str>>(m.countries)? } catch { _ => fail kit.refuse("internal", "The market cannot be read.") }
     let market = Market {
@@ -200,7 +356,14 @@ pub fn need_market(asked: Option<str>, cart_market_id: Option<str>) -> Market ne
             // An unknown value shows prices to the fewest.
             _ => Access.ApprovedCompany,
         },
+        open: m.status == "active" && m.listed,
     }
+    // Asking again for the same market keeps the currency already chosen.
+    let same: bool = match kit.Ctx.market() {
+        .Some(before) => before.id == market.id,
+        .None => false,
+    }
+    if !same || kit.Ctx.currency() == .None { kit.Ctx.set_currency(market.currency) }
     kit.Ctx.set_market(market)
     market
 }

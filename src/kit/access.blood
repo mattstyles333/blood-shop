@@ -57,6 +57,14 @@ pub fn owns(customer: Option<str>, company: Option<str>, row_customer: Option<st
     same_id(customer, row_customer) || same_id(company, row_company)
 }
 
+/// Whether a signed-in caller opens a row without its token. A company's cart (`cart`) opens to a
+/// member acting for that company and to nobody else, so that trade prices do not stay with a
+/// person who has left.
+pub fn signed_in_opens(cart: bool, customer: Option<str>, company: Option<str>, row_customer: Option<str>, row_company: Option<str>) -> bool {
+    if cart && row_company is .Some(_) { return owns(.None, company, .None, row_company) }
+    owns(customer, company, row_customer, row_company)
+}
+
 priv fn same_id(caller: Option<str>, row: Option<str>) -> bool {
     let .Some(a) = caller else { return false }
     let .Some(b) = row else { return false }
@@ -81,4 +89,27 @@ pub fn role_of(text: str) -> Role {
         "buyer" => Role.Buyer,
         _ => Role.Viewer,
     }
+}
+
+/// Every `POST` under `/v1/orders/` and `/v1/quotes/` is in one of these two lists (contract
+/// sections 5 and 11). These pay, cancel, accept or decline: only a key of the row's own storefront.
+pub const OWN_STOREFRONT: [str; 4] = ["/v1/orders/{id}/pay", "/v1/orders/{id}/cancel", "/v1/quotes/{id}/accept", "/v1/quotes/{id}/decline"]
+
+/// And these: a key of any storefront of the shop.
+pub const ANY_STOREFRONT: [str; 4] = ["/v1/orders/{id}/answers", "/v1/orders/{id}/returns", "/v1/orders/{id}/reorder", "/v1/quotes/{id}"]
+
+priv fn named(list: [str; 4], path: str) -> bool {
+    for one in list {
+        if one == path { return true }
+    }
+    false
+}
+
+/// Whether a route needs a key of the row's own storefront. `path` is the route's pattern.
+pub fn acts_on_holder(post: bool, path: str) -> bool { post && named(OWN_STOREFRONT, path) }
+
+/// Whether a route is a `POST` on an order or quote that neither list names. The server does not
+/// start with one.
+pub fn unlisted_holder_post(post: bool, path: str) -> bool {
+    post && (path.starts_with("/v1/orders/") || path.starts_with("/v1/quotes/")) && !named(OWN_STOREFRONT, path) && !named(ANY_STOREFRONT, path)
 }

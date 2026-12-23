@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { EventList, Market, MarketInput, MarketList, Settings, SettingsInput, Store, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { EventList, Market, MarketInput, MarketList, MyStoreCredit, Settings, SettingsInput, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -20,11 +20,44 @@ import type { EventList, Market, MarketInput, MarketList, Settings, SettingsInpu
 export interface Shop {
   store: {
     /**
-     * The store: name, brand, contact, policies, markets, payment methods and capabilities.
+     * The storefront: name, brand, contact, policies, markets, languages and payment methods.
      *
      * `GET /v1/store`. Any key of the store. Also reads the customer token.
      */
-    get(options?: CallOptions): Promise<Store>;
+    get(query?: {
+      /** the visitor's ISO-3166 alpha-2 country, for `suggested`. */
+      country?: string;
+      /** the language to answer in; else `Accept-Language`. */
+      locale?: string;
+    }, options?: CallOptions): Promise<Store>;
+  };
+  storefronts: {
+    /**
+     * The store's storefronts, by code.
+     *
+     * `GET /v1/admin/storefronts`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<StorefrontList>;
+    /**
+     * One storefront.
+     *
+     * `GET /v1/admin/storefronts/{code}`. Needs the secret key.
+     * @param code the storefront's code.
+     */
+    get(code: string, options?: CallOptions): Promise<Storefront>;
+    /**
+     * Creates or replaces a storefront. Idempotent. 409 when an active one would have no open
+     * default market.
+     *
+     * `PUT /v1/admin/storefronts/{code}`. Needs the secret key.
+     * @param code the storefront's code.
+     */
+    put(code: string, body: StorefrontInput, options?: CallOptions): Promise<Storefront>;
   };
   markets: {
     /**
@@ -46,14 +79,15 @@ export interface Shop {
      */
     get(code: string, options?: CallOptions): Promise<Market>;
     /**
-     * Creates or replaces a market. Idempotent.
+     * Creates or replaces a market. Idempotent. 409 when it is an active storefront's default and
+     * would be switched off.
      *
      * `PUT /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.
      */
     put(code: string, body: MarketInput, options?: CallOptions): Promise<Market>;
     /**
-     * Removes a market.
+     * Removes a market. 409 while it is a storefront's default, only or last open market.
      *
      * `DELETE /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.
@@ -73,6 +107,53 @@ export interface Shop {
      * `PUT /v1/admin/settings`. Needs the secret key.
      */
     put(body: SettingsInput, options?: CallOptions): Promise<Settings>;
+  };
+  customers: {
+    /**
+     * A customer's store credit: balances and history, newest first.
+     *
+     * `GET /v1/admin/customers/{id}/credit`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    credit(id: string, query?: {
+      /** entries per page, 1 to 100, default 20. */
+      limit?: number;
+      /** `entries.page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<StoreCreditHistory>;
+    /**
+     * Gives a customer store credit, or takes it away with a negative amount. Needs an
+     * `Idempotency-Key`: a repeat answers with the entry already made. Removing more than the
+     * balance, or any change for a deleted customer, is a `conflict`.
+     *
+     * `POST /v1/admin/customers/{id}/credit`. Needs the secret key.
+     * @param id the customer's ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
+     */
+    change_credit(id: string, body: StoreCreditInput, options?: CallOptions): Promise<StoreCreditChanged>;
+  };
+  me: {
+    /**
+     * The signed-in customer's store credit: balances and history, newest first.
+     * the request's language (`?locale=`, `Accept-Language`).
+     *
+     * `GET /v1/me/credit`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    credit(query?: {
+      /** a market of this storefront, its default without it. The amounts are written in */
+      market?: string;
+      /** entries per page, 1 to 100, default 20. */
+      limit?: number;
+      /** `entries.page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<MyStoreCredit>;
   };
   events: {
     /**
@@ -181,7 +262,12 @@ export interface Shop {
 
 export const operations: Record<string, Record<string, Operation>> = {
   store: {
-    get: {"method":"GET","path":"/v1/store","tokens":["customer"]},
+    get: {"method":"GET","path":"/v1/store","query":true,"tokens":["customer"]},
+  },
+  storefronts: {
+    list: {"method":"GET","path":"/v1/admin/storefronts","query":true},
+    get: {"method":"GET","path":"/v1/admin/storefronts/{code}"},
+    put: {"method":"PUT","path":"/v1/admin/storefronts/{code}","body":"json"},
   },
   markets: {
     list: {"method":"GET","path":"/v1/admin/markets","query":true},
@@ -192,6 +278,13 @@ export const operations: Record<string, Record<string, Operation>> = {
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
     put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+  },
+  customers: {
+    credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
+    change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
+  },
+  me: {
+    credit: {"method":"GET","path":"/v1/me/credit","query":true,"tokens":["customer"],"needs":[["customer"]]},
   },
   events: {
     list: {"method":"GET","path":"/v1/admin/events","query":true},
