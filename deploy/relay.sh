@@ -3,17 +3,17 @@
 # verified certificate and your login. It never sends in plain text. Then keeps its queue clean.
 set -eu
 
-# The healthcheck, `relay.sh check`: listening, and no mail waits longer than 15 minutes. A mail
-# whose recipient the provider says does not exist is left out: it says nothing about the relay.
+# The healthcheck, `relay.sh check`: listening, and no mail waits longer than 5 minutes, which
+# is before a sign-in mail is swept. A mail whose recipient the provider says does not exist is left out: it says nothing about the relay.
 if [ "${1:-}" = check ]; then
     [ -n "${RELAY_HOST:-}" ] || exit 0
     netstat -lnt | grep -q ':25 ' || { echo "not listening"; exit 1; }
-    old=$(($(date +%s) - 900))
+    old=$(($(date +%s) - 300))
     stuck=$(postqueue -j |
-        grep -Ev 'said: 5[0-9][0-9][ -]5\.(1\.(1|2|3|6|10)|2\.1)[^0-9]' |
+        grep -Ev 'said: 5[0-9][0-9][ -]5\.(1\.(1|2|3|6|10)|2\.1)[^0-9].*in reply to RCPT TO' |
         sed -n 's/.*"arrival_time": \([0-9]*\),.*/\1/p' |
         awk -v old="$old" '$1 < old' | wc -l)
-    [ "$stuck" -eq 0 ] || { echo "$stuck mail(s) waiting over 15 minutes: see postqueue -p"; exit 1; }
+    [ "$stuck" -eq 0 ] || { echo "$stuck mail(s) waiting over 5 minutes: see postqueue -p"; exit 1; }
     exit 0
 fi
 

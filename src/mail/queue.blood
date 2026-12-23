@@ -79,10 +79,47 @@ pub fn subject_of(kind: Kind) -> Subject {
     }
 }
 
+/// The kind after `kind`, in the chain `all_kinds` walks from `Invite`. No catch-all: a new kind
+/// does not compile until it has its place here.
+priv fn next_kind(kind: Kind) -> Option<Kind> {
+    match kind {
+        Kind.Invite => .Some(Kind.EmailChange),
+        Kind.EmailChange => .Some(Kind.OrderPlaced),
+        Kind.OrderPlaced => .Some(Kind.OrderPaid),
+        Kind.OrderPaid => .Some(Kind.AnswerNeeded),
+        Kind.AnswerNeeded => .Some(Kind.Shipped),
+        Kind.Shipped => .Some(Kind.Refunded),
+        Kind.Refunded => .Some(Kind.QuoteOffered),
+        Kind.QuoteOffered => .Some(Kind.CompanyApproved),
+        Kind.CompanyApproved => .Some(Kind.CreditIssued),
+        Kind.CreditIssued => .None,
+    }
+}
+
 /// Every `message.kind`.
 pub fn all_kinds() -> Vec<Kind> {
-    [Kind.Invite, Kind.EmailChange, Kind.OrderPlaced, Kind.OrderPaid, Kind.AnswerNeeded,
-        Kind.Shipped, Kind.Refunded, Kind.QuoteOffered, Kind.CompanyApproved, Kind.CreditIssued]
+    let all: Vec<Kind> = []
+    let next: Option<Kind> = .Some(Kind.Invite)
+    while next is .Some(kind) {
+        all.push(kind.clone())
+        next = next_kind(kind.clone())
+    }
+    all
+}
+
+/// The `message.subject_type` column: the table of the row told about.
+pub fn subject_name(subject: Subject) -> str {
+    match subject {
+        Subject.Customer => "customer",
+        Subject.CompanyInvite => "company_invite",
+        Subject.Company => "company",
+        Subject.CreditEntry => "credit_entry",
+        Subject.Order => "order",
+        Subject.Shipment => "shipment",
+        Subject.Refund => "refund",
+        Subject.Return => "return_request",
+        Subject.Quote => "quote",
+    }
 }
 
 /// One mail to queue. It names what it tells by ID: never a code, a link or a private answer.
@@ -94,16 +131,16 @@ pub struct Notice {
     pub locale: str,
     /// Whose name and brand it carries; none for a mail from staff about no storefront.
     pub storefront_id: Option<str>,
-    /// The kind of row told about, the table name: `order`, `company_invite`.
-    pub subject_type: str,
+    /// The ID of the row told about; `subject_of(kind)` says which table it is in.
     pub subject_id: str,
 }
 
 /// Queues the mail in the caller's transaction, so it goes exactly when the change is committed.
 /// Returns the `message` ID.
 pub fn queue(store: str, notice: Notice) -> str needs { sql.Db } fails { sql.Error } {
+    let subject_type = subject_name(subject_of(notice.kind.clone()))
     let kind = kind_name(notice.kind)
     sql"insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
-        values ($store, ${notice.storefront_id}, $kind, ${notice.to}, ${notice.locale}, ${notice.subject_type}, ${notice.subject_id})
+        values ($store, ${notice.storefront_id}, $kind, ${notice.to}, ${notice.locale}, $subject_type, ${notice.subject_id})
         returning id".scalar<str>()?
 }

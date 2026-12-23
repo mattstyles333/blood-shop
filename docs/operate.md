@@ -30,7 +30,7 @@ mail, `relay`.
 
 ## Start
 
-You need x86-64 Linux (a CPU from about 2009 or later), Docker, and Compose 2.24 or newer. The
+You need x86-64 Linux (a CPU from about 2009 or later), Docker, and Compose 2.27.2 or newer. The
 build downloads Blood and its packages from GitHub. The healthchecks use `start_interval`, which
 needs Docker Engine 25 or newer.
 
@@ -318,6 +318,7 @@ Set up SPF, DKIM and DMARC for the domain of `MAIL_FROM` at your provider or mai
      -d '{"email":"success@simulator.amazonses.com"}'
    ```
 
+   On `localhost`, add `--cacert root.crt` (copied out as under "First start" above).
    Then the same with your own address, verified in SES if you are still in test mode.
 9. `docker compose logs relay` shows `status=sent` and `Verified TLS connection`.
 
@@ -328,7 +329,8 @@ customer's address.
 
 `COMPOSE_PROFILES=mail` in `deploy/.env` is the one switch: with it every `docker compose` command
 handles the relay. Without `RELAY_HOST` the relay is off and does nothing. To remove it, take the
-switch out and run `deploy/upgrade.sh`. It takes mail only from the server, on a network the two
+switch and `RELAY_HOST` out, set `MAIL_MODE` to something else (or `SMTP_HOST` to your own server)
+and run `deploy/upgrade.sh`. It takes mail only from the server, on a network the two
 share (not from the host), and sends only over TLS 1.2 or newer with a certificate that is valid
 for `RELAY_HOST`. There is no plain-text fallback. To use a relay of your own instead, set
 `SMTP_HOST`: the server speaks plain SMTP, so it must be on a private network you control.
@@ -339,13 +341,18 @@ for `RELAY_HOST`. There is no plain-text fallback. To use a relay of your own in
   password, an unverified `MAIL_FROM`), the mail waits in the relay's queue (the `mailqueue`
   volume) for three days. A sign-in mail is deleted after 10 minutes, as its code is dead by then.
 - **Watch it.** `docker compose ps` shows the relay `unhealthy` while a mail has waited more than
-  15 minutes (a recipient the provider says does not exist does not count; `upgrade.sh` ends with
-  a warning while the relay is unhealthy). Read the queue and the reason, repair, and send again:
+  5 minutes (a recipient the provider says does not exist does not count; `upgrade.sh` ends with
+  a warning while the relay is unhealthy). A sign-in mail is dropped after 10 minutes, so when only
+  those fail the relay shows it from about 5 to 10 minutes after each one: look again. Read the queue and the reason, repair, and send again:
 
   ```
   docker compose exec relay postqueue -p    # what waits, and why
   docker compose exec relay postqueue -f    # send it all now
+  docker compose exec relay postsuper -d <queue ID>    # drop one mail
   ```
+
+  A mail the provider will never take keeps the relay `unhealthy` for up to three days: drop it
+  with its queue ID, the first column of `postqueue -p`.
 
 - **A refusal is not bounced at once** (Postfix `soft_bounce`). After three days the relay gives
   the mail up and sends a report (reason and headers, not the text) to `MAIL_FROM`; if the report
@@ -379,6 +386,7 @@ relay only: what the provider says is in the relay's queue (above).
 | `no_storefront` | The store has no storefront to take the name and links from. Add one. |
 | `no_facts` | This version cannot write that kind of mail. Upgrade. |
 | `stale` | Not sent: no longer true, or no longer for that person. Nothing to do. |
+| `mail_off` | `MAIL_MODE=log`: nothing is sent, and this mail never will be. |
 | `given_up` | Tried too often without an end. Read the server's log. |
 | `interrupted` | Being sent now, or the server stopped during the attempt. It is tried again. |
 

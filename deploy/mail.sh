@@ -1,12 +1,16 @@
 # Sourced by start.sh and upgrade.sh, from deploy/: keeps .env to its owner and checks the
 # relay's settings before anything is built or stopped.
-[ ! -f .env ] || chmod 600 .env
+[ ! -f .env ] || chmod 600 .env ||
+    echo "mail: could not chmod 600 deploy/.env, which holds secrets: ask its owner to" >&2
 
-env_of() { docker compose config --environment | sed -n "s/^$1=//p"; }
 mail_fail() {
     echo "mail: $1 (see \"Mail\" in docs/operate.md)" >&2
     exit 1
 }
+# Read once: a Compose that cannot say must stop the script, not pass every check.
+settings=$(docker compose config --environment) ||
+    mail_fail "cannot read the settings: fix the error above; Compose 2.27.2 or newer is needed"
+env_of() { printf '%s\n' "$settings" | sed -n "s/^$1=//p"; }
 
 relay_host=$(env_of RELAY_HOST)
 relay_on=
@@ -17,4 +21,9 @@ if [ -n "$relay_host" ]; then
     case "$(env_of RELAY_PORT)" in *[!0-9]*) mail_fail "RELAY_PORT is not a number" ;; esac
     [ -n "$(env_of RELAY_USER)" ] && [ -n "$(env_of RELAY_PASSWORD)" ] ||
         mail_fail "set RELAY_USER and RELAY_PASSWORD in deploy/.env"
+fi
+if [ -z "$relay_host" ] && [ "$(env_of MAIL_MODE)" = smtp ]; then
+    case "$(env_of SMTP_HOST)" in
+        '' | relay) mail_fail "MAIL_MODE=smtp but no relay: set RELAY_HOST, your own SMTP_HOST, or another MAIL_MODE" ;;
+    esac
 fi

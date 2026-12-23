@@ -101,6 +101,11 @@ fi
 # Compose does not notice that a mounted file changed; these read theirs when they start.
 docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup $relay || stack=failed
 if [ "$stack" = failed ]; then
-    echo "the new server is serving, but another service is not healthy; see: docker compose ps" >&2
+    echo "upgraded: the new server is serving, but another service is not healthy (docker compose ps)" >&2
+    for id in $(docker compose ps -aq); do
+        [ "$(health_of "$id")" = unhealthy ] || continue
+        why=$(docker inspect -f '{{range .State.Health.Log}}{{println .Output}}{{end}}' "$id" | grep . | tail -n 1)
+        echo "  $(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id"): $why" >&2
+    done
     exit 1
 fi

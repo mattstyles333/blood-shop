@@ -1158,7 +1158,6 @@ never a code, link or private answer; the words are made when it is sent.
         to: email.clone(),
         locale: kit.Ctx.locale(),
         storefront_id: .Some(front.id.clone()),
-        subject_type: "company_invite",
         subject_id: invite_id.clone(),
     })?
 ```
