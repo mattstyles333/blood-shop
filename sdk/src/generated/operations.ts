@@ -327,7 +327,8 @@ export interface Shop {
       variant?: string;
     }, options?: CallOptions): Promise<ResolvedDoc>;
     /**
-     * Checks and prices one set of answers. Reads only. A file answer counts only with the
+     * Checks and prices one set of answers; a product without a configurator is priced on its
+     * own. Reads only. A file answer counts only with the
      * `Cart-Token` of the cart the file was uploaded to.
      *
      * `POST /v1/products/{handle}/configure`. Any key of the store. Also reads the customer token.

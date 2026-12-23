@@ -1605,6 +1605,8 @@ export interface ResolvedStep {
   private: boolean;
   /** The answer may be `{"defer":true}` and given after ordering. */
   may_defer: boolean;
+  /** The file step whose upload may stand in for typing this form; `null` when none. */
+  read_from: string | null;
   /** False when this product does not offer the step, or it has no price in this currency. */
   available: boolean;
   /** The product's reason, or `unpriced`. */
