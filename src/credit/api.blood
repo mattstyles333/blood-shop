@@ -1,0 +1,130 @@
+/// Store credit: money the shop owes a customer (contract section 15). Checkout, payment and
+/// refund code calls the functions of `sql.blood`; see "Store credit" in docs/data-model.md.
+namespace credit
+
+/// Store credit.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Store credit")
+pub service CreditApi {
+    /// A customer's store credit: balances and history, newest first.
+    /// - `id`: the customer's ID.
+    /// - `limit`: entries per page, 1 to 100, default 20.
+    /// - `cursor`: `entries.page.next_cursor` of the page before.
+    ///
+    /// Refuses: not_found.
+    @http.get(path: "/admin/customers/{id}/credit")
+    fn customers_credit(id: str, limit: Option<u64>, cursor: Option<str>) -> StoreCreditHistory fails { http.Answered }
+
+    /// Gives a customer store credit, or takes it away with a negative amount. Needs an
+    /// `Idempotency-Key`: a repeat answers with the entry already made. Removing more than the
+    /// balance, or any change for a deleted customer, is a `conflict`.
+    /// - `id`: the customer's ID.
+    ///
+    /// Refuses: invalid_input, not_found, conflict, idempotency_mismatch.
+    @http.post(path: "/admin/customers/{id}/credit")
+    fn customers_change_credit(id: str, input: StoreCreditInput) -> StoreCreditChanged fails { http.Answered }
+
+    /// The signed-in customer's store credit: balances and history, newest first.
+    /// - `limit`: entries per page, 1 to 100, default 20.
+    /// - `cursor`: `entries.page.next_cursor` of the page before.
+    /// - `market`: the market whose locale the amounts are written in; the store's default without it.
+    ///
+    /// Refuses: sign_in_required, invalid_input, conflict.
+    @http.get(path: "/me/credit")
+    fn me_credit(market: Option<str>, limit: Option<u64>, cursor: Option<str>) -> MyStoreCredit fails { http.Answered }
+}
+
+/// The body of `POST /v1/admin/customers/{id}/credit`.
+@derive(std.Json, kit.Shape)
+pub struct StoreCreditInput {
+    /// ISO 4217.
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Minor units. Above 0 gives credit, below 0 removes it.
+    @kit.Shape(example: "500")
+    pub amount: i64,
+    /// Why, for staff. The customer does not see it.
+    @kit.Shape(example: "Goodwill for a late parcel")
+    pub reason: str,
+}
+
+/// What is left in one currency.
+@derive(std.Json, kit.Shape)
+pub struct StoreCreditBalance {
+    /// ISO 4217.
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Never below 0.
+    pub balance: cart.types.Money,
+}
+
+/// One movement of credit, as staff see it. Entries never change.
+@derive(std.Json, kit.Shape)
+pub struct StoreCreditEntry {
+    /// The entry's ID.
+    @kit.Shape(example: "cent_0123456789abcdef")
+    pub id: str,
+    /// `issue`, `spend`, `return` or `remove`.
+    @kit.Shape(example: "issue")
+    pub kind: str,
+    /// Always above 0; `kind` says which way.
+    pub amount: cart.types.Money,
+    /// Who did it: `staff`, `system` (credit given up on leaving) or a customer's ID.
+    @kit.Shape(example: "staff")
+    pub actor: str,
+    /// Why.
+    @kit.Shape(example: "Goodwill for a late parcel")
+    pub reason: Option<str>,
+    /// The `store_credit` payment of a spend.
+    @kit.Shape(example: "pay_0123456789abcdef")
+    pub payment_id: Option<str>,
+    /// The refund of a return, or of credit issued instead of money.
+    @kit.Shape(example: "rfd_0123456789abcdef")
+    pub refund_id: Option<str>,
+    /// When.
+    @kit.Shape(example: "2026-12-22T10:00:00+00:00", format: "date-time")
+    pub created_at: str,
+}
+
+/// A customer's credit, for staff.
+@derive(std.Json, kit.Shape)
+pub struct StoreCreditHistory {
+    /// One per currency the customer ever had.
+    pub balances: Vec<StoreCreditBalance>,
+    /// Newest first.
+    pub entries: kit.List<StoreCreditEntry>,
+}
+
+/// What an admin change made.
+@derive(std.Json, kit.Shape)
+pub struct StoreCreditChanged {
+    /// The entry written.
+    pub entry: StoreCreditEntry,
+    /// The balance in that currency now.
+    pub balance: cart.types.Money,
+}
+
+/// One movement, as its customer sees it.
+@derive(std.Json, kit.Shape)
+pub struct MyStoreCreditEntry {
+    /// The entry's ID.
+    @kit.Shape(example: "cent_0123456789abcdef")
+    pub id: str,
+    /// `issue`, `spend`, `return` or `remove`.
+    @kit.Shape(example: "spend")
+    pub kind: str,
+    /// Always above 0; `kind` says which way.
+    pub amount: cart.types.Money,
+    /// When.
+    @kit.Shape(example: "2026-12-22T10:00:00+00:00", format: "date-time")
+    pub created_at: str,
+}
+
+/// The signed-in customer's credit.
+@derive(std.Json, kit.Shape)
+pub struct MyStoreCredit {
+    /// One per currency the customer ever had.
+    pub balances: Vec<StoreCreditBalance>,
+    /// Newest first.
+    pub entries: kit.List<MyStoreCreditEntry>,
+}
