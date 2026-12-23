@@ -1640,6 +1640,7 @@ export interface Shop {
     /**
      * Starts a cart, on the market, currency and language asked for. The reply alone carries
      * `token`: send it as `Cart-Token` from then on. Lines, when sent, are all added or none.
+     * drawer's HTML; both as `pricing,drawer`.
      *
      * `POST /v1/carts`. Any key of the store. Also reads the customer token.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -1648,11 +1649,12 @@ export interface Shop {
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
     create(body: CartCreate, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself. */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
       include?: string;
     }, options?: CallOptions): Promise<CartCreated>;
     /**
      * The cart, priced now.
+     * drawer's HTML; both as `pricing,drawer`.
      *
      * `GET /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -1660,11 +1662,12 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     get(id: string, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself. */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes any of the cart's own fields, in one write.
+     * drawer's HTML; both as `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -1679,12 +1682,13 @@ export interface Shop {
      * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
      */
     update(id: string, body: CartPatch, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself. */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Adds lines, all or none. The same SKU with the same answers and reference adds to the line
      * already there.
+     * drawer's HTML; both as `pricing,drawer`.
      *
      * `POST /v1/carts/{id}/lines`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -1697,12 +1701,13 @@ export interface Shop {
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
     add_lines(id: string, body: CartAdd, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself. */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Changes a line's quantity, answers or reference. Lowering a quantity is always accepted.
      * A private answer not sent again is kept; `null` forgets it.
+     * drawer's HTML; both as `pricing,drawer`.
      *
      * `PATCH /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -1716,11 +1721,12 @@ export interface Shop {
      * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
      */
     update_line(id: string, line_id: string, body: CartLinePatch, query?: {
-      /** `pricing` adds what the browser needs to total the cart itself. */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
      * Removes a line.
+     * drawer's HTML; both as `pricing,drawer`.
      *
      * `DELETE /v1/carts/{id}/lines/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
      * @param id the cart.
@@ -1735,7 +1741,7 @@ export interface Shop {
     remove_line(id: string, line_id: string, query?: {
       /** the version the cart was read at. */
       version?: number;
-      /** `pricing` adds what the browser needs to total the cart itself. */
+      /** `pricing` adds what the browser needs to total the cart itself, `drawer` the */
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
   };

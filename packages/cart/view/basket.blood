@@ -51,6 +51,22 @@ pub fn units(c: cart.types.Cart) -> i64 {
     n
 }
 
+/// What keeps the shopper from going on: every blocker but the contact, address and delivery
+/// choice, which the checkout asks for (contract section 8).
+priv fn holding(c: cart.types.Cart) -> Vec<engine.Next> {
+    let out: Vec<engine.Next> = []
+    for b in c.blockers {
+        match b.code {
+            "email_missing" => {},
+            "shipping_address_missing" => {},
+            "shipping_address_invalid" => {},
+            "shipping_option_missing" => {},
+            _ => out.push(b.clone()),
+        }
+    }
+    out
+}
+
 /// The wallets this cart can be paid with straight away.
 pub fn express_slot(c: cart.types.Cart) -> Slot {
     let codes: Vec<cart.types.PaymentCode> = []
@@ -58,15 +74,16 @@ pub fn express_slot(c: cart.types.Cart) -> Slot {
         if m.express { codes.push(m.code) }
     }
     if codes.is_empty() || c.prices_hidden { return Slot.Absent }
-    if !c.blockers.is_empty() { return Slot.Blocked }
+    if !holding(c).is_empty() { return Slot.Blocked }
     Slot.Ready(codes)
 }
 
 /// The line that says why checkout waits, each linking to its line.
 priv fn blocked(lang: cart.words.Lang, c: cart.types.Cart) -> cart.html.Html {
-    if c.blockers.is_empty() { return cart.html.none() }
+    let waits = holding(c)
+    if waits.is_empty() { return cart.html.none() }
     let items: Vec<cart.html.Html> = []
-    for b in c.blockers {
+    for b in waits {
         let inside: cart.html.Html = match b.line_id {
             .Some(id) => cart.html.el("a", [cart.html.attr("href", "#line-$id")], [cart.html.text(b.message)]),
             .None => cart.html.text(b.message),
@@ -187,7 +204,7 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     body.push(blocked(lang, c))
     if !v.closed { body.push(express(lang, site.post(site.checkout_url, "carts.checkout"), express_slot(c))) }
     body.push(lines(lang, site, c, !v.closed))
-    let go: bool = !v.closed && !c.prices_hidden && c.blockers.is_empty()
+    let go: bool = !v.closed && !c.prices_hidden && holding(c).is_empty()
     if !v.closed && !c.prices_hidden {
         body.push(free_delivery(lang, c))
         body.push(code_box(lang, site, v, "code"))
@@ -199,7 +216,7 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
         body.push(onward(lang, site, c, "only-sm"))
     }
     let beside: Option<cart.html.Html> = if v.closed || c.prices_hidden { .None } else { Option<cart.html.Html>.Some(summary(lang, site, c, go)) }
-    page(lang, site, PageView { title: title, body: body, aside: beside, err: !c.blockers.is_empty() })
+    page(lang, site, PageView { title: title, body: body, aside: beside, err: !holding(c).is_empty() })
 }
 
 /// The id of the drawer's panel, the same in every drawer so the browser can match them.
@@ -301,7 +318,7 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
             body.push(code_box(lang, site, v, "$DRAWER-code"))
             body.push(totals(lang, cart_sums(c)))
             foot.push(recap(lang, cart_sums(c)))
-            if c.blockers.is_empty() {
+            if holding(c).is_empty() {
                 foot.push(cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.checkout_url), cart.html.flag("data-checkout")], [cart.html.text(cart.words.word(lang, .Checkout))]))
             }
         }

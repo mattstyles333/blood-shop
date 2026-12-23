@@ -5295,6 +5295,11 @@ export interface Cart {
   pricing: Pricing | null;
   /** Set on a completed cart. */
   placed: CartPlaced | null;
+  /**
+   * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
+   * puts it in its shadow root.
+   */
+  drawer: string | null;
 }
 
 /** The reply of `carts.create`. */

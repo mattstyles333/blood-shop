@@ -45,11 +45,23 @@ BLOOD_CC=clang-23 BLOOD_WASM_LD=wasm-ld-23 tools/engine.sh
 
 It writes both compressed files into `src/built/engine_file.blood`, so the next
 `blood build shop.main` serves them at `/engine/<hash>.wasm` and names them in `store.get.engine`.
+The same run builds `cart.js`, the drop-in cart, which the server then serves at `/cart.js`; it
+also needs the SDK's esbuild (installed on first use) or another named by `ESBUILD`.
 Do not commit that change: `git checkout src/built/engine_file.blood`. The image build does the
 same itself and sets `ENGINE_REQUIRED=true`, so the server does not start without both files.
 
 Each file may take 130,000 bytes compressed. The `engine-budget` push hook (`tools/budget.sh`)
 fails when one is larger; it needs the same Clang and LLD 23.
+
+## Trying the drop-in cart
+
+After `tools/engine.sh` and a build, with a migrated database and the server running:
+
+```sh
+key=$(examples/cart/seed.sh ./bloodshop http://127.0.0.1:8080)
+python3 -m http.server 8081 -d examples/cart
+# open http://127.0.0.1:8081/?shop=http://127.0.0.1:8080&key=$key
+```
 
 ## Formatting
 
