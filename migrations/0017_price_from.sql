@@ -219,5 +219,15 @@ LANGUAGE sql STABLE AS $$
         AND NOT EXISTS (SELECT 1 FROM price_stale s WHERE s.store_id = p_store AND s.product_id = f.product_id)
 $$;
 
+-- What `product` conditions of a configurator read: a variant's attributes over its product's, each
+-- as a list of texts. The product page and the stored price build their facts from this.
+CREATE FUNCTION price_attributes(p_product jsonb, p_variant jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(jsonb_object_agg(a.key, CASE WHEN jsonb_typeof(a.value) = 'array'
+            THEN (SELECT coalesce(jsonb_agg(x), '[]') FROM jsonb_array_elements_text(a.value) x WHERE x IS NOT NULL)
+            ELSE jsonb_build_array(a.value #>> '{}') END), '{}')
+    FROM jsonb_each(coalesce(p_product, '{}') || coalesce(p_variant, '{}')) a
+    WHERE jsonb_typeof(a.value) <> 'null'
+$$;
+
 -- What is here before this migration has to be worked out once.
 INSERT INTO price_stale (store_id, product_id) SELECT store_id, id FROM product;

@@ -1,0 +1,89 @@
+/// The `from` of a product that must be configured: the cheapest configuration anyone in one book
+/// can buy, worked out from the same document, limits, lists and base price the product page uses.
+namespace price
+
+/// What a configurable product is made of. `doc` and `limits` are JSON as stored.
+pub struct Setup {
+    pub configurator_id: str,
+    pub doc: str,
+    pub limits: Option<str>,
+    /// Attributes of each variant over its product's, as JSON, in the order of the variants.
+    pub attributes: Vec<str>,
+}
+
+/// The setup of a product and the `config_price` rows of its configurator in one market.
+pub struct Configured {
+    pub setup: Setup,
+    pub rows: Vec<ListedSource>,
+}
+
+/// The cheapest line total of one variant, or `.None` when `engine` cannot give one.
+priv fn cheapest_of(setup: Setup, base: i64, attributes: str, rows: Vec<SourceRow>, money: Exchange) -> Option<i64> {
+    try {
+        let doc = engine.configure.parse(setup.doc)?
+        let limits: engine.ConfiguratorLimits = match setup.limits {
+            .Some(json) => engine.configure.parse_limits(json)?,
+            .None => engine.ConfiguratorLimits.new(),
+        }
+        let keys = document_keys(doc)
+        convert_document(mut doc, money)?
+        let map = engine.PriceMap.new()
+        let listed = key_prices(keys, rows, money)?
+        for k in keys {
+            if listed.lookup(k) is .Some(found) { map.keys.insert(k.clone(), found) }
+        }
+        let facts = engine.ProductFacts.new(money.wanted, .Some(engine.KeyPrice.Amount(base)))
+        std.json.decode<Map<str, Vec<str>>>(attributes)?.for_each { code, values =>
+            facts.attributes.insert(code.clone(), values.clone())
+        }
+        match engine.configure.cheapest(doc, limits, facts, map, .Amount(base)) {
+            .Some(c) => .Some(c.amount),
+            .None => .None,
+        }
+    } catch {
+        _ => .None,
+    }
+}
+
+/// The lowest of the variants' cheapest configurations, `found` being each variant's own price at
+/// one unit. `rows` are the configurator rows open to the book at that moment. `memo` keeps what
+/// was worked out, as many products share a document, a base price and attributes.
+pub fn cheapest_from(
+    setup: Setup, found: Vec<engine.ListPrice>, rows: Vec<SourceRow>, money: Exchange, mut memo: Map<str, Option<i64>>,
+) -> FromPrice {
+    let signature: Vec<str> = [setup.configurator_id.clone(), setup.limits.clone() ?? "", money.wanted.clone()]
+    for r in rows {
+        signature.push("${r.item} ${r.list} ${r.priority} ${r.for_companies} ${r.currency} ${r.amount ?? -1} ${r.on_request}")
+    }
+    let shared = std.json.encode(signature)
+    let best: Option<i64> = .None
+    let asked = false
+    for i in 0u64..found.len() {
+        if found[i].status is engine.ListPriceStatus.OnRequest { asked = true }
+        let .Some(base) = found[i].unit else { continue }
+        let attributes: str = setup.attributes[i].clone()
+        let key = "$base $attributes $shared"
+        let amount: Option<i64> = match memo.lookup(key) {
+            .Some(known) => known,
+            .None => {
+                let worked = cheapest_of(setup, base, attributes, rows, money)
+                memo.insert(key, worked)
+                worked
+            },
+        }
+        let .Some(a) = amount else { continue }
+        let wins: bool = match best {
+            .Some(b) => a < b,
+            .None => true,
+        }
+        if wins { best = .Some(a) }
+    }
+    let status = if best.is_some() {
+        kit.PriceStatus.From
+    } else if asked {
+        kit.PriceStatus.OnRequest
+    } else {
+        kit.PriceStatus.Unpriced
+    }
+    FromPrice { status, amount: best, compare_at: .None, min_quantity: 1 }
+}

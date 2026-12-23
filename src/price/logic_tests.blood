@@ -1,0 +1,76 @@
+/// Choosing and converting prices: the rules that need no database.
+namespace price.tests
+
+fn row(move currency: str, amount: i64) -> price.SourceRow {
+    price.SourceRow {
+        item: "coat.basic", list: "base", priority: 0, for_companies: false, currency: currency,
+        min_quantity: 1, amount: .Some(amount), compare_at: .None, on_request: false,
+    }
+}
+
+fn money(move wanted: str, move rate: Option<engine.ExchangeRate>) -> price.Exchange {
+    price.Exchange { wanted: wanted, base: "GBP", rate: rate, rounding: engine.Rounding { round_to: 1, ending: 0 } }
+}
+
+fn listed(rows: Vec<price.SourceRow>, exchange: price.Exchange) -> str {
+    try {
+        match price.key_prices(["coat.basic"], rows, exchange)?.lookup("coat.basic") {
+            .Some(engine.KeyPrice.Amount(a)) => "$a",
+            .Some(_) => "other",
+            .None => "none",
+        }
+    } catch {
+        _ => "fault",
+    }
+}
+
+fn document(exchange: price.Exchange) -> str {
+    try {
+        let doc = engine.configure.parse(r#"{"steps":[{"id":"coat","label":"Coating","kind":"choice","options":[{"id":"basic","label":"Basic","price":{"GBP":10000}}]}]}"#)?
+        price.convert_document(mut doc, exchange)?
+        match doc.steps[0u64].options[0u64].price {
+            .Some(p) => match p.amounts.lookup("EUR") {
+                .Some(a) => "$a",
+                .None => "none",
+            },
+            .None => "none",
+        }
+    } catch {
+        _ => "fault",
+    }
+}
+
+fn rate(text: str) -> Option<engine.ExchangeRate> {
+    try { .Some(engine.ExchangeRate.parse(text)?) } catch { _ => .None }
+}
+
+test "a currency without a rate gets no amount from the base one, never the same number" {
+    assert listed([row("GBP", 10000)], money("EUR", .None)) == "none"
+    assert document(money("EUR", .None)) == "none"
+}
+
+test "a rate converts the base amount, and an amount written in the currency wins without one" {
+    assert listed([row("GBP", 10000)], money("EUR", rate("1.2"))) == "12000"
+    assert document(money("EUR", rate("1.2"))) == "12000"
+    assert listed([row("GBP", 10000), row("EUR", 11000)], money("EUR", .None)) == "11000"
+}
+
+test "the market's own currency needs no rate" {
+    assert listed([row("GBP", 10000)], money("GBP", .None)) == "10000"
+}
+
+test "who may see amounts" {
+    assert price.may_see(kit.Access.Public, false, false)
+    assert !price.may_see(kit.Access.SignedIn, false, false)
+    assert !price.may_see(kit.Access.ApprovedCompany, true, false)
+    assert price.may_see(kit.Access.ApprovedCompany, true, true)
+}
+
+test "a window includes its start and not its end, and each later change is listed once" {
+    let window = price.Window { starts: .Some(10), ends: .Some(20) }
+    assert !price.open_at(window, 9)
+    assert price.open_at(window, 10)
+    assert !price.open_at(window, 20)
+    let cuts = price.boundaries([window, price.Window { starts: .Some(20), ends: .None }], 10)
+    assert cuts.len() == 1u64 && cuts[0u64] == 20
+}

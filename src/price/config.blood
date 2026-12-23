@@ -8,6 +8,7 @@ pub fn document_keys(doc: engine.configure.Doc) -> Vec<str> {
         if s.kind is engine.configure.StepKind.Choice || s.kind is engine.configure.StepKind.MultiChoice {
             for o in s.options {
                 keys.push("${s.id}.${o.id}")
+                for w in o.price_when { keys.push("${s.id}.${o.id}.${w.id}") }
             }
         } else {
             keys.push(s.id.clone())
@@ -26,8 +27,8 @@ priv fn converted(price: Option<engine.configure.DocPrice>, money: Exchange) -> 
     let out: Map<str, i64> = Map.new()
     p.amounts.for_each { k, v => out.insert(k.clone(), v.clone()) }
     if !out.contains(money.wanted) {
-        if p.amounts.lookup(money.base) is .Some(amount) {
-            out.insert(money.wanted.clone(), engine.convert(amount, money.rate, money.base, money.wanted, money.rounding)?)
+        if money.rate is .Some(rate) && p.amounts.lookup(money.base) is .Some(amount) {
+            out.insert(money.wanted.clone(), engine.convert(amount, rate, money.base, money.wanted, money.rounding)?)
         }
     }
     .Some(engine.configure.DocPrice { amounts: out })
@@ -39,6 +40,7 @@ pub fn convert_document(mut doc: engine.configure.Doc, money: Exchange) fails { 
         s.price = converted(s.price.clone(), money)?
         for o in mut s.options {
             o.price = converted(o.price.clone(), money)?
+            for w in mut o.price_when { w.price = converted(w.price.clone(), money)? }
         }
     }
     for t in mut doc.tables {

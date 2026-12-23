@@ -603,7 +603,8 @@ Only `price` (`src/price`) reads `price` and `config_price`. Call `kit.need_mark
 
 ```blood
 let ctx = price.context()?                       // this request: market, currency, company, time
-let ctx = price.cart_context(ctx, cart_company)  // a cart or order: its own company's lists
+// A cart or order: its own company's lists and its own currency, both required.
+let ctx = price.cart_context(ctx, cart_company, kit.need_cart_currency(asked, cart.currency)?)
 let found: Vec<kit.Price> = price.rows(ctx, wanted)          // [price.Wanted { variant_id, quantity }], one query
 let cards: Vec<kit.Price> = price.products(ctx, product_ids) // each product's `from`, one query
 let none: kit.Price = price.hidden(ctx)                      // what a caller who may not see prices gets
@@ -635,7 +636,12 @@ currencies or rates: `price.settle(store_id)`. A product marked but not yet sett
 
 **Configurators:** `let prices: engine.PriceMap = price.configurator(ctx, configurator_id, mut doc)`
 before `engine.configure`; it also writes the wanted currency into `doc`'s own prices. The
-product's own price is `price.key_price(found)`.
+product's own price is `price.key_price(found)`, and the `attributes` of its facts are
+`price_attributes(product.attributes, variant.attributes)` (SQL), which the stored `from` of a
+configurable product also uses.
+
+**No rate, no conversion:** an amount written in the market's currency is never shown in another
+one without that currency's rate; it is left unpriced.
 
 ## Texts in other languages
 

@@ -1,0 +1,49 @@
+/// What `engine.check_prices` refuses in the configurator rows of one price list.
+namespace price
+
+/// Faults of `rows` (currencies filled in) against one configurator's live document. A base
+/// currency row also prices the other currencies, so each currency is checked with both.
+pub fn document_faults(configurator: str, doc: str, rows: Vec<ConfiguratorPrice>, base: str) -> Vec<kit.FieldError> {
+    let parsed = try { engine.configure.parse(doc)? } catch { _ => return [] }
+    let currencies: Vec<str> = []
+    for r in rows {
+        if r.configurator != configurator { continue }
+        let own: str = r.currency.clone() ?? base.clone()
+        if !currencies.contains(own) { currencies.push(own) }
+    }
+    let out: Vec<kit.FieldError> = []
+    let seen: Map<str, bool> = Map.new()
+    for currency in currencies {
+        let keys: Vec<str> = []
+        let at: Map<str, u64> = Map.new()
+        for i in 0u64..rows.len() {
+            let own: str = rows[i].currency.clone() ?? base.clone()
+            if rows[i].configurator != configurator || (own != currency && own != base) { continue }
+            keys.push(rows[i].key.clone())
+            at.insert(rows[i].key.clone(), i)
+        }
+        for fault in engine.configure.check_prices(parsed, keys) {
+            let mark = "${fault.code} ${fault.path}"
+            if seen.contains(mark) { continue }
+            seen.insert(mark, true)
+            // A missing `price_when` key has no row: point at its option's.
+            let row: Option<u64> = match at.lookup(fault.path) {
+                .Some(i) => .Some(i),
+                .None => option_row(at, fault.path),
+            }
+            let path: str = match row {
+                .Some(i) => "configurator_prices[$i].key",
+                .None => "configurator_prices",
+            }
+            out.push(kit.field_error(path, fault.code, "${fault.path}: ${fault.message}"))
+        }
+    }
+    out
+}
+
+priv fn option_row(at: Map<str, u64>, entry: str) -> Option<u64> {
+    let parts: Vec<str> = []
+    for part in entry.split(".") { parts.push(part.clone()) }
+    if parts.len() < 3u64 { return .None }
+    at.lookup("${parts[0u64]}.${parts[1u64]}")
+}

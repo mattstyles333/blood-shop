@@ -59,12 +59,63 @@ priv struct ProductRead {
     id: str,
     requires_configuration: bool,
     variant_ids: Vec<str>,
+    configurator_id: Option<str>,
+    limits: Option<str>,
+    attributes: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct DocumentRead {
+    id: str,
+    doc: str,
+}
+
+@derive(std.Json)
+priv struct ConfigRead {
+    market_id: str,
+    configurator_id: str,
+    list_id: str,
+    starts: Option<i64>,
+    ends: Option<i64>,
+    item: str,
+    list: str,
+    priority: i64,
+    for_companies: bool,
+    currency: str,
+    amount: Option<i64>,
+    on_request: bool,
 }
 
 @derive(std.Json)
 priv struct BookRead {
     market_id: str,
     book: str,
+}
+
+/// The setup of a product that must be configured, when its configurator is published.
+priv fn configured_of(p: ProductRead, market_id: str, documents: Vec<DocumentRead>, settings: Vec<ConfigRead>) -> Option<Configured> {
+    if !p.requires_configuration { return .None }
+    let .Some(id) = p.configurator_id else { return .None }
+    for d in documents {
+        if d.id != id { continue }
+        let rows: Vec<ListedSource> = []
+        for r in settings {
+            if r.configurator_id != id || r.market_id != market_id { continue }
+            rows.push(ListedSource {
+                product_id: p.id.clone(),
+                list_id: r.list_id.clone(),
+                window: Window { starts: r.starts, ends: r.ends },
+                row: SourceRow {
+                    item: r.item.clone(), list: r.list.clone(), priority: r.priority, for_companies: r.for_companies,
+                    currency: r.currency.clone(), min_quantity: 1, amount: r.amount, compare_at: .None,
+                    on_request: r.on_request,
+                },
+            })
+        }
+        let setup = Setup { configurator_id: id.clone(), doc: d.doc.clone(), limits: p.limits.clone(), attributes: p.attributes.clone() }
+        return .Some(Configured { setup, rows })
+    }
+    .None
 }
 
 /// Reads what decides the price of these products, works their rows out and replaces them.
@@ -81,7 +132,11 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sq
         ) x".scalar<str>()?)?
     let products: Vec<ProductRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
             select p.id, p.requires_configuration, coalesce((select json_agg(v.id order by v.position, v.id) from variant v
-                where v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'), '[]') as variant_ids
+                where v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'), '[]') as variant_ids,
+                p.configurator_id, p.configurator_limits::text as limits,
+                coalesce((select json_agg(price_attributes(p.attributes, v.attributes)::text order by v.position, v.id) from variant v
+                    where p.requires_configuration and v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'),
+                    '[]') as attributes
             from product p where p.store_id = $store and p.id in (select jsonb_array_elements_text(${ids}::jsonb))
         ) x".scalar<str>()?)?
     let sources: Vec<SourceRead> = decoded(sql"select coalesce(json_agg(x order by x.list, x.item, x.min_quantity), '[]')::text from (
@@ -93,6 +148,26 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sq
             join price p on p.store_id = v.store_id and p.variant_id = v.id
             join price_list l on l.store_id = p.store_id and l.id = p.price_list_id and l.status = 'active'
             where v.store_id = $store and v.status = 'active' and v.product_id in (select jsonb_array_elements_text(${ids}::jsonb))
+                and (l.ends_at is null or l.ends_at > now())
+        ) x".scalar<str>()?)?
+    let configurators: Vec<str> = []
+    for p in products {
+        if p.requires_configuration && p.configurator_id is .Some(id) { configurators.push(id.clone()) }
+    }
+    let wanted = std.json.encode(configurators)
+    let documents: Vec<DocumentRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
+            select g.id, d.doc::text as doc from configurator g
+            join configurator_version d on d.store_id = g.store_id and d.configurator_id = g.id and d.version = g.live_version
+            where g.store_id = $store and g.id in (select jsonb_array_elements_text(${wanted}::jsonb))
+        ) x".scalar<str>()?)?
+    let settings: Vec<ConfigRead> = decoded(sql"select coalesce(json_agg(x order by x.list, x.item, x.currency), '[]')::text from (
+            select l.market_id, p.configurator_id, l.id as list_id,
+                (extract(epoch from l.starts_at) * 1000000)::bigint as starts, (extract(epoch from l.ends_at) * 1000000)::bigint as ends,
+                p.price_key as item, l.code as list, l.priority, l.audience = 'companies' as for_companies, p.currency,
+                p.amount, p.on_request
+            from config_price p
+            join price_list l on l.store_id = p.store_id and l.id = p.price_list_id and l.status = 'active'
+            where p.store_id = $store and p.configurator_id in (select jsonb_array_elements_text(${wanted}::jsonb))
                 and (l.ends_at is null or l.ends_at > now())
         ) x".scalar<str>()?)?
     let books: Vec<BookRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
@@ -113,6 +188,7 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sq
     }
 
     let out: Vec<FromRow> = []
+    let memo: Map<str, Option<i64>> = Map.new()
     for m in money {
         let exchange = exchange(m.currency, m.base, m.rate, m.round_to, m.ending)?
         let mine: Vec<str> = []
@@ -143,8 +219,9 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sq
                 })
             }
             let priceable = Priceable { id: p.id.clone(), requires_configuration: p.requires_configuration, variant_ids: p.variant_ids.clone() }
+            let configured: Option<Configured> = configured_of(p, m.market_id, documents, settings)
             try {
-                for row in product_from(priceable, listed, mine.clone(), m.market_id, exchange, now)? { out.push(row.clone()) }
+                for row in product_from(priceable, listed, configured, mine.clone(), m.market_id, exchange, now, mut memo)? { out.push(row.clone()) }
             } catch {
                 _ => fail sql.Error.Decode,
             }
@@ -160,4 +237,21 @@ pub fn store_from(store: str, product_ids: Vec<str>) needs { sql.Db } fails { sq
             x.status, x.amount, x.compare_at, x.min_quantity
         from jsonb_to_recordset(${rows}::jsonb) as x(market_id text, currency text, book text, product_id text,
             starts_us bigint, ends_us bigint, status text, amount bigint, compare_at bigint, min_quantity integer)".exec()?
+}
+
+@derive(std.Json)
+pub struct LiveDocument {
+    pub code: str,
+    pub doc: str,
+}
+
+/// The live documents of the configurators with these codes; an unpublished one has none.
+pub fn live_documents(store: str, codes: Vec<str>) -> Vec<LiveDocument> needs { sql.Db } fails { sql.Error } {
+    let wanted = std.json.encode(codes)
+    let text = sql"select coalesce(json_agg(x order by x.code), '[]')::text from (
+            select g.code, d.doc::text as doc from configurator g
+            join configurator_version d on d.store_id = g.store_id and d.configurator_id = g.id and d.version = g.live_version
+            where g.store_id = $store and g.code in (select jsonb_array_elements_text(${wanted}::jsonb))
+        ) x".scalar<str>()?
+    decoded<Vec<LiveDocument>>(text)?
 }

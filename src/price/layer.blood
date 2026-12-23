@@ -114,7 +114,16 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             }
             let .Some(own) = market_currency_of(store, input.market)? else { fail kit.refuse("internal", "The market is gone.") }
             let body = input.clone()
-            fill_currency(mut body, own)
+            fill_currency(mut body, own.clone())
+            let codes: Vec<str> = []
+            for r in body.configurator_prices {
+                if !codes.contains(r.configurator) { codes.push(r.configurator.clone()) }
+            }
+            let refused: Vec<kit.FieldError> = []
+            for d in live_documents(store, codes)? {
+                for f in document_faults(d.code, d.doc, body.configurator_prices, own) { refused.push(f.clone()) }
+            }
+            if refused.len() > 0u64 { fail kit.invalid(refused) }
             if write_list(store, code, body)? > 0i64 {
                 settle(store)?
                 kit.emit("price_list.updated", "price_list", code, kit.empty_object())?

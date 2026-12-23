@@ -17,12 +17,12 @@ priv struct RowFound {
     ending: i64,
 }
 
-/// The rate of a currency the market offers; `1` where the wanted currency is the market's own.
+/// The rate of a currency the market offers; none for the market's own or one it does not offer.
 pub fn exchange(wanted: str, base: str, rate: str, round_to: i64, ending: i64) -> Exchange fails { sql.Error } {
-    let parsed: engine.ExchangeRate = if rate.len() == 0u64 {
-        engine.ExchangeRate.one()
+    let parsed: Option<engine.ExchangeRate> = if rate.len() == 0u64 {
+        .None
     } else {
-        try { engine.ExchangeRate.parse(rate)? } catch { _ => fail sql.Error.Decode }
+        try { .Some(engine.ExchangeRate.parse(rate)?) } catch { _ => fail sql.Error.Decode }
     }
     Exchange { wanted: wanted.clone(), base: base.clone(), rate: parsed, rounding: engine.Rounding { round_to, ending } }
 }
@@ -111,14 +111,14 @@ pub fn config_rows(ctx: Context, configurator_id: str) -> (Vec<SourceRow>, Excha
             p.amount, null::bigint as compare_at, coalesce(p.on_request, false) as on_request,
             coalesce(c.rate::text, '') as rate, coalesce(c.round_to, 1)::bigint as round_to, coalesce(c.ending, 0)::bigint as ending
         from (select 1) one
-        left join market_currency c on c.store_id =  and c.market_id =  and c.currency =  and c.status = 'active'
+        left join market_currency c on c.store_id = $store and c.market_id = $market and c.currency = $currency and c.status = 'active'
         left join (price_list l join config_price p on p.store_id = l.store_id and p.price_list_id = l.id)
-            on l.store_id =  and l.market_id =  and l.status = 'active' and p.configurator_id = 
-            and p.currency in (, case when  =  or c.rate is not null then  else  end)
-            and (l.starts_at is null or l.starts_at <= ::timestamptz) and (l.ends_at is null or ::timestamptz < l.ends_at)
+            on l.store_id = $store and l.market_id = $market and l.status = 'active' and p.configurator_id = $configurator_id
+            and p.currency in ($currency, case when $currency = $base or c.rate is not null then $base else $currency end)
+            and (l.starts_at is null or l.starts_at <= ${now}::timestamptz) and (l.ends_at is null or ${now}::timestamptz < l.ends_at)
             and (l.audience = 'everyone' or exists (select 1 from price_list_company m
                 join company co on co.store_id = m.store_id and co.id = m.company_id and co.status = 'approved'
-                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ))
+                where m.store_id = l.store_id and m.price_list_id = l.id and m.company_id = ${company}))
         order by 2, 1".query_as<RowFound>()?
     let rate: str = ""
     let round_to: i64 = 1
