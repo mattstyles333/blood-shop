@@ -130,15 +130,16 @@ fn stripe_create(ask: CreateAsk) -> Found needs { sql.Db, Desk, std.sys.Clock } 
     let started = std.sys.Clock.now()
     let settings = Desk.settings()
     // Refused here: nothing was sent.
-    let .Some(amount) = stripe_amount(ask.amount, ask.currency) else { fail ProviderError { refused: true } }
-    if ask.amount < stripe_smallest(ask.currency) { fail ProviderError { refused: true } }
+    let .Some(amount) = cart.wallet.stripe_units(ask.amount, ask.currency) else { fail ProviderError { refused: true } }
+    if ask.amount < engine.smallest_charge(ask.currency) { fail ProviderError { refused: true } }
     let in_page: bool = settings.stripe_publishable_key.len() > 0u64 && ask.method is .Some(code) && !(code is cart.types.PaymentCode.Page)
     if in_page {
         let pairs: Vec<(str, str)> = [
             ("amount", "$amount"), ("currency", ask.currency.clone()), ("capture_method", "automatic"),
             ("metadata[payment_id]", ask.payment_id.clone()), ("expand[]", "latest_charge"), ("payment_method_types[]", "card"),
         ]
-        if ask.method is .Some(code) && code is cart.types.PaymentCode.Link { pairs.push(("payment_method_types[]", "link")) }
+        // The wallet buttons draw elements for card and Link, and Stripe wants the intent to match.
+        if ask.method is .Some(code) && !(code is cart.types.PaymentCode.Card) { pairs.push(("payment_method_types[]", "link")) }
         let text = ask_stripe("POST", "/v1/payment_intents", stripe_form(pairs), ask.payment_id, started)?
         return stripe_intent_here(stripe_intent_of(text)?)
     }
@@ -231,7 +232,7 @@ priv fn stripe_behind(ref: str, started_ns: u64) -> str needs { Desk, std.sys.Cl
 
 fn stripe_refund(ask: RefundAsk) -> RefundFound needs { Desk, std.sys.Clock } fails { ProviderError } {
     let started = std.sys.Clock.now()
-    let .Some(amount) = stripe_amount(ask.amount, ask.currency) else { fail ProviderError { refused: true } }
+    let .Some(amount) = cart.wallet.stripe_units(ask.amount, ask.currency) else { fail ProviderError { refused: true } }
     let intent = stripe_behind(ask.payment_ref, started)?
     let body = stripe_form([("payment_intent", intent), ("amount", "$amount"), ("metadata[refund_id]", ask.refund_id.clone())])
     let text = ask_stripe("POST", "/v1/refunds", body, ask.refund_id, started)?

@@ -8,22 +8,6 @@ pub const STRIPE_VERSION: str = "2026-12-16.endive";
 /// How long after a create an object may still be missing from a list, to be safe.
 pub const STRIPE_LAG_S: i64 = 10i64
 
-/// Our minor units (ISO 4217) as Stripe takes them. `.None`: it cannot be charged exactly, and an
-/// amount is never rounded.
-pub fn stripe_amount(minor: i64, currency: str) -> Option<i64> {
-    match currency {
-        // Without decimals, but Stripe still wants two, both 0.
-        "ISK" | "UGX" => .Some(minor * 100i64),
-        // Two decimals in ISO, none at Stripe.
-        "MGA" => if minor % 100i64 == 0i64 { .Some(minor / 100i64) } else { .None },
-        // Three decimals: the last one must be 0.
-        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => if minor % 10i64 == 0i64 { .Some(minor) } else { .None },
-        // More than two decimals and nothing said by Stripe.
-        "IQD" | "LYD" | "UYI" | "CLF" | "UYW" => .None,
-        _ => .Some(minor),
-    }
-}
-
 /// The other way: what Stripe names, in our minor units.
 pub fn stripe_ours(amount: i64, currency: str) -> Option<i64> {
     match currency {
@@ -34,27 +18,9 @@ pub fn stripe_ours(amount: i64, currency: str) -> Option<i64> {
     }
 }
 
-/// Stripe's smallest charge in our minor units; 1 where it names none. A charge it converts must
-/// also reach the smallest of the account's own currency, which only Stripe can tell.
-pub fn stripe_smallest(currency: str) -> i64 {
-    match currency {
-        "GBP" => 30i64,
-        "USD" | "ARS" | "AUD" | "BRL" | "CAD" | "CHF" | "COP" | "EUR" | "IDR" | "ILS" | "INR" | "NZD" | "PHP" | "RUB" | "SGD" | "ZAR" => 50i64,
-        "AED" | "MYR" | "PLN" | "RON" => 200i64,
-        "DKK" => 250i64,
-        "NOK" | "SEK" => 300i64,
-        "HKD" => 400i64,
-        "JPY" | "KRW" => 50i64,
-        "MXN" | "THB" => 1000i64,
-        "CZK" => 1500i64,
-        "HUF" => 17500i64,
-        _ => 1i64,
-    }
-}
-
 /// Whether Stripe can be asked for this sum.
 pub fn stripe_takes(minor: i64, currency: str) -> bool {
-    minor >= stripe_smallest(currency) && stripe_amount(minor, currency) is .Some(_)
+    minor >= engine.smallest_charge(currency) && cart.wallet.stripe_units(minor, currency) is .Some(_)
 }
 
 /// Whether a key belongs to the mode: `sk_test_`, `rk_test_` and `pk_test_` only in a sandbox,
@@ -66,15 +32,6 @@ pub fn stripe_key_fits(key: str, mode: Mode) -> bool {
         .Sandbox => key.contains("_test_"),
         .Live => key.contains("_live_"),
     }
-}
-
-priv fn stripe_capitals(code: str) -> str {
-    let out: Vec<u8> = []
-    for i in 0u64..code.len() {
-        let b = code.byte(i)
-        out.push(if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b })
-    }
-    std.bytes.to_str(out.view_of()) ?? ""
 }
 
 @derive(std.Json)
@@ -184,7 +141,7 @@ priv fn stripe_method(used: StripeUsed) -> Option<cart.types.PaymentCode> {
 }
 
 priv fn stripe_taken(amount: i64, currency: str) -> Said {
-    let code: str = stripe_capitals(currency)
+    let code: str = cart.wallet.capitals(currency)
     match stripe_ours(amount, code) {
         .Some(ours) => .Captured { amount: ours, currency: code },
         .None => .Unknown,
@@ -244,7 +201,7 @@ pub fn stripe_refund_found(refund: StripeRefund) -> Option<RefundFound> {
         "failed" | "canceled" => .Failed,
         _ => .Unknown,
     }
-    let .Some(amount) = stripe_ours(refund.amount, stripe_capitals(refund.currency)) else { return .None }
+    let .Some(amount) = stripe_ours(refund.amount, cart.wallet.capitals(refund.currency)) else { return .None }
     .Some(RefundFound { ref: refund.id.clone(), said, amount })
 }
 

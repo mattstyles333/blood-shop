@@ -1,0 +1,116 @@
+/// Paying in the page with any provider's script (contract sections 17 and 18): what a wallet
+/// hands over, what may be offered and what an ending means. A provider's adapter only copies
+/// fields and passes messages; this decides.
+namespace cart.wallet
+
+/// An address as a wallet gives it, its fields copied.
+pub struct Given {
+    /// The recipient, in one line.
+    pub name: str = "",
+    pub lines: Vec<str> = [],
+    pub city: str = "",
+    pub r#region: str = "",
+    pub postcode: str = "",
+    pub country: str = "",
+    pub phone: str = "",
+}
+
+/// How the shopper left the provider's step. It is not proof: the order is read to learn what was
+/// paid. `Declined`, `Closed` and `Invalid` took nothing; `Waiting`: read on, do not reopen.
+@derive(Copy, Eq)
+pub enum Ending {
+    Approved
+    Declined
+    Closed
+    Waiting
+    /// What was typed is not complete; nothing was sent.
+    Invalid
+}
+
+/// Capitals of an ASCII code.
+pub fn capitals(code: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..code.len() {
+        let b = code.byte(i)
+        out.push(if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b })
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+priv fn some(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+/// First name and the rest; a single word is both.
+pub fn split_name(name: str) -> (str, str) {
+    let words: Vec<str> = []
+    for part in name.split(" ") {
+        let word: str = "${part.trim()}"
+        if !word.is_empty() { words.push(word) }
+    }
+    if words.is_empty() { return ("", "") }
+    let first: str = words[0u64].clone()
+    let rest: str = ""
+    for i in 1u64..words.len() {
+        let gap: str = if rest.is_empty() { "" } else { " " }
+        rest = "$rest$gap${words[i]}"
+    }
+    if rest.is_empty() { rest = first.clone() }
+    (first, rest)
+}
+
+/// A wallet's address as the shop's.
+pub fn address_of(given: Given) -> cart.types.Address {
+    let (first, last) = split_name(given.name)
+    let line1: str = ""
+    let line2: str = ""
+    for part in given.lines {
+        if part.is_empty() { continue }
+        if line1.is_empty() {
+            line1 = part.clone()
+        } else {
+            let gap: str = if line2.is_empty() { "" } else { ", " }
+            line2 = "$line2$gap$part"
+        }
+    }
+    cart.types.Address {
+        first_name: first, last_name: last, line1: line1, line2: some(line2), city: given.city.clone(),
+        r#region: some(given.r#region), postcode: some(given.postcode), country: capitals(given.country), phone: some(given.phone),
+    }
+}
+
+/// The country to quote for before a wallet gives one: the first locale that names a region.
+pub fn likely_country(locales: Vec<str>) -> str {
+    for locale in locales {
+        let parts: Vec<str> = locale.replace("_", "-").split("-").map({ p => "$p" })
+        for i in 1u64..parts.len() {
+            if parts[i].len() == 2u64 { return capitals(parts[i]) }
+        }
+    }
+    "GB"
+}
+
+/// The provider's express wallets among the cart's methods.
+pub fn express_wallets(methods: Vec<cart.types.PaymentMethod>, provider: str) -> Vec<cart.types.PaymentCode> {
+    let out: Vec<cart.types.PaymentCode> = []
+    for m in methods {
+        if m.express && (m.provider ?? "") == provider { out.push(m.code) }
+    }
+    out
+}
+
+/// Whether a wallet's sheet may show this quote: its total is only ever `due`.
+pub fn quote_usable(quote: cart.types.ExpressQuote) -> bool {
+    quote.status == .Ok && quote.due.is_some() && quote.totals.total.is_some()
+}
+
+/// The deliveries with a price, the quoted one first: a sheet starts on the first.
+pub fn delivery_first(quote: cart.types.ExpressQuote) -> Vec<cart.types.ShippingOption> {
+    let chosen: str = (quote.shipping_option ?? "").clone()
+    let out: Vec<cart.types.ShippingOption> = []
+    for o in quote.shipping_options {
+        if o.code == chosen && o.amount.is_some() { out.push(o.clone()) }
+    }
+    for o in quote.shipping_options {
+        if o.code != chosen && o.amount.is_some() { out.push(o.clone()) }
+    }
+    out
+}
