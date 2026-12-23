@@ -220,9 +220,15 @@ priv fn entries_after(store: str, locale: str, status: str, kind: str, after: st
 /// Every text of one resource; none when there is no such resource.
 priv fn entries_of(store: str, locale: str, kind: str, key: str, storefront: str) -> Vec<EntryRow> needs { sql.Db } fails { sql.Error } {
     let entry = entries(store, locale, forms_of(store)?)
-    sql"select * from ($entry) e where kind = $kind and storefront = $storefront
-        -- A discount's key is citext.
-        and case when $kind = 'discount' then lower(key) = lower($key) else key = $key end
+    // A discount's key is citext, so the union of the sources takes no filter on `key` into its
+    // branches. For a product, the one product stands in for the table in every branch.
+    let only: sql.Query = if kind == "product" {
+        sql"with product as materialized (select * from product where store_id = $store and handle = $key)"
+    } else {
+        sql""
+    }
+    let same_key: sql.Query = if kind == "discount" { sql"lower(key) = lower($key)" } else { sql"key = $key" }
+    sql"$only select * from ($entry) e where kind = $kind and storefront = $storefront and $same_key
         order by sort".query_as<EntryRow>()?
 }
 
