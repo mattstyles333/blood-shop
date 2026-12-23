@@ -51,4 +51,35 @@ pub layer OrderApi.Live: OrderApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
     }
 
     fn carts_reopen(id: str, input: ReopenInput) -> cart.types.Reopened fails { http.Answered } { reopen(id, input.order)? }
+
+    fn carts_checkout_link(id: str, input: CheckoutLinkInput) -> CheckoutLink fails { http.Answered } {
+        let _ = kit.replay()
+        let head = cart.open_cart(id, false)?
+        if head.status == "completed" { fail kit.refuse("cart_completed", "This cart is already an order.") }
+        if head.status != "open" { fail kit.refuse("conflict", "This cart cannot be checked out.") }
+        let urls = kit.need_storefront()?.urls
+        if input.return_url is .Some(url) {
+            if !people.return_url_ok(url, urls) {
+                fail kit.invalid([kit.field_error("return_url", "not_allowed", "Use a page of this storefront.")])
+            }
+        }
+        let .Some(origin) = checkout_origin(input.return_url.clone(), urls) else {
+            fail kit.refuse("conflict", "This storefront has no address set.")
+        }
+        kit.Ctx.made(id)
+        CheckoutLink { url: "$origin/checkout?cart=$id" }
+    }
+}
+
+/// Which of the storefront's origins: the one the shopper is on, else the main one.
+pub fn checkout_origin(page: Option<str>, origins: Vec<str>) -> Option<str> {
+    if page is .Some(url) {
+        for origin in origins {
+            if people.return_url_ok(url, [origin.clone()]) { return .Some(people.base_of(origin)) }
+        }
+    }
+    match (try origins.get(0u64)).ok() {
+        .Some(main) => .Some(people.base_of(main)),
+        .None => .None,
+    }
 }

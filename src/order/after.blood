@@ -255,11 +255,21 @@ pub fn reopen(cart_id: str, order: str) -> cart.types.Reopened needs { sql.Db, s
     let made = kit.replay()
     let _ = cart.open_cart(cart_id, true)?
     let found = try { current_order(store, cart_id)? } catch { e => fail kit.db_error(e) }
-    let .Some(o) = found else { return reopened(store, cart_id, order)? }
+    // An answer that ends nothing is recorded too, or a request with a key is answered 500.
+    let .Some(o) = found else {
+        kit.Ctx.made(cart_id)
+        return reopened(store, cart_id, order)?
+    }
     // Any other order ends nothing.
-    if o.id != order || o.status == "cancelled" { return reopened(store, cart_id, o.id)? }
+    if o.id != order || o.status == "cancelled" {
+        kit.Ctx.made(cart_id)
+        return reopened(store, cart_id, o.id)?
+    }
     if o.placed || o.quoted {
-        if o.status == "confirmed" || o.status == "completed" { return reopened(store, cart_id, order)? }
+        if o.status == "confirmed" || o.status == "completed" {
+            kit.Ctx.made(order)
+            return reopened(store, cart_id, order)?
+        }
         fail kit.refuse("order_fixed", "This order can no longer be changed; start a new cart.")
     }
     if made is .None {
