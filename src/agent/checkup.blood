@@ -50,6 +50,13 @@ pub struct FactAdminProducts {
 @derive(std.Json)
 pub struct FactAdminProduct {
     pub status: str = "",
+    pub handle: str = "",
+    pub media: Vec<FactPicture> = [],
+}
+
+@derive(std.Json)
+pub struct FactPicture {
+    pub url: str = "",
 }
 
 @derive(std.Json)
@@ -89,6 +96,7 @@ pub struct FactCheck {
     pub payment_methods: Option<Vec<FactMethod>> = .None,
     /// Language and how many of its texts are missing or stale, up to 100.
     pub untranslated: Vec<(str, u64)> = [],
+    pub sends_mail: bool = true,
 }
 
 priv fn finding(mut out: Vec<CheckupFinding>, code: str, blocks_sale: bool, shopper_sees: str, fix: str) {
@@ -119,6 +127,25 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
         if product.status == "active" { active = true }
     }
     if !active { finding(mut found, "no_products", true, "The shop is empty.", "PUT /v1/admin/products/{handle} with status active") }
+    let bare: Vec<str> = []
+    let insecure: Vec<str> = []
+    for product in facts.products {
+        if product.status != "active" { continue }
+        if product.media.len() == 0u64 { bare.push(product.handle.clone()) }
+        for picture in product.media {
+            // Ours carry the server's own address; only outside ones are the merchant's to change.
+            if picture.url.starts_with("http://") && asset.size_url(picture.url, 1) is .None {
+                insecure.push(product.handle.clone())
+                break
+            }
+        }
+    }
+    if bare.len() > 0u64 {
+        finding(mut found, "no_pictures", false, "No picture of ${comma(bare, 8u64)}.", "POST /v1/admin/assets, then PUT /v1/admin/products/{handle} with media")
+    }
+    if insecure.len() > 0u64 {
+        finding(mut found, "insecure_pictures", false, "Browsers may not show the pictures of ${comma(insecure, 8u64)}: their address is not HTTPS.", "PUT /v1/admin/products/{handle} with https addresses, or upload with POST /v1/admin/assets")
+    }
     let selling = false
     for market in facts.markets {
         if market.status == "active" && facts.front.markets.contains(market.code.clone()) { selling = true }
@@ -144,6 +171,9 @@ pub fn checkup(facts: FactCheck, served: Vec<Served>) -> Checkup {
     }
     if facts.payment_methods is .Some(methods) && methods.len() == 0u64 {
         finding(mut found, "no_payment", true, "Nothing can be paid: no way of paying is offered.", "Set PAYMENTS_MODE and the provider's keys on the server")
+    }
+    if !facts.sends_mail {
+        finding(mut found, "no_mail", false, "No mail arrives: no receipt, order news or sign-in code.", "Set MAIL_MODE to smtp or webhook on the server, with MAIL_FROM")
     }
     if facts.front.urls.len() == 0u64 {
         finding(mut found, "no_urls", false, "Links in mails and after payment lead nowhere, and return_url is refused.", "PUT /v1/admin/storefronts/{code} with urls")

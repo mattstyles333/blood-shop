@@ -101,7 +101,9 @@ priv fn identify_by(key_id: str, key: str, session: str, session_id: str, reques
         let _ = sql"update staff_session set last_seen_at = now() where id = (select id from staff_session where store_id = ${f.store_id} and id = ${f.staff_session}
                 and last_seen_at < now() - interval '1 minute' for no key update skip locked)".exec()?
     } else if note && f.stale {
-        let _ = sql"update api_key set last_used_at = now() where store_id = ${f.store_id} and id = (select id from api_key where store_id = ${f.store_id} and id = ${f.key_id}
+        let _ = sql"update api_key set last_used_at = now(),
+                public_token = case when public_token is null and kind = 'publishable' and token_hash = digest(${key}, 'sha256') then ${key} else public_token end
+            where store_id = ${f.store_id} and id = (select id from api_key where store_id = ${f.store_id} and id = ${f.key_id}
                 and (last_used_at is null or last_used_at < now() - interval '1 minute') for no key update skip locked)".exec()?
     }
     let scopes = if f.staff_role.len() > 0u64 { kit.role_scopes(f.staff_role) } else { texts(f.scopes)? }

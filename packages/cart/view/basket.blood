@@ -149,6 +149,7 @@ fn credit_of(lang: cart.words.Lang, site: Site, c: cart.types.Cart) -> cart.html
 
 /// Sign in to see what a gated shop charges.
 fn gate(lang: cart.words.Lang, site: Site) -> cart.html.Html {
+    if !site.mail { return cart.html.none() }
     form(site.post(site.checkout_url, "auth.request_code"), "gate", [
         cart.html.el("h2", [], [cart.html.text(cart.words.word(lang, .GateH))]),
         para(cart.words.word(lang, .GateMsg)),
@@ -291,12 +292,28 @@ pub fn adding_line(lang: cart.words.Lang) -> cart.html.Html {
 
 /// The place in the drawer for wallet buttons. The shop's page holds them, as providers' scripts
 /// do not work inside a shadow root, and they show through the `express` slot.
-priv fn wallet_slot(lang: cart.words.Lang, slot: Slot) -> Option<cart.html.Html> {
+priv fn wallet_slot(lang: cart.words.Lang, c: cart.types.Cart) -> Option<cart.html.Html> {
+    let slot: Slot = express_slot(c)
+    // What the buttons stand for: `pay.js` draws them again only when this changes.
+    let key: str = c.id.clone()
+    let due: str = ""
+    if c.totals.due is .Some(money) {
+        key = "$key:${money.amount}"
+        due = money.display.clone()
+    }
+    if slot is .Ready(codes) {
+        for code in codes {
+            if wallet_of(lang, code) is .Some(w) {
+                let (value, _) = w.clone()
+                key = "$key:$value"
+            }
+        }
+    }
     match slot {
         .Absent => .None,
         .Blocked => .Some(drawer_part("pay", [cart.html.el("p", [cart.html.attr("class", "nowallet express")], [cart.html.text(cart.words.word(lang, .XBlocked))])])),
         _ => .Some(drawer_part("pay", [cart.html.el("div", [cart.html.attr("class", "express")], [
-            cart.html.el("div", [cart.html.attr("class", "wallets")], [cart.html.el("slot", [cart.html.attr("name", "express")], [])]),
+            cart.html.el("div", [cart.html.attr("class", "wallets")], [cart.html.el("slot", [cart.html.attr("name", "express"), cart.html.attr("data-key", key), cart.html.attr("data-due", due), cart.html.attr("data-declined", cart.words.word(lang, .PayEDeclined))], [])]),
             cart.html.el("p", [cart.html.attr("class", "or")], [cart.html.text(cart.words.word(lang, .XOr))]),
         ])])),
     }
@@ -315,7 +332,7 @@ pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Htm
         for part in unpaid(lang, site, open_order.clone(), c) { body.push(part.clone()) }
     } else {
         if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
-        if !v.closed && wallet_slot(lang, express_slot(c)) is .Some(pay) { parts.push(pay.clone()) }
+        if !v.closed && wallet_slot(lang, c) is .Some(pay) { parts.push(pay.clone()) }
         body.push(sync_note(lang, v.sync.clone()))
         body.push(blocked(lang, c))
         body.push(lines(lang, site, c, !v.closed))

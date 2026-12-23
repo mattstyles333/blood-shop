@@ -11,6 +11,7 @@ priv struct MarketRow {
     countries: kit.Json,
     tax_inclusive: bool,
     price_access: str,
+    show_lowest_price: bool,
     is_default: bool,
     status: str,
     currencies: kit.Json,
@@ -50,6 +51,7 @@ priv fn market_of(row: MarketRow) -> Market fails { sql.Error } {
         countries,
         tax_inclusive: row.tax_inclusive,
         price_access: access_of(row.price_access),
+        show_lowest_price: row.show_lowest_price,
         is_default: row.is_default,
         status: if row.status == "disabled" { MarketStatus.Disabled } else { MarketStatus.Active },
         currencies: try { std.json.decode<Vec<MarketCurrency>>(row.currencies.text)? } catch { _ => fail sql.Error.Decode },
@@ -59,7 +61,7 @@ priv fn market_of(row: MarketRow) -> Market fails { sql.Error } {
 /// Up to `limit` markets whose code sorts after `after`.
 pub fn markets_after(store: str, after: str, limit: u64) -> Vec<Market> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status,
+    let rows = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, price_shows_lowest(countries, show_lowest_price) as show_lowest_price, is_default, status,
         (select coalesce(json_agg(json_build_object('currency', c.currency, 'rate', trim_scale(c.rate)::text, 'round_to', c.round_to, 'ending', c.ending, 'status', c.status) order by c.currency), '[]') from market_currency c where c.store_id = market.store_id and c.market_id = market.id)::text as currencies
         from market where store_id = $store and code > $after order by code limit $take".query_as<MarketRow>()?
     let out: Vec<Market> = []
@@ -68,7 +70,7 @@ pub fn markets_after(store: str, after: str, limit: u64) -> Vec<Market> needs { 
 }
 
 pub fn find_market(store: str, code: str) -> Option<Market> needs { sql.Db } fails { sql.Error } {
-    let row = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, is_default, status,
+    let row = sql"select code, name, currency, locale, to_json(countries)::text as countries, tax_inclusive, price_access, price_shows_lowest(countries, show_lowest_price) as show_lowest_price, is_default, status,
         (select coalesce(json_agg(json_build_object('currency', c.currency, 'rate', trim_scale(c.rate)::text, 'round_to', c.round_to, 'ending', c.ending, 'status', c.status) order by c.currency), '[]') from market_currency c where c.store_id = market.store_id and c.market_id = market.id)::text as currencies
         from market where store_id = $store and code = $code".query_opt<MarketRow>()?
     match row {
@@ -91,10 +93,11 @@ pub fn upsert_market(store: str, code: str, m: MarketInput) needs { sql.Db } fai
     let access = access_text(m.price_access)
     let status = status_text(m.status)
     let locale: str = text.canonical_locale(m.locale) ?? m.locale.clone()
-    let _ = sql"insert into market (store_id, code, name, currency, locale, countries, tax_inclusive, price_access, is_default, status)
-        values ($store, $code, ${m.name}, ${m.currency}, $locale, array(select jsonb_array_elements_text(${countries}::jsonb)), ${m.tax_inclusive}, $access, ${m.is_default}, $status)
+    let _ = sql"insert into market (store_id, code, name, currency, locale, countries, tax_inclusive, price_access, is_default, status, show_lowest_price)
+        values ($store, $code, ${m.name}, ${m.currency}, $locale, array(select jsonb_array_elements_text(${countries}::jsonb)), ${m.tax_inclusive}, $access, ${m.is_default}, $status, ${m.show_lowest_price})
         on conflict (store_id, code) do update set name = excluded.name, currency = excluded.currency, locale = excluded.locale,
             countries = excluded.countries, tax_inclusive = excluded.tax_inclusive, price_access = excluded.price_access,
+            show_lowest_price = excluded.show_lowest_price,
             is_default = excluded.is_default, status = excluded.status".exec()?
     save_currencies(store, code, m.currencies)?
     list_on_only_storefront(store, code, added, made_default)?
@@ -207,6 +210,7 @@ priv struct SettingsRow {
     private_on_delete: str,
     dispatch: Option<str>,
     search: str,
+    invoices: str,
 }
 
 pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sql.Error } {
@@ -217,7 +221,8 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
             case when jsonb_typeof(settings->'private_retention_days') = 'number'
                 then (settings->>'private_retention_days')::numeric::bigint else 730 end as private_retention_days,
             coalesce(settings->>'private_on_delete', 'keep') as private_on_delete,
-            (settings->'dispatch')::text as dispatch, coalesce(settings->'search', '{}')::text as search
+            (settings->'dispatch')::text as dispatch, coalesce(settings->'search', '{}')::text as search,
+            coalesce(settings->'invoices', '{}')::text as invoices
         from store where id = $store".query_opt<SettingsRow>()?
     let .Some(r) = row else { return .None }
     .Some(Settings {
@@ -231,6 +236,7 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
         private_retention_days: r.private_retention_days,
         private_on_delete: r.private_on_delete.clone(),
         search: search_of(r.search),
+        invoices: document.settings_of(r.invoices),
         dispatch: match r.dispatch {
             .Some(text) => dispatch_of(text),
             .None => .None,
@@ -250,6 +256,7 @@ priv struct Stored {
     private_on_delete: str,
     dispatch: Option<DispatchSettings>,
     search: SearchSettings,
+    invoices: Option<document.InvoiceSettings> = .None,
 }
 
 pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { sql.Error } {
@@ -263,6 +270,7 @@ pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { 
         private_on_delete: input.private_on_delete.clone(),
         dispatch: input.dispatch.clone(),
         search: input.search.clone(),
+        invoices: input.invoices.clone(),
     }
     let settings = kit.json(std.json.encode(held))
     let zone: str = (input.timezone ?? "").clone()

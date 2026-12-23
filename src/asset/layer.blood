@@ -1,0 +1,167 @@
+/// Runs the picture operations, and adds them to the server.
+namespace asset
+
+priv fn answer(mut at: http.At<Assets.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    provide { Assets.Live } { Assets.handle(mut at) }
+}
+
+priv fn answer_file(mut at: http.At<Pictures.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { Pictures.Live } { Pictures.handle(mut at) }
+}
+
+/// Adds the domain to the server.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    kit.serve<Assets.Routes>(mut w, { () -> http.ApiContract => Assets.contract() }, { () -> Vec<kit.OpDoc> => Assets.docs() }, []) { mut at => answer(mut at) }
+    kit.serve<Pictures.Routes>(mut w, { () -> http.ApiContract => Pictures.contract() }, { () -> Vec<kit.OpDoc> => Pictures.docs() }, []) { mut at => answer_file(mut at) }
+}
+
+priv fn shown(row: Row, origin: str) -> Asset {
+    let url = "$origin${row.path}"
+    let sizes: Vec<AssetSize> = []
+    for w in smaller_widths(row.width) {
+        if size_url(url, w) is .Some(one) { sizes.push(AssetSize { width: w, url: one.clone() }) }
+    }
+    Asset {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        content_type: row.content_type.clone(),
+        width: row.width,
+        height: row.height,
+        size: row.size,
+        sizes,
+        srcset: srcset(url, .Some(row.width)),
+        url,
+        created_at: row.created_at.clone(),
+    }
+}
+
+/// `PUBLIC_URL` without a closing slash; without it, addresses start at the path.
+priv fn origin() -> str needs { payment.Desk } {
+    let url: str = payment.Desk.settings().public_url.clone()
+    let bytes: [u8] = url
+    if url.ends_with("/") { (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() } else { url }
+}
+
+priv fn one(store: str, id: str) -> Asset needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } fails { http.Answered } {
+    if !files.id_like(id, "ast_") { fail kit.not_found() }
+    let found = try { rows(store, id, "", 1i64, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
+    if found.len() != 1u64 { fail kit.not_found() }
+    shown(found[0u64].clone(), origin())
+}
+
+priv fn unfit(why: Unfit) -> http.Answered {
+    match why {
+        Unfit.Big => kit.invalid([kit.field_error("body", "out_of_range", "At most 40 megapixels and 16,384 pixels a side.")]),
+        Unfit.Broken => kit.invalid([kit.field_error("body", "invalid", "The picture cannot be read: it is broken or of an unusual kind.")]),
+    }
+}
+
+pub layer Assets.Live: Assets needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Stdio } {
+    fn assets_create(name: Option<str>, body: [u8]) -> Asset fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if kit.replay() is .Some(made) { return one(store, made)? }
+        if body.len > MAX_PICTURE_BYTES { fail kit.refuse("payload_too_large", "A picture is at most 20 MB.") }
+        let .Some(kind) = picture_type(body) else {
+            fail kit.invalid([kit.field_error("body", "invalid", "Send a JPEG, PNG or WebP picture as the body.")])
+        }
+        let hash = try { hash_of(body)? } catch { e => fail kit.db_error(e) }
+        let held = try { id_of_hash(store, hash)? } catch { e => fail kit.db_error(e) }
+        if held is .Some(id) {
+            kit.Ctx.made(id)
+            return one(store, id)?
+        }
+        if measure(body) is .Err(why) { fail unfit(why) }
+        try { lock_pictures()? } catch {
+            _ => {
+                let busy = kit.refuse("unavailable", "Another picture is being read: wait, then send again.")
+                fail http.Answered { answer: busy.answer.with_header("Retry-After", "2") }
+            },
+        }
+        // Sent twice at once: the other has committed by now.
+        let held = try { id_of_hash(store, hash)? } catch { e => fail kit.db_error(e) }
+        if held is .Some(id) {
+            kit.Ctx.made(id)
+            return one(store, id)?
+        }
+        let kept: Kept = match move keep(body, kind) {
+            .Ok(kept) => move kept,
+            .Err(why) => fail unfit(why),
+        }
+        let safe = picture_name(name ?? "picture", kept.content_type)
+        let row = try { insert_asset(store, hash, safe, kept, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
+        kit.Ctx.made(row.id)
+        shown(row, origin())
+    }
+
+    fn assets_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<Asset> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let found = try { rows(store, "", after, size.to_i64() + 1i64, kit.Ctx.zone())? } catch { e => fail kit.db_error(e) }
+        let base = origin()
+        let out: Vec<Asset> = []
+        for row in found { out.push(shown(row.clone(), base)) }
+        kit.page(move out, size, |a: Asset| a.id.clone())
+    }
+
+    fn assets_get(id: str) -> Asset fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        one(store, id)?
+    }
+
+    fn assets_delete(id: str) fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        if !files.id_like(id, "ast_") { fail kit.not_found() }
+        try {
+            let .Some(part) = lock_asset(store, id)? else { fail kit.not_found() }
+            if named(store, id, part)? { fail kit.refuse("in_use", "Something still names this picture.") }
+            remove_asset(store, id)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+priv fn not_modified(sent: str, tag: str) -> bool { sent == "*" || sent.contains(tag) }
+
+/// The reply at a picture's address. `width` 0 is the picture itself.
+priv fn serve_picture(req: http.Request, store: str, key: str, name: str, width: i64) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let found = try { file_at(store, key, name, width)? } catch { e => fail kit.db_error(e) }
+    let .Some(file) = found else { fail kit.not_found() }
+    let File { content_type, content, lasting } = move file
+    // A width that is not made yet must be asked for again.
+    let cache: str = if lasting { "public, max-age=31536000, immutable" } else { "public, max-age=60" }
+    let served: i64 = if lasting { width } else { 0i64 }
+    let tag = "\"$key-$served\""
+    let same: bool = not_modified(req.header("if-none-match") ?? "", tag)
+    let res: http.Response = if same {
+        http.Response.status(304u16)
+    } else {
+        http.Response { status: 200u16, content_type, headers: "", body: http.Body.Bytes(move content) }
+    }
+    res.with_header("Cache-Control", cache)
+        .with_header("ETag", tag)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .with_header("Cross-Origin-Resource-Policy", "cross-origin")
+}
+
+priv fn made_width(width: i64) -> bool {
+    for w in WIDTHS {
+        if w == width { return true }
+    }
+    false
+}
+
+pub layer Pictures.Live: Pictures needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn media_file(req: http.Request, store: str, key: str, name: str) -> http.Response fails { http.Answered } {
+        serve_picture(req, store, key, name, 0i64)?
+    }
+
+    fn media_size(req: http.Request, store: str, key: str, name: str, width: u64) -> http.Response fails { http.Answered } {
+        let wanted: i64 = if width <= 1920u64 { width.to_i64() } else { 0i64 }
+        if !made_width(wanted) { fail kit.not_found() }
+        serve_picture(req, store, key, name, wanted)?
+    }
+}

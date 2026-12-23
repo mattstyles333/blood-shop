@@ -1,0 +1,284 @@
+/// The second round (`--deep`): values that pass the door and may break a shop later. One at a
+/// time, each goes into one field of a write that works; then every public page and every admin
+/// list is read, and none may answer 500.
+namespace tools.hostile
+
+priv const FAR: str = "9223372036854775807"
+
+priv fn long_text() -> str {
+    let letters: str = "abcdefghjkmnpqrstvwxyz"
+    let out: str = ""
+    for i in 0u64..3000u64 {
+        let at = (i * 7u64 + i / 16u64) % 22u64
+        out.push(letters[at..at + 1u64])
+    }
+    out
+}
+
+priv fn number_texts() -> Vec<str> {
+    [FAR.clone(), "-9223372036854775808", "2147483648", "-1", "0", "1e400", "1.5", "18446744073709551616"]
+}
+
+priv fn string_texts() -> Vec<str> {
+    let raw: Vec<str> = ["", "   ", "\u{202e}\u{2066}x\u{200f}", long_text(), "infinity", "-infinity", "now", "epoch", "yesterday", "2026-01-01",
+        "0000-00-00T00:00:00Z", "1899-12-31T23:59:59Z", "9999-12-31T23:59:59-14:00", "294276-01-01T00:00:00Z",
+        "2026-06-30T23:59:60Z", "Europe/Nowhere", "europe/london", "EST5EDT", "localtime", "posixrules", "Factory",
+        "zz-ZZ", "en-", "en_GB", "1e400", "NaN", "XXX", "JPY", "KWD", "CLF", "%_\\", "(a+)+$$", "a,b|c", "0", FAR.clone()]
+    let out: Vec<str> = []
+    for v in raw { out.push(tools.json.quoted(v)) }
+    out.push("null")
+    out
+}
+
+priv fn shape_texts() -> Vec<str> {
+    let deep: str = "${std.text.repeat("[", 200u64)}${std.text.repeat("]", 200u64)}"
+    ["null", "{}", "[]", "true", deep, "1e400", "{\"a\":1,\"a\":2}", "{\"$$ref\":\"x\",\"a\":{\"b\":1e400}}"]
+}
+
+priv fn texts_for(value: tools.json.Json) -> Vec<str> {
+    match value {
+        tools.json.Json.Num(_) => {
+            let out = number_texts()
+            out.push("null")
+            out.push("{}")
+            out
+        },
+        tools.json.Json.Str(_) => string_texts(),
+        _ => shape_texts(),
+    }
+}
+
+priv struct Cart {
+    id: str,
+    token: str,
+    line: str,
+}
+
+priv struct Run {
+    base: Base,
+    pk: str,
+    sk: str,
+    failures: Vec<str>,
+    kinds: Vec<str>,
+    writes: u64,
+    accepted: u64,
+    cart: Option<Cart>,
+}
+
+priv fn ask(run: Run, method: str, path: str, key: str, body: str, token: str) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let headers: Vec<Header> = [header("Authorization", "Bearer $key")]
+    if !token.is_empty() { headers.push(header("Cart-Token", token)) }
+    if !body.is_empty() { headers.push(header("Content-Type", "application/json")) }
+    send(run.base, method, target_of(path), headers, std.bytes.of_str(body))
+}
+
+/// Keeps the first value that caused each kind of failure.
+priv fn failed(mut run: Run, what: str, res: Reply) {
+    let kind = kind_of(what)
+    if run.kinds.contains(kind) { return }
+    run.kinds.push(kind)
+    let status = res.status
+    let start = cut(res.text, 120u64)
+    run.failures.push("$what: $status $start")
+}
+
+priv fn parsed(text: str) -> tools.json.Json {
+    try { tools.json.parse(text)? } catch { std.json.Bad { .. } => tools.json.Json.Null }
+}
+
+priv fn broke(status: u64) -> bool { status == 0u64 || status >= 500u64 }
+
+/// Reads a list once, one row to a page, and follows its cursor once.
+priv fn read_one(mut run: Run, after: str, path: str, staff: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let key: str = if staff { run.sk.clone() } else { run.pk.clone() }
+    let target: str = path.clone()
+    let listed: bool = path.ends_with("/products") || path.ends_with("/collections") || path.ends_with("/pages") || path.ends_with("/reviews")
+    let single: bool = path.contains("/settings") || path.contains("/price_lists/") || path.contains("/tax_rates")
+    if (listed || staff) && !single {
+        target.push(if path.contains("?") { "&limit=1" } else { "?limit=1" })
+    }
+    let res = ask(run, "GET", target, key, "", "")
+    if broke(res.status) {
+        failed(mut run, "$after -> GET $path", res)
+        return
+    }
+    if res.status != 200u64 { return }
+    let body = parsed(res.text)
+    let cursor = said(at(body, "page"), "next_cursor")
+    if !cursor.is_empty() {
+        let mark: str = if target.contains("?") { "&" } else { "?" }
+        let value = encoded(cursor)
+        let next = ask(run, "GET", "$target${mark}cursor=$value", key, "", "")
+        if broke(next.status) { failed(mut run, "$after -> GET $path second page", next) }
+    }
+    if path == "/v1/admin/price_problems" && !tools.json.items(at(body, "data")).is_empty() {
+        failed(mut run, "$after -> prices cannot be worked out", res)
+    }
+}
+
+priv fn read_cart(mut run: Run, after: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let id: str = ""
+    let token: str = ""
+    if run.cart is .Some(c) {
+        id = c.id.clone()
+        token = c.token.clone()
+    } else { return }
+    let pk: str = run.pk.clone()
+    for path in ["/v1/carts/$id", "/v1/carts/$id?include=pricing", "/v1/countries?locale=fr"] {
+        let res = ask(run, "GET", path, pk, "", token)
+        if broke(res.status) {
+            let shown = path.replace(id, ":cart")
+            failed(mut run, "$after -> GET $shown", res)
+        }
+    }
+}
+
+priv fn read_all(mut run: Run, after: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for path in public_reads() { read_one(mut run, after, path, false) }
+    for name in admin_reads() { read_one(mut run, after, "/v1/admin/$name", true) }
+    read_cart(mut run, after)
+    let pk: str = run.pk.clone()
+    let res = ask(run, "POST", "/v1/products/aviator/configure", pk, "{\"market\":\"uk\",\"variant\":\"FRAME-1\",\"quantity\":1,\"answers\":{\"use\":\"far\"}}", "")
+    if broke(res.status) { failed(mut run, "$after -> configure", res) }
+}
+
+priv fn make_cart(mut run: Run) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let pk: str = run.pk.clone()
+    let res = ask(run, "POST", "/v1/carts", pk, "{\"market\":\"uk\",\"lines\":[{\"sku\":\"FRAME-1\",\"quantity\":1,\"answers\":{\"use\":\"far\"},\"reference\":\"r\"}]}", "")
+    if res.status >= 300u64 || res.status == 0u64 {
+        let status = res.status
+        let start = cut(res.text, 250u64)
+        std.sys.Stdio.eprintln("no cart: $status $start")
+        return
+    }
+    let made = parsed(res.text)
+    let cart = at(made, "cart")
+    let lines = tools.json.items(at(cart, "lines"))
+    let line: str = if lines.is_empty() { "" } else { said(lines[0u64], "id") }
+    run.cart = .Some(Cart { id: said(cart, "id"), token: said(made, "token"), line })
+}
+
+priv fn put(mut run: Run, method: str, path: str, key: str, body: str, what: str, token: str) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    run.writes += 1u64
+    let res = ask(run, method, path, key, body, token)
+    if broke(res.status) { failed(mut run, what, res) }
+    res
+}
+
+priv fn progress(run: Run, path: str) needs { std.sys.Stdio } {
+    let writes = run.writes
+    let accepted = run.accepted
+    let kinds = run.failures.len()
+    std.sys.Stdio.eprintln("$path: $writes writes, $accepted accepted, $kinds kinds of failure")
+}
+
+priv fn staff_write(mut run: Run, method: str, path: str, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let sk: str = run.sk.clone()
+    let body = parsed(text)
+    let found: Vec<(Vec<str>, tools.json.Json)> = []
+    places(body, [], mut found)
+    for (steps, value) in found {
+        let names: Vec<str> = []
+        for s in steps { names.push(step_name(s)) }
+        let place = std.text.join(names, ".")
+        for t in texts_for(value) {
+            let start = cut(t, 40u64)
+            let what: str = "$method $path $place = $start"
+            let res = put(mut run, method, path, sk, with_text(body, steps, t), what, "")
+            if res.status > 0u64 && res.status < 300u64 {
+                run.accepted += 1u64
+                read_all(mut run, what)
+                let _ = ask(run, method, path, sk, text, "")
+            }
+        }
+    }
+    // The same name twice, and the key in the path.
+    let what: str = "$method $path name twice"
+    let res = put(mut run, method, path, sk, twice(body), what, "")
+    if res.status > 0u64 && res.status < 300u64 { read_all(mut run, what) }
+    let parts = path.split("/")
+    let last: str = parts[parts.len() - 1u64].clone()
+    let fixed: Vec<str> = ["settings", "tax_rates", "redirects", "fr", "main", "uk"]
+    if method == "PUT" && !fixed.contains(last) {
+        for name in [" ", "%E2%80%AEx", long_text(), "infinity", "%25_", ".."] {
+            let stem: str = path[0u64..path.len() - last.len()].clone()
+            let other: str = "$stem$name"
+            let start = cut(name, 40u64)
+            let label: str = "$method $path key = $start"
+            let answer = put(mut run, method, other, sk, text, label, "")
+            if answer.status > 0u64 && answer.status < 300u64 {
+                run.accepted += 1u64
+                read_all(mut run, label)
+                let _ = ask(run, "DELETE", other, sk, "", "")
+            }
+        }
+    }
+    let _ = ask(run, method, path, sk, text, "")
+    progress(run, path)
+}
+
+priv fn cart_write(mut run: Run, method: str, path: str, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    make_cart(mut run)
+    if run.cart.is_none() { return }
+    let pk: str = run.pk.clone()
+    let body = parsed(text)
+    let found: Vec<(Vec<str>, tools.json.Json)> = []
+    places(body, [], mut found)
+    for (steps, value) in found {
+        let names: Vec<str> = []
+        for s in steps { names.push(step_name(s)) }
+        let place = std.text.join(names, ".")
+        for t in texts_for(value) {
+            let start = cut(t, 40u64)
+            let what: str = "$method $path $place = $start"
+            let (target, token) = on_cart(run, path)
+            let res = put(mut run, method, target, pk, with_text(body, steps, t), what, token)
+            if res.status > 0u64 && res.status < 300u64 {
+                run.accepted += 1u64
+                read_cart(mut run, what)
+                // What was accepted stays on the cart, so the next value goes onto a new one.
+                make_cart(mut run)
+            }
+        }
+    }
+    let what: str = "$method $path name twice"
+    let (target, token) = on_cart(run, path)
+    let _ = put(mut run, method, target, pk, twice(body), what, token)
+    read_cart(mut run, what)
+    progress(run, path)
+}
+
+/// The path and token for the cart at hand.
+priv fn on_cart(run: Run, path: str) -> (str, str) {
+    if run.cart is .Some(c) {
+        return (path.replace(":cart", c.id).replace(":line", c.line), c.token.clone())
+    }
+    (path.clone(), "")
+}
+
+/// Runs the round; how many kinds of failure, and the report. `only` keeps the writes whose path
+/// holds it.
+pub fn deep(base: Base, pk: str, sk: str, only: str) -> (u64, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let run = Run { base: Base { host: base.host.clone(), ip: base.ip, port: base.port }, pk: pk.clone(), sk: sk.clone(), failures: [], kinds: [], writes: 0u64, accepted: 0u64, cart: .None }
+    for (method, path, body) in writes() {
+        let res = put(mut run, method, path, sk, body, "$method $path as seeded", "")
+        if res.status >= 300u64 {
+            let status = res.status
+            let start = cut(res.text, 250u64)
+            std.sys.Stdio.eprintln("seed refused: $method $path $status $start")
+        }
+    }
+    make_cart(mut run)
+    read_all(mut run, "seeded")
+    for (method, path, body) in writes() {
+        if only.is_empty() || path.contains(only) { staff_write(mut run, method, path, body) }
+    }
+    for (method, path, body) in cart_writes() {
+        if only.is_empty() || path.contains(only) { cart_write(mut run, method, path, body) }
+    }
+    let writes_sent = run.writes
+    let accepted = run.accepted
+    let count = run.failures.len()
+    let lines = first(run.failures, 80u64)
+    (count, "deep: $writes_sent writes, $accepted accepted, $count failures\n$lines")
+}

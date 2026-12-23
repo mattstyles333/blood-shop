@@ -55,7 +55,7 @@ pub fn product_docs(store: str, ids: str) -> Vec<AdminProduct> needs { sql.Db } 
                     order by o.position, o.code)
                 from product_option o where o.store_id = $store and o.product_id = p.id), '[]'),
             'variants', coalesce((select json_agg(json_build_object('id', v.id, 'sku', v.sku, 'gtin', v.gtin, 'title', v.title,
-                    'options', v.options, 'attributes', v.attributes, 'weight_g', v.weight_g, 'stock_policy', v.stock_policy,
+                    'options', v.options, 'attributes', v.attributes, 'weight_g', v.weight_g, 'measure_amount', v.measure_amount, 'measure_unit', v.measure_unit, 'measure_per', v.measure_per, 'stock_policy', v.stock_policy,
                     'status', v.status, 'position', v.position) order by v.position, v.sku)
                 from variant v where v.store_id = $store and v.product_id = p.id), '[]'),
             'media', coalesce((select json_agg(json_build_object('id', m.id, 'url', m.url, 'alt', m.alt, 'kind', m.kind,
@@ -67,7 +67,13 @@ pub fn product_docs(store: str, ids: str) -> Vec<AdminProduct> needs { sql.Db } 
         from jsonb_array_elements_text(${ids}::jsonb) with ordinality w(id, n)
         join product p on p.store_id = $store and p.id = w.id
         order by w.n".query_as<DocRow>()?
-    decode_docs<AdminProduct>(rows)?
+    let out = decode_docs<AdminProduct>(rows)?
+    for i in 0u64..out.len() {
+        for j in 0u64..out[i].media.len() {
+            out[i].media[j].srcset = asset.srcset(out[i].media[j].url, out[i].media[j].width)
+        }
+    }
+    out
 }
 
 /// The next product IDs by handle.
@@ -114,11 +120,25 @@ priv fn collection_select(store: str, cond: sql.Query) -> sql.Query {
         from collection c where c.store_id = $store and $cond"
 }
 
+priv fn with_srcsets(move out: Vec<AdminCollection>) -> Vec<AdminCollection> {
+    for i in 0u64..out.len() {
+        for j in 0u64..out[i].media.len() {
+            out[i].media[j].srcset = asset.srcset(out[i].media[j].url, out[i].media[j].width)
+        }
+    }
+    out
+}
+
 pub fn collection_doc(store: str, handle: str) -> Option<AdminCollection> needs { sql.Db } fails { sql.Error } {
     let cond = sql"c.handle = $handle"
     let row = collection_select(store, cond).query_opt<DocRow>()?
     match row {
-        .Some(r) => .Some(try { std.json.decode<AdminCollection>(r.doc)? } catch { _ => fail sql.Error.Decode }),
+        .Some(r) => {
+            let found: AdminCollection = try { std.json.decode<AdminCollection>(r.doc)? } catch { _ => fail sql.Error.Decode }
+            let one: Vec<AdminCollection> = [move found]
+            let sized = with_srcsets(move one)
+            .Some(sized[0u64].clone())
+        },
         .None => .None,
     }
 }
@@ -127,7 +147,7 @@ pub fn collections_after(store: str, after: str, limit: u64) -> Vec<AdminCollect
     let take = limit.to_i64()
     let cond = sql"c.handle collate \"C\" > $after order by c.handle collate \"C\" limit $take"
     let rows = collection_select(store, cond).query_as<DocRow>()?
-    decode_docs<AdminCollection>(rows)?
+    with_srcsets(decode_docs<AdminCollection>(rows)?)
 }
 
 /// Every active collection the storefront shows, in tree order.
@@ -136,5 +156,5 @@ pub fn shown_collections(store: str, storefront: str) -> Vec<AdminCollection> ne
             where cs.store_id = $store and cs.collection_id = c.id and cs.storefront_id = $storefront))
         order by c.position, c.handle collate \"C\""
     let rows = collection_select(store, cond).query_as<DocRow>()?
-    decode_docs<AdminCollection>(rows)?
+    with_srcsets(decode_docs<AdminCollection>(rows)?)
 }

@@ -1,0 +1,153 @@
+/// Runs the document operations, and adds them to the server.
+namespace document
+
+priv fn answer(mut at: http.At<DocumentsAdminApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { DocumentsAdminApi.Live } { DocumentsAdminApi.handle(mut at) }
+}
+
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    kit.serve<DocumentsAdminApi.Routes>(mut w, { () -> http.ApiContract => DocumentsAdminApi.contract() }, { () -> Vec<kit.OpDoc> => DocumentsAdminApi.docs() }, []) { mut at => answer(mut at) }
+}
+
+pub layer DocumentsAdminApi.Live: DocumentsAdminApi needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    fn documents_list(from: Option<str>, to: Option<str>, kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<DocumentRow> fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let size = kit.page_limit(limit)
+        let after = kit.cursor_key(cursor)?
+        let zone = kit.Ctx.zone()
+        let asked = Asked { from: (from ?? "").clone(), to: (to ?? "").clone(), kind: (kind ?? "").clone() }
+        try {
+            check(asked)?
+            let take = (size + 1u64).to_i64()
+            let rows = rows_of(store, zone, asked, after, take, true)?
+            kit.page(move rows, size, |r: DocumentRow| r.id.clone())
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn documents_list_csv(from: Option<str>, to: Option<str>, kind: Option<str>) -> http.Response fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        let zone = kit.Ctx.zone()
+        let asked = Asked { from: (from ?? "").clone(), to: (to ?? "").clone(), kind: (kind ?? "").clone() }
+        let text: str = try {
+            check(asked)?
+            let rows = rows_of(store, zone, asked, "", 50000, false)?
+            csv_of(rows)
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+        http.Response { status: 200u16, content_type: "text/csv; charset=utf-8", headers: "", body: http.Body.Text(text) }
+            .with_header("Content-Disposition", "attachment; filename=\"documents.csv\"")
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn documents_issue(id: str) -> Issued fails { http.Answered } {
+        let store = kit.need_scope("write")?
+        let zone = kit.Ctx.zone()
+        try {
+            if kit.replay() is .Some(_) { return Issued { documents: of_order(store, zone, id)? } }
+            let status = sql"select status from orders where store_id = $store and id = $id for no key update".query_opt<Status>()?
+            let .Some(order) = status else { fail kit.not_found() }
+            let on = sql"select coalesce(settings->'invoices'->>'enabled', 'false') = 'true' from store where id = $store".scalar<bool>()?
+            if !on { fail kit.refuse("invalid_state", "Turn invoices on first: settings.invoices.") }
+            let _ = sql"delete from invoice_skip where store_id = $store and order_id = $id".exec()?
+            issue_due(store, id)?
+            let documents = of_order(store, zone, id)?
+            if documents.len() == 0u64 {
+                fail kit.refuse("invalid_state", "There is nothing to invoice yet: the order is not ${needed(order.status)}.")
+            }
+            kit.Ctx.made(documents[0u64].id.clone())
+            Issued { documents }
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+priv fn of_order(store: str, zone: str, id: str) -> Vec<DocumentRow> needs { sql.Db } fails { sql.Error } {
+    sql"select i.id, i.kind, i.series || lpad(i.number::text, greatest(5, length(i.number::text)), '0') as number,
+            i.order_id, coalesce(o.number::text, '') as order_number, shop_time(i.issued_at, ${zone}) as issued_at,
+            coalesce(i.buyer->>'company', i.buyer->>'name', i.buyer->>'email', '') as buyer, i.currency, i.net, i.tax, i.gross,
+            (select c.series || lpad(c.number::text, greatest(5, length(c.number::text)), '0') from invoice c
+                where c.store_id = i.store_id and c.id = i.corrects_id) as corrects
+        from invoice i join orders o on o.store_id = i.store_id and o.id = i.order_id
+        where i.store_id = $store and i.order_id = $id order by i.issued_at, i.kind desc, i.number".query_as<DocumentRow>()?
+}
+
+@derive(sql.Row)
+priv struct Status {
+    status: str,
+}
+
+priv fn needed(status: str) -> str {
+    if status == "confirmed" || status == "completed" { "shipped" } else { "confirmed" }
+}
+
+priv struct Asked {
+    from: str,
+    to: str,
+    kind: str,
+}
+
+priv fn check(asked: Asked) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let from: str = asked.from.clone()
+    let to: str = asked.to.clone()
+    let fine = sql"select ($from = '' or ($from ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid($from, 'date')))
+        and ($to = '' or ($to ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid($to, 'date')))".scalar<bool>()?
+    if !fine { fail kit.refuse("invalid_input", "`from` and `to` are days as `YYYY-MM-DD`.") }
+    if asked.kind != "" && asked.kind != "invoice" && asked.kind != "credit_note" {
+        fail kit.refuse("invalid_input", "`kind` is invoice or credit_note.")
+    }
+}
+
+priv fn rows_of(store: str, zone: str, asked: Asked, after: str, take: i64, newest: bool) -> Vec<DocumentRow> needs { sql.Db } fails { sql.Error } {
+    let from: str = asked.from.clone()
+    let to: str = asked.to.clone()
+    let kind: str = asked.kind.clone()
+    sql"select i.id, i.kind, i.series || lpad(i.number::text, greatest(5, length(i.number::text)), '0') as number,
+            i.order_id, coalesce(o.number::text, '') as order_number, shop_time(i.issued_at, ${zone}) as issued_at,
+            coalesce(i.buyer->>'company', i.buyer->>'name', i.buyer->>'email', '') as buyer, i.currency, i.net, i.tax, i.gross,
+            (select c.series || lpad(c.number::text, greatest(5, length(c.number::text)), '0') from invoice c
+                where c.store_id = i.store_id and c.id = i.corrects_id) as corrects
+        from invoice i join orders o on o.store_id = i.store_id and o.id = i.order_id
+        where i.store_id = $store
+            and (${kind} = '' or i.kind = $kind)
+            and (${from} = '' or (i.issued_at at time zone ${zone})::date >= nullif($from, '')::date)
+            and (${to} = '' or (i.issued_at at time zone ${zone})::date <= nullif($to, '')::date)
+            and (${after} = '' or (i.issued_at, i.id) < (select a.issued_at, a.id from invoice a where a.store_id = i.store_id and a.id = $after))
+        order by case when $newest then i.issued_at end desc, case when $newest then i.id end desc, i.issued_at, i.kind desc, i.number
+        limit $take".query_as<DocumentRow>()?
+}
+
+/// `amount` minor units as a plain decimal: `12.50`.
+priv fn plain(amount: i64, currency: str) -> str {
+    let digits: i64 = try { engine.currency_decimals(currency)? } catch { _ => 2 }
+    if digits == 0 { return "$amount" }
+    let scale: i64 = 1
+    for _ in 0..digits { scale = scale * 10 }
+    let whole = amount / scale
+    let part: str = "${scale + amount % scale}"
+    let bytes: [u8] = part
+    let tail: str = std.bytes.to_str(bytes[1u64..bytes.len]) ?? ""
+    "$whole.$tail"
+}
+
+/// A text cell: quoted, and never read as a formula by a spreadsheet.
+priv fn cell(t: str) -> str {
+    let guard: str = if t.starts_with("=") || t.starts_with("+") || t.starts_with("-") || t.starts_with("@") || t.starts_with("\t") || t.starts_with("\r") { "'" } else { "" }
+    "\"$guard${t.replace("\"", "\"\"")}\""
+}
+
+priv fn csv_of(rows: Vec<DocumentRow>) -> str {
+    let out: str = "number,kind,issued_at,order_number,buyer,currency,net,tax,gross,corrects\r\n"
+    for r in rows {
+        let c: str = r.currency.clone()
+        let corrects: str = (r.corrects ?? "").clone()
+        out.push("${cell(r.number.clone())},${r.kind},${r.issued_at},${r.order_number},${cell(r.buyer.clone())},$c,${plain(r.net, c)},${plain(r.tax, c)},${plain(r.gross, c)},${cell(corrects)}\r\n")
+    }
+    out
+}

@@ -1,0 +1,157 @@
+/// Walking and building JSON for the requests.
+namespace tools.hostile
+
+/// The member `key`, or null.
+pub fn at(value: tools.json.Json, key: str) -> tools.json.Json { tools.json.get(value, key) ?? tools.json.Json.Null }
+
+pub fn said(value: tools.json.Json, key: str) -> str { tools.json.text(tools.json.get(value, key)) }
+
+/// The first `n` characters.
+pub fn cut(s: str, n: u64) -> str {
+    let end: u64 = 0u64
+    let count: u64 = 0u64
+    while end < s.len() && count < n {
+        end += std.text.decode_char(s, end).len
+        count += 1u64
+    }
+    s[0u64..end].clone()
+}
+
+/// Every `{name}` of a path as `a`.
+pub fn plain(path: str) -> str {
+    let out: str = path.clone()
+    for name in tools.sdk.path_names(path) { out = out.replace("{$name}", "a") }
+    out
+}
+
+/// Percent-encodes what a request line cannot carry.
+pub fn target_of(path: str) -> str {
+    let out: str = ""
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        if b > 32u8 && b < 127u8 { out.push_byte(b) } else { out.push(escaped(b)) }
+    }
+    out
+}
+
+priv fn escaped(b: u8) -> str {
+    let high = (b / 16u8).to_u64()
+    let low = (b % 16u8).to_u64()
+    let hex: str = "0123456789ABCDEF"
+    let a: str = hex[high..high + 1u64].clone()
+    let z: str = hex[low..low + 1u64].clone()
+    "%$a$z"
+}
+
+/// One value of a query: everything but letters, digits and `-_.` percent-encoded.
+pub fn encoded(value: str) -> str {
+    let out: str = ""
+    for i in 0u64..value.len() {
+        let b = value.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' { out.push_byte(b) } else { out.push(escaped(b)) }
+    }
+    out
+}
+
+/// A step into a body: a name, or `[n]` for a list's item.
+pub fn step_name(step: str) -> str {
+    if step.starts_with("[") { step[1u64..step.len() - 1u64].clone() } else { step.clone() }
+}
+
+/// `a.b[0].c` for the place `name` under `steps`.
+pub fn path_of(steps: Vec<str>, name: str) -> str {
+    let out: str = ""
+    let all: Vec<str> = steps.clone()
+    if !name.is_empty() { all.push(name.clone()) }
+    for step in all {
+        if !step.starts_with("[") && !out.is_empty() { out.push(".") }
+        out.push(step)
+    }
+    out
+}
+
+/// A body that holds `inner` at the place `steps`.
+pub fn nest(steps: Vec<str>, inner: tools.json.Json) -> tools.json.Json {
+    let value: tools.json.Json = inner.clone()
+    let i: u64 = steps.len()
+    while i > 0u64 {
+        i -= 1u64
+        value = if steps[i].starts_with("[") {
+            tools.json.Json.Arr([value])
+        } else {
+            tools.json.Json.Obj([tools.json.Member { key: steps[i].clone(), value }])
+        }
+    }
+    value
+}
+
+/// Every place in a body with what is there: each leaf and each object or list.
+pub fn places(value: tools.json.Json, steps: Vec<str>, mut found: Vec<(Vec<str>, tools.json.Json)>) {
+    if !steps.is_empty() { found.push((steps.clone(), value.clone())) }
+    match value {
+        tools.json.Json.Obj(all) => {
+            for m in all {
+                let next: Vec<str> = steps.clone()
+                next.push(m.key.clone())
+                places(m.value, next, mut found)
+            }
+        },
+        tools.json.Json.Arr(all) => {
+            for i in 0u64..all.len() {
+                let next: Vec<str> = steps.clone()
+                next.push("[$i]")
+                places(all[i], next, mut found)
+            }
+        },
+        _ => {},
+    }
+}
+
+/// `value` with what is at `steps` from `from` on replaced by the string `marker`.
+pub fn marked(value: tools.json.Json, steps: Vec<str>, from: u64, marker: str) -> tools.json.Json {
+    if from == steps.len() { return tools.json.Json.Str(marker.clone()) }
+    match value {
+        tools.json.Json.Obj(all) => {
+            let out: Vec<tools.json.Member> = []
+            for m in all {
+                let next: tools.json.Json = if m.key == steps[from] { marked(m.value, steps, from + 1u64, marker) } else { m.value.clone() }
+                out.push(tools.json.Member { key: m.key.clone(), value: next })
+            }
+            tools.json.Json.Obj(out)
+        },
+        tools.json.Json.Arr(all) => {
+            let out: Vec<tools.json.Json> = []
+            for i in 0u64..all.len() {
+                let here: str = "[$i]"
+                out.push(if here == steps[from] { marked(all[i], steps, from + 1u64, marker) } else { all[i].clone() })
+            }
+            tools.json.Json.Arr(out)
+        },
+        _ => value.clone(),
+    }
+}
+
+/// The body with `text`, which need not be JSON, at the place `steps`.
+pub fn with_text(body: tools.json.Json, steps: Vec<str>, text: str) -> str {
+    tools.json.write(marked(body, steps, 0u64, "@HERE@"), 0u64).replace("\"@HERE@\"", text)
+}
+
+/// The body with its first name given twice, the first time as null.
+pub fn twice(body: tools.json.Json) -> str {
+    let written = tools.json.write(body, 0u64)
+    let all = tools.json.members(body)
+    if all.is_empty() { return written }
+    let name = tools.json.quoted(all[0u64].key)
+    let rest: str = written[1u64..written.len()].clone()
+    "{$name:null,$rest"
+}
+
+/// One line for each kind of failure: what was sent, without the value.
+pub fn kind_of(what: str) -> str {
+    let from: u64 = what.find(" = ") ?? what.len()
+    if from == what.len() { return what.clone() }
+    let to: u64 = what.find_from(" ->", from) ?? what.len()
+    let head: str = what[0u64..from].clone()
+    let tail: str = what[to..what.len()].clone()
+    "$head$tail"
+}

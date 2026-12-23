@@ -93,7 +93,7 @@ Copy `packages/cart/view/price.blood` and its test.
 4. `name_states(lang)` returns every state with a name, for the page that shows all parts.
 5. `name_tests.blood` compares each state with the reference markup, written by hand.
 
-A new or changed text: edit `packages/cart/words/text.tsv`, run `node tools/words.mjs`, commit
+A new or changed text: edit `packages/cart/words/text.tsv`, run `blood run tools.words.main`, commit
 both. `step.pay` becomes `Key.StepPay`. The push hook refuses a stale `words.blood`.
 
 ## How a type is changed

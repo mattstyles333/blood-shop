@@ -233,6 +233,8 @@ export interface StoreMarket {
   tax_inclusive: boolean;
   /** Who sees prices. */
   price_access: PriceAccess;
+  /** Whether to show `price.price_label` beside a `compare_at`, as the law there asks. */
+  show_lowest_price: boolean;
   /**
    * The market of a call that names none.
    * @example true
@@ -368,6 +370,11 @@ export interface Store {
    * @example ["configurators"]
    */
   capabilities: string[];
+  /**
+   * Whether the server sends mail. When false no receipt, sign-in code or other mail reaches
+   * anybody, so a page should not say one was sent or offer to send one.
+   */
+  sends_mail: boolean;
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -736,6 +743,12 @@ export interface Market {
   /** Who sees prices. */
   price_access: PriceAccess;
   /**
+   * Whether a storefront must show `price_label`, the lowest price of the 30 days before a
+   * reduction.
+   * @example true
+   */
+  show_lowest_price: boolean;
+  /**
    * The market used when a request names none.
    * @example true
    */
@@ -783,6 +796,11 @@ export interface MarketInput {
   tax_inclusive: boolean;
   /** Who sees prices. */
   price_access?: PriceAccess;
+  /**
+   * Whether a storefront must show the lowest price of the 30 days before a reduction. Left
+   * out: yes when `countries` has a country of the EU.
+   */
+  show_lowest_price?: boolean | null;
   /**
    * The market used when a request names none.
    * @example true
@@ -944,6 +962,120 @@ export interface SearchSettingsInput {
   other_languages?: SameWordsInput[];
 }
 
+/** Who sells, as every document says it. */
+export interface Seller {
+  /**
+   * The legal name of the business.
+   * @example "Example Shop Ltd"
+   */
+  name: string;
+  /**
+   * The registered or business address, a line each.
+   * @example "1 Example Street\nLondon\nEC1A 1AA\nUnited Kingdom"
+   */
+  address: string;
+  /**
+   * The VAT number, when the business is registered for VAT.
+   * @example "GB123456789"
+   */
+  vat_number: string;
+  /**
+   * The company registration number.
+   * @example "01234567"
+   */
+  registration_number: string;
+}
+
+/** Who sells, as every document says it. */
+export interface SellerInput {
+  /**
+   * The legal name of the business.
+   * @example "Example Shop Ltd"
+   */
+  name?: string;
+  /**
+   * The registered or business address, a line each.
+   * @example "1 Example Street\nLondon\nEC1A 1AA\nUnited Kingdom"
+   */
+  address?: string;
+  /**
+   * The VAT number, when the business is registered for VAT.
+   * @example "GB123456789"
+   */
+  vat_number?: string;
+  /**
+   * The company registration number.
+   * @example "01234567"
+   */
+  registration_number?: string;
+}
+
+/** Invoices and credit notes. Off unless `enabled`. */
+export interface InvoiceSettings {
+  /** Issue invoices and credit notes. What was confirmed before gets none by itself. */
+  enabled: boolean;
+  /**
+   * When an invoice is issued: `confirmed`, one for the order, or `shipped`, one for each parcel.
+   * @example "confirmed"
+   */
+  issue: string;
+  /**
+   * Written before an invoice's number.
+   * @example "INV-"
+   */
+  prefix: string;
+  /**
+   * Written before a credit note's number.
+   * @example "CN-"
+   */
+  credit_prefix: string;
+  /** Needed to turn invoices on. */
+  seller: Seller;
+  /**
+   * A sentence printed on every document.
+   * @example "Thank you for your order."
+   */
+  note: string;
+  /**
+   * Payment terms printed on an invoice.
+   * @example "Payment due within 30 days."
+   */
+  terms: string;
+}
+
+/** Invoices and credit notes. Off unless `enabled`. */
+export interface InvoiceSettingsInput {
+  /** Issue invoices and credit notes. What was confirmed before gets none by itself. */
+  enabled?: boolean;
+  /**
+   * When an invoice is issued: `confirmed`, one for the order, or `shipped`, one for each parcel.
+   * @example "confirmed"
+   */
+  issue?: string;
+  /**
+   * Written before an invoice's number.
+   * @example "INV-"
+   */
+  prefix?: string;
+  /**
+   * Written before a credit note's number.
+   * @example "CN-"
+   */
+  credit_prefix?: string;
+  /** Needed to turn invoices on. */
+  seller?: SellerInput;
+  /**
+   * A sentence printed on every document.
+   * @example "Thank you for your order."
+   */
+  note?: string;
+  /**
+   * Payment terms printed on an invoice.
+   * @example "Payment due within 30 days."
+   */
+  terms?: string;
+}
+
 /** A store's own settings, held in `store.settings`. */
 export interface Settings {
   /**
@@ -989,6 +1121,8 @@ export interface Settings {
   dispatch: DispatchSettings | null;
   /** How products are searched. */
   search: SearchSettings;
+  /** Invoices and credit notes. */
+  invoices: InvoiceSettings;
 }
 
 /** The body of `PUT /v1/admin/settings`. */
@@ -1037,6 +1171,8 @@ export interface SettingsInput {
   dispatch?: DispatchSettingsInput | null;
   /** How products are searched. */
   search?: SearchSettingsInput;
+  /** Invoices and credit notes; left out, they stay as they are. */
+  invoices?: InvoiceSettingsInput | null;
 }
 
 export type ProductKind = "goods" | "made_to_order" | "service";
@@ -1060,6 +1196,8 @@ export interface ShownMedia {
    * @example "var_01mag26dnhas5wt37rgh3wd9qv"
    */
   variant_id: string | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 /** Whether there is an amount, and if not why. */
@@ -1067,6 +1205,23 @@ export type PriceStatus = "priced" | "from" | "sign_in" | "on_request" | "unpric
 
 /** Whether the amounts of this market already hold tax. */
 export type PriceTax = "included" | "excluded";
+
+/** The price per unit of measure, which the law asks to be shown beside the price. */
+export interface PerUnit {
+  price: Money;
+  /**
+   * The amount of `unit` this is the price of.
+   * @example 100
+   */
+  per: number;
+  /** @example "ml" */
+  unit: string;
+  /**
+   * Ready to show: `£5.33 / 100 ml`.
+   * @example "£5.33 / 100 ml"
+   */
+  display: string;
+}
 
 /** A quantity at which the price changes. */
 export interface PriceStep {
@@ -1078,6 +1233,8 @@ export interface PriceStep {
   status: PriceStatus;
   /** Price of one unit from that quantity; `null` unless `status` is `priced`. */
   unit: Money | null;
+  /** `unit` per unit of measure; `null` for a variant without a measure. */
+  per_unit: PerUnit | null;
 }
 
 /** The price of a product or variant, for this caller, market and currency. */
@@ -1095,6 +1252,18 @@ export interface Price {
   min_quantity: number;
   /** Where the price changes with quantity, smallest first; empty on a product's `from`. */
   breaks: PriceStep[];
+  /** `unit` per unit of measure; show it beside the price. `null` for a variant without a measure. */
+  per_unit: PerUnit | null;
+  /**
+   * Only beside a `compare_at`: the lowest price of the 30 days before the reduction began.
+   * `null` when that is not known, and always for a company.
+   */
+  lowest_30_days: Money | null;
+  /**
+   * `lowest_30_days` as a sentence in the shopper's language. Show it where the market's
+   * `show_lowest_price` is true.
+   */
+  price_label: string | null;
 }
 
 export interface LeadDays {
@@ -1130,6 +1299,22 @@ export interface ShownOption {
   values: ShownOptionValue[];
 }
 
+/** One attribute of a product or variant, ready to show. */
+export interface ShownAttribute {
+  /** @example "frame_width" */
+  code: string;
+  /** @example "Frame width" */
+  label: string;
+  /** @example "mm" */
+  unit: string | null;
+  /**
+   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
+   * value. Show `label`, filter by `value`.
+   * @example {"value":"round","label":"Round"}
+   */
+  value: JsonValue;
+}
+
 /** A product in a list. */
 export interface ProductCard {
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
@@ -1149,6 +1334,8 @@ export interface ProductCard {
   options: ShownOption[];
   configurable: boolean;
   requires_configuration: boolean;
+  /** Only with `include=attributes`. */
+  attributes: ShownAttribute[];
 }
 
 export interface FacetValue {
@@ -1181,22 +1368,6 @@ export interface ProductList {
    * @example "swimming goggles"
    */
   searched_for: string | null;
-}
-
-/** One attribute of a product or variant, ready to show. */
-export interface ShownAttribute {
-  /** @example "frame_width" */
-  code: string;
-  /** @example "Frame width" */
-  label: string;
-  /** @example "mm" */
-  unit: string | null;
-  /**
-   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
-   * value. Show `label`, filter by `value`.
-   * @example {"value":"round","label":"Round"}
-   */
-  value: JsonValue;
 }
 
 export interface ShownVariant {
@@ -1279,6 +1450,8 @@ export interface CollectionMedia {
   width: number | null;
   height: number | null;
   position: number | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 export interface CollectionMediaInput {
@@ -1292,6 +1465,8 @@ export interface CollectionMediaInput {
   width?: number | null;
   height?: number | null;
   position?: number | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset?: string | null;
 }
 
 /** A collection as a shopper sees it. Its products: `products.list?collection=<handle>`. */
@@ -1402,6 +1577,9 @@ export interface AdminVariant {
   /** @example {"frame_shape":"round","lens_width":52} */
   attributes: JsonValue;
   weight_g: number | null;
+  measure_amount: number | null;
+  measure_unit: string | null;
+  measure_per: number | null;
   stock_policy: StockPolicy;
   status: ProductStatus;
   position: number;
@@ -1422,6 +1600,8 @@ export interface AdminMedia {
   width: number | null;
   height: number | null;
   position: number;
+  /** Ready for the `srcset` attribute, for an uploaded picture; `null` for an outside one. */
+  srcset: string | null;
 }
 
 /** A product as staff see it: the body of its `PUT`, with its IDs. */
@@ -1517,6 +1697,21 @@ export interface VariantInput {
    */
   attributes?: JsonValue;
   weight_g?: number | null;
+  /**
+   * How much it holds, for the price per unit the law asks for: 75 with `measure_unit` `ml`.
+   * @example 75
+   */
+  measure_amount?: number | null;
+  /**
+   * `ml`, `l`, `g`, `kg`, `cm`, `m`, `m2` or `piece`. Given with `measure_amount`.
+   * @example "ml"
+   */
+  measure_unit?: string | null;
+  /**
+   * The amount the price is shown per. Left out: 100 for `ml`, `g` and `cm`, else 1.
+   * @example 100
+   */
+  measure_per?: number | null;
   stock_policy?: StockPolicy;
   status?: ProductStatus;
   /** Left out: the order in the list. */
@@ -3862,6 +4057,12 @@ export interface PriceLine {
   included: boolean;
 }
 
+/** Why something has no price yet. */
+export interface PriceReason {
+  /** A sentence for the shopper, in the reply's language. */
+  reason: string;
+}
+
 /** The answers on a line and their price; never holds a private answer (contract section 6). */
 export interface Configuration {
   /** `products.configure` only: the market's code the answers were priced for. */
@@ -3894,6 +4095,8 @@ export interface Configuration {
    * shown. Send these to the cart.
    */
   answers: JsonValue;
+  /** Only while `status` is `on_request`: why there is no price. */
+  price: PriceReason | null;
 }
 
 /** A configurator in a list. */
@@ -5025,9 +5228,10 @@ export interface ExpressQuoteInput {
   link_code?: string | null;
   /**
    * ISO 3166 alpha-2.
+   * Empty: the market's first.
    * @example "GB"
    */
-  country: string;
+  country?: string;
   region?: string | null;
   city?: string | null;
   /** The part the wallet gives is enough. */
@@ -5069,6 +5273,16 @@ export interface ShippingOption {
   selected: boolean;
 }
 
+/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
+export interface PaymentSetup {
+  provider: string;
+  /** `sandbox` or `live`; `test` for the test provider. */
+  mode: string;
+  public_key: string | null;
+  /** Address of the provider's script. */
+  script: string | null;
+}
+
 /** The reply of `carts.express_quote`, which stores nothing (contract section 18). */
 export interface ExpressQuote {
   status: QuoteStatus;
@@ -5086,6 +5300,9 @@ export interface ExpressQuote {
   /** The only figure a wallet sheet shows. */
   due: Money | null;
   currency: string;
+  /** What the page draws its buttons from, also before there is a cart (`lines`). */
+  payment_methods: PaymentMethod[];
+  payment_setup: PaymentSetup[];
 }
 
 export interface CartCreate {
@@ -5133,6 +5350,8 @@ export interface Media {
   height: number | null;
   kind: MediaKind;
   role: string | null;
+  /** Ready for the `srcset` attribute, for an uploaded picture. */
+  srcset: string | null;
 }
 
 /** What a line cost before its price moved (contract section 19). */
@@ -5263,16 +5482,6 @@ export interface OpenOrder {
   express: boolean;
   /** For the holder of the cart, who can pay it with this and nothing else (`orders.pay`). */
   order_token: string | null;
-}
-
-/** What a provider's script needs in the browser (contract section 18, `payment_setup[]`). */
-export interface PaymentSetup {
-  provider: string;
-  /** `sandbox` or `live`; `test` for the test provider. */
-  mode: string;
-  public_key: string | null;
-  /** Address of the provider's script. */
-  script: string | null;
 }
 
 /** Where goods are going. */
@@ -5698,6 +5907,20 @@ export interface Return {
   lines: Quantity[];
 }
 
+/** An invoice or credit note of an order (contract section 23b). */
+export interface OrderDocument {
+  id: string;
+  /** `invoice` or `credit_note`. */
+  kind: string;
+  /** The number as printed. */
+  number: string;
+  issued_at: string;
+  /** Null where the caller may not see prices. */
+  gross: Money | null;
+  /** Where to fetch it, with the same headers as the order. */
+  url: string;
+}
+
 /** Where the customer's own item is (contract section 4). */
 export type IntakeStatus = "awaiting_item" | "on_its_way" | "received" | "in_work" | "ready" | "returned";
 
@@ -5837,6 +6060,8 @@ export interface Order {
   refunds: Refund[];
   shipments: Shipment[];
   returns: Return[];
+  /** Invoices and credit notes, oldest first. */
+  documents: OrderDocument[];
   intakes: Intake[];
   needs: Need[];
   /** The newest one with a provider. */
@@ -6752,6 +6977,107 @@ export interface SalesReport {
   totals: SalesRow[];
 }
 
+/** One smaller width of a picture. */
+export interface AssetSize {
+  /**
+   * Pixels.
+   * @example 320
+   */
+  width: number;
+  /** @example "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg/320" */
+  url: string;
+}
+
+/** An uploaded picture. */
+export interface Asset {
+  /** @example "ast_01j9z3k4m5n6p7q8r9s0t1v2w3" */
+  id: string;
+  /**
+   * Its address: it needs no key and its content never changes.
+   * @example "https://shop.example.com/media/store_1/0123456789abcdef/frame.jpg"
+   */
+  url: string;
+  /**
+   * The safe name, with the extension of the content.
+   * @example "frame.jpg"
+   */
+  name: string;
+  /**
+   * Of the picture as it is kept.
+   * @example "image/jpeg"
+   */
+  content_type: string;
+  /** Pixels, upright. */
+  width: number;
+  /** Pixels, upright. */
+  height: number;
+  /** Bytes. */
+  size: number;
+  /** The smaller widths and their addresses. */
+  sizes: AssetSize[];
+  /** Ready for the `srcset` attribute of an image. */
+  srcset: string | null;
+  /**
+   * When it was uploaded.
+   * Format: date-time.
+   * @example "2026-12-22T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface AssetList {
+  data: Asset[];
+  page: PageInfo;
+}
+
+export interface DocumentRow {
+  /** @example "inv_0123456789abcdef" */
+  id: string;
+  /**
+   * `invoice` or `credit_note`.
+   * @example "invoice"
+   */
+  kind: string;
+  /**
+   * The number as printed; numbers of a kind run without gaps.
+   * @example "INV-00001"
+   */
+  number: string;
+  /** @example "ord_0123456789abcdef" */
+  order_id: string;
+  /** @example "1001" */
+  order_number: string;
+  /** @example "2026-12-23T12:00:00+00:00" */
+  issued_at: string;
+  /**
+   * The company's name, else the buyer's.
+   * @example "Ada Lovelace"
+   */
+  buyer: string;
+  /** @example "GBP" */
+  currency: string;
+  /** Without tax, minor units; positive on a credit note too. */
+  net: number;
+  tax: number;
+  /** With tax. */
+  gross: number;
+  /**
+   * On a credit note, the number of the invoice it corrects.
+   * @example "INV-00001"
+   */
+  corrects: string | null;
+}
+
+export interface DocumentRowList {
+  data: DocumentRow[];
+  page: PageInfo;
+}
+
+/** An order's documents. */
+export interface Issued {
+  documents: DocumentRow[];
+}
+
 /** The body of `POST /v1/admin/sign_in/code`. */
 export interface StaffCodeInput {
   /**
@@ -7073,4 +7399,6 @@ export type ProblemCode =
   /** 409 Email in use. Use another address. */
   | "email_in_use"
   /** 409 Credit left. Spend the credit, or send forfeit_credit. */
-  | "credit_left";
+  | "credit_left"
+  /** 409 In use. Take it off everything that names it, then delete it. */
+  | "in_use";

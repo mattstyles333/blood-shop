@@ -11,6 +11,17 @@ priv fn quoted_as(status: cart.types.QuoteStatus, reason: Option<str>, view: car
     for o in view.shipping_options {
         if o.selected { chosen = .Some(o.code.clone()) }
     }
+    // Only what a wallet's sheet can be opened with: none while prices are hidden.
+    let wallets: Vec<cart.types.PaymentMethod> = []
+    if !view.prices_hidden {
+        for m in view.payment_methods {
+            if m.express { wallets.push(m.clone()) }
+        }
+    }
+    let setup: Vec<cart.types.PaymentSetup> = []
+    for s in view.payment_setup {
+        if wallets.any({ m => m.provider == .Some(s.provider.clone()) }) { setup.push(s.clone()) }
+    }
     cart.types.ExpressQuote {
         status,
         reason: reason.clone(),
@@ -20,6 +31,8 @@ priv fn quoted_as(status: cart.types.QuoteStatus, reason: Option<str>, view: car
         prices_hidden: view.prices_hidden,
         due: view.totals.due.clone(),
         currency: view.currency.clone(),
+        payment_methods: wallets,
+        payment_setup: setup,
     }
 }
 
@@ -29,8 +42,13 @@ priv fn sheet_supplies(code: str) -> bool {
         || code == "shipping_option_missing"
 }
 
-priv fn partial_address(input: ExpressQuoteInput) -> cart.types.Address fails { http.Answered } {
+priv fn partial_address(input: ExpressQuoteInput) -> cart.types.Address needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let country: str = input.country.upper()
+    // A button on a product page asks before a country is known.
+    if country.is_empty() {
+        let market = kit.need_market(input.market.clone(), .None)?
+        if market.countries.len() > 0u64 { country = market.countries[0].clone() }
+    }
     if country.len() != 2u64 { fail kit.invalid([kit.field_error("country", "invalid", "Use a two-letter country code.")]) }
     if (input.r#region ?? "").len() > 100u64 || (input.city ?? "").len() > 100u64 || (input.postcode ?? "").len() > 20u64 {
         fail kit.invalid([kit.field_error("postcode", "too_long", "This part of the address is too long.")])

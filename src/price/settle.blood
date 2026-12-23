@@ -63,6 +63,7 @@ priv fn settle_own(store: str, prices: bool) needs { sql.Db, std.sys.Stdio } fai
         let outcome = work_out(store, ids, Allowed { calculations: WRITE_CALCULATIONS, until, over_is_failure: false, noted: true, only: .None })?
         clear_in_hand(store)?
         replace_rows(store, outcome.done, outcome.rows)?
+        see(store, outcome.done, outcome.seen)?
         if outcome.failed.len() > 0u64 {
             report(store, outcome.failed)
             set_aside(store, outcome.failed)?
@@ -108,7 +109,9 @@ pub fn waiting_price(ctx: Context, product_id: str) -> Option<kit.Price> needs {
         if mine { own = true }
         found = .Some(ListedRow { product_id: product_id.clone(), status: r.status.clone(), amount: r.amount, compare_at: r.compare_at, min_quantity: r.min_quantity })
     }
-    .Some(listed_price(ctx, found))
+    let prices: Vec<kit.Price> = [listed_price(ctx, found)]
+    add_card_facts(ctx, [product_id.clone()], mut prices)?
+    .Some(prices[0u64].clone())
 }
 
 /// The background job: one round for one store. Works out a batch of its marked products, or marks
@@ -159,7 +162,7 @@ priv fn work_claimed(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.s
 }
 
 priv fn one_by_one(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
-    let out = Outcome { rows: [], done: [], failed: [], unfinished: [] }
+    let out = Outcome { rows: [], seen: [], done: [], failed: [], unfinished: [] }
     let until = clock_us()? + JOB_US
     for id in ids {
         if clock_us()? >= until {
@@ -169,6 +172,7 @@ priv fn one_by_one(store: str, ids: Vec<str>) -> Outcome needs { sql.Db, std.sys
         try {
             let one = work_out(store, [id.clone()], Allowed { calculations: JOB_CALCULATIONS, until, over_is_failure: true, noted: false, only: .None })?
             for r in one.rows { out.rows.push(r.clone()) }
+            for r in one.seen { out.seen.push(r.clone()) }
             for d in one.done { out.done.push(d.clone()) }
             for f in one.failed { out.failed.push(Failed { product_id: f.product_id.clone(), cause: f.cause.clone() }) }
             for u in one.unfinished { out.unfinished.push(u.clone()) }
@@ -208,6 +212,7 @@ priv fn keep(store: str, claims: Vec<Claim>, outcome: Outcome) needs { sql.Db, s
     for id in written { looked.push(id.clone()) }
     for id in back { looked.push(id.clone()) }
     forget_tried(store, looked)?
+    see(store, written, outcome.seen)?
     replace_rows(store, written, outcome.rows)?
     unmark(store, finished)?
     if faults.len() > 0u64 {
