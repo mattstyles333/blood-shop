@@ -1,0 +1,264 @@
+/// THE way to a provider (contract section 7, "One caller at a time").
+///
+/// 1. In one transaction: the caller's `before`, then the claim on the row (`leased_until`,
+///    60 s). No claim: everything is rolled back and nobody is called.
+/// 2. Outside any transaction, holding no database connection: look up by our ID, and send only
+///    when the provider has nothing, after writing `sent_at`.
+/// 3. In one transaction: the locks, the claim checked again, what was heard written, then the
+///    caller's `after`. A caller whose claim is gone writes nothing, except that money taken is
+///    always passed to `after`: it is a fact, and `decide` answers it under the locks.
+///
+/// `before` and `after` may run more than once (a deadlock), so they only touch the database.
+/// Run these from an `own_tx` operation or a job, never inside a transaction.
+namespace payment
+
+/// The answer when as many requests wait on providers as may.
+priv fn too_busy() -> http.Answered {
+    let p = kit.refuse("unavailable", "Too many payments are being processed.")
+    http.Answered { answer: p.answer.with_header("Retry-After", "5") }
+}
+
+priv fn broken(why: str) -> http.Answered needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"payment_call\",\"message\":\"$why\"}")
+    kit.refuse("internal", "The payment could not be handled.")
+}
+
+/// Refuses to go on inside a transaction: the call would hold it open.
+priv fn need_no_transaction() needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let inside: bool = try { in_a_transaction()? } catch { e => fail kit.db_error(e) }
+    if inside { fail broken("a provider call inside a transaction") }
+}
+
+priv fn elapsed_ms(started_ns: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - started_ns) / 1000000u64 }
+
+priv enum Claimed<T, C> {
+    Stopped(T),
+    Ours(C, Go),
+}
+
+priv fn unsure(payment_id: str, ref: str) -> Report {
+    Report { payment_id: payment_id.clone(), ref: ref.clone(), said: .Unknown, action: .Some(cart.types.PaymentAction { kind: .Poll }) }
+}
+
+priv fn heard(payment_id: str, found: Found) -> Report {
+    Report { payment_id: payment_id.clone(), ref: found.ref.clone(), said: found.said.clone(), method: found.method, action: found.action.clone() }
+}
+
+/// What the provider holds, read back after acting; `otherwise` when it cannot be read.
+priv fn read_back(provider: str, store: str, payment_id: str, ref: str) -> Option<Found> needs { Provider } {
+    try { Provider.read(provider, store, payment_id, ref)? } catch { _ => .None }
+}
+
+priv fn create_at(store: str, go: Go, claim: PaymentClaim, started_ns: u64) -> Report needs { sql.Db, Provider, std.sys.Clock } fails { sql.Error } {
+    let provider = claim.provider.clone()
+    let lag = Provider.capabilities(provider).lookup_lag_s
+    if !send_create(claim.sent_age, lag) || !may_send(elapsed_ms(started_ns)) { return unsure(go.id, claim.ref) }
+    if !mark_payment_sent(store, go.id, claim.until)? { return unsure(go.id, claim.ref) }
+    let ask = CreateAsk {
+        store_id: store.clone(), payment_id: go.id.clone(), amount: claim.amount, currency: claim.currency.clone(),
+        method: go.method, test_outcome: go.test_outcome, return_url: go.return_url.clone(),
+    }
+    try {
+        let made = Provider.create(provider, ask)?
+        match read_back(provider, store, go.id, made.ref) {
+            .Some(now) => heard(go.id, now),
+            .None => heard(go.id, made),
+        }
+    } catch {
+        ProviderError { refused } => {
+            // Sent or not, ask what is there before concluding anything.
+            try {
+                match Provider.read(provider, store, go.id, "")? {
+                    .Some(now) => heard(go.id, now),
+                    .None => if refused {
+                        Report { payment_id: go.id.clone(), said: .Declined { error: .ProviderError } }
+                    } else {
+                        unsure(go.id, "")
+                    },
+                }
+            } catch {
+                _ => unsure(go.id, ""),
+            }
+        },
+    }
+}
+
+priv fn close_at(store: str, go: Go, claim: PaymentClaim, found: Found, started_ns: u64) -> Report needs { Provider, std.sys.Clock } {
+    // Never a paid one, and nothing that has already ended.
+    match found.said {
+        Said.Captured { .. } | Said.Declined { .. } | Said.Closed | Said.Expired => return heard(go.id, found),
+        _ => {},
+    }
+    if !may_send(elapsed_ms(started_ns)) { return unsure(go.id, found.ref) }
+    let provider = claim.provider.clone()
+    let ref = found.ref.clone()
+    try {
+        let closed = Provider.close(provider, store, ref)?
+        match read_back(provider, store, go.id, ref) {
+            .Some(now) => heard(go.id, now),
+            .None => heard(go.id, closed),
+        }
+    } catch {
+        _ => match read_back(provider, store, go.id, ref) {
+            .Some(now) => heard(go.id, now),
+            .None => unsure(go.id, ref),
+        },
+    }
+}
+
+/// Step 2 for a payment. Whatever fails, the answer is `Unknown`, never a guess.
+priv fn ask_payment(store: str, want: Want, go: Go, claim: PaymentClaim, started_ns: u64) -> Report needs { sql.Db, Provider, std.sys.Clock } {
+    let provider = claim.provider.clone()
+    let live: bool = is_live(status_of(claim.status))
+    let sent_before: bool = claim.sent_age is .Some(_) || claim.ref.len() > 0u64
+    try {
+        // Nothing was ever sent, so there is nothing to look up.
+        let there: Option<Found> = if sent_before { Provider.read(provider, store, go.id, claim.ref)? } else { .None }
+        match there {
+            .Some(found) => match want {
+                .Close => close_at(store, go, claim, found, started_ns),
+                _ => heard(go.id, found),
+            },
+            .None => match want {
+                .Create => if live { create_at(store, go, claim, started_ns)? } else { unsure(go.id, claim.ref) },
+                .Close => {
+                    if !sent_before { return Report { payment_id: go.id.clone(), said: .Closed } }
+                    let age = claim.sent_age ?? 0i64
+                    if age < Provider.capabilities(provider).lookup_lag_s { return unsure(go.id, claim.ref) }
+                    Report { payment_id: go.id.clone(), said: .Closed }
+                },
+                .Look => unsure(go.id, claim.ref),
+            },
+        }
+    } catch {
+        _ => unsure(go.id, claim.ref),
+    }
+}
+
+priv fn final_word(said: Said) -> bool {
+    match said {
+        Said.Captured { .. } | Said.Declined { .. } | Said.Closed | Said.Expired => true,
+        _ => false,
+    }
+}
+
+priv fn claim_payment_step<T>(
+    tx: u64, store: str, before: |u64| -> Result<Step<T>, http.Answered> from { before }, mut taken: bool,
+) -> Result<Claimed<T, PaymentClaim>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let go = match before(tx)? {
+        .Stop(value) => return .Ok(.Stopped(value)),
+        .Call(go) => go,
+    }
+    provide { sql.InTx(tx) } {
+        try {
+            match claim_payment(store, go.id)? {
+                .Some(claim) => .Ok(.Ours(claim, go)),
+                .None => {
+                    taken = true
+                    .Err(too_busy())
+                },
+            }
+        } catch {
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+/// Step 3 for a payment: `None` when the claim was lost and nothing was to be written.
+priv fn finish_payment<T>(
+    tx: u64, store: str, claim: PaymentClaim, report: Report,
+    after: |u64, Report| -> Result<T, http.Answered> from { after },
+) -> Result<Option<T>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let go_on: Result<bool, http.Answered> = provide { sql.InTx(tx) } {
+        try {
+            lock_for_result(store, claim.order_id, report.payment_id)?
+            match payment_still(store, report.payment_id, claim.until)? {
+                .Some(status) => {
+                    let now = progressed(status_of(status), report.said)
+                    // A final word takes the action away; an unsure one keeps what there was.
+                    let action: str = if final_word(report.said) {
+                        std.json.encode(cart.types.PaymentAction { kind: .NoAction })
+                    } else if report.said == .Unknown {
+                        ""
+                    } else {
+                        match report.action {
+                            .Some(a) => std.json.encode(a),
+                            .None => "",
+                        }
+                    }
+                    let method: str = match report.method {
+                        .Some(code) => std.json.encode(code).replace("\"", ""),
+                        .None => "",
+                    }
+                    keep_payment(store, report.payment_id, report.ref, method, action, status_text(now), next_look(claim.age_s))?
+                    .Ok(true)
+                },
+                .None => .Ok(report.said is Said.Captured { .. }),
+            }
+        } catch {
+            e => .Err(kit.db_error(e)),
+        }
+    }
+    if !go_on? { return .Ok(.None) }
+    .Ok(.Some(after(tx, report.clone())?))
+}
+
+/// Creates, reads or closes one payment at its provider.
+///
+/// `before` runs in the first transaction: it checks, writes (the order and the payment row, for
+/// a checkout) and names the payment, or stops. `after` runs in the last one, with quote, cart,
+/// order and payment locked: it asks `decide` and runs the flow the answer names.
+pub fn with_payment<T>(
+    store: str,
+    want: Want,
+    before: |u64| -> Result<Step<T>, http.Answered> from { before },
+    after: |u64, Report| -> Result<T, http.Answered> from { after },
+) -> Outcome<T> needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if !Desk.enter() { fail too_busy() }
+    defer Desk.leave()
+    need_no_transaction()?
+    let started = std.sys.Clock.now()
+    let taken = false
+    let first: Result<Claimed<T, PaymentClaim>, http.Answered> = try {
+        .Ok(kit.tx { tx => claim_payment_step(tx, store, before, mut taken) }?)
+    } catch {
+        http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+    }
+    let claimed = match first {
+        .Ok(claimed) => claimed,
+        .Err(answered) => {
+            if taken { return .Busy }
+            fail answered
+        },
+    }
+    let (claim, go) = match claimed {
+        .Stopped(value) => return .Done(value),
+        .Ours(claim, go) => (claim, go),
+    }
+    provide { Adapters(Desk.settings()) } {
+        let report = ask_payment(store, want, go, claim, started)
+        let finished: Result<Option<T>, http.Answered> = try {
+            .Ok(kit.tx { tx => finish_payment(tx, store, claim, report, after) }?)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+        }
+        match finished {
+            .Ok(.Some(value)) => .Done(value),
+            .Ok(.None) => {
+                // Made at the provider for a payment that has ended meanwhile: close it there.
+                if want == .Create && report.ref.len() > 0u64 {
+                    let orphan: bool = try { is_orphan(store, report.payment_id, report.ref)? } catch { _ => false }
+                    if orphan {
+                        try { let _ = Provider.close(claim.provider, store, report.ref)? } catch { _ => () }
+                    }
+                }
+                .Lost
+            },
+            .Err(answered) => {
+                // Nothing was written; let the next caller in at once. What was sent is marked.
+                try { free_payment(store, go.id, claim.until)? } catch { _ => () }
+                fail answered
+            },
+        }
+    }
+}

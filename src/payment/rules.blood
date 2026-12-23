@@ -1,0 +1,68 @@
+/// The small rules of the calls: what may be offered, and what may be sent. Pure.
+namespace payment
+
+/// `PAYMENTS_MODE`.
+@derive(Copy, Eq)
+pub enum Mode {
+    Off,
+    Sandbox,
+    Live,
+}
+
+pub fn mode_of(text: str) -> Option<Mode> {
+    match text {
+        "" | "off" => .Some(.Off),
+        "sandbox" => .Some(.Sandbox),
+        "live" => .Some(.Live),
+        _ => .None,
+    }
+}
+
+/// Whether a NEW payment may be made with `provider`. `test` is never offered in `live`, the
+/// others never in `off`. Open payments are read, closed and refunded in every mode.
+pub fn offered(provider: str, mode: Mode) -> bool {
+    match provider {
+        "test" => mode != .Live,
+        "stripe" | "revolut" => mode != .Off,
+        _ => false,
+    }
+}
+
+/// Whether a call may still be sent `elapsed_ms` after the lease was taken: the send and the read
+/// back must both end inside it.
+pub fn may_send(elapsed_ms: u64) -> bool {
+    elapsed_ms + 2u64 * DEADLINE_MS < 60000u64
+}
+
+/// Whether to send a create after a lookup that found nothing. `since_sent_s` is the age of the
+/// send before this one, none when nothing was ever sent. A provider whose lookup lags is waited
+/// for, or a lost reply would make two orders.
+pub fn send_create(since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
+    let .Some(age) = since_sent_s else { return true }
+    age >= lookup_lag_s
+}
+
+/// The same for a refund, which moves money: at least ten minutes (contract section 7).
+pub fn send_refund(since_sent_s: Option<i64>, lookup_lag_s: i64) -> bool {
+    let .Some(age) = since_sent_s else { return true }
+    age >= REFUND_RESEND_S && age >= lookup_lag_s
+}
+
+/// How many workers may wait on a provider at once: half, and never none.
+pub fn waiting_limit(workers: u64) -> u64 {
+    if workers < 4u64 { return 1u64 }
+    workers / 2u64
+}
+
+/// The `error_code` column's word for a failure.
+pub fn error_code(error: cart.types.PaymentError) -> str {
+    match error {
+        .Declined => "declined",
+        .InsufficientFunds => "insufficient_funds",
+        .AuthenticationFailed => "authentication_failed",
+        .CardExpired => "card_expired",
+        .CancelledByShopper => "cancelled_by_shopper",
+        .TimedOut => "timed_out",
+        .ProviderError => "provider_error",
+    }
+}

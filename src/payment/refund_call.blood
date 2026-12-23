@@ -1,0 +1,149 @@
+/// The same way to a provider for a refund: its row holds the claim (see `call.blood`).
+namespace payment
+
+priv fn heard_refund(claim: RefundClaim, refund_id: str, ref: str, said: RefundSaid) -> RefundReport {
+    RefundReport { refund_id: refund_id.clone(), payment_id: claim.payment_id.clone(), ref: ref.clone(), said }
+}
+
+/// Step 2 for a refund. A sent one is sent again only after a lookup ten minutes later is still
+/// empty, and a failed lookup sends nothing.
+priv fn ask_refund(store: str, want: RefundWant, id: str, claim: RefundClaim, started_ns: u64) -> RefundReport needs { sql.Db, Provider, std.sys.Clock } {
+    let provider = claim.provider.clone()
+    let unknown = heard_refund(claim, id, claim.ref, .Unknown)
+    let sent_before: bool = claim.sent_age is .Some(_) || claim.ref.len() > 0u64
+    try {
+        let there: Option<RefundFound> = if sent_before { Provider.read_refund(provider, store, claim.payment_ref, id, claim.ref)? } else { .None }
+        if there is .Some(f) { return heard_refund(claim, id, f.ref, f.said) }
+        if want != .Send || claim.status != "pending" || claim.payment_ref.len() == 0u64 { return unknown }
+        let lag = Provider.capabilities(provider).lookup_lag_s
+        if !send_refund(claim.sent_age, lag) || !may_send((std.sys.Clock.now() - started_ns) / 1000000u64) { return unknown }
+        if !mark_refund_sent(store, id, claim.until)? { return unknown }
+        let ask = RefundAsk { store_id: store.clone(), refund_id: id.clone(), payment_ref: claim.payment_ref.clone(), amount: claim.amount, currency: claim.currency.clone() }
+        try {
+            let made = Provider.refund(provider, ask)?
+            let back: Option<RefundFound> = try { Provider.read_refund(provider, store, claim.payment_ref, id, made.ref)? } catch { _ => .None }
+            match back {
+                .Some(now) => heard_refund(claim, id, now.ref, now.said),
+                .None => heard_refund(claim, id, made.ref, made.said),
+            }
+        } catch {
+            ProviderError { refused } => {
+                // A refused send is looked up before it is called failed.
+                match Provider.read_refund(provider, store, claim.payment_ref, id, "")? {
+                    .Some(now) => heard_refund(claim, id, now.ref, now.said),
+                    .None => if refused { heard_refund(claim, id, "", .Failed) } else { unknown },
+                }
+            },
+        }
+    } catch {
+        _ => heard_refund(claim, id, claim.ref, .Unknown),
+    }
+}
+
+priv enum ClaimedRefund<T> {
+    Stopped(T),
+    Ours(RefundClaim, Go),
+}
+
+priv fn claim_refund_step<T>(
+    tx: u64, store: str, before: |u64| -> Result<Step<T>, http.Answered> from { before }, mut taken: bool,
+) -> Result<ClaimedRefund<T>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let go = match before(tx)? {
+        .Stop(value) => return .Ok(.Stopped(value)),
+        .Call(go) => go,
+    }
+    provide { sql.InTx(tx) } {
+        try {
+            match claim_refund(store, go.id)? {
+                .Some(claim) => {
+                    // Money of ours that never went through a provider is not sent through one.
+                    if claim.provider == "manual" || claim.provider == "store_credit" {
+                        .Err(kit.refuse("internal", "This refund has no provider."))
+                    } else {
+                        .Ok(.Ours(claim, go))
+                    }
+                },
+                .None => {
+                    taken = true
+                    .Err(kit.refuse("unavailable", "The refund is being handled."))
+                },
+            }
+        } catch {
+            e => .Err(kit.db_error(e)),
+        }
+    }
+}
+
+priv fn finish_refund<T>(
+    tx: u64, store: str, claim: RefundClaim, report: RefundReport,
+    after: |u64, RefundReport| -> Result<T, http.Answered> from { after },
+) -> Result<Option<T>, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    let go_on: Result<bool, http.Answered> = provide { sql.InTx(tx) } {
+        try {
+            lock_for_result(store, claim.order_id, claim.payment_id)?
+            match refund_still(store, report.refund_id, claim.until)? {
+                .Some(_) => {
+                    keep_refund(store, report.refund_id, report.ref, next_look(claim.age_s))?
+                    .Ok(true)
+                },
+                .None => .Ok(report.said == .Done),
+            }
+        } catch {
+            e => .Err(kit.db_error(e)),
+        }
+    }
+    if !go_on? { return .Ok(.None) }
+    .Ok(.Some(after(tx, report.clone())?))
+}
+
+/// Sends or reads one refund at its provider. `before` names the refund's row (`pending`, written
+/// by it or earlier); `after` runs with quote, cart, order, payment and refund locked, asks
+/// `decide_refund` and runs `flow_settle` or `flow_fail`.
+pub fn with_refund<T>(
+    store: str,
+    want: RefundWant,
+    before: |u64| -> Result<Step<T>, http.Answered> from { before },
+    after: |u64, RefundReport| -> Result<T, http.Answered> from { after },
+) -> Outcome<T> needs { sql.Db, sql.pg.Pg, kit.Ctx, Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    if !Desk.enter() {
+        let refused = kit.refuse("unavailable", "Too many payments are being processed.")
+        fail http.Answered { answer: refused.answer.with_header("Retry-After", "5") }
+    }
+    defer Desk.leave()
+    let inside: bool = try { in_a_transaction()? } catch { e => fail kit.db_error(e) }
+    if inside { fail kit.refuse("internal", "A provider call inside a transaction.") }
+    let started = std.sys.Clock.now()
+    let taken = false
+    let first: Result<ClaimedRefund<T>, http.Answered> = try {
+        .Ok(kit.tx { tx => claim_refund_step(tx, store, before, mut taken) }?)
+    } catch {
+        http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+    }
+    let claimed = match first {
+        .Ok(claimed) => claimed,
+        .Err(answered) => {
+            if taken { return .Busy }
+            fail answered
+        },
+    }
+    let (claim, go) = match claimed {
+        .Stopped(value) => return .Done(value),
+        .Ours(claim, go) => (claim, go),
+    }
+    provide { Adapters(Desk.settings()) } {
+        let report = ask_refund(store, want, go.id, claim, started)
+        let finished: Result<Option<T>, http.Answered> = try {
+            .Ok(kit.tx { tx => finish_refund(tx, store, claim, report, after) }?)
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer: move answer }),
+        }
+        match finished {
+            .Ok(.Some(value)) => .Done(value),
+            .Ok(.None) => .Lost,
+            .Err(answered) => {
+                try { free_refund(store, go.id, claim.until)? } catch { _ => () }
+                fail answered
+            },
+        }
+    }
+}

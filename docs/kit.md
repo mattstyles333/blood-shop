@@ -1161,3 +1161,35 @@ row's `locale`. A new kind of mail is one variant in `mail.Kind`.
 The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
 after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
 `MAIL_MODE=log`.
+
+## Payments (`src/payment`)
+
+No code outside `src/payment` calls a provider. A domain uses three things:
+
+- `payment.with_payment(store, want, before, after)` and `payment.with_refund(..)` make every call
+  (`Want`: `Create`, `Look`, `Close`; `RefundWant`: `Send`, `Look`). Call them from an `own_tx`
+  operation or a job, never inside a transaction (they refuse). `before` runs in the first
+  transaction and answers `Step.Call(Go { id, .. })` or `Step.Stop(value)`; under an
+  `Idempotency-Key` it is the step that calls `kit.Ctx.made`. `after` runs in the last one with
+  quote, cart, order, payment (and refund) locked. Both may run again after a deadlock.
+- The answer is `Outcome`: `Done(value)`, `Busy` (another caller holds the row; everything
+  `before` wrote is rolled back) or `Lost` (the claim ran out; nothing was written). A provider
+  that cannot be read or did not answer is `Said.Unknown`, not an error. When as many requests wait
+  on providers as half the workers, the call fails 503 with `Retry-After`.
+- `payment.decide(order, payment, said)` says what a report means; `payment.decide_refund` the
+  same for a refund. `payment.read_now` gives the payment as `decide` wants it;
+  `payment.record_end` writes `Declined` and `Closed`. Every other answer is a ledger flow of
+  `docs/data-model.md`. `Contradicts` writes nothing: log it for staff.
+
+`after` must run the flow that `decide` names in the same transaction: the call has already
+given its claim back there.
+
+A new provider is an arm in each method of `adapters.blood`. It ends every call within
+`DEADLINE_MS`, sends our ID as the idempotency key and as its reference, and looks up by either.
+
+`test` keeps its books in `test_order` and `test_refund`. With a way of paying named,
+`test_outcome` is `paid` (default), `redirect` (its page, `/v1/test_payments/{id}`), `declined`,
+or `timeout` (the order is made and paid, the answer is lost); without one the payment waits in a
+widget. `PAYMENTS_MODE` is `off` (default), `sandbox` or `live`; `payment.offered` says which
+providers take new payments. `PAYMENTS_PROOF=true`, allowed only with `PAYMENTS_MODE=off`, makes
+`test` follow its `test_proof` row (delays, lost answers, an ignored key, a lagging lookup).

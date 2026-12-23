@@ -1241,6 +1241,30 @@ export interface Shop {
      */
     hide(id: string, options?: CallOptions): Promise<AdminReview>;
   };
+  payments: {
+    /**
+     * The page that approves or declines a test payment, as HTML.
+     * Reads only.
+     *
+     * `GET /v1/test_payments/{id}`. No key needed.
+     * @param id the payment's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    test_page(id: string, options?: CallOptions): Promise<Response>;
+    /**
+     * Approves or declines a test payment, then goes back to where the shopper came from. A
+     * payment already decided stays as it is.
+     *
+     * `POST /v1/test_payments/{id}`. No key needed.
+     * @param id the payment's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    test_submit(id: string, query: {
+      /** `approve` or `decline`. */
+      outcome: string;
+    }, options?: CallOptions): Promise<Response>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -1404,5 +1428,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/admin/reviews","query":true},
     publish: {"method":"POST","path":"/v1/admin/reviews/{id}/publish","idempotent":true},
     hide: {"method":"POST","path":"/v1/admin/reviews/{id}/hide","idempotent":true},
+  },
+  payments: {
+    test_page: {"method":"GET","path":"/v1/test_payments/{id}","response":"raw"},
+    test_submit: {"method":"POST","path":"/v1/test_payments/{id}","query":true,"response":"raw"},
   },
 };

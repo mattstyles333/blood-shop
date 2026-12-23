@@ -1,0 +1,58 @@
+/// The providers behind one service. Only the functions of `call.blood` use it.
+namespace payment
+
+/// Every call carries our own ID as the key and as the reference at the provider. An adapter
+/// ends each call within `DEADLINE_MS`.
+pub service Provider {
+    fn capabilities(provider: str) -> Capabilities
+    fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError }
+    /// By `ref` when given, else by our ID. `None`: the provider has no such order.
+    fn read(provider: str, store_id: str, payment_id: str, ref: str) -> Option<Found> fails { ProviderError }
+    /// Ends an order; answers as it is afterwards, which may be paid.
+    fn close(provider: str, store_id: str, ref: str) -> Found fails { ProviderError }
+    fn refund(provider: str, ask: RefundAsk) -> RefundFound fails { ProviderError }
+    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Option<RefundFound> fails { ProviderError }
+}
+
+/// A provider this build has no adapter for: nothing is known, so nothing is concluded.
+priv fn absent() -> ProviderError { ProviderError { refused: false } }
+
+/// Add a provider by adding its arm to each method.
+pub layer Adapters(settings: Settings): Provider needs { sql.Db, sql.pg.Pg, std.sys.Clock, std.sys.Stdio } {
+    fn capabilities(provider: str) -> Capabilities {
+        match provider {
+            "test" => test_capabilities(settings),
+            _ => Capabilities { closes_for_certain: false, honours_key: false, lookup_lag_s: REFUND_RESEND_S, page: false, widget: false, wallets: [], part_refunds: false },
+        }
+    }
+    fn create(provider: str, ask: CreateAsk) -> Found fails { ProviderError } {
+        match provider {
+            "test" => test_create(settings, ask)?,
+            _ => fail absent(),
+        }
+    }
+    fn read(provider: str, store_id: str, payment_id: str, ref: str) -> Option<Found> fails { ProviderError } {
+        match provider {
+            "test" => test_read(settings, store_id, payment_id, ref)?,
+            _ => fail absent(),
+        }
+    }
+    fn close(provider: str, store_id: str, ref: str) -> Found fails { ProviderError } {
+        match provider {
+            "test" => test_close(settings, store_id, ref)?,
+            _ => fail absent(),
+        }
+    }
+    fn refund(provider: str, ask: RefundAsk) -> RefundFound fails { ProviderError } {
+        match provider {
+            "test" => test_refund(settings, ask)?,
+            _ => fail absent(),
+        }
+    }
+    fn read_refund(provider: str, store_id: str, payment_ref: str, refund_id: str, ref: str) -> Option<RefundFound> fails { ProviderError } {
+        match provider {
+            "test" => test_read_refund(settings, store_id, payment_ref, refund_id, ref)?,
+            _ => fail absent(),
+        }
+    }
+}

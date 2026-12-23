@@ -1,0 +1,180 @@
+/// The queries of the calls. Every one names its store.
+namespace payment
+
+/// A payment as its claim found it.
+@derive(sql.Row)
+pub struct PaymentClaim {
+    /// The claim itself: `leased_until` as text. A result is written only while it still stands.
+    pub until: str,
+    pub order_id: str,
+    pub provider: str,
+    pub status: str,
+    pub amount: i64,
+    pub currency: str,
+    pub ref: str,
+    /// Seconds since something was last sent; none when nothing ever was.
+    pub sent_age: Option<i64>,
+    pub age_s: i64,
+}
+
+@derive(sql.Row)
+pub struct RefundClaim {
+    pub until: str,
+    pub order_id: str,
+    pub payment_id: str,
+    pub provider: str,
+    pub status: str,
+    pub amount: i64,
+    pub currency: str,
+    pub payment_ref: str,
+    pub ref: str,
+    pub sent_age: Option<i64>,
+    pub age_s: i64,
+}
+
+fn claim_payment(store: str, id: str) -> Option<PaymentClaim> needs { sql.Db } fails { sql.Error } {
+    sql"update payment set leased_until = now() + interval '60 seconds'
+        where store_id = $store and id = $id and (leased_until is null or leased_until < now())
+        returning leased_until::text as until, order_id, provider, status, amount, currency, coalesce(provider_ref, '') as ref,
+            floor(extract(epoch from now() - sent_at))::bigint as sent_age, floor(extract(epoch from now() - created_at))::bigint as age_s".query_opt<PaymentClaim>()?
+}
+
+fn claim_refund(store: str, id: str) -> Option<RefundClaim> needs { sql.Db } fails { sql.Error } {
+    sql"update refund r set leased_until = now() + interval '60 seconds' from payment p
+        where r.store_id = $store and r.id = $id and (r.leased_until is null or r.leased_until < now())
+            and p.store_id = r.store_id and p.id = r.payment_id
+        returning r.leased_until::text as until, r.order_id, r.payment_id, p.provider, r.status, r.amount, p.currency,
+            coalesce(p.provider_ref, '') as payment_ref, coalesce(r.provider_ref, '') as ref,
+            floor(extract(epoch from now() - r.sent_at))::bigint as sent_age, floor(extract(epoch from now() - r.created_at))::bigint as age_s".query_opt<RefundClaim>()?
+}
+
+/// Records, before anything is sent, that it is about to be. False when the claim is gone or the
+/// row has ended: then nothing may be sent.
+fn mark_payment_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update payment set sent_at = now() where store_id = $store and id = $id and leased_until = ${until}::timestamptz
+        and leased_until > now() and status in ('created', 'requires_action')".exec()? == 1
+}
+
+fn mark_refund_sent(store: str, id: str, until: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update refund set sent_at = now() where store_id = $store and id = $id and leased_until = ${until}::timestamptz
+        and leased_until > now() and status = 'pending'".exec()? == 1
+}
+
+/// Gives a claim back without writing anything else.
+fn free_payment(store: str, id: str, until: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set leased_until = null where store_id = $store and id = $id and leased_until = ${until}::timestamptz".exec()?
+}
+
+fn free_refund(store: str, id: str, until: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update refund set leased_until = null where store_id = $store and id = $id and leased_until = ${until}::timestamptz".exec()?
+}
+
+/// Locks what comes before the payment in the lock order (quote, cart, order), then the payment.
+fn lock_for_result(store: str, order_id: str, payment_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select q.id from quote q join orders o on o.store_id = q.store_id and o.cart_id = q.cart_id
+        where o.store_id = $store and o.id = $order_id for no key update of q".exec()?
+    let _ = sql"select c.id from cart c join orders o on o.store_id = c.store_id and o.cart_id = c.id
+        where o.store_id = $store and o.id = $order_id for no key update of c".exec()?
+    let _ = sql"select id from orders where store_id = $store and id = $order_id for no key update".exec()?
+    let _ = sql"select id from payment where store_id = $store and id = $payment_id for no key update".exec()?
+}
+
+/// The claim as it stands under the lock: the row's status now, when still ours.
+fn payment_still(store: str, id: str, until: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select status from payment where store_id = $store and id = $id and leased_until = ${until}::timestamptz".scalar_opt<str>()?
+}
+
+fn refund_still(store: str, id: str, until: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select status from refund where store_id = $store and id = $id and leased_until = ${until}::timestamptz for no key update".scalar_opt<str>()?
+}
+
+/// Writes what was heard and gives the claim back. The status only moves forward, and never to an
+/// end or to `paid`: the caller's flows do that.
+fn keep_payment(store: str, id: str, ref: str, method: str, action: str, status: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update payment set leased_until = null, next_at = now() + make_interval(secs => $seconds),
+        provider_ref = coalesce(nullif($ref, ''), provider_ref), method = coalesce(nullif($method, ''), method),
+        action = case when $status in ('created', 'requires_action', 'authorised') then coalesce(nullif($action, '')::jsonb, action) else action end,
+        status = $status
+        where store_id = $store and id = $id".exec()?
+}
+
+fn keep_refund(store: str, id: str, ref: str, seconds: i64) needs { sql.Db } fails { sql.Error } {
+    // A refund that is not pending may not change (credit may have been given for it).
+    let _ = sql"update refund set leased_until = null, next_at = now() + make_interval(secs => $seconds),
+        provider_ref = coalesce(nullif($ref, ''), provider_ref)
+        where store_id = $store and id = $id and status = 'pending'".exec()?
+    let _ = sql"update refund set leased_until = null where store_id = $store and id = $id and status <> 'pending'".exec()?
+}
+
+/// Whether the order made at the provider belongs to nothing: its payment has ended or has
+/// another order, or the order it pays is cancelled.
+fn is_orphan(store: str, payment_id: str, ref: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment p join orders o on o.store_id = p.store_id and o.id = p.order_id
+        where p.store_id = $store and p.id = $payment_id
+            and (p.status in ('failed', 'cancelled') or coalesce(p.provider_ref, $ref) <> $ref or o.status = 'cancelled'))".scalar<bool>()?
+}
+
+/// Whether this statement runs inside a transaction somebody opened.
+fn in_a_transaction() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select now() <> statement_timestamp()".scalar<bool>()?
+}
+
+fn status_of(text: str) -> cart.types.PaymentStatus {
+    match text {
+        "created" => .Created,
+        "requires_action" => .RequiresAction,
+        "authorised" => .Authorised,
+        "paid" => .Paid,
+        "failed" => .Failed,
+        _ => .Cancelled,
+    }
+}
+
+fn status_text(status: cart.types.PaymentStatus) -> str {
+    match status {
+        .Created => "created",
+        .RequiresAction => "requires_action",
+        .Authorised => "authorised",
+        .Paid => "paid",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+    }
+}
+
+fn refund_status_of(text: str) -> RefundStatus {
+    match text {
+        "pending" => .Pending,
+        "done" => .Done,
+        _ => .Failed,
+    }
+}
+
+/// Writes the end of a payment that took no money, for `Declined` and `Closed`; other decisions
+/// are the ledger's flows and write nothing here. In the caller's transaction, under its locks.
+/// A `paid` payment is never touched.
+pub fn record_end(store: str, payment_id: str, decision: Decision) needs { sql.Db } fails { sql.Error } {
+    let (status, code): (str, str) = match decision {
+        .Declined { error } => ("failed", error_code(error)),
+        .Closed => ("cancelled", ""),
+        _ => return,
+    }
+    let _ = sql"update payment set status = $status, error_code = nullif($code, ''), action = null, leased_until = null
+        where store_id = $store and id = $payment_id and status in ('created', 'requires_action', 'authorised')".exec()?
+}
+
+@derive(sql.Row)
+priv struct NowRow {
+    status: str,
+    amount: i64,
+    captured_amount: i64,
+    captured_currency: Option<str>,
+    age_s: i64,
+}
+
+/// The payment as `decide` wants it. Call it under the payment's lock (`after` holds it).
+pub fn read_now(store: str, payment_id: str) -> Option<PaymentNow> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select status, amount, captured_amount, captured_currency, floor(extract(epoch from now() - created_at))::bigint as age_s
+        from payment where store_id = $store and id = $payment_id".query_opt<NowRow>()?
+    let .Some(r) = row else { return .None }
+    .Some(PaymentNow { status: status_of(r.status), amount: r.amount, captured_amount: r.captured_amount, captured_currency: r.captured_currency.clone(), age_s: r.age_s })
+}
