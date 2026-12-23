@@ -236,7 +236,7 @@ priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
         for c in facts.collections { handles.push("`${c.handle}` (${c.product_count})") }
         line(mut out, "- Collections: ${comma(handles, 8u64)}")
     }
-    if facts.pages.len() > 0u64 { line(mut out, "- Pages (`pages.get`): ${comma(facts.pages, 12u64)}") }
+    if facts.pages.len() > 0u64 { line(mut out, "- Pages (`/v1/pages/{handle}`): ${comma(facts.pages, 12u64)}") }
     if facts.products.len() > 0u64 {
         let all: str = match facts.total {
             .Some(n) => "$n products",
@@ -324,7 +324,7 @@ priv fn basket(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "3. Every write answers with the whole cart: draw from that reply. `version` guards against another tab: on 409 `version`, read the cart and repeat the change.")
     line(mut out, "   Until there is an address, delivery and tax are estimates (`tax_estimated`): do not promise them. `shipping_options` is empty then; show `delivery_from` as \"Delivery from <amount.display>\" (an amount of 0, here or anywhere delivery is priced, reads \"Free\"), with `min_days` to `max_days` (days in transit) where they are not null. Before there is a basket, `GET /v1/store` says the same per market in `markets[].delivery` (`from`, `min_days`, `max_days`): leave the days out on a product that is made to order or sent in first.")
     line(mut out, "   `lines[].subtotal` is the line before `discount`, `total` after it.")
-    line(mut out, "4. Show `lines[].total.display`, `totals`, each line's `problems[]`, and `blockers[]` (`message`; `operation` is the call that clears it). `ready: true` means it can be checked out.")
+    line(mut out, "4. Show `lines[].total.display`, `totals`, each line's `problems[]`, and `blockers[]` (`message`; `operation` is the `operationId` in openapi.json that clears it). `ready: true` means it can be checked out.")
     line(mut out, "   Say `tax_words.lines` beside unit prices, line totals and `totals.subtotal`, `tax_words.total` beside `totals.total`. Show each `withheld_methods[].message`: why a way of paying is not offered (`operation`, when given, is the call that helps).")
     if has(served, "discounts.get") {
         line(mut out, "5. Codes: `PATCH /v1/carts/<id>` `{\"discount_codes\":[\"CODE\"]}` (replaces them, at most 5); `discounts[]` says `applied`, else `reason` with its sentence in `message`. A link with `?discount=CODE`: send `{\"link_code\":\"CODE\"}`, never an error.")
@@ -333,7 +333,7 @@ priv fn basket(mut out: str, facts: Facts, served: Vec<Served>) {
         line(mut out, "\nWhen a page opens and finds a kept basket (`GET /v1/carts/<id>`):")
         line(mut out, "- `status` `open`: show it.")
         line(mut out, "- `completed` with `placed`: go to that order, and keep its `order_token`.")
-        line(mut out, "- `completed` with `open_order`: say \"not paid yet\", with Pay and Back to basket (`carts.reopen`).\n")
+        line(mut out, "- `completed` with `open_order`: say \"not paid yet\", with Pay and Back to basket (`POST /v1/carts/<id>/reopen`).\n")
     }
 }
 
@@ -358,7 +358,7 @@ priv fn checkout(mut out: str, facts: Facts, served: Vec<Served>, hosted: bool) 
     line(mut out, "3. Test payments: add `\"test_outcome\":\"paid\"` (default), `\"redirect\"` (a local approve or decline page), `\"declined\"`, `\"timeout\"` or `\"widget\"` (waits for `POST /v1/test_payments/{payment id}?outcome=approve|decline|other_amount`).")
     line(mut out, "4. **Reply lost:** repeat the same request with the same `Idempotency-Key`: you get the same order. A `completed` cart read with its token says `placed {order_id, order_token}`; `open_order` means it still waits for payment.")
     line(mut out, "5. **An order with `status: \"cancelled\"`** (expired, or changed elsewhere) is no answer: keep the basket, drop the key, read the cart and ask again. Never empty the basket on it.")
-    line(mut out, "6. 409 `price_changed`: show the new totals and let the shopper press again. 409 `cart_not_ready`: show `fields`. 409 `cart_completed`: call `carts.reopen` to get the basket back.")
+    line(mut out, "6. 409 `price_changed`: show the new totals and let the shopper press again. 409 `cart_not_ready`: show `fields`. 409 `cart_completed`: `POST /v1/carts/<id>/reopen` gets the basket back.")
     line(mut out, "7. `POST /v1/carts/<id>/reopen` (no body, `Cart-Token`) ends the unpaid order. Check out again with a **new** `Idempotency-Key`: the old one answers the order just ended. Reply `{status, cart, order}`: `open` draw `cart` and go on; `pending` money is being checked, read again shortly; `paid` the money arrived: show `order`, empty your basket and start a new cart for more.")
 }
 
@@ -402,7 +402,9 @@ priv fn trade_list(mut out: str, served: Vec<Served>) {
     for (name, ids) in parts {
         let found: Vec<str> = []
         for id in ids.split(" ") {
-            if has(served, id) { found.push("`$id`") }
+            for op in served {
+                if op.id == id { found.push("`${op.method} ${op.path}`") }
+            }
         }
         if !found.is_empty() { line(mut out, "- **$name**: ${comma(found, 12u64)}") }
     }
