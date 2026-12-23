@@ -1,0 +1,172 @@
+/// Files and private answers: uploads by the holder of a cart or order, and the staff reads.
+/// Both are medical data: nothing of them goes into a log, an error, an event or a list.
+namespace files
+
+/// Uploads and private reads.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Files")
+pub service Api {
+    /// Uploads a file for a cart or an order; it is ready when the call returns.
+    /// The body is the file: JPEG, PNG, WebP, HEIC or PDF, up to 15 MB, typed by its content.
+    /// One address may have two uploads under way: send more photos two at a time, and on
+    /// `unavailable` wait and try again.
+    /// Refuses: not_found, sign_in_required, forbidden, conflict, invalid_input, payload_too_large, rate_limited, unavailable.
+    /// - `cart`: the cart's ID, with its `Cart-Token`; or send `order`.
+    /// - `order`: the order's ID, with its `Order-Token`.
+    /// - `purpose`: what the file is for, usually the configurator step's ID.
+    /// - `filename`: its name; path and odd characters are dropped.
+    @http.post(path: "/files", max_body: 15728640)
+    @http.query_params(cart: "cart", order: "order", purpose: "purpose", filename: "filename")
+    @http.raw_body(body)
+    fn files_create(cart: Option<str>, order: Option<str>, purpose: str, filename: str, body: [u8]) -> FileInfo fails { http.Answered }
+
+    /// Takes a wrong upload back: its content and name are emptied at once. On a cart while it is
+    /// open; on an order only while its question is still open.
+    /// Refuses: not_found, sign_in_required, forbidden, conflict, invalid_input.
+    /// - `id`: the file's ID.
+    /// - `cart`: the cart's ID, with its `Cart-Token`; or send `order`.
+    /// - `order`: the order's ID, with its `Order-Token`.
+    @http.delete(path: "/files/{id}")
+    @http.query_params(cart: "cart", order: "order")
+    fn files_delete(id: str, cart: Option<str>, order: Option<str>) -> FileInfo fails { http.Answered }
+
+    /// Downloads a file. Needs the `private` scope; the read is recorded first. Two at a time from
+    /// one address.
+    /// Refuses: not_found, unavailable.
+    /// - `id`: the file's ID.
+    @http.get(path: "/admin/files/{id}")
+    @http.request(req)
+    fn files_get(req: http.Request, id: str) -> http.Response fails { http.Answered }
+
+    /// Downloads one of the signed-in customer's own files, from their cart, order or quote.
+    /// Two at a time from one address.
+    /// Refuses: not_found, sign_in_required, unavailable.
+    /// - `id`: the file's ID.
+    @http.get(path: "/me/files/{id}")
+    fn me_file(id: str) -> http.Response fails { http.Answered }
+
+    /// An order's private answers and files. Needs the `private` scope; the read is recorded first.
+    /// Refuses: not_found.
+    /// - `id`: the order's ID or number.
+    @http.get(path: "/admin/orders/{id}/private_answers")
+    @http.request(req)
+    fn orders_private_answers(req: http.Request, id: str) -> OrderPrivateData fails { http.Answered }
+}
+
+/// A file, without its content.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct FileInfo {
+    /// Give it as the answer of a file step.
+    @kit.Shape(example: "file_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub id: str,
+    /// As sent at upload.
+    @kit.Shape(example: "rx_photo")
+    pub purpose: str,
+    /// The safe name, with the extension of the content.
+    @kit.Shape(example: "prescription.pdf")
+    pub filename: str,
+    /// Found from the content.
+    @kit.Shape(example: "application/pdf")
+    pub content_type: str,
+    /// Bytes.
+    @kit.Shape(example: "48213")
+    pub size: i64,
+    /// Whether the content has been purged.
+    @kit.Shape(example: "false")
+    pub purged: bool,
+    /// When it was uploaded.
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub created_at: str,
+}
+
+/// One private answer of one order line.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct PrivateAnswer {
+    /// The order line.
+    @kit.Shape(example: "line_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub line_id: str,
+    /// The step or field answered.
+    @kit.Shape(example: "rx")
+    pub field: str,
+    /// The answer; `null` once purged.
+    @kit.Shape(example: "{\"right_sphere\":-125}")
+    pub value: kit.Json,
+    /// Whether the answer has been purged.
+    @kit.Shape(example: "false")
+    pub purged: bool,
+}
+
+/// What `orders.private_answers` shows.
+@derive(std.Json, kit.Shape)
+pub struct OrderPrivateData {
+    /// The order.
+    @kit.Shape(example: "ord_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub order_id: str,
+    /// By line and field.
+    pub answers: Vec<PrivateAnswer>,
+    /// The order's files; download each with `files.get`.
+    pub files: Vec<FileInfo>,
+}
+
+/// The line a private answer belongs to.
+pub enum Line {
+    Cart(str),
+    Order(str),
+}
+
+/// What files belong to.
+pub enum Parent {
+    Cart(str),
+    Order(str),
+}
+
+/// One private answer to keep.
+pub struct Answer {
+    pub field: str,
+    pub value: kit.Json,
+}
+
+/// Every file and private answer of one person.
+@derive(std.Json, kit.Shape)
+pub struct CustomerData {
+    /// Without their content.
+    pub files: Vec<ExportedFile>,
+    /// Of cart and order lines.
+    pub answers: Vec<PrivateAnswer>,
+}
+
+/// A file of a person's export.
+@derive(std.Json, kit.Shape)
+pub struct ExportedFile {
+    pub id: str,
+    pub purpose: str,
+    pub filename: str,
+    pub content_type: str,
+    pub size: i64,
+    pub purged: bool,
+    pub created_at: str,
+    /// Where to download it: `me.file`, or `files.get` in a staff export; `null` once purged.
+    pub url: Option<str>,
+}
+
+/// A finished order whose private data stayed after the person was erased.
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct KeptOrder {
+    /// The order.
+    @kit.Shape(example: "ord_01j9z3k4m5n6p7q8r9s0t1v2w3")
+    pub order: str,
+    /// When the purge takes it.
+    @kit.Shape(example: "2028-12-22T10:00:00Z", format: "date-time")
+    pub until: str,
+    /// An answer on it stayed whole, free text and all, because its configurator version or step
+    /// could not be read: a person should look.
+    pub unread: bool,
+}
+
+/// What one purge batch did.
+pub struct Purged {
+    /// Rows looked at: 0 means nothing was waiting.
+    pub checked: u64 = 0u64,
+    pub files: u64 = 0u64,
+    pub answers: u64 = 0u64,
+}

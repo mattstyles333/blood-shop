@@ -1,0 +1,243 @@
+/// The basket: its page, and the drawer a shop opens over its own pages.
+namespace cart.view
+
+/// What the browser is doing with a change.
+pub enum Sync {
+    Settled
+    Saving
+    /// The server's total differs from the one shown first.
+    Corrected(str)
+    Offline
+}
+
+/// The basket as it stands.
+pub struct BasketView {
+    pub cart: cart.types.Cart,
+    pub sync: Sync = Sync.Settled,
+    /// Checkout is closed for now.
+    pub closed: bool = false,
+    /// A code that was typed and refused, and why.
+    pub typed: str = "",
+    pub code_error: Option<str> = .None,
+}
+
+/// The sums of a cart.
+pub fn cart_sums(c: cart.types.Cart) -> Sums {
+    let credit: Option<cart.types.Money> = .None
+    if c.credit is .Some(k) {
+        if k.applied is .Some(m) {
+            if m.amount > 0i64 { credit = .Some(m.clone()) }
+        }
+    }
+    let why: Unpriced = if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    Sums {
+        totals: c.totals.clone(),
+        discounts: c.discounts.clone(),
+        tax_included: c.tax_included,
+        tax_estimated: c.tax_estimated,
+        duties_unpaid: c.duties_unpaid,
+        partial: c.total_is_partial,
+        delivery_from: c.delivery_from.clone(),
+        credit: credit,
+        locale: c.locale.clone(),
+        why: why,
+    }
+}
+
+/// How many units the cart holds.
+pub fn units(c: cart.types.Cart) -> i64 {
+    let n: i64 = 0i64
+    for l in c.lines { n += l.quantity }
+    n
+}
+
+/// The wallets this cart can be paid with straight away.
+pub fn express_slot(c: cart.types.Cart) -> Slot {
+    let codes: Vec<cart.types.PaymentCode> = []
+    for m in c.payment_methods {
+        if m.express { codes.push(m.code) }
+    }
+    if codes.is_empty() || c.prices_hidden { return Slot.Absent }
+    if !c.blockers.is_empty() { return Slot.Blocked }
+    Slot.Ready(codes)
+}
+
+/// The line that says why checkout waits, each linking to its line.
+priv fn blocked(lang: cart.words.Lang, c: cart.types.Cart) -> cart.html.Html {
+    if c.blockers.is_empty() { return cart.html.none() }
+    let items: Vec<cart.html.Html> = []
+    for b in c.blockers {
+        let inside: cart.html.Html = match b.line_id {
+            .Some(id) => cart.html.el("a", [cart.html.attr("href", "#line-$id")], [cart.html.text(b.message)]),
+            .None => cart.html.text(b.message),
+        }
+        items.push(cart.html.el("li", [], [inside]))
+    }
+    cart.html.el("div", [cart.html.attr("class", "box bad"), cart.html.attr("role", "alert"), cart.html.attr("tabindex", "-1"), cart.html.flag("data-errors")], [
+        cart.html.el("h2", [], [cart.html.text(cart.words.word(lang, .BlockedH))]),
+        cart.html.el("ul", [], items),
+    ])
+}
+
+/// The automatic discount still out of reach: free delivery and how far away it is.
+priv fn free_delivery(lang: cart.words.Lang, c: cart.types.Cart) -> cart.html.Html {
+    for d in c.discounts {
+        if d.source == cart.types.DiscountSource.Automatic && !d.applied {
+            if d.min_subtotal is .Some(need) {
+                if d.missing is .Some(more) {
+                    return notice(.Neutral, .None, [
+                        para(cart.words.filled(lang, .FreeAway, [("x", more.display.clone())])),
+                        cart.html.el("progress", [cart.html.attr("max", "${need.amount}"), cart.html.attr("value", "${need.amount - more.amount}"), cart.html.attr("aria-label", cart.words.word(lang, .FreeProgress))], []),
+                    ])
+                }
+            }
+        }
+    }
+    cart.html.none()
+}
+
+priv fn sync_note(lang: cart.words.Lang, s: Sync) -> cart.html.Html {
+    match s {
+        .Settled => cart.html.none(),
+        .Saving => cart.html.el("p", [cart.html.attr("class", "sync")], [cart.html.text(cart.words.word(lang, .SyncSaving))]),
+        .Corrected(total) => notice(.Warn, .None, [para(cart.words.filled(lang, .SyncFixed, [("x", total.clone()), ("why", cart.words.word(lang, .SyncWhy))]))]),
+        .Offline => notice(.Warn, .Some(cart.words.word(lang, .SyncOfflineH)), [para(cart.words.word(lang, .SyncOffline))]),
+    }
+}
+
+fn lines(lang: cart.words.Lang, site: Site, c: cart.types.Cart, editable: bool) -> cart.html.Html {
+    let why: Unpriced = if c.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let out: Vec<cart.html.Html> = []
+    for l in c.lines {
+        let edit: Option<Post> = if editable { Option<Post>.Some(site.post(site.cart_url, "carts.update_line")) } else { .None }
+        out.push(line(lang, LineView { line: l.clone(), edit: edit, why: why }))
+    }
+    cart.html.el("ul", [cart.html.attr("class", "lines")], out)
+}
+
+priv fn code_box(lang: cart.words.Lang, site: Site, v: BasketView, id: str) -> cart.html.Html {
+    let titles: Vec<(str, str)> = []
+    for l in v.cart.lines { titles.push((l.id.clone(), l.title.clone())) }
+    let typed: str = v.typed.clone()
+    let error: Option<str> = v.code_error.clone()
+    codes(lang, CodesView { post: site.post(site.cart_url, "carts.update"), discounts: v.cart.discounts.clone(), titles: titles, typed: typed, error: error, id: id.clone() })
+}
+
+fn credit_of(lang: cart.words.Lang, site: Site, c: cart.types.Cart) -> cart.html.Html {
+    let .Some(k) = c.credit else { return cart.html.none() }
+    credit(lang, CreditView { post: site.post(site.cart_url, "carts.update"), credit: k.clone(), use_credit: c.use_credit, total: c.totals.total.clone(), locale: c.locale.clone() })
+}
+
+/// Sign in to see what a gated shop charges.
+fn gate(lang: cart.words.Lang, site: Site) -> cart.html.Html {
+    form(site.post(site.checkout_url, "auth.request_code"), "gate", [
+        cart.html.el("h2", [], [cart.html.text(cart.words.word(lang, .GateH))]),
+        para(cart.words.word(lang, .GateMsg)),
+        field(lang, Field { id: "gate-email", name: "email", label: cart.words.word(lang, .Email), control: .Input { kind: "email", inputmode: .Some("email") }, autocomplete: "email" }),
+        button(Button { label: cart.words.word(lang, .SigninSend) }),
+    ])
+}
+
+/// The one button that moves on: to the payment of a waiting order, or into the checkout.
+priv fn onward(lang: cart.words.Lang, site: Site, c: cart.types.Cart, class: str) -> cart.html.Html {
+    let label: str = if c.open_order is .Some(_) { cart.words.word(lang, .ContinuePay) } else { cart.words.word(lang, .Checkout) }
+    form(site.post(site.checkout_url, "carts.get"), class, [button(Button { label: label })])
+}
+
+/// What an unpaid order leaves: its items, the way on, and the way back.
+priv fn unpaid(lang: cart.words.Lang, site: Site, open: cart.types.OpenOrder, c: cart.types.Cart) -> Vec<cart.html.Html> {
+    let said: cart.words.Key = if open.express { .UnpaidExpress } else { .Unpaid }
+    let out: Vec<cart.html.Html> = [
+        notice(.Warn, .None, [para(cart.words.word(lang, said))]),
+        lines(lang, site, c, false),
+        recap(lang, cart_sums(c)),
+    ]
+    if !open.express { out.push(onward(lang, site, c, "")) }
+    out.push(form(site.post(site.cart_url, "carts.reopen"), "", [button(Button { label: cart.words.word(lang, .ItemsChange), look: .Quiet })]))
+    out
+}
+
+priv fn summary(lang: cart.words.Lang, site: Site, c: cart.types.Cart, go: bool) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = [
+        cart.html.el("h2", [cart.html.attr("id", "sum-h")], [cart.html.text(cart.words.word(lang, .Summary))]),
+        totals(lang, cart_sums(c)),
+    ]
+    if go { out.push(onward(lang, site, c, "")) }
+    cart.html.el("aside", [cart.html.attr("id", "summary"), cart.html.attr("aria-labelledby", "sum-h")], out)
+}
+
+/// The basket page.
+pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
+    let c: cart.types.Cart = v.cart.clone()
+    let title: str = cart.words.word(lang, .CartH)
+    if c.lines.is_empty() {
+        return page(lang, site, PageView { title: title, body: [
+            para(cart.words.word(lang, .EmptyMsg)),
+            cart.html.el("p", [], [cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.shop_url)], [cart.html.text(cart.words.word(lang, .EmptyGo))])]),
+        ] })
+    }
+    if c.open_order is .Some(open) {
+        let body: Vec<cart.html.Html> = unpaid(lang, site, open.clone(), c)
+        return page(lang, site, PageView { title: title, body: body, aside: .Some(summary(lang, site, c, false)) })
+    }
+    let body: Vec<cart.html.Html> = []
+    if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
+    if c.prices_hidden { body.push(gate(lang, site)) }
+    body.push(sync_note(lang, v.sync.clone()))
+    body.push(blocked(lang, c))
+    if !v.closed { body.push(express(lang, site.post(site.checkout_url, "carts.checkout"), express_slot(c))) }
+    body.push(lines(lang, site, c, !v.closed))
+    let go: bool = !v.closed && !c.prices_hidden && c.blockers.is_empty()
+    if !v.closed && !c.prices_hidden {
+        body.push(free_delivery(lang, c))
+        body.push(code_box(lang, site, v, "code"))
+        body.push(credit_of(lang, site, c))
+    }
+    if c.total_is_partial && !c.prices_hidden { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .PartialMsg))])) }
+    if go {
+        body.push(recap(lang, cart_sums(c)))
+        body.push(onward(lang, site, c, "only-sm"))
+    }
+    let beside: Option<cart.html.Html> = if v.closed || c.prices_hidden { .None } else { Option<cart.html.Html>.Some(summary(lang, site, c, go)) }
+    page(lang, site, PageView { title: title, body: body, aside: beside, err: !c.blockers.is_empty() })
+}
+
+/// The drawer and the button that opens it, for a shop's own page. It is a `popover`, never a
+/// modal dialog, so a bank's window can open over it; the wallets sit outside the scrolling part.
+pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView, id: str) -> cart.html.Html {
+    let c: cart.types.Cart = v.cart.clone()
+    let n: i64 = units(c)
+    let open = cart.html.el("button", [cart.html.attr("class", "quiet"), cart.html.attr("popovertarget", id), cart.html.flag("data-basket")], [
+        cart.html.text(cart.words.filled(lang, cart.words.plural(lang, n, .BasketNOne, .BasketN), [("n", "$n")])),
+    ])
+    let head = cart.html.el("div", [cart.html.attr("class", "d-head")], [
+        cart.html.el("h2", [cart.html.attr("id", "$id-h"), cart.html.attr("tabindex", "-1")], [cart.html.text(cart.words.word(lang, .CartH))]),
+        cart.html.el("button", [cart.html.attr("class", "text"), cart.html.attr("popovertarget", id), cart.html.attr("popovertargetaction", "hide")], [cart.html.text(cart.words.word(lang, .Close))]),
+    ])
+    let parts: Vec<cart.html.Html> = [head]
+    let body: Vec<cart.html.Html> = []
+    let foot: Vec<cart.html.Html> = []
+    if c.lines.is_empty() {
+        body.push(para(cart.words.word(lang, .EmptyMsg)))
+    } else if c.open_order is .Some(open_order) {
+        for part in unpaid(lang, site, open_order.clone(), c) { body.push(part.clone()) }
+    } else {
+        if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
+        if !v.closed { parts.push(cart.html.el("div", [cart.html.attr("class", "d-pay")], [express(lang, site.post(site.checkout_url, "carts.checkout"), express_slot(c))])) }
+        body.push(sync_note(lang, v.sync.clone()))
+        body.push(blocked(lang, c))
+        body.push(lines(lang, site, c, !v.closed))
+        if !v.closed && !c.prices_hidden {
+            body.push(free_delivery(lang, c))
+            body.push(code_box(lang, site, v, "$id-code"))
+            body.push(totals(lang, cart_sums(c)))
+            foot.push(recap(lang, cart_sums(c)))
+            if c.blockers.is_empty() {
+                foot.push(cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.checkout_url)], [cart.html.text(cart.words.word(lang, .Checkout))]))
+            }
+        }
+    }
+    parts.push(cart.html.el("div", [cart.html.attr("class", "d-body")], body))
+    if !foot.is_empty() { parts.push(cart.html.el("div", [cart.html.attr("class", "d-foot")], foot)) }
+    cart.html.join([open, cart.html.el("div", [cart.html.attr("id", id), cart.html.flag("popover"), cart.html.attr("class", "drawer"), cart.html.attr("role", "dialog"), cart.html.attr("aria-labelledby", "$id-h")], parts)])
+}

@@ -1,0 +1,77 @@
+namespace engine
+
+priv fn week(closed: Vec<str>) -> Dispatch {
+    Dispatch { cutoff: "15:00", days: [1, 2, 3, 4, 5], delivery_days: [1, 2, 3, 4, 5], closed: closed.clone() }
+}
+
+priv fn dates(today: str, time: str, closed: Vec<str>, lead: Option<LeadDays>, min_days: i64, max_days: i64) -> str {
+    match arrives(week(closed), today, time, lead, .Some(min_days), .Some(max_days)) {
+        .Some(a) => "${a.from} ${a.to}",
+        .None => "null",
+    }
+}
+
+priv fn ready() -> Option<LeadDays> {
+    .Some(LeadDays { min: 0, max: 0 })
+}
+
+// 2027-01-04 is a Monday.
+
+test "before the cut-off a parcel leaves today, from the cut-off on it leaves tomorrow" {
+    assert dates("2027-01-04", "14:59", [], ready(), 1, 2) == "2027-01-05 2027-01-06"
+    assert dates("2027-01-04", "15:00", [], ready(), 1, 2) == "2027-01-06 2027-01-07"
+}
+
+test "a weekend is neither sent nor delivered on" {
+    assert dates("2027-01-08", "16:00", [], ready(), 1, 2) == "2027-01-12 2027-01-13"
+    assert dates("2027-01-09", "09:00", [], ready(), 1, 1) == "2027-01-12 2027-01-12"
+    assert dates("2027-01-08", "09:00", [], ready(), 1, 2) == "2027-01-11 2027-01-12"
+}
+
+test "a closed day at either end is passed over" {
+    assert dates("2027-01-04", "09:00", ["2027-01-04"], ready(), 1, 1) == "2027-01-06 2027-01-06"
+    assert dates("2027-01-04", "09:00", ["2027-01-05"], ready(), 1, 1) == "2027-01-06 2027-01-06"
+}
+
+test "lead time counts calendar days, then the next dispatch day, and may start today after the cut-off" {
+    let lead = Option.Some(LeadDays { min: 5, max: 7 })
+    assert dates("2027-01-04", "18:00", [], lead, 1, 2) == "2027-01-12 2027-01-13"
+}
+
+test "an unknown start or an unknown delivery time promises nothing" {
+    assert dates("2027-01-04", "09:00", [], .None, 1, 2) == "null"
+    assert arrives(week([]), "2027-01-04", "09:00", ready(), .None, .Some(2)).is_none()
+}
+
+test "the night the clocks change moves no date" {
+    // Europe/London goes forward on 2027-03-28 and back on 2027-10-31.
+    assert dates("2027-03-27", "23:59", [], ready(), 1, 1) == "2027-03-30 2027-03-30"
+    assert dates("2027-03-28", "02:00", [], ready(), 1, 1) == "2027-03-30 2027-03-30"
+    assert dates("2027-10-31", "01:30", [], ready(), 0, 1) == "2027-11-01 2027-11-02"
+}
+
+test "years and leap days carry" {
+    assert dates("2027-12-31", "09:00", [], ready(), 1, 1) == "2028-01-03 2028-01-03"
+    assert dates("2028-02-28", "09:00", [], ready(), 1, 2) == "2028-02-29 2028-03-01"
+}
+
+test "no day to send on within a year is null" {
+    let never = Dispatch { cutoff: "15:00", days: [1], delivery_days: [1], closed: [] }
+    let closed: Vec<str> = []
+    let dates_closed = arrives(never, "2027-01-04", "09:00", .Some(LeadDays { min: 0, max: 0 }), .Some(60), .Some(60))
+    assert dates_closed.is_some()
+    assert arrives(week(closed), "2027-02-30", "09:00", ready(), .Some(1), .Some(1)).is_none()
+}
+
+test "dispatch settings name every field they cannot use" {
+    assert dispatch_faults(week(["2027-12-25"])).is_empty()
+    let bad = Dispatch { cutoff: "25:00", days: [], delivery_days: [8], closed: ["2027-02-29"] }
+    assert dispatch_faults(bad).len() == 4u64
+}
+
+test "with no days of travel the date is the next delivery day" {
+    let saturdays = Dispatch { cutoff: "15:00", days: [6], delivery_days: [1], closed: [] }
+    let got = arrives(saturdays, "2027-01-04", "09:00", Option.Some(LeadDays { min: 0, max: 0 }), Option.Some(0), Option.Some(0))
+    let dates: str = match got { .Some(a) => "${a.from} ${a.to}", .None => "null" }
+    assert dates == "2027-01-11 2027-01-11"
+}

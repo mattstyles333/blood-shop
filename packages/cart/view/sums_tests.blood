@@ -1,0 +1,86 @@
+/// The sums on every page of `shop parts` add up.
+namespace cart.view
+
+/// The amount written in a row, in pence. Words ("Free", "from £3.95", "Sign in") count as none.
+priv fn pence(s: str) -> i64 {
+    let bytes: [u8] = s
+    let n: i64 = 0i64
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { return 0i64 }
+        if c >= '0' && c <= '9' { n = n * 10i64 + (c - '0').to_i64() }
+    }
+    n
+}
+
+/// The first totals block that does not add up, and how many blocks were read.
+priv fn added_up(html: str) -> (u64, str) {
+    let blocks = std.text.split(html.clone(), "<dl class=\"tot\">")
+    let read: u64 = 0u64
+    for b in 1u64..blocks.len() {
+        let inside = std.text.split(blocks[b].clone(), "</dl>")
+        let block: str = inside[0u64].clone()
+        let rows = std.text.split(block.clone(), "<div")
+        let running: i64 = 0i64
+        for r in 1u64..rows.len() {
+            let row: str = rows[r].clone()
+            let after = std.text.split(row.clone(), "<dd data-amount=\"")
+            let parts = std.text.split(after[1u64].clone(), "\">")
+            let hook: str = parts[0u64].clone()
+            let value = std.text.split(parts[1u64].clone(), "</dd>")
+            let amount: i64 = pence(value[0u64].clone())
+            if row.contains("class=\"sum\"") {
+                if amount == 0i64 { continue }
+                if amount != running { return (read, block) }
+                read += 1u64
+            } else if row.contains("class=\"off\"") {
+                running -= amount
+            } else if hook == "total" {
+                if amount != running { return (read, block) }
+            } else {
+                running += amount
+            }
+        }
+    }
+    (read, "")
+}
+
+priv fn every_page() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let langs: Vec<cart.words.Lang> = [.En, .Fr, .De]
+    for lang in langs {
+        for p in basket_pages(lang) { out.push(p.clone()) }
+        for p in checkout_pages(lang) { out.push(p.clone()) }
+        out.push(("gallery", gallery(lang, [])))
+    }
+    out
+}
+
+test "every totals block adds up to its sum" {
+    let read: u64 = 0u64
+    for (name, html) in every_page() {
+        let (n, wrong) = added_up(html.clone())
+        if !wrong.is_empty() { assert "$name: $wrong" == "" }
+        assert wrong.is_empty()
+        read += n
+    }
+    assert read > 80u64
+}
+
+test "a discount the list does not explain is one row, and a listed saving is not taken twice" {
+    let t = cart.types.Totals { subtotal: .Some(gbp(.En, 10000)), shipping: .Some(gbp(.En, 0)), total: .Some(gbp(.En, 9000)) }
+    let named = cart.types.Discount { title: "Ten", source: .Typed, applied: true, amount: .Some(gbp(.En, 600)) }
+    let short: str = totals(.En, Sums { totals: t.clone(), discounts: [named.clone()] }).markup
+    assert short.contains("−£6.00") && short.contains(">Discount</dt>") && short.contains("−£4.00")
+    let over = cart.types.Discount { title: "Delivery", source: .Automatic, applied: true, amount: .Some(gbp(.En, 1395)) }
+    let h: str = totals(.En, Sums { totals: t, discounts: [over] }).markup
+    assert h.contains("−£10.00") && !h.contains("13.95")
+}
+
+test "an order with nothing to pay never says so" {
+    for (name, html) in checkout_pages(.En) {
+        if name == "order-paid-credit" || name == "order" || name == "order-account-credit" || name == "order-cancelled" || name == "order-part-refunded" || name == "order-checking" || name == "order-completed" {
+            assert !html.contains("Total to pay") && !html.contains("To pay now")
+        }
+    }
+}
