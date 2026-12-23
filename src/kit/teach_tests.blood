@@ -20,7 +20,7 @@ priv struct TaughtFrame {
 
 priv fn lesson(body: str) -> Lesson {
     let node = shape_of<TaughtFrame>()
-    let check = BodyCheck { target: node.target.clone(), defs: node.defs.clone(), root: node.json.clone(), see: "/openapi.json" }
+    let check = BodyCheck { target: node.target.clone(), defs: node.defs.clone(), root: node.json.clone(), see: "/openapi.json", at: "" }
     let value: std.json.Value = try { std.json.decode<std.json.Value>(body)? } catch { _ => std.json.Value.Null }
     body_lesson(value, check, check.see)
 }
@@ -44,7 +44,7 @@ test "every fault is told at once, with what is taken, and no value is repeated"
 
 test "a wrong kind of value says what is expected" {
     let text = said(lesson("{\"title\":\"a\",\"prices\":{}}"))
-    assert text == "prices|invalid|Expected a list.\n"
+    assert text.starts_with("prices|invalid|Expected a list.")
     assert said(lesson("[1]")) == "body|invalid|Expected an object.\n"
     assert said(lesson("{\"title\":\"a\"}")) == ""
 }
@@ -101,9 +101,24 @@ test "a write to a list names what writes one" {
     assert wrong_path("POST", "/v1/admin/collections", served).contains("To write one: `PUT /v1/admin/collections/{handle}`")
 }
 
+test "the router's words lose the names of types" {
+    assert in_api_words("invalid header 'x': expected u64") == "invalid header 'x': expected a whole number"
+    assert in_api_words("invalid header 'x': expected PaymentKind") == "invalid header 'x'"
+    assert in_api_words("missing required header 'x'") == "missing required header 'x'"
+}
+
+test "a name given twice is told" {
+    assert said(lesson("{\"title\":\"a\",\"title\":\"b\"}")) == "title|duplicate|Given twice.\n"
+}
+
 test "a query parameter nothing takes is refused, and a tracker's is let by" {
     let names: Vec<QueryName> = [QueryName { name: "limit", schema: "{\"type\":\"integer\",\"minimum\":0}", required: false }]
     assert refused_query("limit=1&utm_source=x&locale=fr", names, "/openapi.json") is .None
     assert refused_query("limt=1", names, "/openapi.json") is .Some(_)
     assert said(query_lesson("limit=abc", names)) == "limit|invalid|Expected a whole number.\n"
+}
+
+test "a missing or wrong list of objects shows a whole one" {
+    let text = said(lesson("{\"title\":\"a\",\"prices\":{}}"))
+    assert text == "prices|invalid|Expected a list. As in `[{\"amount\":1200}]` (money in minor units).\n"
 }
