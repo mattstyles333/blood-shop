@@ -68,14 +68,14 @@ pub fn read_charge(mut f: Faults, v: std.json.Value, path: str) -> engine.Charge
 }
 
 /// The `lead_days` member.
-pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.LeadDays> {
+pub fn read_lead(mut f: Faults, v: std.json.Value, path: str) -> Option<engine.LeadRange> {
     let .Some(found) = member(v, "lead_days") else { return .None }
     let here: str = "$path.lead_days"
     if !check_object(mut f, found, here, ["min", "max"]) { return .None }
     let min: u64 = count_at(mut f, found, here, "min", 0, 3650)
     let max: u64 = count_at(mut f, found, here, "max", min, 3650)
     if max < min { f.add(here, "invalid_value", "max is less than min.") }
-    .Some(engine.LeadDays.new(min.to_u32(), max.to_u32()))
+    .Some(engine.LeadRange.new(min.to_u32(), max.to_u32()))
 }
 
 priv fn read_choice(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Choice {
@@ -183,6 +183,7 @@ priv fn read_field(mut f: Faults, v: std.json.Value, path: str) -> Field {
         max_length: count_at(mut f, v, path, "max_length", 200, MAX_TEXT),
         side: side,
         blank_zero: blank == "zero",
+        when: .None,
     }
 }
 
@@ -232,6 +233,26 @@ priv fn add_fields(mut f: Faults, v: std.json.Value, path: str, mut step: Step) 
     }
 }
 
+/// The preset's `add` or `prism`: whether the fields are there, and when they are asked.
+priv fn read_part(
+    mut f: Faults, v: std.json.Value, path: str, key: str, optical: bool, steps: Vec<Step>,
+) -> (bool, Option<Cond>) {
+    let .Some(found) = member(v, key) else { return (true, .None) }
+    if !optical { f.add("$path.$key", "invalid_value", "Only on an optical_rx form.") }
+    if found.as_bool() is .Some(yes) { return (yes, .None) }
+    (true, read_cond(mut f, v, path, key, steps))
+}
+
+/// Puts `when` on the fields of each eye whose id ends in one of `parts`.
+priv fn ask_when(mut step: Step, when: Option<Cond>, parts: [str]) {
+    let .Some(cond) = when else { return }
+    for side in ["right", "left"] {
+        for part in parts {
+            if find_field(step.fields, "${side}_$part") is .Some(at) { step.fields[at].when = .Some(cond.clone()) }
+        }
+    }
+}
+
 /// Adds the rules in the array member `rules` of `v` to the last step of `steps`.
 priv fn add_rules(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Step>) {
     let at: u64 = steps.len() - 1
@@ -258,7 +279,7 @@ priv fn kind_keys(kind: StepKind) -> Vec<str> {
         .Choice => ["options"],
         .MultiChoice => ["options", "min", "max"],
         .Text => ["max_length", "price", "status", "charge"],
-        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "price", "status", "charge", "may_defer", "private"],
+        .Form => ["fields", "rules", "preset", "sph_cyl", "pd", "add", "prism", "pd_blank", "second_prism", "price", "status", "charge", "may_defer", "private", "read_from"],
         .File => ["accept", "price", "status", "charge", "may_defer", "private"],
     }
 }
@@ -271,7 +292,7 @@ priv fn keep_broken(mut f: Faults, id: str, mut steps: Vec<Step>) {
         id: id.clone(), label: "", help: "", kind: .Text, required: false, when: .None,
         private: false, may_defer: false, price: .None, status: .None, charge: .Line, lead_days: .None,
         options: [], ids: Map.new(), min: 0, max: 0, max_length: 0, fields: [], rules: [], accept: [],
-        optical: false, sph_cyl: .None, pd_needed: .None,
+        optical: false, sph_cyl: .None, pd_needed: .None, confirm_pd: false, second_prism: false, has_add: false, has_prism: false, read_from: "",
     })
 }
 
@@ -338,6 +359,18 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         f.add("$path.pd", "invalid_value", "required, optional or none, on an optical_rx form.")
     }
 
+    let pd_blank: str = text_at(mut f, v, path, "pd_blank", 20)
+    if member(v, "pd_blank").is_some() && (pd_blank != "confirm" || !optical || pd != .Optional) {
+        f.add("$path.pd_blank", "invalid_value", "Only confirm, on an optical_rx form whose pd is optional.")
+    }
+    let (add, add_when) = read_part(mut f, v, path, "add", optical, steps)
+    let (prism, prism_when) = read_part(mut f, v, path, "prism", optical, steps)
+
+    let second: bool = bool_at(mut f, v, path, "second_prism")
+    if member(v, "second_prism").is_some() && (!optical || !prism) {
+        f.add("$path.second_prism", "invalid_value", "Only on an optical_rx form with prisms.")
+    }
+
     let step: Step = Step {
         id: id.clone(),
         label: required_text(mut f, v, path, "label"),
@@ -362,20 +395,27 @@ pub fn read_step(mut f: Faults, v: std.json.Value, path: str, mut steps: Vec<Ste
         optical: optical,
         sph_cyl: read_range(mut f, v, path, "sph_cyl"),
         pd_needed: .None,
+        confirm_pd: pd_blank == "confirm",
+        second_prism: second,
+        has_add: optical && add,
+        has_prism: optical && prism,
+        read_from: text_at(mut f, v, path, "read_from", 200),
     }
     if step.sph_cyl.is_some() && !optical {
         f.add("$path.sph_cyl", "invalid_value", "Only an optical_rx form has a combined range.")
     }
     if kind == .Form {
         if optical {
-            add_fields(mut f, wrapped("fields", optical_fields(pd != .None)), path, mut step)
+            add_fields(mut f, wrapped("fields", optical_fields(pd != .None, add, prism, second)), path, mut step)
+            ask_when(mut step, add_when, ["add"])
+            ask_when(mut step, prism_when, ["prism", "base", "prism_2", "base_2"])
         }
         add_fields(mut f, v, path, mut step)
         if step.fields.is_empty() { f.add("$path.fields", "required", "A form needs fields.") }
     }
     steps.push(step)
     if optical && kind == .Form && valid_id(id, false) {
-        add_rules(mut f, wrapped("rules", optical_rules(id, pd)), path, mut steps)
+        add_rules(mut f, wrapped("rules", optical_rules(id, pd, prism, second)), path, mut steps)
         if pd == .Optional {
             let rule: std.json.Value = wrapped("rule", pd_needed_rule(id))
             let at: u64 = steps.len() - 1

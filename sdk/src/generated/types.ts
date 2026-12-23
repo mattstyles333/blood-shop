@@ -3332,6 +3332,422 @@ export interface WebhookWithSecret {
   secret: string;
 }
 
+/** Which step says how many sides the job has; without it a job has two. */
+export interface ResolvedSides {
+  /** The choice step. */
+  step: string;
+  /** Its options that include the left side. */
+  left: string[];
+  /** Its options that include the right side. */
+  right: string[];
+}
+
+/** What a step asks for. */
+export type StepKind = "choice" | "multi_choice" | "text" | "form" | "file";
+
+/** Whether a price can be shown. */
+export type PriceState = "priced" | "on_request" | "sign_in" | "unpriced" | "needs_confirmation";
+
+/** How often a configured price is charged. */
+export type Charge = "line" | "unit" | "side";
+
+/** The price of one option, step, fee or table row. */
+export interface ResolvedPrice {
+  /** Whether `amount` can be shown. */
+  status: PriceState;
+  /** One charge in minor units; `null` unless `status` is `priced`. */
+  amount: {
+  amount: number;
+  currency: string;
+} | null;
+  /** How often it is charged: once per line, per unit, or per side of each unit. */
+  charge: Charge;
+}
+
+/** A price an option has under a condition. */
+export interface ResolvedPriceWhen {
+  /** Condition for this price. */
+  when: JsonValue;
+  /** The price; `null` when free. */
+  price: ResolvedPrice | null;
+}
+
+/** How long something takes to be ready, as a range. */
+export interface LeadRange {
+  /** Fewest days. */
+  min: number;
+  /** Most days, never less than `min`. */
+  max: number;
+}
+
+/** One option of a choice step. */
+export interface ResolvedOption {
+  /** Value to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Longer explanation, may be empty. */
+  help: string;
+  /** Picture or video as written in the document, or `null`. */
+  media: JsonValue;
+  /** Condition for showing the option, or `null` for always. */
+  when: JsonValue;
+  /** Condition under which the option costs nothing, or `null`. */
+  included_when: JsonValue;
+  /** Price when not included; `null` when the option is free. */
+  price: ResolvedPrice | null;
+  /** False when this product or caller cannot choose it. */
+  available: boolean;
+  /** `step_unavailable`, `removed_for_product`, `unavailable` or `unpriced` when not available. */
+  unavailable_reason: string | null;
+  /**
+   * What to tell the shopper when it is not available or `when` rules it out; `null` leaves the
+   * wording to the storefront.
+   */
+  unavailable_message: string | null;
+  /** Other prices of this option, tried in order; `price` applies when none holds. */
+  price_when: ResolvedPriceWhen[];
+  /** `true` or a condition: preselect it, the first that holds in a choice step. `null` if not. */
+  default: JsonValue;
+  /** Extra days this choice needs. */
+  lead_days: LeadRange | null;
+}
+
+/** What a form field holds. */
+export type FieldKind = "number" | "choice" | "text";
+
+/** One value a choice field accepts. */
+export interface FieldOption {
+  /** Value to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+}
+
+/** The side of the job a field belongs to. */
+export type Side = "left" | "right";
+
+/** One input of a form. Numbers are exact decimals. */
+export interface ResolvedField {
+  /** Key to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Longer explanation, may be empty. */
+  help: string;
+  /** What the field holds. */
+  kind: FieldKind;
+  /** True when the form is incomplete without it. */
+  required: boolean;
+  /** Lowest number this product allows. */
+  min: JsonValue;
+  /** Highest number this product allows. */
+  max: JsonValue;
+  /** Allowed increment, counted from `step_from`. */
+  step: JsonValue;
+  /** Where the increments start. */
+  step_from: JsonValue;
+  /** Choices of a choice field. */
+  options: FieldOption[];
+  /** Longest text, in characters. */
+  max_length: number;
+  /** The field applies only when this side is in the job. */
+  side: Side | null;
+  /** True when conditions read a blank as 0; else a blank is unknown to them. */
+  blank_zero: boolean;
+}
+
+/** A check across answers, for the browser to run as the server will. */
+export interface ResolvedRule {
+  /** Rule id. */
+  id: string;
+  /** When the rule applies, or `null` for always. */
+  when: JsonValue;
+  /** What must hold. */
+  require: JsonValue;
+  /** What to tell the shopper. */
+  message: string;
+  /** A warning does not stop the purchase. */
+  warning: boolean;
+}
+
+/** The range each eye's sphere plus cylinder must be within, as exact decimals or `null`. */
+export interface ResolvedRange {
+  min: JsonValue;
+  max: JsonValue;
+}
+
+/** One step. */
+export interface ResolvedStep {
+  /** Key to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Longer explanation, may be empty. */
+  help: string;
+  /** What the step asks for. */
+  kind: StepKind;
+  /** True when an answer is needed. */
+  required: boolean;
+  /** The answer is not repeated back. */
+  private: boolean;
+  /** The answer may be `{"defer":true}` and given after ordering. */
+  may_defer: boolean;
+  /** The file step whose upload may stand in for typing this form; `null` when none. */
+  read_from: string | null;
+  /** False when this product does not offer the step, or it has no price in this currency. */
+  available: boolean;
+  /** The product's reason, or `unpriced`. */
+  unavailable_reason: string | null;
+  /** Condition for showing the step, or `null` for always. */
+  when: JsonValue;
+  /** Price of answering a text, form or file step; `null` when free. */
+  price: ResolvedPrice | null;
+  /** Choices of a choice step. */
+  options: ResolvedOption[];
+  /** Fewest options of a multi choice. */
+  min: number;
+  /** Most options of a multi choice. */
+  max: number;
+  /** Longest text, in characters. */
+  max_length: number;
+  /** Inputs of a form. */
+  fields: ResolvedField[];
+  /** Checks of a form. */
+  rules: ResolvedRule[];
+  /** Content types a file step takes. */
+  accept: string[];
+  /**
+   * Largest file a file step takes, in bytes. The engine leaves it null; the server fills it
+   * from its upload limit (`kit.with_upload_limit`).
+   */
+  max_bytes: number | null;
+  /** Extra days answering needs. */
+  lead_days: LeadRange | null;
+  /** Combined range of an `optical_rx` form, a blank CYL counting as 0; `null` when unchecked. */
+  sph_cyl: ResolvedRange | null;
+}
+
+/** One combination of a price table. */
+export interface ResolvedRow {
+  /** Option id for each key step. */
+  at: string[];
+  /** Its price. */
+  price: ResolvedPrice;
+  /**
+   * Rows of one combination are tried in order and the first that holds counts; `null` always
+   * holds.
+   */
+  when: JsonValue;
+}
+
+/** A price looked up by several choices. */
+export interface ResolvedTable {
+  /** Table id. */
+  id: string;
+  /** Name of the price line, if the table has one. */
+  label: string | null;
+  /** Choice steps that pick the row. */
+  keys: string[];
+  /** A combination without a row: `needs_confirmation` when true, else unavailable. */
+  needs_confirmation: boolean;
+  /** The listed combinations. */
+  rows: ResolvedRow[];
+}
+
+/** A charge added without being chosen. */
+export interface ResolvedFee {
+  /** Fee id. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Condition for charging it, or `null` for always. */
+  when: JsonValue;
+  /** Its price; `null` when free. */
+  price: ResolvedPrice | null;
+  /** Tested and charged for each eye, `side.field` in `when` naming that eye's field. */
+  per_side: boolean;
+}
+
+/** A configurator ready to render. */
+export interface ResolvedDoc {
+  /** Market code the prices are for. */
+  market: string;
+  /** ISO 4217 code of every amount. */
+  currency: string;
+  /** Product attributes, which `product` conditions read. */
+  attributes: Record<string, string[]>;
+  /** Sides of the job, or `null`. */
+  sides: ResolvedSides | null;
+  /** The steps, in order. */
+  steps: ResolvedStep[];
+  /** Price tables. */
+  price_tables: ResolvedTable[];
+  /** Fees. */
+  fees: ResolvedFee[];
+}
+
+/** One set of answers to check. */
+export interface ConfigureInput {
+  /**
+   * The market's code; left out, the storefront's default.
+   * @example "uk"
+   */
+  market?: string | null;
+  /**
+   * One of the market's currencies; left out, its first.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * The variant's ID or SKU; left out, the first one.
+   * @example "FRAME-1"
+   */
+  variant?: string | null;
+  /**
+   * Units, 1 or more; 1 when left out.
+   * @example 1
+   */
+  quantity?: number | null;
+  /**
+   * Step ID to value: an option ID, a list of them, text, an object of field values, a file ID,
+   * or `{"defer":true}`.
+   * @example {"lens_use":"distance"}
+   */
+  answers?: JsonValue;
+}
+
+/** Whether a configuration can be priced and bought. */
+export type ConfigurationStatus = "priced" | "on_request" | "needs_confirmation" | "unavailable" | "sign_in";
+
+/**
+ * Something that still has to happen, and the operation that does it.
+ * Used for configuration problems, cart blockers and order needs.
+ */
+export interface Next {
+  /** Stable machine code, for example `shipping_address_missing`. */
+  code: string;
+  /** Plain sentence for a person. Never repeats a private answer. */
+  message: string;
+  /** Path of the input to fix, for example `answers.engraving`, if there is one. */
+  field: string | null;
+  /** Id of the cart or order line concerned, if there is one. */
+  line_id: string | null;
+  /** Operation that fixes it, for example `carts.update`. */
+  operation: string;
+}
+
+/** One answered step, as shown back to a shopper or staff. */
+export interface SummaryRow {
+  /** Step id in the configurator document. */
+  step: string;
+  /** Step name to show. */
+  label: string;
+  /** The answer as display text. Always empty (`null`) when `private` is true. */
+  value: string | null;
+  /** True when the answer is private and must not be repeated. */
+  private: boolean;
+  /** True when the shopper will give the answer after ordering. */
+  deferred: boolean;
+}
+
+/** One priced part of a configuration (contract section 6, `Configuration`). */
+export interface PriceLine {
+  id: string;
+  label: string;
+  /** Per line, unit or side. */
+  charge: Charge;
+  /** Null when on request or hidden. */
+  amount: Money | null;
+  included: boolean;
+}
+
+/** The answers on a line and their price; never holds a private answer (contract section 6). */
+export interface Configuration {
+  complete: boolean;
+  valid: boolean;
+  status: ConfigurationStatus;
+  visible_steps: string[];
+  /** Form fields not to show now, as `step.field`. */
+  hidden_fields: string[];
+  /** Forms whose blank PD is asked for after ordering. */
+  confirm_pd: string[];
+  problems: Next[];
+  summary: SummaryRow[];
+  price_lines: PriceLine[];
+  unit: Money | null;
+  line_charge: Money | null;
+  line_total: Money | null;
+  /** Days. */
+  lead_days: LeadRange | null;
+}
+
+/** A configurator in a list. */
+export interface ConfiguratorSummary {
+  /** @example "single-vision" */
+  code: string;
+  /** @example "Single vision lenses" */
+  name: string;
+  /**
+   * The live version, from 1.
+   * @example 3
+   */
+  version: number;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+export interface ConfiguratorSummaryList {
+  data: ConfiguratorSummary[];
+  page: PageInfo;
+}
+
+/** Something in a published document that works, but perhaps not as meant. */
+export interface ConfiguratorWarning {
+  /** @example "doc.fees[0].when" */
+  path: string;
+  /** @example "waits_for_deferred" */
+  code: string;
+  /** @example "Waits until the answer that may be sent later arrives." */
+  message: string;
+}
+
+/** One configurator. */
+export interface Configurator {
+  /** @example "single-vision" */
+  code: string;
+  /** @example "Single vision lenses" */
+  name: string;
+  /** @example 3 */
+  version: number;
+  /** The live document. */
+  doc: JsonValue;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00Z"
+   */
+  updated_at: DateTime;
+  /** Filled by `PUT`; empty elsewhere. */
+  warnings: ConfiguratorWarning[];
+}
+
+/** A configurator as written. */
+export interface ConfiguratorInput {
+  /**
+   * The name staff see.
+   * @example "Single vision lenses"
+   */
+  name: string;
+  /**
+   * The document: steps, price tables, fees and sides. At most 100,000 bytes.
+   * @example {"steps":[{"id":"lens_use","label":"What are they for?","kind":"choice","options":[{"id":"distance","label":"Distance"}]}]}
+   */
+  doc: JsonValue;
+}
+
 /** Where a text stands. */
 export type TextStatus = "missing" | "stale" | "translated";
 

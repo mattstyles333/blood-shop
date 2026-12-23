@@ -1,0 +1,147 @@
+/// The queries behind the configurator operations. Each one filters by the store.
+namespace configurator
+
+@derive(std.Json)
+priv struct SummaryRead {
+    code: str,
+    name: str,
+    version: i64,
+    updated_at: str,
+}
+
+pub fn summaries_after(store: str, after: str, limit: u64) -> Vec<ConfiguratorSummary> needs { sql.Db } fails { sql.Error } {
+    let take = limit.to_i64()
+    let text = sql"select coalesce(json_agg(x order by x.code), '[]')::text from (
+            select code, name, live_version as version,
+                to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as updated_at
+            from configurator where store_id = $store and archived_at is null and live_version is not null and code > $after
+            order by code limit $take
+        ) x".scalar<str>()?
+    let rows: Vec<SummaryRead> = try { std.json.decode<Vec<SummaryRead>>(text)? } catch { _ => fail sql.Error.Decode }
+    let out: Vec<ConfiguratorSummary> = []
+    for r in rows {
+        out.push(ConfiguratorSummary { code: r.code.clone(), name: r.name.clone(), version: r.version, updated_at: r.updated_at.clone() })
+    }
+    out
+}
+
+/// A configurator as the store has it, archived ones included.
+@derive(sql.Row)
+pub struct Held {
+    pub id: str,
+    pub name: str,
+    pub version: Option<i64>,
+    pub archived: bool,
+}
+
+pub fn lock_configurator(store: str, code: str) -> Option<Held> needs { sql.Db } fails { sql.Error } {
+    sql"select id, name, live_version::bigint as version, archived_at is not null as archived
+        from configurator where store_id = $store and code = $code for no key update".query_opt<Held>()?
+}
+
+@derive(sql.Row)
+priv struct FullRow {
+    code: str,
+    name: str,
+    version: i64,
+    doc: str,
+    updated_at: str,
+}
+
+pub fn find_configurator(store: str, code: str) -> Option<Configurator> needs { sql.Db } fails { sql.Error } {
+    let row = sql"select c.code, c.name, v.version::bigint as version, v.doc::text as doc,
+            to_char(c.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as updated_at
+        from configurator c join configurator_version v
+            on v.store_id = c.store_id and v.configurator_id = c.id and v.version = c.live_version
+        where c.store_id = $store and c.code = $code and c.archived_at is null".query_opt<FullRow>()?
+    let .Some(r) = row else { return .None }
+    .Some(Configurator {
+        code: r.code.clone(), name: r.name.clone(), version: r.version,
+        doc: kit.json(r.doc), updated_at: r.updated_at.clone(),
+    })
+}
+
+/// Bytes of the document as Postgres keeps and returns it, which is what every reader parses.
+pub fn stored_size(doc: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select octet_length(${doc}::jsonb::text)::bigint".scalar<i64>()?
+}
+
+/// The newest version and whether its document is this one.
+@derive(sql.Row)
+pub struct Newest {
+    pub version: i64,
+    pub same: bool,
+}
+
+pub fn newest_version(store: str, id: str, doc: str) -> Option<Newest> needs { sql.Db } fails { sql.Error } {
+    sql"select version::bigint as version, doc = ${doc}::jsonb as same from configurator_version
+        where store_id = $store and configurator_id = $id order by version desc limit 1".query_opt<Newest>()?
+}
+
+pub fn insert_configurator(store: str, code: str, name: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into configurator (store_id, code, name) values ($store, $code, $name) returning id".scalar<str>()?
+}
+
+pub fn insert_version(store: str, id: str, version: i64, doc: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into configurator_version (store_id, configurator_id, version, doc)
+        values ($store, $id, $version, ${doc}::jsonb)".exec()?
+}
+
+pub fn set_live(store: str, id: str, name: str, version: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update configurator set name = $name, live_version = $version, archived_at = null, updated_at = now()
+        where store_id = $store and id = $id".exec()?
+}
+
+pub fn archive(store: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update configurator set archived_at = now(), live_version = null, updated_at = now()
+        where store_id = $store and id = $id".exec()?
+}
+
+pub fn in_use(store: str, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from product where store_id = $store and configurator_id = $id and status <> 'archived')".scalar<bool>()?
+}
+
+@derive(std.Json)
+pub struct Narrowed {
+    pub handle: str,
+    pub limits: str,
+}
+
+/// The next 500 products of this configurator that narrow it, by handle.
+pub fn narrowing_products(store: str, id: str, after: str) -> Vec<Narrowed> needs { sql.Db } fails { sql.Error } {
+    let text = sql"select coalesce(json_agg(x order by x.handle), '[]')::text from (
+            select handle, configurator_limits::text as limits from product
+            where store_id = $store and configurator_id = $id and configurator_limits is not null and status <> 'archived'
+                and handle > $after
+            order by handle limit 500
+        ) x".scalar<str>()?
+    try { std.json.decode<Vec<Narrowed>>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+/// A product this storefront shows, by handle or ID.
+pub fn shown_product(store: str, storefront: str, handle: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select p.id from product p where p.store_id = $store and (p.handle = $handle or p.id = $handle) and p.status = 'active'
+        and (p.all_storefronts or exists (select 1 from product_storefront ps
+            where ps.store_id = $store and ps.product_id = p.id and ps.storefront_id = $storefront))".scalar_opt<str>()?
+}
+
+/// The active variant asked for by ID or SKU, else the first one.
+pub fn chosen_variant(store: str, product_id: str, asked: Option<str>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let by: str = (asked ?? "").clone()
+    sql"select id from variant where store_id = $store and product_id = $product_id and status = 'active'
+        and ($by = '' or id = $by or sku = $by) order by position, id limit 1".scalar_opt<str>()?
+}
+
+@derive(sql.Row)
+pub struct FileRow {
+    pub id: str,
+    pub content_type: str,
+    pub cart_id: str,
+}
+
+/// The cart files among these IDs (a JSON list). Whose they are is the caller's to check.
+pub fn cart_files(store: str, ids: str) -> Vec<FileRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, content_type, cart_id from file
+        where store_id = $store and id in (select jsonb_array_elements_text(${ids}::jsonb))
+            and cart_id is not null and content is not null".query_as<FileRow>()?
+}
