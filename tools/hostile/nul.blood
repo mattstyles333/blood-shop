@@ -1,0 +1,152 @@
+/// The first round: a NUL in each path, query, header and body field of every operation. Nothing
+/// may answer 500 or cut the connection.
+namespace tools.hostile
+
+priv fn resolved(spec: tools.json.Json, value: tools.json.Json, kind: str) -> tools.json.Json {
+    let ref: str = said(value, "$$ref")
+    if ref.is_empty() { return value.clone() }
+    let name = tools.sdk.ref_name(ref)
+    resolved(spec, at(at(at(spec, "components"), kind), name), kind)
+}
+
+priv struct Tally {
+    failures: Vec<str>,
+    seen: Vec<(u64, u64)>,
+}
+
+priv fn count(mut seen: Vec<(u64, u64)>, status: u64) {
+    for i in 0u64..seen.len() {
+        let (code, n) = seen[i]
+        if code == status {
+            seen[i] = (code, n + 1u64)
+            return
+        }
+    }
+    seen.push((status, 1u64))
+}
+
+/// `expect` is what a request that gets as far as the guard answers, or 0 for any; a refused key
+/// comes first.
+priv fn probe(base: Base, what: str, method: str, target: str, sent: Vec<Header>, body: Vec<u8>, expect: u64, mut tally: Tally) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let res = send(base, method, target_of(target), sent, body)
+    count(mut tally.seen, res.status)
+    let status = res.status
+    let wrong: bool = status == 0u64 || status >= 500u64 || (expect > 0u64 && status != expect && status != 401u64 && status != 403u64)
+    if wrong {
+        let start = cut(res.text, 160u64)
+        tally.failures.push("$what: $status $start")
+    }
+}
+
+priv fn set(headers: Vec<Header>, name: str, value: Vec<u8>) -> Vec<Header> {
+    let out: Vec<Header> = []
+    let found: bool = false
+    for h in headers {
+        if h.name == name {
+            found = true
+            out.push(Header { name: name.clone(), value: value.clone() })
+        } else {
+            out.push(Header { name: h.name.clone(), value: h.value.clone() })
+        }
+    }
+    if !found { out.push(Header { name: name.clone(), value: value.clone() }) }
+    out
+}
+
+priv fn copied(headers: Vec<Header>) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for h in headers { out.push(Header { name: h.name.clone(), value: h.value.clone() }) }
+    out
+}
+
+/// `{name: value}` as a body.
+priv fn one(name: str, value: tools.json.Json) -> Vec<u8> {
+    std.bytes.of_str(tools.json.write(tools.json.Json.Obj([tools.json.Member { key: name.clone(), value: value.clone() }]), 0u64))
+}
+
+priv fn bytes_of(before: str, byte_list: Vec<u8>, after: str) -> Vec<u8> {
+    let out = std.bytes.of_str(before)
+    for b in byte_list { out.push(b) }
+    for b in std.bytes.of_str(after) { out.push(b) }
+    out
+}
+
+/// Runs the round and prints what failed; how many did.
+pub fn nul_round(base: Base, spec: tools.json.Json, pk: str, sk: str) -> (u64, u64, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let names: Vec<str> = ["Cart-Token", "Order-Token", "Quote-Token", "Customer-Token", "Idempotency-Key", "Shopper-Address",
+        "X-Forwarded-For", "Accept-Language", "Accept-Encoding", "Origin", "Content-Type", "Authorization"]
+    let tally = Tally { failures: [], seen: [] }
+    let operations: u64 = 0u64
+    let zero: str = ""
+    zero.push_byte(0u8)
+    let nul_value: str = "a$zero"
+    for item in tools.json.members(at(spec, "paths")) {
+        let path: str = item.key.clone()
+        for m in tools.json.members(item.value) {
+            operations += 1u64
+            let id: str = said(m.value, "operationId")
+            let method = std.text.ascii_upper_str(m.key)
+            let key: str = if path.starts_with("/v1/admin") { sk.clone() } else { pk.clone() }
+            let flat = plain(path)
+            let json: tools.json.Json = at(at(at(m.value, "requestBody"), "content"), "application/json")
+            let has_json: bool = tools.json.get(at(at(m.value, "requestBody"), "content"), "application/json").is_some()
+            let headers: Vec<Header> = [header("Authorization", "Bearer $key")]
+            if has_json { headers.push(header("Content-Type", "application/json")) }
+            let empty: str = if has_json { "{}" } else { "" }
+
+            for name in tools.sdk.path_names(path) {
+                let target = plain(path.replace("{$name}", "a%00"))
+                probe(base, "$id path $name", method, target, copied(headers), std.bytes.of_str(empty), 404u64, mut tally)
+            }
+            let queries: Vec<str> = []
+            for p in tools.json.items(at(m.value, "parameters")) {
+                let param = resolved(spec, p, "parameters")
+                if said(param, "in") == "query" { queries.push(said(param, "name")) }
+            }
+            queries.push("unknown")
+            for name in queries {
+                probe(base, "$id query $name", method, "$flat?$name=a%00", copied(headers), std.bytes.of_str(empty), 422u64, mut tally)
+            }
+            probe(base, "$id query name", method, "$flat?a%00=1", copied(headers), std.bytes.of_str(empty), 422u64, mut tally)
+            if has_json {
+                let fields: Vec<str> = []
+                for f in tools.json.members(at(resolved(spec, at(json, "schema"), "schemas"), "properties")) { fields.push(f.key.clone()) }
+                fields.push("unknown")
+                for name in fields {
+                    probe(base, "$id body $name", method, flat, copied(headers), one(name, tools.json.Json.Str(nul_value.clone())), 422u64, mut tally)
+                    let inner = tools.json.Json.Arr([tools.json.Json.Obj([tools.json.Member { key: "b", value: tools.json.Json.Str(zero.clone()) }])])
+                    probe(base, "$id body $name nested", method, flat, copied(headers), one(name, inner), 422u64, mut tally)
+                }
+                probe(base, "$id body name", method, flat, copied(headers), one(nul_value, tools.json.Json.Num("1")), 422u64, mut tally)
+                probe(base, "$id body lone surrogate", method, flat, copied(headers), std.bytes.of_str("{\"a\":\"\\ud800\"}"), 0u64, mut tally)
+                probe(base, "$id body bad UTF-8", method, flat, copied(headers), bytes_of("{\"a\":\"", [255u8], "\"}"), 0u64, mut tally)
+            }
+            for name in names {
+                let nul = set(copied(headers), name, bytes_of("a", [0u8], "b"))
+                probe(base, "$id header $name NUL", method, flat, nul, std.bytes.of_str(empty), 0u64, mut tally)
+                let bad = set(copied(headers), name, bytes_of("a", [255u8, 254u8], "b-0123456789012345"))
+                probe(base, "$id header $name bad bytes", method, flat, bad, std.bytes.of_str(empty), 0u64, mut tally)
+            }
+            let after = send(base, "GET", "/v1/store", [header("Authorization", "Bearer $pk")], [])
+            if after.status != 200u64 {
+                let status = after.status
+                tally.failures.push("$id: the server answers $status afterwards")
+            }
+        }
+    }
+    tally.seen.sort_by { a, b => a.0.cmp(b.0) }
+    let statuses: Vec<str> = []
+    for (code, n) in tally.seen { statuses.push("\"$code\":$n") }
+    let all = std.text.join(statuses, ",")
+    (operations, tally.failures.len(), "$operations operations, statuses {$all}, ${tally.failures.len()} failures\n${first(tally.failures, 60u64)}")
+}
+
+/// The first `n` lines.
+pub fn first(lines: Vec<str>, n: u64) -> str {
+    let out: Vec<str> = []
+    for l in lines {
+        if out.len() == n { break }
+        out.push(l.clone())
+    }
+    std.text.join(out, "\n")
+}

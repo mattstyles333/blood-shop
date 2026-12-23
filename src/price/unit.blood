@@ -1,0 +1,60 @@
+/// The price per unit of measure: 75 ml at 4.00 is 5.33 per 100 ml.
+namespace price
+
+/// How much of something one variant holds.
+pub struct Measure {
+    /// Thousandths of `unit`: 75 ml is 75000.
+    pub milli: i64,
+    pub unit: str,
+    /// The amount of `unit` the price is shown for.
+    pub per: i64,
+}
+
+/// What a price is shown per when the variant does not say.
+pub fn usual_per(unit: str) -> i64 {
+    if unit == "ml" || unit == "g" || unit == "cm" { 100 } else { 1 }
+}
+
+/// The price of `per` units, from the shown price of the whole variant, rounded once, half up.
+/// None when it is too large to say.
+pub fn per_amount(amount: i64, measure: Measure) -> Option<i64> {
+    if amount < 0 || measure.milli <= 0 || measure.per <= 0 || measure.per > 100000 { return .None }
+    let scale = measure.per * 1000
+    let whole = amount / measure.milli
+    if whole >= 9000000000000000000 / scale { return .None }
+    let rest = amount % measure.milli
+    .Some(whole * scale + (rest * scale + measure.milli / 2) / measure.milli)
+}
+
+priv fn unit_word(unit: str, locale: str) -> str {
+    if unit == "m2" { return "m²" }
+    if unit != "piece" { return unit.clone() }
+    if locale.starts_with("de") { "Stück" } else if locale.starts_with("fr") { "pièce" } else { "piece" }
+}
+
+/// `5.33 / 100 ml`, after the money as `locale` writes it.
+pub fn per_display(money: str, measure: Measure, locale: str) -> str {
+    let word = unit_word(measure.unit, locale)
+    if measure.per == 1 { "$money / $word" } else { "$money / ${measure.per} $word" }
+}
+
+/// The unit price of an amount, as it goes over the wire.
+pub fn per_unit(amount: Option<cart.types.Money>, measure: Option<Measure>, locale: str) -> Option<kit.PerUnit> {
+    let .Some(money) = amount else { return .None }
+    let .Some(m) = measure else { return .None }
+    let .Some(each) = per_amount(money.amount, m) else { return .None }
+    let price = kit.money(each, money.currency, locale)
+    let display = per_display(price.display, m, locale)
+    .Some(kit.PerUnit { price, per: m.per, unit: m.unit.clone(), display })
+}
+
+/// The sentence that goes beside a reduced price.
+pub fn lowest_label(money: str, locale: str) -> str {
+    if locale.starts_with("de") {
+        "Niedrigster Preis der letzten 30 Tage: $money"
+    } else if locale.starts_with("fr") {
+        "Prix le plus bas des 30 derniers jours : $money"
+    } else {
+        "Lowest price in the last 30 days: $money"
+    }
+}

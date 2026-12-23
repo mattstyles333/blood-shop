@@ -1,0 +1,49 @@
+/// Compares `engine.words` with what the configurator can say to a shopper, both ways: every
+/// sentence in its sources has a row, and every row's sentence is still there:
+/// `blood run tools.said.main`.
+namespace tools.said
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        tools.Fault { message } => {
+            std.sys.Stdio.eprintln(message)
+            1u8
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read packages/engine/src/configure")
+            1u8
+        },
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { tools.Fault, std.sys.IoError } {
+    let dir: str = "packages/engine/src/configure"
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if !for_staff(e.name) { names.push(e.name.clone()) }
+    }
+    names.sort()
+    let found: Vec<str> = []
+    for name in names {
+        for s in sentences(without_comments(tools.read("$dir/$name")?)) {
+            if !found.contains(s) { found.push(s.clone()) }
+        }
+    }
+    let said = rows(tools.read("packages/engine/src/words/words.blood")?)
+    let bad: Vec<str> = []
+    for s in found {
+        if !said.contains(s) { bad.push("no words in engine.words for: $s") }
+    }
+    let seen: Vec<str> = []
+    for s in said {
+        if !found.contains(s) && !seen.contains(s) { bad.push("engine.words has a sentence the engine no longer says: $s") }
+        seen.push(s.clone())
+    }
+    if !bad.is_empty() || found.is_empty() {
+        std.sys.Stdio.eprintln(if bad.is_empty() { "no sentences found" } else { std.text.join(bad, "\n") })
+        return 1u8
+    }
+    0u8
+}

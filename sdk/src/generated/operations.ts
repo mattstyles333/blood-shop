@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, LineAnswers, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -201,6 +201,8 @@ export interface Shop {
       cursor?: string;
       /** `true` counts the values of every filter. */
       facets?: boolean;
+      /** `attributes` puts each product's attributes on its card. */
+      include?: string;
       /** attributes and options. Sent as filter[code]=a,b. */
       filter?: Record<string, string[]>;
     }, options?: CallOptions): Promise<ProductList>;
@@ -760,8 +762,17 @@ export interface Shop {
      * `GET /v1/me/orders`. Any key of the store. Needs the customer token.
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     orders(query?: {
+      /** the order's number, or part of its PO number, of a line's reference or of a product title. */
+      q?: string;
+      /** only orders of this status. */
+      status?: string;
+      /** placed or begun on or after this day (`2026-03-01`, the shop's time zone). */
+      from?: string;
+      /** on or before this day. */
+      to?: string;
       /** 1 to 100, 20 by default. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
@@ -2460,6 +2471,75 @@ export interface Shop {
       by?: string;
     }, options?: CallOptions): Promise<Response>;
   };
+  assets: {
+    /**
+     * Uploads a picture. The body is the file: JPEG, PNG or WebP, up to 20 MB and 40 megapixels,
+     * typed by its content. It is turned upright and written anew, so that place, camera and other
+     * hidden data are gone. The same file twice is one picture. Give `url` wherever the platform
+     * takes a picture address. One picture is read at a time: on `unavailable` wait and try again.
+     *
+     * `POST /v1/admin/assets`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    create(body: Blob | ArrayBuffer | Uint8Array<ArrayBuffer>, query?: {
+      /** its name in the address; path and odd characters are dropped. */
+      name?: string;
+    }, options?: CallOptions): Promise<Asset>;
+    /**
+     * Pictures, newest first.
+     *
+     * `GET /v1/admin/assets`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<AssetList>;
+    /**
+     * One picture.
+     *
+     * `GET /v1/admin/assets/{id}`. Needs the secret key.
+     * @param id the picture's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Asset>;
+    /**
+     * Deletes a picture that nothing names: no product, collection, page, menu, configurator,
+     * setting or order.
+     *
+     * `DELETE /v1/admin/assets/{id}`. Needs the secret key.
+     * @param id the picture's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `in_use` (409 In use). Take it off everything that names it, then delete it.
+     */
+    delete(id: string, options?: CallOptions): Promise<void>;
+  };
+  media: {
+    /**
+     * A picture, as `url` gives it.
+     *
+     * `GET /media/{store}/{key}/{name}`. No key needed.
+     * @param store part of the address.
+     * @param key part of the address.
+     * @param name part of the address.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    file(store: string, key: string, name: string, options?: CallOptions): Promise<Response>;
+    /**
+     * A picture at a smaller width, as `srcset` gives it.
+     *
+     * `GET /media/{store}/{key}/{name}/{width}`. No key needed.
+     * @param store part of the address.
+     * @param key part of the address.
+     * @param name part of the address.
+     * @param width in pixels.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    size(store: string, key: string, name: string, width: number, options?: CallOptions): Promise<Response>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -2748,5 +2828,15 @@ export const operations: Record<string, Record<string, Operation>> = {
   reports: {
     sales: {"method":"GET","path":"/v1/admin/reports/sales","query":true},
     sales_csv: {"method":"GET","path":"/v1/admin/reports/sales.csv","query":true,"response":"raw"},
+  },
+  assets: {
+    create: {"method":"POST","path":"/v1/admin/assets","body":"raw","query":true,"idempotent":true},
+    list: {"method":"GET","path":"/v1/admin/assets","query":true},
+    get: {"method":"GET","path":"/v1/admin/assets/{id}"},
+    delete: {"method":"DELETE","path":"/v1/admin/assets/{id}","response":"none"},
+  },
+  media: {
+    file: {"method":"GET","path":"/media/{store}/{key}/{name}","response":"raw"},
+    size: {"method":"GET","path":"/media/{store}/{key}/{name}/{width}","response":"raw"},
   },
 };

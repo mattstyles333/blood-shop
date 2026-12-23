@@ -296,6 +296,8 @@ priv struct SourceRead {
 
 @derive(std.Json)
 priv struct ProductRead {
+    status: str,
+    all_variants: Vec<str>,
     id: str,
     requires_configuration: bool,
     variant_ids: Vec<str>,
@@ -381,6 +383,8 @@ priv fn only(attributes: str, reads: Vec<str>) -> str {
 /// one in `failed`); `unfinished` were not got to, or need longer than was allowed.
 pub struct Outcome {
     pub rows: Vec<FromRow>,
+    /// The price history of the done products from now on; empty for one reader.
+    pub seen: Vec<SeenRow>,
     pub done: Vec<str>,
     pub failed: Vec<Failed>,
     pub unfinished: Vec<str>,
@@ -436,7 +440,9 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
                 where m.store_id = $store and c.currency <> m.currency
         ) x".scalar<str>()?)?
     let products: Vec<ProductRead> = decoded(sql"select coalesce(json_agg(x), '[]')::text from (
-            select p.id, p.requires_configuration, coalesce((select json_agg(v.id order by v.position, v.id) from variant v
+            select p.id, p.requires_configuration, p.status,
+                coalesce((select json_agg(v.id) from variant v where v.store_id = p.store_id and v.product_id = p.id), '[]') as all_variants,
+                coalesce((select json_agg(v.id order by v.position, v.id) from variant v
                 where v.store_id = p.store_id and v.product_id = p.id and v.status = 'active'), '[]') as variant_ids,
                 p.configurator_id, p.configurator_limits::text as limits,
                 coalesce((select json_agg(price_attributes(p.attributes, v.attributes)::text order by v.position, v.id) from variant v
@@ -511,6 +517,7 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
     }
 
     let out: Vec<FromRow> = []
+    let history: Vec<SeenRow> = []
     let failed: Vec<Failed> = []
     let done: Vec<str> = []
     let unfinished: Vec<str> = []
@@ -530,10 +537,21 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
         let broken = false
         let calculations = allowed.calculations
         let rows: Vec<FromRow> = []
+        let seen: Vec<SeenRow> = []
         let cause: str = ""
         for at_money in 0u64..kept.len() {
             let m = money[kept[at_money]].clone()
             let at: Vec<u64> = by_product.lookup("${p.id} ${m.market_id}") ?? []
+            // What is not for sale is on record too.
+            if allowed.only is .None {
+                for id in p.all_variants {
+                    if p.status == "active" && at.len() > 0u64 && p.variant_ids.contains(id) { continue }
+                    seen.push(SeenRow {
+                        market_id: m.market_id.clone(), currency: m.currency.clone(), variant_id: id.clone(),
+                        product_id: p.id.clone(), starts_us: now, ends_us: .None, amount: .None, reduced: false,
+                    })
+                }
+            }
             // No list prices it here: no row, which reads as unpriced.
             if at.len() == 0u64 { continue }
             if unreadable.contains(m.market_id) { cause = "A currency rate of the market cannot be read." }
@@ -586,12 +604,16 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
             memos[at_money].left = calculations
             memos[at_money].short = false
             memos[at_money].broken = false
+            memos[at_money].seen = []
             try {
                 for row in product_from(priceable, listed, configured, mine.clone(), m.market_id, now, mut memos[at_money])? {
                     rows.push(row.clone())
                 }
             } catch {
                 _ => cause = "A price in ${m.currency} cannot be worked out: check its amounts and the rate.",
+            }
+            if p.status == "active" && allowed.only is .None {
+                for r in memos[at_money].seen { seen.push(r.clone()) }
             }
             calculations = memos[at_money].left
             if memos[at_money].short { short = true }
@@ -609,11 +631,12 @@ pub fn work_out(store: str, product_ids: Vec<str>, allowed: Allowed) -> Outcome 
         done.push(p.id.clone())
         if cause.len() == 0u64 {
             for row in rows { out.push(row.clone()) }
+            for row in seen { history.push(row.clone()) }
         } else {
             failed.push(Failed { product_id: p.id.clone(), cause })
         }
     }
-    Outcome { rows: out, done, failed, unfinished }
+    Outcome { rows: out, seen: history, done, failed, unfinished }
 }
 
 pub fn report(store: str, failed: Vec<Failed>) needs { std.sys.Stdio } {
@@ -633,6 +656,26 @@ pub fn replace_rows(store: str, product_ids: Vec<str>, rows: Vec<FromRow>) needs
     insert_from(store, mine)?
 }
 
+
+/// Writes the price history of `product_ids` from the rows worked out, only where it differs.
+pub fn see(store: str, product_ids: Vec<str>, rows: Vec<SeenRow>) needs { sql.Db } fails { sql.Error } {
+    let wanted: Map<str, bool> = Map.new()
+    for id in product_ids { wanted.insert(id.clone(), true) }
+    let chunk: Vec<SeenRow> = []
+    for i in 0u64..rows.len() {
+        if wanted.contains(rows[i].product_id) { chunk.push(rows[i].clone()) }
+        // A product's rows stay together: they replace each other.
+        let last = i + 1u64 == rows.len() || rows[i + 1u64].product_id != rows[i].product_id
+        if !last || chunk.len() == 0u64 || (chunk.len() < CHUNK && i + 1u64 < rows.len()) { continue }
+        let held = std.json.encode(chunk)
+        let _ = sql"select price_see($store, ${held}::jsonb)::text".scalar_opt<str>()?
+        chunk = []
+    }
+    if chunk.len() > 0u64 {
+        let held = std.json.encode(chunk)
+        let _ = sql"select price_see($store, ${held}::jsonb)::text".scalar_opt<str>()?
+    }
+}
 
 /// How many rows one insert carries at most.
 priv const CHUNK: u64 = 5000u64

@@ -210,7 +210,7 @@ async function express(box: HTMLElement, methods: Method[], page: PayPage, hooks
 
 async function button(box: HTMLElement, _method: Method, page: PayPage, order: () => Promise<Payment>, ended: (ending: Ending) => void) {
   // Revolut wants the amount before its button exists, and `shown` is text for the shopper.
-  const due = (page as PayPage & { due?: { amount: number; currency: string } }).due;
+  const due = page.due;
   if (!due) throw new Error("Revolut Pay needs the amount due");
   const { revolutPay } = await script().payments({ publicToken: page.setup.public_key, locale: language(page.locale) });
   const back = { success: page.returnUrl, failure: page.returnUrl, cancel: page.returnUrl };
