@@ -2,7 +2,6 @@ SET LOCAL lock_timeout = '5s';
 
 -- What search knows besides a product's own document, kept in small tables and matched when asked:
 -- writing a label, a collection or a configurator writes no product.
-CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
 
 -- The language whose word forms a locale's texts have.
 CREATE FUNCTION search_config(locale text) RETURNS regconfig LANGUAGE sql IMMUTABLE AS $$
@@ -221,10 +220,9 @@ CREATE TRIGGER translation_search AFTER INSERT OR UPDATE OF fields OR DELETE ON 
     FOR EACH ROW EXECUTE FUNCTION search_translation_written();
 
 -- What is there already. Each reads distinct texts, never a row per product per value.
-SELECT search_learn(store_id, '', string_agg(w, ' '))
-FROM (SELECT store_id, w, row_number() OVER (PARTITION BY store_id ORDER BY w) / 20 AS part
-    FROM (SELECT DISTINCT store_id, title || ' ' || coalesce(brand, '') AS w FROM product_row) d) p
-GROUP BY store_id, part;
+-- One call for each distinct name: a call learns only the first 60 words of what it is given.
+SELECT search_learn(store_id, '', w)
+FROM (SELECT DISTINCT store_id, title || ' ' || coalesce(brand, '') AS w FROM product_row ORDER BY 1, 2) d;
 SELECT search_add_value(store_id, '', code, value, value) FROM facet_value;
 SELECT search_add_value(x.store_id, '', x.code, x.value, x.label) FROM (
     SELECT DISTINCT o.store_id, o.code, v.code AS value, v.label FROM product_option o
