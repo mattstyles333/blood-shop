@@ -91,6 +91,10 @@ priv fn input_faults(code: str, input: ConfiguratorInput) -> Vec<engine.ProblemF
     out
 }
 
+priv fn too_large(size: i64) -> http.Answered {
+    kit.invalid([kit.field_error("doc", "too_large", "The document is $size bytes; the limit is ${engine.configure.MAX_DOC_BYTES}.")])
+}
+
 priv fn in_doc(faults: Vec<engine.ProblemField>) -> Vec<engine.ProblemField> {
     let out: Vec<engine.ProblemField> = []
     for f in faults {
@@ -256,16 +260,14 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let faults = input_faults(code, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         let doc = compact(input.doc)?
+        if doc.len() > engine.configure.MAX_DOC_BYTES { fail too_large(doc.len().to_i64()) }
         let parsed: engine.configure.Doc = try { engine.configure.parse(doc)? } catch {
             engine.configure.DocFault { faults } => fail kit.invalid(in_doc(faults)),
         }
         try {
             price.lock(store)?
             let size = stored_size(doc)?
-            if size > engine.configure.MAX_DOC_BYTES.to_i64() {
-                fail kit.invalid([kit.field_error("doc", "too_large",
-                    "The document is $size bytes as stored; the limit is ${engine.configure.MAX_DOC_BYTES}.")])
-            }
+            if size > engine.configure.MAX_DOC_BYTES.to_i64() { fail too_large(size) }
             let warnings: Vec<ConfiguratorWarning> = []
             let refused = check_lists(store, code, doc, mut warnings)?
             if refused.len() > 0u64 { fail kit.invalid(refused) }
