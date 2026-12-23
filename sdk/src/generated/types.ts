@@ -5489,6 +5489,111 @@ export interface ImportResultList {
   page: PageInfo;
 }
 
+/** One page to build. */
+export interface BlueprintPage {
+  /** @example "product" */
+  id: string;
+  /**
+   * The address every shop front uses.
+   * @example "/products/{handle}"
+   */
+  path: string;
+  /** @example "Show one product and let it be bought" */
+  purpose: string;
+  /**
+   * The operations it calls.
+   * @example ["products.get"]
+   */
+  data: string[];
+  /**
+   * The states it must draw.
+   * @example ["sold out"]
+   */
+  states: string[];
+  /** @example ["Show price.unit.display, never a sum of your own"] */
+  must: string[];
+}
+
+export interface BlueprintStep {
+  /**
+   * The operation to call.
+   * @example "carts.create"
+   */
+  operation: string;
+  /** @example "Start a basket" */
+  why: string;
+  /**
+   * Method, path and body.
+   * @example "POST /v1/carts {\"lines\":[{\"sku\":\"TEE-M\",\"quantity\":1}]}"
+   */
+  example: string;
+}
+
+/** One way through the pages. */
+export interface BlueprintFlow {
+  /** @example "buy" */
+  id: string;
+  steps: BlueprintStep[];
+}
+
+/** The pages of a shop front. */
+export interface Blueprint {
+  /**
+   * The shop's name.
+   * @example "Example Shop"
+   */
+  store: string;
+  /**
+   * `shop`, `service` or `trade`.
+   * @example "shop"
+   */
+  kind: string;
+  /**
+   * What this shop can do.
+   * @example ["configurators"]
+   */
+  capabilities: string[];
+  /** The pages to build. */
+  pages: BlueprintPage[];
+  /** The ways through them. */
+  flows: BlueprintFlow[];
+  /**
+   * What to check before saying the shop front is done.
+   * @example ["Every amount shown is a display string from the server."]
+   */
+  checks: string[];
+}
+
+export interface CheckupFinding {
+  /** @example "no_delivery" */
+  code: string;
+  /** Whether it stops a sale. */
+  blocks_sale: boolean;
+  /**
+   * What a shopper would see.
+   * @example "A shopper in FR cannot choose delivery."
+   */
+  shopper_sees: string;
+  /**
+   * The call that fixes it.
+   * @example "PUT /v1/admin/shipping_zones/{name}"
+   */
+  fix: string;
+}
+
+/** What is missing before a storefront can sell. */
+export interface Checkup {
+  /**
+   * The storefront looked at.
+   * @example "main"
+   */
+  storefront: string;
+  /** True when nothing stops a sale. */
+  ready: boolean;
+  /** What to fix, what stops a sale first. */
+  findings: CheckupFinding[];
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */
