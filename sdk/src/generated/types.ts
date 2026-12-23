@@ -954,6 +954,936 @@ export interface SettingsInput {
   dispatch?: DispatchSettingsInput | null;
 }
 
+export type ProductKind = "goods" | "made_to_order" | "service";
+
+export type MediaKind = "image" | "video" | "model";
+
+export interface ShownMedia {
+  /** @example "med_01mag26dny5s4db55f0v9cmmkd" */
+  id: string;
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt: string;
+  kind: MediaKind;
+  /** @example "packshot" */
+  role: string | null;
+  width: number | null;
+  height: number | null;
+  /**
+   * The variant it shows; `null` for the whole product.
+   * @example "var_01mag26dnhas5wt37rgh3wd9qv"
+   */
+  variant_id: string | null;
+}
+
+/** Whether there is an amount, and if not why. */
+export type PriceStatus = "priced" | "from" | "sign_in" | "on_request" | "unpriced";
+
+/** Whether the amounts of this market already hold tax. */
+export type PriceTax = "included" | "excluded";
+
+/** A quantity at which the price changes. */
+export interface PriceStep {
+  /**
+   * First quantity, in units, this price applies to.
+   * @example 10
+   */
+  min_quantity: number;
+  status: PriceStatus;
+  /** Price of one unit from that quantity; `null` unless `status` is `priced`. */
+  unit: Money | null;
+}
+
+/** The price of a product or variant, for this caller, market and currency. */
+export interface Price {
+  status: PriceStatus;
+  /** Price of one unit; `null` unless `status` is `priced` or `from`. */
+  unit: Money | null;
+  /** Former or recommended price of one unit, to show struck through. */
+  compare_at: Money | null;
+  tax: PriceTax;
+  /**
+   * Smallest quantity, in units, that has a price.
+   * @example 1
+   */
+  min_quantity: number;
+  /** Where the price changes with quantity, smallest first; empty on a product's `from`. */
+  breaks: PriceStep[];
+}
+
+export interface LeadDays {
+  min: number;
+  max: number;
+}
+
+export interface Availability {
+  /**
+   * `in_stock`, `low_stock`, `made_to_order`, `backorder`, `out_of_stock` or `unavailable`.
+   * @example "in_stock"
+   */
+  status: string;
+  /** Only when stock is low. */
+  quantity: number | null;
+  lead_days: LeadDays | null;
+}
+
+export interface ShownOptionValue {
+  /** @example "black" */
+  code: string;
+  /** @example "Black" */
+  label: string;
+  /** @example "#000000" */
+  swatch: string | null;
+}
+
+export interface ShownOption {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  values: ShownOptionValue[];
+}
+
+/** A product in a list. */
+export interface ProductCard {
+  /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
+  id: string;
+  /** @example "aviator" */
+  handle: string;
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle: string | null;
+  /** @example "Acme" */
+  brand: string | null;
+  kind: ProductKind;
+  image: ShownMedia | null;
+  price: Price;
+  availability: Availability;
+  options: ShownOption[];
+  configurable: boolean;
+  requires_configuration: boolean;
+}
+
+export interface FacetValue {
+  /**
+   * Pass as `filter[code]=value`.
+   * @example "black"
+   */
+  value: string;
+  /** @example "Black" */
+  label: string;
+  /** Products you would get by choosing it, whatever is chosen under this code now. */
+  count: number;
+}
+
+export interface Facet {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  values: FacetValue[];
+}
+
+export interface ProductList {
+  data: ProductCard[];
+  page: PageInfo;
+  /** `null` unless `facets=true`. */
+  facets: Facet[] | null;
+}
+
+/** One attribute of a product or variant, ready to show. */
+export interface ShownAttribute {
+  /** @example "frame_width" */
+  code: string;
+  /** @example "Frame width" */
+  label: string;
+  /** @example "mm" */
+  unit: string | null;
+  /**
+   * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
+   * value. Show `label`, filter by `value`.
+   * @example {"value":"round","label":"Round"}
+   */
+  value: JsonValue;
+}
+
+export interface ShownVariant {
+  /**
+   * Put this in a cart line.
+   * @example "var_01mag26dnhas5wt37rgh3wd9qv"
+   */
+  id: string;
+  /** @example "AV-100-BLK" */
+  sku: string;
+  /** @example "5012345678900" */
+  gtin: string | null;
+  /** @example "Aviator" */
+  title: string;
+  /**
+   * Option code to value code.
+   * @example {"colour":"black"}
+   */
+  options: Record<string, string>;
+  attributes: ShownAttribute[];
+  weight_g: number | null;
+  price: Price;
+  availability: Availability;
+}
+
+export interface CollectionLink {
+  /** @example "sunglasses" */
+  handle: string;
+  /** @example "Sunglasses" */
+  title: string;
+}
+
+/** One product, with all a product page shows. */
+export interface Product {
+  /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
+  id: string;
+  /**
+   * Its key in URLs, the same in every language.
+   * @example "aviator"
+   */
+  handle: string;
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle: string | null;
+  /**
+   * Markdown.
+   * @example "A light metal frame."
+   */
+  description: string;
+  /** @example "Acme" */
+  brand: string | null;
+  kind: ProductKind;
+  attributes: ShownAttribute[];
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  options: ShownOption[];
+  variants: ShownVariant[];
+  media: ShownMedia[];
+  price: Price;
+  availability: Availability;
+  collections: CollectionLink[];
+  /** Has choices to ask with `products.configurator`. */
+  configurable: boolean;
+  /** Cannot be bought without those choices. */
+  requires_configuration: boolean;
+  intake_required: boolean;
+}
+
+export interface CollectionMedia {
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt: string;
+  kind: MediaKind;
+  /** @example "packshot" */
+  role: string | null;
+  width: number | null;
+  height: number | null;
+  position: number | null;
+}
+
+export interface CollectionMediaInput {
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt?: string;
+  kind?: MediaKind;
+  /** @example "packshot" */
+  role?: string | null;
+  width?: number | null;
+  height?: number | null;
+  position?: number | null;
+}
+
+/** A collection as a shopper sees it. Its products: `products.list?collection=<handle>`. */
+export interface Collection {
+  /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
+  id: string;
+  /** @example "sunglasses" */
+  handle: string;
+  /** @example "Sunglasses" */
+  title: string;
+  /** @example "A light metal frame." */
+  description: string;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  media: CollectionMedia[];
+  /**
+   * The handle of the collection above it; build the tree from this.
+   * @example "eyewear"
+   */
+  parent: string | null;
+  position: number;
+  /** How many products it holds here. */
+  product_count: number;
+}
+
+export interface CollectionList {
+  data: Collection[];
+  page: PageInfo;
+}
+
+/** The values an attribute can hold. */
+export type AttributeType = "text" | "number" | "boolean" | "choice" | "multi_choice";
+
+export interface Attribute {
+  /** @example "attr_01mag26djtdd6qfp3377dsep47" */
+  id: string;
+  /**
+   * The key under `attributes` of products and variants, and in `filter[code]=`.
+   * @example "frame_shape"
+   */
+  code: string;
+  /** @example "Frame shape" */
+  label: string;
+  type: AttributeType;
+  /** @example "mm" */
+  unit: string | null;
+  is_facet: boolean;
+  position: number;
+}
+
+export interface AttributeList {
+  data: Attribute[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/attributes/{code}`. The whole attribute. */
+export interface AttributeInput {
+  /**
+   * The name a shopper sees.
+   * @example "Lens width"
+   */
+  label: string;
+  type: AttributeType;
+  /** @example "mm" */
+  unit?: string | null;
+  /** Whether `products.list?facets=true` counts its values. */
+  is_facet?: boolean;
+  /** Attributes and facets are shown in this order. */
+  position?: number;
+}
+
+export type ProductStatus = "draft" | "active" | "archived";
+
+export interface AdminOptionValue {
+  /** @example "black" */
+  code: string;
+  /** @example "Black" */
+  label: string;
+  /** @example "#000000" */
+  swatch: string | null;
+  position: number;
+}
+
+export interface AdminOption {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  position: number;
+  values: AdminOptionValue[];
+}
+
+export type StockPolicy = "tracked" | "untracked" | "backorder";
+
+export interface AdminVariant {
+  /** @example "var_01mag26dnhas5wt37rgh3wd9qv" */
+  id: string;
+  /** @example "AV-100-BLK" */
+  sku: string;
+  /** @example "5012345678900" */
+  gtin: string | null;
+  /** @example "Aviator" */
+  title: string;
+  /** @example {"colour":"black"} */
+  options: Record<string, string>;
+  /** @example {"frame_shape":"round","lens_width":52} */
+  attributes: JsonValue;
+  weight_g: number | null;
+  stock_policy: StockPolicy;
+  status: ProductStatus;
+  position: number;
+}
+
+export interface AdminMedia {
+  /** @example "med_01mag26dny5s4db55f0v9cmmkd" */
+  id: string;
+  /** @example "https://cdn.example.com/aviator.jpg" */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt: string;
+  kind: MediaKind;
+  /** @example "packshot" */
+  role: string | null;
+  /** @example "AV-100-BLK" */
+  variant: string | null;
+  width: number | null;
+  height: number | null;
+  position: number;
+}
+
+/** A product as staff see it: the body of its `PUT`, with its IDs. */
+export interface AdminProduct {
+  /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
+  id: string;
+  /** @example "aviator" */
+  handle: string;
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle: string | null;
+  /** @example "A light metal frame." */
+  description: string;
+  /** @example "Acme" */
+  brand: string | null;
+  kind: ProductKind;
+  status: ProductStatus;
+  /** @example "standard" */
+  tax_class: string;
+  /** @example {"frame_shape":"round","lens_width":52} */
+  attributes: JsonValue;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  /** @example "lenses" */
+  configurator: string | null;
+  configurator_limits: JsonValue;
+  requires_configuration: boolean;
+  lead_min_days: number | null;
+  lead_max_days: number | null;
+  intake_required: boolean;
+  rank: number;
+  /** @example "main" */
+  storefronts: string[] | null;
+  options: AdminOption[];
+  variants: AdminVariant[];
+  media: AdminMedia[];
+}
+
+export interface AdminProductList {
+  data: AdminProduct[];
+  page: PageInfo;
+}
+
+export interface OptionValueInput {
+  /**
+   * What variants and `filter[code]=` use. No commas: they separate filter values.
+   * @example "black"
+   */
+  code: string;
+  /** @example "Black" */
+  label: string;
+  /**
+   * A colour (`#000000`) or an image URL.
+   * @example "#000000"
+   */
+  swatch?: string | null;
+  /** Left out: the order in the list. */
+  position?: number | null;
+}
+
+export interface OptionInput {
+  /** @example "colour" */
+  code: string;
+  /** @example "Colour" */
+  label: string;
+  /** Left out: the order in the list. */
+  position?: number | null;
+  values?: OptionValueInput[];
+}
+
+/** One thing that can be bought. Variants are matched by `sku`, and keep their IDs. */
+export interface VariantInput {
+  /**
+   * Unique in the store.
+   * @example "AV-100-BLK"
+   */
+  sku: string;
+  /** @example "5012345678900" */
+  gtin?: string | null;
+  /** @example "Black" */
+  title: string;
+  /**
+   * Option code to value code, one for each option of the product.
+   * @example {"colour":"black"}
+   */
+  options: Record<string, string>;
+  /**
+   * Attribute code to value; these lie over the product's.
+   * @example {"frame_shape":"round","lens_width":52}
+   */
+  attributes?: JsonValue;
+  weight_g?: number | null;
+  stock_policy?: StockPolicy;
+  status?: ProductStatus;
+  /** Left out: the order in the list. */
+  position?: number | null;
+}
+
+export interface MediaInput {
+  /**
+   * Format: uri.
+   * @example "https://cdn.example.com/aviator.jpg"
+   */
+  url: string;
+  /** @example "Aviator frame in black" */
+  alt?: string;
+  kind?: MediaKind;
+  /** @example "packshot" */
+  role?: string | null;
+  /**
+   * The SKU of the variant this shows; left out, it shows the product.
+   * @example "AV-100-BLK"
+   */
+  variant?: string | null;
+  width?: number | null;
+  height?: number | null;
+  /** Left out: the order in the list. */
+  position?: number | null;
+}
+
+/**
+ * The body of `PUT /v1/admin/products/{handle}`: the whole product with its options, variants and
+ * media. What is left out takes its default, and a variant or image not listed is removed.
+ */
+export interface ProductInput {
+  /** @example "Aviator" */
+  title: string;
+  /** @example "Classic metal frame" */
+  subtitle?: string | null;
+  /**
+   * Markdown.
+   * @example "A light metal frame."
+   */
+  description?: string;
+  /** @example "Acme" */
+  brand?: string | null;
+  kind?: ProductKind;
+  status?: ProductStatus;
+  /** @example "standard" */
+  tax_class?: string;
+  /**
+   * Attribute code to value: a string for `text` and `choice`, a list of strings for
+   * `multi_choice`, a number or a boolean for the others.
+   * @example {"frame_shape":"round","lens_width":52}
+   */
+  attributes?: JsonValue;
+  /**
+   * The shop's own texts and data, returned as they are.
+   * @example {"care":"Wipe with a soft cloth."}
+   */
+  content?: JsonValue;
+  /**
+   * `title` and `description` for search engines.
+   * @example {"title":"Aviator frames"}
+   */
+  seo?: JsonValue;
+  /**
+   * The code of a configurator.
+   * @example "lenses"
+   */
+  configurator?: string | null;
+  /** What this product narrows in its configurator. */
+  configurator_limits?: JsonValue;
+  requires_configuration?: boolean;
+  lead_min_days?: number | null;
+  lead_max_days?: number | null;
+  /** The shopper sends their own item in; needs `content.intake_instructions` to be active. */
+  intake_required?: boolean;
+  /** Lists sort by this, lowest first. */
+  rank?: number;
+  /**
+   * Storefront codes that sell it; left out, every storefront does.
+   * @example "main"
+   */
+  storefronts?: string[] | null;
+  options?: OptionInput[];
+  variants?: VariantInput[];
+  media?: MediaInput[];
+}
+
+/** One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`. */
+export interface RuleTerm {
+  /** @example "Acme" */
+  brand: string[] | null;
+  /** @example "goods" */
+  kind: string[] | null;
+  /** @example "frame_shape" */
+  attribute: string | null;
+  /** @example "colour" */
+  option: string | null;
+  /**
+   * Any of these values, with `attribute` or `option`.
+   * @example "round"
+   */
+  in: string[] | null;
+  /** At least this number, with `attribute`. */
+  gte: number | null;
+  /** At most this number, with `attribute`. */
+  lte: number | null;
+}
+
+/** One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`. */
+export interface RuleTermInput {
+  /** @example "Acme" */
+  brand?: string[] | null;
+  /** @example "goods" */
+  kind?: string[] | null;
+  /** @example "frame_shape" */
+  attribute?: string | null;
+  /** @example "colour" */
+  option?: string | null;
+  /**
+   * Any of these values, with `attribute` or `option`.
+   * @example "round"
+   */
+  in?: string[] | null;
+  /** At least this number, with `attribute`. */
+  gte?: number | null;
+  /** At most this number, with `attribute`. */
+  lte?: number | null;
+}
+
+/**
+ * Which products a collection holds besides those picked by hand: every term of `all` and, when
+ * there are any, at least one of `any`.
+ */
+export interface Rule {
+  all: RuleTerm[];
+  any: RuleTerm[];
+}
+
+/**
+ * Which products a collection holds besides those picked by hand: every term of `all` and, when
+ * there are any, at least one of `any`.
+ */
+export interface RuleInput {
+  all?: RuleTermInput[];
+  any?: RuleTermInput[];
+}
+
+export interface AdminCollection {
+  /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
+  id: string;
+  /** @example "sunglasses" */
+  handle: string;
+  /** @example "Sunglasses" */
+  title: string;
+  /** @example "A light metal frame." */
+  description: string;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo: JsonValue;
+  media: CollectionMedia[];
+  /** @example "eyewear" */
+  parent: string | null;
+  rule: Rule | null;
+  position: number;
+  status: ProductStatus;
+  /** @example "aviator" */
+  products: string[];
+  /** @example "main" */
+  storefronts: string[] | null;
+}
+
+export interface AdminCollectionList {
+  data: AdminCollection[];
+  page: PageInfo;
+}
+
+/** The body of `PUT /v1/admin/collections/{handle}`. The whole collection. */
+export interface CollectionInput {
+  /** @example "Sunglasses" */
+  title: string;
+  /** @example "A light metal frame." */
+  description?: string;
+  /** @example {"care":"Wipe with a soft cloth."} */
+  content?: JsonValue;
+  /** @example {"title":"Aviator frames"} */
+  seo?: JsonValue;
+  media?: CollectionMediaInput[];
+  /**
+   * The handle of the collection above it.
+   * @example "eyewear"
+   */
+  parent?: string | null;
+  rule?: RuleInput | null;
+  position?: number;
+  status?: ProductStatus;
+  /**
+   * Handles of products picked by hand, in the order to show them; they come before the rule's.
+   * @example "aviator"
+   */
+  products?: string[];
+  /**
+   * Storefront codes that show it; left out, every storefront does.
+   * @example "main"
+   */
+  storefronts?: string[] | null;
+}
+
+/** Who may use a list. */
+export type Audience = "everyone" | "companies";
+
+/** Only an active list prices anything. */
+export type PriceListStatus = "draft" | "active" | "archived";
+
+/** A price list without its rows. */
+export interface PriceListSummary {
+  /** @example "trade" */
+  code: string;
+  /** @example "Trade" */
+  name: string;
+  /** @example "uk" */
+  market: string;
+  /** @example 10 */
+  priority: number;
+  audience: Audience;
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at: string | null;
+  status: PriceListStatus;
+}
+
+export interface PriceListSummaryList {
+  data: PriceListSummary[];
+  page: PageInfo;
+}
+
+/** A product whose `from` price could not be worked out. */
+export interface PriceProblem {
+  /** @example "prod_01j9z8x7w6v5u4t3s2r1q0p9n8" */
+  product_id: string;
+  /** @example "A price in EUR cannot be worked out: check its amounts and the rate." */
+  cause: string;
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  failed_at: DateTime;
+}
+
+export interface PriceProblemList {
+  data: PriceProblem[];
+  page: PageInfo;
+}
+
+/** One price of a variant. */
+export interface VariantPrice {
+  /**
+   * The variant's SKU.
+   * @example "MUG-BLUE"
+   */
+  sku: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /**
+   * From this many units.
+   * @example 1
+   */
+  min_quantity: number;
+  /**
+   * Price of one unit in minor units; left out only with `on_request`.
+   * @example 1250
+   */
+  amount: number | null;
+  /**
+   * Former or recommended price of one unit, in minor units.
+   * @example 1500
+   */
+  compare_at: number | null;
+  /** Priced by a quote or a confirmed order. */
+  on_request: boolean;
+}
+
+/** One price of a variant. */
+export interface VariantPriceInput {
+  /**
+   * The variant's SKU.
+   * @example "MUG-BLUE"
+   */
+  sku: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * From this many units.
+   * @example 1
+   */
+  min_quantity?: number;
+  /**
+   * Price of one unit in minor units; left out only with `on_request`.
+   * @example 1250
+   */
+  amount?: number | null;
+  /**
+   * Former or recommended price of one unit, in minor units.
+   * @example 1500
+   */
+  compare_at?: number | null;
+  /** Priced by a quote or a confirmed order. */
+  on_request?: boolean;
+}
+
+/** One price of a configurator key. */
+export interface ConfiguratorPrice {
+  /**
+   * The configurator's code.
+   * @example "lenses"
+   */
+  configurator: string;
+  /**
+   * `step.option`, `step`, `step.option.<id>`, `fees.<id>` or `tables.<id>.<a>.<b>`.
+   * @example "coating.premium"
+   */
+  key: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency: string | null;
+  /**
+   * Price in minor units; left out only with `on_request`.
+   * @example 500
+   */
+  amount: number | null;
+  on_request: boolean;
+}
+
+/** One price of a configurator key. */
+export interface ConfiguratorPriceInput {
+  /**
+   * The configurator's code.
+   * @example "lenses"
+   */
+  configurator: string;
+  /**
+   * `step.option`, `step`, `step.option.<id>`, `fees.<id>` or `tables.<id>.<a>.<b>`.
+   * @example "coating.premium"
+   */
+  key: string;
+  /**
+   * ISO 4217; left out, the market's own currency.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * Price in minor units; left out only with `on_request`.
+   * @example 500
+   */
+  amount?: number | null;
+  on_request?: boolean;
+}
+
+/** A row of a price list that is kept but never used. */
+export interface PriceWarning {
+  /** @example "configurator_prices[0].key" */
+  path: string;
+  /** @example "unknown_key" */
+  code: string;
+  /** @example "The configurator `lenses` has no key `coating.premum`, so this price is never used." */
+  message: string;
+}
+
+/** A price list as stored. */
+export interface PriceListDetail {
+  /** @example "trade" */
+  code: string;
+  /** @example "Trade" */
+  name: string;
+  /** @example "uk" */
+  market: string;
+  /** @example 10 */
+  priority: number;
+  audience: Audience;
+  /** @example [] */
+  companies: string[];
+  /**
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at: string | null;
+  /**
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at: string | null;
+  status: PriceListStatus;
+  prices: VariantPrice[];
+  configurator_prices: ConfiguratorPrice[];
+  /** Only in the reply of `PUT`, and only when there are some: rows that are kept but never used. */
+  warnings: PriceWarning[];
+}
+
+/**
+ * The body of `PUT /v1/admin/price_lists/{code}`. The whole list: what is left out takes its
+ * default.
+ */
+export interface PriceListInput {
+  /**
+   * The store's own name for the list.
+   * @example "Trade"
+   */
+  name: string;
+  /**
+   * The market's code.
+   * @example "uk"
+   */
+  market: string;
+  /**
+   * The higher wins.
+   * @example 10
+   */
+  priority?: number;
+  audience?: Audience;
+  /**
+   * Company IDs, for `companies`.
+   * @example []
+   */
+  companies?: string[];
+  /**
+   * First moment the list applies, RFC 3339.
+   * Format: date-time.
+   * @example "2027-01-01T00:00:00Z"
+   */
+  starts_at?: string | null;
+  /**
+   * The list no longer applies from this moment, RFC 3339.
+   * Format: date-time.
+   * @example "2027-02-01T00:00:00Z"
+   */
+  ends_at?: string | null;
+  status?: PriceListStatus;
+  prices?: VariantPriceInput[];
+  configurator_prices?: ConfiguratorPriceInput[];
+}
+
 /** A file, without its content. */
 export interface FileInfo {
   /**
@@ -3012,6 +3942,418 @@ export interface AdminReview {
 export interface AdminReviewList {
   data: AdminReview[];
   page: PageInfo;
+}
+
+/** Which step says how many sides the job has; without it a job has two. */
+export interface ResolvedSides {
+  /** The choice step. */
+  step: string;
+  /** Its options that include the left side. */
+  left: string[];
+  /** Its options that include the right side. */
+  right: string[];
+}
+
+/** What a step asks for. */
+export type StepKind = "choice" | "multi_choice" | "text" | "form" | "file";
+
+/** Whether a price can be shown. */
+export type PriceState = "priced" | "on_request" | "sign_in" | "unpriced" | "needs_confirmation";
+
+/** How often a configured price is charged. */
+export type Charge = "line" | "unit" | "side";
+
+/** The price of one option, step, fee or table row. */
+export interface ResolvedPrice {
+  /** Whether `amount` can be shown. */
+  status: PriceState;
+  /** One charge in minor units; `null` unless `status` is `priced`. */
+  amount: {
+  amount: number;
+  currency: string;
+} | null;
+  /** How often it is charged: once per line, per unit, or per side of each unit. */
+  charge: Charge;
+}
+
+/** A price an option has under a condition. */
+export interface ResolvedPriceWhen {
+  /** Condition for this price. */
+  when: JsonValue;
+  /** The price; `null` when free. */
+  price: ResolvedPrice | null;
+}
+
+/** How long something takes to be ready, as a range. */
+export interface LeadRange {
+  /** Fewest days. */
+  min: number;
+  /** Most days, never less than `min`. */
+  max: number;
+}
+
+/** One option of a choice step. */
+export interface ResolvedOption {
+  /** Value to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Longer explanation, may be empty. */
+  help: string;
+  /** Picture or video as written in the document, or `null`. */
+  media: JsonValue;
+  /** Condition for showing the option, or `null` for always. */
+  when: JsonValue;
+  /** Condition under which the option costs nothing, or `null`. */
+  included_when: JsonValue;
+  /** Price when not included; `null` when the option is free. */
+  price: ResolvedPrice | null;
+  /** False when this product or caller cannot choose it. */
+  available: boolean;
+  /** `step_unavailable`, `removed_for_product`, `unavailable` or `unpriced` when not available. */
+  unavailable_reason: string | null;
+  /**
+   * What to tell the shopper when it is not available or `when` rules it out; `null` leaves the
+   * wording to the storefront.
+   */
+  unavailable_message: string | null;
+  /** Other prices of this option, tried in order; `price` applies when none holds. */
+  price_when: ResolvedPriceWhen[];
+  /** `true` or a condition: preselect it, the first that holds in a choice step. `null` if not. */
+  default: JsonValue;
+  /** Extra days this choice needs. */
+  lead_days: LeadRange | null;
+}
+
+/** What a form field holds. */
+export type FieldKind = "number" | "choice" | "text";
+
+/** One value a choice field accepts. */
+export interface FieldOption {
+  /** Value to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+}
+
+/** The side of the job a field belongs to. */
+export type Side = "left" | "right";
+
+/** One input of a form. Numbers are exact decimals. */
+export interface ResolvedField {
+  /** Key to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Longer explanation, may be empty. */
+  help: string;
+  /** What the field holds. */
+  kind: FieldKind;
+  /** True when the form is incomplete without it. */
+  required: boolean;
+  /** Lowest number this product allows. */
+  min: JsonValue;
+  /** Highest number this product allows. */
+  max: JsonValue;
+  /** Allowed increment, counted from `step_from`. */
+  step: JsonValue;
+  /** Where the increments start. */
+  step_from: JsonValue;
+  /** Choices of a choice field. */
+  options: FieldOption[];
+  /** Longest text, in characters. */
+  max_length: number;
+  /** The field applies only when this side is in the job. */
+  side: Side | null;
+  /** True when conditions read a blank as 0; else a blank is unknown to them. */
+  blank_zero: boolean;
+}
+
+/** A check across answers, for the browser to run as the server will. */
+export interface ResolvedRule {
+  /** Rule id. */
+  id: string;
+  /** When the rule applies, or `null` for always. */
+  when: JsonValue;
+  /** What must hold. */
+  require: JsonValue;
+  /** What to tell the shopper. */
+  message: string;
+  /** A warning does not stop the purchase. */
+  warning: boolean;
+}
+
+/** The range each eye's sphere plus cylinder must be within, as exact decimals or `null`. */
+export interface ResolvedRange {
+  min: JsonValue;
+  max: JsonValue;
+}
+
+/** One step. */
+export interface ResolvedStep {
+  /** Key to answer with. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Longer explanation, may be empty. */
+  help: string;
+  /** What the step asks for. */
+  kind: StepKind;
+  /** True when an answer is needed. */
+  required: boolean;
+  /** The answer is not repeated back. */
+  private: boolean;
+  /** The answer may be `{"defer":true}` and given after ordering. */
+  may_defer: boolean;
+  /** The file step whose upload may stand in for typing this form; `null` when none. */
+  read_from: string | null;
+  /** False when this product does not offer the step, or it has no price in this currency. */
+  available: boolean;
+  /** The product's reason, or `unpriced`. */
+  unavailable_reason: string | null;
+  /** Condition for showing the step, or `null` for always. */
+  when: JsonValue;
+  /** Price of answering a text, form or file step; `null` when free. */
+  price: ResolvedPrice | null;
+  /** Choices of a choice step. */
+  options: ResolvedOption[];
+  /** Fewest options of a multi choice. */
+  min: number;
+  /** Most options of a multi choice. */
+  max: number;
+  /** Longest text, in characters. */
+  max_length: number;
+  /** Inputs of a form. */
+  fields: ResolvedField[];
+  /** Checks of a form. */
+  rules: ResolvedRule[];
+  /** Content types a file step takes. */
+  accept: string[];
+  /**
+   * Largest file a file step takes, in bytes. The engine leaves it null; the server fills it
+   * from its upload limit (`kit.with_upload_limit`).
+   */
+  max_bytes: number | null;
+  /** Extra days answering needs. */
+  lead_days: LeadRange | null;
+  /** Combined range of an `optical_rx` form, a blank CYL counting as 0; `null` when unchecked. */
+  sph_cyl: ResolvedRange | null;
+}
+
+/** One combination of a price table. */
+export interface ResolvedRow {
+  /** Option id for each key step. */
+  at: string[];
+  /** Its price. */
+  price: ResolvedPrice;
+  /**
+   * Rows of one combination are tried in order and the first that holds counts; `null` always
+   * holds.
+   */
+  when: JsonValue;
+}
+
+/** A price looked up by several choices. */
+export interface ResolvedTable {
+  /** Table id. */
+  id: string;
+  /** Name of the price line, if the table has one. */
+  label: string | null;
+  /** Choice steps that pick the row. */
+  keys: string[];
+  /** A combination without a row: `needs_confirmation` when true, else unavailable. */
+  needs_confirmation: boolean;
+  /** The listed combinations. */
+  rows: ResolvedRow[];
+}
+
+/** A charge added without being chosen. */
+export interface ResolvedFee {
+  /** Fee id. */
+  id: string;
+  /** Name to show. */
+  label: string;
+  /** Condition for charging it, or `null` for always. */
+  when: JsonValue;
+  /** Its price; `null` when free. */
+  price: ResolvedPrice | null;
+  /** Tested and charged for each eye, `side.field` in `when` naming that eye's field. */
+  per_side: boolean;
+}
+
+/** A configurator ready to render. */
+export interface ResolvedDoc {
+  /** Market code the prices are for. */
+  market: string;
+  /** ISO 4217 code of every amount. */
+  currency: string;
+  /** Product attributes, which `product` conditions read. */
+  attributes: Record<string, string[]>;
+  /** Sides of the job, or `null`. */
+  sides: ResolvedSides | null;
+  /** The steps, in order. */
+  steps: ResolvedStep[];
+  /** Price tables. */
+  price_tables: ResolvedTable[];
+  /** Fees. */
+  fees: ResolvedFee[];
+}
+
+/** One set of answers to check. */
+export interface ConfigureInput {
+  /**
+   * The market's code; left out, the storefront's default.
+   * @example "uk"
+   */
+  market?: string | null;
+  /**
+   * One of the market's currencies; left out, its first.
+   * @example "GBP"
+   */
+  currency?: string | null;
+  /**
+   * The variant's ID or SKU; left out, the first one.
+   * @example "FRAME-1"
+   */
+  variant?: string | null;
+  /**
+   * Units, 1 or more; 1 when left out.
+   * @example 1
+   */
+  quantity?: number | null;
+  /**
+   * Step ID to value: an option ID, a list of them, text, an object of field values, a file ID,
+   * or `{"defer":true}`.
+   * @example {"lens_use":"distance"}
+   */
+  answers?: JsonValue;
+}
+
+/** Whether a configuration can be priced and bought. */
+export type ConfigurationStatus = "priced" | "on_request" | "needs_confirmation" | "unavailable" | "sign_in";
+
+/**
+ * Something that still has to happen, and the operation that does it.
+ * Used for configuration problems, cart blockers and order needs.
+ */
+export interface Next {
+  /** Stable machine code, for example `shipping_address_missing`. */
+  code: string;
+  /** Plain sentence for a person. Never repeats a private answer. */
+  message: string;
+  /** Path of the input to fix, for example `answers.engraving`, if there is one. */
+  field: string | null;
+  /** Id of the cart or order line concerned, if there is one. */
+  line_id: string | null;
+  /** Operation that fixes it, for example `carts.update`. */
+  operation: string;
+}
+
+/** One answered step, as shown back to a shopper or staff. */
+export interface SummaryRow {
+  /** Step id in the configurator document. */
+  step: string;
+  /** Step name to show. */
+  label: string;
+  /** The answer as display text. Always empty (`null`) when `private` is true. */
+  value: string | null;
+  /** True when the answer is private and must not be repeated. */
+  private: boolean;
+  /** True when the shopper will give the answer after ordering. */
+  deferred: boolean;
+}
+
+/** One priced part of a configuration (contract section 6, `Configuration`). */
+export interface PriceLine {
+  id: string;
+  label: string;
+  /** Per line, unit or side. */
+  charge: Charge;
+  /** Null when on request or hidden. */
+  amount: Money | null;
+  included: boolean;
+}
+
+/** The answers on a line and their price; never holds a private answer (contract section 6). */
+export interface Configuration {
+  complete: boolean;
+  valid: boolean;
+  status: ConfigurationStatus;
+  visible_steps: string[];
+  problems: Next[];
+  summary: SummaryRow[];
+  price_lines: PriceLine[];
+  unit: Money | null;
+  line_charge: Money | null;
+  line_total: Money | null;
+  /** Days. */
+  lead_days: LeadRange | null;
+}
+
+/** A configurator in a list. */
+export interface ConfiguratorSummary {
+  /** @example "single-vision" */
+  code: string;
+  /** @example "Single vision lenses" */
+  name: string;
+  /**
+   * The live version, from 1.
+   * @example 3
+   */
+  version: number;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00Z"
+   */
+  updated_at: DateTime;
+}
+
+export interface ConfiguratorSummaryList {
+  data: ConfiguratorSummary[];
+  page: PageInfo;
+}
+
+/** Something in a published document that works, but perhaps not as meant. */
+export interface ConfiguratorWarning {
+  /** @example "doc.fees[0].when" */
+  path: string;
+  /** @example "waits_for_deferred" */
+  code: string;
+  /** @example "Waits until the answer that may be sent later arrives." */
+  message: string;
+}
+
+/** One configurator. */
+export interface Configurator {
+  /** @example "single-vision" */
+  code: string;
+  /** @example "Single vision lenses" */
+  name: string;
+  /** @example 3 */
+  version: number;
+  /** The live document. */
+  doc: JsonValue;
+  /**
+   * Format: date-time.
+   * @example "2026-12-23T10:00:00Z"
+   */
+  updated_at: DateTime;
+  /** Filled by `PUT`; empty elsewhere. */
+  warnings: ConfiguratorWarning[];
+}
+
+/** A configurator as written. */
+export interface ConfiguratorInput {
+  /**
+   * The name staff see.
+   * @example "Single vision lenses"
+   */
+  name: string;
+  /**
+   * The document: steps, price tables, fees and sides. At most 100,000 bytes.
+   * @example {"steps":[{"id":"lens_use","label":"What are they for?","kind":"choice","options":[{"id":"distance","label":"Distance"}]}]}
+   */
+  doc: JsonValue;
 }
 
 /**
