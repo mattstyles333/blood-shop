@@ -310,3 +310,52 @@ priv fn repeated(store: str, ask: Checkout, outcome: Option<payment.TestOutcome>
         .None => payment.Step.Stop(order),
     }
 }
+
+@derive(sql.Row)
+priv struct Seen {
+    order_id: str,
+    customer_id: Option<str>,
+    company_id: Option<str>,
+    live: bool,
+}
+
+/// `payments.get`: the provider is asked about a live payment, then the row is answered.
+pub fn look_at_payment(id: str) -> cart.types.Payment needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Clock, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let found = try {
+        sql"select p.order_id, o.customer_id, o.company_id, p.status in ('created', 'requires_action', 'authorised') as live
+            from payment p join orders o on o.store_id = p.store_id and o.id = p.order_id
+            where p.store_id = $store and p.id = $id and p.provider <> 'store_credit'".query_opt<Seen>()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+    let .Some(p) = found else { fail kit.not_found() }
+    kit.need_open(kit.Holder.Order, .Some(p.order_id.clone()), p.customer_id.clone(), p.company_id.clone())?
+    if p.live {
+        // Busy, lost or too busy: the stored row says `poll`.
+        try {
+            let _ = payment.with_payment<str>(store, payment.Want.Look, { _ => .Ok(payment.Step.Call(payment.Go { id: id.clone() })) },
+                { tx, verdict => after_step(tx, store, verdict) })?
+        } catch {
+            http.Answered { answer } => {
+                if answer.status != 503u16 { fail http.Answered { answer: move answer } }
+            },
+        }
+    }
+    try {
+        let row = sql"select jsonb_build_object('id', p.id, 'status', p.status,
+                'method', case when p.method in ('apple_pay', 'google_pay', 'revolut_pay', 'link', 'card', 'page') then p.method end,
+                'error_code', case when p.error_code in ('declined', 'insufficient_funds', 'authentication_failed',
+                    'card_expired', 'cancelled_by_shopper', 'timed_out', 'provider_error') then p.error_code end,
+                'action', case when p.status in ('created', 'requires_action', 'authorised')
+                    then coalesce(p.action, jsonb_build_object('kind', 'poll')) else jsonb_build_object('kind', 'none') end)::text
+            from payment p where p.store_id = $store and p.id = $id".scalar<str>()?
+        match (try std.json.decode<cart.types.Payment>(row)) {
+            .Ok(payment) => payment,
+            .Err(_) => fail kit.refuse("internal", "The payment could not be read."),
+        }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer: move answer },
+        e => fail kit.db_error(e),
+    }
+}
