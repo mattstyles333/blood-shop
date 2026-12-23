@@ -87,6 +87,10 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
     // Not offered any more: not marked as sent either.
     if !offered(provider, settings.mode, real_keys(settings)) { return Asked {} }
     if !send_create(claim.sent_age, lag) || !may_send(elapsed_ms(started_ns)) { return Asked {} }
+    // For the address the shopper comes back to; read before the mark, so a failure sends nothing.
+    let order: str = try {
+        sql"select order_id from payment where store_id = $store and id = ${go.id}".scalar<str>()?
+    } catch { _ => return Asked {} }
     // A mark that fails leaves nothing sent, so nothing is loose.
     let marked: bool = try { mark_payment_sent(store, go.id, claim.until)? } catch { _ => return Asked { by_id: .Some(true) } }
     if !marked { return Asked {} }
@@ -96,16 +100,14 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
         .Some(code) => .Some(code),
         .None => method_of(claim.method),
     }
+    let asked_back: str = (go.return_url ?? claim.return_url).clone()
     let ask = CreateAsk {
         store_id: store.clone(), payment_id: go.id.clone(), amount: claim.amount, currency: claim.currency.clone(), method,
         test_outcome: match go.test_outcome {
             .Some(outcome) => .Some(outcome),
             .None => outcome_of(claim.test_outcome),
         },
-        return_url: match go.return_url {
-            .Some(url) => .Some(url.clone()),
-            .None => if claim.return_url.len() > 0u64 { .Some(claim.return_url.clone()) } else { .None },
-        },
+        return_url: if asked_back.len() > 0u64 { .Some(returning(asked_back, order, go.id)) } else { .None },
         due_at: claim.due_at.clone(),
     }
     try {

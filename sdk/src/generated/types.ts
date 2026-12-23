@@ -5566,7 +5566,11 @@ export interface CheckoutInput {
   use_credit?: boolean | null;
   /** What the button showed as left to pay; needed with `use_credit`. */
   expected_due?: number | null;
-  /** Where the provider sends the shopper back to; a page of this storefront. */
+  /**
+   * Where the provider sends the shopper back to, with `order_id` and `payment_id` added to its
+   * query (no token). A page of this storefront; while payments are not live, a loopback
+   * address too.
+   */
   return_url?: string | null;
   /** `test` only: `paid`, `redirect`, `declined` or `timeout`. */
   test_outcome?: string | null;
@@ -5584,7 +5588,11 @@ export interface OrderReply {
 export interface PayInput {
   /** Left out: the first online method. */
   payment_method?: PaymentCode | null;
-  /** Where the provider sends the shopper back to; a page of this storefront. */
+  /**
+   * Where the provider sends the shopper back to, with `order_id` and `payment_id` added to its
+   * query (no token). A page of this storefront; while payments are not live, a loopback
+   * address too.
+   */
   return_url?: string | null;
   /** Pay with store credit first. */
   use_credit?: boolean;
