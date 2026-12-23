@@ -18,16 +18,22 @@ priv struct Put {
     params: Vec<str>,
     /// The `GET` of the same path, to see whether a line changes anything; empty when none.
     get: str,
+    /// The query parameters that `GET` takes.
+    get_query: Vec<str>,
 }
 
 priv fn put_of(table: Table, resource: str) -> Option<Put> {
     for op in table.operations {
         if op.method != "PUT" || op.audience != kit.Audience.Admin || !puts(op.path, resource) { continue }
         let get: str = ""
+        let get_query: Vec<str> = []
         for other in table.operations {
-            if other.method == "GET" && other.path == op.path { get = other.id.clone() }
+            if other.method == "GET" && other.path == op.path {
+                get = other.id.clone()
+                get_query = other.query.clone()
+            }
         }
-        return .Some(Put { id: op.id.clone(), params: op.params.clone(), get })
+        return .Some(Put { id: op.id.clone(), params: op.params.clone(), get, get_query })
     }
     .None
 }
@@ -78,9 +84,10 @@ priv fn seen(put: Put, row: Row, tx: u64) -> Option<str> needs { kit.Operations 
     let all: str = ""
     let cursor: str = ""
     loop {
-        let query = storefront_query(row)
+        let query: Vec<kit.Arg> = []
+        if put.get_query.contains("storefront") { query = storefront_query(row) }
         if cursor.len() > 0u64 { query.push(kit.Arg { name: "cursor", value: cursor.clone() }) }
-        query.push(kit.Arg { name: "limit", value: "100" })
+        if put.get_query.contains("limit") { query.push(kit.Arg { name: "limit", value: "100" }) }
         let reply = kit.Operations.run(call(put.get, row, put.params, query, []), kit.Txn.Inside { tx })
         if reply.status == 404u16 { return .Some("") }
         if reply.status != 200u16 { return .None }
