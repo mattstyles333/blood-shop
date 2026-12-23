@@ -26,7 +26,7 @@ priv struct FlowPaid {
     refunded: i64,
 }
 
-/// The payments of an order in one currency, in the order money goes back: card and wallet, then
+/// The payments of an order in one currency, in the order money goes back: gift cards, card and wallet, then
 /// `manual`, store credit last, the newest first within each. `only` is one payment's ID or "". On
 /// terms a payment marked late is passed over unless `only` names it: its money settles that payment
 /// and nothing else.
@@ -37,7 +37,9 @@ priv fn payments_of(store: str, order: str, currency: str, only: str = "") -> Ve
             and ($only = '' or p.id = $only)
             and ($only <> '' or not p.late or not exists (select 1 from orders o where o.store_id = p.store_id and o.id = p.order_id
                 and o.terms_due_at is not null and o.status <> 'cancelled'))
-        order by case p.provider when 'store_credit' then 2 when 'manual' then 1 else 0 end,
+        order by case when exists (select 1 from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+                where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and a.kind = 'gift_card') then -1
+            when p.provider = 'store_credit' then 2 when p.provider = 'manual' then 1 else 0 end,
             (select max(m.created_at) from money_entry m where m.store_id = p.store_id and m.payment_id = p.id
                 and m.kind = 'payment') desc nulls last, p.created_at desc, p.id".query_as<FlowPaid>()?
 }
