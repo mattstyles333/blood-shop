@@ -1485,7 +1485,7 @@ export interface ResolvedPriceWhen {
 }
 
 /** How long something takes to be ready, as a range. */
-export interface LeadDays {
+export interface LeadRange {
   /** Fewest days. */
   min: number;
   /** Most days, never less than `min`. */
@@ -1522,7 +1522,7 @@ export interface ResolvedOption {
   /** `true` or a condition: preselect it, the first that holds in a choice step. `null` if not. */
   default: JsonValue;
   /** Extra days this choice needs. */
-  lead_days: LeadDays | null;
+  lead_days: LeadRange | null;
 }
 
 /** What a form field holds. */
@@ -1635,7 +1635,7 @@ export interface ResolvedStep {
    */
   max_bytes: number | null;
   /** Extra days answering needs. */
-  lead_days: LeadDays | null;
+  lead_days: LeadRange | null;
   /** Combined range of an `optical_rx` form, a blank CYL counting as 0; `null` when unchecked. */
   sph_cyl: ResolvedRange | null;
 }
@@ -1706,6 +1706,11 @@ export interface ConfigureInput {
    * @example "uk"
    */
   market?: string | null;
+  /**
+   * One of the market's currencies; left out, its first.
+   * @example "GBP"
+   */
+  currency?: string | null;
   /**
    * The variant's ID or SKU; left out, the first one.
    * @example "FRAME-1"
@@ -1782,7 +1787,7 @@ export interface Configuration {
   line_charge: Money | null;
   line_total: Money | null;
   /** Days. */
-  lead_days: LeadDays | null;
+  lead_days: LeadRange | null;
 }
 
 /** A configurator in a list. */

@@ -13,6 +13,11 @@ pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio 
 /// Most file answers one check looks up.
 priv const MAX_FILES: u64 = 50
 
+/// Postgres keeps no NUL, so a code with one is refused before it is looked up.
+priv fn need_code(code: str) fails { http.Answered } {
+    if code.contains("\0") { fail kit.invalid([kit.field_error("code", "invalid", "Use 1 to 100 characters.")]) }
+}
+
 priv fn missing_product() -> http.Answered { kit.refuse("not_found", "No product with a configurator has this handle.") }
 
 priv fn unusable() -> http.Answered { kit.refuse("conflict", "This product cannot be configured at the moment.") }
@@ -26,11 +31,11 @@ priv struct Asked {
     market: str,
 }
 
-priv fn asked(handle: str, market: Option<str>, variant: Option<str>, quantity: i64) -> Asked needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
+priv fn asked(handle: str, market: Option<str>, currency: Option<str>, variant: Option<str>, quantity: i64) -> Asked needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered, sql.Error } {
     let store = kit.need_store()?
     let front = kit.need_storefront()?
     let found = kit.need_market(market, .None)?
-    let _ = kit.need_currency(.None, .None)?
+    let _ = kit.need_currency(currency, .None)?
     let ctx = price.context()?
     let clean: str = if handle.contains("\0") { "" } else { handle.clone() }
     let .Some(product) = shown_product(store, front.id, clean)? else { fail missing_product() }
@@ -137,8 +142,45 @@ priv fn check_lists(store: str, code: str, doc: str, mut warnings: Vec<Configura
     out
 }
 
-/// Warnings the document carries by itself, and product limits it no longer fits.
-priv fn document_warnings(store: str, id: str, doc: engine.configure.Doc, mut warnings: Vec<ConfiguratorWarning>) needs { sql.Db } fails { sql.Error } {
+/// Most products a refusal names.
+priv const NAMED_PRODUCTS: u64 = 50
+
+/// Refuses a document that the limits of a product using it do not fit: every such product is
+/// checked, and the first by handle are named with the count of all.
+priv fn check_products(store: str, id: str, doc: engine.configure.Doc) needs { sql.Db } fails { http.Answered, sql.Error } {
+    let out: Vec<engine.ProblemField> = []
+    let broken: u64 = 0u64
+    let after: str = ""
+    loop {
+        let found = narrowing_products(store, id, after)?
+        for p in found {
+            after = p.handle.clone()
+            let faults: Vec<engine.ProblemField> = try {
+                engine.configure.check_limits(doc, engine.configure.parse_limits(p.limits)?)
+            } catch {
+                engine.configure.DocFault { faults } => faults,
+            }
+            if faults.is_empty() { continue }
+            if broken < NAMED_PRODUCTS {
+                for i in 0u64..faults.len() {
+                    if i >= 5u64 { break }
+                    let f = faults[i].clone()
+                    out.push(kit.field_error("products.${p.handle}.configurator_limits.${f.path}", f.code.clone(), f.message.clone()))
+                }
+            }
+            broken = broken.wrapping_add(1u64)
+        }
+        if found.len() < 500u64 { break }
+    }
+    if broken == 0u64 { return }
+    let refusal = kit.problem("invalid_input", "The limits of $broken products do not fit this document.")
+    refusal.fix = "Clear or change those products' limits first."
+    for f in out { refusal.fields.push(f.clone()) }
+    fail http.Answered { answer: kit.problem_response(refusal) }
+}
+
+/// Warnings the document carries by itself.
+priv fn document_warnings(doc: engine.configure.Doc, mut warnings: Vec<ConfiguratorWarning>) {
     for w in engine.configure.deferred_reads(doc) {
         warnings.push(ConfiguratorWarning { path: "doc.${w.path}", code: w.code.clone(), message: DEFERRED_ADVICE })
     }
@@ -150,31 +192,23 @@ priv fn document_warnings(store: str, id: str, doc: engine.configure.Doc, mut wa
             })
         }
     }
-    for p in narrowing_products(store, id)? {
-        if warnings.len() >= 200u64 { break }
-        let faults: Vec<engine.ProblemField> = try {
-            engine.configure.check_limits(doc, engine.configure.parse_limits(p.limits)?)
-        } catch {
-            engine.configure.DocFault { faults } => faults,
-        }
-        for f in faults {
-            warnings.push(ConfiguratorWarning {
-                path: "products.${p.handle}.configurator_limits.${f.path}", code: f.code.clone(),
-                message: "The product cannot be configured until its limits are changed: ${f.message}",
-            })
-        }
-    }
 }
 
 /// Publishes `doc` (compact) under `code` and returns the configurator's ID and whether what is live
 /// changed.
-priv fn publish(store: str, code: str, name: str, doc: str) -> (str, bool) needs { sql.Db } fails { http.Answered, sql.Error } {
+priv fn publish(store: str, code: str, name: str, doc: str, parsed: engine.configure.Doc) -> bool needs { sql.Db } fails { http.Answered, sql.Error } {
     let held = lock_configurator(store, code)?
     let id: str = match held {
         .Some(h) => h.id.clone(),
         .None => insert_configurator(store, code, name)?,
     }
     let newest = newest_version(store, id, doc)?
+    // Before anything is written: does the document that would go live suit what sells it?
+    let stands: bool = match (held, newest) {
+        (.Some(h), .Some(n)) => n.same && !h.archived && h.version == .Some(n.version),
+        _ => false,
+    }
+    if !stands { check_products(store, id, parsed)? }
     let version: i64 = match newest {
         .Some(n) => if n.same {
             n.version
@@ -197,13 +231,13 @@ priv fn publish(store: str, code: str, name: str, doc: str) -> (str, bool) needs
         .None => false,
     }
     if moved || renamed { set_live(store, id, name, version)? }
-    (id, moved || renamed)
+    moved || renamed
 }
 
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
-    fn products_configurator(handle: str, market: Option<str>, variant: Option<str>) -> engine.configure.ResolvedDoc fails { http.Answered } {
+    fn products_configurator(handle: str, market: Option<str>, variant: Option<str>, currency: Option<str>) -> engine.configure.ResolvedDoc fails { http.Answered } {
         try {
-            let a = asked(handle, market, variant, 1)?
+            let a = asked(handle, market, currency, variant, 1)?
             if a.setup.configurator_id.len() == 0u64 { fail missing_product() }
             let none: Map<str, str> = Map.new()
             let .Some(r) = ready(a.ctx, a.setup, a.base, 1u32, none)? else { fail unusable() }
@@ -230,7 +264,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
         let answers = answers_of(input.answers.clone())?
         try {
-            let a = asked(handle, input.market.clone(), input.variant.clone(), quantity)?
+            let a = asked(handle, input.market.clone(), input.currency.clone(), input.variant.clone(), quantity)?
             let files = usable_files(a.ctx.store_id, answers)?
             let .Some(found) = evaluate(a.ctx, a.setup, a.base, quantity.to_u32(), files, answers)? else { fail unusable() }
             found.configuration.clone()
@@ -254,6 +288,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn configurators_get(code: str) -> Configurator fails { http.Answered } {
         let store = kit.need_scope("read")?
+        need_code(code)?
         try {
             let .Some(found) = find_configurator(store, code)? else { fail kit.refuse("not_found", "No configurator has this code.") }
             found
@@ -280,16 +315,21 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             price.lock(store)?
             let size = stored_size(doc)?
             if size > engine.configure.MAX_DOC_BYTES.to_i64() { fail too_large(size) }
-            let warnings: Vec<ConfiguratorWarning> = []
-            let refused = check_lists(store, code, doc, mut warnings)?
+            let unread: Vec<ConfiguratorWarning> = []
+            let refused = check_lists(store, code, doc, mut unread)?
             if refused.len() > 0u64 { fail kit.invalid(refused) }
-            let (id, changed) = publish(store, code, input.name, doc)?
+            let changed = publish(store, code, input.name, doc, parsed)?
             if changed {
                 price.settle(store)?
                 kit.emit("configurator.updated", "configurator", code, kit.empty_object())?
             }
             let .Some(found) = find_configurator(store, code)? else { fail kit.refuse("internal", "The configurator was not saved.") }
-            document_warnings(store, id, parsed, mut warnings)?
+            let warnings: Vec<ConfiguratorWarning> = []
+            document_warnings(parsed, mut warnings)
+            for i in 0u64..unread.len() {
+                if i >= 100u64 { break }
+                warnings.push(unread[i].clone())
+            }
             found.warnings = warnings
             found
         } catch {
@@ -300,6 +340,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
 
     fn configurators_delete(code: str) fails { http.Answered } {
         let store = kit.need_scope("write")?
+        need_code(code)?
         try {
             price.lock(store)?
             let held = lock_configurator(store, code)?

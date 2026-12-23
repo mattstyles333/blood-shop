@@ -325,6 +325,8 @@ export interface Shop {
       market?: string;
       /** the variant's ID or SKU; left out, the first one. */
       variant?: string;
+      /** one of the market's currencies; left out, its first. */
+      currency?: string;
     }, options?: CallOptions): Promise<ResolvedDoc>;
     /**
      * Checks and prices one set of answers; a product without a configurator is priced on its
