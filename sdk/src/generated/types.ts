@@ -2981,6 +2981,48 @@ export interface AdminReviewList {
   page: PageInfo;
 }
 
+/** One thing the browser can say. */
+export interface CartDrawerText {
+  /**
+   * A code of the cart's state, such as `not_saved`, or `offline`, `saving`, `sending`,
+   * `on_request`, `hosted`.
+   * @example "not_saved"
+   */
+  code: string;
+  /**
+   * The sentence.
+   * @example "Your last change was not saved."
+   */
+  text: string;
+}
+
+/** What the drop-in cart draws before the server has drawn a cart. */
+export interface CartDrawer {
+  /**
+   * The language of every text here.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * The basket button and the empty drawer, as HTML.
+   * @example "<button type=button class=quiet popovertarget=cart data-basket>Your basket</button>"
+   */
+  drawer: string;
+  /**
+   * The row of a line being added, as HTML: `data-title` and `data-qty` are filled in by the
+   * browser.
+   * @example "<li class=line data-adding></li>"
+   */
+  adding: string;
+  /**
+   * The stylesheet of the drawer, with the store's brand.
+   * @example ":host{--accent:#0f5c63}"
+   */
+  css: string;
+  /** What only the browser can say, by the code of the cart's state. */
+  texts: CartDrawerText[];
+}
+
 /** Every `code` a refusal of this server can carry. */
 export type ProblemCode =
   /** 400 Bad request. Check the path, query and headers against /openapi.json. */

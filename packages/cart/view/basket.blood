@@ -202,42 +202,103 @@ pub fn basket_page(lang: cart.words.Lang, site: Site, v: BasketView) -> str {
     page(lang, site, PageView { title: title, body: body, aside: beside, err: !c.blockers.is_empty() })
 }
 
-/// The drawer and the button that opens it, for a shop's own page. It is a `popover`, never a
-/// modal dialog, so a bank's window can open over it; the wallets sit outside the scrolling part.
-pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView, id: str) -> cart.html.Html {
+/// The id of the drawer's panel, the same in every drawer so the browser can match them.
+pub const DRAWER: str = "cart"
+
+/// The addresses of a drawer on a shop's own page. The browser takes over its forms and the
+/// checkout link, so only the shop's address is followed as written.
+pub fn drop_in_site(name: str, shop_url: str) -> Site {
+    Site { name: name.clone(), css: "", cart_url: "#cart", checkout_url: "#checkout", shop_url: shop_url.clone() }
+}
+
+/// The basket button with its count, and the panel it opens. It is a `popover`, never a modal
+/// dialog, so a bank's window can open over it.
+priv fn drawer_frame(lang: cart.words.Lang, n: i64, parts: Vec<cart.html.Html>) -> cart.html.Html {
+    let open = cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "quiet"), cart.html.attr("popovertarget", DRAWER), cart.html.flag("data-basket")], [
+        cart.html.text("${cart.words.word(lang, .CartH)} "),
+        cart.html.el("span", [cart.html.flag("data-count")], [cart.html.text("$n")]),
+    ])
+    let head = cart.html.el("div", [cart.html.attr("class", "d-head"), cart.html.attr("data-part", "head")], [
+        cart.html.el("h2", [cart.html.attr("id", "$DRAWER-h"), cart.html.attr("tabindex", "-1")], [cart.html.text(cart.words.word(lang, .CartH))]),
+        cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "text"), cart.html.attr("popovertarget", DRAWER), cart.html.attr("popovertargetaction", "hide")], [cart.html.text(cart.words.word(lang, .Close))]),
+    ])
+    let all: Vec<cart.html.Html> = [head]
+    for p in parts { all.push(p.clone()) }
+    cart.html.join([open, cart.html.el("div", [cart.html.attr("id", DRAWER), cart.html.flag("popover"), cart.html.attr("class", "drawer"), cart.html.attr("role", "dialog"), cart.html.attr("aria-labelledby", "$DRAWER-h")], all)])
+}
+
+priv fn drawer_part(name: str, inside: Vec<cart.html.Html>) -> cart.html.Html {
+    cart.html.el("div", [cart.html.attr("class", "d-$name"), cart.html.attr("data-part", name)], inside)
+}
+
+/// The drawer with nothing in it, to show before the shop has a cart.
+pub fn empty_drawer(lang: cart.words.Lang) -> cart.html.Html {
+    drawer_frame(lang, 0i64, [drawer_part("body", [
+        cart.html.el("p", [cart.html.flag("data-empty")], [cart.html.text(cart.words.word(lang, .EmptyMsg))]),
+        cart.html.el("ul", [cart.html.attr("class", "lines")], []),
+    ])])
+}
+
+/// The row of a line being added, until the server has answered: the browser fills the title,
+/// the picture and the quantity, and the amount keeps its place empty.
+pub fn adding_line(lang: cart.words.Lang) -> cart.html.Html {
+    cart.html.el("li", [cart.html.attr("class", "line"), cart.html.flag("data-adding")], [
+        cart.html.el("span", [cart.html.attr("class", "pic")], []),
+        cart.html.el("div", [], [
+            cart.html.el("h3", [cart.html.attr("tabindex", "-1"), cart.html.flag("data-title")], []),
+            cart.html.el("p", [cart.html.attr("class", "price"), cart.html.attr("data-amount", "line")], [cart.html.text("\u{a0}")]),
+        ]),
+        cart.html.el("div", [cart.html.attr("class", "more")], [
+            cart.html.el("p", [cart.html.attr("class", "hint")], [
+                cart.html.text("${cart.words.word(lang, .Qty)} "),
+                cart.html.el("span", [cart.html.flag("data-qty")], []),
+            ]),
+            cart.html.el("p", [cart.html.attr("class", "sync")], [cart.html.text(cart.words.word(lang, .SyncSaving))]),
+        ]),
+    ])
+}
+
+/// The place in the drawer for wallet buttons. The shop's page holds them, as providers' scripts
+/// do not work inside a shadow root, and they show through the `express` slot.
+priv fn wallet_slot(lang: cart.words.Lang, slot: Slot) -> Option<cart.html.Html> {
+    match slot {
+        .Absent => .None,
+        .Blocked => .Some(drawer_part("pay", [cart.html.el("p", [cart.html.attr("class", "nowallet express")], [cart.html.text(cart.words.word(lang, .XBlocked))])])),
+        _ => .Some(drawer_part("pay", [cart.html.el("div", [cart.html.attr("class", "express")], [
+            cart.html.el("div", [cart.html.attr("class", "wallets")], [cart.html.el("slot", [cart.html.attr("name", "express")], [])]),
+            cart.html.el("p", [cart.html.attr("class", "or")], [cart.html.text(cart.words.word(lang, .XOr))]),
+        ])])),
+    }
+}
+
+/// The drawer of a cart and the button that opens it, for a shop's own page.
+pub fn drawer(lang: cart.words.Lang, site: Site, v: BasketView) -> cart.html.Html {
     let c: cart.types.Cart = v.cart.clone()
-    let n: i64 = units(c)
-    let open = cart.html.el("button", [cart.html.attr("class", "quiet"), cart.html.attr("popovertarget", id), cart.html.flag("data-basket")], [
-        cart.html.text(cart.words.filled(lang, cart.words.plural(lang, n, .BasketNOne, .BasketN), [("n", "$n")])),
-    ])
-    let head = cart.html.el("div", [cart.html.attr("class", "d-head")], [
-        cart.html.el("h2", [cart.html.attr("id", "$id-h"), cart.html.attr("tabindex", "-1")], [cart.html.text(cart.words.word(lang, .CartH))]),
-        cart.html.el("button", [cart.html.attr("class", "text"), cart.html.attr("popovertarget", id), cart.html.attr("popovertargetaction", "hide")], [cart.html.text(cart.words.word(lang, .Close))]),
-    ])
-    let parts: Vec<cart.html.Html> = [head]
+    let parts: Vec<cart.html.Html> = []
     let body: Vec<cart.html.Html> = []
     let foot: Vec<cart.html.Html> = []
     if c.lines.is_empty() {
-        body.push(para(cart.words.word(lang, .EmptyMsg)))
+        body.push(cart.html.el("p", [cart.html.flag("data-empty")], [cart.html.text(cart.words.word(lang, .EmptyMsg))]))
+        body.push(cart.html.el("ul", [cart.html.attr("class", "lines")], []))
     } else if c.open_order is .Some(open_order) {
         for part in unpaid(lang, site, open_order.clone(), c) { body.push(part.clone()) }
     } else {
         if v.closed { body.push(notice(.Bad, .Some(cart.words.word(lang, .ClosedH)), [para(cart.words.word(lang, .ClosedMsg))])) }
-        if !v.closed { parts.push(cart.html.el("div", [cart.html.attr("class", "d-pay")], [express(lang, site.post(site.checkout_url, "carts.checkout"), express_slot(c))])) }
+        if !v.closed && wallet_slot(lang, express_slot(c)) is .Some(pay) { parts.push(pay.clone()) }
         body.push(sync_note(lang, v.sync.clone()))
         body.push(blocked(lang, c))
         body.push(lines(lang, site, c, !v.closed))
         if !v.closed && !c.prices_hidden {
             body.push(free_delivery(lang, c))
-            body.push(code_box(lang, site, v, "$id-code"))
+            body.push(code_box(lang, site, v, "$DRAWER-code"))
             body.push(totals(lang, cart_sums(c)))
             foot.push(recap(lang, cart_sums(c)))
             if c.blockers.is_empty() {
-                foot.push(cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.checkout_url)], [cart.html.text(cart.words.word(lang, .Checkout))]))
+                foot.push(cart.html.el("a", [cart.html.attr("class", "go"), cart.html.attr("href", site.checkout_url), cart.html.flag("data-checkout")], [cart.html.text(cart.words.word(lang, .Checkout))]))
             }
         }
     }
-    parts.push(cart.html.el("div", [cart.html.attr("class", "d-body")], body))
-    if !foot.is_empty() { parts.push(cart.html.el("div", [cart.html.attr("class", "d-foot")], foot)) }
-    cart.html.join([open, cart.html.el("div", [cart.html.attr("id", id), cart.html.flag("popover"), cart.html.attr("class", "drawer"), cart.html.attr("role", "dialog"), cart.html.attr("aria-labelledby", "$id-h")], parts)])
+    parts.push(drawer_part("body", body))
+    if !foot.is_empty() { parts.push(drawer_part("foot", foot)) }
+    drawer_frame(lang, units(c), parts)
 }

@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminReview, AdminReviewList, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, ContentPage, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, MemberChange, Menu, MenuInput, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, Redirect, RedirectInput, RedirectList, RedirectTarget, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminReview, AdminReviewList, CartDrawer, Company, CompanyApplication, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, ContentPage, EventList, FileInfo, InviteRequest, Market, MarketInput, MarketList, MemberChange, Menu, MenuInput, MyCompany, MyStoreCredit, OrderPrivateData, PageCardList, PageInput, Redirect, RedirectInput, RedirectList, RedirectTarget, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, Settings, SettingsInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -30,6 +30,18 @@ export interface Shop {
       /** the language to answer in; else `Accept-Language`. */
       locale?: string;
     }, options?: CallOptions): Promise<Store>;
+    /**
+     * The empty drawer, the row of a line being added, the words and the look, for `cart.js`.
+     * May be kept for 5 minutes per key, market and language.
+     *
+     * `GET /v1/cart_drawer`. Any key of the store. Also reads the customer token.
+     */
+    cart_drawer(query?: {
+      /** the market's code; else the storefront's default. */
+      market?: string;
+      /** the language to answer in; else `Accept-Language`. */
+      locale?: string;
+    }, options?: CallOptions): Promise<CartDrawer>;
   };
   storefronts: {
     /**
@@ -1006,6 +1018,7 @@ export interface Shop {
 export const operations: Record<string, Record<string, Operation>> = {
   store: {
     get: {"method":"GET","path":"/v1/store","query":true,"tokens":["customer"]},
+    cart_drawer: {"method":"GET","path":"/v1/cart_drawer","query":true,"tokens":["customer"]},
   },
   storefronts: {
     list: {"method":"GET","path":"/v1/admin/storefronts","query":true},
