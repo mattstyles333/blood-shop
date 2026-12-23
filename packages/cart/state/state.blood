@@ -1,0 +1,185 @@
+namespace cart.state
+
+
+/// One thing the shopper did that the server has not acknowledged.
+@derive(Eq, std.Json)
+pub enum Intent {
+    Add(NewLine)
+    /// The final number for a line.
+    Set { line: str, quantity: i64 }
+    /// The number the add `seq`, still in the air, should come to: its line has no id yet.
+    SetAdded { seq: i64, quantity: i64 }
+    Remove(str)
+    Change(Field)
+}
+
+/// A queued intention.
+@derive(Eq, std.Json)
+pub struct Queued {
+    /// Its number, and the end of its `Idempotency-Key`.
+    pub seq: i64,
+    pub intent: Intent,
+    /// Milliseconds of its first send. An intention once sent is never merged into.
+    pub sent_at: Option<i64> = .None,
+}
+
+/// A checkout that was not answered in time.
+@derive(std.Json)
+pub struct Unanswered {
+    pub cart: str,
+    pub version: i64,
+    /// A new press on the same cart and version sends this key.
+    pub key: str,
+    /// The cart is being read for what became of it.
+    pub reading: bool,
+}
+
+/// The one request in the air.
+@derive(std.Json)
+pub struct Flight {
+    pub op: Op,
+    pub key: Option<str> = .None,
+    /// The queued intention it carries.
+    pub seq: Option<i64> = .None,
+    /// One per time sent; a reply to any of them that succeeded settles it.
+    pub tickets: Vec<i64>,
+    /// Milliseconds.
+    pub first_sent: i64,
+    /// Milliseconds: the last send.
+    pub sent_at: i64,
+    /// Repeat at this time; null while an answer is still expected.
+    pub retry_at: Option<i64> = .None,
+    /// Sent once more without a session that had ended.
+    pub guest: bool = false,
+}
+
+/// Where paying is. In every one but `Idle` the cart cannot be edited.
+@derive(std.Json)
+pub enum Paying {
+    Idle
+    /// A wallet sheet is open.
+    Sheet
+    /// Pressed; the checkout is waiting to be sent or in the air.
+    Sent(PayPress)
+    /// The order is made and the provider has it.
+    Order(str)
+    /// The provider is done with the page: reading until the order is paid or placed. No way
+    /// to pay is shown.
+    Confirming { order: str, since: i64, reads: i64 }
+}
+
+/// An id a row on screen may still carry, and the one it has now.
+@derive(Eq, std.Json)
+pub struct Alias {
+    pub from: str,
+    pub to: str,
+    /// Units of the add the old row showed, when `to` is the line it went into: a number
+    /// through `from` replaces these and leaves the rest of the line, "Remove" takes only these.
+    pub added: Option<i64> = .None,
+}
+
+/// A number pressed on a line whose removal is in the air: added again once the line is gone.
+@derive(Eq, std.Json)
+pub struct Revive {
+    pub line: str,
+    pub item: NewLine,
+}
+
+/// Everything the browser knows about one cart.
+@derive(std.Json)
+pub struct State {
+    /// Random, at least 16 characters: the start of every `Idempotency-Key`.
+    pub nonce: str,
+    /// The cart in hand; null until one is made.
+    pub cart_id: Option<str> = .None,
+    /// The last cart the server showed.
+    pub server: Option<cart.types.Cart> = .None,
+    /// Milliseconds: when `server` came.
+    pub seen_at: i64,
+    /// The server said the amounts held are old; nothing is worked out until a cart comes.
+    pub old_facts: bool,
+    /// No sum is current until a reply to a request numbered from here on brings the cart.
+    pub stale_from: Option<i64> = .None,
+    /// Back from the provider on a page that did not make the order: the next cart tells which.
+    pub returned: bool,
+    /// An add answered `not_found`: a read tells whether the cart or the item is gone.
+    pub lost_add: Option<i64> = .None,
+    /// `not_saved` is still to be said, after a reload.
+    pub unsaid: bool,
+    /// What the press of "pay" stands for.
+    pub seen: Option<Seen> = .None,
+    /// A checkout was sent and what came of it is not known.
+    pub checkout_out: bool,
+    /// A reopen said `paid` and the cart has not named the order yet: nothing is pressed.
+    pub lookup: bool,
+    /// A checkout given up without an answer, while its cart and version may still be paid for.
+    pub unanswered: Option<Unanswered> = .None,
+    /// Added to each `Tick`, so that time never runs backwards.
+    pub clock_offset: i64,
+    /// Orders already handled: a late reply for one of them says nothing.
+    pub orders: Vec<str> = [],
+    pub queue: Vec<Queued> = [],
+    pub flight: Option<Flight> = .None,
+    pub paying: Paying,
+    pub notices: Vec<Notice> = [],
+    /// Ids that changed, for the life of the page.
+    pub aliases: Vec<Alias> = [],
+    pub revive: Vec<Revive> = [],
+    /// A cart came without `pricing` and it has been read once for it.
+    pub pricing_asked: bool,
+    /// Milliseconds, from the last `Tick`.
+    pub now: i64,
+    pub online: bool,
+    /// The cart must be read before anything is written.
+    pub read_wanted: bool,
+    /// The order to reopen before anything is written.
+    pub reopen_wanted: Option<str> = .None,
+    /// Read again at this time: an earlier attempt of a refused request may still arrive.
+    pub doubt_at: Option<i64> = .None,
+    /// Refused (sign-in needed, or a read): nothing is sent until a press, a `Refresh` or a
+    /// sign-in.
+    pub held: bool,
+    /// The page was loaded again because a reply could not be read.
+    pub reloaded: Reloaded,
+    /// A reply could not be read: nothing more is taken.
+    pub broken: bool,
+    /// Numbers for intentions and tickets.
+    pub next: i64,
+}
+
+/// A machine for a shopper who has `cart_id` (or none yet); `reloaded` as `Effect.Reload` says.
+/// Follow with a `Tick`.
+pub fn State.new(nonce: str, move cart_id: Option<str>, reloaded: Reloaded) -> State {
+    State {
+        nonce: nonce.clone(),
+        read_wanted: cart_id.is_some(),
+        cart_id: cart_id,
+        paying: .Idle,
+        now: 0,
+        seen_at: 0,
+        old_facts: false,
+        returned: false,
+        // A checkout's reply could not be read: an order may have been made.
+        clock_offset: 0,
+        checkout_out: reloaded is .Checkout || reloaded is .CheckoutUnsaved,
+        lookup: false,
+        unsaid: reloaded is .CartUnsaved || reloaded is .Checkout || reloaded is .CheckoutUnsaved,
+        online: true,
+        held: false,
+        pricing_asked: false,
+        reloaded: reloaded,
+        broken: false,
+        next: 1,
+    }
+}
+
+fn State.number(mut s: State) -> i64 {
+    let n: i64 = s.next
+    s.next = n + 1
+    n
+}
+
+/// True when the server has everything the shopper did.
+pub fn saved(s: State) -> bool {
+    s.queue.is_empty() && s.flight.is_none() && !s.read_wanted && s.reopen_wanted.is_none()
+}

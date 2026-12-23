@@ -4458,6 +4458,48 @@ export interface AdminReviewList {
   page: PageInfo;
 }
 
+/** One thing the browser can say. */
+export interface CartDrawerText {
+  /**
+   * A code of the cart's state, such as `not_saved`, or `offline`, `saving`, `sending`,
+   * `on_request`, `hosted`.
+   * @example "not_saved"
+   */
+  code: string;
+  /**
+   * The sentence.
+   * @example "Your last change was not saved."
+   */
+  text: string;
+}
+
+/** What the drop-in cart draws before the server has drawn a cart. */
+export interface CartDrawer {
+  /**
+   * The language of every text here.
+   * @example "en-GB"
+   */
+  locale: string;
+  /**
+   * The basket button and the empty drawer, as HTML.
+   * @example "<button type=button class=quiet popovertarget=cart data-basket>Your basket</button>"
+   */
+  drawer: string;
+  /**
+   * The row of a line being added, as HTML: `data-title` and `data-qty` are filled in by the
+   * browser.
+   * @example "<li class=line data-adding></li>"
+   */
+  adding: string;
+  /**
+   * The stylesheet of the drawer, with the store's brand.
+   * @example ":host{--accent:#0f5c63}"
+   */
+  css: string;
+  /** What only the browser can say, by the code of the cart's state. */
+  texts: CartDrawerText[];
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.
@@ -5178,7 +5220,7 @@ export interface Pricing {
   codes: string[];
   /** The server's time, in Unix seconds. */
   now: number;
-  /** The rates that serve the address, in the cart's currency. */
+  /** Every rate of the zone of the address, in the cart's currency, not only those that serve it. */
   delivery_rates: DeliveryRate[];
   /** Code of the chosen rate. */
   selected_rate: string | null;
