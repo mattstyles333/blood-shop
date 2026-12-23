@@ -93,12 +93,14 @@ DECLARE
     -- Worked out once for both statements below.
     found jsonb;
 BEGIN
+    -- In one order, so two writers of one product's variants take turns: the second reads what the
+    -- first committed. All of them before the first slice: the slices raise `catalog_version`, and a
+    -- writer that held it while waiting for a product would deadlock with that product's `PUT`.
+    -- Locking keeps no rows, so it costs no memory.
+    PERFORM 1 FROM product p WHERE p.store_id = p_store AND p.id = ANY (ids) ORDER BY p.id FOR NO KEY UPDATE;
     -- A thousand products at a time: what is held of them stays small, whatever the write names.
     FOR at IN 0 .. (cardinality(ids) - 1) / 1000 LOOP
     part := ids[at * 1000 + 1 : (at + 1) * 1000];
-    -- In one order, so two writers of one product's variants take turns: the second reads what the
-    -- first committed.
-    PERFORM 1 FROM product p WHERE p.store_id = p_store AND p.id = ANY (part) ORDER BY p.id FOR NO KEY UPDATE;
     SELECT coalesce(jsonb_agg(to_jsonb(c)), '[]') INTO found FROM catalog_held(p_store, part) c;
 
     INSERT INTO facet_value (store_id, code, value, number)
