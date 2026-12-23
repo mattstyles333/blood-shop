@@ -102,12 +102,11 @@ priv fn need_import(store: str, id: str) -> Import needs { sql.Db, sql.pg.Pg, ki
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio, std.sys.Clock } {
     fn imports_create(req: http.Request, dry_run: Option<bool>, wait: Option<u64>, body: [u8]) -> Import fails { http.Answered } {
         let store = kit.need_scope("write")?
-        let token: str = kit.bearer(req.header("authorization") ?? "") ?? ""
         let made: str = if kit.replay() is .Some(done) {
             done.clone()
         } else {
-            let found = try { key_id(store, token)? } catch { e => fail kit.db_error(e) }
-            let .Some(key) = found else { fail kit.refuse("invalid_key", "Send Authorization: Bearer with a secret key of this store.") }
+            // The key's ID, or the member of staff's: the job runs as them.
+            let key: str = kit.Ctx.caller().actor_id.clone()
             let upload = Upload { store: store.clone(), key, dry_run: dry_run ?? false }
             kit.tx { tx =>
                 provide { sql.InTx(tx) } {
