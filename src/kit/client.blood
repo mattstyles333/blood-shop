@@ -2,8 +2,12 @@
 /// log, the database or an error.
 namespace kit
 
+/// The one client that everything counts as whose address cannot be read.
+pub const UNKNOWN_CLIENT: str = "unknown"
+
 /// Who the proxy says sent the request: the last address of `X-Forwarded-For` (an earlier one is
-/// the client's own claim), an IPv6 one as its /64, which is what one line is usually given.
+/// the client's own claim), without its port, an IPv6 one as its /64, which is what one line is
+/// usually given. What is no address is `UNKNOWN_CLIENT`, so that it is limited like any other.
 pub fn client_address(forwarded: str) -> str {
     let bytes: [u8] = forwarded
     let from: u64 = 0u64
@@ -11,7 +15,119 @@ pub fn client_address(forwarded: str) -> str {
         if bytes[i] == 44u8 || bytes[i] == 32u8 { from = i + 1u64 }
     }
     let tail: str = std.bytes.to_str(bytes[from..bytes.len]) ?? ""
-    network_of(tail)
+    let found: str = address_of(tail)
+    if found.len() == 0u64 { UNKNOWN_CLIENT } else { found }
+}
+
+priv fn hex_digit(c: u8) -> bool { (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 70u8) || (c >= 97u8 && c <= 102u8) }
+
+/// One to five digits.
+priv fn is_port(bytes: [u8]) -> bool {
+    if bytes.len == 0u64 || bytes.len > 5u64 { return false }
+    for i in 0u64..bytes.len {
+        if bytes[i] < 48u8 || bytes[i] > 57u8 { return false }
+    }
+    true
+}
+
+priv fn is_v4(bytes: [u8]) -> bool {
+    let parts: u64 = 0u64
+    let digits: u64 = 0u64
+    let value: u64 = 0u64
+    for i in 0u64..(bytes.len + 1u64) {
+        let c: u8 = if i < bytes.len { bytes[i] } else { 46u8 }
+        if c == 46u8 {
+            if digits == 0u64 || value > 255u64 { return false }
+            parts += 1u64
+            digits = 0u64
+            value = 0u64
+        } else if c >= 48u8 && c <= 57u8 && digits < 3u64 {
+            digits += 1u64
+            value = value * 10u64 + (c - 48u8).to_u64()
+        } else {
+            return false
+        }
+    }
+    parts == 4u64
+}
+
+/// Eight groups of up to four hex digits, or fewer with one `::`; the last two may be an IPv4.
+priv fn is_v6(bytes: [u8]) -> bool {
+    let n: u64 = bytes.len
+    if n < 2u64 || n > 45u64 { return false }
+    let end: u64 = n
+    let groups: u64 = 0u64
+    let last: u64 = 0u64
+    let dotted = false
+    for i in 0u64..n {
+        if bytes[i] == 58u8 { last = i + 1u64 }
+        if bytes[i] == 46u8 { dotted = true }
+    }
+    if dotted {
+        if last == 0u64 || !is_v4(bytes[last..n]) { return false }
+        end = last
+        groups = 2u64
+    }
+    let gaps: u64 = 0u64
+    let digits: u64 = 0u64
+    let i: u64 = 0u64
+    while i < end {
+        if bytes[i] == 58u8 {
+            if i + 1u64 < end && bytes[i + 1u64] == 58u8 {
+                gaps += 1u64
+                i += 2u64
+                digits = 0u64
+                continue
+            }
+            // A single colon stands between two groups, or before the IPv4 tail.
+            if digits == 0u64 || (i + 1u64 == end && !dotted) { return false }
+            digits = 0u64
+        } else if hex_digit(bytes[i]) && digits < 4u64 {
+            if digits == 0u64 { groups += 1u64 }
+            digits += 1u64
+        } else {
+            return false
+        }
+        i += 1u64
+    }
+    if gaps == 0u64 { groups == 8u64 } else { gaps == 1u64 && groups < 8u64 }
+}
+
+/// The client in `text`: `1.2.3.4`, `1.2.3.4:5678`, `2001:db8::1` or `[2001:db8::1]:5678`. Empty
+/// when it is none of these.
+priv fn address_of(text: str) -> str {
+    let bytes: [u8] = text
+    let n: u64 = bytes.len
+    let from: u64 = 0u64
+    let to: u64 = n
+    let colons: u64 = 0u64
+    let colon: u64 = 0u64
+    for i in 0u64..n {
+        if bytes[i] == 58u8 {
+            colons += 1u64
+            colon = i
+        }
+    }
+    let bracketed = n > 0u64 && bytes[0u64] == 91u8
+    if bracketed {
+        let close: u64 = 0u64
+        for i in 0u64..n {
+            if bytes[i] == 93u8 && close == 0u64 { close = i }
+        }
+        if close == 0u64 { return "" }
+        if close + 1u64 < n && (bytes[close + 1u64] != 58u8 || !is_port(bytes[(close + 2u64)..n])) { return "" }
+        from = 1u64
+        to = close
+    } else if colons == 1u64 {
+        if !is_port(bytes[(colon + 1u64)..n]) { return "" }
+        to = colon
+    }
+    let host: [u8] = bytes[from..to]
+    let six = bracketed || colons > 1u64
+    if six && !is_v6(host) { return "" }
+    if !six && !is_v4(host) { return "" }
+    let written: str = std.bytes.to_str(host) ?? ""
+    network_of(written)
 }
 
 /// The first four groups of an IPv6 address, written one way; anything else as it is.
@@ -72,17 +188,7 @@ priv fn network_of(address: str) -> str {
 
 /// The address a shop's own server names in `Shopper-Address`, for the person it acts for. Empty
 /// for anything that is not one address.
-pub fn shopper_address(sent: str) -> str {
-    let bytes: [u8] = sent
-    if bytes.len == 0u64 || bytes.len > 45u64 { return "" }
-    for i in 0u64..bytes.len {
-        let c = bytes[i]
-        let digit = c >= 48u8 && c <= 57u8
-        let hex = (c >= 65u8 && c <= 70u8) || (c >= 97u8 && c <= 102u8)
-        if !digit && !hex && c != 46u8 && c != 58u8 { return "" }
-    }
-    network_of(sent)
-}
+pub fn shopper_address(sent: str) -> str { address_of(sent) }
 
 /// THE client of a request. A secret key is a shop's server, so it is who that server names, or
 /// nobody. Anyone else is who our proxy names (`forwarded` is `X-Forwarded-For`), or nobody when no

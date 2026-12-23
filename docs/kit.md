@@ -230,7 +230,7 @@ ID, method, operation, status, time and store, never a path, header or body.
 ### Limits per person or client
 
 `kit.Ctx.client()` is the address our own proxy names (an IPv6 one as its /64, only with
-`BEHIND_PROXY=1`). With a secret key it is instead the `Shopper-Address` the shop's server sends, and
+`BEHIND_PROXY=1`; `unknown`, one shared client, when the proxy names no readable address). With a secret key it is instead the `Shopper-Address` the shop's server sends, and
 empty without one. With a publishable key that header is ignored. Never log or store it.
 
 ```blood
