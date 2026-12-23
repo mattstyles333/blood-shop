@@ -342,7 +342,7 @@ One-statement stand-ins not shown. Replace each with the named call:
 | Stand-in | Is |
 |---|---|
 | `take_uses_and_stock` | `rules.count_uses`, then `stock.reserve` (d6); false is their non-empty answer |
-| `release_uses_and_stock` | `rules.give_back_uses`, then `stock.release` (d6) |
+| `release_uses_and_stock` | `rules.give_back_uses`, then `stock.release` (d6); the flows ran with these two calls |
 | `files_to_order` | `files.to_order(store, cart, order)` (d5), at checkout, quote acceptance and a revival; false is `files.MoveRefused` |
 | `files_to_cart` | `files.to_cart(store, order)` (d5), after the order is `cancelled` |
 | `insert_order_of_quote` | d8's insert of the order and its lines, each with its `cart_line_id` |
