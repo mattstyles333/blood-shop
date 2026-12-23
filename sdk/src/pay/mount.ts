@@ -55,7 +55,7 @@ export interface Shop {
   api: string;
   locale: string;
   market?: string | undefined;
-  ask(method: string, path: string, body?: string, key?: string | null, token?: string): Promise<{ status: number; body: any }>;
+  ask(method: string, path: string, body?: string, key?: string | null, token?: string | null, order?: string): Promise<{ status: number; body: any }>;
   /** `cart/express.ts`: the only way a product's attempt is made and settled. */
   attempts: { buy(wanted: any): Promise<any>; settle(): Promise<unknown>; done(): void };
   cart(): any;
@@ -123,7 +123,7 @@ export function shop(ctx: Shop) {
     say(ctx.text("confirming") ?? "");
     for (const wait of READS) {
       await new Promise((next) => setTimeout(next, wait));
-      const read = await ctx.ask("GET", `/v1/orders/${order.id}`, undefined, null, order_token);
+      const read = await ctx.ask("GET", `/v1/orders/${order.id}`, undefined, null, null, order_token);
       const now = read.body?.order ?? read.body;
       if (now?.payment_status === "paid" || now?.status === "confirmed") {
         ctx.attempts.done();
