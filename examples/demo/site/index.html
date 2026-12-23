@@ -8,13 +8,18 @@ body{font:1rem/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1r
 ul{list-style:none;padding:0;display:grid;gap:1.5rem;grid-template-columns:repeat(auto-fill,minmax(12rem,1fr))}
 img{width:100%;height:auto;border-radius:.5rem}
 h2{font-size:1rem;margin:.5rem 0 0}
-button{font:inherit;min-height:44px;padding:0 1rem}
+input,button{font:inherit;min-height:44px;padding:0 1rem}
 </style>
 <shop-cart></shop-cart>
 <h1>Demo shop</h1>
 <p>Invented products. Payments are test payments. Try the code <code>WELCOME10</code> in the basket.</p>
 <p id="note" role="status">Loading…</p>
 <button id="again" type="button" hidden>Try again</button>
+<form id="search" role="search">
+<label for="q">Search products</label>
+<input id="q" name="q" type="search" autocomplete="off">
+<button>Search</button>
+</form>
 <ul id="products"></ul>
 <script type="module">
   const key = new URLSearchParams(location.search).get("key");
@@ -45,8 +50,21 @@ button{font:inherit;min-height:44px;padding:0 1rem}
     cart.dataset.key = key;
     cart.onerror = () => failed("The basket could not be loaded.");
     document.head.append(cart);
-    const products = (await read("/v1/products?limit=50")).data;
+    search.onsubmit = (event) => {
+      event.preventDefault();
+      list(new FormData(search).get("q").trim()).catch((error) => failed(`The search failed. ${error.message}`));
+    };
+    await list("");
+  }
+  const search = document.getElementById("search");
+  let asked = 0;
+  async function list(q) {
+    const mine = ++asked;
+    const products = (await read(`/v1/products?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}`)).data;
     const details = await Promise.all(products.map((p) => read(`/v1/products/${p.handle}`)));
+    // A newer search has been asked for meanwhile.
+    if (mine !== asked) return;
+    const items = [];
     for (const [at, product] of products.entries()) {
       const detail = details[at];
       const item = make("li");
@@ -59,13 +77,14 @@ button{font:inherit;min-height:44px;padding:0 1rem}
       const add = make("button", "Add to basket");
       add.type = "button";
       add.dataset.shopAdd = detail.variants[0].sku;
-      add.setAttribute("aria-label", `Add ${product.title} to basket`);
+      add.setAttribute("aria-label", `Add to basket: ${product.title}`);
       item.append(image, make("h2", product.title), make("p", price), add);
-      document.getElementById("products").append(item);
+      items.push(item);
     }
+    document.getElementById("products").replaceChildren(...items);
     // A basket that failed to load has already said so.
-    if (again.hidden) note.textContent = products.length ? "" : "This shop has no products yet.";
-    if (!products.length) again.hidden = false;
+    if (again.hidden) note.textContent = products.length ? "" : q ? `Nothing matches “${q}”.` : "This shop has no products yet.";
+    if (!products.length && !q) again.hidden = false;
   }
   if (key) show().catch((error) => failed(`The products could not be loaded. ${error.message}`));
   else note.textContent = "Open this page with ?key=pk_… (deploy/demo.sh prints the address).";
