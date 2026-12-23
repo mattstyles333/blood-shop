@@ -149,10 +149,49 @@ test "units taken off before they ship are never invoiced nor credited" {
     assert have.len() == 2u64 && net_of(have.clone()).gross == 8317
 }
 
-test "an amount given back after the first parcel credits it, and the later invoice still adds up" {
-    let have = issue(shipped(0, 11650, [parcel("a", "frame", 1)]), [])
-    have = issue(shipped(0, 11150, [parcel("a", "frame", 1)]), have)
-    assert have.len() == 2u64 && sums(have[1].lines).gross == 500
+test "an amount that the units still to ship can carry is credited once they are invoiced" {
+    let one: Vec<Sent> = [parcel("a", "frame", 1)]
+    let have = issue(shipped(0, 11150, one), issue(shipped(0, 11650, one), []))
+    assert have.len() == 1u64
     have = issue(shipped(0, 11150, [parcel("a", "frame", 1), parcel("b", "frame", 2), parcel("c", "cloth", 1)]), have)
     assert net_of(have.clone()).gross == 11150
+}
+
+priv fn two_parcel(ledger: i64, cancelled: i64) -> Facts {
+    Facts {
+        lines: [sold("a", 1, 100, 0, 0, cancelled), sold("b", 1, 100, 0, 0)], ledger,
+        by_shipment: true, shipments: [parcel("p", "b", 1)],
+    }
+}
+
+priv fn mixed(ledger: i64, cancelled: i64) -> Facts {
+    Facts { lines: [sold("a", 1, 12000, 2000, 200000, cancelled), sold("b", 1, 10000, 0, 0)], ledger }
+}
+
+priv fn sixes(ledger: i64, a: i64, b: i64) -> Facts {
+    Facts { lines: [sold("a", 1, 600, 100, 200000, a), sold("b", 1, 600, 100, 200000, b), sold("c", 1, 600, 100, 200000)], ledger }
+}
+
+test "an amount, then the unshipped units taken off for the rest, credits nothing shipped" {
+    let have = issue(two_parcel(200, 0), [])
+    have = issue(two_parcel(170, 0), have)
+    have = issue(two_parcel(100, 1), have)
+    assert have.len() == 1u64 && net_of(have).gross == 100
+}
+
+test "a unit taken off gives back no more of its rate than the rate still has" {
+    let have = issue(mixed(22000, 0), [])
+    have = issue(mixed(19800, 0), have)
+    have = issue(mixed(7800, 1), have)
+    let t = net_of(have.clone())
+    assert t.gross == 7800 && t.tax == 0
+}
+
+test "pennies of tax do not pile up on what is kept" {
+    let have = issue(sixes(1800, 0, 0), [])
+    have = issue(sixes(1797, 0, 0), have)
+    have = issue(sixes(1197, 1, 0), have)
+    have = issue(sixes(600, 1, 1), have)
+    let t = net_of(have.clone())
+    assert t.gross == 600 && t.tax == 100
 }
