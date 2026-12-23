@@ -13,7 +13,7 @@ priv fn row(status: u16, title: str, fix: str) -> CodeRow { CodeRow { status, ti
 /// The codes of the table below, for `/openapi.json` and the SDK. A new code goes in both; the
 /// SDK check refuses a table row that is missing here.
 pub fn code_names() -> Vec<str> {
-    ["bad_request", "sign_in_required", "session_ended", "invalid_key", "forbidden", "not_found", "method_not_allowed", "conflict", "not_offered", "price_changed", "invalid_state", "idempotency_mismatch", "idempotency_in_flight", "payload_too_large", "unknown_field", "invalid_input", "rate_limited", "unavailable", "internal"]
+    ["bad_request", "sign_in_required", "session_ended", "invalid_key", "forbidden", "storefront_disabled", "not_found", "method_not_allowed", "conflict", "not_offered", "price_changed", "invalid_state", "idempotency_mismatch", "idempotency_in_flight", "payload_too_large", "unknown_field", "invalid_input", "rate_limited", "unavailable", "internal"]
 }
 
 /// THE code table. A domain that needs a new code adds one line here.
@@ -24,6 +24,7 @@ pub fn codes(code: str) -> CodeRow {
         "invalid_key" => row(401u16, "Invalid key", "Send Authorization: Bearer with a key of this store."),
         "session_ended" => row(401u16, "Session ended", "Forget the Customer-Token and repeat the call as a guest, or sign in again."),
         "forbidden" => row(403u16, "Forbidden", "Use a key or account with the needed scope."),
+        "storefront_disabled" => row(403u16, "Storefront disabled", "This site is closed. Use the key of an open storefront."),
         "not_found" => row(404u16, "Not found", "Check the path and the ID."),
         "method_not_allowed" => row(405u16, "Method not allowed", "See /openapi.json for the methods of this path."),
         "conflict" => row(409u16, "Conflict", "Read the resource again, then retry."),
@@ -116,6 +117,15 @@ priv fn last_refusal() -> (str, str) needs { sql.pg.Pg } {
 priv fn deadlocked() -> bool needs { sql.pg.Pg } {
     let (state, _) = last_refusal()
     state == "40P01" || state == "40001"
+}
+
+/// Whether `e` is Postgres refusing for a constraint. From a `COMMIT` that is a deferred one, and
+/// the transaction certainly rolled back. The driver keeps the last refusal until another replaces
+/// it, so `e` must say so too: a lost reply is not one.
+pub fn broke_constraint(e: sql.Error) -> bool needs { sql.pg.Pg } {
+    let own: bool = e is sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint
+    let (state, _) = last_refusal()
+    own && state.starts_with("23")
 }
 
 /// THE place a `sql.Error` becomes a response: `catch { e => fail kit.db_error(e) }`.

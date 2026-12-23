@@ -1,0 +1,172 @@
+/// Rules of storefronts, section 19's settings and what `store.get` works out.
+namespace store
+
+/// What is refused in a storefront. `store_look` is the store's brand, which the storefront's lies
+/// over. Whether its markets exist is checked against the database.
+pub fn storefront_faults(code: str, input: StorefrontInput, store_look: BrandSettings) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if !code_text(code) { faults.push(kit.field_error("code", "invalid", "Use up to 32 of a-z, 0-9, - and _.")) }
+    if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the storefront a name.")) }
+    let origins: Vec<str> = []
+    let i: u64 = 0u64
+    for url in input.urls {
+        match origin_of(url) {
+            .Some(origin) if origin == url => origins.push(origin.clone()),
+            _ => faults.push(kit.field_error("urls[$i]", "invalid", "Give an origin in lower case, such as https://shop.example.com.")),
+        }
+        i += 1u64
+    }
+    let n: u64 = 0u64
+    for tag in input.locales {
+        if text.canonical_locale(tag) == .None { faults.push(kit.field_error("locales[$n]", "invalid", "Use a tag such as en-GB.")) }
+        n += 1u64
+    }
+    let listed: Vec<str> = []
+    let m: u64 = 0u64
+    for market in input.markets {
+        if listed.contains(market) { faults.push(kit.field_error("markets[$m]", "invalid", "Name each market once.")) }
+        listed.push(market.clone())
+        m += 1u64
+    }
+    if input.default_market is .Some(chosen) {
+        if !listed.contains(chosen) { faults.push(kit.field_error("default_market", "invalid", "Use one of `markets`.")) }
+    }
+    let own: BrandSettings = input.settings.brand.clone() ?? BrandSettings {}
+    let look = brand_over(store_look, own)
+    // A font the storefront only inherits is never refused: the pages fall back (`font_warnings`).
+    look.font = own.font.clone()
+    look.font_head = own.font_head.clone()
+    for fault in brand_faults("settings.brand", look, origins) { faults.push(fault.clone()) }
+    for fault in policy_faults("settings.policies", input.settings.policies) { faults.push(fault.clone()) }
+    faults
+}
+
+/// What is refused in the store's settings. `origins` are those of its storefronts.
+pub fn section19_faults(input: SettingsInput, origins: Vec<str>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    if input.name.len() == 0u64 { faults.push(kit.field_error("name", "required", "Give the store a name.")) }
+    for fault in brand_faults("brand", input.brand.clone() ?? BrandSettings {}, origins) { faults.push(fault.clone()) }
+    for fault in policy_faults("policies", input.policies) { faults.push(fault.clone()) }
+    faults
+}
+
+/// The first open market that lists `country`, else the default one.
+pub fn suggest(markets: Vec<StoreMarket>, country: str, locale: str) -> Option<Suggested> {
+    let wanted: str = ""
+    let bytes: [u8] = country
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        wanted.push_byte(if c >= 'a' && c <= 'z' { c - 32u8 } else { c })
+    }
+    let chosen: Option<u64> = .None
+    let fallback: Option<u64> = .None
+    for i in 0u64..markets.len() {
+        if chosen == .None && markets[i].countries.contains(wanted) { chosen = .Some(i) }
+        if markets[i].is_default { fallback = .Some(i) }
+    }
+    let either: Option<u64> = if chosen == .None { fallback } else { chosen }
+    let .Some(at) = either else { return .None }
+    .Some(Suggested { market: markets[at].code.clone(), currency: markets[at].currency.clone(), locale: locale.clone() })
+}
+
+/// A language's name in itself and the way it is written.
+pub fn store_locale(tag: str) -> StoreLocale {
+    let chain = text.locale_chain(tag)
+    let language: str = if chain.len() > 0u64 { chain[chain.len() - 1u64].clone() } else { tag.clone() }
+    let own: str = match language {
+        "ar" => "العربية", "bg" => "Български", "ca" => "Català", "cs" => "Čeština", "cy" => "Cymraeg",
+        "da" => "Dansk", "de" => "Deutsch", "el" => "Ελληνικά", "en" => "English", "es" => "Español",
+        "et" => "Eesti", "fa" => "فارسی", "fi" => "Suomi", "fr" => "Français", "ga" => "Gaeilge",
+        "he" => "עברית", "hi" => "हिन्दी", "hr" => "Hrvatski", "hu" => "Magyar", "id" => "Bahasa Indonesia",
+        "is" => "Íslenska", "it" => "Italiano", "ja" => "日本語", "ko" => "한국어", "lt" => "Lietuvių",
+        "lv" => "Latviešu", "nb" => "Norsk bokmål", "nl" => "Nederlands", "no" => "Norsk", "pl" => "Polski",
+        "pt" => "Português", "ro" => "Română", "ru" => "Русский", "sk" => "Slovenčina", "sl" => "Slovenščina",
+        "sr" => "Српски", "sv" => "Svenska", "th" => "ไทย", "tr" => "Türkçe", "uk" => "Українська",
+        "ur" => "اردو", "vi" => "Tiếng Việt", "zh" => "中文",
+        _ => tag.clone(),
+    }
+    // A regional or scripted tag says which it is: `Français (CA)`.
+    let name: str = own.clone()
+    let full: [u8] = tag
+    let base: u64 = language.len()
+    if own != tag && full.len > base + 1u64 {
+        let rest = std.bytes.to_str(full[(base + 1u64)..full.len]) ?? ""
+        name = "$own ($rest)"
+    }
+    let right_to_left = language == "ar" || language == "he" || language == "fa" || language == "ur" || language == "yi" || language == "dv" || language == "ps"
+    let direction: str = if right_to_left { "rtl" } else { "ltr" }
+    StoreLocale { locale: tag.clone(), name, direction }
+}
+
+/// The `conflict` detail for a change that `codes` cannot take.
+pub fn storefronts_in_the_way(codes: Vec<str>) -> str {
+    let named: str = ""
+    for code in codes {
+        if named.len() > 0u64 { named.push(", ") }
+        named.push(code)
+    }
+    "This would leave these storefronts without an open default market: $named. Name another first, with `default_market` in PUT /v1/admin/storefronts/{code}."
+}
+
+/// Those of `before` that `after` no longer has.
+pub fn lost(before: Vec<str>, after: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for code in before {
+        if !after.contains(code) { out.push(code.clone()) }
+    }
+    out
+}
+
+/// Whether a font's file can be loaded on these `urls`. A font without a file always can.
+priv fn loads(font: cart.types.Font, urls: Vec<str>) -> bool {
+    let .Some(url) = font.url else { return true }
+    match origin_of(url) {
+        .Some(origin) => urls.contains(origin),
+        .None => false,
+    }
+}
+
+priv fn fitted_font(font: Option<cart.types.Font>, urls: Vec<str>) -> Option<cart.types.Font> {
+    let .Some(chosen) = font else { return .None }
+    if loads(chosen, urls) { .Some(chosen.clone()) } else { .Some(cart.types.Font { family: chosen.family.clone() }) }
+}
+
+/// `look` as pages on `urls` can show it: a font file of another origin is left out, so the device
+/// font of that family is used.
+pub fn fitted(look: BrandSettings, urls: Vec<str>) -> BrandSettings {
+    let out: BrandSettings = look.clone()
+    out.font = fitted_font(look.font, urls)
+    out.font_head = fitted_font(look.font_head, urls)
+    out
+}
+
+/// What a storefront is told about the store's fonts that its pages cannot load.
+pub fn font_warnings(front: Storefront, store_look: BrandSettings) -> Vec<engine.ProblemField> {
+    let own: BrandSettings = front.settings.brand.clone() ?? BrandSettings {}
+    let out: Vec<engine.ProblemField> = []
+    let fonts: Vec<(str, Option<cart.types.Font>, Option<cart.types.Font>)> = [("font", own.font.clone(), store_look.font.clone()), ("font_head", own.font_head.clone(), store_look.font_head.clone())]
+    for (name, mine, inherited) in fonts {
+        if mine is .Some(_) { continue }
+        let .Some(font) = inherited else { continue }
+        if !loads(font, front.urls) {
+            out.push(kit.field_error("settings.brand.$name", "font_fallback", "The store's web font is not on this storefront's urls: its pages use the device font of that family. Set the storefront's own font to change that."))
+        }
+    }
+    out
+}
+
+/// What the store's brand would break on a storefront that lays its own colours over it.
+pub fn override_faults(look: BrandSettings, fronts: Vec<Storefront>) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    for front in fronts {
+        let .Some(own) = front.settings.brand else { continue }
+        let both = brand_over(look, own)
+        both.logo = .None
+        both.font = .None
+        both.font_head = .None
+        for fault in brand_faults("brand", both, []) {
+            faults.push(kit.field_error(fault.path, fault.code, "With the colours of storefront ${front.code}: ${fault.message}"))
+        }
+    }
+    faults
+}
