@@ -1,0 +1,85 @@
+/// Axis 0, ADD and prism, and the PD asked for after ordering.
+namespace engine.configure.tests
+
+priv fn opt_doc(extra: str) -> str {
+    let use_: str = "{\"id\":\"use\",\"label\":\"Use\",\"kind\":\"choice\",\"options\":[{\"id\":\"single\",\"label\":\"S\"},{\"id\":\"vari\",\"label\":\"V\"}]}"
+    let rx: str = "{\"id\":\"rx\",\"label\":\"Rx\",\"kind\":\"form\",\"preset\":\"optical_rx\"$extra}"
+    "{\"steps\":[$use_,$rx],\"fees\":[{\"id\":\"add\",\"label\":\"Add\",\"price\":{\"GBP\":500},\"when\":{\"gt\":[\"rx.right_add\",0]}}]}"
+}
+
+priv fn typed(use_: str, more: str) -> str {
+    "{\"use\":\"$use_\",\"rx\":{\"right_sphere\":1,\"left_sphere\":1,\"pd\":63$more}}"
+}
+
+test "axis 0 is 180, and ADD 0 and prism 0 are none" {
+    let doc: str = opt_doc("")
+    let zero: str = ",\"right_cylinder\":-1,\"right_axis\":0,\"right_add\":0,\"right_prism\":0"
+    let none: str = ",\"right_cylinder\":-1,\"right_axis\":180"
+    let written: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), typed("single", zero))
+    assert written.valid && written.complete
+    assert shown(written) == shown(run(doc_of(doc), facts("GBP", 1000, 1), typed("single", none)))
+}
+
+test "a hidden ADD is neither checked nor priced, and counts again when asked" {
+    let doc: str = opt_doc(",\"add\":{\"is\":[\"use\",\"vari\"]}")
+    let single: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), typed("single", ",\"right_add\":99"))
+    assert single.valid && single.complete
+    assert single.hidden_fields.len() == 2
+    assert shown(single) == shown(run(doc_of(doc), facts("GBP", 1000, 1), typed("single", "")))
+    let vari: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), typed("vari", ",\"right_add\":2"))
+    assert vari.hidden_fields.len() == 0
+    assert shown(vari) == shown(run(doc_of(opt_doc("")), facts("GBP", 1000, 1), typed("vari", ",\"right_add\":2")))
+}
+
+test "a blank PD marked for later keeps the price" {
+    let doc: str = opt_doc(",\"pd\":\"optional\",\"pd_blank\":\"confirm\"")
+    let blank_pd: str = "{\"use\":\"single\",\"rx\":{\"right_sphere\":1,\"left_sphere\":1}}"
+    let c: engine.Configuration = run(doc_of(doc), facts("GBP", 1000, 1), blank_pd)
+    assert c.valid && c.complete && c.status == .Priced
+    assert c.confirm_pd.len() == 1
+    assert run(doc_of(doc), facts("GBP", 1000, 1), typed("single", "")).confirm_pd.len() == 0
+}
+
+test "two prisms on one eye are one across and one up or down" {
+    let doc: engine.configure.Doc = doc_of(opt_doc(",\"second_prism\":true"))
+    let across: engine.Configuration = run(doc, facts("GBP", 1000, 1), typed("vari", ",\"right_prism\":2,\"right_base\":\"in\",\"right_prism_2\":1,\"right_base_2\":\"out\""))
+    assert !across.valid
+    let both: engine.Configuration = run(doc, facts("GBP", 1000, 1), typed("vari", ",\"right_prism\":2,\"right_base\":\"in\",\"right_prism_2\":1,\"right_base_2\":\"up\""))
+    assert both.valid && both.complete
+    assert faults_of(opt_doc(",\"prism\":false,\"second_prism\":true")) != ""
+}
+
+test "a condition that waits reads its fields as unknown, not as blank" {
+    let doc: engine.configure.Doc = doc_of(r#"{"steps":[{"id":"job","label":"J","kind":"form","may_defer":true,"fields":[{"id":"x","label":"X","kind":"number","required":true}]},{"id":"rx","label":"Rx","kind":"form","preset":"optical_rx","add":{"lt":["job.x",6]}}],"fees":[{"id":"add","label":"Add","price":{"GBP":500},"when":{"gte":["rx.right_add",0]}}]}"#)
+    let c: engine.Configuration = run(doc, facts("GBP", 1000, 1), r#"{"job":{"defer":true},"rx":{"right_sphere":1,"left_sphere":1,"pd":63}}"#)
+    assert c.valid && c.complete && c.status == .NeedsConfirmation
+    assert c.hidden_fields.len() == 0
+}
+
+test "a condition waiting in a step the product does not offer holds nothing up" {
+    let doc: engine.configure.Doc = doc_of(r#"{"steps":[{"id":"job","label":"J","kind":"form","fields":[{"id":"x","label":"X","kind":"number","required":true}]},{"id":"rx","label":"Rx","kind":"form","preset":"optical_rx","add":{"lte":["job.x",2]}},{"id":"more","label":"M","kind":"form","when":{"not":{"gte":[{"sum":["rx.right_cylinder","rx.right_add"]},-8]}},"fields":[{"id":"x","label":"X","kind":"number"}]}]}"#)
+    let limits: engine.ConfiguratorLimits = try {
+        engine.configure.parse_limits(r#"{"unavailable_steps":{"rx":"No."}}"#)?
+    } catch {
+        engine.configure.DocFault { .. } => engine.ConfiguratorLimits.new()
+    }
+    let c: engine.Configuration = engine.configure.configure(doc, limits, facts("GBP", 1000, 1), engine.PriceMap.new(), json_of("{}"))
+    assert std.json.encode(c.visible_steps) == "[\"job\",\"more\"]"
+}
+
+test "an order keeps only what counts" {
+    let doc: engine.configure.Doc = doc_of(opt_doc(",\"add\":{\"is\":[\"use\",\"vari\"]}"))
+    let limits: engine.ConfiguratorLimits = engine.ConfiguratorLimits.new()
+    let written: std.json.Value = json_of(typed("single", ",\"right_add\":2,\"left_add\":2"))
+    let kept: std.json.Value = engine.configure.counted_answers(doc, limits, facts("GBP", 1000, 1), engine.PriceMap.new(), written)
+    assert !std.json.encode(kept).contains("add")
+}
+
+test "a second prism alone is refused, and a zero in a field staff added stays" {
+    let doc: engine.configure.Doc = doc_of(opt_doc(",\"second_prism\":true"))
+    let alone: engine.Configuration = run(doc, facts("GBP", 1000, 1), typed("vari", ",\"right_prism_2\":1,\"right_base_2\":\"up\""))
+    assert !alone.valid
+    let own: engine.configure.Doc = doc_of(opt_doc(",\"add\":false,\"fields\":[{\"id\":\"right_add\",\"label\":\"Own\",\"kind\":\"number\",\"blank\":\"zero\"}]"))
+    let zero: std.json.Value = json_of(typed("vari", ",\"right_add\":0"))
+    assert std.json.encode(engine.configure.normalize_answers(own, zero)).contains("right_add\":0")
+}

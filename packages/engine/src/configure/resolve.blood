@@ -335,6 +335,20 @@ priv fn option_of(
 
 priv fn field_of(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> ResolvedField {
     let (min, max) = bounds(field, step.id, limits)
+    // The preset takes axis 0 as 180, so a page must let it be typed.
+    let zero_axis: bool = step.optical && (field.id == "right_axis" || field.id == "left_axis")
+    // So is ADD 0 and prism 0, as none, unless the product requires a value.
+    let zero_none: bool = !field_required(step, field, limits) && (
+        (step.has_add && (field.id == "right_add" || field.id == "left_add"))
+        || (step.has_prism && (field.id == "right_prism" || field.id == "left_prism"))
+        || (step.second_prism && (field.id == "right_prism_2" || field.id == "left_prism_2")))
+    let low: Option<i64> = if zero_axis && min is .Some(n) && n == SCALE {
+        .Some(0)
+    } else if zero_none && min is .Some(n) && n > 0 {
+        .Some(0)
+    } else {
+        min
+    }
     let options: Vec<FieldOption> = []
     for o in field.options { options.push(FieldOption { id: o.id.clone(), label: o.label.clone() }) }
     ResolvedField {
@@ -343,7 +357,7 @@ priv fn field_of(step: Step, field: Field, limits: engine.ConfiguratorLimits) ->
         help: field.help.clone(),
         kind: field.kind,
         required: field_required(step, field, limits),
-        min: number(min),
+        min: number(low),
         max: number(max),
         step: number(match limit_step(field, step.id, limits) { .Some(n) => .Some(n), .None => field.step }),
         step_from: number(if field.step.is_some() || limit_step(field, step.id, limits).is_some() { .Some(field.min ?? 0) } else { .None }),
