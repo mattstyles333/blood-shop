@@ -1073,7 +1073,7 @@ copies the company's name afterwards.
 
 Company addresses and a person's are one book: `people.owned_addresses`, `save_owned_address` and
 `remove_owned_address` take an `AddressOwner`, and `people.postal_faults` is the only set of address
-rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
+rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Which countries there are, and their names, is one list: `cart.address.exists`, `cart.address.name(lang, code)` and, for a list in the reader's order, `cart.address.sorted(lang, codes)`. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
 default passes to another address. `me.addresses` of a session acting for a company lists the
 company's first, with `company_id`; `me` operations cannot change them.
 
