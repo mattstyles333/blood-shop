@@ -323,6 +323,52 @@ export interface PaymentMethod {
   label: string;
 }
 
+/** Where a shop's note is drawn. */
+export type NotePlace = "product" | "basket" | "checkout" | "pay" | "order" | "order_mail" | "shipped_mail";
+
+/** When a note applies. */
+export type NoteWhen = "always" | "posts_in" | "configured" | "on_terms" | "needs_open";
+
+export type NoteTone = "plain" | "important";
+
+/** One note of a storefront: `settings.notes[]`. */
+export interface NoteSetting {
+  /**
+   * Yours, unique among the storefront's notes; translations are filed under it.
+   * @example "post_in"
+   */
+  key: string;
+  place: NotePlace;
+  when: NoteWhen;
+  /** @example "How to send your frame" */
+  title: string | null;
+  /**
+   * Up to 600 characters: paragraphs, lines starting `- `, and `[words](https://…)` links.
+   * @example "Pack it in a hard box.\n- Keep the proof of postage."
+   */
+  text: string;
+  tone: NoteTone;
+}
+
+/** One note of a storefront: `settings.notes[]`. */
+export interface NoteSettingInput {
+  /**
+   * Yours, unique among the storefront's notes; translations are filed under it.
+   * @example "post_in"
+   */
+  key: string;
+  place: NotePlace;
+  when?: NoteWhen;
+  /** @example "How to send your frame" */
+  title?: string | null;
+  /**
+   * Up to 600 characters: paragraphs, lines starting `- `, and `[words](https://…)` links.
+   * @example "Pack it in a hard box.\n- Keep the proof of postage."
+   */
+  text: string;
+  tone?: NoteTone;
+}
+
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
@@ -370,6 +416,11 @@ export interface Store {
    * @example ["configurators"]
    */
   capabilities: string[];
+  /**
+   * The storefront's notes as written, in this language. Carts and orders say which apply.
+   * @example [{"key":"post_in","place":"basket","when":"posts_in","text":"Pack it well.","tone":"plain"}]
+   */
+  notes: NoteSetting[];
 }
 
 export type StorefrontStatus = "active" | "disabled";
@@ -539,6 +590,11 @@ export interface StorefrontSettings {
    * @example {"enabled":true}
    */
   checkout: JsonValue;
+  /**
+   * Your own words at fixed places: how to send an item in, a warning at the pay button. At
+   * most 20.
+   */
+  notes: NoteSetting[];
 }
 
 /** What a storefront says differently from the store's settings, field by field. */
@@ -556,6 +612,11 @@ export interface StorefrontSettingsInput {
    * @example {"enabled":true}
    */
   checkout?: JsonValue;
+  /**
+   * Your own words at fixed places: how to send an item in, a warning at the pay button. At
+   * most 20.
+   */
+  notes?: NoteSettingInput[];
 }
 
 /** One site or channel of the store. */
@@ -1277,6 +1338,17 @@ export interface CollectionLink {
   title: string;
 }
 
+/** The shop's own words for the present cart or order. */
+export interface ShopNote {
+  key: string;
+  place: NotePlace;
+  title: string | null;
+  text: string;
+  /** `text` as markup, escaped; draw it under `title`. */
+  html: string;
+  tone: NoteTone;
+}
+
 /** One product, with all a product page shows. */
 export interface Product {
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
@@ -1314,6 +1386,8 @@ export interface Product {
   /** Cannot be bought without those choices. */
   requires_configuration: boolean;
   intake_required: boolean;
+  /** The shop's notes for `product` (`products.get` only). */
+  notes: ShopNote[];
 }
 
 export interface CollectionMedia {
@@ -5576,6 +5650,8 @@ export interface Cart {
   approval: CartApproval | null;
   quote: CartQuote | null;
   notices: CartNotice[];
+  /** The shop's notes that apply to this cart, for `basket`, `checkout` and `pay`. */
+  notes: ShopNote[];
   /**
    * The cart's drawer as HTML, in the cart's language; only with `include=drawer`. `cart.js`
    * puts it in its shadow root.
@@ -5931,6 +6007,8 @@ export interface Order {
   payment_setup: PaymentSetup[];
   /** The date it should leave the shop; absent while something is awaited. */
   expected_dispatch: string | null;
+  /** What the shopper was shown at `pay`, as it was, then the shop's notes for `order`. */
+  notes: ShopNote[];
 }
 
 export interface OrderList {

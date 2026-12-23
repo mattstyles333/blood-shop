@@ -1636,7 +1636,7 @@ export interface Shop {
       locale: string;
       /** only `missing`, `stale` or `translated` texts. */
       status?: string;
-      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront. */
+      /** only one kind: product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or note. */
       resource?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
@@ -1647,7 +1647,7 @@ export interface Shop {
      * Every translatable path of one resource, with its source text and translation.
      *
      * `GET /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
-     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or note.
      * @param key the handle of a product, collection, page or menu; the code of an attribute, configurator or storefront; the key of a discount; `<zone name>:<rate code>` for a shipping rate.
      * @param locale the language.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
@@ -1663,7 +1663,7 @@ export interface Shop {
      * the source text of this moment. The store's own language is refused: change the resource.
      *
      * `PUT /v1/admin/translations/{resource}/{key}/{locale}`. Needs the secret key.
-     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate or storefront.
+     * @param resource product, collection, attribute, configurator, page, menu, discount, shipping_rate, storefront or note.
      * @param key as in `translations.get`.
      * @param locale the language.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.

@@ -1,0 +1,47 @@
+/// A storefront's notes in the reader's language.
+namespace store
+
+pub fn notes_of(store: str, front: str, locale: str) -> Vec<NoteSetting> needs { sql.Db } fails { sql.Error } {
+    let json = sql"select coalesce((select settings->'notes' from storefront where store_id = $store and id = $front), '[]')::text".scalar<str>()?
+    let notes: Vec<NoteSetting> = try { std.json.decode<Vec<NoteSetting>>(json)? } catch { _ => fail sql.Error.Decode }
+    let ids: Vec<str> = []
+    for n in notes { ids.push("$front/${n.key}") }
+    let words = text.overlay(store, text.Kind.Note, ids, locale)?
+    let out: Vec<NoteSetting> = []
+    for n in notes {
+        let said: NoteSetting = n.clone()
+        said.title = words.pick_opt("$front/${n.key}", "title", n.title.clone())
+        said.text = words.pick("$front/${n.key}", "text", n.text)
+        out.push(move said)
+    }
+    out
+}
+
+/// The notes of a mail about an order (`order_mail`, subject the order) or a parcel
+/// (`shipped_mail`, subject the shipment), for the order as it is now.
+pub fn mail_notes(store: str, kind: str, subject: str, locale: str) -> Vec<cart.types.ShopNote> needs { sql.Db } fails { sql.Error } {
+    let place: cart.types.NotePlace = match kind {
+        "order_placed" | "order_paid" => cart.types.NotePlace.OrderMail,
+        "shipped" => cart.types.NotePlace.ShippedMail,
+        _ => return [],
+    }
+    let row = sql"select coalesce(o.storefront_id, '') as storefront,
+            exists (select 1 from intake i where i.store_id = o.store_id and i.order_id = o.id) as posts_in,
+            exists (select 1 from order_line l where l.store_id = o.store_id and l.order_id = o.id and l.configuration is not null) as configured,
+            o.payment_status = 'on_account' as on_terms,
+            exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open') as needs_open
+        from orders o where o.store_id = $store and o.id =
+            coalesce((select order_id from shipment where store_id = $store and id = $subject), $subject)".query_opt<MailedOrder>()?
+    let .Some(r) = row else { return [] }
+    let facts = NoteFacts { posts_in: r.posts_in, configured: r.configured, on_terms: r.on_terms, needs_open: r.needs_open }
+    notes_for(notes_of(store, r.storefront, locale)?, [place], facts)
+}
+
+@derive(sql.Row)
+priv struct MailedOrder {
+    storefront: str,
+    posts_in: bool,
+    configured: bool,
+    on_terms: bool,
+    needs_open: bool,
+}

@@ -102,8 +102,10 @@ priv fn hidden(name: str, value: str) -> cart.html.Html {
 }
 
 /// The one button that places the order, with the amount in its name.
-priv fn place(lang: cart.words.Lang, label: str, code: cart.types.PaymentCode, look: Look) -> cart.html.Html {
-    button(Button { label: label.clone(), look: look, sends: .Some(("payment_method", code_of(code))) })
+priv fn place(lang: cart.words.Lang, c: cart.types.Cart, label: str, code: cart.types.PaymentCode, look: Look) -> cart.html.Html {
+    let noted: bool = false
+    for n in c.notes { if n.place is cart.types.NotePlace.Pay { noted = true } }
+    button(Button { label: label.clone(), look: look, sends: .Some(("payment_method", code_of(code))), describedby: if noted { PAY_NOTES } else { "" } })
 }
 
 priv fn agree(lang: cart.words.Lang, site: Site) -> cart.html.Html {
@@ -126,25 +128,28 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
     if c.needs_confirmation || offers(c.payment_methods, .NoPayment) && c.total_is_partial {
         out.push(para(cart.words.word(lang, .ConfirmWhy)))
         out.push(recap(lang, cart_sums(c)))
-        out.push(place(lang, cart.words.word(lang, .SendConfirm), .NoPayment, .Go))
+        out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
+        out.push(place(lang, c, cart.words.word(lang, .SendConfirm), .NoPayment, .Go))
     } else if offers(c.payment_methods, .NoPayment) {
         out.push(para(cart.words.word(lang, .Nothing)))
         out.push(recap(lang, cart_sums(c)))
-        out.push(place(lang, cart.words.word(lang, .PlaceFree), .NoPayment, .Go))
+        out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
+        out.push(place(lang, c, cart.words.word(lang, .PlaceFree), .NoPayment, .Go))
     } else if offers(c.payment_methods, .Invoice) {
         out.push(recap(lang, cart_sums(c)))
-        out.push(place(lang, cart.words.word(lang, .PlaceAccount), .Invoice, .Go))
+        out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
+        out.push(place(lang, c, cart.words.word(lang, .PlaceAccount), .Invoice, .Go))
         if offers(c.payment_methods, .Card) || offers(c.payment_methods, .Page) {
             let now: str = cart.words.word(lang, .PayNow)
             if page_way(c.payment_methods) is .Some(page) {
                 if has_fields(c.payment_methods) {
-                    out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(lang, now.clone(), .Card, .Text)]))
-                    out.push(cart.html.el("noscript", [], [place(lang, now, page, .Text)]))
+                    out.push(cart.html.el("span", [cart.html.attr("class", "jsonly")], [place(lang, c, now.clone(), .Card, .Text)]))
+                    out.push(cart.html.el("noscript", [], [place(lang, c, now, page, .Text)]))
                 } else {
-                    out.push(place(lang, now, page, .Text))
+                    out.push(place(lang, c, now, page, .Text))
                 }
             } else {
-                out.push(place(lang, now, .Card, .Text))
+                out.push(place(lang, c, now, .Card, .Text))
             }
         }
     } else {
@@ -152,18 +157,21 @@ priv fn methods(lang: cart.words.Lang, site: Site, v: PayView) -> Vec<cart.html.
         if widget {
             out.push(cart.html.el("noscript", [], [
                 recap(lang, cart_sums(c)),
-                place(lang, pay, .Page, .Go),
+                shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES),
+                place(lang, c, pay, .Page, .Go),
                 cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .CardNext))]),
             ]))
             out.push(cart.html.el("div", [cart.html.attr("class", "jsonly"), cart.html.attr("data-part", "payment")], [
                 cart.html.el("div", [cart.html.flag("data-widget")], []),
                 recap(lang, cart_sums(c)),
-                place(lang, pay, .Card, .Go),
-                place(lang, cart.words.word(lang, .PayPage), .Page, .Text),
+                shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES),
+                place(lang, c, pay, .Card, .Go),
+                place(lang, c, cart.words.word(lang, .PayPage), .Page, .Text),
             ]))
         } else {
             out.push(recap(lang, cart_sums(c)))
-            out.push(place(lang, pay, page_way(c.payment_methods) ?? .Page, .Go))
+            out.push(shop_notes(c.notes.clone(), cart.types.NotePlace.Pay, PAY_NOTES))
+            out.push(place(lang, c, pay, page_way(c.payment_methods) ?? .Page, .Go))
             out.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.word(lang, .CardNext))]))
         }
     }

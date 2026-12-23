@@ -1,0 +1,163 @@
+/// The shop's own words where they are needed (contract section 24).
+namespace cart.view
+
+/// The notes of one place, each under its title; nothing when there is none. `id` names the block
+/// for the button it is read with.
+pub fn shop_notes(notes: Vec<cart.types.ShopNote>, place: cart.types.NotePlace, id: str = "") -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    for n in notes {
+        if n.place != place { continue }
+        let tone: Tone = if n.tone is cart.types.NoteTone.Important { Tone.Warn } else { Tone.Neutral }
+        out.push(notice(tone, n.title.clone(), [note_markup(n.text)]))
+    }
+    if out.is_empty() { return cart.html.none() }
+    if id.is_empty() { return cart.html.join(out) }
+    cart.html.el("div", [cart.html.attr("id", id)], out)
+}
+
+/// The id of the notes read with the pay button.
+pub const PAY_NOTES: str = "pay-notes"
+
+/// The checkout notes, under the step's error box.
+pub fn after_errors(body: Vec<cart.html.Html>, notes: Vec<cart.types.ShopNote>) -> Vec<cart.html.Html> {
+    let out: Vec<cart.html.Html> = []
+    let at: u64 = 0u64
+    for part in body {
+        out.push(part.clone())
+        if at == 0u64 { out.push(shop_notes(notes, cart.types.NotePlace.Checkout)) }
+        at += 1u64
+    }
+    out
+}
+
+priv fn piece(text: str, from: u64, to: u64) -> str {
+    let bytes: [u8] = text
+    std.bytes.to_str(bytes[from..to]) ?? ""
+}
+
+/// Where `[words](https://…)` starting at `at` ends, with its words and address.
+priv fn link_at(text: str, at: u64) -> Option<(str, str, u64)> {
+    let bytes: [u8] = text
+    let close = at + 1u64
+    while close < bytes.len && bytes[close] != ']' && bytes[close] != '[' { close += 1u64 }
+    if close + 1u64 >= bytes.len || bytes[close] != ']' || bytes[close + 1u64] != '(' { return .None }
+    let end = close + 2u64
+    let deep: u64 = 0u64
+    while end < bytes.len && bytes[end] > ' ' {
+        if bytes[end] == '(' { deep += 1u64 }
+        if bytes[end] == ')' {
+            if deep == 0u64 { break }
+            deep -= 1u64
+        }
+        end += 1u64
+    }
+    if end >= bytes.len || bytes[end] != ')' { return .None }
+    let words = piece(text, at + 1u64, close)
+    let url = piece(text, close + 2u64, end)
+    if words.len() == 0u64 || !url.starts_with("https://") || url.len() == 8u64 { return .None }
+    .Some((words, url, end + 1u64))
+}
+
+/// A run of text with its links.
+priv fn inline(text: str) -> Vec<cart.html.Html> {
+    let bytes: [u8] = text
+    let out: Vec<cart.html.Html> = []
+    let from: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if bytes[i] == '[' && link_at(text, i) is .Some(found) {
+            let (words, url, next) = found
+            if i > from { out.push(cart.html.text(piece(text, from, i))) }
+            out.push(cart.html.el("a", [cart.html.attr("href", url)], [cart.html.text(words)]))
+            from = next
+            i = next
+        } else {
+            i += 1u64
+        }
+    }
+    if bytes.len > from { out.push(cart.html.text(piece(text, from, bytes.len))) }
+    out
+}
+
+/// The same text for a mail: its paragraphs and list items as plain lines, and its links.
+pub fn note_plain(text: str) -> (Vec<str>, Vec<(str, str)>) {
+    let lines: Vec<str> = []
+    let links: Vec<(str, str)> = []
+    let held: str = ""
+    for raw in std.text.split(text.clone(), "\n") {
+        let line: str = std.text.trim(raw.clone())
+        let item = line.starts_with("- ")
+        if (item || line.len() == 0u64) && held.len() > 0u64 {
+            lines.push(held.clone())
+            held = ""
+        }
+        if item {
+            lines.push("• ${unlinked(piece(line, 2u64, line.len()), mut links)}")
+        } else if line.len() > 0u64 {
+            if held.len() > 0u64 { held.push(" ") }
+            held.push(unlinked(line, mut links))
+        }
+    }
+    if held.len() > 0u64 { lines.push(held) }
+    (lines, links)
+}
+
+/// A run of text with each link left as its words.
+priv fn unlinked(text: str, mut links: Vec<(str, str)>) -> str {
+    let bytes: [u8] = text
+    let out: str = ""
+    let from: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes.len {
+        if bytes[i] == '[' && link_at(text, i) is .Some(found) {
+            let (words, url, next) = found
+            out.push(piece(text, from, i))
+            out.push(words)
+            links.push((words.clone(), url.clone()))
+            from = next
+            i = next
+        } else {
+            i += 1u64
+        }
+    }
+    out.push(piece(text, from, bytes.len))
+    out
+}
+
+priv fn close_paragraph(mut out: Vec<cart.html.Html>, mut held: Vec<str>) {
+    if held.len() == 0u64 { return }
+    out.push(cart.html.el("p", [], inline(std.text.join(held.clone(), " "))))
+    held.clear()
+}
+
+priv fn close_list(mut out: Vec<cart.html.Html>, mut held: Vec<str>) {
+    if held.len() == 0u64 { return }
+    let items: Vec<cart.html.Html> = []
+    for h in held { items.push(cart.html.el("li", [], inline(h.clone()))) }
+    out.push(cart.html.el("ul", [], items))
+    held.clear()
+}
+
+/// A note's text as markup: paragraphs, `- ` lists and `https` links. Nothing else is markup and
+/// all of it is escaped.
+pub fn note_markup(text: str) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = []
+    let words: Vec<str> = []
+    let items: Vec<str> = []
+    for raw in std.text.split(text.clone(), "\n") {
+        let line: str = std.text.trim(raw.clone())
+        if line.len() == 0u64 {
+            close_paragraph(mut out, mut words)
+            close_list(mut out, mut items)
+        } else if line.starts_with("- ") {
+            close_paragraph(mut out, mut words)
+            items.push(piece(line, 2u64, line.len()))
+        } else {
+            close_list(mut out, mut items)
+            words.push(line)
+        }
+    }
+    close_paragraph(mut out, mut words)
+    close_list(mut out, mut items)
+    cart.html.join(out)
+}
