@@ -1,0 +1,151 @@
+/// Pages, menus, redirects and product reviews.
+namespace content
+
+/// Pages, menus, redirects and reviews.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Content")
+pub service Api {
+    /// The published pages of this storefront, by handle.
+    /// - `kind`: only pages of this kind.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/pages")
+    fn pages_list(kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<PageCard> fails { http.Answered }
+
+    /// One published page. The storefront's own page wins over a shared one. The body is markdown,
+    /// returned as stored.
+    /// Refuses: not_found.
+    /// - `handle`: the page's handle.
+    @http.get(path: "/pages/{handle}")
+    fn pages_get(handle: str) -> ContentPage fails { http.Answered }
+
+    /// A menu of this storefront.
+    /// Refuses: not_found.
+    /// - `handle`: the menu's handle.
+    @http.get(path: "/menus/{handle}")
+    fn menus_get(handle: str) -> Menu fails { http.Answered }
+
+    /// Where an old address goes. Ask only when the storefront has no page for the path. A row
+    /// matches its exact path; a `from_path` ending in `/*` matches every path below it. The exact
+    /// row wins, then the longer pattern, then the storefront's own row over a shared one. Chains
+    /// are followed to their end and the visitor's query is kept.
+    /// Refuses: not_found, invalid_input.
+    /// - `path`: the path the visitor asked for, with its query.
+    @http.get(path: "/redirects")
+    fn redirects_resolve(path: str) -> RedirectTarget fails { http.Answered }
+
+    /// The published reviews of a product, newest first, with their count and average.
+    /// Refuses: not_found.
+    /// - `handle`: the product's handle.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/products/{handle}/reviews")
+    fn products_reviews(handle: str, limit: Option<u64>, cursor: Option<str>) -> ReviewList fails { http.Answered }
+
+    /// Reviews a product, once per customer. The review is pending until staff publish it.
+    /// Refuses: sign_in_required, not_found, conflict, invalid_input.
+    /// - `handle`: the product's handle.
+    @http.post(path: "/products/{handle}/reviews")
+    fn reviews_create(handle: str, input: ReviewInput) -> Review fails { http.Answered }
+
+    /// All pages, drafts too, by handle.
+    /// - `storefront`: only the rows of this storefront.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/pages")
+    fn pages_admin_list(storefront: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminPage> fails { http.Answered }
+
+    /// One page as stored.
+    /// Refuses: not_found.
+    /// - `handle`: the page's handle.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.get(path: "/admin/pages/{handle}")
+    fn pages_admin_get(handle: str, storefront: Option<str>) -> AdminPage fails { http.Answered }
+
+    /// Creates or replaces a page. Idempotent.
+    /// Refuses: not_found, invalid_input.
+    /// - `handle`: the page's handle.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.put(path: "/admin/pages/{handle}")
+    @http.query_params(storefront)
+    fn pages_put(handle: str, storefront: Option<str>, input: PageInput) -> AdminPage fails { http.Answered }
+
+    /// Removes a page.
+    /// Refuses: not_found.
+    /// - `handle`: the page's handle.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.delete(path: "/admin/pages/{handle}")
+    fn pages_delete(handle: str, storefront: Option<str>) fails { http.Answered }
+
+    /// All menus, by handle.
+    /// - `storefront`: only the rows of this storefront.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/menus")
+    fn menus_admin_list(storefront: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminMenu> fails { http.Answered }
+
+    /// One menu as stored.
+    /// Refuses: not_found.
+    /// - `handle`: the menu's handle.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.get(path: "/admin/menus/{handle}")
+    fn menus_admin_get(handle: str, storefront: Option<str>) -> AdminMenu fails { http.Answered }
+
+    /// Creates or replaces a menu. Idempotent. Links to things that do not exist are kept and
+    /// listed in `warnings`.
+    /// Refuses: not_found, invalid_input.
+    /// - `handle`: the menu's handle.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.put(path: "/admin/menus/{handle}")
+    @http.query_params(storefront)
+    fn menus_put(handle: str, storefront: Option<str>, input: MenuInput) -> AdminMenu fails { http.Answered }
+
+    /// Removes a menu.
+    /// Refuses: not_found.
+    /// - `handle`: the menu's handle.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.delete(path: "/admin/menus/{handle}")
+    fn menus_delete(handle: str, storefront: Option<str>) fails { http.Answered }
+
+    /// Redirects, by their old path.
+    /// - `storefront`: only the rows of this storefront.
+    /// - `from_path`: only the rows of this old path.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/redirects")
+    fn redirects_list(storefront: Option<str>, from_path: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Redirect> fails { http.Answered }
+
+    /// Creates or replaces the redirect of one old path. Idempotent. A redirect that would loop is
+    /// refused.
+    /// Refuses: not_found, invalid_input.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.put(path: "/admin/redirects")
+    @http.query_params(storefront)
+    fn redirects_put(storefront: Option<str>, input: RedirectInput) -> Redirect fails { http.Answered }
+
+    /// Removes a redirect.
+    /// Refuses: not_found, invalid_input.
+    /// - `from_path`: the old path.
+    /// - `storefront`: the storefront's own row; absent means the shared one.
+    @http.delete(path: "/admin/redirects")
+    fn redirects_delete(from_path: str, storefront: Option<str>) fails { http.Answered }
+
+    /// Reviews to moderate, oldest first.
+    /// - `status`: `pending`, `published` or `hidden`.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/reviews")
+    fn reviews_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminReview> fails { http.Answered }
+
+    /// Shows a review on the storefront.
+    /// Refuses: not_found.
+    /// - `id`: the review's ID.
+    @http.post(path: "/admin/reviews/{id}/publish")
+    fn reviews_publish(id: str) -> AdminReview fails { http.Answered }
+
+    /// Takes a review off the storefront.
+    /// Refuses: not_found.
+    /// - `id`: the review's ID.
+    @http.post(path: "/admin/reviews/{id}/hide")
+    fn reviews_hide(id: str) -> AdminReview fails { http.Answered }
+}
