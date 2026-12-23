@@ -182,6 +182,10 @@ priv fn brand_of(text: str) -> BrandSettings {
     try { std.json.decode<BrandSettings>(text)? } catch { _ => BrandSettings {} }
 }
 
+priv fn uploads_of(text: str) -> Uploads {
+    try { std.json.decode<Uploads>(text)? } catch { _ => Uploads {} }
+}
+
 priv fn dispatch_of(text: str) -> Option<DispatchSettings> {
     try { Option.Some(std.json.decode<DispatchSettings>(text)?) } catch { _ => .None }
 }
@@ -194,6 +198,9 @@ priv struct SettingsRow {
     policies: str,
     brand: str,
     checkout: str,
+    uploads: str,
+    private_retention_days: i64,
+    private_on_delete: str,
     dispatch: Option<str>,
 }
 
@@ -201,6 +208,10 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
     let row = sql"select name, coalesce(settings->>'timezone', 'UTC') as timezone,
             coalesce(settings->'contact', '{}')::text as contact, coalesce(settings->'policies', '[]')::text as policies,
             coalesce(settings->'brand', '{}')::text as brand, coalesce(settings->'checkout', '{}')::text as checkout,
+            coalesce(settings->'uploads', '{}')::text as uploads,
+            case when jsonb_typeof(settings->'private_retention_days') = 'number'
+                then (settings->>'private_retention_days')::numeric::bigint else 730 end as private_retention_days,
+            coalesce(settings->>'private_on_delete', 'keep') as private_on_delete,
             (settings->'dispatch')::text as dispatch
         from store where id = $store".query_opt<SettingsRow>()?
     let .Some(r) = row else { return .None }
@@ -211,6 +222,9 @@ pub fn find_settings(store: str) -> Option<Settings> needs { sql.Db } fails { sq
         policies: policies_of(r.policies),
         brand: brand_of(r.brand),
         checkout: kit.json(r.checkout),
+        uploads: uploads_of(r.uploads),
+        private_retention_days: r.private_retention_days,
+        private_on_delete: r.private_on_delete.clone(),
         dispatch: match r.dispatch {
             .Some(text) => dispatch_of(text),
             .None => .None,
@@ -225,6 +239,9 @@ priv struct Stored {
     policies: Vec<cart.types.Policy>,
     brand: BrandSettings,
     checkout: kit.Json,
+    uploads: Uploads,
+    private_retention_days: i64,
+    private_on_delete: str,
     dispatch: Option<DispatchSettings>,
 }
 
@@ -234,6 +251,9 @@ pub fn save_settings(store: str, input: SettingsInput) needs { sql.Db } fails { 
         policies: input.policies.clone(),
         brand: input.brand.clone() ?? BrandSettings {},
         checkout: input.checkout.clone() ?? kit.empty_object(),
+        uploads: input.uploads.clone(),
+        private_retention_days: input.private_retention_days,
+        private_on_delete: input.private_on_delete.clone(),
         dispatch: input.dispatch.clone(),
     }
     let settings = kit.json(std.json.encode(held))
