@@ -255,6 +255,10 @@ priv fn refused_key() -> Done {
     Done { res: kit.problem_response(kit.problem("invalid_key", "The key is missing, unknown or revoked.")), store: "" }
 }
 
+priv fn ended_session() -> Done {
+    Done { res: kit.problem_response(kit.problem("invalid_key", "The session has ended: sign in again.")), store: "" }
+}
+
 /// A repeat, run by a handler that never asked `kit.replay()`, would do the work twice.
 priv fn repeat_missed() -> bool needs { kit.Ctx } {
     !kit.Ctx.asked() && kit.Ctx.held().done.len() > 0u64
@@ -323,7 +327,7 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
             },
             .None => .Some(anonymous(id)?),
         }
-        let .Some(who) = who else { return refused_key() }
+        let .Some(who) = who else { return if api_key.starts_with("st_") { ended_session() } else { refused_key() } }
         serve_as(plan, mut req, who, api_key, .Own, secret, behind_proxy, counts, request, sending, .None)?
     } catch {
         e => broken(e),
@@ -384,7 +388,7 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
             let why: str = if code != "forbidden" {
                 "Send Authorization: Bearer with a key of this store."
             } else if who.kind == kit.Kind.Secret {
-                "This needs the ${kit.admin_scope(reads)} scope."
+                "This needs the ${kit.admin_scope(plan.path, reads) ?? "write"} scope."
             } else {
                 "Admin operations need a secret key."
             }

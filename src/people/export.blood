@@ -5,7 +5,7 @@ namespace people
 /// address that have no account yet: the orders and quotes among them join the account here, as at
 /// a sign-in, so that `files` lists what they hold. What was made for a company is the company's:
 /// its orders and quotes are named by number and date only.
-pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+pub fn export_data(store: str, customer: str) -> PersonalData needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let data = try {
         // The joins lock the guest quotes, then the guest orders.
         if find_customer(store, customer)? is .Some(person) && person.email is .Some(address) {
@@ -60,6 +60,7 @@ pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData ne
             'payments', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'action'), '[]') from payment x where x.store_id = $store and x.order_id in (select id from o)),
             'refunds', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id' - 'idempotency_key'), '[]') from refund x where x.store_id = $store and x.order_id in (select id from o)),
             'money_entries', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from money_entry x where x.store_id = $store and x.order_id in (select id from o)),
+            'invoices', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from invoice x where x.store_id = $store and x.order_id in (select id from o)),
             'shipments', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from shipment x where x.store_id = $store and x.order_id in (select id from o)),
             'shipment_lines', (select coalesce(jsonb_agg(to_jsonb(l) - 'store_id'), '[]') from shipment x join shipment_line l on l.store_id = x.store_id and l.shipment_id = x.id where x.store_id = $store and x.order_id in (select id from o)),
             'intakes', (select coalesce(jsonb_agg(to_jsonb(x) - 'store_id'), '[]') from intake x where x.store_id = $store and x.order_id in (select id from o)),
@@ -81,7 +82,7 @@ pub fn export_data(store: str, customer: str, staff_key: str) -> PersonalData ne
     }
     let .Some(text) = data else { fail kit.not_found() }
     // `files` logs a staff read before it reads.
-    let private_data = files.export_customer(customer, staff_key)?
+    let private_data = files.export_customer(customer)?
     PersonalData { generated_at: kit.Ctx.caller().now.clone(), data: kit.json(text), private_data }
 }
 
@@ -97,7 +98,7 @@ pub fn own_export(tx: u64, store: str, customer: str) -> PersonalData needs { sq
             e => fail kit.db_error(e),
         }
         if spent { fail kit.refuse("rate_limited", "Five exports an hour: try again later.") }
-        let data = export_data(store, customer, "")?
+        let data = export_data(store, customer)?
         try { kit.hold_person(store, customer)? } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

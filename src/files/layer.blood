@@ -49,18 +49,10 @@ pub fn may_upload(cart: Option<str>, order: Option<str>) needs { sql.Db, sql.pg.
     let _ = need_parent(store, parent, false, true)?
 }
 
-/// Who reads and which store, for a staff read of private data.
-priv fn need_reader(req: http.Request) -> (str, str) needs { kit.Ctx } fails { http.Answered } {
-    let store = kit.need_scope("private")?
-    let .Some(header) = req.header("authorization") else { fail kit.refuse("invalid_key", "The request has no key.") }
-    let .Some(key) = kit.bearer(header) else { fail kit.refuse("invalid_key", "The request has no key.") }
-    (store, key.clone())
-}
-
-/// Records the read in this transaction. Without the record nothing is read.
-priv fn record(store: str, key: str, subject: str, reason: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
-    let found = try { key_id(store, key)? } catch { e => fail kit.db_error(e) }
-    let .Some(actor) = found else { fail kit.refuse("invalid_key", "The key is revoked.") }
+/// Records the read in this transaction, under the key's ID or the staff member's. Without the
+/// record nothing is read.
+priv fn record(store: str, subject: str, reason: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let actor: str = kit.Ctx.caller().actor_id.clone()
     try { record_access(store, actor, subject, reason)? } catch { e => fail kit.db_error(e) }
 }
 
@@ -86,13 +78,13 @@ priv fn need_room_to_send(size: i64) needs { kit.Ctx } fails { http.Answered } {
     fail http.Answered { answer: answer.with_header("Retry-After", "2") }
 }
 
-priv fn read_file(tx: u64, store: str, key: str, id: str) -> Result<Fetched, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn read_file(tx: u64, store: str, id: str) -> Result<Fetched, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             let found = try { find_download(store, id)? } catch { e => fail kit.db_error(e) }
             let .Some(meta) = found else { fail kit.not_found() }
             need_room_to_send(meta.size)?
-            record(store, key, id, "files.get")?
+            record(store, id, "files.get")?
             let found_content = try { content_of(store, id)? } catch { e => fail kit.db_error(e) }
             let .Some(content) = found_content else { fail kit.not_found() }
             .Ok(Fetched { filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: move content })
@@ -102,12 +94,12 @@ priv fn read_file(tx: u64, store: str, key: str, id: str) -> Result<Fetched, htt
     }
 }
 
-priv fn read_order(tx: u64, store: str, key: str, named: str) -> Result<OrderPrivateData, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+priv fn read_order(tx: u64, store: str, named: str) -> Result<OrderPrivateData, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     provide { sql.InTx(tx) } {
         try {
             let found = try { find_order(store, named)? } catch { e => fail kit.db_error(e) }
             let .Some(order) = found else { fail kit.not_found() }
-            record(store, key, order, "orders.private_answers")?
+            record(store, order, "orders.private_answers")?
             try {
                 let answers = order_answers(store, order)?
                 let files = files_of(store, order, "")?
@@ -175,9 +167,9 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     }
 
     fn files_get(req: http.Request, id: str) -> http.Response fails { http.Answered } {
-        let (store, key) = need_reader(req)?
+        let store = kit.need_scope("private")?
         if !id_like(id, "file_") { fail kit.not_found() }
-        let file = kit.tx { tx => read_file(tx, store, key, id) }?
+        let file = kit.tx { tx => read_file(tx, store, id) }?
         download(move file)
     }
 
@@ -200,7 +192,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     }
 
     fn orders_private_answers(req: http.Request, id: str) -> OrderPrivateData fails { http.Answered } {
-        let (store, key) = need_reader(req)?
-        kit.tx { tx => read_order(tx, store, key, id) }?
+        let store = kit.need_scope("private")?
+        kit.tx { tx => read_order(tx, store, id) }?
     }
 }
