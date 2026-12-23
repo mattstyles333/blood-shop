@@ -47,9 +47,9 @@ pub struct Good {
     pub custom_groups: Vec<str>,
     pub tax_class: str,
     pub weight_g: i64,
+    /// The shopper sends an item in first, so no delivery time can be said.
+    pub sent_in: bool,
     pub ships: bool,
-    /// The shopper sends something in for it.
-    pub posts_in: bool = false,
     /// Price of one unit and the once-per-line charge, minor units; none when hidden or unknown.
     pub unit: Option<i64>,
     pub line_charge: Option<i64>,
@@ -228,6 +228,7 @@ priv fn custom_good(row: LineRow, sees: bool) -> Good fails { sql.Error } {
         custom_groups: fields.groups.clone(),
         tax_class: fields.tax_class.clone(),
         weight_g: fields.weight_g,
+        sent_in: false,
         ships: fields.ships,
         unit: if sees { row.custom_unit } else { .None },
         line_charge: if sees { .Some(0) } else { .None },
@@ -259,6 +260,22 @@ priv fn answers_of(public: str, private: Vec<files.Answer>) -> std.json.Value fa
     for a in private { members.push("${std.json.encode(a.field)}:${a.value.text}") }
     let text: str = "{${std.text.join(members, ",")}}"
     try { std.json.decode<std.json.Value>(text)? } catch { _ => fail sql.Error.Decode }
+}
+
+@derive(sql.Row)
+priv struct OptionName {
+    product_id: str,
+    code: str,
+    value: str,
+    option_label: str,
+    value_label: str,
+}
+
+priv fn option_names(store: str, products: str) -> Vec<OptionName> needs { sql.Db } fails { sql.Error } {
+    sql"select o.product_id, o.code, v.code as value, o.label as option_label, v.label as value_label
+        from product_option o
+        join product_option_value v on v.store_id = o.store_id and v.option_id = o.id
+        where o.store_id = $store and o.product_id in (select jsonb_array_elements_text(${products}::jsonb))".query_as<OptionName>()?
 }
 
 /// Every line of a cart. The caller has let the holder in, and has called `kit.need_market`,
@@ -298,6 +315,9 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
     let private = files.read_cart_answers(store, cart_id)?
     let product_words = text.overlay(store, text.Kind.Product, products, ctx.locale)?
     let collections = collections_of(store, storefront, products, limited_to)?
+    // A line says an option and its value as the product names them, not by their codes.
+    let names: Map<str, (str, str)> = Map.new()
+    for r in option_names(store, std.json.encode(products))? { names.insert("${r.product_id}.${r.code}.${r.value}", (r.option_label.clone(), r.value_label.clone())) }
 
     let by_line: Map<str, Good> = Map.new()
     for line in lines {
@@ -313,9 +333,13 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
         let chosen: Map<str, str> = try { std.json.decode<Map<str, str>>(v.options)? } catch { _ => Map.new() }
         let options: Vec<cart.types.LineOption> = []
         chosen.for_each { code, value =>
+            let (option, said) = match names.get_view_str("${v.product_id}.$code.$value") {
+                .Some(held) => held.to_owned(),
+                .None => (code.clone(), value.clone()),
+            }
             options.push(cart.types.LineOption {
-                label: product_words.pick(v.product_id, "options.$code.label", code),
-                value: product_words.pick(v.product_id, "options.$code.values.$value.label", value),
+                label: product_words.pick(v.product_id, "options.$code.label", option),
+                value: product_words.pick(v.product_id, "options.$code.values.$value.label", said),
             })
         }
         let kind = kind_of_product(v.kind)
@@ -359,7 +383,7 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
             tax_class: v.tax_class.clone(),
             weight_g: v.weight_g ?? 0,
             ships: parcel_due(kind == catalog.ProductKind.Service, v.intake_required),
-            posts_in: v.intake_required,
+            sent_in: v.intake_required,
             unit: amount_of(own.unit.clone()),
             line_charge: if own.unit is .Some(_) { .Some(0) } else { .None },
             compare_at: amount_of(own.compare_at.clone()),
@@ -649,4 +673,9 @@ pub fn pick(move company: Option<str>, move currency: str, storefront: str, cart
     }
     if faults.len() > 0u64 { return Picks { lines: [], faults } }
     Picks { lines: picked, faults }
+}
+
+/// A cart line's entered answers with their rows ready to draw.
+pub fn entered_rows(store: str, line_id: str, move found: files.LineAnswers) -> files.LineAnswers needs { sql.Db, kit.Ctx } fails { sql.Error } {
+    configurator.with_rows(store, line_id, false, move found)?
 }

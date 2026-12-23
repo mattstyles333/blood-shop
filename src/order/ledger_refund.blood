@@ -221,6 +221,12 @@ pub fn flow_refund(store: str, order: str, ask: RefundAsk) -> str needs { sql.Db
         }
         if amount > charge_left(store, order, o.currency)? { fail kit.refuse("invalid_input", "Above what is left of the charge.") }
         ledger(store, order, "credit_note", amount, o.currency)?
+        // Units taken off have their own mail.
+        if ask.money && to == "account" && !lines && amount > 0 {
+            let entry = sql"select id from money_entry where store_id = $store and order_id = $order and kind = 'credit_note'
+                and created_at = now() order by id desc limit 1".scalar<str>()?
+            tell_buyer(store, order, mail.Kind.AccountCredited, entry)?
+        }
         after_ledger(store, order, !ask.more)?
         return "noted $amount ${o.currency}"
     }

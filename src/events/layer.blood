@@ -24,6 +24,17 @@ priv fn input_faults(id: str, input: WebhookInput, allow_private: bool) -> Vec<e
     faults
 }
 
+priv fn drop_endpoint(tx: u64, store: str, id: str) -> bool needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        try {
+            delete_webhook(store, id)?
+            true
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn events_list(after: Option<u64>, limit: Option<u64>, cursor: Option<str>) -> kit.List<Event> fails { http.Answered } {
         let store = kit.need_scope("read")?
@@ -105,7 +116,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             while has_deliveries(store, id)? {
                 let _ = drop_deliveries(store, id)?
             }
-            delete_webhook(store, id)?
+            // The last step in a transaction, which the record of changes joins.
+            let _ = kit.tx { tx => try drop_endpoint(tx, store, id) }?
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
