@@ -2,7 +2,7 @@
 
 import type { CallOptions } from "../options.ts";
 import type { Operation } from "../request.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Attribute, AttributeInput, AttributeList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NoteInput, Order, OrderAnswerInput, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffOrder, StaffOrderRowList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -160,6 +160,7 @@ export interface Shop {
      * Values of one code are alternatives; codes must all hold. A code the shop never defined is
      * refused, naming those this storefront shows; one it knows that nothing here has gives an
      * empty list.
+     * `searched_for` in the reply says what was searched instead.
      * Only the first 200 bytes and 12 words count.
      * made to order.
      * `relevance` without `q` is `rank`. `title` goes by the title in the reply's language,
@@ -179,7 +180,7 @@ export interface Shop {
       market?: string;
       /** one the market offers; its own when left out. Prices, `price_min`, `price_max` */
       currency?: string;
-      /** words to search for; the last one may be unfinished. Typos in titles are forgiven. */
+      /** words to search for; the last one may be unfinished. A word that finds nothing is compared with the shop's own words, and */
       q?: string;
       /** a collection's handle; its own order is the default sort. */
       collection?: string;
@@ -2332,6 +2333,39 @@ export interface Shop {
      */
     cancel(id: string, options?: CallOptions): Promise<Import>;
   };
+  reports: {
+    /**
+     * Sales from the ledger, by day and market, by market or by product. A sale counts on the day
+     * its order was placed (or charged, when that came later), a credit note on the day it was
+     * written, a refund on the day the money went. An order never placed is left out. Days are of
+     * the store's time zone.
+     *
+     * `GET /v1/admin/reports/sales`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    sales(query?: {
+      /** the first day, `YYYY-MM-DD`; 29 days before `to` when not given. */
+      from?: string;
+      /** the last day, today when not given. At most 366 days. */
+      to?: string;
+      /** `day` (default), `market` or `product`. */
+      by?: string;
+    }, options?: CallOptions): Promise<SalesReport>;
+    /**
+     * The same report as a CSV file, for a bookkeeper: amounts in major units.
+     *
+     * `GET /v1/admin/reports/sales.csv`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    sales_csv(query?: {
+      /** as above. */
+      from?: string;
+      /** as above. */
+      to?: string;
+      /** as above. */
+      by?: string;
+    }, options?: CallOptions): Promise<Response>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -2609,5 +2643,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/imports/{id}"},
     results: {"method":"GET","path":"/v1/admin/imports/{id}/results","query":true},
     cancel: {"method":"POST","path":"/v1/admin/imports/{id}/cancel","idempotent":true},
+  },
+  reports: {
+    sales: {"method":"GET","path":"/v1/admin/reports/sales","query":true},
+    sales_csv: {"method":"GET","path":"/v1/admin/reports/sales.csv","query":true,"response":"raw"},
   },
 };
