@@ -18,6 +18,9 @@ struct ModelCart {
     order: Option<str>,
     paid: bool,
     credit: bool,
+    email: Option<str> = .None,
+    line1: Option<str> = .None,
+    po: Option<str> = .None,
     /// "post", or "fast" at 800 and never free.
     rate: str,
 }
@@ -47,15 +50,39 @@ fn model_unit(sku: str, quantity: i64, dearer: i64) -> i64 {
     200
 }
 
-/// Goods, less 10% with the code, plus delivery of 500, free from 5000.
+/// Goods, less 10% with the code, plus delivery of 500, free from 5000. A code that would
+/// not lower the total, by losing free delivery, is not applied.
 fn model_total(lines: Vec<(str, i64)>, code: bool, dearer: i64, rate: str) -> i64 {
+    let applies: bool = model_applies(lines, code, dearer, rate)
+    model_sum(lines, applies, dearer, rate)
+}
+
+fn model_applies(lines: Vec<(str, i64)>, code: bool, dearer: i64, rate: str) -> bool {
+    code && model_sum(lines, true, dearer, rate) < model_sum(lines, false, dearer, rate)
+}
+
+fn model_sum(lines: Vec<(str, i64)>, discounted: bool, dearer: i64, rate: str) -> i64 {
+    let goods: i64 = model_goods(lines, dearer)
+    let after: i64 = model_line_total(goods, discounted)
+    after + model_fee(goods, after, rate)
+}
+
+fn model_goods(lines: Vec<(str, i64)>, dearer: i64) -> i64 {
     let goods: i64 = 0
     for line in lines {
         if line.1 > 0 { goods += model_unit(line.0, line.1, dearer) * line.1 }
     }
-    let after: i64 = if code { goods - goods / 10 } else { goods }
-    let delivery: i64 = if goods == 0 { 0 } else if rate == "fast" { 800 } else if after >= 5000 { 0 } else { 500 }
-    after + delivery
+    goods
+}
+
+fn model_fee(goods: i64, after: i64, rate: str) -> i64 {
+    if goods == 0 { 0 } else if rate == "fast" { 800 } else if after >= 5000 { 0 } else { 500 }
+}
+
+fn model_delivery(lines: Vec<(str, i64)>, code: bool, dearer: i64, rate: str) -> i64 {
+    let goods: i64 = model_goods(lines, dearer)
+    let applies: bool = model_applies(lines, code, dearer, rate)
+    model_fee(goods, model_line_total(goods, applies), rate)
 }
 
 fn model_money(amount: i64) -> Option<cart.types.Money> {
@@ -89,7 +116,7 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
             title: line.sku.clone(),
             quantity: line.quantity,
             unit: model_money(unit),
-            total: model_money(unit * line.quantity),
+            total: model_money(model_line_total(unit * line.quantity, model_applies(model_pairs(server.carts[at]), server.carts[at].code, server.dearer, server.carts[at].rate))),
             max_quantity: max,
         })
         let ladder: Vec<cart.types.PricingTier> = [cart.types.PricingTier { min_quantity: 1, unit_amount: .Some(model_unit(line.sku, 1, server.dearer)) }]
@@ -133,9 +160,16 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
         locale: "en-GB",
         storefront: "web",
         note: server.carts[at].note.clone(),
+        email: server.carts[at].email.clone(),
+        po_number: server.carts[at].po.clone(),
+        shipping_address: model_address(server.carts[at].line1.clone()),
+        shipping_options: [
+            cart.types.ShippingOption { code: "post", name: "Post", status: .Priced, selected: server.carts[at].rate == "post" },
+            cart.types.ShippingOption { code: "fast", name: "Fast", status: .Priced, selected: server.carts[at].rate == "fast" },
+        ],
         marketing_consent: false,
         lines: lines,
-        totals: cart.types.Totals { total: model_money(total), due: model_money(if server.carts[at].credit { total - 100 } else { total }) },
+        totals: cart.types.Totals { total: model_money(total), shipping: model_money(model_delivery(model_pairs(server.carts[at]), code, server.dearer, server.carts[at].rate)), due: model_money(if server.carts[at].credit { total - 100 } else { total }) },
         tax_included: true,
         prices_hidden: false,
         tax_estimated: false,
@@ -166,6 +200,11 @@ fn model_view(server: ModelServer, at: u64) -> cart.types.Cart {
             selected_rate: .Some(server.carts[at].rate.clone()),
         }),
     }
+}
+
+fn model_address(line1: Option<str>) -> Option<cart.types.Address> {
+    let .Some(first) = line1 else { return .None }
+    .Some(cart.types.Address { first_name: "a", last_name: "b", line1: first.clone(), city: "d", country: "GB" })
 }
 
 fn model_problem(status: u16, code: str) -> Reply {
@@ -199,10 +238,10 @@ fn model_new_cart(mut server: ModelServer) -> u64 {
     server.carts.len() - 1
 }
 
-fn model_order(order: str, total: i64, action: str) -> cart.types.OrderReply {
-    let text: str = "{\"order\":{\"id\":\"$order\",\"status\":\"pending_payment\",\"payment_status\":\"unpaid\",\"fulfilment_status\":\"unfulfilled\",\"being_checked\":false,\"created_at\":\"t\",\"market\":\"uk\",\"currency\":\"GBP\",\"locale\":\"en\",\"email\":\"a@b.test\",\"totals\":{\"total\":{\"amount\":$total,\"currency\":\"GBP\",\"display\":\"\"}},\"tax_included\":true,\"prices_hidden\":false,\"tax_estimated\":false,\"tax_exempt\":false,\"total_is_partial\":false,\"duties_unpaid\":false},\"order_token\":\"ot\",\"payment\":{\"id\":\"p\",\"status\":\"created\",\"action\":{\"kind\":\"$action\"}}}"
+fn model_order(order: str, total: i64, due: i64, action: str) -> cart.types.OrderReply {
+    let text: str = "{\"order\":{\"id\":\"$order\",\"status\":\"pending_payment\",\"payment_status\":\"unpaid\",\"fulfilment_status\":\"unfulfilled\",\"being_checked\":false,\"created_at\":\"t\",\"market\":\"uk\",\"currency\":\"GBP\",\"locale\":\"en\",\"email\":\"a@b.test\",\"totals\":{\"total\":{\"amount\":$total,\"currency\":\"GBP\",\"display\":\"\"},\"due\":{\"amount\":$due,\"currency\":\"GBP\",\"display\":\"\"}},\"tax_included\":true,\"prices_hidden\":false,\"tax_estimated\":false,\"tax_exempt\":false,\"total_is_partial\":false,\"duties_unpaid\":false},\"order_token\":\"ot\",\"payment\":{\"id\":\"p\",\"status\":\"created\",\"action\":{\"kind\":\"$action\"}}}"
     let read: cart.types.OrderReply = try { std.json.decode(text)? } catch {
-        _ => model_order("bad", 0, action),
+        _ => model_order("bad", 0, 0, action),
     }
     read
 }
@@ -219,6 +258,16 @@ fn model_target(op: Op) -> str {
         .Checkout { cart, .. } => cart.clone(),
         .Reopen { cart, .. } => cart.clone(),
     }
+}
+
+/// A line's total is after its share of the discount, as the engine has it.
+fn model_line_total(goods: i64, code: bool) -> i64 {
+    if code { goods - goods / 10 } else { goods }
+}
+
+/// What is left to pay: credit takes one hundred.
+fn model_due(total: i64, use_credit: bool) -> i64 {
+    if use_credit { total - 100 } else { total }
 }
 
 fn model_action(server: ModelServer) -> str {
@@ -261,7 +310,7 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
             let .Some(at) = model_find(server, seen.2) else { return model_problem(404u16, "not_found") }
             return match request.op {
                 .Create { .. } => .Created { cart: model_view(server, at), token: "t-${seen.2}" },
-                .Checkout { press, .. } => .Ordered(model_order(server.carts[at].order ?? "gone", press.shown_total, model_action(server))),
+                .Checkout { press, use_credit, .. } => .Ordered(model_order(server.carts[at].order ?? "gone", press.shown_total, model_due(press.shown_total, use_credit), model_action(server))),
                 .Reopen { .. } => .Reopened { status: .Open, cart: .Some(model_view(server, at)) },
                 _ => .Cart(model_view(server, at)),
             }
@@ -331,16 +380,21 @@ fn model_answer(mut server: ModelServer, request: Request) -> Reply {
             if field is .UseCredit(on) { server.carts[at].credit = on }
             if field is .ShippingOption(rate) { server.carts[at].rate = rate.clone() }
             if field is .Note(text) { server.carts[at].note = .Some(text.clone()) }
+            if field is .PoNumber(text) { server.carts[at].po = .Some(text.clone()) }
+            if field is .Email(text) { server.carts[at].email = .Some(text.clone()) }
+            if field is .ShippingAddress(address) { server.carts[at].line1 = .Some(address.line1.clone()) }
         },
-        .Checkout { press, .. } => {
+        .Checkout { press, use_credit, .. } => {
             let total: i64 = model_total(model_pairs(server.carts[at]), server.carts[at].code, server.dearer, server.carts[at].rate)
             if server.carts[at].lines.len() == 0 { return model_problem(409u16, "cart_not_ready") }
             if total != press.shown_total { return model_problem(409u16, "price_changed") }
+            let due: i64 = model_due(total, use_credit)
+            if press.shown_due is .Some(given) && given != due { return model_problem(409u16, "price_changed") }
             let n: i64 = server.next
             server.next = n + 1
             server.carts[at].order = .Some("o$n")
             server.keys.push(((request.key ?? "").clone(), request.op.clone(), id.clone()))
-            return .Ordered(model_order("o$n", total, model_action(server)))
+            return .Ordered(model_order("o$n", total, due, model_action(server)))
         },
         _ => {},
     }

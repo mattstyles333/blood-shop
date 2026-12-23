@@ -4,6 +4,10 @@ namespace cart.state
 pub fn step(move state: State, move event: Event) -> (State, Vec<Effect>) {
     let out: Vec<Effect> = []
     if state.broken { return (state, out) }
+    if state.unsaid {
+        state.unsaid = false
+        say(mut state, .Cart, "not_saved", .None, mut out)
+    }
     match event {
         .Tick(now) => { state.now = now },
         .Online(online) => { connection(mut state, online) },
@@ -14,18 +18,9 @@ pub fn step(move state: State, move event: Event) -> (State, Vec<Effect>) {
         },
         .SwitchCart(id) => { switch_cart(mut state, id.clone(), mut out) },
         .Add(item) => { if editable(mut state, .Item(item_name(item)), mut out) { press_add(mut state, item.clone(), mut out) } },
-        .SetQuantity { line, quantity } => {
-            let id: str = current_id(state, line)
-            if editable(mut state, .Line(id.clone()), mut out) { press_quantity(mut state, id, quantity, mut out) }
-        },
-        .TypedQuantity { line, text } => {
-            let id: str = current_id(state, line)
-            if editable(mut state, .Line(id.clone()), mut out) { press_typed(mut state, id, text, mut out) }
-        },
-        .Remove(line) => {
-            let id: str = current_id(state, line)
-            if editable(mut state, .Line(id.clone()), mut out) { press_remove(mut state, id, mut out) }
-        },
+        .SetQuantity { line, quantity } => { press_row(mut state, line, .Number(quantity), mut out) },
+        .TypedQuantity { line, text } => { press_row(mut state, line, .Typed(text.clone()), mut out) },
+        .Remove(line) => { press_row(mut state, line, .Gone, mut out) },
         .Change(field) => { if editable(mut state, field_place(field), mut out) { press_change(mut state, field.clone(), mut out) } },
         .Pay(press) => { press_pay(mut state, press.clone(), mut out) },
         .CancelPay => { cancel_pay(mut state) },
@@ -33,6 +28,9 @@ pub fn step(move state: State, move event: Event) -> (State, Vec<Effect>) {
         .PaymentEnded => {
             if state.paying is .Order(order) {
                 state.paying = .Confirming { order: order.clone(), since: state.now, reads: 0 }
+            } else if state.paying is .Idle && state.cart_id.is_some() {
+                state.returned = true
+                state.read_wanted = true
             }
         },
         .Reopen(order) => {

@@ -165,7 +165,7 @@ priv fn press_quantity(mut s: State, id: str, quantity: i64, mut out: Vec<Effect
     forget_revive(mut s, id)
     let going: bool = s.queue.any({ q => removes_line(q.intent, id) })
     // A configured line cannot be made again from what the cart shows.
-    if going && line.configuration.is_none() {
+    if going && line.configuration.is_none() && (line.sku.is_some() || line.variant.is_some()) {
         let variant: Option<str> = if line.sku.is_some() { .None } else { line.variant.clone() }
         s.revive.push(Revive { line: id.clone(), item: NewLine { sku: line.sku.clone(), variant: variant, quantity: wanted, reference: line.reference.clone() } })
     }
@@ -181,16 +181,21 @@ priv fn press_typed(mut s: State, id: str, text: str, mut out: Vec<Effect>) {
         say(mut s, .Line(id.clone()), "confirm_remove", .None, mut out)
         return
     }
+    match typed_number(typed) {
+        .Some(number) => { press_quantity(mut s, id, number, mut out) },
+        .None => { say(mut s, .Line(id.clone()), "not_a_number", .None, mut out) },
+    }
+}
+
+/// The digits as a number, past `MOST` when there are too many.
+priv fn typed_number(typed: str) -> Option<i64> {
     let number: i64 = 0
     for i in 0..typed.len() {
         let c = typed.byte(i)
-        if c < '0' || c > '9' {
-            say(mut s, .Line(id.clone()), "not_a_number", .None, mut out)
-            return
-        }
+        if c < '0' || c > '9' { return .None }
         if number <= MOST { number = number * 10 + (c - '0').to_i64() }
     }
-    press_quantity(mut s, id, number, mut out)
+    .Some(number)
 }
 
 priv fn press_remove(mut s: State, id: str, mut out: Vec<Effect>) {
@@ -256,15 +261,27 @@ priv fn press_pay(mut s: State, move press: PayPress, mut out: Vec<Effect>) {
     s.held = false
     // A wallet sheet shows its own quote; the server compares it.
     if press.express.is_some() {
-        if s.paying is .Sheet { s.paying = .Sent(press) }
+        if s.paying is .Sheet {
+            // The two minutes count from the press, the screen from when the sheet opened.
+            if s.seen is .Some(seen) {
+                let pressed = seen.clone()
+                pressed.at = s.now
+                s.seen = .Some(pressed)
+            }
+            s.paying = .Sent(press)
+        }
         return
     }
     forget_notice(mut s, .Pay)
     let view: Shown = shown(s)
     // An empty basket is not paid for.
     if view.adding.is_empty() && !view.lines.any({ l => l.quantity > 0 }) { return }
-    if !screen_has(s, press) {
+    if !screen_allows(s, press) {
         say(mut s, .Pay, "total_changed", .None, mut out)
+        return
+    }
+    if !look(mut s) {
+        say(mut s, .Pay, "ask_again", .None, mut out)
         return
     }
     s.paying = .Sent(press)
@@ -283,8 +300,69 @@ priv fn sheet(mut s: State, open: bool, mut out: Vec<Effect>) {
             say(mut s, .Pay, "not_saved", .None, mut out)
             return
         }
+        if !look(mut s) { return }
         s.paying = .Sheet
     } else if s.paying is .Sheet {
         s.paying = .Idle
     }
+}
+
+/// What a press on a row asks of it.
+priv enum RowPress {
+    Number(i64)
+    Typed(str)
+    Gone
+}
+
+/// A press by the id the row had when it was drawn. An id from before an add was answered stands
+/// for the add's units only, so the result does not depend on when the answer came.
+priv fn press_row(mut s: State, pressed: str, move press: RowPress, mut out: Vec<Effect>) {
+    let id: str = current_id(s, pressed)
+    if !editable(mut s, .Line(id.clone()), mut out) { return }
+    let at: Option<u64> = share_of(s, pressed)
+    let base: i64 = 0
+    if at is .Some(i) {
+        base = std.num.max(shown_quantity(s, id) - (s.aliases[i].added ?? 0), 0)
+    }
+    match press {
+        .Number(n) => {
+            let whole: i64 = if at.is_some() && n > 0 && n <= MOST { base + n } else { n }
+            press_quantity(mut s, id, whole, mut out)
+        },
+        .Typed(text) => {
+            let number: i64 = typed_number(text.trim().clone()) ?? 0
+            if at.is_some() && number > 0 && number <= MOST {
+                press_quantity(mut s, id, base + number, mut out)
+            } else {
+                press_typed(mut s, id, text, mut out)
+            }
+        },
+        .Gone => if base > 0 {
+            press_quantity(mut s, id, base, mut out)
+        } else {
+            press_remove(mut s, id, mut out)
+        },
+    }
+    if at is .Some(i) {
+        s.aliases[i].added = .Some(std.num.max(shown_quantity(s, id) - base, 0))
+    }
+    // No add can stand for more than its line now holds.
+    let now: i64 = shown_quantity(s, id)
+    for i in 0..s.aliases.len() {
+        if s.aliases[i].to == id && s.aliases[i].added is .Some(units) {
+            s.aliases[i].added = .Some(std.num.min(units, now))
+        }
+    }
+}
+
+/// The alias that says how many units `pressed` stands for; none when it means its whole row.
+priv fn share_of(s: State, pressed: str) -> Option<u64> {
+    let now: str = pressed.clone()
+    let at: Option<u64> = .None
+    for i in 0..s.aliases.len() {
+        if s.aliases[i].from != now { continue }
+        now = s.aliases[i].to.clone()
+        at = if s.aliases[i].added.is_some() { .Some(i) } else { .None }
+    }
+    at
 }

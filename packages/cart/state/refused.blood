@@ -1,0 +1,122 @@
+/// What a refusal of a request does to the cart.
+namespace cart.state
+
+priv fn refused(mut s: State, move flight: Flight, problem: cart.types.Problem, mut out: Vec<Effect>) {
+    let code: str = problem.code.clone()
+    let status: i64 = problem.status.to_i64()
+    // Not an answer about the thing asked: the same again later.
+    if code == "idempotency_in_flight" || code == "rate_limited" || code == "unavailable" || code == "payment_in_progress" || status >= 500 {
+        retry(mut s, flight)
+        return
+    }
+    if code == "session_ended" {
+        out.push(.ForgetSession)
+        // Once without it; refused again, it waits like any sign-in.
+        if !flight.guest {
+            let again = flight.clone()
+            again.guest = true
+            retry(mut s, again)
+            return
+        }
+    }
+    let repeated: bool = flight.tickets.len() > 1
+    // Turned down on its only attempt: no order came of it.
+    if flight.op is .Checkout { .. } && !repeated && code != "sign_in_required" && code != "session_ended" && code != "cart_completed" { s.checkout_out = false }
+    if code == "version" || code == "cart_completed" || code == "price_changed" { s.old_facts = true }
+    if code == "sign_in_required" || code == "session_ended" {
+        s.held = true
+        s.stale_from = .Some(s.next)
+        // A queued write stays as it was: a copy of it may have been applied, and only the same
+        // key and body find that out. It goes first once nothing holds it.
+        if flight.seq.is_some() { s.flight = .Some(flight_due(flight, s.now)) }
+        // A wallet press alone asked for this reopen, and it is over.
+        if flight.op is .Reopen { .. } && s.queue.is_empty() { s.reopen_wanted = .None }
+        payment_off(mut s, mut out)
+        say_problem(mut s, .Cart, "sign_in", problem, mut out)
+        return
+    }
+    // The cart changed under us, or is an order: read, then decide again.
+    if code == "version" || code == "cart_completed" {
+        s.read_wanted = true
+        if flight.op is .Checkout { .. } {
+            s.paying = .Idle
+            say(mut s, .Pay, "ask_again", .None, mut out)
+        }
+        return
+    }
+    s.read_wanted = s.read_wanted || (s.cart_id.is_some() && !(flight.op is .Read { .. }))
+    // It was applied before, with a body this one does not match.
+    if code == "idempotency_mismatch" {
+        if flight.seq is .Some(seq) { forget_intent(mut s, seq) }
+        if flight.op is .Checkout { .. } { s.paying = .Idle }
+        return
+    }
+    if repeated { s.doubt_at = .Some(s.now + 60000) }
+    let missing: bool = code == "not_found"
+    match flight.op {
+        // Not again by itself: a press, a `Refresh` or a sign-in asks once more.
+        .Read { .. } => {
+            if missing {
+                new_cart(mut s, mut out)
+            } else {
+                s.held = true
+                payment_off(mut s, mut out)
+                say_problem(mut s, .Cart, code, problem, mut out)
+            }
+        },
+        .Reopen { order, .. } => {
+            s.reopen_wanted = .None
+            if s.paying is .Sent(_) { s.paying = .Idle }
+            if code == "order_fixed" {
+                out.push(.ShowOrder { order: order.clone(), token: .None })
+                new_cart(mut s, mut out)
+            } else {
+                say_problem(mut s, .Pay, code, problem, mut out)
+                // The cart stays an order: what waited for it cannot be done, and asking again
+                // would ask for ever.
+                if !s.queue.is_empty() {
+                    s.queue = []
+                    say(mut s, .Cart, "not_saved", .None, mut out)
+                }
+            }
+        },
+        .Checkout { .. } => {
+            s.paying = .Idle
+            let why: str = if code == "price_changed" { "total_changed" } else { code.clone() }
+            say_problem(mut s, .Pay, why, problem, mut out)
+        },
+        .RemoveLine { .. } => {
+            // Already gone is what was asked for.
+            if flight.seq is .Some(seq) { forget_intent(mut s, seq) }
+            if !missing {
+                say_problem(mut s, place_of(s, flight), code, problem, mut out)
+                payment_off(mut s, mut out)
+            }
+        },
+        _ => {
+            if missing && flight.op is .AddLines { .. } && flight.seq is .Some(n) {
+                s.lost_add = .Some(n)
+                s.read_wanted = true
+                return
+            }
+            let seq: Option<i64> = match flight.seq {
+                .Some(n) => .Some(n),
+                // An empty cart could not be made: the press that wanted it is what failed.
+                .None => if s.queue.is_empty() { .None } else { .Some(s.queue[0].seq) },
+            }
+            if seq is .Some(n) { forget_intent(mut s, n) }
+            say_problem(mut s, place_of(s, flight), code, problem, mut out)
+            payment_off(mut s, mut out)
+        },
+    }
+}
+
+/// The item of an add is not there to be had.
+priv fn not_found(mut s: State, seq: i64, mut out: Vec<Effect>) {
+    for q in s.queue.clone() {
+        if q.seq != seq { continue }
+        if q.intent is .Add(item) { say(mut s, .Item(item_name(item)), "not_found", .None, mut out) }
+    }
+    forget_intent(mut s, seq)
+    payment_off(mut s, mut out)
+}

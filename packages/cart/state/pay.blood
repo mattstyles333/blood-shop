@@ -1,0 +1,262 @@
+/// What a press of "pay" stands for, and whether it still may be sent: only for what was on
+/// screen when it was made.
+namespace cart.state
+
+/// A press whose checkout has not been sent within this long is over, in milliseconds.
+const PRESS_LIFE: i64 = 120000
+
+/// What was on screen at a press of "pay" (a wallet: when its sheet opened).
+@derive(std.Json)
+pub struct Seen {
+    /// Milliseconds: the press.
+    pub at: i64,
+    /// The server's cart then.
+    pub cart: cart.types.Cart,
+    /// What was done and not yet saved: it was on screen too.
+    pub queue: Vec<Queued> = [],
+    pub revive: Vec<Revive> = [],
+}
+
+/// Keeps what is on screen; false when there is no cart to hold a press against.
+priv fn look(mut s: State) -> bool {
+    let .Some(server) = s.server else { return false }
+    s.seen = .Some(Seen { at: s.now, cart: server.clone(), queue: s.queue.clone(), revive: s.revive.clone() })
+    true
+}
+
+/// Something the shopper did before pressing "pay" did not happen: they look again first.
+priv fn payment_off(mut s: State, mut out: Vec<Effect>) {
+    if !(s.paying is .Sent(_)) { return }
+    s.paying = .Idle
+    say(mut s, .Pay, "ask_again", .None, mut out)
+}
+
+/// Ends a press that has waited too long to be sent: the shopper may have left, or the device
+/// slept.
+priv fn expire(mut s: State, mut out: Vec<Effect>) {
+    if !(s.paying is .Sent(_)) { return }
+    if s.flight is .Some(flight) && flight.op is .Checkout { .. } { return }
+    let .Some(seen) = s.seen else { return }
+    if s.now - seen.at >= PRESS_LIFE { payment_off(mut s, mut out) }
+}
+
+priv fn send_checkout(mut s: State, cart: str, move press: PayPress, mut out: Vec<Effect>) {
+    let .Some(server) = s.server else { return }
+    let .Some(seen) = s.seen else { return }
+    let why: str = if !money_as_pressed(server, press) {
+        "total_changed"
+    } else if !cart_as_seen(seen, server, press.express.is_some()) {
+        "ask_again"
+    } else {
+        ""
+    }
+    if !why.is_empty() {
+        s.paying = .Idle
+        say(mut s, .Pay, why, .None, mut out)
+        return
+    }
+    let seq: i64 = s.number()
+    let use_credit: bool = server.use_credit
+    let version: i64 = server.version
+    // The amount to pay goes with every checkout: the server compares it.
+    let sent = press.clone()
+    sent.shown_due = .Some(press.shown_due ?? press.shown_total)
+    s.checkout_out = true
+    launch(mut s, .Checkout { cart: cart.clone(), version: version, press: sent, use_credit: use_credit }, .Some(write_key(s, seq)), .None, mut out)
+}
+
+/// Whether the server's cart asks what the shopper pressed "pay" under. A wallet sheet quotes
+/// its own total, with its own delivery, which the server compares.
+priv fn money_as_pressed(server: cart.types.Cart, press: PayPress) -> bool {
+    let due: i64 = press.shown_due ?? press.shown_total
+    if press.express.is_some() {
+        return if server.use_credit { press.shown_due.is_some() } else { due == press.shown_total }
+    }
+    let .Some(total) = server.totals.total else { return false }
+    if total.amount != press.shown_total { return false }
+    if !server.use_credit { return due == total.amount }
+    match server.totals.due {
+        .Some(asked) => asked.amount == due,
+        .None => false,
+    }
+}
+
+/// A line the shopper saw being added, and the units of it not yet found in the cart.
+priv struct Wanted {
+    item: NewLine,
+    left: i64,
+}
+
+/// Whether the cart is what was on screen with what was still unsaved applied, and nothing else.
+/// A wallet sheet brings its own contact, addresses and delivery.
+priv fn cart_as_seen(seen: Seen, now: cart.types.Cart, express: bool) -> bool {
+    lines_as_seen(seen, now) && fields_as_seen(seen, now, express)
+}
+
+priv fn lines_as_seen(seen: Seen, now: cart.types.Cart) -> bool {
+    let ids: Vec<str> = []
+    let units: Vec<i64> = []
+    for line in seen.cart.lines {
+        ids.push(line.id.clone())
+        units.push(line.quantity)
+    }
+    let adds: Vec<Wanted> = []
+    for q in seen.queue {
+        match q.intent {
+            .Add(item) => {
+                let n: i64 = item.quantity
+                for later in seen.queue {
+                    if later.intent is .SetAdded { seq: of, quantity } && of == q.seq { n = quantity }
+                }
+                adds.push(Wanted { item: item.clone(), left: n })
+            },
+            .Set { line, quantity } => {
+                for i in 0..ids.len() {
+                    if ids[i] == line { units[i] = quantity }
+                }
+                // A number on a line being removed: it is added again.
+                for r in seen.revive {
+                    if r.line != line || !seen.queue.any({ x => removes_line(x.intent, line) }) { continue }
+                    adds.push(Wanted { item: r.item.clone(), left: quantity })
+                    for i in 0..ids.len() {
+                        if ids[i] == line { units[i] = 0 }
+                    }
+                }
+            },
+            .Remove(line) => {
+                for i in 0..ids.len() {
+                    if ids[i] == line { units[i] = 0 }
+                }
+            },
+            _ => {},
+        }
+    }
+    for line in now.lines {
+        let extra: i64 = line.quantity
+        for i in 0..ids.len() {
+            if ids[i] == line.id {
+                extra -= units[i]
+                units[i] = 0
+            }
+        }
+        if extra < 0 { return false }
+        for i in 0..adds.len() {
+            if extra == 0 || !line_is(line, adds[i].item) { continue }
+            let take: i64 = std.num.min(extra, adds[i].left)
+            extra -= take
+            adds[i].left -= take
+        }
+        if extra != 0 { return false }
+    }
+    // Nothing seen is missing.
+    !units.any({ n => n > 0 }) && !adds.any({ a => a.left > 0 })
+}
+
+/// The shopper's fields as one comparable list.
+priv struct Fields {
+    email: str,
+    phone: str,
+    first_name: str,
+    last_name: str,
+    po_number: str,
+    note: str,
+    marketing_consent: bool,
+    shipping_address: Option<cart.types.Address>,
+    billing_address: Option<cart.types.Address>,
+    delivery: str,
+    codes: Vec<str>,
+    link: str,
+    use_credit: bool,
+    market: str,
+    currency: str,
+    locale: str,
+}
+
+priv fn fields_of(c: cart.types.Cart) -> Fields {
+    let codes: Vec<str> = []
+    let link: str = ""
+    for d in c.discounts {
+        let .Some(code) = d.code else { continue }
+        if d.source is .Typed { codes.push(std.text.lower(code)) }
+        if d.source is .Link { link = std.text.lower(code) }
+    }
+    let delivery: str = ""
+    for option in c.shipping_options {
+        if option.selected { delivery = option.code.clone() }
+    }
+    Fields {
+        email: std.text.lower(c.email ?? ""),
+        phone: (c.phone ?? "").trim().clone(),
+        first_name: (c.first_name ?? "").trim().clone(),
+        last_name: (c.last_name ?? "").trim().clone(),
+        po_number: (c.po_number ?? "").trim().clone(),
+        note: (c.note ?? "").trim().clone(),
+        marketing_consent: c.marketing_consent,
+        shipping_address: c.shipping_address.clone(),
+        billing_address: c.billing_address.clone(),
+        delivery: delivery,
+        codes: codes,
+        link: link,
+        use_credit: c.use_credit,
+        market: c.market.clone(),
+        currency: c.currency.clone(),
+        locale: c.locale.clone(),
+    }
+}
+
+priv fn apply(mut f: Fields, field: Field) {
+    match field {
+        .Email(v) => { f.email = std.text.lower(v.trim()) },
+        .Phone(v) => { f.phone = v.trim().clone() },
+        .FirstName(v) => { f.first_name = v.trim().clone() },
+        .LastName(v) => { f.last_name = v.trim().clone() },
+        .PoNumber(v) => { f.po_number = v.trim().clone() },
+        .Note(v) => { f.note = v.trim().clone() },
+        .MarketingConsent(v) => { f.marketing_consent = v },
+        .ShippingOption(v) => { f.delivery = v.clone() },
+        .ShippingAddress(v) => { f.shipping_address = .Some(v.clone()) },
+        .BillingAddress(v) => { f.billing_address = .Some(v.clone()) },
+        .UseCredit(v) => { f.use_credit = v },
+        .AddCode(v) => {
+            let code: str = std.text.lower(v)
+            f.codes.retain { c => c != code }
+            f.codes.push(code)
+        },
+        .RemoveCode(v) => {
+            let code: str = std.text.lower(v)
+            f.codes.retain { c => c != code }
+            if f.link == code { f.link = "" }
+        },
+        .LinkCode(v) => { f.link = std.text.lower(v) },
+        .Market(v) => { f.market = v.clone() },
+        .Currency(v) => { f.currency = v.clone() },
+        .Locale(v) => { f.locale = v.clone() },
+    }
+}
+
+/// An address as compared: a server may write the postcode its own way.
+priv fn plain_address(a: Option<cart.types.Address>) -> Option<cart.types.Address> {
+    let .Some(address) = a else { return .None }
+    let out = address.clone()
+    if out.postcode is .Some(code) { out.postcode = .Some(std.text.lower(code.replace(" ", ""))) }
+    .Some(out)
+}
+
+priv fn same_address(a: Option<cart.types.Address>, b: Option<cart.types.Address>) -> bool {
+    plain_address(a) == plain_address(b)
+}
+
+priv fn fields_as_seen(seen: Seen, now: cart.types.Cart, express: bool) -> bool {
+    let was: Fields = fields_of(seen.cart)
+    for q in seen.queue {
+        if q.intent is .Change(field) { apply(mut was, field) }
+    }
+    let is: Fields = fields_of(now)
+    if !express {
+        if was.email != is.email || was.phone != is.phone || was.delivery != is.delivery { return false }
+        if was.first_name != is.first_name || was.last_name != is.last_name { return false }
+        if !same_address(was.shipping_address, is.shipping_address) || !same_address(was.billing_address, is.billing_address) { return false }
+    }
+    let codes_same: bool = was.codes.len() == is.codes.len() && !was.codes.any({ c => !is.codes.contains(c) })
+    codes_same && was.link == is.link && was.po_number == is.po_number && was.note == is.note && was.marketing_consent == is.marketing_consent && was.use_credit == is.use_credit && was.market == is.market && was.currency == is.currency && was.locale == is.locale
+}
