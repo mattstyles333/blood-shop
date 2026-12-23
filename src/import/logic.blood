@@ -1,0 +1,463 @@
+/// Reading an import file and the order its lines run in. Values in, values out.
+namespace imports
+
+/// The most one line may hold.
+pub const MAX_LINE: u64 = 2097152u64
+
+/// THE table of what refers to what: a resource comes after the ones it names. One not listed
+/// runs last. A reference this order does not cover is met by the further passes.
+const ORDER: [str; 16] = [
+    "settings", "markets", "storefronts", "attributes", "configurators", "locations", "shipping_zones",
+    "tax_rates", "products", "stock", "collections", "price_lists", "discounts", "pages", "menus", "redirects",
+]
+
+pub fn rank(resource: str) -> i64 {
+    let i: i64 = 0
+    for name in ORDER {
+        if name == resource { return i }
+        i += 1
+    }
+    i
+}
+
+pub struct Line {
+    pub number: i64,
+    pub resource: str,
+    pub key: str,
+    pub storefront: str,
+    pub locale: str,
+    /// Empty for a line that cannot be run.
+    pub body: str,
+    /// Why it cannot be run; empty when it can.
+    pub fault: str,
+}
+
+priv fn faulty(number: i64, why: str) -> Line {
+    Line { number, resource: "", key: "", storefront: "", locale: "", body: "", fault: why.clone() }
+}
+
+/// A text member, empty when it is absent; `.None` when it is not text, or holds a NUL.
+priv fn member(line: std.json.Value, name: str) -> Option<str> {
+    let found: Option<std.json.Value> = try { .Some(line.get(name)?) } catch { _ => .None }
+    let .Some(value) = found else { return .Some("") }
+    match value {
+        std.json.Value.Str { value: text } => if text.contains("\0") { .None } else { .Some(text.clone()) },
+        std.json.Value.Null => .Some(""),
+        _ => .None,
+    }
+}
+
+/// One line without its line end; nothing for an empty one, which is passed over.
+pub fn read_line(number: i64, bytes: [u8]) -> Option<Line> {
+    let blank = true
+    for i in 0u64..bytes.len {
+        if bytes[i] != ' ' && bytes[i] != '\t' && bytes[i] != '\r' {
+            blank = false
+            break
+        }
+    }
+    if blank { return .None }
+    if bytes.len > MAX_LINE { return .Some(faulty(number, "The line is over 2 MB.")) }
+    let text: str = match (try std.bytes.to_str(bytes)) {
+        .Ok(text) => text.clone(),
+        .Err(_) => return .Some(faulty(number, "The line is not UTF-8.")),
+    }
+    if text.contains("\0") { return .Some(faulty(number, "The line holds a NUL byte.")) }
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(bytes, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else { return .Some(faulty(number, "The line is not valid JSON.")) }
+    let std.json.Value.Object { keys, values } = value else { return .Some(faulty(number, "The line is not an object.")) }
+    for at in 0u64..keys.len() {
+        let name: str = keys[at].clone()
+        if !(name == "put" || name == "key" || name == "storefront" || name == "locale" || name == "body") {
+            return .Some(faulty(number, "A line takes put, key, storefront, locale and body."))
+        }
+    }
+    let .Some(resource) = member(value, "put") else { return .Some(faulty(number, "`put` is not a text.")) }
+    let .Some(key) = member(value, "key") else { return .Some(faulty(number, "`key` is not a text.")) }
+    let .Some(storefront) = member(value, "storefront") else { return .Some(faulty(number, "`storefront` is not a text.")) }
+    let .Some(locale) = member(value, "locale") else { return .Some(faulty(number, "`locale` is not a text.")) }
+    if resource.len() == 0u64 { return .Some(faulty(number, "The line has no `put`.")) }
+    if resource.len() > 64u64 || key.len() > 512u64 || storefront.len() > 128u64 || locale.len() > 64u64 {
+        return .Some(faulty(number, "`put`, `key`, `storefront` or `locale` is too long."))
+    }
+    for i in 0u64..keys.len() {
+        if keys[i] == "body" {
+            return .Some(Line { number, resource, key, storefront, locale, body: std.json.encode(values[i]), fault: "" })
+        }
+    }
+    .Some(faulty(number, "The line has no `body`."))
+}
+
+/// Where the line starting at `from` ends (its `\n`, or the end), and where the next starts.
+pub fn next_line(bytes: [u8], from: u64) -> (u64, u64) {
+    let i = from
+    while i < bytes.len && bytes[i] != '\n' { i += 1u64 }
+    (i, i + 1u64)
+}
+
+/// Where the first line starts: after a byte order mark.
+pub fn first_line(bytes: [u8]) -> u64 {
+    if bytes.len >= 3u64 && bytes[0u64] == 239u8 && bytes[1u64] == 187u8 && bytes[2u64] == 191u8 { 3u64 } else { 0u64 }
+}
+
+/// Whether an operation's path is the PUT of `resource` itself: `/v1/admin/<resource>` and then
+/// only parameters.
+pub fn puts(path: str, resource: str) -> bool {
+    let head: str = "/v1/admin/$resource"
+    if path == head { return true }
+    let under: str = "$head/"
+    if !path.starts_with(under) { return false }
+    let at: u64 = 0u64
+    for part in path.split("/") {
+        if at >= 4u64 && !part.starts_with("{") { return false }
+        at += 1u64
+    }
+    true
+}
+
+/// The path's parameters from a line: `locale` from the line's own, the others from the key, cut
+/// at `/`, the last one taking the rest.
+pub fn params_of(names: Vec<str>, key: str, locale: str) -> Vec<kit.Arg> {
+    let out: Vec<kit.Arg> = []
+    let from_key: u64 = 0u64
+    for name in names {
+        if !(name == "locale" && locale.len() > 0u64) { from_key += 1u64 }
+    }
+    let parts: Vec<str> = []
+    for part in key.split("/") {
+        if parts.len() < from_key || from_key == 0u64 {
+            parts.push(part.clone())
+        } else {
+            let last = parts.len() - 1u64
+            parts[last] = "${parts[last]}/$part"
+        }
+    }
+    let used: u64 = 0u64
+    for name in names {
+        if name == "locale" && locale.len() > 0u64 {
+            out.push(kit.Arg { name: name.clone(), value: locale.clone() })
+        } else {
+            let value: str = if used < parts.len() { parts[used].clone() } else { "" }
+            out.push(kit.Arg { name: name.clone(), value })
+            used += 1u64
+        }
+    }
+    out
+}
+
+/// A read's reply as what it holds and where the next page is: a list gives its rows and cursor,
+/// anything else itself.
+pub fn page_of(json: str) -> (str, str) {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(json, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else { return (json.clone(), "") }
+    let std.json.Value.Object { keys, values } = value else { return (json.clone(), "") }
+    let data: str = ""
+    let next: str = ""
+    let listed = false
+    for i in 0u64..keys.len() {
+        if keys[i] == "page" {
+            listed = true
+            match values[i] {
+                std.json.Value.Object { keys: names, values: held } => {
+                    for j in 0u64..names.len() {
+                        if names[j] != "next_cursor" { continue }
+                        match held[j] {
+                            std.json.Value.Str { value: cursor } => next = cursor.clone(),
+                            _ => (),
+                        }
+                    }
+                },
+                _ => (),
+            }
+        }
+        if keys[i] == "data" { data = std.json.encode(values[i]) }
+    }
+    if listed { (data, next) } else { (json.clone(), "") }
+}
+
+/// A member of a JSON object.
+priv fn field(json: str, name: str) -> Option<std.json.Value> {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(json, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else { return .None }
+    try { .Some(value.get(name)?) } catch { _ => .None }
+}
+
+/// The reply's `warnings` as they stand in it; empty when it has none.
+pub fn warnings_of(json: str) -> str {
+    match field(json, "warnings") {
+        .Some(found) => match found {
+            std.json.Value.List { items } => if items.len() == 0u64 { "" } else {
+                let out: str = "["
+                for i in 0u64..items.len() {
+                    if i > 0u64 { out.push(",") }
+                    out.push(std.json.encode(items[i]))
+                }
+                out.push("]")
+                out
+            },
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+/// Each element of a JSON array, as text.
+pub fn elements(json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(json, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    if parsed is .Some(value) {
+        match value {
+            std.json.Value.List { items } => for i in 0u64..items.len() { out.push(std.json.encode(items[i])) },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// A number member of a JSON object, as written.
+pub fn number_of(json: str, name: str) -> str {
+    match field(json, name) {
+        .Some(found) => std.json.encode(found),
+        .None => "",
+    }
+}
+
+/// A path without its final `/`, as the server keeps a redirect's.
+pub fn without_slash(path: str) -> str {
+    let bytes: [u8] = path
+    if bytes.len > 1u64 && bytes[bytes.len - 1u64] == '/' {
+        return (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone()
+    }
+    path.clone()
+}
+
+/// What the line writes: lines that share it (and resource, storefront, locale) write the same
+/// thing. `redirects` and `tax_rates` name it in the body, not in a path.
+pub fn identity(resource: str, key: str, body: str) -> str {
+    if resource == "redirects" {
+        return without_slash(text_of(body, "from_path"))
+    }
+    if resource == "tax_rates" {
+        return "${text_of(body, "country")}|${text_of(body, "region")}|${text_of(body, "tax_class")}"
+    }
+    if key.len() == 0u64 { return body.clone() }
+    key.clone()
+}
+
+/// A text member of a JSON object, empty when there is none.
+pub fn text_of(json: str, name: str) -> str {
+    match field(json, name) {
+        .Some(found) => match found {
+            std.json.Value.Str { value: text } => text.clone(),
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+/// Whether a write's reply holds a new secret the read never shows (a webhook's): then it changed
+/// something, however the reads compare.
+pub fn tells_more(reply: str, read: str) -> bool {
+    match field(reply, "secret") {
+        .Some(value) => match value {
+            std.json.Value.Null => false,
+            _ => field(read, "secret").is_none(),
+        },
+        .None => false,
+    }
+}
+
+/// Every text inside a value.
+priv fn texts(value: std.json.Value, mut out: Vec<str>) {
+    match value {
+        std.json.Value.Str { value: text } => if !text.contains("\0") { out.push(text.clone()) },
+        std.json.Value.List { items } => for i in 0u64..items.len() { texts(items[i], mut out) },
+        std.json.Value.Object { keys, values } => for i in 0u64..keys.len() { texts(values[i], mut out) },
+        _ => (),
+    }
+}
+
+/// The texts of `body` in the fields a refusal names (`items[0].handle`): what a missing
+/// reference would be among.
+pub fn named_texts(body: str, problem: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(fields) = field(problem, "fields") else { return out }
+    let std.json.Value.List { items } = fields else { return out }
+    for i in 0u64..items.len() {
+        let path: str = match (try items[i].get("path")) {
+            .Ok(found) => match found {
+                std.json.Value.Str { value: text } => text.clone(),
+                _ => "",
+            },
+            .Err(_) => "",
+        }
+        let dotted: str = path.replace("]", "").replace("[", ".")
+        let steps: Vec<str> = []
+        for step in dotted.split(".") { steps.push(step.clone()) }
+        if steps.len() > 0u64 { walk(body, steps, mut out) }
+    }
+    out
+}
+
+/// The texts at `steps` under the body; a number steps into a list.
+priv fn walk(body: str, steps: Vec<str>, mut out: Vec<str>) {
+    let here: str = body.clone()
+    for i in 0u64..steps.len() {
+        let index: Option<u64> = try std.text.parse_u64(steps[i])
+        let next: Option<std.json.Value> = match index {
+            .Some(at) => {
+                let held = elements(here)
+                if at < held.len() { here = held[at].clone() } else { return }
+                continue
+            },
+            .None => field(here, steps[i]),
+        }
+        let .Some(value) = next else { return }
+        here = std.json.encode(value)
+    }
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(here, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    if parsed is .Some(value) { texts(value, mut out) }
+}
+
+/// The body of `POST /v1/admin/stock` a `stock` line stands for, and which level it sets.
+pub struct StockLine {
+    pub sku: str,
+    pub location: Option<str>,
+    pub body: str,
+}
+
+/// The key is `sku@location` (or the SKU alone) and fills what the body leaves out. A line sets a
+/// count: `change` would be added again each time the file is sent.
+pub fn stock_line(key: str, body: str) -> Result<StockLine, str> {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else { return .Err("The body is not an object.") }
+    let std.json.Value.Object { keys, values } = value else { return .Err("The body is not an object.") }
+    let at: Option<u64> = .None
+    let bytes: [u8] = key
+    for i in 0u64..bytes.len {
+        if bytes[i] == '@' { at = .Some(i) }
+    }
+    let (sku, location) = match at {
+        .Some(i) => (
+            (std.bytes.to_str(bytes[0u64..i]) ?? "").clone(),
+            (std.bytes.to_str(bytes[i + 1u64..bytes.len]) ?? "").clone(),
+        ),
+        .None => (key.clone(), ""),
+    }
+    let out: str = "{"
+    let named_sku: str = ""
+    let named_location: str = ""
+    for i in 0u64..keys.len() {
+        if keys[i] == "change" { return .Err("A `stock` line sets the count with `on_hand`; to add or remove units call POST /v1/admin/stock.") }
+        if keys[i] == "sku" || keys[i] == "location" {
+            let given: str = match values[i] {
+                std.json.Value.Str { value: text } => text.clone(),
+                _ => "",
+            }
+            let from_key: str = if keys[i] == "sku" { sku.clone() } else { location.clone() }
+            if from_key.len() > 0u64 && given != from_key { return .Err("`sku` and `location` in the body differ from the key, `sku@location`.") }
+            if keys[i] == "sku" { named_sku = given.clone() } else { named_location = given.clone() }
+            continue
+        }
+        out.push(std.json.encode(keys[i]))
+        out.push(":")
+        out.push(std.json.encode(values[i]))
+        out.push(",")
+    }
+    let set: str = if sku.len() > 0u64 { sku.clone() } else { named_sku.clone() }
+    let held: str = if location.len() > 0u64 { location.clone() } else { named_location.clone() }
+    out.push("\"sku\":${std.json.encode(set)}")
+    if held.len() > 0u64 { out.push(",\"location\":${std.json.encode(held)}") }
+    out.push("}")
+    .Ok(StockLine { sku: set.clone(), location: if held.len() > 0u64 { .Some(held.clone()) } else { .None }, body: out })
+}
+
+/// The admin calls that write `resource` when no `PUT` does: the one on the resource itself, else
+/// those ending in its name, else those under it. `ops` are (method, path).
+pub fn instead(ops: Vec<(str, str)>, resource: str) -> Vec<str> {
+    let own: str = "/v1/admin/$resource"
+    let tail: str = "/$resource"
+    let under: str = "/v1/admin/$resource/"
+    let exact: Vec<str> = []
+    let ending: Vec<str> = []
+    let below: Vec<str> = []
+    for i in 0u64..ops.len() {
+        let (method, path) = (ops[i].0.clone(), ops[i].1.clone())
+        if method == "GET" || method == "PUT" || !path.starts_with("/v1/admin/") { continue }
+        let call: str = "$method $path"
+        if path == own {
+            exact.push(call)
+        } else if path.ends_with(tail) {
+            ending.push(call)
+        } else if path.starts_with(under) && below.len() < 4u64 {
+            below.push(call)
+        }
+    }
+    if exact.len() > 0u64 { exact } else if ending.len() > 0u64 { ending } else { below }
+}
+
+/// A read's reply without what every write changes, so that two of them compare.
+pub fn comparable(json: str) -> str {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode_value_bytes(json, std.json.MAX_DEPTH)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(value) = parsed else { return json.clone() }
+    without_stamps(value, 0u64)
+}
+
+/// The value as text, `version` and `updated_at` left out of the resource itself and of a list's
+/// rows; deeper down they are the store's own data (an option may be coded `version`).
+priv fn without_stamps(value: std.json.Value, depth: u64) -> str {
+    match value {
+        std.json.Value.List { items } => {
+            let out: str = "["
+            for i in 0u64..items.len() {
+                out.push(without_stamps(items[i], if depth == 0u64 { 1u64 } else { 2u64 }))
+                out.push(",")
+            }
+            out.push("]")
+            out
+        },
+        std.json.Value.Object { keys, values } => {
+            if depth > 1u64 { return std.json.encode(value) }
+            let out: str = "{"
+            for i in 0u64..keys.len() {
+                if keys[i] == "version" || keys[i] == "updated_at" { continue }
+                out.push(std.json.encode(keys[i]))
+                out.push(":")
+                // A page's rows are under `data`.
+                out.push(without_stamps(values[i], if depth == 0u64 && keys[i] == "data" { 0u64 } else { 2u64 }))
+                out.push(",")
+            }
+            out.push("}")
+            out
+        },
+        other => std.json.encode(other),
+    }
+}

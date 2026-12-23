@@ -1,0 +1,293 @@
+/// The rules one at a time, on a cart of 2 of "a" (1000 each) and 1 of "b" (300), with delivery
+/// of 500: 2800 in all.
+namespace cart.state
+
+/// A shopper looking at that cart, with nothing on the way.
+fn rule_shopper(most: i64) -> Walk {
+    let server = model_server(most)
+    let at: u64 = model_new_cart(mut server)
+    let _ = model_add(mut server, at, [NewLine { sku: .Some("a"), quantity: 2 }, NewLine { sku: .Some("b"), quantity: 1 }])
+    let id: str = server.carts[at].id.clone()
+    let w = Walk {
+        state: State.new("nonce-0123456789", .Some(id), .No),
+        server: server,
+        requests: [],
+        replies: [],
+        now: 0,
+        wanted: [0, 0, 0],
+        wanted_code: false,
+        wanted_note: .None,
+        wanted_rate: "post",
+        wanted_credit: false,
+        pressed: .None,
+        rows: [],
+        stale: .None,
+        said: false,
+        held: [],
+        told: [],
+        fault: "",
+    }
+    walk_tick(mut w, 1000)
+    rule_answer(mut w)
+    w
+}
+
+/// The server answers the oldest request and the answer arrives.
+fn rule_answer(mut w: Walk) {
+    walk_serve(mut w, 0)
+    walk_deliver(mut w, 0)
+}
+
+/// The id of the line of `a` (0) or `b` (1).
+fn rule_line(w: Walk, at: u64) -> str {
+    shown(w.state).lines[at].id.clone()
+}
+
+fn rule_said(w: Walk, code: str) -> bool {
+    w.state.notices.any({ n => n.code == code })
+}
+
+fn rule_pay(mut w: Walk, total: i64) {
+    w.pressed = .Some((total, total))
+    walk_event(mut w, .Pay(PayPress { shown_total: total }))
+}
+
+test "a cart at rest shows the server's amounts" {
+    let w = rule_shopper(0)
+    assert saved(w.state) && shown(w.state).total == .Is(2800)
+}
+
+test "quick presses on one line make one request with the last number" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Online(false))
+    let id: str = rule_line(w, 0)
+    walk_event(mut w, .SetQuantity { line: id.clone(), quantity: 3 })
+    walk_event(mut w, .SetQuantity { line: id.clone(), quantity: 4 })
+    assert w.requests.len() == 0 && w.state.queue.len() == 1
+    assert shown_quantity(w.state, id) == 4
+    // 4 of a, 1 of b and delivery.
+    assert shown(w.state).total == .Is(4800)
+    walk_event(mut w, .Online(true))
+    assert w.requests.len() == 1
+}
+
+test "0, nothing and letters ask and remove nothing" {
+    let w = rule_shopper(0)
+    let id: str = rule_line(w, 0)
+    walk_event(mut w, .TypedQuantity { line: id.clone(), text: "0" })
+    assert rule_said(w, "confirm_remove") && w.requests.len() == 0
+    walk_event(mut w, .TypedQuantity { line: id.clone(), text: "  " })
+    assert rule_said(w, "confirm_remove") && w.requests.len() == 0
+    walk_event(mut w, .TypedQuantity { line: id.clone(), text: "two" })
+    assert rule_said(w, "not_a_number") && w.requests.len() == 0
+    walk_event(mut w, .SetQuantity { line: id, quantity: 0 })
+    assert rule_said(w, "confirm_remove") && w.requests.len() == 0
+}
+
+test "no more than a line may hold is ever sent" {
+    let w = rule_shopper(3)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 1), quantity: 9 })
+    assert rule_said(w, "max_quantity")
+    assert w.requests[0].op is .SetLine { quantity, .. } && quantity == 3
+    rule_answer(mut w)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 1), quantity: 4 })
+    assert rule_said(w, "max_quantity") && w.requests.len() == 0
+    walk_event(mut w, .Add(NewLine { sku: .Some("b"), quantity: 1 }))
+    assert w.requests.len() == 0
+}
+
+test "a removal is replaced by a number pressed after it" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Online(false))
+    let id: str = rule_line(w, 0)
+    walk_event(mut w, .Remove(id.clone()))
+    walk_event(mut w, .SetQuantity { line: id, quantity: 5 })
+    assert w.state.queue.len() == 1 && w.state.queue[0].intent is .Set { quantity: 5, .. }
+}
+
+test "a repeat carries the same key and body, later each time" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    let first = w.requests[0].clone()
+    walk_event(mut w, .Reply { ticket: first.ticket, reply: .Unreached })
+    walk_tick(mut w, 999)
+    assert w.requests.len() == 1
+    walk_tick(mut w, 1)
+    assert w.requests.len() == 2 && w.requests[1].key == first.key && w.requests[1].op == first.op
+    walk_event(mut w, .Reply { ticket: w.requests[1].ticket, reply: .Unreached })
+    walk_tick(mut w, 1999)
+    assert w.requests.len() == 2
+    walk_tick(mut w, 1)
+    assert w.requests.len() == 3 && w.requests[2].key == first.key
+}
+
+test "a write too old to repeat is given up and the basket is checked" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    walk_tick(mut w, 82800000)
+    assert rule_said(w, "check_basket") && w.state.queue.is_empty()
+    assert w.requests[1].op is .Read { .. }
+}
+
+test "a version conflict reads, then sends the same press on the new version" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    let key = w.requests[0].key.clone()
+    w.server.carts[0].version += 1
+    rule_answer(mut w)
+    // Old facts: nothing is worked out until the cart has been read.
+    assert shown(w.state).total == .Checking
+    assert w.requests[0].op is .Read { .. }
+    rule_answer(mut w)
+    assert w.requests[0].key == key && w.requests[0].op is .SetLine { version: 2, quantity: 3, .. }
+}
+
+test "a refused press takes back only itself" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Add(NewLine { sku: .Some("x"), quantity: 1 }))
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    rule_answer(mut w)
+    assert w.state.notices.any({ n => n.place == .Item("x") && n.code == "out_of_stock" })
+    assert w.state.queue.len() == 1
+}
+
+test "nothing is edited once pay is pressed" {
+    let w = rule_shopper(0)
+    rule_pay(mut w, 2800)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    walk_event(mut w, .Add(NewLine { sku: .Some("c"), quantity: 1 }))
+    assert rule_said(w, "busy_paying") && w.state.queue.is_empty() && w.requests.len() == 1
+}
+
+test "pay on another total than the screen's is not sent" {
+    let w = rule_shopper(0)
+    rule_pay(mut w, 2700)
+    assert rule_said(w, "total_changed") && w.requests.len() == 0
+}
+
+test "a total that changed while the cart was saved asks again" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    // 3 of a, 1 of b and delivery.
+    rule_pay(mut w, 3800)
+    w.server.dearer = 100
+    rule_answer(mut w)
+    assert rule_said(w, "total_changed") && w.requests.len() == 0 && w.state.paying is .Idle
+}
+
+test "a wallet's own total is for the server to compare" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Sheet(true))
+    let address = cart.types.Address { first_name: "a", last_name: "b", line1: "c", city: "d", country: "GB" }
+    let express = Express { email: "a@b.test", shipping_address: address, shipping_option: "post" }
+    walk_event(mut w, .Pay(PayPress { shown_total: 9999, express: .Some(express) }))
+    assert w.requests.len() == 1 && w.requests[0].op is .Checkout { .. }
+}
+
+test "an amount that is not known is being checked, never 0" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Online(false))
+    walk_event(mut w, .Add(NewLine { sku: .Some("c"), quantity: 1 }))
+    assert shown(w.state).total == .Checking
+    let other = rule_shopper(0)
+    walk_event(mut other, .Online(false))
+    walk_event(mut other, .Change(.Market("fr")))
+    assert shown(other.state).total == .Checking && shown(other.state).lines[0].total == .Checking
+}
+
+test "facts a quarter of an hour old work nothing out" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Online(false))
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    walk_tick(mut w, 899999)
+    assert shown(w.state).total == .Is(3800)
+    walk_tick(mut w, 1)
+    assert shown(w.state).total == .Checking
+}
+
+test "a code that has ended since is being checked and asked about" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Change(.AddCode("TEN")))
+    rule_answer(mut w)
+    // 2300 less 230, and delivery.
+    assert shown(w.state).total == .Is(2570)
+    if w.state.server is .Some(server) {
+        let held = server.clone()
+        if held.pricing is .Some(pricing) {
+            let facts = pricing.clone()
+            facts.discounts[0].ends_at = .Some(1010)
+            held.pricing = .Some(facts)
+        }
+        w.state.server = .Some(held)
+    }
+    walk_tick(mut w, 9000)
+    assert shown(w.state).total == .Is(2570)
+    walk_tick(mut w, 1000)
+    assert shown(w.state).total == .Checking && w.requests[0].op is .Read { .. }
+}
+
+test "hidden prices show no amount" {
+    let w = rule_shopper(0)
+    if w.state.server is .Some(server) {
+        let held = server.clone()
+        held.prices_hidden = true
+        w.state.server = .Some(held)
+    }
+    let view = shown(w.state)
+    assert view.total == .None && view.lines[0].unit == .None && view.lines[0].total == .None
+}
+
+test "a reply that cannot be read asks for one reload, then gives up" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Refresh)
+    let (broken, effects) = step(w.state.clone(), .Reply { ticket: w.requests[0].ticket, reply: .Unreadable })
+    assert effects.len() == 1 && effects[0] is .Reload
+    let (after, more) = step(broken, .Add(NewLine { sku: .Some("c"), quantity: 1 }))
+    assert more.len() == 0 && after.queue.is_empty()
+    let again = State.new("nonce-0123456789", w.state.cart_id.clone(), .Cart)
+    let (ticked, sent) = step(again, .Tick(1))
+    assert sent[0] is .Send(read) && read.op is .Read { .. }
+    let ticket: i64 = if sent[0] is .Send(request) { request.ticket } else { 0 }
+    let (_, last) = step(ticked, .Reply { ticket: ticket, reply: .Unreadable })
+    assert last.len() == 1 && last[0] is .ShowHosted
+}
+
+test "a cart that needs sign-in writes nothing until the cart is switched" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    let ticket: i64 = w.requests[0].ticket
+    walk_event(mut w, .Reply { ticket: ticket, reply: model_problem(401u16, "sign_in_required") })
+    let _ = try w.requests.remove(0)
+    walk_tick(mut w, 60000)
+    assert rule_said(w, "sign_in") && w.requests.len() == 0 && w.state.queue.len() == 1
+    walk_event(mut w, .SwitchCart(w.state.cart_id.clone()))
+    // The refused write, as it was; then the read.
+    assert w.requests[0].op is .SetLine { quantity: 3, .. }
+    rule_answer(mut w)
+    assert w.requests[0].op is .Read { .. }
+}
+
+test "a reopen that is refused does not ask for ever" {
+    let w = rule_shopper(0)
+    w.server.carts[0].order = .Some("o9")
+    w.server.carts[0].version += 1
+    walk_event(mut w, .Refresh)
+    rule_answer(mut w)
+    walk_event(mut w, .SetQuantity { line: rule_line(w, 0), quantity: 3 })
+    assert w.requests[0].op is .SetLine { .. }
+    rule_answer(mut w)
+    rule_answer(mut w)
+    assert w.requests[0].op is .Reopen { .. }
+    walk_event(mut w, .Reply { ticket: w.requests[0].ticket, reply: model_problem(403u16, "forbidden") })
+    let _ = try w.requests.remove(0)
+    rule_answer(mut w)
+    assert rule_said(w, "not_saved") && w.state.queue.is_empty() && w.requests.len() == 0
+}
+
+test "signed out, nothing of the shopper stays" {
+    let w = rule_shopper(0)
+    walk_event(mut w, .Online(false))
+    walk_event(mut w, .Change(.Note("mine")))
+    walk_event(mut w, .SwitchCart(.None))
+    assert w.state.queue.is_empty() && w.state.server.is_none() && w.state.cart_id.is_none()
+}

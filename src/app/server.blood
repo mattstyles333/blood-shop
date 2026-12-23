@@ -93,6 +93,9 @@ pub struct Plan {
     pub path: str,
     pub service: u32,
     pub base: u32,
+    pub method: str,
+    /// Whether the handler manages its own transactions.
+    pub own_tx: bool,
     /// Whether the server wraps the handler in a transaction.
     pub wrapped: bool,
     /// Whether a POST here takes an `Idempotency-Key`.
@@ -118,6 +121,8 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             path: route.ep.path.clone(),
             service: route.service,
             base: route.base,
+            method: method_name(route.ep.method),
+            own_tx: route.own_tx,
             wrapped: !(route.ep.method is http.Method.Get) && !route.own_tx,
             keyed: kit.takes_key(route.ep.path) && !kit.reads_only(route.doc.doc),
             read_only: route.ep.method is http.Method.Post && kit.reads_only(route.doc.doc),
@@ -205,10 +210,39 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
     }
 }
 
+/// Runs the handler under a savepoint of the transaction `tx`, which the caller ends.
+priv fn in_savepoint(mut w: kit.Walk, tx: u64, read_only: bool) needs { sql.Db, sql.pg.Pg, payment.Desk, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+    provide { sql.InTx(tx) } {
+        try {
+            let _ = sql"savepoint kit_call".exec()?
+            if read_only { let _ = sql"set transaction read only".exec()? }
+            domains(mut w)
+            let ok: bool = match w.response {
+                .Some(res) => res.status < 400u16,
+                .None => false,
+            }
+            if ok && !replay_missed() {
+                let _ = sql"release savepoint kit_call".exec()?
+            } else {
+                if ok { w.response = .Some(kit.unasked()) }
+                let _ = sql"rollback to savepoint kit_call".exec()?
+                let _ = sql"release savepoint kit_call".exec()?
+            }
+        } catch {
+            e => {
+                w.response = .Some(kit.db_error(e).answer)
+                let _ = (try sql"rollback to savepoint kit_call".exec()).ok()
+            },
+        }
+    }
+}
+
 /// What one request came to, and the store it was for.
 priv struct Done {
     res: http.Response,
     store: str,
+    /// The caller's transaction must be run again.
+    retry: bool = false,
 }
 
 priv fn refused_key() -> Done {
@@ -284,6 +318,19 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
             .None => .Some(anonymous(id)?),
         }
         let .Some(who) = who else { return refused_key() }
+        serve_as(plan, mut req, who, api_key, .Own, secret, behind_proxy, counts, request, sending, .None)?
+    } catch {
+        e => broken(e),
+    }
+}
+
+priv fn broken(e: sql.Error) -> Done needs { sql.pg.Pg, std.sys.Stdio } {
+    Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } { kit.db_error(e).answer }, store: "" }
+}
+
+/// THE core of a request, over HTTP and from inside: everything once the caller is known.
+priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_key: str, txn: kit.Txn, secret: str, behind_proxy: bool, counts: std.sync.Shared<std.sync.Mutex<Vec<kit.Window>>>, request: u64, sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>>, outer_client: Option<str>) -> Done needs { sql.Db, sql.pg.Pg, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+        let session: str = sent_header(req, "customer-token") ?? ""
         let store: str = (who.store_id ?? "").clone()
         speak(mut who, req, plan.path)
         let reads = req.head.method is http.Method.Get || req.head.method is http.Method.Head
@@ -318,7 +365,11 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
                 return Done { res: move refused, store }
             }
         }
-        let client = kit.client_of(who.kind == kit.Kind.Secret, req.header("shopper-address") ?? "", req.header("x-forwarded-for") ?? "", behind_proxy)
+        // A call from inside counts against whoever made the request it serves.
+        let client: str = match outer_client {
+            .Some(given) => given.clone(),
+            .None => kit.client_of(who.kind == kit.Kind.Secret, req.header("shopper-address") ?? "", req.header("x-forwarded-for") ?? "", behind_proxy),
+        }
         let now_ms: u64 = std.sys.Clock.now() / 1000000u64
         let held = kit.Held {
             cart: req.header("cart-token") ?? "",
@@ -376,12 +427,19 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
         let w = kit.Walk { req: .Some(move owned), service: plan.service, base: plan.base }
+        let retry = false
         provide { kit.Request(who, held, secret.clone(), client, now_ms, std.sync.Shared.share(counts), request, std.sync.Shared.share(sending)) } {
-            if plan.wrapped {
-                in_transaction(mut w, plan.read_only)
-            } else {
-                domains(mut w)
-                if repeat_missed() { w.response = .Some(kit.unasked()) }
+            match txn {
+                .Own => if plan.wrapped {
+                    in_transaction(mut w, plan.read_only)
+                } else {
+                    domains(mut w)
+                    if repeat_missed() { w.response = .Some(kit.unasked()) }
+                },
+                .Inside { tx } => {
+                    in_savepoint(mut w, tx, plan.read_only)
+                    retry = kit.Ctx.was_busy()
+                },
             }
             let status: u16 = match w.response {
                 .Some(res) => res.status,
@@ -389,12 +447,9 @@ priv fn dispatch(plan: Plan, mut req: http.Request, secret: str, id: str, behind
             }
             teach(plan, mut w)
             if settle(plan, status) { w.response = .Some(kit.unrecorded()) }
-            if !kit.admin_path(plan.path) { localise(mut w) }
+            if !kit.admin_path(plan.path) { localise(mut w, plan.operation == "store.cart_drawer") }
         }
-        Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store }
-    } catch {
-        e => Done { res: provide { kit.Request(kit.Caller {}, kit.Held {}, "", "", 0u64, kit.new_counts(), 0u64, kit.new_sending()) } { kit.db_error(e).answer }, store: "" },
-    }
+        Done { res: w.response.take() ?? kit.problem_response(kit.problem("not_found", "Nothing is served here.")), store, retry }
 }
 
 @derive(std.Json)
@@ -591,7 +646,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over $limit bytes."))
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
-        if routes[at].operation == "files.create" && req.header("authorization") == .None {
+        if (routes[at].operation == "files.create" || routes[at].operation == "imports.create") && req.header("authorization") == .None {
             let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
@@ -600,7 +655,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, move bod
         if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
         let now: u64 = std.sys.Clock.now() / 1000000u64
         let upload = routes[at].operation == "files.create"
-        let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload, client }
+        let import: bool = routes[at].operation == "imports.create"
+        let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload, client, import }
         let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
         if fits { return http.ExchangeHeadVerdict.Proceed }
         let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
@@ -749,6 +805,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
         },
     }
     let count = routes.len()
+    let job_routes = routes.clone()
     // Why the server ended, when no signal asked it to.
     let failed: Option<str> = .None
     let bodies: std.sync.Shared<std.sync.Mutex<Vec<Hold>>> = std.sync.Shared.new_mutex(Vec.new())
@@ -756,6 +813,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let sending: std.sync.Shared<std.sync.Mutex<Vec<kit.Sending>>> = kit.new_sending()
     let front_sending = std.sync.Shared.share(sending)
     // At most half the workers may wait for the mail receiver at once.
+    let import_money = money.clone()
     provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move plans, config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
         scope {
             let announced = fork { announce(config.port, count, handle) }
@@ -763,6 +821,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
             let database = fork { run_lane(config, handle, events.Lane.Database) }
             let calls = fork { run_lane(config, handle, events.Lane.Calls) }
             let mailer = fork { run_mailer(config, handle) }
+            let importer = fork { run_importer(config, import_money, job_routes, handle) }
             let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0u64..SENDERS {
                 let sender: std.tasks.Task<(), std.tasks.NoError> = fork { run_sender(config, handle) }
@@ -783,6 +842,7 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
             database.join_ok()
             calls.join_ok()
             mailer.join_ok()
+            importer.join_ok()
             for sender in move senders { std.tasks.Task.join_ok<()>(move sender) }
         }
     }
