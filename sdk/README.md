@@ -149,7 +149,7 @@ DIR` writes `cart.js`) from your own origin or the shop's:
   `data-api` (else the script's origin), `data-market`, `data-locale`.
 - `window.shop.express.buy(…)` buys one product from a wallet sheet. Call `shop.express.done()` once
   its payment is confirmed; a payment refused needs nothing, the next press ends the old order.
-- `window.shop.cart`: `add`, `open`, `close`, `state`, `on("change"|"added"|"refused"|"checkout"|"paid", fn)`,
+- `window.shop.cart`: `add`, `open`, `close`, `state`, `token()`, `use({id, token}, {replace})`, `on("change"|"added"|"refused"|"checkout"|"paid", fn)`,
   which returns a function that stops listening. From npm: `createCart` of `@bloodshop/sdk/cart`.
 - Colours and type are CSS variables on `shop-cart`; parts: `button`, `drawer`, `head`, `body`,
   `foot`, `checkout`.

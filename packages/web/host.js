@@ -449,7 +449,12 @@ export function start(config) {
         // Not to be had now: asked again at the next press. Cannot run here: never again.
         loading = undefined;
         dead = error instanceof WebAssembly.CompileError || error instanceof ReferenceError;
-        if (dead) for (const [, more] of queue.splice(0)) lost(more);
+        // Offline, the presses wait; else each leads where it works without script.
+        if (dead || navigator.onLine)
+          for (const [, more, done] of queue.splice(0)) {
+            done?.();
+            lost(more);
+          }
         return;
       }
       let reloaded = 0;

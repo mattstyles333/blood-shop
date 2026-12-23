@@ -62,10 +62,19 @@ function make_(options: CartOptions, outside?: string) {
     },
     css: ":host{display:inline-block;min-width:10em;min-height:48px}",
     ...(outside && { outside }),
-    calls: ["add", "open", "close", "paid"],
+    calls: ["add", "open", "close", "paid", "use", "token"],
     slots: ["express"],
     lost: (element) => element.href,
   });
+
+  // The calls that answer: the app says the number back.
+  let asked = 0;
+  const waiting = new Map<number, (value: any) => void>();
+  app.on("answered", ({ n, value }: { n: number; value: unknown }) => {
+    waiting.get(n)?.(value);
+    waiting.delete(n);
+  });
+  const ask = <T>(call: (n: number) => void) => new Promise<T>((done) => (waiting.set(++asked, done), call(asked)));
 
   // Wallet buttons, which make carts of their own.
   const kept = saved(options.key);
@@ -91,6 +100,11 @@ function make_(options: CartOptions, outside?: string) {
       close() {
         app.close();
       },
+      /** Takes over a basket the page made. One with lines is kept unless `replace`. */
+      use: (basket: { id: string; token: string }, options?: { replace?: boolean }) =>
+        ask<{ shown: "given" | "present"; id: string } | null>((n) => app.use(basket, !!options?.replace, n)),
+      /** The basket `<shop-cart>` has, made empty if there is none. */
+      token: () => ask<{ id: string; token: string } | null>((n) => app.token(n)),
       /** The cart as the API gave it last. */
       get state(): any {
         return app.get("cart") ?? null;
