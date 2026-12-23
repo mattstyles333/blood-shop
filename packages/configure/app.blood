@@ -1,0 +1,944 @@
+/// `update`: what a message changes and what the host is to do.
+namespace configure
+
+/// One answered message.
+pub struct Step {
+    pub state: State,
+    pub work: Vec<web.Effect> = [],
+}
+
+/// One input of the host to one answer: the whole app.
+pub fn run(input: str) -> str {
+    try {
+        let (line, m) = web.read(input)?
+        let step = update(State.read(line), m)
+        let html = view(step.state)
+        web.answer(step.state.write(), step.work, .Some(html))
+    } catch {
+        web.Unreadable => "",
+    }
+}
+
+pub fn update(move state: State, m: web.Message) -> Step {
+    let out = Step { state: state }
+    match m.kind {
+        "start" => start(mut out, m),
+        "attrs" => {
+            let before = about(out.state)
+            attrs(mut out.state, get(m.body, "attrs"))
+            // Another look at the same thing keeps what was entered.
+            let same = about(out.state) == before
+            load(mut out, m, same)
+        },
+        "change" => changed(mut out, m),
+        "leave" | "input" => {
+            left(mut out, web.of(m.body, "data", "path"), web.part(m.body, "value"))
+            price(mut out, m)
+        },
+        "press" => pressed(mut out, m),
+        "submit" => submitted(mut out, m),
+        "reply" => replied(mut out, m),
+        _ => {},
+    }
+    out
+}
+
+priv fn attrs(mut s: State, given: std.json.Value) {
+    let held: Map<str, str> = Map.new()
+    for name in ["product", "variant", "line", "order", "need", "layout", "quantity", "token"] {
+        let value = web.part(given, name)
+        if !value.is_empty() { held.insert(name.clone(), value) }
+    }
+    s.ui.attrs = held
+}
+
+/// What the entries are about.
+priv fn about(s: State) -> str { "${s.attr("product")}\n${s.attr("line")}\n${s.attr("order")}\n${s.attr("need")}" }
+
+priv fn start(mut out: Step, m: web.Message) {
+    let config = get(m.body, "start")
+    out.state = State.new()
+    out.state.ui.url = std.text.trim_bytes(web.part(config, "url"), |b| b == 47u8)
+    out.state.ui.key = web.part(config, "key")
+    out.state.ui.market = web.part(config, "market")
+    let locale = web.part(config, "locale")
+    out.state.ui.locale = if locale.is_empty() { web.part(m.body, "lang") } else { locale }
+    attrs(mut out.state, get(config, "attrs"))
+    out.work.push(web.Effect.Style(css()))
+    let drawn = web.part(m.body, "drawn")
+    // A line or an order is not what a server's first view shows.
+    if drawn.is_empty() || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
+        load(mut out, m, false)
+    } else {
+        resume(mut out, m, drawn)
+    }
+}
+
+/// Goes on from the picture the server drew: its document, product and price, what this page
+/// says of itself.
+priv fn resume(mut out: Step, m: web.Message, drawn: str) {
+    let held = State.read(drawn)
+    if held.doc.is_empty() {
+        load(mut out, m, false)
+        return
+    }
+    held.ui.url = out.state.ui.url.clone()
+    held.ui.key = out.state.ui.key.clone()
+    if !out.state.ui.market.is_empty() { held.ui.market = out.state.ui.market.clone() }
+    if !out.state.ui.locale.is_empty() { held.ui.locale = out.state.ui.locale.clone() }
+    out.state.ui.attrs.for_each { name, value => held.ui.attrs.insert(name.clone(), value.clone()) }
+    if held.ui.attrs.lookup("quantity") is .Some(n) { held.ui.quantity = n }
+    out.state = held
+    info_of(mut out, m)
+    price(mut out, m)
+}
+
+/// The first view of a product, as `GET /v1/products/{handle}/configurator` answers it to
+/// `Accept: text/html`: `doc` is that reply's JSON. The host keeps it until the app draws, and
+/// the app starts from `data-state`.
+pub fn first_view(doc: str, locale: str) -> str {
+    let s = State.new()
+    s.ui.locale = locale.clone()
+    s.ui.market = web.part(parsed(doc), "market")
+    ready(mut s, doc)
+    // The box is written around the view's own markup: its state is escaped as any attribute is.
+    let box: str = cart.html.el("div", [cart.html.attr("class", "app"), cart.html.attr("data-state", s.write())], []).render()
+    let open: str = box[0u64..box.len() - "</div>".len()].clone()
+    "<template shadowrootmode=\"open\"><style>${css()}</style>$open${view(s)}</div></template>"
+}
+
+priv fn headers(s: State, m: web.Message) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("Authorization", "Bearer ${s.ui.key}")]
+    if m.kept("token") is .Some(token) { out.push(("Cart-Token", token)) }
+    if m.kept("customer") is .Some(token) { out.push(("Customer-Token", token)) }
+    let order = s.attr("token")
+    if !s.attr("order").is_empty() && !order.is_empty() { out.push(("Order-Token", order)) }
+    if !s.ui.locale.is_empty() { out.push(("Accept-Language", s.ui.locale.clone())) }
+    out
+}
+
+priv fn fetch(mut out: Step, m: web.Message, id: str, path: str) {
+    let request = web.Request { id: "$id:${out.state.ui.round}", method: "GET", url: "${out.state.ui.url}$path", headers: headers(out.state, m) }
+    out.work.push(.Fetch(request))
+}
+
+priv fn post(mut out: Step, m: web.Message, id: str, method: str, path: str, body: str, key: str) {
+    let all = headers(out.state, m)
+    all.push(("Content-Type", "application/json"))
+    if !key.is_empty() { all.push(("Idempotency-Key", key.clone())) }
+    let request = web.Request { id: "$id:${out.state.ui.round}", method: method.clone(), url: "${out.state.ui.url}$path", headers: all, body: body.clone() }
+    out.work.push(.Fetch(request))
+}
+
+
+/// `?market=…&variant=…&locale=…`, leaving out what is empty.
+priv fn query(pairs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for (name, value) in pairs {
+        if value.is_empty() { continue }
+        out.push(if out.is_empty() { "?" } else { "&" })
+        out.push("$name=${encoded(value)}")
+    }
+    out
+}
+
+/// Starts over for what the attributes now say.
+priv fn load(mut out: Step, m: web.Message, same: bool) {
+    let held = State.new()
+    held.ui.url = out.state.ui.url.clone()
+    held.ui.key = out.state.ui.key.clone()
+    held.ui.market = out.state.ui.market.clone()
+    held.ui.locale = out.state.ui.locale.clone()
+    held.ui.attrs = out.state.ui.attrs.clone()
+    // A reply to what was asked before is no longer wanted.
+    held.ui.round = out.state.ui.round + 1i64
+    held.ui.quantity = held.ui.attrs.lookup("quantity") ?? "1"
+    if same { carry(mut held, out.state) }
+    out.state = held
+    if !out.state.attr("order").is_empty() {
+        let path = "/v1/orders/${encoded(out.state.attr("order"))}"
+        fetch(mut out, m, "need", path)
+    } else if !out.state.attr("line").is_empty() {
+        match m.kept("id") {
+            .Some(id) => fetch(mut out, m, "cart", "/v1/carts/$id"),
+            .None => out.state.ui.phase = "gone",
+        }
+    } else {
+        product(mut out, m)
+    }
+}
+
+/// What the shopper entered, taken into a fresh state.
+priv fn carry(mut to: State, from: State) {
+    let u = from.ui
+    u.values.for_each { k, v => to.ui.values.insert(k.clone(), v.clone()) }
+    u.picks.for_each { k, v => to.ui.picks.insert(k.clone(), v.clone()) }
+    u.how.for_each { k, v => to.ui.how.insert(k.clone(), v.clone()) }
+    u.files.for_each { k, v => to.ui.files.insert(k.clone(), v.clone()) }
+    u.file_names.for_each { k, v => to.ui.file_names.insert(k.clone(), v.clone()) }
+    to.ui.two_pd = u.two_pd.clone()
+    to.ui.same = u.same.clone()
+    to.ui.later = u.later.clone()
+    to.ui.used = u.used.clone()
+    to.ui.answered = u.answered.clone()
+    to.ui.open = u.open.clone()
+    to.ui.fixed = u.fixed.clone()
+    to.ui.basketing = u.basketing
+    to.ui.emptied = u.emptied
+    to.ui.reference = u.reference.clone()
+    if to.ui.attrs.lookup("quantity") is .None { to.ui.quantity = u.quantity.clone() }
+}
+
+/// Asks for the document and the product.
+priv fn product(mut out: Step, m: web.Message) {
+    let s = out.state.ui
+    let handle = encoded(out.state.attr("product"))
+    let doc = query([("market", s.market.clone()), ("variant", out.state.attr("variant")), ("locale", s.locale.clone())])
+    fetch(mut out, m, "doc", "/v1/products/$handle/configurator$doc")
+    info_of(mut out, m)
+}
+
+priv fn info_of(mut out: Step, m: web.Message) {
+    let s = out.state.ui
+    let handle = product_of(out.state)
+    let asked = query([("market", s.market.clone()), ("locale", s.locale.clone())])
+    fetch(mut out, m, "info-$handle", "/v1/products/$handle$asked")
+}
+
+priv fn product_of(s: State) -> str {
+    let handle: str = s.attr("product")
+    if handle.is_empty() { handle = web.of(parsed(s.target), "product", "handle") }
+    encoded(handle)
+}
+
+priv fn text_of(v: std.json.Value) -> str {
+    match v.as_str() { .Some(s) => s, .None => std.json.encode(v) }
+}
+
+/// The entries of one kept answer.
+priv fn fill(mut s: State, step: std.json.Value, value: std.json.Value) {
+    let id = web.part(step, "id")
+    if web.yes(value, "defer") {
+        if web.part(step, "kind") == "form" { s.ui.how.insert(id.clone(), "later") } else { s.ui.later.push(id.clone()) }
+        return
+    }
+    match web.part(step, "kind") {
+        "choice" => s.ui.picks.insert(id.clone(), [text_of(value)]),
+        "multi_choice" => {
+            let chosen: Vec<str> = []
+            if value.is_array() {
+                for i in 0u64..value.len() {
+                    if value.at_view(i) is .Some(x) { chosen.push(x.as_str() ?? "") }
+                }
+            }
+            s.ui.picks.insert(id.clone(), chosen)
+        },
+        "form" => {
+            for field in items(step, "fields") {
+                let name = web.part(field, "id")
+                let held = get(value, name)
+                if held.is_null() { continue }
+                s.ui.values.insert("$id.$name", text_of(held))
+                if name == "right_pd" { put_in(mut s.ui.two_pd, id, true) }
+            }
+        },
+        "file" => s.ui.files.insert(id.clone(), text_of(value)),
+        _ => s.ui.values.insert(id.clone(), text_of(value)),
+    }
+}
+
+priv fn used(s: State, id: str) -> bool {
+    for path in s.ui.used { if path == id || path.starts_with("$id.") { return true } }
+    false
+}
+
+/// The document is here: the defaults, then the answers already given.
+priv fn ready(mut s: State, doc: str) {
+    s.doc = doc.clone()
+    let answers = get(parsed(s.target), "answers")
+    for step in steps(s) {
+        let id = web.part(step, "id")
+        let kind = web.part(step, "kind")
+        if kind == "choice" || kind == "multi_choice" {
+            let chosen: Vec<str> = []
+            for option in items(step, "options") {
+                if web.yes(option, "default") && web.yes(option, "available") { chosen.push(web.part(option, "id")) }
+            }
+            if !s.ui.picks.contains(id) { s.ui.picks.insert(id.clone(), chosen) }
+        }
+        let value = get(answers, id)
+        // What the shopper has changed stands over what was kept.
+        if !value.is_null() && !used(s, id) { fill(mut s, step, value) }
+    }
+    // A kept upload is shown as the way the form was given.
+    for step in steps(s) {
+        let from = web.part(step, "read_from")
+        if !from.is_empty() && s.ui.files.contains(from) && answer_of(s, step) is .None {
+            s.ui.how.insert(web.part(step, "id"), "file")
+        }
+    }
+    settle(mut s)
+    s.ui.phase = "ready"
+}
+
+/// A required choice with one possible answer is not a question: it is chosen. A tick box is a
+/// consent, and one that may be answered later is still asked. When more become
+/// possible again the step is asked, with nothing chosen.
+priv fn settle(mut s: State) {
+    // An order asks for one thing, which is shown even when only one answer can be given.
+    if !s.attr("order").is_empty() { return }
+    for step in steps(s) {
+        let id = web.part(step, "id")
+        let kind = web.part(step, "kind")
+        if kind != "choice" || !web.yes(step, "required") || web.yes(step, "may_defer") { continue }
+        let possible: Vec<str> = []
+        for option in items(step, "options") {
+            if !ruled(s, id, option) { possible.push(web.part(option, "id")) }
+        }
+        if possible.len() == 1u64 {
+            s.ui.picks.insert(id.clone(), possible)
+            put_in(mut s.ui.fixed, id, true)
+        } else if s.ui.fixed.contains(id) {
+            put_in(mut s.ui.fixed, id, false)
+            let _ = s.ui.picks.remove(id)
+        }
+    }
+}
+
+/// The path a change is of, noted as used.
+priv fn touched(mut s: State, step: str, path: str) {
+    put_in(mut s.ui.used, path, true)
+    s.ui.at = step.clone()
+    s.ui.note = ""
+    s.ui.status = ""
+    s.ui.bad = false
+    s.ui.stale = true
+    let _ = s.ui.faults.remove(path)
+}
+
+priv fn changed(mut out: Step, m: web.Message) {
+    let data = get(m.body, "data")
+    let step = web.part(data, "step")
+    let value = web.part(m.body, "value")
+    let on = web.yes(m.body, "checked")
+    let path = web.part(data, "path")
+    if step.is_empty() { return }
+    if web.part(step_of(out.state, step), "kind") == "file" && web.part(data, "later").is_empty() {
+        picked_file(mut out, m, step, value)
+        return
+    }
+    if !path.is_empty() {
+        out.state.ui.values.insert(path.clone(), value)
+        touched(mut out.state, step, path)
+    } else {
+        if !web.part(data, "pd").is_empty() {
+            put_in(mut out.state.ui.two_pd, step, value == "two")
+        } else if !web.part(data, "how").is_empty() {
+            out.state.ui.how.insert(step.clone(), value)
+        } else if !web.part(data, "same").is_empty() {
+            put_in(mut out.state.ui.same, step, on)
+        } else if !web.part(data, "defer").is_empty() {
+            out.state.ui.how.insert(step.clone(), if on { "later" } else { "type" })
+        } else if !web.part(data, "later").is_empty() {
+            put_in(mut out.state.ui.later, step, on)
+        } else if web.part(step_of(out.state, step), "kind") == "multi_choice" {
+            let chosen = out.state.picked(step)
+            put_in(mut chosen, value, on)
+            out.state.ui.picks.insert(step.clone(), chosen)
+        } else {
+            out.state.ui.picks.insert(step.clone(), [value])
+            // Arrow keys must not fold the list.
+            if !web.yes(m.body, "key") {
+                put_in(mut out.state.ui.answered, step, true)
+                put_in(mut out.state.ui.open, step, false)
+            }
+        }
+        touched(mut out.state, step, step)
+    }
+    price(mut out, m)
+}
+
+/// A file was picked: it is sent at once, to the order or to a basket made for it.
+priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
+    let _ = out.state.ui.files.remove(step)
+    touched(mut out.state, step, step)
+    // The browser says `C:\fakepath\name`.
+    let parts = std.text.split(path, "\\")
+    let name = parts[parts.len() - 1u64].clone()
+    if name.is_empty() {
+        let _ = out.state.ui.file_names.remove(step)
+        price(mut out, m)
+        return
+    }
+    let most = web.whole(step_of(out.state, step), "max_bytes")
+    if most > 0i64 && web.whole(m.body, "size") > most {
+        no_file(mut out.state, step, say(out.state, .Big, [("mb", "${most / 1048576i64}")]))
+        price(mut out, m)
+        return
+    }
+    out.state.ui.file_names.insert(step.clone(), name)
+    if !out.state.attr("order").is_empty() {
+        upload(mut out, m, step, "order=${encoded(out.state.attr("order"))}", "")
+    } else {
+        match m.kept("id") {
+            .Some(id) => upload(mut out, m, step, "cart=${encoded(id)}", ""),
+            // One basket for however many files are picked before it is there.
+            .None => if !out.state.ui.basketing {
+                out.state.ui.basketing = true
+                let body = "{${member("market", out.state.ui.market)}${member("locale", out.state.ui.locale)}\"lines\":[]}"
+                post(mut out, m, "basket", "POST", "/v1/carts", body, m.seed)
+            },
+        }
+    }
+}
+
+/// The file of `step` is not attached: its input is emptied and `why` said under it.
+priv fn no_file(mut s: State, step: str, why: str) {
+    let _ = s.ui.file_names.remove(step)
+    s.ui.emptied += 1i64
+    s.ui.faults.insert(step.clone(), why.clone())
+}
+
+/// The files picked that no basket has yet.
+priv fn waiting(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    s.ui.file_names.for_each { step, _ => if !s.ui.files.contains(step) { out.push(step.clone()) } }
+    out
+}
+
+/// `token` is a basket's that was just made; else the kept one goes with the headers.
+priv fn upload(mut out: Step, m: web.Message, step: str, owner: str, token: str) {
+    let all = headers(out.state, m)
+    all.push(("Content-Type", "application/octet-stream"))
+    all.push(("Idempotency-Key", "${m.seed}-$step"))
+    if !token.is_empty() { all.push(("Cart-Token", token.clone())) }
+    let name = out.state.ui.file_names.lookup(step) ?? ""
+    let url = "${out.state.ui.url}/v1/files?$owner&purpose=${encoded(step)}&filename=${encoded(name)}"
+    out.work.push(.Upload { id: "upload-$step|$name", url: url, headers: all, field: step.clone() })
+}
+
+priv fn keep_cart(mut out: Step, m: web.Message, body: std.json.Value) {
+    let cart = get(body, "cart")
+    let held = if cart.is_null() { body.clone() } else { cart }
+    let id = web.part(held, "id")
+    if !id.is_empty() { out.work.push(.Keep { key: "id", value: id }) }
+    let token = web.part(body, "token")
+    if !token.is_empty() { out.work.push(.Keep { key: "token", value: token }) }
+    out.work.push(.Keep { key: "changed", value: m.seed.clone() })
+    out.work.push(.Tell("changed"))
+}
+
+/// The replies of an upload: no later question replaces it.
+priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: std.json.Value) {
+    let ok = status >= 200i64 && status < 300i64
+    let why: str = "${say(out.state, .NoUpload, [])} ${web.part(body, "detail")}".trim()
+    if kind == "basket" {
+        out.state.ui.basketing = false
+        if !ok {
+            for step in waiting(out.state) { no_file(mut out.state, step, why.clone()) }
+            return
+        }
+        keep_cart(mut out, m, body)
+        let cart = get(body, "cart")
+        let id = web.part(if cart.is_null() { body.clone() } else { cart }, "id")
+        for step in waiting(out.state) { upload(mut out, m, step, "cart=${encoded(id)}", web.part(body, "token")) }
+        return
+    }
+    let rest: str = kind[7u64..kind.len()].clone()
+    let parts = std.text.split(rest, "|")
+    let step = parts[0u64].clone()
+    // Of a file picked since, only the newest counts.
+    let name: str = if rest.len() > step.len() { rest[step.len() + 1u64..rest.len()].clone() } else { "" }
+    if (out.state.ui.file_names.lookup(step) ?? "") != name { return }
+    if ok {
+        out.state.ui.files.insert(step, web.part(body, "id"))
+        out.state.ui.stale = true
+        price(mut out, m)
+    } else {
+        no_file(mut out.state, step, why)
+    }
+}
+
+/// A typed field was left, or sent with the form.
+priv fn left(mut out: Step, path: str, value: str) {
+    if path.is_empty() { return }
+    if path == "quantity" {
+        out.state.ui.quantity = value.clone()
+    } else if path == "reference" {
+        out.state.ui.reference = value.clone()
+    } else {
+        let parts = std.text.split(path, ".")
+        let id = parts[0u64].clone()
+        let written: str = value.clone()
+        if parts.len() == 2u64 {
+            let low = get(by_id(step_of(out.state, id), "fields", parts[1u64]), "min")
+            let signed = !low.is_null() && (number(text_of(low)) ?? "").starts_with("-")
+            if signed && number(value) is .Some(n) { written = with_sign(n) }
+        }
+        if out.state.value(path) == written { return }
+        out.state.ui.values.insert(path.clone(), written)
+        touched(mut out.state, id, path)
+    }
+}
+
+/// A prescription value as it is written: a sign, and two places.
+pub fn with_sign(n: str) -> str {
+    let negative = n.starts_with("-")
+    let size: str = if negative { n[1u64..n.len()].clone() } else { n.clone() }
+    let parts = std.text.split(size, ".")
+    let places: str = if parts.len() == 2u64 { parts[1u64].clone() } else { "" }
+    while places.len() < 2u64 { places.push("0") }
+    let zero = number(size) ?? "0"
+    let sign = if negative { "-" } else if zero == "0" || zero == "0.0" || zero == "0.00" { "" } else { "+" }
+    "$sign${parts[0u64]}.$places"
+}
+
+priv fn pressed(mut out: Step, m: web.Message) {
+    let step = web.of(m.body, "data", "step")
+    match web.of(m.body, "data", "do") {
+        "more" => {
+            put_in(mut out.state.ui.open, step, true)
+            out.work.push(.Focus("input[name=\"$step\"]:checked,input[name=\"$step\"]:not(:disabled)"))
+        },
+        "sign" => {
+            let path = web.of(m.body, "data", "path")
+            let now: str = number(out.state.value(path)) ?? ""
+            let next: str = if now.is_empty() {
+                "-"
+            } else if now.starts_with("-") {
+                with_sign(now[1u64..now.len()])
+            } else {
+                with_sign("-$now")
+            }
+            out.state.ui.values.insert(path.clone(), next)
+            let parts = std.text.split(path, ".")
+            touched(mut out.state, parts[0u64], path)
+            price(mut out, m)
+        },
+        "again" => load(mut out, m, true),
+        _ => {},
+    }
+}
+
+priv fn variant(s: State) -> (str, str) {
+    let named = s.attr("variant")
+    if named.is_empty() { named = web.part(parsed(s.target), "variant") }
+    let all = items(parsed(s.info), "variants")
+    if named.is_empty() && !all.is_empty() { named = web.part(all[0u64], "id") }
+    if named.is_empty() { return ("", "") }
+    for v in all {
+        if web.part(v, "id") == named || web.part(v, "sku") == named { return ("variant", web.part(v, "id")) }
+    }
+    ("sku", named)
+}
+
+priv fn member(name: str, value: str) -> str {
+    if value.is_empty() { "" } else { "\"$name\":${std.json.encode(value)}," }
+}
+
+/// The body of `configure` for the page as it is.
+priv fn asked_for(s: State) -> str {
+    let named = s.attr("variant")
+    if named.is_empty() { named = web.part(parsed(s.target), "variant") }
+    "{${member("market", s.ui.market)}${member("variant", named)}\"quantity\":${quantity(s)},\"answers\":${answers(s, false)}}"
+}
+
+/// Asks what applies and what it costs, unless the last reply is for this.
+priv fn price(mut out: Step, m: web.Message) {
+    if out.state.ui.phase != "ready" || !out.state.attr("order").is_empty() { return }
+    // A new round would drop the reply of the write under way: the price is asked after it.
+    if out.state.ui.doing == "read" || out.state.ui.doing == "write" {
+        out.state.ui.stale = true
+        return
+    }
+    let body = asked_for(out.state)
+    if body == out.state.ui.asked && !out.state.reply.is_empty() {
+        out.state.ui.stale = false
+        return
+    }
+    out.state.ui.asking = body.clone()
+    out.state.ui.round += 1i64
+    out.state.ui.stale = true
+    let handle: str = out.state.attr("product")
+    if handle.is_empty() { handle = web.of(parsed(out.state.target), "product", "handle") }
+    let path = "/v1/products/${encoded(handle)}/configure${query([("locale", out.state.ui.locale.clone())])}"
+    post(mut out, m, "price", "POST", path, body, "")
+}
+
+priv fn submitted(mut out: Step, m: web.Message) {
+    if out.state.ui.phase != "ready" || !out.state.ui.doing.is_empty() { return }
+    // Enter is pressed before the field is left.
+    let fields = get(m.body, "fields")
+    for step in steps(out.state) {
+        let id = web.part(step, "id")
+        for field in items(step, "fields") {
+            let path = "$id.${web.part(field, "id")}"
+            if web.part(field, "kind") != "choice" && fields.get_view(path) is .Some(x) { left(mut out, path, x.as_str() ?? "") }
+        }
+        if web.part(step, "kind") == "text" && fields.get_view(id) is .Some(x) { left(mut out, id, x.as_str() ?? "") }
+    }
+    for name in ["quantity", "reference"] {
+        if fields.get_view(name) is .Some(x) { left(mut out, name, x.as_str() ?? "") }
+    }
+    out.state.ui.tried = true
+    out.state.ui.tries = 0i64
+    out.state.ui.status = ""
+    if !out.state.attr("order").is_empty() { return answer_order(mut out, m) }
+    out.state.ui.doing = "price"
+    out.state.ui.asked = ""
+    price(mut out, m)
+}
+
+priv fn tell(mut s: State, words: str, bad: bool) {
+    s.ui.status = words.clone()
+    s.ui.bad = bad
+}
+
+/// Takes the shopper to what needs them: the first wrong control, else the message.
+priv fn to_fault(mut out: Step) {
+    out.work.push(.Focus(".options[aria-invalid] input:not([disabled]),input[aria-invalid],select[aria-invalid],textarea[aria-invalid],p.status"))
+}
+
+priv fn emit(mut out: Step, name: str, detail: str) {
+    out.work.push(.Emit { name: name.clone(), detail: detail.clone() })
+}
+
+/// The fields to count: "fill in the form" beside its own empty fields is not one more answer.
+fn answers_wrong(faults: Vec<str>) -> Vec<str> {
+    let apart: Vec<str> = []
+    for at in faults {
+        let inside = "$at."
+        let named = false
+        for other in faults { if !at.is_empty() && other.starts_with(inside) { named = true } }
+        if !named { apart.push(at.clone()) }
+    }
+    apart
+}
+
+/// The price is the page's: buy it, or say what is wrong with it.
+priv fn checked(mut out: Step, m: web.Message) {
+    let reply = parsed(out.state.reply)
+    let status = web.part(reply, "status")
+    if !web.yes(reply, "complete") || !web.yes(reply, "valid") || status == "unavailable" || status == "sign_in" {
+        out.state.ui.doing = ""
+        let faults: Vec<str> = []
+        for item in items(reply, "problems") {
+            let at = web.part(item, "field")
+            if web.part(item, "code") != "needs_confirmation" && !faults.contains(at) { faults.push(at) }
+        }
+        let apart = answers_wrong(faults)
+        let words = if apart.len() == 1u64 {
+            say(out.state, .FixOne, [])
+        } else if !apart.is_empty() {
+            say(out.state, .Fix, [("n", "${apart.len()}")])
+        } else {
+            say(out.state, if status == "sign_in" { .SignIn } else { .Unavailable }, [])
+        }
+        tell(mut out.state, words, true)
+        to_fault(mut out)
+        return
+    }
+    read_cart(mut out, m)
+}
+
+priv fn read_cart(mut out: Step, m: web.Message) {
+    // The line names a variant of the product.
+    if out.state.info.is_empty() && out.state.attr("line").is_empty() {
+        out.state.ui.doing = "info"
+        info_of(mut out, m)
+        return
+    }
+    out.state.ui.doing = "read"
+    out.state.ui.round += 1i64
+    match m.kept("id") {
+        .Some(id) => fetch(mut out, m, "read", "/v1/carts/$id"),
+        .None => write_cart(mut out, m, .None),
+    }
+}
+
+/// The line as it is sent.
+priv fn item(s: State) -> str {
+    let (name, value) = variant(s)
+    let reference: str = s.ui.reference.trim()
+    "{${member(name, value)}${member("reference", reference)}\"quantity\":${quantity(s)},\"answers\":${answers(s, false)}}"
+}
+
+priv fn write_cart(mut out: Step, m: web.Message, cart: Option<std.json.Value>) {
+    out.state.ui.doing = "write"
+    let line = out.state.attr("line")
+    let version: i64 = match cart { .Some(c) => web.whole(c, "version"), .None => 0i64 }
+    let open = match cart { .Some(c) => get(c, "placed").is_null() || !web.yes(c, "placed"), .None => false }
+    let id = m.kept("id") ?? ""
+    let (method, path, body) = if !line.is_empty() {
+        let reference = if out.state.attr("layout") == "form" { "\"reference\":${std.json.encode(out.state.ui.reference.trim())}," } else { "" }
+        ("PATCH", "/v1/carts/$id/lines/${encoded(line)}", "{$reference\"quantity\":${quantity(out.state)},\"answers\":${answers(out.state, false)},\"version\":$version}")
+    } else if open {
+        ("POST", "/v1/carts/$id/lines", "{\"version\":$version,\"lines\":[${item(out.state)}]}")
+    } else {
+        ("POST", "/v1/carts", "{${member("market", out.state.ui.market)}${member("locale", out.state.ui.locale)}\"lines\":[${item(out.state)}]}")
+    }
+    // One key for one thing sent: a second press sends the same again.
+    let sent = "$method $path $body"
+    if out.state.ui.sent != sent {
+        out.state.ui.sent = sent
+        out.state.ui.sent_key = m.seed.clone()
+    }
+    let key = out.state.ui.sent_key.clone()
+    post(mut out, m, "write", method, path, body, key)
+}
+
+priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value) {
+    out.state.ui.doing = ""
+    let detail = web.part(body, "detail")
+    let words = if status == 0i64 {
+        say(out.state, .Offline, [])
+    } else if detail.is_empty() {
+        say(out.state, .NotAdded, [])
+    } else {
+        detail.clone()
+    }
+    tell(mut out.state, words, true)
+    for name in ["errors", "fields"] {
+        for item in items(body, name) {
+            let at: str = web.part(item, "field")
+            let cut = std.text.split(at, "answers.")
+            out.state.ui.faults.insert(cut[cut.len() - 1u64].clone(), web.part(item, "message"))
+        }
+    }
+    to_fault(mut out)
+    price(mut out, m)
+    emit(mut out, "shop:refused", "{\"code\":${std.json.encode(web.part(body, "code"))},\"message\":${std.json.encode(detail)}}")
+}
+
+priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
+    keep_cart(mut out, m, body)
+    let line = out.state.attr("line")
+    let (name, value) = variant(out.state)
+    let reference: str = out.state.ui.reference.trim()
+    emit(mut out, "shop:added", "{${member(name, value)}${member("reference", reference)}\"quantity\":${quantity(out.state)},\"line\":${if line.is_empty() { "null" } else { std.json.encode(line) }}}")
+    out.state.ui.doing = ""
+    out.state.ui.sent = ""
+    tell(mut out.state, say(out.state, if line.is_empty() { .Added } else { .Saved }, []), false)
+    if !line.is_empty() || out.state.attr("layout") != "form" {
+        if line.is_empty() { emit(mut out, "shop:open-cart", "{}") }
+        // What was changed while it was written is priced now.
+        price(mut out, m)
+        return
+    }
+    // The daily user goes on with the next job: what usually stays the same stays.
+    for step in steps(out.state) {
+        let id = web.part(step, "id")
+        let kind = web.part(step, "kind")
+        if kind != "form" && kind != "file" { continue }
+        for field in items(step, "fields") {
+            let _ = out.state.ui.values.remove("$id.${web.part(field, "id")}")
+        }
+        let _ = out.state.ui.files.remove(id)
+        let _ = out.state.ui.how.remove(id)
+        put_in(mut out.state.ui.two_pd, id, false)
+        put_in(mut out.state.ui.same, id, false)
+    }
+    out.state.ui.reference = ""
+    out.state.ui.quantity = "1"
+    out.state.ui.tried = false
+    out.state.ui.emptied += 1i64
+    out.state.ui.used = []
+    out.state.ui.asked = ""
+    out.state.reply = ""
+    price(mut out, m)
+    out.work.push(.Focus("input[name=reference]"))
+}
+
+priv fn answer_order(mut out: Step, m: web.Message) {
+    let given = answers(out.state, false)
+    if given == "{}" {
+        tell(mut out.state, say(out.state, .FixOne, []), true)
+        return
+    }
+    out.state.ui.doing = "write"
+    out.state.ui.round += 1i64
+    let body = "{\"line\":${std.json.encode(web.part(parsed(out.state.target), "line_id"))},\"answers\":$given}"
+    if out.state.ui.sent != body {
+        out.state.ui.sent = body.clone()
+        out.state.ui.sent_key = m.seed.clone()
+    }
+    let key = out.state.ui.sent_key.clone()
+    let path = "/v1/orders/${encoded(out.state.attr("order"))}/answers"
+    post(mut out, m, "answer", "POST", path, body, key)
+}
+
+/// Choices the reply took away are dropped and said.
+priv fn drop_ruled(mut s: State) {
+    let gone: Vec<str> = []
+    for step in steps(s) {
+        let id = web.part(step, "id")
+        let kind = web.part(step, "kind")
+        if (kind != "choice" && kind != "multi_choice") || s.ui.fixed.contains(id) { continue }
+        for option in items(step, "options") {
+            let value = web.part(option, "id")
+            let chosen = s.picked(id)
+            if !chosen.contains(value) || !ruled(s, id, option) { continue }
+            put_in(mut chosen, value, false)
+            s.ui.picks.insert(id.clone(), chosen)
+            gone.push("${web.part(step, "label")}: ${web.part(option, "label")}")
+        }
+    }
+    if !gone.is_empty() { s.ui.note = say(s, .Dropped, [("what", joined(gone, ", "))]) }
+}
+
+priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
+    if status != 200i64 {
+        let detail = web.part(parsed(body), "detail")
+        let words = if !detail.is_empty() { detail } else { say(out.state, if status == 0i64 { .Offline } else { .NoPrice }, []) }
+        out.state.ui.doing = ""
+        out.state.ui.stale = true
+        tell(mut out.state, words, true)
+        return
+    }
+    out.state.reply = body.clone()
+    out.state.ui.asked = out.state.ui.asking.clone()
+    drop_ruled(mut out.state)
+    settle(mut out.state)
+    // A step that has just appeared or gone changes what is sent.
+    if out.state.ui.tries < 3i64 && asked_for(out.state) != out.state.ui.asked {
+        out.state.ui.tries += 1i64
+        price(mut out, m)
+        return
+    }
+    out.state.ui.tries = 0i64
+    out.state.ui.stale = false
+    let reply = parsed(body)
+    let total = get(reply, "line_total")
+    emit(mut out, "shop:change", "{\"answers\":${answers(out.state, true)},\"total\":${std.json.encode(total)},\"complete\":${web.yes(reply, "complete")},\"valid\":${web.yes(reply, "valid")}}")
+    if out.state.ui.doing == "price" { checked(mut out, m) }
+}
+
+priv fn replied(mut out: Step, m: web.Message) {
+    let id = web.part(m.body, "id")
+    let parts = std.text.split(id, ":")
+    let status = web.whole(m.body, "status")
+    let raw = web.part(m.body, "body")
+    let body = parsed(raw)
+    if id.starts_with("upload-") {
+        uploaded(mut out, m, id, status, body)
+        return
+    }
+    if parts.len() != 2u64 { return }
+    if parts[0u64] == "basket" {
+        uploaded(mut out, m, parts[0u64], status, body)
+        return
+    }
+    let kind = parts[0u64].clone()
+    // Of a product, not of a round: a price asked meanwhile does not replace it.
+    if kind.starts_with("info-") {
+        if kind != "info-${product_of(out.state)}" { return }
+        if status != 200i64 {
+            // A press that waited for it is answered; the next one asks again.
+            if out.state.ui.doing == "info" {
+                out.state.ui.doing = ""
+                tell(mut out.state, say(out.state, if status == 0i64 { .Offline } else { .NotAdded }, []), true)
+            }
+            return
+        }
+        out.state.info = raw
+        // A press that waited for it goes on.
+        if out.state.ui.doing == "info" { read_cart(mut out, m) }
+        return
+    }
+    // What a later question replaced is not read. A basket written to is the shopper's all the same.
+    if parts[1u64] != "${out.state.ui.round}" {
+        if kind == "write" && status >= 200i64 && status < 300i64 { keep_cart(mut out, m, body) }
+        return
+    }
+    let ok = status >= 200i64 && status < 300i64
+    match kind {
+        "doc" => {
+            if !ok { out.state.ui.phase = "failed"; return }
+            ready(mut out.state, raw)
+            price(mut out, m)
+        },
+        "need" => {
+            if !ok { out.state.ui.phase = "failed"; return }
+            let need = out.state.attr("need")
+            let line = out.state.attr("line")
+            out.state.ui.phase = "gone"
+            for found in items(body, "needs") {
+                if web.part(found, "field") != need || get(found, "input").is_null() { continue }
+                if !line.is_empty() && web.part(found, "line_id") != line { continue }
+                out.state.target = std.json.encode(found)
+                ready(mut out.state, "{\"steps\":[${std.json.encode(get(found, "input"))}]}")
+                break
+            }
+        },
+        "cart" => {
+            if !ok { out.state.ui.phase = "failed"; return }
+            let line = out.state.attr("line")
+            let held = by_id(body, "lines", line)
+            if held.is_null() { out.state.ui.phase = "gone"; return }
+            out.state.target = std.json.encode(held)
+            if out.state.attr("product").is_empty() {
+                let handle = web.of(held, "product", "handle")
+                out.state.ui.attrs.insert("product", handle)
+            }
+            out.state.ui.quantity = "${web.whole(held, "quantity")}"
+            out.state.ui.reference = web.part(held, "reference")
+            fetch(mut out, m, "private", "/v1/carts/${web.part(body, "id")}/lines/${encoded(line)}/answers")
+        },
+        "private" => {
+            let held = parsed(out.state.target)
+            out.state.target = with_answers(held, get(body, "answers"))
+            product(mut out, m)
+        },
+        "price" => priced_reply(mut out, m, status, raw),
+        // A basket that could not be read is not one that is gone: starting another would lose it.
+        "read" => {
+            if status == 200i64 {
+                write_cart(mut out, m, .Some(body))
+            } else if status == 404i64 {
+                write_cart(mut out, m, .None)
+            } else {
+                refused(mut out, m, status, body)
+            }
+        },
+        "write" => {
+            if ok {
+                written(mut out, m, body)
+            } else if web.part(body, "code") == "version" && out.state.ui.tries < 1i64 {
+                out.state.ui.tries += 1i64
+                read_cart(mut out, m)
+            } else {
+                refused(mut out, m, status, body)
+            }
+        },
+        "answer" => {
+            if !ok {
+                refused(mut out, m, status, body)
+                return
+            }
+            out.state.ui.doing = ""
+            out.state.ui.phase = "sent"
+            tell(mut out.state, say(out.state, .Sent, []), false)
+            let order = std.json.encode(out.state.attr("order"))
+            let need = std.json.encode(out.state.attr("need"))
+            emit(mut out, "shop:added", "{\"order\":$order,\"need\":$need}")
+        },
+        _ => {},
+    }
+}
+
+/// The line with its open and private answers as one `answers`.
+priv fn with_answers(line: std.json.Value, hidden: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for given in [get(line, "answers"), hidden.clone()] {
+        match given {
+            std.json.Value.Object { keys, .. } => {
+                for i in 0u64..keys.len() {
+                    let key = keys[i].clone()
+                    out.push("${std.json.encode(key)}:${std.json.encode(get(given, key))}")
+                }
+            },
+            _ => {},
+        }
+    }
+    "{\"variant\":${std.json.encode(web.part(line, "variant"))},\"product\":${std.json.encode(get(line, "product"))},\"answers\":{${joined(out, ",")}}}"
+}
