@@ -9,7 +9,7 @@ priv fn served(ids: [str; 2]) -> Vec<Served> {
 }
 
 test "the guide names nothing that is not served" {
-    let text = guide(.None, served(["products.list", ""]))
+    let text = guide(.None, served(["products.list", ""]), Parts {})
     assert !text.contains("/v1/carts")
     assert !text.contains("checkout_link")
     assert !text.contains("/quote")
@@ -18,13 +18,13 @@ test "the guide names nothing that is not served" {
 }
 
 test "a served basket is described" {
-    let text = guide(.None, served(["carts.create", "carts.update"]))
+    let text = guide(.None, served(["carts.create", "carts.update"]), Parts {})
     assert text.contains("POST /v1/carts")
     assert !text.contains("/checkout` with")
 }
 
 test "a page is listed only when its operation is served" {
-    let made = blueprint(Facts { store: FactStore {} }, served(["products.get", ""]))
+    let made = blueprint(Facts { store: FactStore {} }, served(["products.get", ""]), Parts {})
     assert made.pages.len() == 1u64
     assert made.pages[0u64].id == "product"
     assert made.pages[0u64].data.len() == 1u64
@@ -64,4 +64,23 @@ test "a body field named like a path parameter is still sent" {
     let args = split_args(op, given.ok() ?? std.json.Value.Null)
     assert args.params.len() == 1u64
     assert args.body == "{\"address\":{\"city\":\"T\"}}"
+}
+
+test "a ready part is shown only where the server has it, with the caller's address and key" {
+    let ops = served(["carts.create", "carts.checkout_link"])
+    let cart = guide(.None, ops, Parts { cart: true, origin: "https://a.example", key: "pk_1" })
+    assert cart.contains("src=\"https://a.example/cart.js\" data-key=\"pk_1\"")
+    assert cart.contains("## By hand")
+    assert cart.contains("You still build the pages")
+    assert !cart.contains("configure.js") && !cart.contains("hosted checkout")
+    assert !guide(.None, ops, Parts {}).contains("Ready parts")
+    let all = ready_parts(Parts { cart: true, configure: true, hosted: true }, served(["carts.create", "carts.checkout_link"]))
+    assert all.len() == 2u64 && all[1u64].name == "hosted checkout"
+}
+
+test "a tag carries the address reached, and nothing that is not one" {
+    assert reached_at("shop.example:8443", true, "") == "https://shop.example:8443"
+    assert reached_at("127.0.0.1:8080", false, "https") == "http://127.0.0.1:8080"
+    assert reached_at("a\"><script>", true, "https") == ""
+    assert reached_at("", false, "") == ""
 }

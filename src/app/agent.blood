@@ -17,6 +17,17 @@ priv fn served_of(ops: Vec<kit.Operation>) -> Vec<agent.Served> {
     out
 }
 
+/// The ready parts of this build. `/configure.js` is not in it yet: whoever adds it says so here.
+priv fn parts_of(origin: str, key: str) -> agent.Parts {
+    agent.Parts {
+        cart: built.carried(built.script_file()),
+        configure: false,
+        hosted: true,
+        origin: origin.clone(),
+        key: if key.starts_with("pk_") { key.clone() } else { "" },
+    }
+}
+
 priv fn run_op(operation: str, move params: Vec<kit.Arg>, move query: Vec<kit.Arg>, body: str) -> kit.Reply needs { kit.Operations } {
     let call = kit.Call { operation: operation.clone(), params, query, body: std.bytes.of_str(body) }
     kit.Operations.run(call, kit.Txn.Own)
@@ -93,17 +104,17 @@ priv fn json_text(text: str) -> http.Response { json_response(200u16, text.clone
 
 /// One of the agent operations, the caller's key already at hand in `kit.Operations`. `keyed` is
 /// whether a key came with the request.
-priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>) -> http.Response needs { kit.Operations } {
+priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin: str, key: str) -> http.Response needs { kit.Operations } {
     try {
         let served = served_of(kit.Operations.list())
         match operation {
             "store.llms" | "store.guide" => {
                 let facts: Option<agent.Facts> = if keyed { .Some(gather()?) } else { .None }
-                markdown(agent.guide(facts, served))
+                markdown(agent.guide(facts, served, parts_of(origin, key)))
             },
             "store.blueprint" => {
                 let facts = gather()?
-                json_text(std.json.encode(agent.blueprint(facts, served)))
+                json_text(std.json.encode(agent.blueprint(facts, served, parts_of(origin, key))))
             },
             _ => checkup_reply((storefront ?? "main").clone(), served),
         }

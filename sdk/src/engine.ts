@@ -249,7 +249,7 @@ export function createEngine(options: EngineOptions): Engine {
         const { currency, prices_hidden, pricing } = cart;
         const local = (await carts.run([JSON.stringify({ currency, prices_hidden, pricing })], (m, lengths) =>
           m.exports.bs_totals(m.input, total(lengths), m.output, ROOM),
-        )) as (Omit<Preview, "from"> & { shipping_on_request: boolean }) | null;
+        )) as (Omit<Preview, "from"> & { shipping_on_request: boolean; selected_rate: string | null }) | null;
         if (local) {
           const { subtotal, discount, shipping, tax, total: sum, total_is_partial, lines } = local;
           // The engine sums what it knows, so hidden and unknown amounts come out as 0.
@@ -258,7 +258,7 @@ export function createEngine(options: EngineOptions): Engine {
             from: "browser",
             subtotal: shown(subtotal),
             discount: shown(discount),
-            shipping: local.shipping_on_request ? null : shown(shipping),
+            shipping: local.shipping_on_request || local.selected_rate === null ? null : shown(shipping),
             tax: shown(tax),
             total: shown(sum),
             total_is_partial,
