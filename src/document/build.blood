@@ -1,0 +1,412 @@
+/// Which invoices and credit notes an order still lacks (contract section 23b): order facts, the
+/// ledger and what was issued go in, drafts come out. Nothing here reads or writes.
+///
+/// Amounts are minor units. `gross` is with tax, `net` without, and `net + tax = gross` in every
+/// line, whether the market shows prices with tax or without.
+///
+/// The documents explain the ledger and never move it: after a call, invoices less credit notes are
+/// the charges less credit notes, short only of the units not yet shipped where a shipment invoices; there, money given back that
+/// those units can still carry is credited once their invoices exist.
+namespace document
+
+/// One line of a document.
+@derive(Eq, std.Json)
+pub struct Line {
+    /// `goods`, `delivery` or `adjustment`: money given back that is no whole unit.
+    pub kind: str,
+    /// The order line it is of.
+    pub line_id: Option<str> = .None,
+    /// The title as sold; empty for delivery and adjustments, which a page words itself.
+    pub title: str = "",
+    pub sku: Option<str> = .None,
+    /// Units of the order line; 0 for delivery and adjustments.
+    pub quantity: i64 = 0,
+    pub net: i64,
+    pub tax: i64,
+    /// Parts per million: 200000 is 20%.
+    pub rate_ppm: i64,
+    pub gross: i64,
+    /// Already taken off `gross`, as the order's line says it.
+    pub discount: i64 = 0,
+}
+
+/// The sums of one tax rate.
+@derive(Eq, std.Json)
+pub struct TaxSum {
+    pub name: str,
+    pub rate_ppm: i64,
+    pub net: i64,
+    pub tax: i64,
+    pub gross: i64,
+}
+
+/// An order line as sold.
+pub struct Sold {
+    pub id: str,
+    pub title: str,
+    pub sku: Option<str> = .None,
+    pub quantity: i64,
+    /// Units taken off.
+    pub cancelled: i64 = 0,
+    /// After discount, with tax.
+    pub total: i64,
+    pub tax: i64,
+    pub rate_ppm: i64,
+    pub discount: i64 = 0,
+}
+
+/// Units that left together.
+pub struct Sent {
+    pub id: str,
+    pub lines: Vec<(str, i64)>,
+}
+
+pub struct Facts {
+    pub lines: Vec<Sold>,
+    pub delivery: i64 = 0,
+    pub delivery_tax: i64 = 0,
+    pub delivery_rate: i64 = 0,
+    /// The rates' names, as the order has them.
+    pub tax_names: Vec<(i64, str)> = [],
+    /// Charges less credit notes in the order's currency.
+    pub ledger: i64,
+    /// True: one invoice for each shipment. False: one for the order.
+    pub by_shipment: bool = false,
+    pub shipments: Vec<Sent> = [],
+}
+
+/// A document already there, or one to write.
+pub struct Doc {
+    /// `invoice` or `credit_note`.
+    pub kind: str,
+    /// An invoice's shipment, where a shipment invoices.
+    pub shipment: Option<str> = .None,
+    pub lines: Vec<Line>,
+}
+
+pub struct Sums {
+    pub net: i64,
+    pub tax: i64,
+    pub gross: i64,
+}
+
+/// The sums of a document's lines.
+pub fn sums(lines: Vec<Line>) -> Sums {
+    let s = Sums { net: 0, tax: 0, gross: 0 }
+    for l in lines {
+        s.net += l.net
+        s.tax += l.tax
+        s.gross += l.gross
+    }
+    s
+}
+
+/// The lines summed by rate, highest rate first.
+pub fn by_rate(lines: Vec<Line>, names: Vec<(i64, str)>) -> Vec<TaxSum> {
+    let rates: Vec<i64> = []
+    for l in lines {
+        if !rates.contains(l.rate_ppm) { rates.push(l.rate_ppm) }
+    }
+    rates.sort_by { a, b => b.cmp(a) }
+    let out: Vec<TaxSum> = []
+    for rate in rates {
+        let name: str = "Tax"
+        for (r, n) in names {
+            if r == rate { name = n.clone() }
+        }
+        let sum = TaxSum { name, rate_ppm: rate, net: 0, tax: 0, gross: 0 }
+        for l in lines {
+            if l.rate_ppm != rate { continue }
+            sum.net += l.net
+            sum.tax += l.tax
+            sum.gross += l.gross
+        }
+        out.push(sum)
+    }
+    out
+}
+
+/// `amount * part / whole` rounded down, for `part` up to `whole`. The division comes first, so it
+/// holds for amounts up to about 3 000 000 000 minor units.
+priv fn portion(amount: i64, part: i64, whole: i64) -> i64 {
+    if whole == 0 { return 0 }
+    amount / whole * part + amount % whole * part / whole
+}
+
+/// The share of units `from + 1` to `from + units` out of `quantity`. Shares of all units add up
+/// to `amount`; this is how taking units off prices them.
+priv fn units_share(amount: i64, from: i64, units: i64, quantity: i64) -> i64 {
+    portion(amount, from + units, quantity) - portion(amount, from, quantity)
+}
+
+/// `pool` in proportion to `weights` by largest remainder, the earlier first on a tie. The shares
+/// add up to `pool`, which is at most the sum of the weights, so none exceeds its weight.
+priv fn split(pool: i64, weights: Vec<i64>) -> Vec<i64> {
+    let whole: i64 = 0
+    for w in weights { whole += w }
+    let shares: Vec<i64> = []
+    let rests: Vec<i64> = []
+    let order: Vec<u64> = []
+    let left: i64 = pool
+    for i in 0u64..weights.len() {
+        let share = portion(weights[i], pool, whole)
+        left -= share
+        shares.push(share)
+        rests.push(if whole == 0 { 0 } else { weights[i] % whole * pool % whole })
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        match rests[b].cmp(rests[a]) {
+            .Equal => a.cmp(b),
+            other => other,
+        }
+    }
+    for i in order {
+        if left <= 0 { break }
+        shares[i] = shares[i] + 1
+        left -= 1
+    }
+    shares
+}
+
+/// The tax inside `share` of an amount of `gross` with `tax` in it, to the nearest minor unit.
+priv fn tax_in(share: i64, tax: i64, gross: i64) -> i64 {
+    if gross == 0 { return 0 }
+    (share * tax * 2 + gross) / (gross * 2)
+}
+
+/// The units, gross and tax of one order line on documents of one kind.
+priv fn on_line(docs: Vec<Doc>, kind: str, line: str) -> (i64, i64, i64) {
+    let units: i64 = 0
+    let gross: i64 = 0
+    let tax: i64 = 0
+    for d in docs {
+        if d.kind != kind { continue }
+        for l in d.lines {
+            if (l.line_id ?? "") != line { continue }
+            units += l.quantity
+            gross += l.gross
+            tax += l.tax
+        }
+    }
+    (units, gross, tax)
+}
+
+/// The gross of all documents of one kind.
+priv fn gross_of(docs: Vec<Doc>, kind: str) -> i64 {
+    let gross: i64 = 0
+    for d in docs {
+        if d.kind != kind { continue }
+        for l in d.lines { gross += l.gross }
+    }
+    gross
+}
+
+priv fn goods_line(s: Sold, units: i64, gross: i64, tax: i64, discount: i64) -> Line {
+    Line {
+        kind: "goods", line_id: .Some(s.id.clone()), title: s.title.clone(), sku: s.sku.clone(), quantity: units,
+        net: gross - tax, tax, rate_ppm: s.rate_ppm, gross, discount,
+    }
+}
+
+priv fn delivery_line(f: Facts) -> Option<Line> {
+    let gross: i64 = f.delivery
+    if gross == 0 { return .None }
+    .Some(Line { kind: "delivery", net: gross - f.delivery_tax, tax: f.delivery_tax, rate_ppm: f.delivery_rate, gross })
+}
+
+/// The invoices that are missing, appended to `all` and returned.
+priv fn invoices(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
+    let out: Vec<Doc> = []
+    let first: bool = !all.any({ d => d.kind == "invoice" })
+    if !f.by_shipment {
+        if !first { return out }
+        let lines: Vec<Line> = []
+        for s in f.lines { lines.push(goods_line(s, s.quantity, s.total, s.tax, s.discount)) }
+        if delivery_line(f) is .Some(d) { lines.push(d) }
+        if lines.len() > 0u64 {
+            out.push(Doc { kind: "invoice", lines: lines.clone() })
+            all.push(Doc { kind: "invoice", lines })
+        }
+        return out
+    }
+    for sent in f.shipments {
+        if all.any({ d => d.kind == "invoice" && (d.shipment ?? "") == sent.id }) { continue }
+        let lines: Vec<Line> = []
+        for s in f.lines {
+            let units: i64 = 0
+            for (line, n) in sent.lines {
+                if line == s.id { units += n }
+            }
+            if units == 0 { continue }
+            let (before, _, _) = on_line(all.clone(), "invoice", s.id.clone())
+            // Parcels price a line's units from its last one down, and units taken off from its
+            // first one up, so the two never overlap and the pennies come out in any order.
+            let from: i64 = s.quantity - before - units
+            lines.push(goods_line(s, units, units_share(s.total, from, units, s.quantity),
+                units_share(s.tax, from, units, s.quantity), units_share(s.discount, from, units, s.quantity)))
+        }
+        if first {
+            if delivery_line(f) is .Some(d) { lines.push(d) }
+        }
+        if lines.len() == 0u64 { continue }
+        first = false
+        out.push(Doc { kind: "invoice", shipment: .Some(sent.id.clone()), lines: lines.clone() })
+        all.push(Doc { kind: "invoice", shipment: .Some(sent.id.clone()), lines })
+    }
+    out
+}
+
+/// The value of the units still to be shipped, which the ledger charges and no invoice has yet.
+priv fn to_come(f: Facts, all: Vec<Doc>) -> i64 {
+    if !f.by_shipment { return 0 }
+    let sum: i64 = 0
+    for s in f.lines {
+        let (units, gross, _) = on_line(all.clone(), "invoice", s.id.clone())
+        if units >= s.quantity - s.cancelled { continue }
+        sum += s.total - portion(s.total, s.cancelled, s.quantity) - gross
+    }
+    sum
+}
+
+/// What is invoiced and not yet credited, by rate: gross and tax.
+priv fn left_by_rate(all: Vec<Doc>, rate: i64) -> (i64, i64) {
+    let gross: i64 = 0
+    let tax: i64 = 0
+    for d in all {
+        let sign: i64 = if d.kind == "invoice" { 1 } else { -1 }
+        for l in d.lines {
+            if l.rate_ppm != rate { continue }
+            gross += sign * l.gross
+            tax += sign * l.tax
+        }
+    }
+    (gross, tax)
+}
+
+/// The units taken off that an invoice has and no credit note yet, priced as sold.
+priv fn taken_units(f: Facts, all: Vec<Doc>) -> Vec<Line> {
+    let units: Vec<Line> = []
+    for s in f.lines {
+        let (invoiced, _, _) = on_line(all.clone(), "invoice", s.id.clone())
+        let (credited, _, _) = on_line(all.clone(), "credit_note", s.id.clone())
+        let taken: i64 = s.cancelled - (s.quantity - invoiced) - credited
+        if taken <= 0 { continue }
+        units.push(goods_line(s, taken, units_share(s.total, credited, taken, s.quantity),
+            units_share(s.tax, credited, taken, s.quantity), units_share(s.discount, credited, taken, s.quantity)))
+    }
+    units
+}
+
+/// The tax of `share` given back of a rate: what stays keeps the tax that the rate's proportion on
+/// the invoices says, so rounding does not pile up, and the last of a rate takes all of its tax.
+priv fn tax_of_share(all: Vec<Doc>, before: Vec<Line>, rate: i64, share: i64) -> i64 {
+    let invoiced_gross: i64 = 0
+    let invoiced_tax: i64 = 0
+    for d in all {
+        if d.kind != "invoice" { continue }
+        for l in d.lines {
+            if l.rate_ppm != rate { continue }
+            invoiced_gross += l.gross
+            invoiced_tax += l.tax
+        }
+    }
+    let (gross_left, tax_left) = still(all, before, rate)
+    let tax: i64 = tax_left - tax_in(gross_left - share, invoiced_tax, invoiced_gross)
+    std.num.max(std.num.min(tax, std.num.min(share, tax_left)), 0)
+}
+
+/// What is left of a rate once the lines `before` are credited too.
+priv fn still(all: Vec<Doc>, before: Vec<Line>, rate: i64) -> (i64, i64) {
+    let (gross, tax) = left_by_rate(all, rate)
+    for l in before {
+        if l.rate_ppm != rate { continue }
+        gross -= l.gross
+        tax -= l.tax
+    }
+    (std.num.max(gross, 0), std.num.max(tax, 0))
+}
+
+priv fn resized(all: Vec<Doc>, before: Vec<Line>, l: Line, gross: i64) -> Line {
+    let (gross_left, tax_left) = still(all.clone(), before.clone(), l.rate_ppm)
+    let tax: i64 = if gross == gross_left {
+        tax_left
+    } else if gross == l.gross {
+        std.num.min(l.tax, tax_left)
+    } else {
+        tax_of_share(all, before, l.rate_ppm, gross)
+    }
+    Line {
+        kind: l.kind.clone(), line_id: l.line_id.clone(), title: l.title.clone(), sku: l.sku.clone(),
+        quantity: l.quantity, net: gross - tax, tax, rate_ppm: l.rate_ppm, gross,
+        discount: if gross == l.gross { l.discount } else { 0 },
+    }
+}
+
+/// The lines of a credit note of `due`: the units taken off that an invoice has, then the rest over
+/// the rates, in the proportion of what each still has invoiced. No rate gives back more than it
+/// has: what a unit cannot take of its own rate goes over the others.
+priv fn credit_lines(f: Facts, all: Vec<Doc>, due: i64) -> Vec<Line> {
+    let taken = taken_units(f, all.clone())
+    let weights: Vec<i64> = []
+    let placed: Vec<Line> = []
+    let value: i64 = 0
+    for l in taken {
+        let (gross_left, _) = still(all.clone(), placed.clone(), l.rate_ppm)
+        let gross: i64 = std.num.min(l.gross, gross_left)
+        value += gross
+        weights.push(gross)
+        placed.push(Line { kind: l.kind.clone(), net: 0, tax: 0, rate_ppm: l.rate_ppm, gross })
+    }
+    // Less was given off than the units cost: each carries its share.
+    let shares: Vec<i64> = if value > due { split(due, weights.clone()) } else { weights.clone() }
+    let units: Vec<Line> = []
+    for i in 0u64..taken.len() {
+        let line = resized(all.clone(), units.clone(), taken[i].clone(), shares[i])
+        units.push(line)
+    }
+    let rest: i64 = due - std.num.min(value, due)
+    if rest == 0 { return units }
+    let rates: Vec<i64> = []
+    for d in all {
+        if d.kind != "invoice" { continue }
+        for l in d.lines {
+            if !rates.contains(l.rate_ppm) { rates.push(l.rate_ppm) }
+        }
+    }
+    rates.sort_by { a, b => b.cmp(a) }
+    let left: Vec<i64> = []
+    let whole: i64 = 0
+    for rate in rates {
+        let (gross, _) = still(all.clone(), units.clone(), rate)
+        whole += gross
+        left.push(gross)
+    }
+    let parts = split(std.num.min(rest, whole), left)
+    for i in 0u64..rates.len() {
+        if parts[i] == 0 { continue }
+        let tax = tax_of_share(all.clone(), units.clone(), rates[i], parts[i])
+        units.push(Line { kind: "adjustment", net: parts[i] - tax, tax, rate_ppm: rates[i], gross: parts[i] })
+    }
+    units
+}
+
+/// The documents the order still lacks, invoices first. Calling again with them issued gives none.
+/// `invoice` false: no invoice is made, only the credit notes of those there are.
+pub fn missing(f: Facts, issued: Vec<Doc>, invoice: bool = true) -> Vec<Doc> {
+    let all: Vec<Doc> = issued.clone()
+    let out: Vec<Doc> = if invoice { invoices(f, mut all.clone()) } else { [] }
+    for d in out { all.push(Doc { kind: d.kind.clone(), shipment: d.shipment.clone(), lines: d.lines.clone() }) }
+    let invoiced = gross_of(all.clone(), "invoice")
+    if invoiced == 0 { return out }
+    let net: i64 = invoiced - gross_of(all.clone(), "credit_note")
+    // Money given back that the units still to ship can carry is not credited against what has
+    // shipped: should they be taken off instead, the credit could not be taken back.
+    let goods: i64 = sums(taken_units(f, all.clone())).gross
+    let owed: i64 = std.num.min(net - (f.ledger - to_come(f, all.clone())), net)
+    let due: i64 = std.num.min(owed, std.num.max(goods, net - f.ledger))
+    if due <= 0 { return out }
+    let lines = credit_lines(f, all, due)
+    if lines.len() > 0u64 { out.push(Doc { kind: "credit_note", lines }) }
+    out
+}
