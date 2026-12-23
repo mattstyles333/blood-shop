@@ -1,0 +1,91 @@
+#!/bin/sh
+# The mail relay: takes mail from the server alone and hands it to your provider over TLS with a
+# verified certificate and your login. It never sends in plain text. Then keeps its queue clean.
+set -eu
+
+fail() {
+    echo "relay: $1" >&2
+    exit 2
+}
+host=${RELAY_HOST:-}
+port=${RELAY_PORT:-587}
+[ -n "$host" ] || fail "set RELAY_HOST in deploy/.env"
+case "$host" in *[!A-Za-z0-9.-]*) fail "RELAY_HOST is not a host name" ;; esac
+case "$port" in *[!0-9]*) fail "RELAY_PORT is not a number" ;; esac
+[ -n "${RELAY_USER:-}" ] && [ -n "${RELAY_PASSWORD:-}" ] || fail "set RELAY_USER and RELAY_PASSWORD in deploy/.env"
+
+cp -a /etc/postfix.dist/. /etc/postfix/
+umask 077
+printf '[%s]:%s %s:%s\n' "$host" "$port" "$RELAY_USER" "$RELAY_PASSWORD" > /etc/postfix/sasl_passwd
+umask 022
+
+# Listen on the network shared with the server only, and take mail from that network only.
+inside=$(getent hosts relay-inside | awk '{ print $1; exit }')
+cidr=$(ip -o -4 addr show | awk -v ip="$inside" '{ split($4, a, "/"); if (a[1] == ip) print $4 }')
+[ -n "$cidr" ] || fail "cannot tell which network the server is on"
+eval "$(ipcalc -n -p "$cidr")"
+
+name=${MAIL_FROM:-}
+name=${name##*@}
+case "$name" in *.*) ;; *) name=relay.localdomain ;; esac
+wrapper=no
+[ "$port" != 465 ] || wrapper=yes
+
+postconf -e \
+    "compatibility_level = 3.11" \
+    "maillog_file = /dev/stdout" \
+    "myhostname = $name" \
+    "mydestination =" \
+    "local_recipient_maps =" \
+    "local_transport = error:no local delivery" \
+    "alias_maps =" \
+    "alias_database =" \
+    "inet_protocols = ipv4" \
+    "inet_interfaces = $inside" \
+    "smtp_bind_address = 0.0.0.0" \
+    "mynetworks = $NETWORK/$PREFIX" \
+    "smtpd_relay_restrictions = permit_mynetworks, reject" \
+    "smtpd_recipient_restrictions = permit_mynetworks, reject" \
+    "relayhost = [$host]:$port" \
+    "smtp_tls_security_level = secure" \
+    "smtp_tls_secure_cert_match = nexthop" \
+    "smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt" \
+    "smtp_tls_protocols = >=TLSv1.2" \
+    "smtp_tls_wrappermode = $wrapper" \
+    "smtp_tls_loglevel = 1" \
+    "smtp_sasl_auth_enable = yes" \
+    "smtp_sasl_password_maps = texthash:/etc/postfix/sasl_passwd" \
+    "smtp_sasl_security_options = noanonymous" \
+    "smtp_sasl_tls_security_options = noanonymous" \
+    "maximal_queue_lifetime = 3d" \
+    "bounce_queue_lifetime = 1d" \
+    "queue_run_delay = 60s" \
+    "minimal_backoff_time = 60s" \
+    "maximal_backoff_time = 1h" \
+    "bounce_size_limit = 1" \
+    "notify_classes =" \
+    "default_process_limit = 20"
+
+# A sign-in mail holds a code that works for 10 minutes: after that it is thrown away, not sent.
+# The server gives these, and only these, a Message-ID that starts with `s` and a digit.
+sweep() {
+    old=$(($(date +%s) - 600))
+    postqueue -j |
+        sed -n 's/.*"queue_id": "\([^"]*\)", "arrival_time": \([0-9]*\),.*/\1 \2/p' |
+        while read -r id at; do
+            [ "$at" -le "$old" ] || continue
+            if postcat -hq "$id" 2>/dev/null | grep -qi '^Message-ID: <s[0-9]'; then
+                postsuper -d "$id"
+            fi
+        done
+}
+
+postfix start-fg &
+server=$!
+trap 'postfix stop; wait "$server"; exit 0' TERM INT
+while kill -0 "$server" 2>/dev/null; do
+    sleep 60 &
+    wait $!
+    sweep || echo "relay: could not look through the queue" >&2
+done
+wait "$server"

@@ -4,6 +4,10 @@
 # does not become healthy, the image it replaced is put back. Only the server's own health decides.
 set -eu
 cd "$(dirname "$0")"
+# The mail relay runs when a provider is named (see "Mail" in docs/operate.md).
+if [ -n "${RELAY_HOST:-}" ] || grep -qs '^[[:space:]]*RELAY_HOST=[^[:space:]#]' .env; then
+    export COMPOSE_PROFILES=mail
+fi
 running=$(docker compose ps -q app)
 [ -n "$running" ] || { echo "nothing is running; use start.sh" >&2; exit 1; }
 image=$(docker inspect -f '{{.Config.Image}}' "$running")
@@ -42,6 +46,11 @@ health=$(settled "$running")
 
 docker compose exec -T backup sh /backup.sh now
 docker compose build migrate
+relay=
+if docker compose config --services | grep -qx relay; then
+    relay=relay
+    docker compose build relay
+fi
 new_id=$(docker image inspect -f '{{.Id}}' "$image")
 # `previous` is the last healthy version that differs from the one just built, so running this
 # again, or after a version that came up broken, keeps the way back.
@@ -91,7 +100,7 @@ if [ "$state" != healthy ]; then
     exit 1
 fi
 # Compose does not notice that a mounted file changed; these read theirs when they start.
-docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup || stack=failed
+docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup $relay || stack=failed
 if [ "$stack" = failed ]; then
     echo "the new server is serving, but another service is not healthy; see: docker compose ps" >&2
     exit 1

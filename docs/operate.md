@@ -22,9 +22,11 @@ without backward compatibility. For you that means:
 | `app` | the server, as an unprivileged user with a read-only file system |
 | `caddy` | TLS in front of the server, the only published ports |
 | `egress` | adds TLS to outgoing calls; refuses every host that is not listed |
+| `relay` | only when a mail provider is set: Postfix, hands mail to it over TLS with your login |
 | `backup` | one `pg_dump` a day, the newest 14 daily and 14 manual dumps kept |
 
-`app` is on internal networks only: it cannot reach the internet except through `egress`.
+`app` is on internal networks only: it cannot reach the internet except through `egress` and, for
+mail, `relay`.
 
 ## Start
 
@@ -231,6 +233,9 @@ The stack:
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
+| `RELAY_HOST`, `RELAY_PORT` | , `587` | your mail provider; `465` for TLS from the first byte |
+| `RELAY_USER`, `RELAY_PASSWORD` | | your login there; only `relay` gets the password |
+| `RELAY_IMAGE` | `bloodshop-relay:local` | name of the relay image built and run |
 
 The server:
 
@@ -247,7 +252,7 @@ The server:
 | `PAYMENTS_LIVE` | `false` | allow real payment providers |
 | `MAIL_MODE` | `log` | `log` sends nothing; `smtp` or `webhook` send (see Mail) |
 | `MAIL_FROM` | | the address mail comes from; needed to send |
-| `SMTP_HOST`, `SMTP_PORT` | , `25` | the relay, for `smtp` |
+| `SMTP_HOST`, `SMTP_PORT` | `relay`, `25` | where the server hands mail, for `smtp` |
 | `MAIL_WEBHOOK_URL`, `MAIL_WEBHOOK_SECRET` | | your mailer and a secret of 16 characters or more, for `webhook` |
 
 A webhook delivery that has waited three days is given up (`failed`); `GET
@@ -267,10 +272,7 @@ password is made once and is not a setting.
 As installed (`MAIL_MODE=log`) no mail leaves: a sign-in code reaches nobody, and every queued
 mail is marked `skipped`, so switching sending on later mails no backlog. Set one of:
 
-- `smtp`: the server speaks plain SMTP, without TLS or a password, so the relay must be on a
-  private network you control. Add your relay (Postfix or the like, which does TLS and sign-in to
-  your provider) as a container on the stack's `outbound` and `public` networks in a
-  `compose.override.yaml`, and set `SMTP_HOST` to its name.
+- `smtp`: through the stack's `relay` to your provider (below).
 - `webhook`: the server posts each mail as JSON (`id`, `kind`, `store_id`, `locale`, `from`,
   `from_name`, `reply_to`, `to`, `subject`, `text`, `html`) to `MAIL_WEBHOOK_URL` through
   `egress`, so its host must be in `EGRESS_HOSTS`. It is signed like a webhook:
@@ -279,7 +281,49 @@ mail is marked `skipped`, so switching sending on later mails no backlog. Set on
   tried again. `id` is the same for every attempt: send each `id` once. The body of a sign-in
   mail holds its code: do not log bodies.
 
-Set up SPF, DKIM and DMARC for the domain of `MAIL_FROM` at your relay or mailer.
+Set up SPF, DKIM and DMARC for the domain of `MAIL_FROM` at your provider or mailer.
+
+### First real mail, with Amazon SES
+
+1. In SES, verify your domain as an identity; add the three DKIM `CNAME` records it shows to DNS.
+2. SPF: set a "custom MAIL FROM" subdomain in SES and add its `MX` and `TXT` (`v=spf1 include:amazonses.com ~all`).
+3. DMARC: add `TXT` at `_dmarc.<domain>`: `v=DMARC1; p=none; rua=mailto:<you>`.
+4. Make SMTP credentials in SES (they are not your AWS keys).
+5. In `deploy/.env`: `MAIL_MODE=smtp`, `MAIL_FROM=<a mailbox you read, on that domain>`,
+6. `RELAY_HOST=email-smtp.<region>.amazonaws.com`, `RELAY_USER=...`, `RELAY_PASSWORD='...'`.
+7. Run `deploy/start.sh`.
+8. Test: `POST /v1/auth/codes` with `{"email":"success@simulator.amazonses.com"}`, then your own address.
+9. `docker compose --profile mail logs relay` shows `status=sent` and `Verified TLS connection`.
+10. Ask SES for production access: until then it delivers only to addresses you verified.
+
+The simulator (also `bounce@simulator.amazonses.com`) reaches no person. Never test with a
+customer's address.
+
+### The relay
+
+`deploy/start.sh` and `deploy/upgrade.sh` turn it on when `RELAY_HOST` is set; a `docker compose`
+command of your own needs `--profile mail`. It takes mail only from the server, on a network the
+two share, and sends only over TLS 1.2 or newer with a certificate that is valid for `RELAY_HOST`.
+There is no plain-text fallback: with a bad certificate, no TLS or a wrong password, the mail waits
+in its queue (the `mailqueue` volume). To use a relay of your own instead, set `SMTP_HOST`: the
+server speaks plain SMTP, so it must be on a private network you control.
+
+- **`sent` means the relay took the mail,** not that the provider did. Look at what waits with
+  `docker compose --profile mail exec relay postqueue -p`; after a fix,
+  `... exec relay postqueue -f` sends it at once. Mail held there is not checked again: it goes out
+  as it was written.
+- **It gives up after three days.** A sign-in mail is deleted after 10 minutes (the code is dead by
+  then); the sweep runs once a minute.
+- **Bounces are not read by the shop.** When the provider refuses a mail, the relay sends a report
+  (reason and headers, not the text) to `MAIL_FROM`, so read that mailbox. A later bounce, after
+  the provider accepted, goes wherever the provider sends it (SES: forwarded to `MAIL_FROM` by
+  default). Staff see `sent` in both cases. If the report cannot be sent either, the only trace is
+  the relay's log.
+- Its log names every recipient, and its queue holds mail that a privacy erasure does not reach.
+
+The server looks up `SMTP_HOST` outside the 5 s limit of a sign-in mail: Blood's lookup takes no
+deadline, so the system resolver's applies (by default 5 s, two attempts for each name server).
+For `relay`, Docker answers the name itself.
 
 A sign-in mail is sent during the request, with 5 seconds for the receiver; at most half of
 `WORKERS` wait at once and further requests are told to try again. It is never stored or retried:
