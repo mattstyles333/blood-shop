@@ -11,32 +11,6 @@ if [ -z "${ESBUILD:-}" ]; then
     [ -x "$ESBUILD" ] || npm ci --prefix sdk --ignore-scripts --no-audit --no-fund >&2
 fi
 mkdir -p "$out"
-<<<<<<< HEAD
-"$ESBUILD" sdk/src/cart/script.ts --bundle --format=esm --minify --target=es2020 --log-level=warning --outfile="$out/cart.js"
-packed() {
-    if command -v brotli >/dev/null 2>&1; then
-        brotli -q 11 -c "$1" >"$1.br"
-    else
-        node -e 'const z=require("zlib"),f=require("fs");process.stdout.write(z.brotliCompressSync(f.readFileSync(process.argv[1]),{params:{[z.constants.BROTLI_PARAM_QUALITY]:11}}))' "$1" >"$1.br"
-    fi
-    gzip -9 -n -c "$1" >"$1.gz"
-}
-packed "$out/cart.js"
-# Wallets: `pay.js` and one file per provider, each loaded on its own and no part of `cart.js`.
-for entry in mount:pay test:pay-test revolut:pay-revolut stripe:pay-stripe; do
-    source=sdk/src/pay/${entry%:*}.ts
-    name=${entry#*:}.js
-    [ -f "$source" ] || { : >"$out/$name"; : >"$out/$name.br"; : >"$out/$name.gz"; continue; }
-    "$ESBUILD" "$source" --bundle --format=esm --minify --target=es2020 --log-level=warning --outfile="$out/$name"
-    packed "$out/$name"
-done
-stripe=$(wc -c <"$out/pay-stripe.js.br")
-echo "pay-stripe.js: $stripe brotli of 3000"
-[ "$stripe" -le 3000 ]
-br=$(wc -c <"$out/cart.js.br")
-echo "cart.js: $(wc -c <"$out/cart.js") bytes, $br brotli of 14336"
-[ "$br" -le 14336 ]
-=======
 build() { # name, entry, limit in bytes
     "$ESBUILD" "$2" --bundle --format=esm --minify --target=es2020 --log-level=warning --outfile="$out/$1"
     if command -v brotli >/dev/null 2>&1; then
@@ -51,4 +25,12 @@ build() { # name, entry, limit in bytes
 }
 build cart.js sdk/src/cart/script.ts 14336
 build configure.js sdk/src/configure/script.ts 20480
->>>>>>> origin/main
+# Wallets: `pay.js` and one file per provider, each loaded on its own and no part of `cart.js`.
+# Only Stripe's has a limit of its own.
+for entry in mount:pay test:pay-test revolut:pay-revolut stripe:pay-stripe; do
+    source=sdk/src/pay/${entry%:*}.ts
+    name=${entry#*:}.js
+    case $name in pay-stripe.js) limit=3000 ;; *) limit=1000000 ;; esac
+    [ -f "$source" ] || { : >"$out/$name"; : >"$out/$name.br"; : >"$out/$name.gz"; continue; }
+    build "$name" "$source" "$limit"
+done
