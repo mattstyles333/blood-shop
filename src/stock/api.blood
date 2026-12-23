@@ -1,0 +1,163 @@
+/// Stock and the places it is held: levels, changes, the movement history, and the functions that
+/// reserve, release, ship and restock inside a checkout's or an order's transaction.
+namespace stock
+
+/// Locations and stock for staff.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Stock")
+pub service StockApi {
+    /// The store's locations, by code. Reserving takes from them by `position`, not by code.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/locations")
+    fn locations_list(limit: Option<u64>, cursor: Option<str>) -> kit.List<StockLocation> fails { http.Answered }
+
+    /// One location.
+    /// - `code`: the location's code.
+    /// Refuses: not_found.
+    @http.get(path: "/admin/locations/{code}")
+    fn locations_get(code: str) -> StockLocation fails { http.Answered }
+
+    /// Creates or replaces a location. Idempotent. Orders reserve from `active` locations, lowest
+    /// `position` first. A `disabled` one is not reserved from and nothing there is available;
+    /// what it already holds for orders still ships and releases.
+    /// - `code`: the location's code.
+    /// Refuses: invalid_input, conflict.
+    @http.put(path: "/admin/locations/{code}")
+    fn locations_put(code: str, input: StockLocationInput) -> StockLocation fails { http.Answered }
+
+    /// Removes a location with no stock and no movements; disable any other. The last active one
+    /// stays.
+    /// - `code`: the location's code.
+    /// Refuses: not_found, conflict.
+    @http.delete(path: "/admin/locations/{code}")
+    fn locations_delete(code: str) fails { http.Answered }
+
+    /// Stock levels, by location and SKU.
+    /// - `sku`: only this SKU.
+    /// - `location`: only this location.
+    /// - `shortfall`: `true` for only the levels with more reserved than on the shelf.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/stock")
+    fn stock_list(sku: Option<str>, location: Option<str>, shortfall: Option<bool>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockLevel> fails { http.Answered }
+
+    /// Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason.
+    /// Refuses: invalid_input.
+    @http.post(path: "/admin/stock")
+    fn stock_change(input: StockChange) -> StockLevel fails { http.Answered }
+
+    /// Stock movements, newest first.
+    /// - `sku`: only this SKU.
+    /// - `order`: only this order's ID.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/stock_movements")
+    fn movements_list(sku: Option<str>, order: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<StockMovement> fails { http.Answered }
+}
+
+/// A place stock is held.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StockLocation {
+    /// The store's own name for it.
+    @kit.Shape(example: "main")
+    pub code: str,
+    /// Its name for staff.
+    @kit.Shape(example: "Main")
+    pub name: str,
+    /// Order of reserving, lowest first; equal ones go by code.
+    @kit.Shape(example: "0")
+    pub position: i64,
+    /// `active` or `disabled`.
+    @kit.Shape(example: "active")
+    pub status: str,
+    /// Changes that name no location land here. Always an active one.
+    @kit.Shape(example: "true")
+    pub is_default: bool,
+}
+
+/// The body of `PUT /v1/admin/locations/{code}`.
+@derive(std.Json, kit.Shape)
+pub struct StockLocationInput {
+    /// Its name for staff.
+    @kit.Shape(example: "Main")
+    pub name: str,
+    /// Order of reserving, lowest first.
+    @kit.Shape(example: "0")
+    pub position: i64 = 0,
+    /// `active` or `disabled`.
+    @kit.Shape(example: "active")
+    pub status: str = "active",
+}
+
+/// The stock of one SKU at one location.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StockLevel {
+    /// The variant's SKU.
+    @kit.Shape(example: "FRAME-52-BLK")
+    pub sku: str,
+    /// Location code.
+    @kit.Shape(example: "main")
+    pub location: str,
+    /// On the shelf.
+    @kit.Shape(example: "50")
+    pub on_hand: i64,
+    /// Held for orders.
+    @kit.Shape(example: "2")
+    pub reserved: i64,
+    /// What can still be sold, never below 0; 0 at a disabled location.
+    @kit.Shape(example: "48")
+    pub available: i64,
+    /// Reserved but not on the shelf.
+    @kit.Shape(example: "0")
+    pub shortfall: i64,
+}
+
+/// The body of `POST /v1/admin/stock`: exactly one of `on_hand` and `change`.
+@derive(std.Json, kit.Shape)
+pub struct StockChange {
+    /// The variant's SKU.
+    @kit.Shape(example: "FRAME-52-BLK")
+    pub sku: str,
+    /// Location code; the default location when left out.
+    @kit.Shape(example: "main")
+    pub location: Option<str> = .None,
+    /// The new count on the shelf.
+    @kit.Shape(example: "50")
+    pub on_hand: Option<i64> = .None,
+    /// Units added (or removed, below 0).
+    @kit.Shape(example: "5")
+    pub change: Option<i64> = .None,
+    /// Why.
+    @kit.Shape(example: "Delivery from supplier")
+    pub reason: str,
+}
+
+/// One entry of the stock history.
+@derive(std.Json, kit.Shape, sql.Row)
+pub struct StockMovement {
+    /// Its ID.
+    @kit.Shape(example: "smov_01hzy3v7q8x9")
+    pub id: str,
+    /// The variant's SKU.
+    @kit.Shape(example: "FRAME-52-BLK")
+    pub sku: str,
+    /// Location code.
+    @kit.Shape(example: "main")
+    pub location: str,
+    /// `receive`, `adjust`, `reserve`, `release`, `ship` or `return`.
+    @kit.Shape(example: "receive")
+    pub kind: str,
+    /// Units; below 0 only for `adjust`.
+    @kit.Shape(example: "5")
+    pub quantity: i64,
+    /// Why, for a change by staff.
+    @kit.Shape(example: "Delivery from supplier")
+    pub reason: Option<str>,
+    /// The order it belongs to.
+    @kit.Shape(example: "ord_01hzy3v7q8x9")
+    pub order_id: Option<str>,
+    /// When.
+    @kit.Shape(example: "2026-12-22T10:00:00Z", format: "date-time")
+    pub created_at: str,
+}
