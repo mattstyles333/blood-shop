@@ -1,0 +1,273 @@
+/// Step 2 of `with_payment` (see `call.blood`): what is asked of the provider, outside any
+/// transaction.
+namespace payment
+
+priv fn method_of(text: str) -> Option<cart.types.PaymentCode> {
+    if text.len() == 0u64 { return .None }
+    try { .Some(std.json.decode<cart.types.PaymentCode>("\"$text\"")?) } catch { _ => .None }
+}
+
+fn outcome_word(outcome: TestOutcome) -> str {
+    match outcome {
+        .Paid => "paid",
+        .Redirect => "redirect",
+        .Declined => "declined",
+        .Timeout => "timeout",
+    }
+}
+
+priv fn outcome_of(text: str) -> Option<TestOutcome> {
+    match text {
+        "paid" => .Some(.Paid),
+        "redirect" => .Some(.Redirect),
+        "declined" => .Some(.Declined),
+        "timeout" => .Some(.Timeout),
+        _ => .None,
+    }
+}
+
+fn elapsed_ms(started_ns: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - started_ns) / 1000000u64 }
+
+fn unsure(payment_id: str, ref: str) -> Report {
+    Report { payment_id: payment_id.clone(), ref: ref.clone(), said: .Unknown, action: .Some(cart.types.PaymentAction { kind: .Poll }) }
+}
+
+fn heard(payment_id: str, found: Found) -> Report {
+    Report { payment_id: payment_id.clone(), ref: found.ref.clone(), said: found.said.clone(), method: found.method, action: found.action.clone(), last_error: found.last_error }
+}
+
+/// What a provider was heard to hold.
+struct Asked {
+    seen: Vec<Found> = [],
+    /// What to say when no order is ours and our row names none.
+    otherwise: Said = .Unknown,
+    /// Whether nothing can still take money unnoticed: only then may `Close` say it is over.
+    whole: bool = true,
+    /// The list by our ID was needed: whether it answered.
+    by_id: Option<bool> = .None,
+    /// A claim a `Look` took to close an order; empty otherwise.
+    took: str = "",
+    /// An order that must be closed was not tried: the row is due at once.
+    again: bool = false,
+}
+
+/// Adds an order, or replaces what was seen of it before.
+priv fn saw(seen: Vec<Found>, one: Found) -> Vec<Found> {
+    let out: Vec<Found> = Vec.new()
+    let known = false
+    for f in seen {
+        if f.ref == one.ref {
+            out.push(sane(one.clone()))
+            known = true
+        } else {
+            out.push(f.clone())
+        }
+    }
+    if !known { out.push(sane(one.clone())) }
+    out
+}
+
+/// One order as it is now, when it can be read.
+priv fn read_back(provider: str, store: str, ref: str) -> Option<Found> needs { Provider } {
+    try { Provider.read(provider, store, ref)? } catch { _ => .None }
+}
+
+/// Closes one order and reads it again.
+fn close_one(provider: str, store: str, ref: str) -> Found needs { Provider } {
+    let certain: bool = Provider.capabilities(provider).closes_for_certain
+    let answer: Option<Found> = try { .Some(Provider.close(provider, store, ref)?) } catch { _ => .None }
+    after_close(certain, read_back(provider, store, ref), answer, ref)
+}
+
+priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, started_ns: u64) -> Asked needs { sql.Db, Provider, std.sys.Clock } fails { sql.Error } {
+    let provider = claim.provider.clone()
+    let lag = Provider.capabilities(provider).lookup_lag_s
+    // Money was heard on this payment: nothing new may take more.
+    if claim.heard_refs.len() > 0u64 { return Asked {} }
+    // Not offered any more: not marked as sent either.
+    if !offered(provider, settings.mode, real_keys(settings)) { return Asked {} }
+    if !send_create(claim.sent_age, lag) || !may_send(elapsed_ms(started_ns)) { return Asked {} }
+    // A mark that fails leaves nothing sent, so nothing is loose.
+    let marked: bool = try { mark_payment_sent(store, go.id, claim.until)? } catch { _ => return Asked { by_id: .Some(true) } }
+    if !marked { return Asked {} }
+    // The mark may have waited for a lock or a connection.
+    if !may_send(elapsed_ms(started_ns)) { return Asked {} }
+    let method: Option<cart.types.PaymentCode> = match go.method {
+        .Some(code) => .Some(code),
+        .None => method_of(claim.method),
+    }
+    let ask = CreateAsk {
+        store_id: store.clone(), payment_id: go.id.clone(), amount: claim.amount, currency: claim.currency.clone(), method,
+        test_outcome: match go.test_outcome {
+            .Some(outcome) => .Some(outcome),
+            .None => outcome_of(claim.test_outcome),
+        },
+        return_url: match go.return_url {
+            .Some(url) => .Some(url.clone()),
+            .None => if claim.return_url.len() > 0u64 { .Some(claim.return_url.clone()) } else { .None },
+        },
+        due_at: claim.due_at.clone(),
+    }
+    try {
+        let made = Provider.create(provider, ask)?
+        let now: Found = read_back(provider, store, made.ref) ?? made
+        let seen: Vec<Found> = [sane(now.clone())]
+        // A resend: an earlier one may have made an order too.
+        if claim.sends > 0i64 {
+            try {
+                for f in Provider.find(provider, store, go.id)? { seen = saw(seen, f) }
+            } catch {
+                _ => return Asked { seen, whole: false, by_id: .Some(false) },
+            }
+            return Asked { seen, by_id: .Some(true) }
+        }
+        Asked { seen }
+    } catch {
+        ProviderError { refused } => {
+            // Sent or not, ask what is there before concluding anything.
+            try {
+                let seen: Vec<Found> = Vec.new()
+                for f in Provider.find(provider, store, go.id)? { seen = saw(seen, f) }
+                // A refused resend says nothing about the send before it, which may not be visible yet.
+                let otherwise: Said = if refused && claim.sent_age is .None { .Declined { error: .ProviderError } } else { .Unknown }
+                Asked { seen, otherwise, by_id: .Some(true) }
+            } catch {
+                _ => Asked { whole: false, by_id: .Some(false) },
+            }
+        },
+    }
+}
+
+/// The stored order by its reference, and every order under our ID when none is stored, a create
+/// was sent more than once, the payment is marked or the caller insists (`force`: a webhook may
+/// name an order we did not store).
+priv fn look(store: str, payment_id: str, claim: PaymentClaim, force: bool) -> Asked needs { Provider } fails { ProviderError } {
+    let provider = claim.provider.clone()
+    let seen: Vec<Found> = Vec.new()
+    if claim.ref.len() > 0u64 {
+        if Provider.read(provider, store, claim.ref)? is .Some(f) { seen = saw(seen, f) }
+    }
+    // Money marked on the row is followed into the order it was heard in.
+    for ref in claim.heard_refs.split(",") {
+        let one: str = "$ref"
+        if one.len() > 0u64 && one != claim.ref {
+            if Provider.read(provider, store, one)? is .Some(f) { seen = saw(seen, f) }
+        }
+    }
+    let by_id: Option<bool> = .None
+    if claim.ref.len() == 0u64 || claim.sends > 1i64 || claim.marked || force {
+        try {
+            for f in Provider.find(provider, store, payment_id)? { seen = saw(seen, f) }
+            by_id = .Some(true)
+        } catch {
+            ProviderError { refused, status } => {
+                // With nothing stored the list is all there is.
+                if claim.ref.len() == 0u64 { fail ProviderError { refused, status } }
+                return Asked { seen, whole: false, by_id: .Some(false) }
+            },
+        }
+    }
+    Asked { seen, by_id }
+}
+
+/// Closes every order `targets` names, once ours is known, and again what a close reveals. A
+/// `Look` claims the row for this, or leaves it.
+priv fn settle(store: str, payment_id: str, want: Want, claim: PaymentClaim, asked: Asked, started_ns: u64) -> Asked needs { sql.Db, Provider, std.sys.Clock } fails { sql.Error } {
+    let provider = claim.provider.clone()
+    let seen: Vec<Found> = asked.seen.clone()
+    let whole: bool = asked.whole
+    let ref: str = claim.ref.clone()
+    let paid: bool = claim.status == "paid"
+    let live: bool = is_live(status_of(claim.status))
+    // Heard money that no order shows any more: nothing of this payment may stay payable.
+    let taken_back: bool = !paid && claim.heard_refs.len() > 0u64
+    for f in seen {
+        if f.said is Said.Captured { .. } { taken_back = false }
+    }
+    let closing: bool = want == .Close || taken_back
+    let todo: Vec<str> = targets(closing, live, ref, paid, seen)
+    let took: str = ""
+    let until: str = claim.until.clone()
+    if todo.len() > 0u64 && until.len() == 0u64 {
+        // A database that fails here must not throw away what was heard.
+        let claimed: Option<PaymentClaim> = try { claim_payment(store, payment_id)? } catch { _ => .None }
+        match claimed {
+            .Some(fresh) => {
+                took = fresh.until.clone()
+                until = fresh.until.clone()
+                // The row as it is now says which order is ours.
+                ref = fresh.ref.clone()
+                paid = fresh.status == "paid"
+                live = is_live(status_of(fresh.status))
+                todo = targets(closing, live, ref, paid, seen)
+            },
+            .None => {
+                todo = Vec.new()
+                whole = false
+            },
+        }
+    }
+    // With nothing stored and nothing captured, which one is ours is written down first.
+    if !closing && todo.len() > 0u64 && ref.len() == 0u64 {
+        if sort_out(ref, paid, seen).ours is .Some(i) && !(seen[i].said is Said.Captured { .. }) {
+            let kept: bool = try { keep_ref_claimed(store, payment_id, seen[i].ref, until)? } catch { _ => false }
+            if kept {
+                ref = seen[i].ref.clone()
+            } else {
+                todo = Vec.new()
+            }
+        }
+    }
+    let tried: Vec<str> = Vec.new()
+    // A close may answer "paid", which makes another order ours and leaves the old one to close.
+    for _ in 0u64..3u64 {
+        for target in todo {
+            if !may_send(elapsed_ms(started_ns)) { break }
+            seen = saw(seen, close_one(provider, store, target))
+            tried.push(target.clone())
+        }
+        let left: Vec<str> = Vec.new()
+        if todo.len() > 0u64 {
+            for one in targets(closing, live, ref, paid, seen) {
+                if !tried.contains(one) { left.push(one.clone()) }
+            }
+        }
+        todo = left
+    }
+    let again: bool = todo.len() > 0u64
+    if again { whole = false }
+    let after = sort_out(ref, paid, seen)
+    // Another order that may still be payable.
+    for i in 0u64..seen.len() {
+        if after.ours != .Some(i) && (is_open(seen[i].said) || seen[i].said is Said.Unknown) { whole = false }
+    }
+    // After two sends a second order may still be hidden in the provider's list.
+    if closing && claim.sends > 1i64 && (claim.sent_age ?? 0i64) < seen_after(Provider.capabilities(provider).lookup_lag_s) { whole = false }
+    Asked { seen, otherwise: asked.otherwise.clone(), whole, by_id: asked.by_id, took, again }
+}
+
+/// Step 2 for a payment. Whatever fails, the answer is `Unknown`, never a guess.
+fn ask_payment(settings: Settings, store: str, want: Want, go: Go, claim: PaymentClaim, started_ns: u64) -> Asked needs { sql.Db, Provider, std.sys.Clock } {
+    let live: bool = is_live(status_of(claim.status))
+    let sent_before: bool = claim.sent_age is .Some(_) || claim.sends > 0i64 || claim.ref.len() > 0u64
+    try {
+        // Nothing was ever sent, so there is nothing to look up.
+        let asked: Asked = if sent_before { look(store, go.id, claim, go.force)? } else { Asked {} }
+        if asked.seen.len() > 0u64 { return settle(store, go.id, want, claim, asked, started_ns)? }
+        // A stored reference proves there is an order: one that cannot be found is not gone.
+        if claim.ref.len() > 0u64 { return Asked { whole: false, by_id: asked.by_id } }
+        match want {
+            .Create => if live { settle(store, go.id, want, claim, create_at(settings, store, go, claim, started_ns)?, started_ns)? } else { asked },
+            .Close => {
+                if !sent_before { return Asked { otherwise: .Closed } }
+                let lag = Provider.capabilities(claim.provider).lookup_lag_s
+                if (claim.sent_age ?? 0i64) < seen_after(lag) { return Asked { whole: false, by_id: asked.by_id } }
+                Asked { otherwise: .Closed, by_id: asked.by_id }
+            },
+            .Look => asked,
+        }
+    } catch {
+        _ => Asked { whole: false, by_id: .Some(false) },
+    }
+}
+
