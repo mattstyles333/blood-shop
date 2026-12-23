@@ -1,0 +1,63 @@
+/// What a search asks for, word by word.
+namespace catalog
+
+priv fn word(w: str, stem: str) -> Word {
+    Word { w: w.clone(), stem: stem.clone() }
+}
+
+priv fn known(w: str) -> Known {
+    Known { word: w.clone(), says: w.clone() }
+}
+
+test "words as the shop writes them ask for nothing wider" {
+    let p = plan([word("round", "round"), word("metal", "metal")], [], true)
+    assert !p.wider
+    assert p.units.len() == 2u64
+    assert p.units[0u64].s == "(round)"
+    assert p.units[1u64].s == "(metal:*)"
+}
+
+test "a plural also asks for its stem, and a stop word for nothing" {
+    let p = plan([word("my", ""), word("frames", "frame")], [], true)
+    assert p.wider
+    assert p.units.len() == 1u64
+    assert p.units[0u64].s == "(frames:*) | (frame:*)"
+    assert p.units[0u64].c == "(frames)"
+}
+
+test "a phrase of a list is one unit, found by the others" {
+    let list: Vec<Phrase> = [Phrase { w: "sun specs", stem: "sun spec" }, Phrase { w: "sunglasses", stem: "sunglass" }]
+    let p = plan([word("sun", "sun"), word("specs", "spec")], [list], true)
+    assert p.wider
+    assert p.units.len() == 1u64
+    assert p.units[0u64].c == "(sun & specs) | (sunglasses)"
+}
+
+test "letters that changed places count once" {
+    assert distance("golf", "glof") == 1u64
+    assert distance("swiming", "swimming") == 1u64
+    assert distance("kitten", "sitting") == 3u64
+}
+
+test "only near words are meant" {
+    assert meant("rimles", [known("rimless"), known("rim")]).len() == 1u64
+    assert meant("test", [known("best")]).len() == 0u64
+    assert meant("tes", [known("ten")]).len() == 0u64
+    assert meant("ck2054", [known("ck2055")]).len() == 0u64
+    assert meant("sunhat", [Known { word: "sunhat", says: "sun hat" }])[0u64] == "sun hat"
+}
+
+test "a model number is found with and without its hyphen" {
+    let split = plan([word("ab", "ab"), word("1234", "1234")], [], true)
+    assert split.wider
+    assert split.units.len() == 1u64
+    assert split.units[0u64].s == "(ab & 1234:*) | (ab & 1234:*) | (ab1234:*) | (ab & -1234:*)"
+    let whole = plan([word("abc99x", "abc99x")], [], true)
+    assert !whole.wider
+    assert plan([word("abc1234", "abc1234")], [], true).units[0u64].s == "(abc1234:*) | (abc & 1234:*) | (abc1234:*) | (abc & -1234:*)"
+}
+
+test "a word two letters off is meant only if it starts the same" {
+    assert meant("varifocal", [known("trifocal")]).len() == 0u64
+    assert meant("varifcal", [known("varifocal")]).len() == 1u64
+}
