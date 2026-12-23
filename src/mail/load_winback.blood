@@ -1,0 +1,87 @@
+/// What the three mails a shop turns on tell, read as they are sent.
+namespace mail
+
+@derive(sql.Row)
+priv struct GoodsRow {
+    title: str,
+    variant_title: Option<str>,
+    quantity: i64,
+    handle: Option<str>,
+}
+
+priv fn goods_of(rows: Vec<GoodsRow>) -> Vec<Item> {
+    let items: Vec<Item> = []
+    for r in rows {
+        let details: Vec<str> = []
+        if r.variant_title is .Some(v) { details.push(v.clone()) }
+        items.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: 0, picture: .None })
+    }
+    items
+}
+
+/// One link per product.
+priv fn links_of(rows: Vec<GoodsRow>) -> Vec<(str, str)> {
+    let links: Vec<(str, str)> = []
+    for r in rows {
+        let .Some(handle) = r.handle else { continue }
+        let path: str = "/products/$handle"
+        if !links.any({ l => l.1 == path }) { links.push((r.title.clone(), path)) }
+    }
+    links
+}
+
+pub fn cart_reminder_facts(store: str, cart: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select coalesce(p.title, l.custom->>'title', '') as title, v.title as variant_title,
+            l.quantity::bigint as quantity, p.handle
+        from cart_line l
+        left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        left join product p on p.store_id = v.store_id and p.id = v.product_id
+        where l.store_id = $store and l.cart_id = $cart order by l.position, l.id".query_as<GoodsRow>()?
+    if rows.len() == 0u64 { return Loaded.Stale }
+    Loaded.Ready(Facts.WinBack { told: WinBack { what: .Cart, items: goods_of(rows) } }, address.clone())
+}
+
+pub fn review_request_facts(store: str, order: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let number = sql"select number::text from orders where store_id = $store and id = $order".scalar_opt<str>()?
+    let .Some(n) = number else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.quantity::bigint as quantity,
+            case when p.status = 'active' then p.handle end as handle
+        from order_line l
+        left join variant v on v.store_id = l.store_id and v.id = l.variant_id
+        left join product p on p.store_id = v.store_id and p.id = v.product_id
+        where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<GoodsRow>()?
+    Loaded.Ready(Facts.WinBack { told: WinBack { what: .Review, number: n.clone(), links: links_of(rows) } }, address.clone())
+}
+
+pub fn back_in_stock_facts(store: str, alert: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let rows = sql"select p.title, v.title as variant_title, 1::bigint as quantity, p.handle
+        from stock_alert a
+        join variant v on v.store_id = a.store_id and v.id = a.variant_id
+        join product p on p.store_id = v.store_id and p.id = v.product_id
+        where a.store_id = $store and a.id = $alert".query_as<GoodsRow>()?
+    let links = links_of(rows.clone())
+    let action: str = if links.len() > 0u64 { links[0u64].1.clone() } else { "" }
+    Loaded.Ready(Facts.WinBack { told: WinBack { what: .BackInStock, items: goods_of(rows), action } }, address.clone())
+}
+
+/// `facts` with the addresses on this server that a sent mail holds, made now and never stored:
+/// the way back to a basket, and the unsubscribe link, which is also returned for the header.
+/// `.None` when the mail needs them and the server has no public address.
+pub fn server_links(facts: Facts, public_url: str, secret: str, message: str) -> Option<(Facts, Option<str>)> needs { sql.Db } fails { sql.Error } {
+    let .WinBack { told } = facts else { return .Some((facts.clone(), .None)) }
+    if public_url.len() == 0u64 { return .None }
+    let bytes: [u8] = public_url
+    let base: str = if public_url.ends_with("/") { (std.bytes.to_str(bytes[0u64..bytes.len - 1u64]) ?? "").clone() } else { public_url.clone() }
+    let mac: str = link_mac(secret, message)?
+    let held = told.clone()
+    held.stop = "$base/mail/unsubscribe?m=$message&t=$mac"
+    if held.what == .Cart { held.action = "$base/mail/cart?m=$message&t=$mac" }
+    let stop: str = held.stop.clone()
+    .Some((Facts.WinBack { told: held }, .Some(stop)))
+}
+
+/// What a link of the mail `message` carries to prove it came from that mail.
+pub fn link_mac(secret: str, message: str) -> str needs { sql.Db } fails { sql.Error } {
+    let said: str = "mail:$message"
+    sql"select encode(hmac($said, $secret, 'sha256'), 'hex')".scalar<str>()?
+}

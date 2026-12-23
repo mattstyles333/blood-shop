@@ -594,7 +594,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         // The route after the last operation is `/readyz`.
         let at = meta.route_id.to_u64()
         let page = is_checkout(at, plans.len())
-        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else if page { "checkout" } else { "readyz" }
+        let operation: str = if at < plans.len() { plans[at].operation.clone() } else if at == plans.len() + MCP_ROUTE { "mcp" } else if page { "checkout" } else if is_mail_page(at, plans.len()) { "mail_page" } else { "readyz" }
         let cors = !page && (at >= plans.len() || !kit.admin_path(plans[at].path))
         if at < plans.len() && req.body_bytes().len > plans[at].limit {
             let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${plans[at].limit} bytes."))
@@ -618,6 +618,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
                     for_mcp(req, spec, routes, plans, secret, behind_proxy, counts, sending)
                 } else if page {
                     for_checkout(req, routes, plans, secret, behind_proxy, counts, sending)
+                } else if is_mail_page(at, plans.len()) {
+                    for_mail_page(req, secret)
                 } else if at >= plans.len() {
                     Done { res: ready(), store: "" }
                 } else if is_agent_operation(plans[at].operation) {
@@ -639,7 +641,7 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
         let res = if operation == "orders.private_answers" || operation == "orders.line_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
         if at < plans.len() || at == plans.len() + MCP_ROUTE || page || res.status >= 400u16 { log_request(id, method, operation, res.status, started, store) }
         // A page's refusal is a page: it is not made a problem document.
-        if page { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }
+        if page || is_mail_page(at, plans.len()) { return http.Outcome.Reply(res.with_header("X-Request-Id", id)) }
         if !is_download(operation) { return answer(move res, id, cors) }
         if res.status == 200u16 && res.body is http.Body.Bytes(_) {
             let http.Response { status, content_type, headers, body } = finished(move res, id, cors)
@@ -681,6 +683,13 @@ priv const MCP_ROUTE: u64 = 5u64
 /// The checkout's routes, counted the same way: its pages, then `/checkout.css` and `/checkout.js`.
 priv const CHECKOUT_ROUTE: u64 = 11u64
 priv const CHECKOUT_PATHS: [str; 3] = ["/checkout/{storefront_id}", "/checkout/{storefront_id}/cart", "/checkout/{storefront_id}/order"]
+
+/// The pages a mail links to on this server, counted the same way: GET, then POST.
+priv const MAIL_ROUTE: u64 = 24u64
+
+priv fn is_mail_page(at: u64, operations: u64) -> bool {
+    at >= operations + MAIL_ROUTE && at < operations + MAIL_ROUTE + 2u64
+}
 
 priv fn is_checkout(at: u64, operations: u64) -> bool {
     at >= operations + CHECKOUT_ROUTE && at < operations + CHECKOUT_ROUTE + 7u64
@@ -726,6 +735,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         if built.carried(built.script_file()) {
             b.add_with_plan(http.Method.Get, "/cart.js", i + 6u32, http.BodyPlan.Discard)?
         }
+        b.add_with_plan(http.Method.Get, "/mail/{page}", i + MAIL_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
+        b.add_with_plan(http.Method.Post, "/mail/{page}", i + MAIL_ROUTE.to_u32() + 1u32, http.BodyPlan.Worker { max_bytes: .Some(UNCOUNTED) })?
         // Past the checkout's own routes.
         if built.carried(built.pay_file()) { b.add_with_plan(http.Method.Get, "/pay.js", i + 20u32, http.BodyPlan.Discard)? }
         if built.carried(built.pay_test_file()) { b.add_with_plan(http.Method.Get, "/pay-test.js", i + 21u32, http.BodyPlan.Discard)? }
@@ -807,6 +818,8 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
+        // A mail client's one press sends a few bytes and nothing else.
+        if meta.match_status == 200u16 && is_mail_page(at, routes.len()) && !chunked && declared <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
         if meta.match_status != 200u16 || at >= routes.len() {
             return http.ExchangeHeadVerdict.Reply(finished(unmatched(routes, req, 404u16), id, cors))
         }
@@ -1016,12 +1029,13 @@ pub fn serve(config: Config, money: payment.Settings) needs { http.HostLookup, s
     let import_money = money.clone()
     let apple_pay_file: str = money.apple_pay_file.clone()
     provide { mail.Sender(config.echo_codes, config.mail, std.num.max(config.workers / 2u64, 1u64), std.sync.Shared.new_mutex(0u64)), http.SseHub.None, Work(move slots, move work_routes, move plans, spec.clone(), config.token_secret, config.behind_proxy, kit.new_counts(), move bodies, move sending, money, payment.new_waiting(), payment.waiting_limit(config.workers)) } {
+        let mailer_url: str = runner_money.public_url.clone()
         scope {
             let announced = fork { announce(config.port, count, handle) }
             let running = fork { workers.run() }
             let database = fork { run_lane(config, handle, events.Lane.Database) }
             let calls = fork { run_lane(config, handle, events.Lane.Calls) }
-            let mailer = fork { run_mailer(config, handle) }
+            let mailer = fork { run_mailer(config, mailer_url, handle) }
             let payments = fork { run_payments(config, runner_money, handle) }
             let importer = fork { run_importer(config, import_money, job_routes, handle) }
             let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

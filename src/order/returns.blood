@@ -54,8 +54,8 @@ pub fn order_of_return(store: str, id: str) -> str needs { sql.Db } fails { sql.
 }
 
 /// Moves a return to `to` from one of `from` (comma-separated). The caller has locked the order.
-pub fn move_return(store: str, order: str, id: str, from: str, to: str, note: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    let changed = sql"update return_request set status = $to, note = coalesce($note, note), updated_at = now()
+pub fn move_return(store: str, order: str, id: str, from: str, to: str, note: Option<str>, message: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let changed = sql"update return_request set status = $to, note = coalesce($note, note), message = coalesce($message, message), updated_at = now()
         where store_id = $store and id = $id and status = any(string_to_array($from, ','))".exec()?
     if changed == 0i64 { fail kit.refuse("conflict", "This return cannot become $to.") }
     if to == "approved" || to == "rejected" { tell_buyer(store, order, mail.Kind.ReturnAnswered, id)? }
@@ -72,7 +72,7 @@ priv struct BackRow {
 
 /// The goods are back: counts them on their lines and puts those in `restock` on the shelf.
 pub fn receive_return(store: str, order: str, id: str, restock: Vec<str>, note: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
-    move_return(store, order, id, "approved", "received", note)?
+    move_return(store, order, id, "approved", "received", note, .None)?
     let rows = sql"select r.order_line_id as line_id, r.quantity::bigint as quantity, l.variant_id is not null as stocked
         from return_line r join order_line l on l.store_id = r.store_id and l.id = r.order_line_id
         where r.store_id = $store and r.return_id = $id order by r.order_line_id".query_as<BackRow>()?

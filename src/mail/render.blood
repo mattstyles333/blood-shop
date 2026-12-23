@@ -466,6 +466,7 @@ priv fn content(shop: Shop, locale: str, facts: Facts, most: u64) -> (str, Vec<P
             (say(locale, "approval_placed.subject", values), parts, say(locale, "approval.why", values))
         },
         Facts.Order { told } => news_content(shop, locale, told, most),
+        Facts.WinBack { told } => winback_content(shop, locale, told, most),
     }
 }
 
@@ -491,6 +492,8 @@ priv fn news_content(shop: Shop, locale: str, told: NewsFacts, most: u64) -> (st
     let parts: Vec<Part> = []
     parts.push(Part.Title(say(locale, "$key.title", [])))
     parts.push(Part.Para(say(locale, "$key.intro", values)))
+    // Before the goods, so that a long list does not push it out of sight.
+    if told.message is .Some(m) { parts.push(Part.Para(clean(m, 600u64))) }
     goods(mut parts, shop, locale, "", told.items, false, "", most, "more_lines")
     parts.push(Part.Gap)
     if told.news == .ReturnReceived { parts.push(Part.Para(say(locale, "return_received.money", []))) }
@@ -512,6 +515,33 @@ priv fn unbroken(html: str, keep: str) -> str {
     out
 }
 
+/// An address made by this server, or a page of the storefront.
+priv fn either(shop: Shop, path: str) -> Option<str> {
+    if path.starts_with("http://") || path.starts_with("https://") { return .Some(path.clone()) }
+    address(shop, path)
+}
+
+priv fn winback_content(shop: Shop, locale: str, told: WinBack, most: u64) -> (str, Vec<Part>, str) {
+    let key: str = match told.what {
+        Offer.Cart => "cart_reminder",
+        Offer.Review => "review_request",
+        Offer.BackInStock => "back_in_stock",
+    }
+    let values: Vec<(str, str)> = [("shop", clean(shop.name, 100u64)), ("number", clean(told.number, 40u64))]
+    let parts: Vec<Part> = []
+    parts.push(Part.Title(say(locale, "$key.title", [])))
+    parts.push(Part.Para(say(locale, "$key.intro", values)))
+    goods(mut parts, shop, locale, "", told.items, false, "", most, "more_lines")
+    for i in 0u64..std.num.min(told.links.len(), 20u64) {
+        let (title, path) = told.links[i].clone()
+        if address(shop, path) is .Some(u) { parts.push(Part.Link(clean(title, 200u64), u.clone())) }
+    }
+    parts.push(Part.Gap)
+    if told.what != .Review { button(mut parts, say(locale, "$key.button", []), either(shop, told.action)) }
+    if told.stop.len() > 0u64 { parts.push(Part.Link(say(locale, "unsubscribe", []), told.stop.clone())) }
+    (say(locale, "$key.subject", values), parts, say(locale, "$key.why", values))
+}
+
 /// The order or quote number of the facts, empty when they have none.
 priv fn number_of(facts: Facts) -> str {
     match facts {
@@ -523,6 +553,7 @@ priv fn number_of(facts: Facts) -> str {
         Facts.QuoteOffered { number, .. } => number.clone(),
         Facts.ApprovalPlaced { number, .. } => number.clone(),
         Facts.Order { told } => told.number.clone(),
+        Facts.WinBack { told } => told.number.clone(),
         _ => "",
     }
 }

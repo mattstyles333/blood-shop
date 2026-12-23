@@ -1,0 +1,102 @@
+/// The three mails a shop turns on: who is due one, and who asked for no more. Nothing is queued
+/// for a shop that has not turned the mail on.
+namespace mail
+
+/// How long past its time a mail may still be queued, so that turning one on mails no old backlog.
+priv const LATE_HOURS: i64 = 72i64
+
+/// The kinds that carry one-click unsubscribe and obey `mail_stop`.
+pub fn stoppable(kind: Kind) -> bool {
+    kind == Kind.CartReminder || kind == Kind.ReviewRequest || kind == Kind.BackInStock
+}
+
+/// Whether `address` asked for no more of `kind`.
+pub fn stopped(store: str, address: str, kind: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from mail_stop where store_id = $store and kind = $kind
+        and email_hash = digest(lower($address), 'sha256'))".scalar<bool>()?
+}
+
+/// Stops the kind of the mail `message` for its address. Silent when there is nothing to stop.
+pub fn stop(message: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into mail_stop (store_id, email_hash, kind)
+        select store_id, digest(lower(to_email::text), 'sha256'), kind from message
+        where id = $message and to_email is not null and kind in ('cart_reminder', 'review_request', 'back_in_stock')
+        on conflict do nothing".exec()?
+}
+
+/// Queues what is due, of every store that turned it on. Returns the mails queued.
+pub fn queue_due() -> u64 needs { sql.Db } fails { sql.Error } {
+    let queued: i64 = queue_cart_reminders()? + queue_review_requests()? + queue_back_in_stock()?
+    std.num.max(queued, 0i64).to_u64()
+}
+
+/// Baskets left for the shop's hours, of people who agreed to marketing. `recipient` asks the
+/// same again when the mail is sent.
+priv fn queue_cart_reminders() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
+        select c.store_id, c.storefront_id, 'cart_reminder', coalesce(c.email, u.email), c.locale, 'cart', c.id
+        from cart c
+        join store s on s.id = c.store_id and s.settings->'mail'->'cart_reminder'->>'enabled' = 'true'
+        left join customer u on u.store_id = c.store_id and u.id = c.customer_id
+        where c.status = 'open' and c.order_id is null and c.expires_at > now() and coalesce(c.email, u.email) is not null
+            and c.updated_at <= now() - make_interval(hours => (s.settings->'mail'->'cart_reminder'->>'after_hours')::int)
+            and c.updated_at > now() - make_interval(hours => (s.settings->'mail'->'cart_reminder'->>'after_hours')::int + ${LATE_HOURS}::int)
+            and (c.marketing_consent or exists (select 1 from customer m where m.store_id = c.store_id
+                and m.email = coalesce(c.email, u.email) and m.marketing_consent and m.status = 'active'))
+            and exists (select 1 from cart_line l where l.store_id = c.store_id and l.cart_id = c.id)
+            and not exists (select 1 from orders o where o.store_id = c.store_id and o.email = coalesce(c.email, u.email)
+                and o.created_at >= c.created_at)
+            and not exists (select 1 from quote q where q.store_id = c.store_id and (q.cart_id = c.id or q.source_cart_id = c.id))
+            and not exists (select 1 from cart_approval a where a.store_id = c.store_id and a.cart_id = c.id and a.status = 'requested')
+            and not exists (select 1 from mail_stop x where x.store_id = c.store_id and x.kind = 'cart_reminder'
+                and x.email_hash = digest(lower(coalesce(c.email, u.email)::text), 'sha256'))
+        order by c.updated_at limit 200
+        on conflict do nothing".exec()?
+}
+
+priv fn queue_review_requests() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
+        select o.store_id, o.storefront_id, 'review_request', o.email, o.locale, 'order', o.id
+        from orders o
+        join store s on s.id = o.store_id and s.settings->'mail'->'review_request'->>'enabled' = 'true'
+        join lateral (select max(p.delivered_at) as at from shipment p where p.store_id = o.store_id and p.order_id = o.id) d on true
+        where o.fulfilment_status = 'delivered' and o.status <> 'cancelled' and o.email <> ''
+            and d.at <= now() - make_interval(days => (s.settings->'mail'->'review_request'->>'after_days')::int)
+            and d.at > now() - make_interval(days => (s.settings->'mail'->'review_request'->>'after_days')::int,
+                hours => ${LATE_HOURS}::int)
+            and not exists (select 1 from message m where m.store_id = o.store_id and m.kind = 'review_request' and m.subject_id = o.id)
+            and not exists (select 1 from mail_stop x where x.store_id = o.store_id and x.kind = 'review_request'
+                and x.email_hash = digest(lower(o.email::text), 'sha256'))
+        order by d.at limit 200
+        on conflict do nothing".exec()?
+}
+
+/// Waiting alerts whose variant can be bought again, oldest first and no more than the stock: what
+/// was told in the last day is counted against it. One statement, so that a job stopped half way
+/// or two at once queue each alert once.
+priv fn queue_back_in_stock() -> i64 needs { sql.Db } fails { sql.Error } {
+    // Who asked for no more of these gets none, and takes no one else's place.
+    let _ = sql"update stock_alert a set status = 'cancelled' where a.status = 'waiting' and exists (
+        select 1 from mail_stop x where x.store_id = a.store_id and x.kind = 'back_in_stock'
+            and x.email_hash = digest(lower(a.email::text), 'sha256'))".exec()?
+    sql"with waiting as (
+            select a.id, a.store_id, a.variant_id, a.created_at,
+                row_number() over (partition by a.store_id, a.variant_id order by a.created_at, a.id) as place,
+                case when v.stock_policy <> 'tracked' then 1000000 else
+                    coalesce((select sum(k.on_hand - k.reserved) from stock k join location l on l.store_id = k.store_id and l.id = k.location_id
+                        where k.store_id = a.store_id and k.variant_id = a.variant_id and l.status = 'active'), 0)
+                    - (select count(*) from stock_alert t where t.store_id = a.store_id and t.variant_id = a.variant_id
+                        and t.status = 'sent' and t.queued_at > now() - interval '1 day') end as room
+            from stock_alert a
+            join store s on s.id = a.store_id and s.settings->'mail'->'back_in_stock'->>'enabled' = 'true'
+            join variant v on v.store_id = a.store_id and v.id = a.variant_id and v.status = 'active'
+            join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
+            where a.status = 'waiting'
+        ), told as (
+            update stock_alert a set status = 'sent', queued_at = now() from waiting w
+            where a.id = w.id and w.place <= w.room and a.status = 'waiting'
+            returning a.id, a.store_id, a.storefront_id, a.email, a.locale
+        )
+        insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
+        select store_id, storefront_id, 'back_in_stock', email, locale, 'stock_alert', id from told".exec()?
+}

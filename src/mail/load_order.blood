@@ -414,7 +414,17 @@ pub fn return_facts(store: str, id: str, back: bool, address: str, secret: str) 
         from return_line q join order_line l on l.store_id = q.store_id and l.id = q.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
         where q.store_id = $store and q.return_id = $id order by l.position, l.id".query_as<ItemRow>()?
-    news(store, r.clone(), what, rows, address, secret)?
+    let said: Option<str> = if back { .None } else {
+        sql"select message from return_request where store_id = $store and id = $id and message is not null".scalar_opt<str>()?
+    }
+    match news(store, r.clone(), what, rows, address, secret)? {
+        Loaded.Ready(Facts.Order { told }, to) => {
+            let held = told.clone()
+            held.message = said
+            Loaded.Ready(Facts.Order { told: held }, to)
+        },
+        other => other,
+    }
 }
 
 pub fn cancelled_facts(store: str, order: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {

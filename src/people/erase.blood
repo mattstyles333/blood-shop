@@ -161,7 +161,7 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
     let _ = sql"set local bloodshop.privacy_erasure = 'off'".exec()?
     let _ = sql"update intake set note = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"delete from order_staff_note where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
-    let _ = sql"update return_request set reason = '', note = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"update return_request set reason = '', note = null, message = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"update cart_approval set note = null, status = case when status = 'requested' then 'withdrawn' else status end
         where store_id = $store and requested_by = $customer".exec()?
     let _ = sql"update cart_approval set message = null where store_id = $store and decided_by = $customer".exec()?
@@ -222,6 +222,13 @@ priv fn mail_about(store: str, customer: str) -> str needs { sql.Db } fails { sq
                 join intake i on i.store_id = m.store_id and i.id = m.subject_id
                 join orders o on o.store_id = i.store_id and o.id = i.order_id
                 where m.store_id = $store and m.subject_type = 'intake' and o.customer_id = $customer".scalar<str>()?,
+            mail.Subject.Cart => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join cart c on c.store_id = m.store_id and c.id = m.subject_id
+                where m.store_id = $store and m.subject_type = 'cart' and c.customer_id = $customer".scalar<str>()?,
+            mail.Subject.StockAlert => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join stock_alert a on a.store_id = m.store_id and a.id = m.subject_id
+                where m.store_id = $store and m.subject_type = 'stock_alert' and a.email = (select email from customer
+                    where store_id = $store and id = $customer)".scalar<str>()?,
             mail.Subject.MoneyEntry => sql"select coalesce(string_agg(m.id, ','), '') from message m
                 join money_entry e on e.store_id = m.store_id and e.id = m.subject_id
                 join orders o on o.store_id = e.store_id and o.id = e.order_id
@@ -255,6 +262,8 @@ priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fa
                     and m.created_at <= f.created_at + interval '10 minutes')
         update message set to_email = null, status = case when status = 'queued' then 'skipped' else status end
         where store_id = $store and id in (select id from mine)".exec()?
+    // After `mail_about`, which finds the mails about them by these rows.
+    let _ = sql"delete from stock_alert where store_id = $store and email = nullif($email, '')::citext".exec()?
     let _ = sql"delete from sign_in_code where store_id = $store and id in (
             select id from sign_in_code where store_id = $store and email = nullif($email, '')::citext
             union select id from sign_in_code where store_id = $store and customer_id = $customer)".exec()?
