@@ -98,14 +98,20 @@ priv fn form_rows(mut out: Vec<files.AnswerRow>, step: engine.configure.Step, he
 }
 
 /// The rows of `answers`, in the document's order. `doc` is in the shopper's language already,
-/// `purged` names the steps whose answer is no longer kept, and `names` the files by ID.
+/// `purged` names the steps whose answer is no longer kept, `names` the files by ID and `mine` those
+/// the reader may download.
 pub fn answer_rows(
     doc: engine.configure.Doc, answers: std.json.Value, purged: Vec<str>, locale: str,
-    names: Map<str, str>, signed_in: bool,
+    names: Map<str, str>, mine: Set<str>,
 ) -> Vec<files.AnswerRow> {
     let out: Vec<files.AnswerRow> = []
     for step in doc.steps {
-        if listed(purged, step.id) {
+        // A purged file keeps its row, without a name.
+        let emptied: bool = step.kind == .File && match answers.get_view(step.id) {
+            .Some(v) => match names.get_view_str(text_of(v.to_owned())) { .Some(n) => n.to_owned() == "", .None => false },
+            .None => false,
+        }
+        if emptied || listed(purged, step.id) {
             let gone: str = said(locale, "No longer kept", "N’est plus conservé", "Nicht mehr gespeichert")
             out.push(files.AnswerRow { step: step.id.clone(), label: step.label.clone(), kind: "text", value: .Some(gone) })
             continue
@@ -122,7 +128,7 @@ pub fn answer_rows(
             .File => {
                 let id: str = text_of(held)
                 let name: str = match names.get_view_str(id) { .Some(n) => n.to_owned(), .None => said(locale, "File received", "Fichier reçu", "Datei erhalten") }
-                let url: Option<str> = if signed_in && names.get_view_str(id) is .Some(_) { .Some("/v1/me/files/$id") } else { .None }
+                let url: Option<str> = if mine.contains(id) { .Some("/v1/me/files/$id") } else { .None }
                 out.push(files.AnswerRow {
                     step: step.id.clone(), label: step.label.clone(), kind: "file", value: .Some(name.clone()),
                     file: .Some(files.AnswerFile { name, url }),
@@ -176,14 +182,16 @@ pub fn with_rows(store: str, line_id: str, ordered: bool, move found: files.Line
     translate(mut doc, words, setup.configurator_id)
     let answers: std.json.Value = try { std.json.decode<std.json.Value>(found.answers.json.text)? } catch { _ => fail sql.Error.Decode }
     let names: Map<str, str> = Map.new()
+    let mine: Set<str> = Set.new()
     for step in doc.steps {
         if step.kind != .File { continue }
         let .Some(value) = answers.get_view(step.id) else { continue }
         let id: str = text_of(value.to_owned())
         let name = sql"select filename from file where store_id = $store and id = $id".scalar_opt<str>()?
         if name is .Some(n) { names.insert(id.clone(), n.clone()) }
+        if kit.signed_in() is .Some(who) && files.can_download(store, who.id(), id)? { mine.insert(id.clone()) }
     }
     let out = found
-    out.rows = answer_rows(doc, answers, out.purged, locale, names, kit.signed_in() is .Some(_))
+    out.rows = answer_rows(doc, answers, out.purged, locale, names, mine)
     out
 }

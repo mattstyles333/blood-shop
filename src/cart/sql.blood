@@ -186,12 +186,13 @@ pub struct NewCart {
     pub company_id: Option<str>,
     pub attribution: Option<str>,
     pub express: bool,
+    pub page_base: str,
 }
 
 pub fn insert_cart(store: str, c: NewCart, now: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"insert into cart (store_id, storefront_id, market_id, currency, locale, customer_id, company_id, attribution, express, expires_at)
+    sql"insert into cart (store_id, storefront_id, market_id, currency, locale, customer_id, company_id, attribution, express, page_base, expires_at)
         values ($store, ${c.storefront_id}, ${c.market_id}, ${c.currency}, ${c.locale}, ${c.customer_id}, ${c.company_id},
-            ${c.attribution}::jsonb, ${c.express}, ${now}::timestamptz + interval '30 days') returning id".scalar<str>()?
+            ${c.attribution}::jsonb, ${c.express}, ${c.page_base}, ${now}::timestamptz + interval '30 days') returning id".scalar<str>()?
 }
 
 /// A cart that belongs to a customer takes their email, name and phone, never over what was typed.
@@ -287,6 +288,7 @@ pub struct Fields {
     pub market_id: Option<str> = .None,
     pub currency: Option<str> = .None,
     pub locale: Option<str> = .None,
+    pub page_base: Option<str> = .None,
 }
 
 pub fn update_fields(store: str, id: str, f: Fields) needs { sql.Db } fails { sql.Error } {
@@ -304,7 +306,8 @@ pub fn update_fields(store: str, id: str, f: Fields) needs { sql.Db } fails { sq
             use_credit = coalesce(${f.use_credit}, use_credit),
             market_id = coalesce(${f.market_id}, market_id),
             currency = coalesce(${f.currency}, currency),
-            locale = coalesce(${f.locale}, locale)
+            locale = coalesce(${f.locale}, locale),
+            page_base = coalesce(${f.page_base}, page_base)
         where store_id = $store and id = $id".exec()?
 }
 
@@ -400,4 +403,9 @@ pub fn mark_check(store: str, cart: str) needs { sql.Db } fails { sql.Error } {
 pub fn clear_check(store: str, line: str, sent: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"update cart_line set check_steps = array(select s from unnest(check_steps) s where not (${sent}::jsonb ? s))
         where store_id = $store and id = $line".exec()?
+}
+
+/// The cart's `page_base`, "" without one.
+pub fn page_base_of(store: str, id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select page_base from cart where store_id = $store and id = $id".scalar_opt<str>()? ?? ""
 }

@@ -313,6 +313,8 @@ export interface Engines {
   cart: EngineRef;
   /** Product options and their prices. */
   configure: EngineRef;
+  /** The drop-in cart itself, which `cart.js` loads. */
+  drawer: EngineRef;
 }
 
 /** A way of paying (contract section 18); `NoPayment` is `none`: there is nothing to pay now. */
@@ -1743,7 +1745,9 @@ export interface AdminProduct {
   configurator: string | null;
   configurator_limits: JsonValue;
   requires_configuration: boolean;
+  /** Fewest working days before it can be sent; a week is 5. */
   lead_min_days: number | null;
+  /** Most working days before it can be sent. */
   lead_max_days: number | null;
   intake_required: boolean;
   rank: number;
@@ -1895,7 +1899,9 @@ export interface ProductInput {
   /** What this product narrows in its configurator. */
   configurator_limits?: JsonValue;
   requires_configuration?: boolean;
+  /** Fewest working days before it can be sent; a week is 5. */
   lead_min_days?: number | null;
+  /** Most working days before it can be sent. */
   lead_max_days?: number | null;
   /** The shopper sends their own item in; needs `content.intake_instructions` to be active. */
   intake_required?: boolean;
@@ -3861,11 +3867,11 @@ export interface ResolvedPriceWhen {
   price: ResolvedPrice | null;
 }
 
-/** How long something takes to be ready, as a range. */
+/** How long something takes to be ready, as a range of the shop's working days. */
 export interface LeadRange {
-  /** Fewest days. */
+  /** Fewest working days. */
   min: number;
-  /** Most days, never less than `min`. */
+  /** Most working days, never less than `min`. */
   max: number;
 }
 
@@ -4168,6 +4174,15 @@ export interface PriceLine {
   included: boolean;
 }
 
+/**
+ * What says whether an amount holds tax, in the reply's language: beside `lines[].unit` and
+ * `total` and `totals.subtotal`, and beside `totals.total` (contract section 25).
+ */
+export interface TaxWords {
+  lines: string;
+  total: string;
+}
+
 /** Why something has no price yet. */
 export interface PriceReason {
   /** A sentence for the shopper, in the reply's language. */
@@ -4199,6 +4214,8 @@ export interface Configuration {
   unit: Money | null;
   line_charge: Money | null;
   line_total: Money | null;
+  /** In the reply of `products.configure`: whether these amounts hold tax. */
+  tax_words: TaxWords | null;
   /** Days. */
   lead_days: LeadRange | null;
   /**
@@ -5429,6 +5446,12 @@ export interface CartCreate {
   attribution?: JsonValue;
   /** A cart of its own for one product bought with a wallet. */
   express?: boolean;
+  /**
+   * Where this shopper's pages are, for a storefront with addresses per market or language:
+   * up to three parts of `a-z0-9-`, e.g. `/eu/fr`. Links to the cart and order pages start with it.
+   * @example "/eu/fr"
+   */
+  page_base?: string | null;
 }
 
 /** Where a cart is (contract section 4). */
@@ -5493,8 +5516,13 @@ export interface Line {
   quantity: number;
   /** One unit. */
   unit: Money | null;
-  /** After discount; holds tax only where the market is exclusive. */
+  /**
+   * Unit times quantity plus the line charge, before discount, in the basis of `unit`:
+   * the lines add up to `totals.subtotal`.
+   */
   total: Money | null;
+  /** The tax on this line, after discount. */
+  tax: Money | null;
   /** Goods before discount, and before tax in an exclusive market. */
   subtotal: Money | null;
   discount: Money | null;
@@ -5525,6 +5553,19 @@ export interface Line {
   shipped: number | null;
   /** Units returned; set on an order only. */
   returned: number | null;
+}
+
+/** Why a way of paying is not offered (contract section 25). */
+export type WithheldReason = "credit_limit" | "order_limit" | "no_terms" | "not_approved" | "other_currency" | "on_request" | "below_smallest";
+
+/** A way of paying the shop has and this shopper could expect, and why it is not offered. */
+export interface WithheldMethod {
+  code: PaymentCode;
+  reason: WithheldReason;
+  /** A sentence for the shopper, in the reply's language. */
+  message: string;
+  /** What to call about it, when there is something. */
+  operation: string | null;
 }
 
 /** One tax rate's share (contract section 19, `taxes[]`). */
@@ -5778,6 +5819,9 @@ export interface Cart {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -5852,6 +5896,8 @@ export interface CartPatch {
   market?: string | null;
   currency?: string | null;
   locale?: string | null;
+  /** As in `carts.create`. */
+  page_base?: string | null;
   po_number?: string | null;
   note?: string | null;
   marketing_consent?: boolean | null;
@@ -6059,6 +6105,10 @@ export interface Return {
   id: string;
   status: ReturnStatus;
   lines: Quantity[];
+  /** What was paid back for it. */
+  refunded: Money | null;
+  /** What its units are worth of what was charged; for the shop only. */
+  worth: Money | null;
 }
 
 /** An invoice or credit note of an order (contract section 23b). */
@@ -6198,6 +6248,9 @@ export interface Order {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -6359,6 +6412,9 @@ export interface Quote {
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
+  tax_words: TaxWords;
+  /** Ways of paying that are not offered, each with its reason. */
+  withheld_methods: WithheldMethod[];
   /**
    * The market shows amounts only to someone signed in or approved and this caller is not:
    * every amount is null. When false, a null amount is on request or not known yet.
@@ -6608,6 +6664,10 @@ export interface ReturnSummary {
    * @example "2026-01-31T12:00:00Z"
    */
   created_at: string;
+  /** What its units are worth of what was charged. */
+  worth: Money;
+  /** What was paid back for it. */
+  refunded: Money;
 }
 
 export interface ReturnSummaryList {
@@ -6775,6 +6835,8 @@ export interface RefundLine {
 
 export interface RefundInput {
   amount?: number | null;
+  /** A received return: pays its `worth` less its `refunded`; `amount` beside it says less. */
+  return_id?: string | null;
   /** Units not shipped to take off the order. */
   lines?: RefundLine[] | null;
   /** `goods` or `payment`. */

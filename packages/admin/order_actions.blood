@@ -1,0 +1,377 @@
+/// Every action staff take on an order: which ones it offers, what each form asks and what it
+/// sends.
+namespace admin
+
+fn unsent(s: StaffOrder) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..s.order.lines.len() {
+        if left(s, s.order.lines[i].id) > 0i64 { out.push(i) }
+    }
+    out
+}
+
+fn shipped_any(s: StaffOrder) -> bool {
+    for i in 0u64..s.lines.len() {
+        if s.lines[i].shipped > 0i64 { return true }
+    }
+    false
+}
+
+/// The actions the order offers, in the order of their buttons.
+pub fn offers(s: StaffOrder) -> Vec<str> {
+    let out: Vec<str> = []
+    let held: bool = s.hold.is_some()
+    let has_unsent: bool = !unsent(s).is_empty()
+    if s.order.status == .AwaitingConfirmation { out.push("confirm") }
+    if s.order.status == .Confirmed && !held && has_unsent { out.push("ship") }
+    if s.captured > 0i64 || s.refund_due > 0i64 || has_unsent { out.push("refund") }
+    if s.refund_due > 0i64 && s.order.company.is_some() { out.push("credit") }
+    if s.owed > 0i64 && s.order.status != .Cancelled { out.push("markpaid") }
+    if s.order.status == .Confirmed && !held && has_unsent { out.push("hold") }
+    if held { out.push("release") }
+    if s.order.status != .Cancelled && s.order.status != .Completed && !shipped_any(s) { out.push("cancel") }
+    out
+}
+
+fn labelled(id: str) -> (str, str, str) {
+    match id {
+        "confirm" => ("Price and confirm", "Confirm the order", "primary"),
+        "ship" => ("Ship", "Ship a parcel", "primary"),
+        "refund" => ("Refund", "Refund or take units off", ""),
+        "credit" => ("Keep as company credit", "Keep the refund as company credit", ""),
+        "markpaid" => ("Mark paid", "Record money received elsewhere", ""),
+        "hold" => ("Hold", "Stop shipping", ""),
+        "release" => ("Release hold", "Release the hold", "primary"),
+        _ => ("Cancel order", "Cancel the order", "danger"),
+    }
+}
+
+pub fn actions(s: StaffOrder) -> cart.html.Html {
+    let buttons: Vec<cart.html.Html> = []
+    for id in offers(s) {
+        let (label, _, style) = labelled(id)
+        buttons.push(action(label, id, style))
+    }
+    if buttons.is_empty() { return none() }
+    el("div", [cls("actions"), a_("role", "group"), a_("aria-label", "Order actions")], buttons)
+}
+
+fn line_name(s: StaffOrder, id: str) -> str {
+    for i in 0u64..s.order.lines.len() {
+        if s.order.lines[i].id == id { return title_of(s.order.lines[i]) }
+    }
+    ""
+}
+
+fn confirm_fields(s: StaffOrder) -> Vec<Field> {
+    let c: str = s.order.currency.clone()
+    let out: Vec<Field> = []
+    for i in 0u64..s.order.lines.len() {
+        let value: str = match s.order.lines[i].unit { .Some(u) => major(u.amount, c), .None => "" }
+        let hint: str = if value.is_empty() { "Needs a price." } else { "Leave as it is to keep the price." }
+        out.push(Field { name: "lines[$i].unit_amount", label: "${title_of(s.order.lines[i])}: price of one", kind: "money", currency: c.clone(), value: value, hint: hint })
+    }
+    out.push(Field { name: "shipping_amount", label: "Delivery", kind: "money", currency: c.clone(), hint: "Only when the delivery was on request, or to change it." })
+    out
+}
+
+fn ship_fields(s: StaffOrder) -> Vec<Field> {
+    let out: Vec<Field> = []
+    let rows = unsent(s)
+    for n in 0u64..rows.len() {
+        let id: str = s.order.lines[rows[n]].id.clone()
+        out.push(Field { name: "lines[$n].quantity", label: "${line_name(s, id)}: units in this parcel", kind: "number", value: "${left(s, id)}" })
+    }
+    out.push(Field { name: "carrier", label: "Carrier" })
+    out.push(Field { name: "tracking_number", label: "Tracking number" })
+    out.push(Field { name: "tracking_url", label: "Tracking link", kind: "url" })
+    out
+}
+
+fn refund_fields(s: StaffOrder) -> Vec<Field> {
+    let c: str = s.order.currency.clone()
+    let out: Vec<Field> = [Field { name: "amount", label: "Amount", kind: "money", currency: c.clone(), value: if s.refund_due != 0i64 { major(s.refund_due, c) } else { "" }, hint: "Leave empty to refund the units taken off below." }]
+    let rows = unsent(s)
+    for n in 0u64..rows.len() {
+        let id: str = s.order.lines[rows[n]].id.clone()
+        out.push(Field { name: "lines[$n].quantity", label: "Take off units: ${line_name(s, id)} (${left(s, id)} not sent)", kind: "number", value: "0" })
+    }
+    out.push(Field { name: "to", label: "Send it to", kind: "select", options: [("", "The server decides"), ("original", "The way it was paid"), ("store_credit", "Store credit"), ("manual", "By hand (I send it)"), ("account", "The company account")] })
+    out.push(Field { name: "for", label: "It is for", kind: "select", options: [("", "The server decides"), ("goods", "Goods"), ("payment", "A payment")] })
+    out.push(Field { name: "reference", label: "Reference", hint: "For a refund sent by hand." })
+    out.push(Field { name: "money", label: "Send money for the units taken off", kind: "checkbox", value: "true" })
+    out
+}
+
+fn need_of(s: StaffOrder, code_: str, line: str) -> Option<u64> {
+    for i in 0u64..s.order.needs.len() {
+        if (s.order.needs[i].field ?? "") == code_ && (s.order.needs[i].line_id ?? "") == line { return .Some(i) }
+    }
+    .None
+}
+
+fn options_of(list: Vec<engine.configure.ResolvedOption>, lead: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if !lead.is_empty() { out.push(("", lead.clone())) }
+    for i in 0u64..list.len() { out.push((list[i].id.clone(), list[i].label.clone())) }
+    out
+}
+
+/// The same answer `products.configure` takes for this step.
+fn answer_fields(step: engine.configure.ResolvedStep) -> Vec<Field> {
+    let out: Vec<Field> = []
+    match step.kind {
+        .Choice => out.push(Field { name: "answer", label: step.label.clone(), kind: "select", options: options_of(step.options, "") }),
+        .MultiChoice => for i in 0u64..step.options.len() { out.push(Field { name: step.options[i].id.clone(), label: step.options[i].label.clone(), kind: "checkbox" }) },
+        .Form => for i in 0u64..step.fields.len() {
+            if step.fields[i].kind == .Choice {
+                let options: Vec<(str, str)> = [("", "Not given")]
+                for j in 0u64..step.fields[i].options.len() { options.push((step.fields[i].options[j].id.clone(), step.fields[i].options[j].label.clone())) }
+                out.push(Field { name: step.fields[i].id.clone(), label: step.fields[i].label.clone(), kind: "select", options: options, hint: step.fields[i].help.clone() })
+            } else {
+                out.push(Field { name: step.fields[i].id.clone(), label: step.fields[i].label.clone(), kind: if step.fields[i].kind == .Number { "number" } else { "text" }, required: step.fields[i].required, hint: step.fields[i].help.clone() })
+            }
+        },
+        .Text => out.push(Field { name: "answer", label: step.label.clone(), kind: "textarea" }),
+        .File => {},
+    }
+    out
+}
+
+fn answer_value(step: engine.configure.ResolvedStep, m: web.Message) -> str {
+    match step.kind {
+        .MultiChoice => {
+            let chosen: Vec<str> = []
+            for i in 0u64..step.options.len() {
+                if !field(m, step.options[i].id).is_empty() { chosen.push(std.json.encode(step.options[i].id)) }
+            }
+            "[${std.text.join(chosen, ",")}]"
+        },
+        .Form => {
+            let members: Vec<str> = []
+            for i in 0u64..step.fields.len() {
+                let v = field(m, step.fields[i].id)
+                if v.is_empty() { continue }
+                let number: bool = step.fields[i].kind == .Number && is_number(v)
+                members.push("${std.json.encode(step.fields[i].id)}:${if number { v.clone() } else { std.json.encode(v) }}")
+            }
+            object(members)
+        },
+        _ => std.json.encode(field(m, "answer")),
+    }
+}
+
+/// A number as JSON writes one.
+pub fn is_number(s: str) -> bool {
+    try { std.json.Value.parse(s)?.as_i64().is_some() || std.num.parse_f64(s)? == std.num.parse_f64(s)? } catch {
+        std.json.Bad { .. } => false,
+        std.Malformed { .. } => false,
+    }
+}
+
+fn form_of(a: App, id: str, fields: Vec<Field>, submit: str, danger: bool, extra: Vec<cart.html.Html>) -> cart.html.Html {
+    form(a, id, fields, submit, danger, extra)
+}
+
+fn action_dialog(a: App, s: StaffOrder, id: str) -> cart.html.Html {
+    let (_, title, _) = labelled(id)
+    let c: str = s.order.currency.clone()
+    let body: cart.html.Html = match id {
+        "confirm" => form_of(a, id, confirm_fields(s), "Confirm order", false, []),
+        "ship" => form_of(a, id, ship_fields(s), "Mark as shipped", false, []),
+        "refund" => form_of(a, id, refund_fields(s), "Refund", true, []),
+        "credit" => form_of(a, id, [], "Keep as credit", false, [tag("p", "${money(s.refund_due, c)} stays on the company's account.")]),
+        "markpaid" => form_of(a, id, [Field { name: "amount", label: "Amount received", kind: "money", currency: c.clone(), value: major(s.owed, c) }], "Record payment", false, []),
+        "hold" => form_of(a, id, [Field { name: "note", label: "Note for staff" }], "Hold: stock is short", false, []),
+        "release" => form_of(a, id, [], "Release hold", false, [tag("p", if (s.hold ?? "") == "stock_short" { "Shipping can go on." } else { "The money received, ${money(s.captured, c)}, is kept and the order goes on." })]),
+        _ => form_of(a, id, [Field { name: "refund", label: "Money already taken", kind: "select", options: [("", if s.captured != 0i64 { "Choose" } else { "None was taken" }), ("full", "Refund it in full"), ("none", "Keep it")] }], "Cancel the order", true, [tag("p", "Stock goes back. This cannot be undone.")]),
+    }
+    dialog(title, [body])
+}
+
+/// The dialog that is open over the order, if any.
+pub fn order_dialog(a: App, s: StaffOrder) -> cart.html.Html {
+    if a.dialog.is_empty() { return none() }
+    let parts = a.dialog.split(":")
+    let kind: str = parts[0u64].clone()
+    if parts.len() == 1u64 { return if offers(s).contains(kind.clone()) { action_dialog(a, s, kind) } else { none() } }
+    match kind {
+        "answer" | "waive" => {
+            let line: str = if parts.len() > 2u64 { parts[2u64].clone() } else { "" }
+            let .Some(i) = need_of(s, parts[1u64].clone(), line) else { return none() }
+            if kind == "waive" {
+                return dialog("Go on without this", [form(a, a.dialog, [], "Waive the question", false, [tag("p", s.order.needs[i].message.clone())])])
+            }
+            if s.order.needs[i].input is .Some(step) {
+                let help: Vec<cart.html.Html> = if step.help.is_empty() { [] } else { [el("p", [cls("hint")], [t(step.help)])] }
+                let body: cart.html.Html = if step.kind == .File { tag("p", "This question asks for a file. Staff cannot upload one here: ask the shopper to send it, or waive the question.") } else { form(a, a.dialog, answer_fields(step), "Save answer", false, help) }
+                return dialog("Answer: ${step.label}", [body])
+            }
+            none()
+        },
+        "intake" => {
+            for i in 0u64..s.order.intakes.len() {
+                if s.order.intakes[i].line_id != parts[1u64] { continue }
+                let next = next_intake(code(s.order.intakes[i].status))
+                let states: Vec<(str, str)> = []
+                for v in ["received", "in_work", "ready", "returned"] { states.push((v.clone(), words(v))) }
+                return dialog("Goods sent in", [form(a, a.dialog, [
+                    Field { name: "status", label: "New state", kind: "select", value: next, options: states },
+                    Field { name: "note", label: "Note for staff" },
+                    Field { name: "carrier", label: "Carrier" },
+                    Field { name: "tracking_number", label: "Tracking number" },
+                    Field { name: "tracking_url", label: "Tracking link", kind: "url" },
+                    Field { name: "label_url", label: "Label for the shopper to send with", kind: "url" },
+                ], "Save", false, [])])
+            }
+            none()
+        },
+        "return" => {
+            let verb: str = parts[1u64].clone()
+            for i in 0u64..s.order.returns.len() {
+                if s.order.returns[i].id != parts[2u64] || !return_verbs(code(s.order.returns[i].status)).contains(verb.clone()) { continue }
+                let fields: Vec<Field> = []
+                if verb == "receive" {
+                    for j in 0u64..s.order.returns[i].lines.len() {
+                        let line: str = s.order.returns[i].lines[j].line_id.clone()
+                        fields.push(Field { name: line.clone(), label: "Put back in stock: ${line_name(s, line)}", kind: "checkbox", value: "true" })
+                    }
+                }
+                fields.push(Field { name: "note", label: "Note" })
+                return dialog("${words(verb)} the return", [form(a, a.dialog, fields, words(verb), false, [])])
+            }
+            none()
+        },
+        _ => none(),
+    }
+}
+
+/// The units typed into each unsent line, as the API takes them.
+fn units(s: StaffOrder, m: web.Message) -> Vec<str> {
+    let out: Vec<str> = []
+    let rows = unsent(s)
+    for n in 0u64..rows.len() {
+        let v = field(m, "lines[$n].quantity")
+        let count: i64 = try { std.num.parse_i64(v)? } catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }
+        if count > 0i64 { out.push("{\"line_id\":${std.json.encode(s.order.lines[rows[n]].id)},\"quantity\":$count}") }
+    }
+    out
+}
+
+/// What a submit of the form `name` over this order sends: path under the order, body and what to
+/// say. `None` when it was refused here, at its field.
+pub fn sends(mut a: App, s: StaffOrder, name: str, m: web.Message) -> Option<(str, str, str)> {
+    let c: str = s.order.currency.clone()
+    let parts = name.split(":")
+    let body: Vec<str> = []
+    match parts[0u64].clone() {
+        "confirm" => {
+            let lines: Vec<str> = []
+            for i in 0u64..s.order.lines.len() {
+                let key: str = "lines[$i].unit_amount"
+                if field(m, key).is_empty() { continue }
+                let .Some(value) = amount(mut a, m, name, key, c) else { return .None }
+                let same: bool = match s.order.lines[i].unit { .Some(u) => u.amount == value, .None => false }
+                if !same { lines.push("{\"line\":${std.json.encode(s.order.lines[i].id)},\"unit_amount\":$value}") }
+            }
+            if !lines.is_empty() { body.push("\"lines\":[${std.text.join(lines, ",")}]") }
+            if !field(m, "shipping_amount").is_empty() {
+                let .Some(value) = amount(mut a, m, name, "shipping_amount", c) else { return .None }
+                body.push("\"shipping_amount\":$value")
+            }
+            .Some(("/confirm", object(body), "Order confirmed."))
+        },
+        "ship" => {
+            let lines = units(s, m)
+            if lines.is_empty() {
+                complain(mut a, name, "lines[0].quantity", "Put at least one unit in the parcel.")
+                return .None
+            }
+            body.push("\"lines\":[${std.text.join(lines, ",")}]")
+            for key in ["carrier", "tracking_number", "tracking_url"] { member(mut body, key, field(m, key)) }
+            .Some(("/ship", object(body), "Parcel recorded."))
+        },
+        "refund" => {
+            let lines = units(s, m)
+            let typed = !field(m, "amount").is_empty()
+            if typed {
+                let .Some(value) = amount(mut a, m, name, "amount", c) else { return .None }
+                body.push("\"amount\":$value")
+            }
+            if !typed && lines.is_empty() {
+                complain(mut a, name, "amount", "Give an amount or units to take off.")
+                return .None
+            }
+            if !lines.is_empty() { body.push("\"lines\":[${std.text.join(lines, ",")}]") }
+            for key in ["to", "for", "reference"] { member(mut body, key, field(m, key)) }
+            if field(m, "money").is_empty() { body.push("\"money\":false") }
+            .Some(("/refund", object(body), "Refund recorded."))
+        },
+        "credit" => .Some(("/needs/refund_due/waive", "", "Kept as company credit.")),
+        "markpaid" => {
+            let .Some(value) = amount(mut a, m, name, "amount", c) else { return .None }
+            .Some(("/mark_paid", "{\"amount\":$value}", "Payment recorded."))
+        },
+        "hold" => {
+            body.push("\"reason\":\"stock_short\"")
+            member(mut body, "note", field(m, "note"))
+            .Some(("/hold", object(body), "Order held."))
+        },
+        "release" => {
+            if (s.hold ?? "") != "stock_short" { body.push("\"captured\":${s.captured}") }
+            .Some(("/release_hold", object(body), "Hold released."))
+        },
+        "cancel" => {
+            member(mut body, "refund", field(m, "refund"))
+            .Some(("/cancel", object(body), "Order cancelled."))
+        },
+        "note" => {
+            let note = field(m, "note")
+            if note.is_empty() {
+                complain(mut a, name, "note", "Write the note first.")
+                return .None
+            }
+            .Some(("/note", "{\"note\":${std.json.encode(note)}}", "Note added."))
+        },
+        "waive" => .Some(("/needs/${seg(parts[1u64])}/waive", "{\"line\":${std.json.encode(parts[2u64])}}", "Question waived.")),
+        "answer" => {
+            let .Some(i) = need_of(s, parts[1u64].clone(), parts[2u64].clone()) else { return .None }
+            let .Some(step) = s.order.needs[i].input.clone() else { return .None }
+            .Some(("/needs/${seg(parts[1u64])}/answer", "{\"line\":${std.json.encode(parts[2u64])},\"answer\":${answer_value(step, m)}}", "Answer saved."))
+        },
+        "intake" => {
+            body.push("\"line\":${std.json.encode(parts[1u64])}")
+            for key in ["status", "note", "carrier", "tracking_number", "tracking_url", "label_url"] { member(mut body, key, field(m, key)) }
+            .Some(("/intake", object(body), "Saved."))
+        },
+        _ => .None,
+    }
+}
+
+/// A submit on the order page; false when the form is not one of it.
+pub fn order_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bool {
+    let .Some(s) = open_order(a) else { return false }
+    let parts = name.split(":")
+    if parts[0u64] == "return" {
+        let verb: str = parts[1u64].clone()
+        let body: Vec<str> = []
+        if verb == "receive" {
+            let restock: Vec<str> = []
+            for i in 0u64..s.order.returns.len() {
+                if s.order.returns[i].id != parts[2u64] { continue }
+                for j in 0u64..s.order.returns[i].lines.len() {
+                    if !field(m, s.order.returns[i].lines[j].line_id).is_empty() { restock.push(std.json.encode(s.order.returns[i].lines[j].line_id)) }
+                }
+            }
+            body.push("\"restock\":[${std.text.join(restock, ",")}]")
+        }
+        member(mut body, "note", field(m, "note"))
+        write(mut a, mut turn, name, "POST", "/v1/admin/returns/${seg(parts[2u64])}/$verb", object(body), "Return updated.")
+        return true
+    }
+    if sends(mut a, s, name, m) is .Some(out) {
+        let (under, body, said) = out
+        write(mut a, mut turn, name, "POST", "${order_path(s.order.id)}$under", body, said)
+    }
+    true
+}

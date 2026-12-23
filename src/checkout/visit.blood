@@ -87,7 +87,9 @@ pub fn visit(secret: str, storefront: str, header: str) -> Option<Visit> needs {
     let same = sql"select encode(hmac(${id}, ${secret}, 'sha256'), 'hex') = $mac".scalar<bool>()?
     if !same { return .None }
     sql"select h.id, h.store_id, h.storefront_id, coalesce(h.cart_id, '') as cart_id, coalesce(h.order_id, '') as order_id,
-            coalesce(h.customer_session_id, '') as session_id, coalesce(h.return_url, (select sf.urls[1] from storefront sf where sf.store_id = h.store_id and sf.id = h.storefront_id), '/') as return_url,
+            coalesce(h.customer_session_id, '') as session_id, coalesce(h.return_url, (select case when coalesce(c.page_base, '') = '' then sf.urls[1] else rtrim(sf.urls[1], '/') || c.page_base || '/' end
+                from storefront sf left join cart c on c.store_id = sf.store_id and c.id = h.cart_id
+                where sf.store_id = h.store_id and sf.id = h.storefront_id), '/') as return_url,
             coalesce((select k.id from api_key k join storefront f on f.store_id = k.store_id and f.id = h.storefront_id
                 where k.store_id = h.store_id and k.kind = 'publishable' and k.revoked_at is null
                     and (k.storefront_id = h.storefront_id or (k.storefront_id is null and f.code = 'main'))

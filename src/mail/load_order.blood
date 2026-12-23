@@ -78,7 +78,8 @@ fn page_of(store: str, order: str, secret: str) -> str needs { sql.Db } fails { 
     let token: str = sql"select case when customer_id is null and $secret <> ''
             then '#token=ot_' || encode(hmac(id, $secret, 'sha256'), 'hex') else '' end
         from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
-    "/orders/$order$token"
+    let base: str = sql"select page_base from orders where store_id = $store and id = $order".scalar_opt<str>()? ?? ""
+    "$base/orders/$order$token"
 }
 
 @derive(sql.Row)
@@ -138,8 +139,10 @@ pub fn placed_facts(store: str, order: str, address: str, secret: str) -> Loaded
         from orders o where o.store_id = $store and o.id = $order and o.status <> 'cancelled'".query_opt<Placed>()?
     let .Some(o) = found else { return Loaded.Stale }
     let inclusive: bool = o.tax_included
+    // Before discount, so the lines add up to the subtotal. A line with no price shows no amount.
     let sold = sql"select title, variant_title, image_url as picture, quantity::bigint as quantity,
-            case when $inclusive then total else total - tax_amount end as total, unit_amount is not null as priced,
+            case when unit_amount is not null then unit_amount * quantity + line_charge_amount
+                when $inclusive then total else total - tax_amount end::bigint as total, unit_amount is not null as priced,
             jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order order by position, id".query_as<SoldRow>()?
@@ -231,13 +234,15 @@ priv struct ApprovalRow {
     decided_by: str,
     order_id: str,
     number: str,
+    page_base: str,
 }
 
 priv fn approval_row(store: str, id: str) -> Option<ApprovalRow> needs { sql.Db } fails { sql.Error } {
     sql"select a.cart_id, co.name as company, a.note, a.message, a.total, a.currency,
             coalesce(nullif(btrim(concat_ws(' ', r.first_name, r.last_name)), ''), r.email::text, '') as asked_by,
             coalesce(nullif(btrim(concat_ws(' ', d.first_name, d.last_name)), ''), d.email::text, '') as decided_by,
-            coalesce(a.order_id, '') as order_id, coalesce(o.number::text, '') as number
+            coalesce(a.order_id, '') as order_id, coalesce(o.number::text, '') as number,
+            coalesce((select c.page_base from cart c where c.store_id = a.store_id and c.id = a.cart_id), '') as page_base
         from cart_approval a
         join company co on co.store_id = a.store_id and co.id = a.company_id
         join customer r on r.store_id = a.store_id and r.id = a.requested_by
@@ -250,6 +255,7 @@ priv fn approval_row(store: str, id: str) -> Option<ApprovalRow> needs { sql.Db 
 pub fn asked_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
     let cart: str = r.cart_id.clone()
+    let base: str = r.page_base.clone()
     // A cart line holds the IDs of its choices, not the words for them: the basket the mail links
     // to shows them, so the mail names the goods.
     let rows = sql"select coalesce(p.title, l.custom->>'title', '') as title, v.title as variant_title, null::text as picture,
@@ -259,7 +265,7 @@ pub fn asked_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db }
         left join product p on p.store_id = v.store_id and p.id = v.product_id
         where l.store_id = $store and l.cart_id = $cart order by l.position, l.id".query_as<ItemRow>()?
     Loaded.Ready(Facts.ApprovalAsked {
-        by: r.asked_by.clone(), company: r.company.clone(), note: r.note.clone(), page: "/cart?cart=$cart",
+        by: r.asked_by.clone(), company: r.company.clone(), note: r.note.clone(), page: "$base/cart?cart=$cart",
         items: items(rows), total: r.total, currency: r.currency.clone(),
     }, address.clone())
 }
@@ -267,7 +273,8 @@ pub fn asked_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db }
 pub fn declined_facts(store: str, id: str, address: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let .Some(r) = approval_row(store, id)? else { return Loaded.Stale }
     let cart: str = r.cart_id.clone()
-    Loaded.Ready(Facts.ApprovalDeclined { company: r.company.clone(), message: r.message.clone(), page: "/cart?cart=$cart" }, address.clone())
+    let base: str = r.page_base.clone()
+    Loaded.Ready(Facts.ApprovalDeclined { company: r.company.clone(), message: r.message.clone(), page: "$base/cart?cart=$cart" }, address.clone())
 }
 
 pub fn approved_facts(store: str, id: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {

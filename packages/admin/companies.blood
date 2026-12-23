@@ -1,0 +1,284 @@
+/// Companies: applications to decide on, members and their limits, credit terms.
+namespace admin
+
+const COMPANY_VIEWS: str = "applied:Applications|approved:Approved|suspended:Suspended|rejected:Rejected|all:All companies"
+
+fn roles() -> Vec<(str, str)> { [("buyer", "Buyer"), ("admin", "Admin (approves and invites)"), ("viewer", "Viewer")] }
+
+fn detail_fields(name: str, vat: str, reg: str, site: str) -> Vec<Field> {
+    [
+        Field { name: "name", label: "Name", value: name.clone(), required: true },
+        Field { name: "vat_number", label: "VAT number", value: vat.clone() },
+        Field { name: "registration_number", label: "Registration number", value: reg.clone() },
+        Field { name: "website", label: "Website", value: site.clone() },
+    ]
+}
+
+fn company_path(id: str) -> str { "/v1/admin/companies/${seg(id)}" }
+
+pub fn companies_screen(mut a: App, mut turn: Turn, rest: Vec<str>, q: Vec<(str, str)>) -> Screen {
+    if !rest.is_empty() { return company_screen(mut a, mut turn, rest[0u64].clone()) }
+    let asked = param(q, "view")
+    let view: str = if asked.is_empty() { "all" } else { asked }
+    let path = with_query("/v1/admin/companies", [("status", if view == "all" { "" } else { view.clone() }), ("limit", "50"), ("cursor", param(q, "cursor"))])
+    let body: str = match read(mut a, mut turn, path) {
+        .Refused(p) => return failed(p),
+        .Ok(b) => b.clone(),
+        .Wait => return loading("Companies"),
+    }
+    let page: Companies = try { std.json.decode(body)? } catch { std.json.Bad { .. } => return unreadable() }
+    let rows: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..page.data.len() {
+        let needs: Vec<str> = []
+        for j in 0u64..page.data[i].needs.len() { needs.push(page.data[i].needs[j].message.clone()) }
+        rows.push([
+            link("/companies/${seg(page.data[i].id)}", [], [t(page.data[i].name)]),
+            state(page.data[i].status), t("${page.data[i].members.len()}"), t(shown(page.data[i].credit_limit)), t(shown(page.data[i].owed)),
+            t(if page.data[i].status == "applied" { "Approve or reject" } else { std.text.join(needs, " ") }),
+        ])
+    }
+    let kids: Vec<cart.html.Html> = [
+        heading("Companies"),
+        view_tabs("/companies", COMPANY_VIEWS, view, "Company views"),
+        el("div", [cls("actions")], [action("New company", "new", "")]),
+        table("Companies", [Column { head: "Company" }, Column { head: "Status" }, Column { head: "Members", num: true }, Column { head: "Credit limit", num: true }, Column { head: "Owes", num: true }, Column { head: "To do" }], rows, if view == "applied" { "No application waits." } else { "No company here." }),
+        pager("/companies", q, page.page.next_cursor.clone()),
+    ]
+    if a.dialog == "new" { kids.push(dialog("New company", [form(a, "company-new", detail_fields("", "", "", ""), "Create", false, [])])) }
+    Screen { title: "Companies", body: kids }
+}
+
+fn company_of(b: str) -> Option<Company> {
+    try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// What staff may decide about a company in this state.
+pub fn decisions(status: str) -> Vec<str> {
+    match status {
+        "applied" => ["approve", "reject"],
+        "rejected" | "suspended" => ["approve"],
+        "approved" => ["suspend"],
+        _ => [],
+    }
+}
+
+fn currency_of(c: Company) -> str {
+    match c.currency { .Some(x) => x.clone(), .None => match c.credit_limit { .Some(m) => m.currency.clone(), .None => "" } }
+}
+
+fn limit_field(currency: str, value: Option<cart.types.Money>) -> Vec<Field> {
+    if currency.is_empty() { return [] }
+    let shown_: str = match value { .Some(m) => major(m.amount, currency), .None => "" }
+    [Field { name: "order_limit", label: "Largest order without approval", kind: "money", currency: currency.clone(), value: shown_, hint: "Empty: no limit." }]
+}
+
+fn company_screen(mut a: App, mut turn: Turn, id: str) -> Screen {
+    let body: str = match read(mut a, mut turn, company_path(id)) {
+        .Refused(p) => return failed(p),
+        .Ok(b) => b.clone(),
+        .Wait => return loading("Company"),
+    }
+    let .Some(c) = company_of(body) else { return unreadable() }
+    let kids: Vec<cart.html.Html> = [el("p", [cls("crumbs")], [link("/companies", [], [t("Companies")])]), heading(c.name), el("p", [], [state(c.status)])]
+    for i in 0u64..c.needs.len() { kids.push(el("p", [cls("hint")], [t(c.needs[i].message)])) }
+    if !c.same_tax_id.is_empty() {
+        let same: Vec<cart.html.Html> = [t("The same tax number is on: ")]
+        for i in 0u64..c.same_tax_id.len() {
+            same.push(link("/companies/${seg(c.same_tax_id[i].id)}", [], [t(c.same_tax_id[i].name)]))
+            same.push(t(" (${std.text.lower(words(c.same_tax_id[i].status))}) "))
+        }
+        kids.push(el("p", [cls("problem")], same))
+    }
+    let buttons: Vec<cart.html.Html> = []
+    for verb in decisions(c.status) { buttons.push(action(words(verb), verb, if verb == "approve" { "primary" } else { "danger" })) }
+    buttons.push(action("Edit details", "edit", ""))
+    buttons.push(action("Credit terms", "terms", ""))
+    kids.push(el("div", [cls("actions"), a_("role", "group"), a_("aria-label", "Company actions")], buttons))
+    let limit = shown(c.credit_limit)
+    let credit: Vec<cart.html.Html> = [fact("Limit", if limit.is_empty() { "None" } else { limit })]
+    let owed = shown(c.owed)
+    if !owed.is_empty() { credit.push(fact("Owes now", owed)) }
+    if c.terms_days is .Some(n) { credit.push(fact("Days to pay", "$n")) }
+    if c.currency is .Some(x) { credit.push(fact("Currency", x)) }
+    credit.push(fact("Tax", if c.tax_exempt { "Buys without tax" } else { "Pays tax" }))
+    if c.note is .Some(x) { credit.push(fact("Note", x)) }
+    let info: Vec<cart.html.Html> = []
+    if c.vat_number is .Some(x) { info.push(fact("VAT number", x)) }
+    if c.registration_number is .Some(x) { info.push(fact("Registration", x)) }
+    if c.website is .Some(x) { info.push(fact("Website", x)) }
+    info.push(fact("Applied", when(c.created_at)))
+    if !c.addresses.is_empty() {
+        let list: Vec<cart.html.Html> = []
+        for i in 0u64..c.addresses.len() {
+            let parts: Vec<str> = []
+            if c.addresses[i].label is .Some(x) { parts.push(x.clone()) }
+            parts.push(c.addresses[i].address.line1.clone())
+            parts.push(c.addresses[i].address.city.clone())
+            if c.addresses[i].address.postcode is .Some(x) { parts.push(x.clone()) }
+            parts.push(country(c.addresses[i].address.country))
+            let marks: str = "${std.text.join(parts, ", ")}${if c.addresses[i].is_default_shipping { " (delivery)" } else { "" }}${if c.addresses[i].is_default_billing { " (billing)" } else { "" }}"
+            list.push(tag("div", marks))
+        }
+        info.push(el("div", [], [tag("dt", "Addresses"), el("dd", [], list)]))
+    }
+    kids.push(el("div", [cls("two")], [section("credit", "Credit", [el("dl", [], credit)]), section("details", "Details", [el("dl", [], info)])]))
+    let members: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..c.members.len() {
+        let names: Vec<str> = []
+        if c.members[i].first_name is .Some(x) { names.push(x.clone()) }
+        if c.members[i].last_name is .Some(x) { names.push(x.clone()) }
+        let l = shown(c.members[i].order_limit)
+        members.push([
+            cart.html.join([t(std.text.join(names, " ")), tag("small", c.members[i].email.clone())]),
+            t(words(c.members[i].role)), t(if l.is_empty() { "None" } else { l }),
+            el("span", [cls("row")], [action("Change", "member:${c.members[i].customer_id}", ""), action("Remove", "remove:${c.members[i].customer_id}", "")]),
+        ])
+    }
+    kids.push(section("members", "Members", [table("Members", [Column { head: "Person" }, Column { head: "Role" }, Column { head: "Order limit", num: true }, Column { head: "Action" }], members, "Nobody has joined yet.")]))
+    let invites: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..c.invites.len() {
+        let l = shown(c.invites[i].order_limit)
+        invites.push([t(c.invites[i].email), t(words(c.invites[i].role)), t(if l.is_empty() { "None" } else { l }), t(when(c.invites[i].expires_at)), action("Withdraw", "withdraw:${c.invites[i].id}", "")])
+    }
+    kids.push(section("invites", "Invitations", [
+        table("Invitations", [Column { head: "Email" }, Column { head: "Role" }, Column { head: "Order limit", num: true }, Column { head: "Ends" }, Column { head: "Action" }], invites, "No invitation is open."),
+        el("div", [cls("actions")], [action("Invite somebody", "invite", "")]),
+    ]))
+    kids.push(company_dialog(a, c))
+    Screen { title: c.name.clone(), body: kids }
+}
+
+fn company_dialog(a: App, c: Company) -> cart.html.Html {
+    if a.dialog.is_empty() { return none() }
+    let parts = a.dialog.split(":")
+    let currency = currency_of(c)
+    let id: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
+    let kind: str = parts[0u64].clone()
+    match kind {
+        "approve" | "reject" | "suspend" => {
+            if !decisions(c.status).contains(kind.clone()) { return none() }
+            dialog("${words(kind)} ${c.name}", [form(a, kind, [], words(kind), kind != "approve", [])])
+        },
+        "edit" => dialog("Edit details", [form(a, "edit", detail_fields(c.name, (c.vat_number ?? "").clone(), (c.registration_number ?? "").clone(), (c.website ?? "").clone()), "Save", false, [])]),
+        "terms" => {
+            let value: str = match c.credit_limit { .Some(m) => major(m.amount, m.currency), .None => "" }
+            let days: str = match c.terms_days { .Some(n) => "$n", .None => "" }
+            dialog("Credit terms", [form(a, "terms", [
+                Field { name: "currency", label: "Currency", value: currency.clone(), hint: "Three letters, like GBP." },
+                Field { name: "credit_limit", label: "Credit limit", kind: "money", currency: currency.clone(), value: value },
+                Field { name: "terms_days", label: "Days to pay", kind: "number", value: days },
+                Field { name: "tax_exempt", label: "Buys without tax", kind: "checkbox", value: if c.tax_exempt { "true" } else { "" } },
+                Field { name: "note", label: "Note for staff", kind: "textarea", value: (c.note ?? "").clone() },
+            ], "Save terms", false, [el("p", [cls("hint")], [t("These replace the terms as a whole: an empty field removes that term.")])])])
+        },
+        "member" => {
+            for i in 0u64..c.members.len() {
+                if c.members[i].customer_id != id { continue }
+                let fields: Vec<Field> = [Field { name: "role", label: "Role", kind: "select", options: roles(), value: c.members[i].role.clone() }]
+                for f in limit_field(currency, c.members[i].order_limit.clone()) { fields.push(Field { name: f.name.clone(), label: f.label.clone(), kind: f.kind.clone(), currency: f.currency.clone(), value: f.value.clone(), hint: f.hint.clone() }) }
+                return dialog("Change ${c.members[i].email}", [form(a, a.dialog, fields, "Save", false, [])])
+            }
+            none()
+        },
+        "remove" => {
+            for i in 0u64..c.members.len() {
+                if c.members[i].customer_id == id { return dialog("Remove ${c.members[i].email}", [form(a, a.dialog, [], "Remove member", true, [])]) }
+            }
+            none()
+        },
+        "withdraw" => {
+            for i in 0u64..c.invites.len() {
+                if c.invites[i].id == id { return dialog("Withdraw the invitation of ${c.invites[i].email}", [form(a, a.dialog, [], "Withdraw", true, [])]) }
+            }
+            none()
+        },
+        "invite" => {
+            let fields: Vec<Field> = [Field { name: "email", label: "Email", kind: "email", required: true }, Field { name: "role", label: "Role", kind: "select", options: roles() }]
+            for f in limit_field(currency, .None) { fields.push(Field { name: f.name.clone(), label: f.label.clone(), kind: f.kind.clone(), currency: f.currency.clone(), value: f.value.clone(), hint: f.hint.clone() }) }
+            dialog("Invite to the company", [form(a, "invite", fields, "Send invitation", false, [])])
+        },
+        _ => none(),
+    }
+}
+
+fn details_body(m: web.Message, keep_empty: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in ["name", "vat_number", "registration_number", "website"] {
+        let v = field(m, key)
+        if keep_empty { out.push("\"$key\":${std.json.encode(v)}") } else { member(mut out, key, v) }
+    }
+    out
+}
+
+/// A currency code in capitals.
+pub fn currency_code(text: str) -> bool {
+    if text.len() != 3u64 { return false }
+    for i in 0u64..3u64 {
+        let b = text.byte(i)
+        if b < 65u8 || b > 90u8 { return false }
+    }
+    true
+}
+
+/// What the credit terms form sends; the terms are replaced as a whole.
+pub fn terms_body(mut a: App, m: web.Message) -> Option<str> {
+    let code_: str = std.text.upper(field(m, "currency"))
+    let body: Vec<str> = []
+    if !field(m, "credit_limit").is_empty() {
+        if !currency_code(code_) {
+            complain(mut a, "terms", "currency", "Name the currency of the limit, like GBP.")
+            return .None
+        }
+        let .Some(v) = amount(mut a, m, "terms", "credit_limit", code_) else { return .None }
+        body.push("\"credit_limit\":$v")
+    }
+    member(mut body, "currency", code_)
+    let days = field(m, "terms_days")
+    if !days.is_empty() {
+        let n: i64 = try { std.num.parse_i64(days)? } catch { std.Malformed { .. } => 0i64 - 1i64, std.Overflow { .. } => 0i64 - 1i64 }
+        body.push("\"terms_days\":$n")
+    }
+    body.push("\"tax_exempt\":${!field(m, "tax_exempt").is_empty()}")
+    member(mut body, "note", field(m, "note"))
+    .Some(object(body))
+}
+
+/// Order limit and role, as the member and invite forms send them.
+fn member_body(mut a: App, c: Company, name: str, m: web.Message, email: bool) -> Option<str> {
+    let body: Vec<str> = []
+    if email { member(mut body, "email", field(m, "email")) }
+    member(mut body, "role", field(m, "role"))
+    if !field(m, "order_limit").is_empty() {
+        let .Some(v) = amount(mut a, m, name, "order_limit", currency_of(c)) else { return .None }
+        body.push("\"order_limit\":$v")
+    }
+    .Some(object(body))
+}
+
+pub fn company_submit(mut a: App, mut turn: Turn, name: str, m: web.Message) -> bool {
+    let parts = parts_of(a.route)
+    if parts.is_empty() || parts[0u64] != "companies" { return false }
+    if name == "company-new" {
+        write(mut a, mut turn, name, "POST", "/v1/admin/companies", object(details_body(m, false)), "")
+        return true
+    }
+    if parts.len() < 2u64 { return false }
+    let .Some(r) = a.reply(company_path(parts[1u64])) else { return false }
+    let .Some(c) = company_of(r.body) else { return false }
+    let base = company_path(c.id)
+    let at = name.split(":")
+    let id: str = if at.len() > 1u64 { at[1u64].clone() } else { "" }
+    match at[0u64].clone() {
+        "approve" => write(mut a, mut turn, name, "POST", "$base/approve", "", "Company approved."),
+        "reject" => write(mut a, mut turn, name, "POST", "$base/reject", "", "Application rejected."),
+        "suspend" => write(mut a, mut turn, name, "POST", "$base/suspend", "", "Company suspended."),
+        "edit" => write(mut a, mut turn, name, "PATCH", base, object(details_body(m, true)), "Saved."),
+        "terms" => if terms_body(mut a, m) is .Some(body) { write(mut a, mut turn, name, "PUT", "$base/terms", body, "Terms saved.") },
+        "member" => if member_body(mut a, c, name, m, false) is .Some(body) { write(mut a, mut turn, name, "PUT", "$base/members/${seg(id)}", body, "Member changed.") },
+        "remove" => write(mut a, mut turn, name, "DELETE", "$base/members/${seg(id)}", "", "Member removed."),
+        "withdraw" => write(mut a, mut turn, name, "DELETE", "$base/invites/${seg(id)}", "", "Invitation withdrawn."),
+        "invite" => if member_body(mut a, c, name, m, true) is .Some(body) { write(mut a, mut turn, name, "POST", "$base/invites", body, "Invitation sent.") },
+        _ => return false,
+    }
+    true
+}

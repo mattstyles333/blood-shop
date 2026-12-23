@@ -150,6 +150,20 @@ priv fn sources(store: str, forms: str) -> sql.Query {
     from storefront f join store st on st.id = f.store_id
     where f.store_id = $store and coalesce(f.settings->'contact'->>'hours', st.settings->'contact'->>'hours') <> ''
     union all
+    -- The policy links shown: the storefront's own, else the store's. The paths are those of
+    -- [[store.policy_title_paths]].
+    select 'storefront', f.id, f.code, '',
+        'policies.' || p.code || case when p.n > 1 then '~' || p.n else '' end || '.title', p.title
+    from storefront f join store st on st.id = f.store_id
+        cross join lateral (
+            select e ->> 'code' as code, e ->> 'title' as title, row_number() over (partition by e ->> 'code' order by o) as n
+            from jsonb_array_elements(case when coalesce(f.settings->'policies', '[]') <> '[]' then f.settings->'policies'
+                else coalesce(st.settings->'policies', '[]') end) with ordinality t (e, o)
+        ) p
+    where f.store_id = $store
+    union all
+    select 'market', m.id, m.code, '', 'name', m.name from market m where m.store_id = $store
+    union all
     select 'note', f.id || '/' || (n.value->>'key'), n.value->>'key', f.code, s.path, s.source
     from storefront f cross join lateral jsonb_array_elements(coalesce(f.settings->'notes', '[]')) n
         cross join lateral (values ('title', n.value->>'title'), ('text', n.value->>'text')) s (path, source)

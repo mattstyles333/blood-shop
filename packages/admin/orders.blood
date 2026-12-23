@@ -1,0 +1,223 @@
+/// The order list: what needs somebody first, then the filters of the API.
+namespace admin
+
+/// The list says nothing about open questions or money owed back, so this many orders are opened.
+const SCAN: u64 = 60u64
+
+pub struct Found {
+    pub row: OrderRow,
+    pub why: Vec<str>,
+    pub rank: i64,
+}
+
+fn open_needs(o: StaffOrder) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..o.order.needs.len() {
+        if o.order.needs[i].status == .Open && o.order.needs[i].code != "refund_due" { out.push(o.order.needs[i].message.clone()) }
+    }
+    out
+}
+
+pub fn to_ship(r: OrderRow) -> bool {
+    r.status == "confirmed" && r.hold.is_none() && (r.fulfilment_status == "unfulfilled" || r.fulfilment_status == "part_shipped" || r.fulfilment_status == "in_progress")
+}
+
+/// Why an order is listed in `view`, the most urgent first; nothing when it is not.
+pub fn reasons(view: str, r: OrderRow, needs: Vec<str>, refund_due: i64) -> Option<(Vec<str>, i64)> {
+    let marks: Vec<(bool, str, i64, str)> = [
+        (r.hold.is_some(), "Held: ${std.text.lower(words(r.hold ?? ""))}", 0i64, "held"),
+        (r.status == "awaiting_confirmation", "Price and confirm", 1i64, "confirm"),
+        (!needs.is_empty(), std.text.join(needs.clone(), " "), 2i64, "needs"),
+        (refund_due > 0i64, "Refund ${money(refund_due, r.currency)}", 3i64, "refund"),
+        (to_ship(r) && needs.is_empty(), "Ready to ship", 4i64, "ship"),
+    ]
+    let why: Vec<str> = []
+    let rank: i64 = 0i64
+    for i in 0u64..marks.len() {
+        let (on, text, at, name) = marks[i].clone()
+        if on && (view == "attention" || view == name) {
+            if why.is_empty() { rank = at }
+            why.push(text.clone())
+        }
+    }
+    if why.is_empty() { .None } else { .Some((why, rank)) }
+}
+
+fn columns(todo: bool) -> Vec<Column> {
+    let c: Vec<Column> = [Column { head: "Order" }]
+    if todo { c.push(Column { head: "To do" }) }
+    for head in ["Placed", "Customer", "Status", "Payment", "Goods"] { c.push(Column { head: head.clone() }) }
+    c.push(Column { head: "Total", num: true })
+    c
+}
+
+fn cells(row: OrderRow, why: Option<str>) -> Vec<cart.html.Html> {
+    let number: str = match row.number { .Some(n) => "#$n", .None => "Not numbered" }
+    let out: Vec<cart.html.Html> = [link("/orders/${seg(row.id)}", [], [t(number)])]
+    if why is .Some(w) { out.push(t(w)) }
+    out.push(t(when(row.created_at)))
+    out.push(t(row.email.clone()))
+    out.push(cart.html.join([state(row.status), t(" "), state(row.hold ?? "")]))
+    out.push(state(row.payment_status))
+    out.push(state(row.fulfilment_status))
+    out.push(t(money(row.total, row.currency)))
+    out
+}
+
+const VIEWS: str = "attention:Needs attention|held:Payment held|confirm:Awaiting confirmation|needs:Needs open|refund:Refund due|ship:Ready to ship|all:All orders"
+
+fn view_name(view: str) -> str {
+    for v in VIEWS.split("|") {
+        let pair = v.split(":")
+        if pair[0u64] == view { return pair[1u64].clone() }
+    }
+    "Orders"
+}
+
+fn tabs(view: str) -> cart.html.Html {
+    let items: Vec<cart.html.Html> = []
+    for v in VIEWS.split("|") {
+        let pair = v.split(":")
+        let at: Vec<cart.html.Attr> = []
+        if pair[0u64] == view { at.push(a_("aria-current", "page")) }
+        items.push(link("/orders?view=${pair[0u64]}", at, [t(pair[1u64])]))
+    }
+    el("nav", [cls("tabs"), a_("aria-label", "Order views")], items)
+}
+
+fn pick(q: Vec<(str, str)>, name: str, label: str, values: Vec<str>) -> cart.html.Html {
+    let options: Vec<(str, str)> = [("", "Any")]
+    for v in values { options.push((v.clone(), words(v))) }
+    control("q-$name", Field { name: name.clone(), label: label.clone(), kind: "select", value: param(q, name), options: options }, "")
+}
+
+fn filters(q: Vec<(str, str)>) -> cart.html.Html {
+    el("form", [cls("filters"), a_("role", "search"), a_("data-form", "filters")], [
+        control("q-email", Field { name: "email", label: "Customer email", kind: "email", value: param(q, "email") }, ""),
+        pick(q, "status", "Status", ["pending_payment", "awaiting_confirmation", "confirmed", "completed", "cancelled"]),
+        pick(q, "payment_status", "Payment", ["unpaid", "paid", "on_account", "part_refunded", "refunded"]),
+        pick(q, "fulfilment_status", "Goods", ["unfulfilled", "in_progress", "part_shipped", "shipped", "delivered", "returned"]),
+        pick(q, "hold", "Hold", ["any", "stock_short", "amount_mismatch", "late_payment"]),
+        el("button", [a_("type", "submit")], [t("Search")]),
+    ])
+}
+
+/// First page and next page of a list kept in the address.
+pub fn pager(path: str, q: Vec<(str, str)>, next: Option<str>) -> cart.html.Html {
+    let to: Vec<cart.html.Html> = []
+    let kept: Vec<(str, str)> = []
+    for i in 0u64..q.len() {
+        let (n, v) = q[i].clone()
+        if n != "cursor" { kept.push((n.clone(), v.clone())) }
+    }
+    if !param(q, "cursor").is_empty() { to.push(link(with_query(path, kept), [], [t("First page")])) }
+    if next is .Some(c) {
+        let with: Vec<(str, str)> = []
+        for i in 0u64..kept.len() { with.push(kept[i].clone()) }
+        with.push(("cursor", c.clone()))
+        to.push(link(with_query(path, with), [], [t("Next page")]))
+    }
+    el("p", [cls("pager")], to)
+}
+
+fn listed(body: str) -> Orders {
+    try { std.json.decode(body)? } catch { std.json.Bad { .. } => Orders { page: PageInfo {} } }
+}
+
+pub fn orders_screen(mut a: App, mut turn: Turn, q: Vec<(str, str)>) -> Screen {
+    let view0 = param(q, "view")
+    let view: str = if view0.is_empty() { "attention" } else { view0 }
+    let head: Vec<cart.html.Html> = [heading("Orders"), tabs(view)]
+    if view == "all" { return all_orders(mut a, mut turn, q, move head) }
+    let asks: Vec<str> = [
+        "/v1/admin/orders?hold=any&limit=100",
+        "/v1/admin/orders?status=awaiting_confirmation&limit=100",
+        "/v1/admin/orders?status=confirmed&limit=100",
+        "/v1/admin/orders?limit=60",
+    ]
+    let bodies: Vec<str> = []
+    let waits: bool = false
+    for i in 0u64..asks.len() {
+        match read(mut a, mut turn, asks[i]) {
+            .Refused(p) => return failed(p),
+            .Ok(b) => bodies.push(b.clone()),
+            .Wait => { waits = true },
+        }
+    }
+    if waits { return loading("Orders") }
+    let rows: Vec<OrderRow> = []
+    let ids: Set<str> = Set.new()
+    let more: bool = false
+    for i in 0u64..bodies.len() {
+        let page = listed(bodies[i])
+        if i < 3u64 && page.page.next_cursor.is_some() { more = true }
+        for r in 0u64..page.data.len() {
+            if ids.insert(page.data[r].id.clone()) { rows.push(row_of(page.data[r])) }
+        }
+    }
+    // Newest first, so the ones opened are the newest that could have a question.
+    rows.sort_by(|x, y| y.created_at.cmp(x.created_at))
+    let scan: bool = view == "attention" || view == "needs" || view == "refund"
+    let opened: Vec<StaffOrder> = []
+    let scanned: u64 = 0u64
+    for i in 0u64..rows.len() {
+        if !scan || scanned >= SCAN { break }
+        if rows[i].status == "pending_payment" { continue }
+        scanned += 1u64
+        match read(mut a, mut turn, "/v1/admin/orders/${seg(rows[i].id)}") {
+            .Refused(p) => return failed(p),
+            .Ok(b) => {
+                let one: Option<StaffOrder> = try { .Some(std.json.decode(b)?) } catch { std.json.Bad { .. } => .None }
+                if one is .Some(o) { opened.push(move o) }
+            },
+            .Wait => { waits = true },
+        }
+    }
+    if waits { return loading("Orders") }
+    let found: Vec<Found> = []
+    for i in 0u64..rows.len() {
+        let needs: Vec<str> = []
+        let due: i64 = 0i64
+        for j in 0u64..opened.len() {
+            if opened[j].order.id == rows[i].id {
+                needs = open_needs(opened[j])
+                due = opened[j].refund_due
+            }
+        }
+        if reasons(view, rows[i], needs, due) is .Some(hit) {
+            let (why, rank) = hit
+            found.push(Found { row: row_of(rows[i]), why: why, rank: rank })
+        }
+    }
+    found.sort_by(|x, y| if x.rank != y.rank { x.rank.cmp(y.rank) } else { x.row.created_at.cmp(y.row.created_at) })
+    let notes: Vec<str> = []
+    if scanned > 0u64 { notes.push("Open questions and refunds are read from the $scanned newest orders that could have one.") }
+    if more { notes.push("Only the 100 newest of each state are listed; use All orders for the rest.") }
+    if !notes.is_empty() { head.push(el("p", [cls("hint")], [t(std.text.join(notes, " "))])) }
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..found.len() { lines.push(cells(found[i].row, .Some(std.text.join(found[i].why.clone(), ". ")))) }
+    head.push(table(view_name(view), columns(true), lines, "Nothing waits for you here."))
+    Screen { title: "Orders", body: head }
+}
+
+fn row_of(r: OrderRow) -> OrderRow {
+    OrderRow { id: r.id.clone(), number: r.number.clone(), email: r.email.clone(), status: r.status.clone(), payment_status: r.payment_status.clone(), fulfilment_status: r.fulfilment_status.clone(), hold: r.hold.clone(), currency: r.currency.clone(), total: r.total, created_at: r.created_at.clone() }
+}
+
+fn all_orders(mut a: App, mut turn: Turn, q: Vec<(str, str)>, move head: Vec<cart.html.Html>) -> Screen {
+    let asked: Vec<(str, str)> = []
+    for name in ["email", "status", "payment_status", "fulfilment_status", "hold", "cursor"] { asked.push((name.clone(), param(q, name))) }
+    asked.push(("limit", "50"))
+    let body: str = match read(mut a, mut turn, with_query("/v1/admin/orders", asked)) {
+        .Refused(p) => return failed(p),
+        .Ok(b) => b.clone(),
+        .Wait => return loading("Orders"),
+    }
+    let page = listed(body)
+    head.push(filters(q))
+    let lines: Vec<Vec<cart.html.Html>> = []
+    for i in 0u64..page.data.len() { lines.push(cells(page.data[i], .None)) }
+    head.push(table("All orders", columns(false), lines, "No order matches."))
+    head.push(pager("/orders", q, page.page.next_cursor.clone()))
+    Screen { title: "Orders", body: head }
+}

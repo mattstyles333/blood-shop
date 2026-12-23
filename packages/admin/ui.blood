@@ -1,0 +1,186 @@
+/// The pieces every screen is made of: words, money, tables, facts, forms and refusals.
+namespace admin
+
+pub fn el(name: str, attrs: Vec<cart.html.Attr>, children: Vec<cart.html.Html>) -> cart.html.Html { cart.html.el(name, attrs, children) }
+pub fn t(s: str) -> cart.html.Html { cart.html.text(s) }
+pub fn a_(name: str, value: str) -> cart.html.Attr { cart.html.attr(name, value) }
+pub fn flag_(name: str) -> cart.html.Attr { cart.html.flag(name) }
+pub fn cls(name: str) -> cart.html.Attr { a_("class", name) }
+pub fn none() -> cart.html.Html { cart.html.none() }
+pub fn tag(name: str, text: str) -> cart.html.Html { el(name, [], [t(text)]) }
+
+/// A link inside the console: the press changes the route.
+pub fn link(to: str, attrs: Vec<cart.html.Attr>, children: Vec<cart.html.Html>) -> cart.html.Html {
+    let all: Vec<cart.html.Attr> = [a_("href", "#$to"), a_("data-go", to)]
+    for i in 0u64..attrs.len() { all.push(attrs[i].clone()) }
+    el("a", all, children)
+}
+
+/// `part_shipped` as "Part shipped".
+pub fn words(code: str) -> str {
+    if code.is_empty() { return "" }
+    let spaced: str = std.text.replace(code, "_", " ")
+    "${std.text.upper(spaced[0u64..1u64])}${spaced[1u64..spaced.len()]}"
+}
+
+/// The API's words without the marks it puts around names.
+pub fn plain(s: str) -> str { std.text.replace(s, "`", "") }
+
+/// How many places a currency's amounts have.
+pub fn places(currency: str) -> u64 {
+    match currency {
+        "BIF" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0u64,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3u64,
+        "CLF" | "UYW" => 4u64,
+        _ => 2u64,
+    }
+}
+
+priv fn pow10(n: u64) -> i64 {
+    let v: i64 = 1i64
+    for _ in 0u64..n { v *= 10i64 }
+    v
+}
+
+/// Minor units as a decimal number: `1234` GBP is `12.34`.
+pub fn major(amount: i64, currency: str) -> str {
+    let n = places(currency)
+    let sign: str = if amount < 0i64 { "-" } else { "" }
+    let abs: i64 = if amount < 0i64 { 0i64 - amount } else { amount }
+    let unit = pow10(n)
+    if n == 0u64 { return "$sign$abs" }
+    let part: str = "${abs % unit}"
+    while part.len() < n {
+        part = "0$part"
+    }
+    "$sign${abs / unit}.$part"
+}
+
+/// Minor units as a person reads them.
+pub fn money(amount: i64, currency: str) -> str {
+    let symbol: str = match currency { "GBP" => "£", "USD" => "US$", "EUR" => "€", _ => "$currency " }
+    let number = major(amount, currency)
+    let negative: bool = number.starts_with("-")
+    let digits: str = if negative { number[1u64..number.len()].clone() } else { number.clone() }
+    let halves = digits.split(".")
+    let whole: str = halves[0u64].clone()
+    let grouped: str = ""
+    for i in 0u64..whole.len() {
+        if i > 0u64 && (whole.len() - i) % 3u64 == 0u64 { grouped.push(",") }
+        grouped.push(whole[i..i + 1u64])
+    }
+    let rest: str = if halves.len() > 1u64 { ".${halves[1u64]}" } else { "" }
+    let sign: str = if negative { "-" } else { "" }
+    "$sign$symbol$grouped$rest"
+}
+
+pub fn maybe_money(amount: Option<i64>, currency: str) -> str {
+    match amount { .Some(n) => money(n, currency), .None => "" }
+}
+
+pub fn shown(value: Option<cart.types.Money>) -> str {
+    match value { .Some(m) => m.display.clone(), .None => "" }
+}
+
+/// `12.50` typed by a person as minor units.
+pub fn minor(text: str, currency: str) -> Option<i64> {
+    let n = places(currency)
+    let s: str = std.text.replace(text.trim(), ",", "")
+    if s.is_empty() { return .None }
+    let halves = s.split(".")
+    if halves.len() > 2u64 { return .None }
+    let whole: str = halves[0u64].clone()
+    let part: str = if halves.len() > 1u64 { halves[1u64].clone() } else { "" }
+    if whole.is_empty() || part.len() > n || !digits(whole) || (!part.is_empty() && !digits(part)) { return .None }
+    while part.len() < n {
+        part.push("0")
+    }
+    try {
+        .Some(std.num.parse_i64("$whole$part")?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn digits(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    !s.is_empty()
+}
+
+const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+/// An RFC 3339 time as `5 Jan 2026, 10:00`.
+pub fn when(text: str) -> str {
+    if text.len() < 16u64 || text[10u64..11u64] != "T" { return text.clone() }
+    let month: u64 = try { std.num.parse_u64(text[5u64..7u64].clone())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+    let day: u64 = try { std.num.parse_u64(text[8u64..10u64].clone())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+    if month < 1u64 || month > 12u64 { return text.clone() }
+    "$day ${MONTHS[(month - 1u64) * 3u64..month * 3u64]} ${text[0u64..4u64]}, ${text[11u64..16u64]}"
+}
+
+pub fn maybe_when(text: Option<str>) -> str { match text { .Some(s) => when(s), .None => "" } }
+
+/// A state as words; colour only repeats what the words say.
+pub fn state(code: str) -> cart.html.Html {
+    if code.is_empty() { return none() }
+    let tone: str = match code {
+        "stock_short" | "amount_mismatch" | "late_payment" | "failed" => "bad",
+        "awaiting_confirmation" | "pending_payment" | "unpaid" | "open" | "requested" | "applied" | "pending" => "warn",
+        "cancelled" => "muted",
+        "completed" | "paid" | "shipped" | "approved" | "active" | "accepted" | "answered" => "good",
+        _ => "",
+    }
+    el("span", [cls("state $tone")], [t(words(code))])
+}
+
+/// One column: its head, and whether it holds numbers.
+pub struct Column {
+    pub head: str,
+    pub num: bool = false,
+}
+
+/// A table of cells already made, or a sentence when there are no rows.
+pub fn table(label: str, columns: Vec<Column>, rows: Vec<Vec<cart.html.Html>>, empty: str) -> cart.html.Html {
+    if rows.is_empty() { return el("p", [cls("empty")], [t(empty)]) }
+    let heads: Vec<cart.html.Html> = []
+    for i in 0u64..columns.len() { heads.push(el("th", [a_("scope", "col"), cls(if columns[i].num { "num" } else { "" })], [t(columns[i].head)])) }
+    let body: Vec<cart.html.Html> = []
+    for r in 0u64..rows.len() {
+        let cells: Vec<cart.html.Html> = []
+        for i in 0u64..columns.len() {
+            cells.push(el("td", [cls(if columns[i].num { "num" } else { "" }), a_("data-head", columns[i].head)], [rows[r][i].clone()]))
+        }
+        body.push(el("tr", [], cells))
+    }
+    el("div", [cls("scroll"), a_("tabindex", "0"), a_("role", "group"), a_("aria-label", label)], [
+        el("table", [], [el("caption", [cls("sr")], [t(label)]), el("thead", [], [el("tr", [], heads)]), el("tbody", [], body)]),
+    ])
+}
+
+pub fn section(id: str, title: str, children: Vec<cart.html.Html>) -> cart.html.Html {
+    let all: Vec<cart.html.Html> = [el("h2", [a_("id", id)], [t(title)])]
+    for i in 0u64..children.len() { all.push(children[i].clone()) }
+    el("section", [a_("aria-labelledby", id)], all)
+}
+
+/// Names and values; an empty value is left out.
+pub fn facts(pairs: Vec<(str, str)>) -> cart.html.Html {
+    let rows: Vec<cart.html.Html> = []
+    for i in 0u64..pairs.len() {
+        let (k, v) = pairs[i].clone()
+        if !v.is_empty() { rows.push(el("div", [], [tag("dt", k), tag("dd", v)])) }
+    }
+    el("dl", [], rows)
+}
+
+/// At most `most` bytes, cut between characters.
+pub fn clip(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let at: u64 = most
+    while at > 0u64 && text.byte(at) >= 128u8 && text.byte(at) < 192u8 { at -= 1u64 }
+    text[0u64..at].clone()
+}
