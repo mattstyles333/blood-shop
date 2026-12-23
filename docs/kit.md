@@ -894,7 +894,7 @@ pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.Stock
 
 ### A late payment
 
-The full script is flow 5, *A late payment*, in `docs/data-model.md` (arrives with `feat/s1`): one
+The full script is flow 5, *A late payment*, in `docs/data-model.md`: one
 transaction, a savepoint around the revival, the payment committed whether or not the order
 revives. The request must **never** fail on a shortage: a rollback would lose the payment, and the
 webhook's retries would fail the same way for ever. What these functions do in it:
