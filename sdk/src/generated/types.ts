@@ -613,7 +613,8 @@ export interface Storefront {
   /** A disabled one refuses its publishable keys. */
   status: StorefrontStatus;
   /**
-   * The origins it is served from, the main one first.
+   * The origins it is served from, the main one first. Only the shop's own pages belong here:
+   * sign-in links may lead to each of them.
    * @example ["https://trade.example.com"]
    */
   urls: string[];
@@ -636,8 +637,8 @@ export interface Storefront {
   sign_up: SignUp;
   settings: StorefrontSettings;
   /**
-   * What the pages do otherwise than asked, such as a store-wide web font that is not on this
-   * storefront's `urls`.
+   * What the pages do otherwise than asked, such as a store-wide web font on another
+   * storefront's own address.
    * @example [{"path":"settings.brand.font","code":"font_fallback","message":"The pages use the device font of that family."}]
    */
   warnings: ProblemField[];
@@ -667,7 +668,8 @@ export interface StorefrontInput {
   kind?: StorefrontKind;
   status: StorefrontStatus;
   /**
-   * The origins it is served from, the main one first.
+   * The origins it is served from, the main one first. Only the shop's own pages belong here:
+   * sign-in links may lead to each of them.
    * @example ["https://trade.example.com"]
    */
   urls?: string[];

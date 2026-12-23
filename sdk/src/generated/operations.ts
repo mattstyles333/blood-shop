@@ -2485,8 +2485,9 @@ export interface Shop {
   };
   assets: {
     /**
-     * Uploads a picture. The body is the file: JPEG, PNG or WebP, up to 20 MB and 40 megapixels,
-     * typed by its content. It is turned upright and written anew, so that place, camera and other
+     * Uploads a picture or a web font. The body is the file: JPEG, PNG or WebP, up to 20 MB and 40
+     * megapixels, or a WOFF2 font up to 300 KB (for `brand.font.url`; kept as sent, no size),
+     * typed by its content. A picture is turned upright and written anew, so that place, camera and other
      * hidden data are gone. The same file twice is one picture. Give `url` wherever the platform
      * takes a picture address. One picture is read at a time: on `unavailable` wait and try again.
      *

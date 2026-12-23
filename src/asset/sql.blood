@@ -42,9 +42,11 @@ priv fn insert_asset(store: str, hash: str, name: str, kept: view Kept, zone: st
     let kind: str = kept.content_type.clone()
     let width: i64 = kept.width
     let height: i64 = kept.height
-    sql"insert into asset (store_id, sha256, key, name, path, content_type, width, height, size, content)
+    sql"insert into asset (store_id, sha256, key, name, path, content_type, width, height, size, content, sized_at)
         select $store, decode($hash, 'hex'), left($hash, 16), $name, '/media/' || $store || '/' || left($hash, 16) || '/' || $name,
-            $kind, $width, $height, octet_length(b.c), b.c
+            $kind, $width, $height, octet_length(b.c), b.c,
+            -- A font has no smaller widths to make.
+            case when $kind = 'font/woff2' then now() end
         from (select $content::bytea as c) b
         returning id, name, path, content_type, width::bigint as width, height::bigint as height, size,
             case when $zone = '' then to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') else shop_time(created_at, $zone) end as created_at".query_one<Row>()?
