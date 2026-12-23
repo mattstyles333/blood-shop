@@ -125,8 +125,6 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             fail kit.invalid([kit.field_error("path", "invalid", "Give a path that starts with /.")])
         }
         let start = lookup_path(path)
-        // Postgres takes no NUL in text.
-        if start.contains("\0") { fail kit.invalid([kit.field_error("path", "invalid", "Give a path that starts with /.")]) }
         if dot_segments(start) { fail missing("Nothing redirects from this path.") }
         let hops = try { walk(store, .Some(front.id.clone()), [start.clone()])? } catch { e => fail kit.db_error(e) }
         // None, or a chain that is a loop or grows without end.
@@ -139,6 +137,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let to_path: str = ""
         let code: i64 = 301
         for hop in hops {
+            if hop.drops { carried = "" }
             to_path = with_query(hop.to_path, carried)
             carried = query_of(to_path)
             if hop.code == 302 { code = 302 }
@@ -176,6 +175,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 return review
             }
             let .Some(product) = sold_product(store, front.id, handle)? else { fail missing("No product has this handle.") }
+            kit.hold_person(store, customer)?
             let (first, last) = lock_customer(store, customer)?
             let faults = review_faults(input, last)
             if faults.len() > 0u64 { fail kit.invalid(faults) }
@@ -226,9 +226,6 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let faults = page_faults(handle, input)
         if faults.len() > 0u64 { fail kit.invalid(faults) }
         try {
-            if input.published_at is .Some(at) && !is_time(at)? {
-                fail kit.invalid([kit.field_error("published_at", "invalid", "Use a time such as 2026-01-05T09:00:00Z.")])
-            }
             let front = storefront_id_of(store, storefront)?
             upsert_page(store, front.clone(), handle, input)?
             kit.emit("page.updated", "page", handle, kit.empty_object())?
@@ -340,7 +337,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         try {
             let front = storefront_id_of(store, storefront)?
             lock_redirects(store)?
-            let id = upsert_redirect(store, front.clone(), from_path, to_path, input.code)?
+            let id = upsert_redirect(store, front.clone(), from_path, to_path, input.code, if input.query == RedirectQuery.Drop { "drop" } else { "keep" })?
             // Where the new row can take part: its own storefront, or the shared rows and every
             // storefront that lays its own over them.
             let views: Vec<Option<str>> = []
@@ -373,7 +370,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 }
             }
             kit.emit("redirect.updated", "redirect", id, kit.empty_object())?
-            Redirect { from_path: from_path.clone(), to_path: to_path.clone(), code: input.code, storefront: storefront.clone() }
+            Redirect { from_path: from_path.clone(), to_path: to_path.clone(), code: input.code, query: if input.query == RedirectQuery.Drop { RedirectQuery.Drop } else { RedirectQuery.Keep }, storefront: storefront.clone() }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),

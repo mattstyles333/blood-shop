@@ -1,0 +1,380 @@
+/// Asking for a code, signing in with it or with the link, and signing out.
+namespace people
+
+/// Code mails and wrong tries an hour from one client, on top of the limits of each address: in
+/// this server's memory, and none where no client is known.
+pub const CODE_MAILS_A_CLIENT: u64 = 20u64
+pub const WRONG_A_CLIENT: u64 = 60u64
+
+priv fn slow_down(name: str, detail: str) -> http.Answered needs { kit.Ctx } {
+    let seconds: u64 = kit.wait(name, kit.Ctx.client())
+    let refused = kit.refuse("rate_limited", detail)
+    http.Answered { answer: refused.answer.with_header("Retry-After", "$seconds") }
+}
+
+pub fn limit_code_mail() needs { kit.Ctx } fails { http.Answered } {
+    if !kit.within("code_mail", kit.Ctx.client(), CODE_MAILS_A_CLIENT, 3600u64) { fail slow_down("code_mail", "Too many codes asked for: try again later.") }
+}
+
+/// Before a typed code is looked at: a client that has had its wrong tries gets no more.
+pub fn limit_wrong_tries() needs { kit.Ctx } fails { http.Answered } {
+    if kit.spent("wrong_code", kit.Ctx.client(), WRONG_A_CLIENT) { fail slow_down("wrong_code", "Too many wrong codes: try again later.") }
+}
+
+pub fn count_wrong_try() needs { kit.Ctx } {
+    let _ = kit.within("wrong_code", kit.Ctx.client(), WRONG_A_CLIENT, 3600u64)
+}
+
+priv fn refused_code() -> http.Answered { kit.refuse("code_refused", "The code or link does not work. Ask for a new one.") }
+
+priv fn front_id() -> str needs { kit.Ctx } fails { http.Answered } { kit.need_storefront()?.id.clone() }
+
+/// What the request is checked for before anything is read or written.
+priv fn request_faults(input: CodeRequest) -> Vec<engine.ProblemField> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let front = kit.need_storefront()?
+    let faults: Vec<engine.ProblemField> = []
+    if !usable_email(input.email) { faults.push(kit.field_error("email", "invalid", "Give an email address.")) }
+    if input.return_url is .Some(url) {
+        if !return_url_ok(url, front.urls) { faults.push(kit.field_error("return_url", "not_allowed", "Use a page of this storefront: at most 500 characters, no spaces, no signin parameter.")) }
+    }
+    if input.sign_up is .Some(form) {
+        for f in name_faults("sign_up.", .Some(form.first_name.clone()), .Some(form.last_name.clone()), form.phone.clone()) { faults.push(f.clone()) }
+        if form.fields is .Some(answers) {
+            let asked = try { profile_fields(store)? } catch { e => fail kit.db_error(e) }
+            for f in profile_faults("sign_up.fields", asked, answers.text, false) { faults.push(f.clone()) }
+        }
+        if form.company is .Some(application) {
+            if !company.offered() { faults.push(kit.field_error("sign_up.company", "not_offered", "This site does not take company applications.")) }
+            for f in company.application_faults(cart.words.Lang.of(kit.Ctx.locale()), "sign_up.company.", application) { faults.push(f.clone()) }
+        }
+    }
+    faults
+}
+
+/// Makes the code row and says what to mail; nothing when the address has had its mails.
+priv fn make_code(tx: u64, store: str, front: str, input: CodeRequest, email: str, request_id: str) -> Option<mail.Letter> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        try {
+            lock_email(store, email)?
+            drop_old_codes(store, email)?
+            if !may_send(sent_in_the_hour(store, email)?) { return .None }
+            let closed = sql"select sign_up = 'invite_only' from storefront where store_id = $store and id = $front".scalar<bool>()?
+            let known = customer_by_email(store, email)? is .Some(_)
+            let invited = company.invites_for(store, email)?.len() > 0u64
+            let turned_away = closed && !known && !invited
+            let code = new_code()?
+            let token = kit.new_token("sil")?
+            // A code that is never mailed matches nothing, and costs the same to make.
+            let secret: str = if turned_away { kit.new_token("none")? } else { code.clone() }
+            let hashed = code_hash(store, front, email, secret)?
+            let link_hash = code_hash(store, front, "", token)?
+            let form: Option<str> = match input.sign_up {
+                .Some(f) => .Some(std.json.encode(f)),
+                .None => .None,
+            }
+            let _ = sql"insert into sign_in_code (store_id, email, code_hash, expires_at, sign_up, link_hash, request_id)
+                values ($store, $email, decode($hashed, 'hex'), now() + interval '10 minutes', ${form}::jsonb, decode($link_hash, 'hex'), $request_id)".exec()?
+            let link: Option<str> = match link_page(input.return_url, kit.need_storefront()?.urls) {
+                .Some(url) => if turned_away { .None } else { .Some(with_link(url, token)) },
+                .None => .None,
+            }
+            .Some(mail.Letter {
+                kind: if turned_away { mail.Urgent.SignUpClosed } else { mail.Urgent.SignIn },
+                store_id: store.clone(),
+                storefront_id: front.clone(),
+                to: email.clone(),
+                locale: kit.need_locale(input.locale, .None),
+                code: if turned_away { .None } else { .Some(code) },
+                link,
+            })
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+}
+
+/// The `signin` value of a link this module made: it is the last thing in it.
+priv fn link_value(link: str) -> str {
+    let bytes: [u8] = link
+    let at = bytes.len
+    while at > 0u64 && bytes[at - 1u64] != '=' { at -= 1u64 }
+    std.bytes.to_str(bytes[at..bytes.len]) ?? ""
+}
+
+/// A place among the sends under way, or "try again".
+pub fn reserve_send() needs { mail.Mailer } fails { http.Answered } {
+    if !mail.Mailer.reserve() { fail kit.refuse("unavailable", "Mail is slow at the moment. Try again in a few seconds.") }
+}
+
+/// The reply, with the code and link only on a demo server.
+pub fn sent_reply(request_id: str, letter: Option<mail.Letter>) -> CodeSent needs { sql.Db, mail.Mailer, std.sys.Stdio } {
+    let code: Option<str> = .None
+    let link: Option<str> = .None
+    if letter is .Some(l) {
+        // Read after the commit; the sender itself has no database.
+        let why: str = try {
+            match mail.shop_of(l.store_id, .Some(l.storefront_id.clone()), l.locale)? {
+                .Some(look) => {
+                    mail.Mailer.send(look.clone(), l.clone())
+                    ""
+                },
+                .None => "no storefront",
+            }
+        } catch { _ => "database error" }
+        if why != "" { std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"mail\",\"store\":\"${l.store_id}\",\"result\":\"$why\"}") }
+        if mail.Mailer.echoes() {
+            code = l.code.clone()
+            if l.link is .Some(url) { link = .Some(link_value(url)) }
+        }
+    }
+    CodeSent { request_id: request_id.clone(), code, link }
+}
+
+pub fn request_code(input: CodeRequest) -> CodeSent needs { sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let front = front_id()?
+    let faults = request_faults(input)?
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let email: str = input.email.clone()
+    let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
+    // Before the hourly limit and the code, so that a slow relay costs nobody either.
+    reserve_send()?
+    defer mail.Mailer.release()
+    limit_code_mail()?
+    let letter: Option<mail.Letter> = kit.tx { tx => try make_code(tx, store, front, input, email, request_id) }?
+    sent_reply(request_id, letter)
+}
+
+@derive(sql.Row)
+priv struct CodeRow {
+    id: str,
+    email: str,
+    matches: bool,
+    used: bool,
+    expired: bool,
+    attempts: i64,
+    request_id: str,
+    sign_up: Option<str>,
+}
+
+/// What a sign-in came to. A wrong code is an outcome, not a failure, so that its count is kept.
+priv enum Outcome {
+    Done(SignedIn),
+    Refused,
+    OtherDevice,
+}
+
+priv fn newest_code(store: str, email: str, hashed: str) -> Option<CodeRow> needs { sql.Db } fails { sql.Error } {
+    sql"select id, email::text as email, code_hash = decode($hashed, 'hex') as matches, used_at is not null as used,
+            expires_at <= now() as expired, attempts::bigint as attempts, coalesce(request_id, '') as request_id, sign_up::text as sign_up
+        from sign_in_code where store_id = $store and email = ${email}::citext and purpose = 'sign_in'
+        order by created_at desc, id desc limit 1".query_opt<CodeRow>()?
+}
+
+/// The code row a sign-in may use, with the address proved; nothing when it is refused.
+priv fn prove(store: str, front: str, input: SignInInput) -> (Option<CodeRow>, bool) needs { sql.Db } fails { sql.Error } {
+    let token: str = (input.link ?? "").clone()
+    if token.len() > 0u64 {
+        let link_hash = code_hash(store, front, "", token)?
+        let owner = sql"select email::text from sign_in_code where store_id = $store and link_hash = decode($link_hash, 'hex') and purpose = 'sign_in'".scalar_opt<str>()?
+        let .Some(email) = owner else { return (.None, false) }
+        lock_email(store, email)?
+        let found = newest_code(store, email, "")?
+        let .Some(row) = found else { return (.None, false) }
+        let same = sql"select exists (select 1 from sign_in_code where store_id = $store and id = ${row.id} and link_hash = decode($link_hash, 'hex'))".scalar<bool>()?
+        if !same || row.used || row.expired { return (.None, false) }
+        if !link_bound_ok(row.request_id, input.request_id ?? "", row.attempts, wrong_today(store, email)?) { return (.None, true) }
+        return (.Some(row.clone()), false)
+    }
+    let email: str = (input.email ?? "").clone()
+    let code: str = (input.code ?? "").clone()
+    lock_email(store, email)?
+    let hashed = code_hash(store, front, email, code)?
+    let found = newest_code(store, email, hashed)?
+    let .Some(row) = found else { return (.None, false) }
+    let state = CodeState { used: row.used, expired: row.expired, attempts: row.attempts, wrong_today: wrong_today(store, email)? }
+    if !code_open(state) { return (.None, false) }
+    if !row.matches {
+        let _ = sql"update sign_in_code set attempts = attempts + 1 where store_id = $store and id = ${row.id} and attempts < 5".exec()?
+        return (.None, false)
+    }
+    (.Some(row.clone()), false)
+}
+
+/// Makes the customer from the sign-up form, or finds the one who has the address. Names and
+/// consent of a known address are never taken from the form.
+priv fn customer_for(store: str, front: str, email: str, form: Option<SignUpForm>) -> Option<(str, bool)> needs { sql.Db } fails { sql.Error } {
+    if customer_by_email(store, email)? is .Some(id) { return .Some((id.clone(), false)) }
+    let closed = sql"select sign_up = 'invite_only' from storefront where store_id = $store and id = $front".scalar<bool>()?
+    if closed && company.invites_for(store, email)?.len() == 0u64 { return .None }
+    let first: Option<str> = .None
+    let last: Option<str> = .None
+    let phone: Option<str> = .None
+    let consent = false
+    let profile: str = "{}"
+    if form is .Some(f) {
+        first = .Some(f.first_name.clone())
+        last = .Some(f.last_name.clone())
+        phone = f.phone.clone()
+        consent = f.marketing_consent
+        if f.fields is .Some(answers) { profile = answers.text.clone() }
+    }
+    let id = sql"insert into customer (store_id, email, first_name, last_name, phone, marketing_consent, profile)
+        values ($store, $email, $first, $last, $phone, $consent, ${profile}::jsonb) returning id".scalar<str>()?
+    .Some((id, true))
+}
+
+@derive(sql.Row)
+priv struct HandRow {
+    usable: bool,
+    customer_id: Option<str>,
+    company_id: Option<str>,
+    lines: i64,
+}
+
+/// Locks what a sign-in may write, in the order of contract section 7 and before any company or
+/// customer row: the guest quotes of the address, the carts, the guest orders.
+priv fn hold_for_sign_in(store: str, front: str, email: str, asked: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let cart: str = (asked ?? "").clone()
+    let _ = sql"select count(*) from (select id from quote where store_id = $store and email = ${email}::citext
+            and customer_id is null and company_id is null order by id for no key update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from cart where store_id = $store and storefront_id = $front and status = 'open'
+            and (id = $cart or customer_id = (select id from customer where store_id = $store and email = ${email}::citext))
+            order by id for no key update) x".scalar<i64>()?
+    let _ = sql"select count(*) from (select id from orders where store_id = $store and email = ${email}::citext
+            and customer_id is null and company_id is null order by id for no key update) x".scalar<i64>()?
+}
+
+priv fn cart_at_sign_in(store: str, front: str, customer: str, acting_for: Option<str>, asked: Option<str>) -> Option<CartRef> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let held: bool = match asked {
+        .Some(id) => kit.id_fits(kit.Holder.Cart, id) && kit.holds(kit.Holder.Cart, id)?,
+        .None => false,
+    }
+    try {
+        let hand: Option<HandCart> = .None
+        if held && asked is .Some(id) {
+            let row = sql"select status = 'open' and not express and expires_at > now() as usable, customer_id, company_id,
+                    (select count(*) from cart_line l where l.store_id = c.store_id and l.cart_id = c.id) as lines
+                from cart c where store_id = $store and id = $id and storefront_id = $front for no key update".query_opt<HandRow>()?
+            if row is .Some(r) {
+                hand = .Some(HandCart { id: id.clone(), usable: r.usable, owner: r.customer_id.clone(), company_id: r.company_id.clone(), lines: r.lines })
+            }
+        }
+        let firm: str = (acting_for ?? "").clone()
+        let skip: str = (asked ?? "").clone()
+        let newest = sql"select id from cart where store_id = $store and customer_id = $customer and storefront_id = $front
+                and status = 'open' and not express and expires_at > now() and id <> $skip
+                and (company_id is null or company_id = $firm)
+            order by updated_at desc, created_at desc, id desc limit 1".scalar_opt<str>()?
+        let choice = cart_choice(hand, customer, acting_for, newest)
+        let .Some(id) = choice.cart else { return .None }
+        if choice.attach {
+            let _ = sql"update cart set customer_id = $customer, version = version + 1, updated_at = now()
+                where store_id = $store and id = $id and customer_id is null".exec()?
+        }
+        if acting_for is .Some(of) { let _ = company.take_cart(store, id, customer, of)? }
+        .Some(CartRef { id: id.clone(), token: kit.holder_token(kit.Holder.Cart, id)? })
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Orders and quotes made as a guest with an address its owner has now proved. d7 and d8 add no
+/// other way to join them.
+pub fn join_guest_records(store: str, email: str, customer: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update quote set customer_id = $customer where store_id = $store and email = ${email}::citext and customer_id is null and company_id is null".exec()?
+    let _ = sql"update orders set customer_id = $customer where store_id = $store and email = ${email}::citext and customer_id is null and company_id is null".exec()?
+}
+
+/// Everything after the address is proved, in the same transaction.
+priv fn open_session(store: str, front: str, row: CodeRow, cart_id: Option<str>, request_id: str) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let _ = sql"update sign_in_code set used_at = now(), sign_up = null where store_id = $store and id = ${row.id}".exec()?
+        let form: Option<SignUpForm> = .None
+        if row.sign_up is .Some(text) && form_counts(row.request_id, request_id) {
+            form = try { .Some(std.json.decode<SignUpForm>(text)?) } catch { _ => fail kit.refuse("internal", "The sign-up form cannot be read.") }
+        }
+        hold_for_sign_in(store, front, row.email, cart_id)?
+        // Company before customer (contract section 7): the cart may move to one of these below.
+        company.hold_memberships(store, row.email)?
+        let .Some(who) = customer_for(store, front, row.email, form)? else { fail refused_code() }
+        let (id, created) = who
+        if form is .Some(f) && company.offered() && f.company is .Some(application) {
+            let _ = company.apply_from_sign_up(store, id, application)?
+        }
+        // A refusal rolls back the whole sign-in, the application included.
+        let status = sql"select status from customer where store_id = $store and id = $id for no key update".scalar<str>()?
+        if status != "active" { fail kit.refuse("forbidden", "This account is switched off.") }
+        if created { kit.emit("customer.created", "customer", id, kit.empty_object())? }
+        join_guest_records(store, row.email, id)?
+        let companies = company.memberships(store, id)?
+        let approved: Vec<company.Company> = []
+        for c in companies {
+            if c.status is company.CompanyStatus.Approved { approved.push(c.clone()) }
+        }
+        let active: Option<company.Company> = if approved.len() == 1u64 { .Some(approved[0u64].clone()) } else { .None }
+        let firm: Option<str> = match active {
+            .Some(c) => .Some(c.id.clone()),
+            .None => .None,
+        }
+        let token = kit.new_token("cust")?
+        let token_hash = kit.hash(token)?
+        let _ = sql"insert into customer_session (store_id, customer_id, company_id, token_hash, expires_at)
+            values ($store, $id, $firm, decode($token_hash, 'hex'), now() + interval '60 days')".exec()?
+        let cart = cart_at_sign_in(store, front, id, firm, cart_id)?
+        let .Some(customer) = find_customer(store, id)? else { fail kit.refuse("internal", "The customer was not saved.") }
+        let needs_list = profile_needs(store, customer.profile.text)?
+        if approved.len() > 1u64 {
+            needs_list.push(PersonNeed { code: "choose_company", message: "Choose which company you are buying for.", field: .None, operation: "me.select_company" })
+        }
+        let invites = company.invites_for(store, row.email)?
+        SignedIn { token, customer, created, companies, active_company: active, invites, needs: needs_list, cart }
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn attempt(tx: u64, store: str, front: str, input: SignInInput) -> Outcome needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    provide { sql.InTx(tx) } {
+        let proved = try { prove(store, front, input)? } catch { e => fail kit.db_error(e) }
+        let (row, elsewhere) = proved
+        if elsewhere { return Outcome.OtherDevice }
+        let .Some(r) = row else { return Outcome.Refused }
+        Outcome.Done(open_session(store, front, r, input.cart_id, input.request_id ?? "")?)
+    }
+}
+
+pub fn sign_in(input: SignInInput) -> SignedIn needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let front = front_id()?
+    let by_code = input.email is .Some(_) && input.code is .Some(_)
+    if by_code == (input.link is .Some(_)) {
+        fail kit.invalid([kit.field_error("code", "required", "Send email and code, or link.")])
+    }
+    // A link cannot be guessed: it keeps working for an office whose typed codes are used up.
+    if by_code { limit_wrong_tries()? }
+    let outcome: Outcome = kit.tx { tx => try attempt(tx, store, front, input) }?
+    match outcome {
+        Outcome.Done(done) => done.clone(),
+        Outcome.Refused => {
+            if by_code { count_wrong_try() }
+            fail refused_code()
+        },
+        Outcome.OtherDevice => fail kit.refuse("link_other_device", "Open the link in the browser that asked for it, or type the code."),
+    }
+}
+
+/// A token that is not live has nothing left to end.
+pub fn sign_out() needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_store()?
+    let session: str = (kit.Ctx.caller().session_id ?? "").clone()
+    try {
+        let _ = sql"delete from customer_session where store_id = $store and id = $session".exec()?
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}

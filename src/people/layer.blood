@@ -1,0 +1,73 @@
+/// Runs the people operations, and adds them to the server.
+namespace people
+
+priv fn answer(mut at: http.At<Api.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    provide { Api.Live } { Api.handle(mut at) }
+}
+
+priv fn answer_admin(mut at: http.At<AdminApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { AdminApi.Live } { AdminApi.handle(mut at) }
+}
+
+/// Adds the domain to the server. `src/app/wiring.blood` calls it.
+pub fn mount(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    kit.serve<Api.Routes>(mut w, { () -> http.ApiContract => Api.contract() }, { () -> Vec<kit.OpDoc> => Api.docs() },
+        ["auth_request_code", "auth_sign_in", "me_change_email", "me_confirm_email"]) { mut at => answer(mut at) }
+    kit.serve<AdminApi.Routes>(mut w, { () -> http.ApiContract => AdminApi.contract() }, { () -> Vec<kit.OpDoc> => AdminApi.docs() },
+        ["customers_export"]) { mut at => answer_admin(mut at) }
+}
+
+pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } {
+    fn auth_request_code(input: CodeRequest) -> CodeSent fails { http.Answered } {
+        let _ = kit.need_store()?
+        request_code(input)?
+    }
+
+    fn auth_sign_in(input: SignInInput) -> SignedIn fails { http.Answered } { sign_in(input)? }
+
+    fn auth_sign_out() fails { http.Answered } { sign_out()? }
+
+    fn me_get() -> Me fails { http.Answered } { read_me(kit.need_store()?, kit.need_customer()?)? }
+
+    fn me_update(input: ProfileChange) -> Me fails { http.Answered } { change_me(kit.need_store()?, kit.need_customer()?, input)? }
+
+    fn me_delete(forfeit_credit: Option<bool>) -> Erased fails { http.Answered } {
+        erase(kit.need_store()?, kit.need_customer()?, forfeit_credit ?? false)?
+    }
+
+    fn me_export() -> PersonalData fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        kit.tx { tx => try own_export(tx, store, customer) }?
+    }
+
+    fn me_addresses() -> Vec<SavedAddress> fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        try { my_addresses(store, customer)? } catch { e => fail kit.db_error(e) }
+    }
+
+    fn me_add_address(input: AddressBookEntry) -> SavedAddress fails { http.Answered } {
+        let store = kit.need_store()?
+        let customer = kit.need_customer()?
+        if kit.replay() is .Some(id) {
+            kit.Ctx.made(id)
+            return read_address(store, customer, id)?
+        }
+        let saved = save_address(store, customer, "", input)?
+        kit.Ctx.made(saved.id)
+        saved
+    }
+
+    fn me_set_address(id: str, input: AddressBookEntry) -> SavedAddress fails { http.Answered } {
+        save_address(kit.need_store()?, kit.need_customer()?, id, input)?
+    }
+
+    fn me_remove_address(id: str) fails { http.Answered } { remove_address(kit.need_store()?, kit.need_customer()?, id)? }
+
+    fn me_carts() -> Vec<MyCart> fails { http.Answered } { my_carts(kit.need_store()?, kit.need_customer()?)? }
+
+    fn me_change_email(input: EmailChange) -> CodeSent fails { http.Answered } { change_email(input)? }
+
+    fn me_confirm_email(input: EmailConfirm) -> Me fails { http.Answered } { confirm_email(input)? }
+}

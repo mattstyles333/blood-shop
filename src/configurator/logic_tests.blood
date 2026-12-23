@@ -1,0 +1,52 @@
+namespace configurator
+
+fn doc_of(text: str) -> engine.configure.Doc needs { std.test.Asserts } {
+    try { engine.configure.parse(text)? } catch {
+        _ => {
+            std.test.fail_msg("the document does not parse")
+            engine.configure.Doc { steps: [], tables: [], fees: [], sides: .None }
+        },
+    }
+}
+
+fn value_of(text: str) -> std.json.Value needs { std.test.Asserts } {
+    try { std.json.decode<std.json.Value>(text)? } catch {
+        _ => {
+            std.test.fail_msg("not JSON")
+            std.json.Value.Null
+        },
+    }
+}
+
+test "private answers are kept apart and unknown keys dropped" {
+    let doc = doc_of(r#"{"steps":[{"id":"a","label":"A","kind":"text"},{"id":"b","label":"B","kind":"text","private":true}]}"#)
+    let split = split_answers(doc, value_of(r#"{"b":"secret","a":"open","zzz":"dropped"}"#))
+    assert split.public.text == r#"{"a":"open"}"#
+    assert split.private.text == r#"{"b":"secret"}"#
+}
+
+/// A new field of the engine's `Configuration` does not compile here until it is given a value;
+/// give it one that is written, and this fails until [[wire]] carries it.
+test "the wire form carries every field of a Configuration" {
+    let money: engine.Money = engine.Money.new(100, "GBP")
+    let full: engine.Configuration = engine.Configuration {
+        complete: true,
+        valid: true,
+        status: .Priced,
+        visible_steps: ["s"],
+        hidden_fields: ["s.f"],
+        confirm_pd: ["s"],
+        problems: [engine.Next { code: "c", message: "m", field: .Some("f"), line_id: .Some("l"), operation: "o" }],
+        summary: [engine.SummaryRow { step: "s", label: "l", value: .Some("v"), private: false, deferred: false }],
+        price_lines: [engine.PriceLine { id: "i", label: "l", charge: .Line, amount: .Some(money.clone()), included: false }],
+        unit: .Some(money.clone()),
+        line_charge: .Some(money.clone()),
+        line_total: .Some(money.clone()),
+        lead_days: .Some(engine.LeadRange { min: 1, max: 2 }),
+    }
+    let sent: std.json.Value = value_of(std.json.encode(full))
+    let carried: std.json.Value = value_of(std.json.encode(wire(full.clone(), "en", Set.new())))
+    for i in 0u64..sent.len() {
+        assert carried.get_view(engine.configure.member_key(sent, i)).is_some()
+    }
+}

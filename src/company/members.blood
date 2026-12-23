@@ -130,11 +130,12 @@ priv fn change_member(store: str, company: str, customer: str, input: MemberChan
     }
 }
 
-/// Takes a member out, under the `last_admin` rule. The company row is locked.
-priv fn drop_member(store: str, company: str, customer: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+/// Takes a member out. A member or a company admin does it under the `last_admin` rule; `staff`
+/// may take the last admin out. The company row is locked.
+priv fn drop_member(store: str, company: str, customer: str, staff: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     try {
         if role_in(store, company, customer)? == .None { fail kit.not_found() }
-        if must_hand_over(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
+        if !staff && must_hand_over(store, company, customer)? { fail kit.refuse("last_admin", "The company needs another admin first.") }
         revoke_sent(store, company, customer)?
         // An invite to the leaver's own address would let them straight back in.
         let _ = sql"update company_invite set revoked_at = now()
@@ -144,6 +145,20 @@ priv fn drop_member(store: str, company: str, customer: str) needs { sql.Db, sql
         let _ = sql"delete from company_member where store_id = $store and company_id = $company and customer_id = $customer".exec()?
         blank_if_empty(store, company)?
         kit.emit("company.member_removed", "company", company, kit.empty_object())?
+    } catch {
+        http.Answered { answer } => fail http.Answered { answer },
+        e => fail kit.db_error(e),
+    }
+}
+
+/// Withdraws an open invite of the company; an accepted one is 409, one already withdrawn stays
+/// so. The company row is locked.
+priv fn revoke_invite(store: str, company: str, id: str) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    try {
+        let accepted = sql"select accepted_at is not null from company_invite where store_id = $store and company_id = $company and id = $id".scalar_opt<bool>()?
+        let .Some(used) = accepted else { fail kit.not_found() }
+        if used { fail kit.refuse("conflict", "This invite has been accepted: remove the member instead.") }
+        let _ = sql"update company_invite set revoked_at = now() where store_id = $store and company_id = $company and id = $id and revoked_at is null".exec()?
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
@@ -191,7 +206,6 @@ priv fn invite(store: str, company: str, input: InviteRequest, invited_by: str, 
             to: email.clone(),
             locale: locale.clone(),
             storefront_id: mail_front(store, company)?,
-            subject_type: "company_invite",
             subject_id: id.clone(),
         })?
         kit.emit("company.invited", "company", company, kit.empty_object())?
@@ -220,6 +234,7 @@ priv struct RecordRow {
     members: str,
     invites: str,
     same_tax_id: str,
+    addresses: str,
 }
 
 @derive(std.Json)
@@ -230,6 +245,7 @@ priv struct MemberJson {
     last_name: Option<str>,
     role: str,
     order_limit: Option<i64>,
+    active: bool,
 }
 
 @derive(std.Json)
@@ -249,13 +265,16 @@ priv struct SameJson {
 }
 
 priv fn record_of(row: RecordRow) -> CompanyRecord needs { kit.Ctx } fails { sql.Error } {
-    let (members_json, invites_json, same_json) = try {
-        (std.json.decode<Vec<MemberJson>>(row.members)?, std.json.decode<Vec<InviteJson>>(row.invites)?, std.json.decode<Vec<SameJson>>(row.same_tax_id)?)
+    let (members_json, invites_json, same_json, addresses) = try {
+        (std.json.decode<Vec<MemberJson>>(row.members)?, std.json.decode<Vec<InviteJson>>(row.invites)?, std.json.decode<Vec<SameJson>>(row.same_tax_id)?,
+            std.json.decode<Vec<people.SavedAddress>>(row.addresses)?)
     } catch {
         _ => fail sql.Error.Decode,
     }
     let members: Vec<CompanyMember> = []
+    let admins: u64 = 0u64
     for m in members_json {
+        if m.role == "admin" && m.active { admins += 1u64 }
         members.push(CompanyMember {
             customer_id: m.customer_id.clone(),
             email: m.email.clone(),
@@ -281,6 +300,7 @@ priv fn record_of(row: RecordRow) -> CompanyRecord needs { kit.Ctx } fails { sql
         .Some(c) => .Some(kit.money(row.owed, c, kit.Ctx.locale())),
         .None => .None,
     }
+    let needs_list = company_needs(admins, members.len())
     CompanyRecord {
         id: row.id.clone(),
         name: row.name.clone(),
@@ -297,22 +317,21 @@ priv fn record_of(row: RecordRow) -> CompanyRecord needs { kit.Ctx } fails { sql
         members,
         invites,
         same_tax_id,
+        addresses,
+        needs: needs_list,
         created_at: row.created_at.clone(),
     }
 }
 
 /// Companies newest first: after `after` (an ID), in `status`, or the one of `only`. One query for
-/// the whole page. `owed` is the sum `exposure_of` makes.
+/// the whole page. `owed` is `company_owed`, as `exposure_of`.
 priv fn records(store: str, only: str, status: str, after: str, limit: u64) -> Vec<CompanyRecord> needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let rows = sql"select co.id, co.name, co.status, co.vat_number, co.registration_number, co.website, co.currency,
             co.terms_days::bigint as terms_days, co.credit_limit, co.tax_exempt, co.note, to_jsonb(co.created_at) #>> '{}' as created_at,
-            (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint
-                from orders o join money_entry m on m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency
-                where o.store_id = $store and o.company_id = co.id and o.currency = co.currency
-                    and (o.terms_due_at is not null or o.payment_status = 'on_account')) as owed,
+            company_owed($store, co.id) as owed,
             (select coalesce(jsonb_agg(jsonb_build_object('customer_id', cm.customer_id, 'email', coalesce(c.email::text, ''),
-                    'first_name', c.first_name, 'last_name', c.last_name, 'role', cm.role, 'order_limit', cm.order_limit)
+                    'first_name', c.first_name, 'last_name', c.last_name, 'role', cm.role, 'order_limit', cm.order_limit, 'active', c.status = 'active')
                     order by cm.created_at, cm.customer_id), '[]')::text
                 from company_member cm join customer c on c.store_id = cm.store_id and c.id = cm.customer_id
                 where cm.store_id = $store and cm.company_id = co.id) as members,
@@ -324,7 +343,13 @@ priv fn records(store: str, only: str, status: str, after: str, limit: u64) -> V
                 from company s
                 where s.store_id = $store and s.id <> co.id
                     and (upper(replace(s.vat_number, ' ', '')) = nullif(upper(replace(co.vat_number, ' ', '')), '')
-                        or upper(replace(s.registration_number, ' ', '')) = nullif(upper(replace(co.registration_number, ' ', '')), ''))) as same_tax_id
+                        or upper(replace(s.registration_number, ' ', '')) = nullif(upper(replace(co.registration_number, ' ', '')), ''))) as same_tax_id,
+            (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'company_id', a.company_id, 'label', a.label,
+                    'address', jsonb_build_object('first_name', a.first_name, 'last_name', a.last_name, 'company', a.company, 'line1', a.line1,
+                        'line2', a.line2, 'city', a.city, 'region', a.region, 'postcode', a.postcode, 'country', a.country, 'phone', a.phone),
+                    'is_default_shipping', a.is_default_shipping, 'is_default_billing', a.is_default_billing)
+                    order by a.is_default_shipping desc, a.is_default_billing desc, a.created_at, a.id), '[]')::text
+                from address a where a.store_id = $store and a.company_id = co.id) as addresses
         from company co
         where co.store_id = $store and ($only = '' or co.id = $only) and ($status = '' or co.status = $status) and ($after = '' or co.id < $after)
         order by co.id desc limit $take".query_as<RecordRow>()?

@@ -15,8 +15,11 @@ pub fn tx<T>(
     let held = kit.Ctx.held()
     if !kit.Ctx.asked() && (held.claim is .Some(_) || held.done.len() > 0u64) { fail http.Answered { answer: unasked() } }
     let left: u64 = 3u64
+    // What `kit.within` answered since here is answered the same to a rerun.
+    let place = kit.Ctx.place()
     loop {
         kit.Ctx.clear_busy()
+        kit.Ctx.back_to(place)
         let tx = match (try sql.Db.begin(sql.TxMode.Immediate)) {
             .Ok(id) => id,
             .Err(e) => fail db_error(e),
@@ -30,6 +33,8 @@ pub fn tx<T>(
         kit.Ctx.enter_tx()
         let ran = body(tx)
         kit.Ctx.leave_tx()
+        // A step that stopped early leaves none of an earlier run's answers for a later call.
+        kit.Ctx.cut()
         match ran {
             .Ok(out) => {
                 let record = record_made(tx)

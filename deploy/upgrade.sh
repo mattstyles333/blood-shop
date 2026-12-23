@@ -4,24 +4,11 @@
 # does not become healthy, the image it replaced is put back. Only the server's own health decides.
 set -eu
 cd "$(dirname "$0")"
+. ./mail.sh
 running=$(docker compose ps -q app)
 [ -n "$running" ] || { echo "nothing is running; use start.sh" >&2; exit 1; }
 image=$(docker inspect -f '{{.Config.Image}}' "$running")
 previous="${image%:*}:previous"
-
-# A container that was made but never started has no health yet.
-health_of() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1"; }
-
-# A server's health once it is decided. A crash loop stays `starting`, so 3 restarts end the wait.
-settled() {
-    n=0
-    while [ "$(health_of "$1")" = starting ] && [ "$n" -lt 120 ] &&
-        [ "$(docker inspect -f '{{.RestartCount}}' "$1")" -lt 3 ]; do
-        sleep 1
-        n=$((n + 1))
-    done
-    health_of "$1"
-}
 
 # Starts everything, then says what the server runs (`app_image`), how it is (`state`), and
 # whether Compose was content with the whole stack (`stack`).
@@ -42,6 +29,21 @@ health=$(settled "$running")
 
 docker compose exec -T backup sh /backup.sh now
 docker compose build migrate
+relay=
+if docker compose config --services | grep -qx relay; then
+    relay=relay
+    docker compose build relay
+fi
+# Without the switch a plain `up` would leave an earlier relay or mailbox running.
+docker compose config --services | grep -qx mailpit || docker compose --profile dev rm -sf mailpit >/dev/null 2>&1 || true
+[ -n "$relay" ] || docker compose --profile mail rm -sf relay >/dev/null 2>&1 || true
+# The mailbox first, on its own: when its port is taken, a full `up` gives up after it has removed
+# the old server.
+if docker compose config --services | grep -qx mailpit && ! docker compose up -d --no-deps mailpit; then
+    docker tag "$running_id" "$image"
+    echo "upgrade stopped: the developer's mailbox cannot start (is MAILPIT_PORT free?); the old server is still running" >&2
+    exit 1
+fi
 new_id=$(docker image inspect -f '{{.Id}}' "$image")
 # `previous` is the last healthy version that differs from the one just built, so running this
 # again, or after a version that came up broken, keeps the way back.
@@ -91,8 +93,13 @@ if [ "$state" != healthy ]; then
     exit 1
 fi
 # Compose does not notice that a mounted file changed; these read theirs when they start.
-docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup || stack=failed
+# How they come up decides what is said below, not what an earlier `up` saw.
+stack=ok
+mailpit=
+! docker compose config --services | grep -qx mailpit || mailpit=mailpit
+docker compose up -d --wait --wait-timeout 120 --no-deps --force-recreate caddy egress backup $relay $mailpit || stack=failed
 if [ "$stack" = failed ]; then
-    echo "the new server is serving, but another service is not healthy; see: docker compose ps" >&2
-    exit 1
+    echo "upgraded: the new server is serving, but another service is not healthy (docker compose ps)" >&2
+    report_unhealthy
+    exit 3
 fi

@@ -19,6 +19,11 @@ pub struct Counted {
     pub within: bool,
 }
 
+/// Drops the answers from `at` on.
+pub fn cut_to(mut log: Vec<Counted>, at: u64) {
+    while log.len() > at { try { let _ = log.pop()? } catch { _ => break } }
+}
+
 /// A long `who` is kept by its hash, so that the table stays small.
 priv fn short(who: str) -> str {
     if who.len() <= 64u64 { return who.clone() }
@@ -49,6 +54,33 @@ pub fn count_in(mut table: Vec<Window>, name: str, who: str, limit: u64, seconds
     let first: u64 = if limit > 0u64 { 1u64 } else { 0u64 }
     table.push(Window { name: name.clone(), who: who.clone(), until_ms: now_ms + seconds * 1000u64, count: first })
     limit > 0u64
+}
+
+/// What `who` has done of `name` in the window open now.
+pub fn used_in(mut table: Vec<Window>, name: str, who: str, now_ms: u64) -> u64 {
+    let who: str = short(who)
+    for i in 0u64..table.len() {
+        if table[i].who == who && table[i].name == name && table[i].until_ms > now_ms { return table[i].count }
+    }
+    0u64
+}
+
+/// Whole seconds until the open window of `who` and `name` ends, at least 1: for `Retry-After`.
+pub fn seconds_left(mut table: Vec<Window>, name: str, who: str, now_ms: u64) -> u64 {
+    let who: str = short(who)
+    for i in 0u64..table.len() {
+        if table[i].who == who && table[i].name == name && table[i].until_ms > now_ms { return (table[i].until_ms - now_ms + 999u64) / 1000u64 }
+    }
+    1u64
+}
+
+/// `seconds_left` of this server's counts.
+pub fn wait(name: str, who: str) -> u64 needs { kit.Ctx } { kit.Ctx.left(name, who) }
+
+/// Whether `who` has done `name` `limit` times in the open window, counting nothing: for a limit on
+/// failures, which `within` counts once one has happened. False for an empty `who`.
+pub fn spent(name: str, who: str, limit: u64) -> bool needs { kit.Ctx } {
+    who.len() > 0u64 && kit.Ctx.used(name, who) >= limit
 }
 
 /// Whether `who` may do `name` once more: at most `limit` times in a window of `seconds`, which

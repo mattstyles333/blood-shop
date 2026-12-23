@@ -22,13 +22,16 @@ without backward compatibility. For you that means:
 | `app` | the server, as an unprivileged user with a read-only file system |
 | `caddy` | TLS in front of the server, the only published ports |
 | `egress` | adds TLS to outgoing calls; refuses every host that is not listed |
+| `relay` | only when a mail provider is set: Postfix, hands mail to it over TLS with your login |
+| `mailpit` | only with `COMPOSE_PROFILES=dev`: a developer's mailbox that sends nothing |
 | `backup` | one `pg_dump` a day, the newest 14 daily and 14 manual dumps kept |
 
-`app` is on internal networks only: it cannot reach the internet except through `egress`.
+`app` is on internal networks only: it cannot reach the internet except through `egress` and, for
+mail, `relay`.
 
 ## Start
 
-You need x86-64 Linux (a CPU from about 2009 or later), Docker, and Compose 2.24 or newer. The
+You need x86-64 Linux (a CPU from about 2009 or later), Docker, and Compose 2.27.2 or newer. The
 build downloads Blood and its packages from GitHub. The healthchecks use `start_interval`, which
 needs Docker Engine 25 or newer.
 
@@ -68,6 +71,128 @@ HTTPS_PORT=443
 
 Caddy then gets a public certificate by itself. This has only been tried on `localhost`.
 
+## On your own machine, up to a signed-in customer
+
+No step needs a person or a mail provider: mail goes to Mailpit, a mailbox on your machine that
+sends nothing and has an HTTP API. You need what "Start" names, `git`, `curl` and `sed`, and the
+ports 8181, 8443 and 8025 free. Run all blocks from the folder of step 1.
+
+1. Get the code (use the address you got it from).
+
+   ```sh
+   git clone https://github.com/mattstyles333/Bloodshop.git bloodshop
+   cd bloodshop
+   ```
+
+2. Turn the developer's mailbox on.
+
+   ```sh
+   cat > deploy/.env <<'EOF'
+   COMPOSE_PROFILES=dev
+   MAIL_MODE=smtp
+   MAIL_FROM=shop@example.test
+   SMTP_HOST=mailpit
+   SMTP_PORT=1025
+   EOF
+   ```
+
+   It answers nothing. When port 8025 is taken, add `MAILPIT_PORT=8026` (any free one) and use
+   that number for 8025 in steps 6 and 7.
+
+3. Start. The first time builds the server and takes many minutes.
+
+   ```sh
+   deploy/start.sh demo
+   ```
+
+   It ends with the lines `created demo store_...`, `Publishable key for demo (shown once):`, the
+   key, and a table in which every service is `healthy`. It exits 0.
+
+4. Make one key of each kind and keep them in a file only you can read.
+
+   ```sh
+   (umask 077
+   for kind in publishable secret; do
+       key=$(docker compose -f deploy/compose.yaml run --rm --no-deps -T app keys create demo --kind $kind)
+       case $kind in publishable) echo "PK=$key" ;; *) echo "SK=$key" ;; esac
+   done > keys.env)
+   docker compose -f deploy/compose.yaml run --rm --no-deps -T app keys list demo
+   ```
+
+   `keys list` answers a header and one line per key: ID, kind, name, last four characters, scopes,
+   created, used (`never`), revoked (`-`). `keys.env` holds `PK=pk_...` and `SK=sk_...`.
+
+5. Trust the certificate Caddy made for `localhost`, then call the shop with both keys.
+
+   ```sh
+   . ./keys.env
+   docker compose -f deploy/compose.yaml cp caddy:/data/caddy/pki/authorities/local/root.crt .
+   curl -sS --cacert root.crt -H "Authorization: Bearer $PK" https://localhost:8443/v1/store
+   curl -sS --cacert root.crt -H "Authorization: Bearer $SK" https://localhost:8443/v1/admin/settings
+   ```
+
+   Each `curl` answers a JSON object: the store as a shopper sees it, then its settings.
+
+6. Ask for a sign-in code and read it from the mailbox.
+
+   ```sh
+   . ./keys.env
+   curl -sS --cacert root.crt https://localhost:8443/v1/auth/codes \
+     -H "Authorization: Bearer $PK" -H 'Content-Type: application/json' \
+     -d '{"email":"sam@example.test"}'
+   echo
+   curl -sS 'http://127.0.0.1:8025/view/latest.txt?query=to:sam@example.test'
+   ```
+
+   The first answers `{"request_id":"sir_...",...}`; the code is not in it. The second answers the
+   mail as text, with the 6-digit code on a line of its own.
+
+7. Sign in with the code. The account is made on the first time.
+
+   ```sh
+   . ./keys.env
+   CODE=$(curl -sS 'http://127.0.0.1:8025/view/latest.txt?query=to:sam@example.test' |
+       tr -d '\r' | sed -n 's/^ *\([0-9]\{6\}\) *$/\1/p' | head -n 1)
+   TOKEN=$(curl -sS --cacert root.crt https://localhost:8443/v1/auth/sessions \
+     -H "Authorization: Bearer $PK" -H 'Content-Type: application/json' \
+     -d "{\"email\":\"sam@example.test\",\"code\":\"$CODE\"}" |
+       sed -n 's/.*"token":"\(cust_[^"]*\)".*/\1/p')
+   echo "CUSTOMER_TOKEN=$TOKEN" >> keys.env
+   curl -sS --cacert root.crt https://localhost:8443/v1/me \
+     -H "Authorization: Bearer $PK" -H "Customer-Token: $TOKEN"
+   ```
+
+   It answers the signed-in person, with `"email":"sam@example.test"`.
+
+The mailbox is also a page: <http://127.0.0.1:8025>. Its API is described at
+<https://mailpit.axllent.org/docs/api-v1/>. It is published on `127.0.0.1` only, whatever `BIND`
+says, because whoever reads it can sign in as anyone; do not use it where others have an account
+on the machine. The server logs a `warn` line `dev_mail` when it starts so, and does not start with
+`PAYMENTS_MODE=live` or `PAYMENTS_LIVE=true`. To leave it, take the five lines out of `deploy/.env`
+and run `deploy/upgrade.sh`.
+
+To throw the whole trial away, database included:
+
+```sh
+docker compose -f deploy/compose.yaml down -v
+rm keys.env root.crt
+```
+
+## Stores and keys
+
+In `deploy/`; `app` below stands for `docker compose run --rm --no-deps app`.
+
+```sh
+app store list                                  # handle, ID, created
+app keys list demo                              # never a key, only its last four characters
+app keys create demo --kind secret
+app keys revoke demo key_...                    # the ID from keys list
+```
+
+A revoked key is refused by every server from its next request on; a request already under way
+finishes. Revoking the last secret key is allowed: the reply says so and how to make another. A
+revoked key stays in the list. `used` is noted to the minute.
+
 ## Upgrade
 
 ```sh
@@ -80,10 +205,24 @@ replaces the server (a few seconds without answers). If the build or a migration
 that runs is not replaced. Each migration file is its own transaction, so a failed one leaves the
 files before it applied, and the message names it.
 
+Both `start.sh` and `upgrade.sh` exit 0 when everything is healthy, and 3 when the server is
+serving the wanted version but another service is unhealthy: they name it and what its check said.
+1 means the server is not as wanted: not started, a failed migration, or rolled back.
+
 When the new server does not become healthy, `upgrade.sh` puts the image it replaced back by
 itself, says so and exits with status 1. Migrations already applied stay applied. When the server
 was already unhealthy before the upgrade, the only earlier image may be older than that one: then
 it changes nothing more and prints the command for you to decide.
+
+While `0022_catalog_speed.sql` runs (only on the upgrade that brings it), **catalogue writes answer
+503**: products, variants, imports, and so do new reviews, new members of a collection and changes
+to the store's settings, which refer to these tables. Reads, carts, orders and stock go on. Allow about 15 to 50
+seconds per 10,000 products, by how busy the host is. It gives up when a catalogue write that was
+under way does not finish within 5 seconds; nothing is changed then, and you can simply run the
+upgrade again, at a quieter moment.
+
+If you write the catalogue by SQL, lock the products first, in ID order (`select … for no key
+update`), then write their variants; a bulk update that does not can deadlock with a product `PUT`.
 
 **Do not upgrade with `docker compose up --build`:** Compose stops the running server before it
 migrates. `start.sh` refuses to run while the server is up for this reason.
@@ -199,7 +338,7 @@ drops in the middle of a body: its share is freed when the next request takes it
 A client is the last address in `X-Forwarded-For`, an IPv6 one as its /64, believed only with
 `BEHIND_PROXY=1`. Set it only when nothing but the proxy can reach the app's port, as in
 `compose.yaml`. Another proxy in front of Caddy needs Caddy's `trusted_proxies`, or all shoppers
-count as one address. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
+count as one address: with Cloudflare in front, for one, they share 20 sign-in code mails an hour. Add `trusted_proxies_strict` beside it: Caddy then reads `X-Forwarded-For`
 from the right and takes the first address that is not a trusted proxy. Without it Caddy reads from
 the left, where a client can write anything. In both cases `compose.yaml`'s Caddyfile
 then sends the one address Caddy believes (`header_up X-Forwarded-For {client_ip}`). Keep that line in a Caddyfile of your own: the app reads
@@ -237,6 +376,11 @@ The stack:
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |
+| `COMPOSE_PROFILES` | | `mail` runs the relay (see "Mail"); `dev` runs the developer's mailbox |
+| `MAILPIT_PORT` | `8025` | where the developer's mailbox is published, on `127.0.0.1` only |
+| `RELAY_HOST`, `RELAY_PORT` | , `587` | your mail provider; `465` for TLS from the first byte |
+| `RELAY_USER`, `RELAY_PASSWORD` | | your login there; only `relay` gets the password |
+| `RELAY_IMAGE` | `bloodshop-relay:local` | name of the relay image built and run |
 
 The server:
 
@@ -251,6 +395,10 @@ The server:
 | `PUBLIC_URL` | `https://localhost:8443` | the address customers reach the server at |
 | `WEBHOOKS_ENABLED` | `false` | queue and send webhooks; each receiving host must be in `EGRESS_HOSTS` |
 | `PAYMENTS_LIVE` | `false` | allow real payment providers |
+| `MAIL_MODE` | `log` | `log` sends nothing; `smtp` or `webhook` send (see Mail) |
+| `MAIL_FROM` | | the address mail comes from; needed to send |
+| `SMTP_HOST`, `SMTP_PORT` | `relay`, `25` | where the server hands mail, for `smtp` |
+| `MAIL_WEBHOOK_URL`, `MAIL_WEBHOOK_SECRET` | | your mailer and a secret of 16 characters or more, for `webhook` |
 
 A webhook delivery that has waited three days is given up (`failed`); `GET
 /v1/admin/webhooks/{id}` counts these as `expired`. The events themselves stay: the receiver
@@ -261,8 +409,146 @@ again to send at once.
 live payments.
 
 Set by the stack, not by you: `DATABASE_URL` (built from the made password), `PORT` (8080),
-`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
+`MIGRATIONS_DIR`, `WEBHOOK_PROXY`, `MAIL_WEBHOOK_PROXY`, `STRIPE_API_BASE` and `REVOLUT_API_BASE` (through `egress`). The database
 password is made once and is not a setting.
+
+## Mail
+
+As installed (`MAIL_MODE=log`) no mail leaves: a sign-in code reaches nobody, and every queued
+mail is marked `skipped`, so switching sending on later mails no backlog. Set one of:
+
+- `smtp`: through the stack's `relay` to your provider (below).
+- `webhook`: the server posts each mail as JSON (`id`, `kind`, `store_id`, `locale`, `from`,
+  `from_name`, `reply_to`, `to`, `subject`, `text`, `html`) to `MAIL_WEBHOOK_URL` through
+  `egress`, so its host must be in `EGRESS_HOSTS`. It is signed like a webhook:
+  `Bloodshop-Signature: t=<seconds>,v1=<HMAC-SHA256 of "t.body" with MAIL_WEBHOOK_SECRET>`.
+  Answer 2xx when the mail is yours, 400 or 422 for one you will never take; anything else is
+  tried again. `id` is the same for every attempt: send each `id` once. The body of a sign-in
+  mail holds its code: do not log bodies.
+
+Set up SPF, DKIM and DMARC for the domain of `MAIL_FROM` at your provider or mailer.
+
+### First real mail, with Amazon SES
+
+1. In SES, verify your domain as an identity; add the three DKIM `CNAME` records it shows to DNS.
+2. SPF: set a "custom MAIL FROM" subdomain in SES and add its `MX` and `TXT` (`v=spf1 include:amazonses.com ~all`).
+3. DMARC: add `TXT` at `_dmarc.<domain>`: `v=DMARC1; p=none; rua=mailto:<you>`.
+4. Make SMTP credentials in SES (they are not your AWS keys).
+5. In `deploy/.env` (then `chmod 600 deploy/.env`; `start.sh` and `upgrade.sh` do it too):
+
+   ```
+   MAIL_MODE=smtp
+   MAIL_FROM=<a mailbox you read, on that domain>
+   COMPOSE_PROFILES=mail
+   RELAY_HOST=email-smtp.<region>.amazonaws.com
+   RELAY_USER=...
+   RELAY_PASSWORD='...'
+   ```
+
+6. **Ask SES for production access now.** Until you have it, SES delivers only to addresses and
+   domains you verified, "your own address" too.
+7. Run `deploy/start.sh`, or `deploy/upgrade.sh` when the shop is already running.
+8. Test with your publishable key (`pk_...`, printed by `start.sh`) and your shop's address:
+
+   ```
+   curl -sS https://<your shop>/v1/auth/codes \
+     -H 'Authorization: Bearer pk_...' -H 'Content-Type: application/json' \
+     -d '{"email":"success@simulator.amazonses.com"}'
+   ```
+
+   On `localhost`, add `--cacert root.crt` (copied out as under "First start" above).
+   Then the same with your own address, verified in SES if you are still in test mode.
+9. `docker compose logs relay` shows `status=sent` and `Verified TLS connection`.
+
+The simulator (also `bounce@simulator.amazonses.com`) reaches no person. Never test with a
+customer's address.
+
+### The relay
+
+`COMPOSE_PROFILES=mail` in `deploy/.env` is the one switch: with it every `docker compose` command
+handles the relay. Without `RELAY_HOST` the relay is off and does nothing. To remove it, take the
+switch and `RELAY_HOST` out, set `MAIL_MODE` to something else (or `SMTP_HOST` to your own server)
+and run `deploy/upgrade.sh`. It takes mail only from the server, on a network the two
+share (not from the host), and sends only over TLS 1.2 or newer with a certificate that is valid
+for `RELAY_HOST`. There is no plain-text fallback. To use a relay of your own instead, set
+`SMTP_HOST`: the server speaks plain SMTP, so it must be on a private network you control.
+
+- **`sent` means the relay took the mail,** not that the provider did. Mail held in the relay is
+  not checked again: it goes out as it was written.
+- **A refusal loses nothing.** Whatever the provider refuses, and whatever fails (certificate, TLS,
+  password, an unverified `MAIL_FROM`), the mail waits in the relay's queue (the `mailqueue`
+  volume) for three days. A sign-in mail is deleted after 10 minutes, as its code is dead by then.
+- **Watch it.** `docker compose ps` shows the relay `unhealthy` while a mail has waited more than
+  5 minutes, and for an hour after a sign-in mail was dropped unsent (a recipient the provider says
+  does not exist does not count for either; `upgrade.sh` exits 3 while the relay is unhealthy). The
+  hour is forgotten when the relay is restarted, which `upgrade.sh` does. Read the queue and the reason, repair, and send again:
+
+  ```
+  docker compose exec relay postqueue -p    # what waits, and why
+  docker compose exec relay postqueue -f    # send it all now
+  docker compose exec relay postsuper -d <queue ID>    # drop one mail
+  ```
+
+  A mail the provider will never take keeps the relay `unhealthy` for up to three days: drop it
+  with its queue ID, the first column of `postqueue -p`.
+
+- **A refusal is not bounced at once** (Postfix `soft_bounce`). After three days the relay gives
+  the mail up and sends a report (reason and headers, not the text) to `MAIL_FROM`; if the report
+  cannot be sent either, the only trace is the relay's log. A bounce after the provider accepted
+  goes wherever the provider sends it (SES: forwarded to `MAIL_FROM` by default). Read that
+  mailbox. Staff see `sent` in all these cases.
+- Its log names every recipient, and its queue holds mail that a privacy erasure does not reach.
+
+### Why a mail waits
+
+`GET /v1/admin/messages` shows `last_error` for each mail. A sign-in mail has no row: the server's
+log line for it carries the same code as `error`. With the stack's relay, the server talks to the
+relay only: what the provider says is in the relay's queue (above).
+
+| `last_error` | What it means and what to do |
+|---|---|
+| `dns` | The name in `SMTP_HOST` does not resolve. Check the spelling and your DNS. |
+| `connect` | No connection to the mail server, or it broke. Is the relay running, and the port right? |
+| `greeting` | It answered but did not greet as a mail server. Check `SMTP_HOST` and `SMTP_PORT`. |
+| `ehlo` | It refused the hello. Read its log for the reason. |
+| `no_smtputf8` | An address has letters outside ASCII and the server cannot carry them. Use an ASCII `MAIL_FROM`, or a relay and provider with `SMTPUTF8`. |
+| `mail_from` | It refused your sender. Verify `MAIL_FROM` with your provider. |
+| `rcpt_to` | It refused the recipient. A `failed` mail: the address does not exist or takes no mail. A `queued` one: usually the server is not allowed to relay; check its settings. |
+| `data`, `final_reply` | It refused the message itself. Read its log for the reason (size, content, limits). |
+| `timeout` | It did not answer in time. It is tried again; if it goes on, check the server and the network. |
+| `bad_mail_from` | `MAIL_FROM` is not a usable address. Correct it in `deploy/.env`. |
+| `bad_recipient` | The recipient's address is not one mail can be sent to. Correct it with the customer. |
+| `webhook_url` | `MAIL_WEBHOOK_URL` is not a URL. |
+| `webhook_unreachable` | Your mailer did not answer. Is it up, and its host in `EGRESS_HOSTS`? |
+| `webhook_<number>` | Your mailer answered with this HTTP status. 400 and 422 end the mail; others are retried. |
+| `no_storefront` | The store has no storefront to take the name and links from. Add one. |
+| `no_facts` | This version cannot write that kind of mail. Upgrade. |
+| `stale` | Not sent: no longer true, or no longer for that person. Nothing to do. |
+| `mail_off` | `MAIL_MODE=log`: nothing is sent, and this mail never will be. |
+| `given_up` | Tried too often without an end. Read the server's log. |
+| `interrupted` | Being sent now, or the server stopped during the attempt. It is tried again. |
+
+The server looks up `SMTP_HOST` outside the 5 s limit of a sign-in mail: Blood's lookup takes no
+deadline, so the system resolver's applies (by default 5 s, two attempts for each name server).
+For `relay`, Docker answers the name itself. With `WORKERS=1` a sign-in mail waiting for a name
+server that is down makes the whole server wait.
+
+A sign-in mail is sent during the request, with 5 seconds for the receiver; at most half of
+`WORKERS` wait at once and further requests are told to try again. It is never stored or retried:
+the person asks again. All other mail waits in an outbox and is retried with growing pauses for
+three days, then `failed`: `GET /v1/admin/messages?status=failed`. Only a receiver that says the
+recipient does not exist or takes no mail (`5.1.1`, `5.1.2`, `5.1.3`, `5.1.6`, `5.1.10`, `5.2.1`
+at `RCPT TO`) makes a mail `failed` at once; anything else is retried, and shows as `queued` with
+`last_error`. A mail whose receiver took it
+but whose answer was lost goes twice, with the same `Message-ID`. A mail that is no longer true
+when its turn comes (a withdrawn invite) is `skipped`.
+
+`bloodshop mails <folder>` writes an example of every mail in every language, to look at.
+`POST /v1/admin/mail_previews` renders one for your own data without sending it.
+
+Opening hours are your own words. A mail in the store's language shows them as written; a mail in
+another language shows their translation, and leaves them out when there is none. Translate them
+like other texts: `resource` `storefront`, the storefront's code as `key`, field `contact.hours`.
 
 ## What you still do yourself
 

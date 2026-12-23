@@ -156,11 +156,6 @@ pub fn stored_pages(store: str, front: Option<str>, after_handle: str, after_cod
     out
 }
 
-/// Whether the text reads as a time.
-pub fn is_time(value: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"select pg_input_is_valid(${value}, 'timestamptz')".scalar<bool>()?
-}
-
 /// Writes the whole page; the same call twice leaves the same row.
 pub fn upsert_page(store: str, front: Option<str>, handle: str, input: PageInput) needs { sql.Db } fails { sql.Error } {
     let kind = page_kind_text(input.kind)
@@ -295,6 +290,8 @@ pub struct Hop {
     pub step: i64,
     /// Whether the path has grown too long to follow.
     pub overlong: bool,
+    /// Whether this step leaves the query behind.
+    pub drops: bool,
 }
 
 /// The chains from the canonical paths `starts` as the storefront sees them (none: shared rows
@@ -303,12 +300,12 @@ pub struct Hop {
 /// or past 4000 characters, so neither a loop nor a growing path goes on for ever.
 pub fn walk(store: str, front: Option<str>, starts: Vec<str>) -> Vec<Hop> needs { sql.Db } fails { sql.Error } {
     let list = std.json.encode(starts)
-    sql"with recursive hop(start, n, path, rule_id, to_path, code) as (
-            select s, 0, s, null::text, null::text, null::integer from jsonb_array_elements_text(${list}::jsonb) s
+    sql"with recursive hop(start, n, path, rule_id, to_path, code, drops) as (
+            select s, 0, s, null::text, null::text, null::integer, false from jsonb_array_elements_text(${list}::jsonb) s
             union all
-            select h.start, h.n + 1, case when t.bare = '' then '/' else t.bare end, r.id, g.target, r.code
+            select h.start, h.n + 1, case when t.bare = '' then '/' else t.bare end, r.id, g.target, r.code, r.query = 'drop'
             from hop h cross join lateral (
-                select id, from_path, to_path, code from redirect
+                select id, from_path, to_path, code, query from redirect
                 where store_id = $store and (storefront_id is null or storefront_id = ${front}::text)
                     and from_path = any (array_prepend(h.path, array(
                         select array_to_string((string_to_array(h.path, '/'))[1:k], '/') || '/*'
@@ -320,7 +317,7 @@ pub fn walk(store: str, front: Option<str>, starts: Vec<str>) -> Vec<Hop> needs 
                 else r.to_path end as target) g
             cross join lateral (select rtrim(split_part(split_part(g.target, '#', 1), '?', 1), '/') as bare) t
             where h.n < 21 and h.path like '/%' and length(h.path) <= 4000)
-        select rule_id, to_path, code, n as step, length(path) > 4000 as overlong from hop where n > 0 order by start, n".query_as<Hop>()?
+        select rule_id, to_path, code, n as step, length(path) > 4000 as overlong, drops from hop where n > 0 order by start, n".query_as<Hop>()?
 }
 
 @derive(sql.Row)
@@ -360,9 +357,9 @@ pub fn lock_redirects(store: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// Writes one redirect and returns its ID.
-pub fn upsert_redirect(store: str, front: Option<str>, from_path: str, to_path: str, code: i64) -> str needs { sql.Db } fails { sql.Error } {
-    sql"insert into redirect (store_id, storefront_id, from_path, to_path, code) values ($store, ${front}::text, $from_path, $to_path, $code)
-        on conflict on constraint redirect_from_path_key do update set to_path = excluded.to_path, code = excluded.code
+pub fn upsert_redirect(store: str, front: Option<str>, from_path: str, to_path: str, code: i64, query: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into redirect (store_id, storefront_id, from_path, to_path, code, query) values ($store, ${front}::text, $from_path, $to_path, $code, $query)
+        on conflict on constraint redirect_from_path_key do update set to_path = excluded.to_path, code = excluded.code, query = excluded.query
         returning id".scalar<str>()?
 }
 
@@ -385,13 +382,14 @@ priv struct RedirectRow {
     from_path: str,
     to_path: str,
     code: i64,
+    query: str,
     storefront: Option<str>,
 }
 
 /// Up to `limit` redirects after `(after_path, after_code)`; `from_path` empty means any.
 pub fn stored_redirects(store: str, front: Option<str>, from_path: str, after_path: str, after_code: str, limit: u64) -> Vec<Redirect> needs { sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select r.from_path, r.to_path, r.code, f.code as storefront from redirect r
+    let rows = sql"select r.from_path, r.to_path, r.code, r.query, f.code as storefront from redirect r
         left join storefront f on f.store_id = r.store_id and f.id = r.storefront_id
         where r.store_id = $store and (${front}::text is null or r.storefront_id = ${front}::text)
             and ($from_path = '' or r.from_path = $from_path)
@@ -399,7 +397,7 @@ pub fn stored_redirects(store: str, front: Option<str>, from_path: str, after_pa
         order by r.from_path, coalesce(f.code, '') limit $take".query_as<RedirectRow>()?
     let out: Vec<Redirect> = []
     for r in rows {
-        out.push(Redirect { from_path: r.from_path.clone(), to_path: r.to_path.clone(), code: r.code, storefront: r.storefront.clone() })
+        out.push(Redirect { from_path: r.from_path.clone(), to_path: r.to_path.clone(), code: r.code, query: if r.query == "drop" { RedirectQuery.Drop } else { RedirectQuery.Keep }, storefront: r.storefront.clone() })
     }
     out
 }

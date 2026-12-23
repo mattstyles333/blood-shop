@@ -121,17 +121,40 @@ The table needs a `store_id` column, and its constraints names.
 - Every operation runs on a worker thread. You cannot forget it.
 - Every method but GET runs in one transaction, committed only when the answer is below 400. Never
   begin, commit or roll back in such a handler. A GET runs without one: it must not write. Both
-  change for an operation named in `own_tx`.
+  change for an operation named in `own_tx`. The one exception is `products.list`, which remembers
+  the facet counts of an unfiltered list (`catalog_counts`). That is safe: one statement, a cache
+  that any server can make again, written under the number read before counting, and replaced only
+  by a newer number.
 - A statement, a lock wait and an idle transaction are each cut off (`STATEMENT_TIMEOUT_MS` 10000,
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
 - A JSON field the request type does not have is refused (422 `unknown_field`, with its path).
+- **A refusal teaches**, made in one place from the shapes and routes (`src/kit/teach.blood`,
+  `query.blood`, `path.blood`); write nothing per operation. An unknown field names the closest one
+  and what the object takes; a wrong kind or word says what is expected; a missing field gives its
+  kind and example; up to 20 faults come at once. An unknown query parameter is refused (`locale`,
+  `utm_*` and `_` pass everywhere). A wrong path or method names the operation that is there. No
+  message repeats a value the caller sent. Work happens only for a request already refused. The
+  first round of `tools/hostile.mjs` checks these promises for every operation of the spec.
 - Errors are `application/problem+json` with `code` and `request_id`; `X-Request-Id` is on every
   answer.
 - `/openapi.json` comes from the service and its types. The operation ID is the function name
   with the first `_` turned into `.` (`notes_list` is `notes.list`). The first doc line is the
   summary; a line ``- `name`: text`` describes that parameter.
 - A body over 1 MiB (or the operation's `max_body:`) answers 413.
+- A JSON number too large for 64-bit floating point (`1e400`) is refused anywhere in a body
+  (`src/kit/number.blood`).
+- A moment a client sends goes through `kit.moment_fault` (`src/kit/moment.blood`): RFC 3339 with
+  seconds and an offset, years 1900 to 9999, no leap second. Never `::timestamptz` a client's text
+  that has not passed it. `tools/hostile.mjs … --deep` puts odd values into every field of the
+  staff writes and reads the shop after each; give a new write and a new public page a line in
+  `tools/hostile_deep.mjs`.
+- A NUL (U+0000), which Postgres cannot store, is refused before your code runs
+  (`src/kit/nul.blood`): 404 in a path, 422 with the field's path in a query, form or JSON body.
+  Do not check for it in what a request says. Text you decode a second time (a cursor) is still
+  yours to check, and so are a multipart route's names and values: none exists yet, so nothing
+  reads them. `PK=… SK=… node tools/hostile.mjs <base URL>` sends one to every field of every
+  operation; run it on a throwaway database after adding routes.
 
 ## Tests
 
@@ -781,7 +804,7 @@ The overlay compares the asked locale with `store.locale` as written, so whoever
 | `Product` | product ID | `title`, `subtitle`, `description`, `seo.title`, `seo.description`, `content.<key>`, `options.<code>.label`, `options.<code>.values.<code>.label`, `media.<media id>.alt`, `limits.unavailable_steps.<step>`, `limits.unavailable_options.<step>.<option>` |
 | `Collection` | collection ID | `title`, `description`, `seo.title`, `seo.description`, `content.<key>` |
 | `Attribute` | attribute ID | `label`, `unit`, and for `choice` and `multi_choice` `values.<value>`; the value stays what is filtered by |
-| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
+| `Configurator` | configurator ID | `steps.<id>.label`, `steps.<id>.help`, `steps.<id>.options.<id>.label`, `.help`, `.unavailable`, `.unavailable_message`, `.media.alt`, `steps.<id>.fields.<id>.label`, `.help`, `steps.<id>.fields.<id>.options.<id>.label`, `steps.<id>.rules.<id>.message`, `price_tables.<id>.label`, `fees.<id>.label` |
 | `Page` | page ID | `title`, `summary`, `body_markdown`, `seo.title`, `seo.description` |
 | `Menu` | menu ID | what `text.menu_label_paths(urls)` gives for the url of every item in reading order: `items.<url>.label`, the second of one url `items.<url>~2.label`. Never build it by hand |
 | `Discount` | discount ID | `title` |
@@ -874,7 +897,7 @@ pub fn stock.restock(store: str, takes: Vec<stock.StockTake>) -> Vec<stock.Stock
 
 ### A late payment
 
-The full script is flow 5, *A late payment*, in `docs/data-model.md` (arrives with `feat/s1`): one
+The full script is flow 5, *A late payment*, in `docs/data-model.md`: one
 transaction, a savepoint around the revival, the payment committed whether or not the order
 revives. The request must **never** fail on a shortage: a rollback would lose the payment, and the
 webhook's retries would fail the same way for ever. What these functions do in it:
@@ -887,8 +910,9 @@ webhook's retries would fail the same way for ever. What these functions do in i
   a deadlock or serialisation error. That way is `rollback to savepoint`, which undoes uses, stock
   and the number and releases their locks. `count_uses` alone would otherwise burn a single-use code on a
   cancelled order.
-- Then `hold = late_payment` where no hold is set (one that is set stays), event `payment.late`, the
-  order number (provider money is recorded) and commit.
+- Then the payment is marked `late` (`payment.late`), `hold = late_payment` where no hold is set
+  (one that is set stays), event `payment.late`, the order number (provider money is recorded) and
+  commit.
 - **The same for every payment that may not revive its order at all**: cancelled by staff or the
   shopper, cart changed since, quote gone, the cart has another order by now, or a second capture on
   a confirmed order (which keeps its status). It never returns silently.
@@ -981,7 +1005,9 @@ files.move_answer(refused: files.MoveRefused) -> http.Answered   // pure
   forms are emptied (`orders.note`, `cart_line.answers`, `order_line.configuration` and other order text are
   the caller's to blank; `unread` marks an order whose answer stayed whole because its configurator
   could not be read); `erase` empties
-  them and returns nothing. Call it before anything else in `me.delete` that a refusal should stop.
+  them and returns nothing. What a company's carts, quotes and orders hold is neither emptied nor
+  exported: it stays with the company. An `unread` order also raises the event
+  `order.private_data_unread`. Call it before anything else in `me.delete` that a refusal should stop.
 - `purge_due` is for the job runner: one batch per transaction, until `checked` is 0. Today
   `bloodshop purge` calls it.
 
@@ -1005,7 +1031,7 @@ caller's transaction.
 |---|---|
 | `company.memberships(store, customer_id)` | `Vec<company.Company>`: `companies[]` of `me.get`, every status |
 | `company.apply_from_sign_up(store, customer_id, application)` | the company ID; 409 `not_offered` on a retail storefront |
-| `company.application_faults("sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
+| `company.application_faults(lang, "sign_up.company.", application)` | what is wrong with the form, for `auth.request_code` |
 | `company.offered()` | whether this storefront takes applications |
 | `company.invites_for(store, email)` | the open invites of a proved address: `invites[]` of `auth.sign_in` |
 | `company.take_cart(store, cart_id, customer_id, company_id)` | the company cart rule (buyer or admin, `use_credit` off), after you checked the `Cart-Token` |
@@ -1039,6 +1065,23 @@ row:
 address: Option<company.Address> }`; use these types in the sign-up form. `company.Address` is the
 contract's `Address`.
 
+### As staff keeps it
+
+`PATCH /admin/companies/{id}` changes only what is sent. There is no `version`: every change takes
+the company row, so two people changing different fields both keep theirs, and `company.updated`
+(`before`, `after`) tells what each did. Orders keep their own copy of their addresses; nothing
+copies the company's name afterwards.
+
+Company addresses and a person's are one book: `people.owned_addresses`, `save_owned_address` and
+`remove_owned_address` take an `AddressOwner`, and `people.postal_faults` is the only set of address
+rules (applications too): they ask what a cart asks of the country (`cart.address.check`), so a saved address is not refused there for its form. Which countries there are, and their names, is one list: `cart.address.exists`, `cart.address.name(lang, code)` and, for a list in the reader's order, `cart.address.sorted(lang, codes)`. Hold the owner's row first (`lock_row`, `kit.hold_person`). A removed
+default passes to another address. `me.addresses` of a session acting for a company lists the
+company's first, with `company_id`; `me` operations cannot change them.
+
+Staff may take the last admin out (`companies.remove_member`); `CompanyRecord.needs` then says
+`no_admin`. As with leaving, the company keeps its carts, quotes and orders, and once nobody is left
+its addresses lose the contact's name and phone.
+
 ### Ordering on account
 
 Lock in this order (contract section 7): quote, cart, order, payment, **company**, customer, credit
@@ -1047,12 +1090,15 @@ checkout or by `confirm`, so there are two checks:
 
 | Operation | Check | Then, in the same transaction |
 |---|---|---|
-| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`, **its charge entry**, stock |
-| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `payment_status = 'on_account'`, `terms_due_at`, **its charge entry** |
-| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'`, `payment_status = 'on_account'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
+| `carts.checkout`, `quotes.accept` | `check_terms(locked, Orderer.Buyer, total, currency)` | the order with its number, `status = 'confirmed'` and `terms_due_at`, **its charge entry**, stock |
+| admin `confirm` | `check_terms(locked, Orderer.Confirming(order.customer_id), total, currency)` | the number with or before `status = 'confirmed'`, `terms_due_at`, **its charge entry** |
+| `orders.pay` with `invoice` | `check_terms_to_pay(locked, order_id)` | in one statement the number, `status = 'confirmed'` and `terms_due_at`; then the rest of `place_order()`; **no charge entry, no stock, no new payment row** |
 
 The database refuses `confirmed` without a number (`orders_number_needed_check`), so the number comes
 before it or in the same statement.
+
+After the writes of each of the three, `payment_status` then comes from the ledger's one function (`after_ledger`, data-model.md): never set it by hand
+(`on_account`, or `paid` at a total of 0).
 
 `orders.pay` with `invoice`, in this order (contract section 12):
 
@@ -1060,7 +1106,7 @@ before it or in the same statement.
    `check_terms_to_pay`: a refusal then closes nothing.
 2. Close a live payment (section 7, second attempt).
 3. In the next transaction, check the order as section 7 says and run `check_terms_to_pay` again.
-4. In one statement give the number and set `status`, `payment_status` and `terms_due_at`.
+4. In one statement give the number and set `status` and `terms_due_at`.
 5. The rest of `place_order()`: `placed_at`, `order.placed`.
 
 An order left `pending_payment` would be cancelled by expiry although the buyer was told it is on
@@ -1086,7 +1132,7 @@ themselves, so a viewer or somebody with only a link cannot order on account in 
 - `lock_company` outside a transaction, or a lock kept past it, is refused by the checks (500), so
   it cannot pass a limit unnoticed.
 - `company.company_exposure(locked)` is what the company owes on account. It counts orders with
-  `terms_due_at` or `payment_status = 'on_account'`, so **set one of them when an order goes on
+  `terms_due_at` or `payment_status = 'on_account'`, so **set `terms_due_at` when an order goes on
   account and never clear `terms_due_at`**.
 - Paying now needs no check: `order_limit` and the credit limit cover orders on account only. That a
   member with an `order_limit` orders in the company's currency only (contract section 12) is the
@@ -1150,17 +1196,57 @@ never a code, link or private answer; the words are made when it is sent.
         to: email.clone(),
         locale: kit.Ctx.locale(),
         storefront_id: .Some(front.id.clone()),
-        subject_type: "company_invite",
         subject_id: invite_id.clone(),
     })?
 ```
 
 `kit.Ctx.locale()` is right for a mail about the request; a mail about a cart or order takes that
-row's `locale`. A new kind of mail is one variant in `mail.Kind`.
+row's `locale`. `subject_id` is the row named on the variant of `mail.Kind`.
 
-The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(mail.Letter { … })` sends it
-after the commit; only `src/people` does that. `mail.LogMailer` is the implementation for
-`MAIL_MODE=log`.
+The runner (`mail.send_next`) reads what the mail tells when its turn comes, in
+`mail.load_facts` (`src/mail/load.blood`). The words and the look of every kind are built and
+tested already (`mail.Facts` in `facts.blood`, a filled example of each in `samples.blood`), but
+**a kind without an arm in `load_facts` is marked `failed`**. Whoever first queues a kind adds its
+arm, in the same change:
+
+| Kind | Queued by | `subject_id` | Facts to read |
+|---|---|---|---|
+| `OrderPlaced` | d8 | the order | `OrderFacts`, with what was paid by then |
+| `OrderPaid` | d9a | the order | `OrderFacts` |
+| `AnswerNeeded` | d8 | the order | labels of what is missing, never an answer |
+| `Shipped` | d9b | the shipment | its lines, carrier, tracking, what is still to come |
+| `Refunded` | d9a, d9b | the refund | `RefundFacts` |
+| `QuoteOffered` | d10 | the quote | lines, sums and expiry |
+| `CreditIssued` | d3b | the `credit_entry` of kind `issue` | written; nothing queues it yet |
+
+**One moment, one mail.** An order that is paid as it is placed (card, wallet, store credit) gets
+one mail: d8 queues `OrderPlaced`, and it shows the paid row. It does not also queue `OrderPaid`.
+`OrderPaid` is only for money that comes later, after that mail went without it: an invoice, a
+bank transfer, an order staff confirmed first (d9a). When a provider confirms a checkout's payment
+a moment after the order exists, queue `OrderPlaced` with the confirmation, not before it.
+
+`OrderFacts` keeps paid and owed apart: `credit_used` is store credit, `paid` is money received by
+card, wallet, bank or hand, `due` is the ledger's `owed` (shown only above 0). `RefundFacts` lists
+the units `taken_off` (not shipped) or `returned` with their amounts, `delivery`, what is still
+`to_come`, and in `parts` where the money went: `Card`, `ByHand`, `StoreCredit` or `Invoice`
+(`to: account`, which is never worded as a refund). Units taken off with `money: false` have no
+parts; if that leaves no `refund` row, d9a picks the row that names them (the `order_event`) as
+`subject_id`, and the loader tells the two apart by the ID's prefix.
+
+An `Item.picture` is the line's picture, a path of the storefront or an `https` address; the mail
+shows it 64 px square. `Sums.tax_name` is the order's name for its tax when it has one, and
+`tax_included` false puts the tax above the total.
+
+Return `Loaded.Stale` when what the mail tells is no longer true (a cancelled order sends no
+"order placed"), and filter every read by the store. `page` is the storefront path of the page the
+mail links to; for a guest it carries whatever opens it, and is then a secret: make it at send
+time and never store it. Amounts are minor units; dates are `YYYY-MM-DD` in the store's time
+zone. A new kind is a variant in `Kind` and `Facts`, its texts in `src/text/mail.blood` (all
+three languages) and a sample.
+
+The sign-in mail holds a code, so it is not stored. `mail.Mailer.send(shop, mail.Letter { … })`
+sends it after the commit, between `Mailer.reserve()` and `release()`; only `src/people` does
+that. `mail.Sender` is the server's implementation, `mail.LogMailer` the one for tools.
 
 ## Payments (`src/payment`)
 

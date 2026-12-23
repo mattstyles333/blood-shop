@@ -1,0 +1,143 @@
+namespace people
+
+priv fn state(attempts: i64, wrong: i64) -> CodeState { CodeState { used: false, expired: false, attempts, wrong_today: wrong } }
+
+test "a code takes five wrong tries and an address twenty a day" {
+    assert code_open(state(4i64, 19i64))
+    assert !code_open(state(5i64, 0i64))
+    assert !code_open(state(0i64, 20i64))
+    assert !code_open(CodeState { used: true, expired: false, attempts: 0i64, wrong_today: 0i64 })
+    assert !code_open(CodeState { used: false, expired: true, attempts: 0i64, wrong_today: 0i64 })
+}
+
+test "five codes an hour" {
+    assert may_send(4i64)
+    assert !may_send(5i64)
+}
+
+test "a link is bound to the browser that asked until typing is shut" {
+    assert link_bound_ok("a", "a", 0i64, 0i64)
+    assert !link_bound_ok("a", "b", 4i64, 19i64)
+    assert !link_bound_ok("a", "", 0i64, 0i64)
+    assert link_bound_ok("a", "", 5i64, 0i64)
+    assert link_bound_ok("a", "b", 0i64, 20i64)
+}
+
+test "an address needs one @ with something on both sides" {
+    assert usable_email("a@b.co")
+    assert !usable_email("a@")
+    assert !usable_email("@b.co")
+    assert !usable_email("a@b@c")
+    assert !usable_email("a b@c.de")
+    assert !usable_email("a@b.co,c@d.co")
+}
+
+test "a return address stays on the storefront" {
+    let origins: Vec<str> = ["https://shop.example/"]
+    assert return_url_ok("https://shop.example/signin", origins)
+    assert return_url_ok("https://shop.example?a=1", origins)
+    assert !return_url_ok("https://shop.example.evil/x", origins)
+    assert !return_url_ok("https://evil.example/https://shop.example", origins)
+    assert !return_url_ok("https://shop.example/a b", origins)
+    assert !return_url_ok("https://shop.example/a\nwin", origins)
+    assert !return_url_ok("https://shop.example/?signin=x", origins)
+    assert !return_url_ok("https://shop.example/?a=1&%73ign%69n=x", origins)
+    assert return_url_ok("https://shop.example/signin?signing=1&a=signin", origins)
+    assert with_link("https://shop.example/s?a=1#top", "t") == "https://shop.example/s?a=1&signin=t"
+    assert with_link("https://shop.example/s", "t") == "https://shop.example/s?signin=t"
+}
+
+test "the link opens the page asked for, else the storefront's sign-in" {
+    assert link_page(.None, ["https://shop.example/"]) == .Some("https://shop.example/sign-in")
+    assert link_page(.Some("https://shop.example/a"), ["https://shop.example"]) == .Some("https://shop.example/a")
+    assert link_page(.None, []) == .None
+}
+
+test "a sign-up form counts only from the browser that sent it" {
+    assert form_counts("a", "a")
+    assert !form_counts("a", "b")
+    assert !form_counts("a", "")
+}
+
+priv fn hand(move owner: Option<str>, lines: i64) -> Option<HandCart> {
+    .Some(HandCart { id: "h", usable: true, owner, company_id: .None, lines })
+}
+
+test "the cart in hand stays with lines and is attached when nobody's" {
+    let c = cart_choice(hand(.None, 1i64), "me", .None, .Some("n"))
+    assert c.cart == .Some("h") && c.attach
+    let own = cart_choice(hand(.Some("me"), 1i64), "me", .None, .Some("n"))
+    assert own.cart == .Some("h") && !own.attach
+}
+
+test "an empty cart in hand gives way to the newest one" {
+    assert cart_choice(hand(.None, 0i64), "me", .None, .Some("n")).cart == .Some("n")
+    let only = cart_choice(hand(.None, 0i64), "me", .None, .None)
+    assert only.cart == .Some("h") && only.attach
+}
+
+test "another customer's or company's cart is never kept" {
+    let other = cart_choice(hand(.Some("them"), 3i64), "me", .None, .None)
+    assert other.cart == .None && !other.attach
+    let firm: Option<HandCart> = .Some(HandCart { id: "h", usable: true, owner: .Some("me"), company_id: .Some("c1"), lines: 1i64 })
+    assert cart_choice(firm, "me", .Some("c2"), .None).cart == .None
+    assert cart_choice(.Some(HandCart { id: "h", usable: false, owner: .None, company_id: .None, lines: 2i64 }), "me", .None, .None).cart == .None
+}
+
+priv fn fields() -> Vec<ProfileField> {
+    [ProfileField { name: "trade", kind: "choice", required: true, options: ["optician"] }, ProfileField { name: "since", kind: "date" }]
+}
+
+test "profile answers take only what the storefront asks" {
+    assert profile_faults("p", fields(), "{\"trade\":\"optician\",\"since\":\"2020-01-31\"}", false).len() == 0u64
+    assert profile_faults("p", fields(), "{\"trade\":\"baker\"}", false)[0u64].path == "p.trade"
+    assert profile_faults("p", fields(), "{\"sphere\":\"-2\"}", false)[0u64].code == "unknown"
+    assert profile_faults("p", fields(), "{\"since\":null}", false).len() == 1u64
+    assert profile_faults("p", fields(), "{\"since\":null}", true).len() == 0u64
+    assert profile_faults("p", fields(), "[1]", false).len() == 1u64
+    assert missing_fields(fields(), "{}").len() == 1u64
+    assert missing_fields(fields(), "{\"trade\":\"optician\"}").len() == 0u64
+}
+
+test "a removed default passes to the first address left" {
+    assert default_heir(true, false, ["b", "c"]) == .Some("b")
+    assert default_heir(false, true, ["b"]) == .Some("b")
+}
+
+test "removing an address that is no default, or the last one, moves nothing" {
+    assert default_heir(false, false, ["b"]) == .None
+    assert default_heir(true, true, []) == .None
+}
+
+priv fn postal(country: str, area: Option<str>, postcode: Option<str>) -> company.Address {
+    company.Address { first_name: "Sam", last_name: "Reed", line1: "1 Mill Lane", city: "Leeds", r#region: area.clone(), postcode: postcode.clone(), country: country.clone() }
+}
+
+priv fn found(a: company.Address) -> str {
+    let faults: Vec<engine.ProblemField> = []
+    postal_faults(cart.words.Lang.En, mut faults, "address", a)
+    let out: str = ""
+    for f in faults { out.push("${f.path}:${f.code};") }
+    out
+}
+
+test "an address needs what a cart needs of its country" {
+    assert found(postal("GB", .None, .Some("LS1 4AB"))) == ""
+    assert found(postal("GB", .None, .Some("12345"))) == "address.postcode:invalid;"
+    assert found(postal("GB", .None, .None)) == "address.postcode:required;"
+    assert found(postal("US", .None, .Some("94103"))) == "address.region:required;"
+    assert found(postal("US", .Some("California"), .Some("94103"))) == "address.region:invalid;"
+    assert found(postal("US", .Some("CA"), .Some("94103"))) == ""
+}
+
+test "a country has to exist, and one without a form of its own is taken" {
+    assert found(postal("XX", .None, .None)) == "address.country:invalid;"
+    assert found(postal("gb", .None, .None)) == "address.country:invalid;"
+    assert found(postal("LU", .None, .Some("1009"))) == ""
+    assert found(postal("XK", .None, .Some("10000"))) == ""
+}
+
+test "a blank name in any whitespace is one fault" {
+    let a = company.Address { first_name: "\t", last_name: "", line1: "1 Mill Lane", city: "Leeds", postcode: .Some("LS1 4AB"), country: "GB" }
+    assert found(a) == "address.last_name:required;address.first_name:required;"
+}

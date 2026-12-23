@@ -14,7 +14,7 @@ pub fn memberships(store: str, customer_id: str) -> Vec<Company> needs { kit.Ctx
 /// storefront of kind `retail`.
 pub fn apply_from_sign_up(store: str, customer_id: str, input: CompanyApplication) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     need_offered()?
-    let faults = application_faults("sign_up.company.", input)
+    let faults = application_faults(cart.words.Lang.of(kit.Ctx.locale()), "sign_up.company.", input)
     if faults.len() > 0u64 { fail kit.invalid(faults) }
     match apply_company(store, customer_id, input)? {
         Applied.New(id) | Applied.Reopened(id) | Applied.Already(id) => id.clone(),
@@ -79,7 +79,7 @@ priv fn apply_company(store: str, customer: str, input: CompanyApplication) -> A
             .None => "",
         }
         // Two applications of one person at once must not make two companies.
-        let _ = sql"select id from customer where store_id = $store and id = $customer for no key update".scalar_opt<str>()?
+        kit.hold_person(store, customer)?
         if known_company(store, customer, name, vat, registration)? is .Some(found) {
             if found.status != "rejected" { return Applied.Already(found.id.clone()) }
             if found.id != held { fail kit.refuse("conflict", "The application changed meanwhile: send it again.") }
@@ -103,9 +103,15 @@ priv fn apply_company(store: str, customer: str, input: CompanyApplication) -> A
     }
 }
 
-/// The company's own address, replaced as a whole.
-priv fn save_address(store: str, company: str, a: Address) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"delete from address where store_id = $store and company_id = $company".exec()?
+/// The address an application gives becomes the default one. The company's others stay, since the
+/// shop may have added them; only the same address given before is not kept twice.
+priv fn save_address(store: str, company: str, typed: Address) needs { sql.Db } fails { sql.Error } {
+    let a = people.kept(typed)
+    let _ = sql"delete from address where store_id = $store and company_id = $company and label is null
+        and (first_name, last_name, line1, city, country) = (${a.first_name}, ${a.last_name}, ${a.line1}, ${a.city}, ${a.country})
+        and company is not distinct from ${a.company} and line2 is not distinct from ${a.line2} and region is not distinct from ${a.r#region}
+        and postcode is not distinct from ${a.postcode} and phone is not distinct from ${a.phone}".exec()?
+    let _ = sql"update address set is_default_shipping = false, is_default_billing = false where store_id = $store and company_id = $company".exec()?
     let _ = sql"insert into address (store_id, company_id, first_name, last_name, company, line1, line2, city, region, postcode, country, phone, is_default_shipping, is_default_billing)
         values ($store, $company, ${a.first_name}, ${a.last_name}, ${a.company}, ${a.line1}, ${a.line2}, ${a.city}, ${a.r#region}, ${a.postcode}, ${a.country}, ${a.phone}, true, true)".exec()?
 }
@@ -147,6 +153,15 @@ priv fn blank_if_empty(store: str, company: str) needs { sql.Db } fails { sql.Er
     let _ = sql"update address set first_name = '', last_name = '', phone = null, updated_at = now()
         where store_id = $store and company_id = $company
             and not exists (select 1 from company_member where store_id = $store and company_id = $company)".exec()?
+}
+
+/// Locks the companies of whoever has this address, in ID order. A sign-in calls it before it locks
+/// the customer row, because the cart it keeps may move to one of them.
+pub fn hold_memberships(store: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select count(*) from (select co.id from company co
+            join company_member cm on cm.store_id = co.store_id and cm.company_id = co.id
+            where co.store_id = $store and cm.customer_id = (select id from customer where store_id = $store and email = ${email}::citext)
+            order by co.id for no key update of co) held".scalar<i64>()?
 }
 
 /// Takes a person who is leaving out of every company, inside the caller's transaction

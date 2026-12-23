@@ -20,10 +20,21 @@ priv fn pair(step: str, id: str, when: str, need: str, message: str) -> str {
     "{\"id\":\"$id\",\"when\":{\"present\":\"$step.$when\"},\"require\":{\"present\":\"$step.$need\"},\"message\":\"$message\"}"
 }
 
+/// A prism and its base, ending in a comma.
+priv fn prism_fields(side: str, name: str, suffix: str, words: str) -> str {
+    let out: str = zero_field("${side}_prism$suffix", "$name $words", "0", "10", "0.25", side)
+    let base: str = if suffix.is_empty() { "base" } else { "second base" }
+    out.push(",{\"id\":\"${side}_base$suffix\",\"label\":\"$name $base\",\"kind\":\"choice\",\"side\":\"$side\",")
+    out.push("\"options\":[{\"id\":\"up\",\"label\":\"Up\"},{\"id\":\"down\",\"label\":\"Down\"},")
+    out.push("{\"id\":\"in\",\"label\":\"In\"},{\"id\":\"out\",\"label\":\"Out\"}]},")
+    out
+}
+
 /// The preset's fields, as a JSON array in document form. Per side: sphere (required), cylinder,
 /// axis, add, prism and base; then, with `pd`, one PD or one per side. A blank CYL, ADD or prism
-/// means none, so conditions read it as 0.
-pub fn optical_fields(pd: bool) -> str {
+/// means none, so conditions read it as 0. Without `add` there is no ADD; without `prism`, no
+/// prism and no base. With `second`, a second prism and base follow the first.
+pub fn optical_fields(pd: bool, add: bool, prism: bool, second: bool) -> str {
     let out: str = "["
     let sides: [str; 2] = ["right", "left"]
     let names: [str; 2] = ["Right", "Left"]
@@ -36,13 +47,16 @@ pub fn optical_fields(pd: bool) -> str {
         out.push(",")
         out.push(number_field("${side}_axis", "$name AXIS", false, "1", "180", "1", side))
         out.push(",")
-        out.push(zero_field("${side}_add", "$name ADD", "0.75", "4", "0.25", side))
-        out.push(",")
-        out.push(zero_field("${side}_prism", "$name prism", "0", "10", "0.25", side))
-        out.push(",")
-        out.push("{\"id\":\"${side}_base\",\"label\":\"$name base\",\"kind\":\"choice\",\"side\":\"$side\",")
-        out.push("\"options\":[{\"id\":\"up\",\"label\":\"Up\"},{\"id\":\"down\",\"label\":\"Down\"},")
-        out.push("{\"id\":\"in\",\"label\":\"In\"},{\"id\":\"out\",\"label\":\"Out\"}]},")
+        if add {
+            out.push(zero_field("${side}_add", "$name ADD", "0.75", "4", "0.25", side))
+            out.push(",")
+        }
+        if prism {
+            out.push(prism_fields(side, name, "", "prism"))
+        }
+        if second {
+            out.push(prism_fields(side, name, "_2", "second prism"))
+        }
     }
     if pd {
         out.push(number_field("pd", "PD", false, "40", "80", "0.5", ""))
@@ -79,7 +93,7 @@ pub fn pd_needed_rule(step: str) -> str {
 }
 
 /// The preset's rules for the form `step`, as a JSON array in document form.
-pub fn optical_rules(step: str, pd: Pd) -> str {
+pub fn optical_rules(step: str, pd: Pd, prism: bool, second: bool) -> str {
     let out: str = "["
     let sides: [str; 2] = ["right", "left"]
     for i in 0u64..2 {
@@ -88,10 +102,20 @@ pub fn optical_rules(step: str, pd: Pd) -> str {
         out.push(",")
         out.push(pair(step, "${s}_axis_cylinder", "${s}_axis", "${s}_cylinder", "An AXIS needs a CYL."))
         out.push(",")
-        out.push(pair(step, "${s}_prism_base", "${s}_prism", "${s}_base", "A prism needs a base direction."))
-        out.push(",")
-        out.push(pair(step, "${s}_base_prism", "${s}_base", "${s}_prism", "A base direction needs a prism."))
-        out.push(",")
+        if prism {
+            out.push(pair(step, "${s}_prism_base", "${s}_prism", "${s}_base", "A prism needs a base direction."))
+            out.push(",")
+            out.push(pair(step, "${s}_base_prism", "${s}_base", "${s}_prism", "A base direction needs a prism."))
+            out.push(",")
+        }
+        if second {
+            out.push(pair(step, "${s}_prism_2_base", "${s}_prism_2", "${s}_base_2", "A prism needs a base direction."))
+            out.push(",")
+            out.push(pair(step, "${s}_base_2_prism", "${s}_base_2", "${s}_prism_2", "A base direction needs a prism."))
+            out.push(",")
+            out.push(pair(step, "${s}_prism_2_first", "${s}_prism_2", "${s}_prism", "Put a single prism in the first prism field."))
+            out.push(",")
+        }
     }
     if pd == .None {
         out = out[0..out.len() - 1].clone()

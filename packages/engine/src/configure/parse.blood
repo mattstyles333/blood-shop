@@ -1,4 +1,7 @@
 /// Publishing: from document text to [[Doc]].
+///
+/// [[parse]] also reads documents already stored, so a rule added after launch must not go there:
+/// it would break what is being sold. Put it in [[publish_faults]], which only a publish runs.
 namespace engine.configure
 
 priv fn read_table(mut f: Faults, v: std.json.Value, path: str, steps: Vec<Step>) -> Table {
@@ -289,6 +292,32 @@ priv fn read_doc(mut f: Faults, v: std.json.Value) -> Doc {
     let doc: Doc = Doc { steps: steps, tables: tables, fees: fees, sides: sides }
     check_keys(mut f, doc)
     doc
+}
+
+/// What a new publish is refused for beyond [[parse]], which has accepted `doc`: `read_from`
+/// names a file step, and stands on a form that may be sent later.
+pub fn publish_faults(doc: Doc) -> Vec<engine.ProblemField> {
+    let f: Faults = Faults { list: [], broken: [], side: "", used_side: false, in_rule: false }
+    check_read_from(mut f, doc)
+    f.list
+}
+
+priv fn check_read_from(mut f: Faults, doc: Doc) {
+    for i in 0u64..doc.steps.len() {
+        let step = doc.steps[i].clone()
+        if step.read_from.is_empty() { continue }
+        let path: str = "steps[$i].read_from"
+        if !step.may_defer { f.add(path, "invalid_value", "Only a form with may_defer can be read from a file.") }
+        let found = find_step(doc.steps, step.read_from)
+        let file: bool = match found {
+            .Some(at) => doc.steps[at].kind == .File,
+            .None => false,
+        }
+        if !file { f.add(path, "unknown_step", "Name a file step of this document.") }
+        if step.private && file && found is .Some(at) && !doc.steps[at].private {
+            f.add(path, "not_private", "A private form is read from a private file step only.")
+        }
+    }
 }
 
 /// Every price list key of `keys` that names an option or step the document gives no `price` or
