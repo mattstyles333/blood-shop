@@ -23,6 +23,20 @@ pub struct Schedule {
     pub lane: Lane,
     pub names: Vec<str> = [],
     pub ran: Vec<u64> = [],
+    /// Whether the database was not ready when last asked.
+    pub down: bool = false,
+}
+
+/// Logs when the database stops being ready for a runner thread and when it is again, not at
+/// every tick. Returns the new `down`.
+pub fn note_ready(down: bool, ready: bool, thread: str) -> bool needs { std.sys.Stdio } {
+    if !ready && !down {
+        std.sys.Stdio.eprintln("{\"level\":\"error\",\"event\":\"runner\",\"thread\":\"$thread\",\"error\":\"database not ready\"}")
+    }
+    if ready && down {
+        std.sys.Stdio.eprintln("{\"level\":\"info\",\"event\":\"runner\",\"thread\":\"$thread\",\"status\":\"database ready again\"}")
+    }
+    !ready
 }
 
 /// How long one job may keep claiming before the others get a turn.
@@ -54,7 +68,14 @@ pub fn every(
     ready: || -> bool from { ready },
     work: || -> Result<u64, sql.Error> from { work },
 ) needs { std.sys.Clock, std.sys.Stdio } {
-    if !(schedule.lane == lane) || server.is_stopping() || !due(mut schedule, name, seconds) || !ready() { return }
+    if !(schedule.lane == lane) || server.is_stopping() || !due(mut schedule, name, seconds) { return }
+    let ok = ready()
+    let thread: str = match lane {
+        Lane.Database => "database",
+        Lane.Calls => "calls",
+    }
+    schedule.down = note_ready(schedule.down, ok, thread)
+    if !ok { return }
     let began = std.sys.Clock.now()
     loop {
         match work() {

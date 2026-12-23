@@ -17,6 +17,8 @@ pub struct Checked {
     pub problems: Vec<engine.Next>,
     pub complete: bool,
     pub valid: bool,
+    /// Steps whose need, or whose rules, an answer still to come decides: staff see these first.
+    pub awaiting_needed: Vec<str>,
 }
 
 pub fn note(mut c: Checked, code: str, message: str, field: str) {
@@ -34,6 +36,10 @@ pub fn note(mut c: Checked, code: str, message: str, field: str) {
 /// An answer that is refused.
 pub fn refuse(mut c: Checked, code: str, message: str, field: str) {
     c.valid = false
+    // A rule that reads a refused value would only report the same cause again.
+    if code != "rule_failed" && field.starts_with("answers.") {
+        c.known.refused.push(field[8..].clone())
+    }
     note(mut c, code, message, field)
 }
 
@@ -58,11 +64,41 @@ pub fn bounds(field: Field, step: str, limits: engine.ConfiguratorLimits) -> (Op
     (min, max)
 }
 
+/// The coarser increment this product sets for a field, if any.
+pub fn limit_step(field: Field, step: str, limits: engine.ConfiguratorLimits) -> Option<i64> {
+    match limits.fields.get_view("$step.${field.id}") {
+        .Some(limit) => limit.step,
+        .None => .None,
+    }
+}
+
+/// True when the document or this product requires the field. The PD of an `optical_rx` form is
+/// not one field, so requiring it is [[Step]]'s `pd_needed` rule instead.
+pub fn field_required(step: Step, field: Field, limits: engine.ConfiguratorLimits) -> bool {
+    if field.required { return true }
+    if step.optical && field.id == "pd" { return false }
+    match limits.fields.get_view("${step.id}.${field.id}") {
+        .Some(limit) => limit.required,
+        .None => false,
+    }
+}
+
 /// The option ids this product does not offer for a step.
 pub fn is_removed(limits: engine.ConfiguratorLimits, step: str, option: str) -> bool {
     match limits.removed_options.get_view(step) {
         .Some(gone) => holds(gone, option),
         .None => false,
+    }
+}
+
+/// Why the option is shown as not available: the product's reason, else the document's.
+pub fn greyed_out(step: str, option: Choice, limits: engine.ConfiguratorLimits) -> Option<str> {
+    if limits.unavailable_options.get_view(step) is .Some(reasons) {
+        if reasons.get_view(option.id) is .Some(reason) { return .Some(reason.to_owned()) }
+    }
+    match option.unavailable {
+        .Some(reason) => .Some(reason.clone()),
+        .None => .None,
     }
 }
 
@@ -142,14 +178,20 @@ priv fn check_option(
         return false
     }
     if is_removed(limits, step.id, id) {
-        refuse(mut c, "not_available", "This product does not offer that option.", path)
+        refuse(mut c, "not_available",
+            step.options[at].unavailable_message ?? "This product does not offer that option.", path)
+        return false
+    }
+    if greyed_out(step.id, step.options[at], limits) is .Some(reason) {
+        refuse(mut c, "not_available", reason, path)
         return false
     }
     if guard(step.options[at].when, c.known, facts) != .True {
-        refuse(mut c, "not_applicable", "That option does not apply to these answers.", path)
+        refuse(mut c, "not_applicable",
+            step.options[at].unavailable_message ?? "That option does not apply to these answers.", path)
         return false
     }
-    if unpriced(step.options[at].price, "${step.id}.$id", facts, prices) {
+    if step.options[at].price_when.is_empty() && unpriced(step.options[at].price, "${step.id}.$id", facts, prices) {
         refuse(mut c, "unpriced", "That option has no price in this currency.", path)
         return false
     }
@@ -209,13 +251,70 @@ priv fn check_number(
         refuse(mut c, "out_of_range", "Outside the allowed range.", path)
         return false
     }
-    if field.step is .Some(by) {
-        if (scaled - (field.min ?? 0)) % by != 0 {
-            refuse(mut c, "wrong_step", "Not one of the allowed increments of ${decimal_text(by)}.", path)
+    // The product's increment is a multiple of the document's, so it is the one to report.
+    let by: Option<i64> = match limit_step(field, step.id, limits) {
+        .Some(n) => .Some(n),
+        .None => field.step,
+    }
+    if by is .Some(n) && n > 0 {
+        let from: i64 = scaled - (field.min ?? 0)
+        let own: i64 = field.step ?? n
+        if from % n != 0 || from % own != 0 {
+            refuse(mut c, "wrong_step", "Not one of the allowed increments of ${decimal_text(n)}.", path)
             return false
         }
     }
     true
+}
+
+/// The range each eye's sphere plus cylinder must be within: the document's narrowed by the
+/// product's. `.None` when neither gives one.
+pub fn sph_cyl_range(step: Step, limits: engine.ConfiguratorLimits) -> Option<engine.Range> {
+    let out: Option<engine.Range> = step.sph_cyl
+    if limits.sph_cyl.get_view(step.id) is .Some(narrow) {
+        let now: engine.Range = out ?? engine.Range { min: .None, max: .None }
+        out = .Some(engine.Range {
+            min: match narrow.min {
+                .Some(n) => .Some(match now.min { .Some(m) => if n > m { n } else { m }, .None => n }),
+                .None => now.min,
+            },
+            max: match narrow.max {
+                .Some(n) => .Some(match now.max { .Some(m) => if n < m { n } else { m }, .None => n }),
+                .None => now.max,
+            },
+        })
+    }
+    out
+}
+
+priv fn number_in(values: Map<str, FieldValue>, id: str) -> Option<i64> {
+    match values.get_view(id) {
+        .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
+        .None => .None,
+    }
+}
+
+/// Refuses an eye whose sphere plus cylinder is outside the combined range. A blank CYL is 0.
+priv fn check_sph_cyl(
+    mut c: Checked, step: Step, limits: engine.ConfiguratorLimits, path: str,
+    mut values: Map<str, FieldValue>,
+) {
+    let .Some(range) = sph_cyl_range(step, limits) else { return }
+    let sides: [str; 2] = ["right", "left"]
+    for i in 0u64..2 {
+        let side: str = sides[i].clone()
+        let .Some(sphere) = number_in(values, "${side}_sphere") else { continue }
+        // A refused CYL has been reported already.
+        if holds(c.known.refused, "${step.id}.${side}_cylinder") { continue }
+        let cylinder: Option<i64> = number_in(values, "${side}_cylinder")
+        let .Some(total) = total([sphere, cylinder ?? 0]) else { continue }
+        if (range.min is .Some(m) && total < m) || (range.max is .Some(n) && total > n) {
+            let at: str = if cylinder.is_some() { "${side}_cylinder" } else { "${side}_sphere" }
+            refuse(mut c, "out_of_range", "Sphere and cylinder together are outside the allowed range.",
+                "$path.$at")
+            let _ = values.remove(at)
+        }
+    }
 }
 
 priv fn check_form(
@@ -259,11 +358,13 @@ priv fn check_form(
             .None => true,
         }
         if empty {
-            if field.required && !off { missing(mut c, here) }
+            if field_required(step, field, limits) && !off { missing(mut c, here) }
             continue
         }
         if off {
-            refuse(mut c, "not_applicable", "That side is not part of this job.", here)
+            // Not marked as refused: nobody asked for it, so rules read the eye as they would have.
+            c.valid = false
+            note(mut c, "not_applicable", "That side is not part of this job.", here)
             continue
         }
         let .Some(x) = found else { continue }
@@ -296,27 +397,8 @@ priv fn check_form(
             },
         }
     }
-    // A field combined with another (sphere with cylinder) must keep the sum in range too.
-    for field in step.fields {
-        let .Some(other) = field.sum_with else { continue }
-        let .Some(at) = find_field(step.fields, other) else { continue }
-        let a: Option<i64> = match values.get_view(field.id) {
-            .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
-            .None => .None,
-        }
-        let b: Option<i64> = match values.get_view(other) {
-            .Some(value) => match value { .Number(n) => .Some(n), .Text(_) => .None },
-            .None => .None,
-        }
-        if a is .Some(x) && b is .Some(y) {
-            let (min, max) = bounds(step.fields[at], step.id, limits)
-            let total: i64 = x + y
-            if (min is .Some(m) && total < m) || (max is .Some(n) && total > n) {
-                refuse(mut c, "out_of_range", "Sphere and cylinder together are outside the allowed range.",
-                    "$path.${field.id}")
-                let _ = values.remove(field.id)
-            }
-        }
+    if step.optical {
+        check_sph_cyl(mut c, step, limits, path, mut values)
     }
     .Filled(values)
 }
@@ -377,11 +459,12 @@ pub fn check(
     answers: std.json.Value,
 ) -> Checked {
     let c: Checked = Checked {
-        known: Known { answers: Map.new(), off_side: [] },
+        known: Known { answers: Map.new(), off_side: [], refused: [], blank_zero: [], left_out: [] },
         visible: [],
         problems: [],
         complete: true,
         valid: true,
+        awaiting_needed: [],
     }
     let usable: bool = answers.is_object() && member_count(answers) <= MAX_OPTIONS
     if !usable && !answers.is_null() {
@@ -416,21 +499,52 @@ pub fn check(
         let none_picked: bool = step.kind == .MultiChoice && written.is_array() && written.len() == 0
         let given: bool = !blank(written) && !none_picked
         if step.kind == .Form { mark_off_side(mut c, doc, step) }
+        for field in step.fields {
+            // A field the product requires is unknown while blank, never 0.
+            if field.blank_zero && !field_required(step, field, limits) {
+                c.known.blank_zero.push("${step.id}.${field.id}")
+            }
+        }
         if limits.unavailable_steps.get_view(step.id) is .Some(reason) {
             if given { refuse(mut c, "not_available", reason.to_owned(), path) }
+            // Nobody can fill in an unavailable form, so a product that needs it cannot be made.
+            if step.kind != .Form {
+                // Its absence says nothing more: the product just does not offer it.
+            } else {
+                let needed: Truth = if guard(step.when, c.known, facts) == .True {
+                    still_needed(mut c, step, limits, facts)
+                } else { .False }
+                if needed == .True {
+                    c.valid = false
+                    c.complete = false
+                    if !given { note(mut c, "not_available", reason.to_owned(), path) }
+                } else if needed == .Unknown || (awaits(step.when, c.known, facts)
+                    && still_needed(mut c, step, limits, facts) != .False) {
+                    c.awaiting_needed.push(step.id.clone())
+                }
+            }
             c.known.answers.insert(step.id.clone(), .Absent)
             continue
         }
         let shown: Truth = guard(step.when, c.known, facts)
         if shown != .True {
             if given { refuse(mut c, "not_applicable", "That step does not apply to these answers.", path) }
-            c.known.answers.insert(step.id.clone(), if shown == .Unknown || awaits(step.when, c.known, facts) { .Pending } else { .Absent })
+            let later: bool = shown == .Unknown || awaits(step.when, c.known, facts)
+            if later && !given && still_needed(mut c, step, limits, facts) != .False {
+                c.awaiting_needed.push(step.id.clone())
+            }
+            c.known.answers.insert(step.id.clone(), if later { .Pending } else { .Absent })
             continue
         }
         c.visible.push(step.id.clone())
         if !given {
-            if still_needed(mut c, step, facts) { missing(mut c, path) }
-            c.known.answers.insert(step.id.clone(), .Absent)
+            let needed: Truth = still_needed(mut c, step, limits, facts)
+            if needed == .True { missing(mut c, path) }
+            if needed == .Unknown { c.awaiting_needed.push(step.id.clone()) }
+            // A form not known to be asked has unknown numbers, not blank ones.
+            let unsure: bool = step.kind == .Form && (needed == .Unknown || awaits(step.when, c.known, facts))
+            if step.kind == .Form && !unsure { c.known.left_out.push(step.id.clone()) }
+            c.known.answers.insert(step.id.clone(), if unsure { .Pending } else { .Absent })
             continue
         }
         let answer: Answer = check_value(mut c, doc, step, written, path, limits, facts, prices)
@@ -442,11 +556,14 @@ pub fn check(
                 }
             }
         }
+        // A form that could not be read is read as one left out.
+        if step.kind == .Form && answer is .Absent { c.known.left_out.push(step.id.clone()) }
         let filled: bool = answer is .Filled(_)
         let later: bool = step.kind == .Form && answer is .Deferred
         c.known.answers.insert(step.id.clone(), move answer)
-        if filled { check_rules(mut c, step, path, facts, .Guard) }
-        if later { check_rules(mut c, step, path, facts, .Requirement) }
+        if filled || later { check_rules(mut c, step, path, limits, facts) }
+        // A deferred form's own rules are checked when its values arrive.
+        if filled && rules_hold(step, c.known, facts) == .Unknown { c.awaiting_needed.push(step.id.clone()) }
     }
     c
 }
