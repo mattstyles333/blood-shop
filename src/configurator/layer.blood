@@ -165,7 +165,7 @@ priv fn check_products(store: str, id: str, doc: engine.configure.Doc) needs { s
                 for i in 0u64..faults.len() {
                     if i >= 5u64 { break }
                     let f = faults[i].clone()
-                    out.push(kit.field_error("products.${p.handle}.configurator_limits.${f.path}", f.code.clone(), f.message.clone()))
+                    out.push(kit.field_error("products.${p.handle}.configurator_${f.path}", f.code.clone(), f.message.clone()))
                 }
             }
             broken = broken.wrapping_add(1u64)
@@ -174,7 +174,7 @@ priv fn check_products(store: str, id: str, doc: engine.configure.Doc) needs { s
     }
     if broken == 0u64 { return }
     let refusal = kit.problem("invalid_input", "The limits of $broken products do not fit this document.")
-    refusal.fix = "Clear or change those products' limits first."
+    refusal.fix = "Clear or change those products' limits first, and set them to draft meanwhile: live ones sell the removed option until their limits are set again."
     for f in out { refusal.fields.push(f.clone()) }
     fail http.Answered { answer: kit.problem_response(refusal) }
 }
@@ -311,6 +311,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         let parsed: engine.configure.Doc = try { engine.configure.parse(doc)? } catch {
             engine.configure.DocFault { faults } => fail kit.invalid(in_doc(faults)),
         }
+        let late = engine.configure.publish_faults(parsed)
+        if late.len() > 0u64 { fail kit.invalid(in_doc(late)) }
         try {
             price.lock(store)?
             let size = stored_size(doc)?
