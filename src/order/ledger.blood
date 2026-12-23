@@ -58,6 +58,11 @@ fn changed_after_payment(store: str, order: str) -> bool needs { sql.Db } fails 
         where o.store_id = $store and o.id = $order and o.status = 'confirmed' and o.terms_due_at is null)".scalar<bool>()?
 }
 
+/// Whether a payment may be on its way: an order waiting for money, or the rest of a changed one.
+fn awaits_money(store: str, order: str, o: OrderNow) -> bool needs { sql.Db } fails { sql.Error } {
+    o.status == "pending_payment" || (changed_after_payment(store, order)? && credit.owed(store, order, o.currency)? > 0)
+}
+
 /// Gives the order its number, once. The number comes from the store's `counter`, never from
 /// `max(number)`. The counter is locked last: after credit, discounts, codes and stock.
 priv fn give_number(store: str, order: str) needs { sql.Db } fails { sql.Error } {
@@ -220,7 +225,7 @@ fn charge_left(store: str, order: str, currency: str) -> i64 needs { sql.Db } fa
 }
 
 /// What the shop owes and has not yet sent.
-priv fn excess_in(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
+fn excess_in(store: str, order: str, currency: str) -> i64 needs { sql.Db } fails { sql.Error } {
     std.num.max(0 - credit.owed(store, order, currency)? - pending_in(store, order, currency)?, 0)
 }
 

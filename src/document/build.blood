@@ -70,8 +70,8 @@ pub struct Facts {
     pub tax_names: Vec<(i64, str)> = [],
     /// Charges less credit notes in the order's currency.
     pub ledger: i64,
-    /// All charges, which invoices add up to; used for the second invoice of a changed order.
-    pub charged: i64 = 0,
+    /// What changes made after the first invoice added to delivery.
+    pub delivery_more: i64 = 0,
     /// True: one invoice for each shipment. False: one for the order.
     pub by_shipment: bool = false,
     pub shipments: Vec<Sent> = [],
@@ -221,15 +221,24 @@ priv fn delivery_line(f: Facts) -> Option<Line> {
 /// costs more than it did. None when the ledger charges nothing beyond what is documented.
 priv fn supplement(f: Facts, mut all: Vec<Doc>) -> Vec<Doc> {
     let lines: Vec<Line> = []
-    let fresh: i64 = 0
     for s in f.lines {
         let (units, _, _) = on_line(all.clone(), "invoice", s.id.clone())
         if units > 0 { continue }
         lines.push(goods_line(s, s.quantity, s.total, s.tax, s.discount))
-        fresh += s.total
     }
-    // Charged and on no invoice yet: delivery that costs more.
-    let gap: i64 = f.charged - gross_of(all.clone(), "invoice") - fresh
+    // Delivery added since the first invoice and on no later one.
+    let later: i64 = 0
+    let first = true
+    for d in all {
+        if d.kind != "invoice" { continue }
+        if !first {
+            for l in d.lines {
+                if l.kind == "delivery" { later += l.gross }
+            }
+        }
+        first = false
+    }
+    let gap: i64 = f.delivery_more - later
     if gap > 0 && f.delivery > 0 {
         let tax: i64 = tax_in(gap, f.delivery_tax, f.delivery)
         lines.push(Line { kind: "delivery", net: gap - tax, tax, rate_ppm: f.delivery_rate, gross: gap })

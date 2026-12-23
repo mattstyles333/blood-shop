@@ -11,7 +11,7 @@ priv struct About {
     settings: str,
     skipped: bool,
     ledger: i64,
-    charged: i64,
+    delivery_more: i64,
 }
 
 @derive(sql.Row)
@@ -100,7 +100,7 @@ priv fn facts_of(store: str, order: str, about: About, by_shipment: bool) -> Fac
     let rate = delivery_rate(delivery, about.delivery_tax, names.clone())
     Facts {
         lines, delivery, delivery_tax: about.delivery_tax, delivery_rate: rate, tax_names: names,
-        ledger: about.ledger, charged: about.charged, by_shipment, shipments,
+        ledger: about.ledger, delivery_more: about.delivery_more, by_shipment, shipments,
     }
 }
 
@@ -153,8 +153,9 @@ pub fn issue_due(store: str, order: str) needs { sql.Db } fails { sql.Error } {
             exists (select 1 from invoice_skip k where k.store_id = o.store_id and k.order_id = o.id) as skipped,
             coalesce((select sum(case m.kind when 'charge' then m.amount when 'credit_note' then -m.amount else 0 end)
                 from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency), 0)::bigint as ledger,
-            coalesce((select sum(m.amount) from money_entry m where m.store_id = o.store_id and m.order_id = o.id
-                and m.currency = o.currency and m.kind = 'charge'), 0)::bigint as charged
+            coalesce((select sum(greatest((c.summary->>'delivery_after')::bigint - (c.summary->>'delivery_before')::bigint, 0))
+                from order_change c where c.store_id = o.store_id and c.order_id = o.id and c.created_at > (select min(i.issued_at)
+                    from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice')), 0)::bigint as delivery_more
         from orders o join store s on s.id = o.store_id where o.store_id = $store and o.id = $order".query_opt<About>()?
     let .Some(about) = found else { return }
     let settings = settings_of(about.settings)

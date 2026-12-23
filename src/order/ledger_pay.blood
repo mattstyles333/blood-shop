@@ -121,6 +121,7 @@ priv fn spent_credit(store: str, order: str) -> bool needs { sql.Db } fails { sq
 /// `late_payment` hold does not stop it: a revival asks about money, not about the hold.
 priv fn may_revive(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select o.status = 'cancelled' and coalesce(o.hold, 'late_payment') = 'late_payment'
+            and not exists (select 1 from order_change x where x.store_id = o.store_id and x.order_id = o.id)
             and coalesce(o.cancel_reason, '') not in ('shopper', 'staff')
             and c.status <> 'completed' and c.version = o.cart_version
             and not exists (select 1 from orders n where n.store_id = o.store_id and n.cart_id = o.cart_id
@@ -234,7 +235,7 @@ pub fn flow_mark_paid(store: str, order: str, amount: i64) -> str needs { sql.Db
     let rest: bool = changed_after_payment(store, order)? && credit.owed(store, order, o.currency)? > 0
     if !terms && !rest && (o.status == "confirmed" || o.status == "completed") { fail kit.refuse("invalid_state", "Nothing is owed here.") }
     // The provider is asked to close it first; the stand-in has none to ask.
-    if o.status == "pending_payment" {
+    if o.status == "pending_payment" || rest {
         let _ = sql"update payment set status = 'cancelled' where store_id = $store and order_id = $order
             and status in ('created', 'requires_action', 'authorised')".exec()?
     }

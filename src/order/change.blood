@@ -230,7 +230,10 @@ priv fn added_lines(view: cart.types.Cart, totals: engine.CartTotals, added: Vec
     let out: Vec<NewLine> = []
     for line in view.lines {
         if !added.contains(line.id) { continue }
-        for p in line.problems { fail refuse("${line.title}: ${p.message}") }
+        // Stock is not read here: what this order holds is out of the free figure. Reserving decides.
+        for p in line.problems {
+            if p.code != "out_of_stock" { fail refuse("${line.title}: ${p.message}") }
+        }
     }
     for n in new_lines(view, totals) {
         if !added.contains(n.id) { continue }
@@ -336,6 +339,11 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
     let delivery_gross_before: i64 = if head.inclusive { delivery } else { delivery + delivery_tax }
     let before: i64 = worth(lines.clone(), delivery_gross_before)
 
+    let carried = sql"select exists (select 1 from discount_use u join discount d on d.store_id = u.store_id
+            and d.id = u.discount_id where u.store_id = $store and u.order_id = $order and d.kind = 'free_shipping')".scalar<bool>()?
+    if carried && input.shipping_option is .Some(code) && code != (head.rate_code ?? "") {
+        fail refuse("This order had free delivery: its delivery option cannot change. Cancel the order and place it again.")
+    }
     let added: Vec<str> = []
     let new: Vec<NewLine> = []
     let rate_json: Option<str> = .None
@@ -360,15 +368,17 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
             let codes: Vec<str> = []
             for option in view.shipping_options {
                 codes.push(option.code.clone())
-                if option.selected && option.amount is .Some(_) { rate_json = .Some(std.json.encode(option)) }
+                if !carried && option.selected && option.amount is .Some(_) { rate_json = .Some(std.json.encode(option)) }
             }
-            if view.shipping_options.len() > 0u64 && rate_json is .None {
+            if !carried && view.shipping_options.len() > 0u64 && rate_json is .None {
                 let offered: str = std.text.join(codes, ", ")
                 fail refuse("Choose a delivery option that goes there: $offered.")
             }
             if view.shipping_options.len() == 0u64 && head.rate_code is .Some(_) { fail refuse("Nothing delivers to this address.") }
-            delivery = totals.shipping
-            delivery_tax = totals.shipping_tax
+            if !carried {
+                delivery = totals.shipping
+                delivery_tax = totals.shipping_tax
+            }
         }
     }
     let delivery_gross: i64 = if head.inclusive { delivery } else { delivery + delivery_tax }
@@ -434,18 +444,21 @@ pub fn change_order(store: str, order: str, input: ChangeInput) -> (str, ChangeS
 
     let carriage_up: i64 = std.num.max(delivery_gross - delivery_gross_before, 0)
     let carriage_down: i64 = std.num.max(delivery_gross_before - delivery_gross, 0)
-    ledger(store, order, "credit_note", taken + carriage_down, o.currency)?
     ledger(store, order, "charge", added_total + carriage_up, o.currency)?
+    let note_value: i64 = std.num.min(taken + carriage_down, std.num.max(charge_left(store, order, o.currency)?, 0))
+    ledger(store, order, "credit_note", note_value, o.currency)?
 
     let owed = credit.owed(store, order, o.currency)?
     let summary = ChangeSummary {
         before, after, delivery_before: delivery_gross_before, delivery_after: delivery_gross,
         to_pay: if head.on_terms { 0 } else { std.num.max(owed, 0) },
-        to_refund: std.num.max(0 - owed, 0),
+        // Less what is already on its way back.
+        to_refund: excess_in(store, order, o.currency)?,
         lines: summary_lines, discounts, terms,
     }
     let kept = std.json.encode(summary)
     let id = sql"insert into order_change (store_id, order_id, note, summary) values ($store, $order, $note, ${kept}::jsonb) returning id".scalar<str>()?
+    if o.status == "pending_payment" && !head.on_terms && owed <= 0 { confirm_paid(store, order)? }
     after_ledger(store, order)?
     kit.emit("order.changed", "order", order, kit.empty_object())?
     tell_buyer(store, order, mail.Kind.OrderChanged, order)?
