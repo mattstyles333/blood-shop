@@ -126,6 +126,75 @@ priv fn basics(mut out: str, served: Vec<Served>) {
     line(mut out, "- **Money**: `{amount, currency, display}`, amount in minor units. Show `display`. Never add, convert or round amounts yourself. A `null` amount is unknown or hidden, never 0.")
 }
 
+/// The address a caller reached the server at, for the tags it is shown; empty when `host` is
+/// missing or is more than a host and port. Behind the proxy that is the proxy's scheme.
+pub fn reached_at(host: str, behind_proxy: bool, proto: str) -> str {
+    if host.len() == 0u64 || host.len() > 255u64 { return "" }
+    let bytes = std.bytes.of_str(host)
+    for i in 0u64..bytes.len() {
+        let c = bytes[i]
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !(word || c == '.' || c == '-' || c == ':' || c == '[' || c == ']') { return "" }
+    }
+    let scheme: str = if behind_proxy && proto != "http" { "https" } else { "http" }
+    "$scheme://$host"
+}
+
+/// The ready parts this server has, in the order a page should reach for them.
+pub fn ready_parts(parts: Parts, served: Vec<Served>) -> Vec<BlueprintPart> {
+    let out: Vec<BlueprintPart> = []
+    let origin: str = if parts.origin.len() > 0u64 { parts.origin.clone() } else { "SHOP" }
+    let key: str = if parts.key.len() > 0u64 { parts.key.clone() } else { "pk_…" }
+    if parts.cart && has(served, "carts.create") {
+        out.push(BlueprintPart {
+            name: "<shop-cart>",
+            html: "<shop-cart></shop-cart>\n<script type=\"module\" src=\"$origin/cart.js\" data-key=\"$key\"></script>",
+            does: "The basket button and drawer with live totals, discount codes, store credit, the start of checkout, and coming back after an interruption.",
+        })
+    }
+    if parts.configure && has(served, "products.configure") {
+        out.push(BlueprintPart {
+            name: "<shop-configurator>",
+            html: "<shop-configurator product=\"<handle>\" variant=\"<sku>\"></shop-configurator>\n<script type=\"module\" src=\"$origin/configure.js\" data-key=\"$key\"></script>",
+            does: "Every step of a product with choices: what applies, prices, problems, files, and adding to the basket.",
+        })
+    }
+    if parts.hosted && has(served, "carts.checkout_link") {
+        out.push(BlueprintPart {
+            name: "hosted checkout",
+            html: "POST $origin/v1/carts/<id>/checkout_link {\"return_url\":\"<the page the shopper is on>\"}",
+            does: "The checkout page: send the shopper to the `url` of the reply, which works once, for ten minutes. (A storefront with `settings.checkout.own` true gets its own `/checkout` page back instead.)",
+        })
+    }
+    out
+}
+
+priv fn ready(mut out: str, parts: Parts, served: Vec<Served>) {
+    let have = ready_parts(parts, served)
+    if have.is_empty() { return }
+    line(mut out, "\n## Ready parts\n")
+    line(mut out, "Use these before writing your own: they handle what a first basket or checkout gets wrong.")
+    for i in 0u64..have.len() {
+        let part = have[i].clone()
+        line(mut out, "\n### ${i + 1u64}. `${part.name}`\n\n${part.does}\n\n```\n${part.html}\n```")
+        if part.name == "<shop-cart>" { cart_part(mut out, parts, served) }
+    }
+    line(mut out, "\nThe calls behind them are under \"By hand\" below.")
+}
+
+priv fn cart_part(mut out: str, parts: Parts, served: Vec<Served>) {
+    line(mut out, "\n- A product without choices needs no script of yours: `<a href=\"/cart\" data-shop-add=\"SKU\" data-shop-title=\"Name\" data-shop-image=\"/photo.jpg\">Add to basket</a>` (also `data-shop-quantity`).")
+    line(mut out, "- A product with choices: `shop.cart.add({sku, quantity, configuration, title, image})`, `configuration` being the `answers` of the configure reply.")
+    line(mut out, "- `shop.cart.open()`, `.close()`, `.state`, and `.on(\"change\"|\"added\"|\"refused\"|\"checkout\"|\"paid\", fn)`.")
+    line(mut out, "- Style with CSS variables on `shop-cart` (`--accent`, `--on-accent`, `--ink`, `--muted`, `--paper`, `--line`, `--edge`, `--font`, `--radius`) and its parts `button`, `drawer`, `head`, `body`, `foot`, `checkout`. Give it `display:inline-block;min-width:10em;min-height:48px` so nothing moves as it loads.")
+    line(mut out, "- Changed prices and double presses are handled too.")
+    if parts.hosted && has(served, "carts.checkout_link") {
+        line(mut out, "- Its Checkout button goes to the hosted checkout below: you build no checkout page.")
+    } else {
+        line(mut out, "- **You still build the pages.** Its Checkout button goes to `/checkout?cart=<id>` on your site (sections 4 and 5), where the basket's token is in `localStorage` under `bs.<last 12 characters of the key>.token` (`.id` beside it). A placed order links to `/orders/{id}#token=…` (section 6).")
+    }
+}
+
 priv fn shop(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "\n## This shop: ${facts.store.name}\n")
     line(mut out, "- Storefront `${facts.store.storefront.code}` (${facts.store.storefront.kind}). `GET /v1/store` gives brand colours, fonts, contact, policies and markets: style from it. `markets[].delivery` `{from, free_from}` is for \"delivery from …\" and \"free over …\".")
@@ -230,9 +299,15 @@ priv fn basket(mut out: str, facts: Facts, served: Vec<Served>) {
     if has(served, "discounts.get") {
         line(mut out, "5. Codes: `PATCH /v1/carts/<id>` `{\"discount_codes\":[\"CODE\"]}` (replaces them, at most 5); `discounts[]` says `applied`, else `reason` with its sentence in `message`. A link with `?discount=CODE`: send `{\"link_code\":\"CODE\"}`, never an error.")
     }
+    if has(served, "carts.checkout") {
+        line(mut out, "\nWhen a page opens and finds a kept basket (`GET /v1/carts/<id>`):")
+        line(mut out, "- `status` `open`: show it.")
+        line(mut out, "- `completed` with `placed`: go to that order, and keep its `order_token`.")
+        line(mut out, "- `completed` with `open_order`: say \"not paid yet\", with Pay and Back to basket (`carts.reopen`).\n")
+    }
 }
 
-priv fn checkout(mut out: str, facts: Facts, served: Vec<Served>) {
+priv fn checkout(mut out: str, facts: Facts, served: Vec<Served>, hosted: bool) {
     if !has(served, "carts.update") { return }
     let market = market_of(facts)
     let country: str = if market.countries.len() > 0u64 { market.countries[0u64].clone() } else { "GB" }
@@ -245,7 +320,9 @@ priv fn checkout(mut out: str, facts: Facts, served: Vec<Served>) {
         return
     }
     line(mut out, "\n## 5. Checkout and pay\n")
-    if has(served, "carts.checkout_link") { line(mut out, "No checkout page of your own: `POST /v1/carts/<id>/checkout_link` `{\"return_url\":\"<your shop>\"}` and send the shopper to the `url` in the reply, a hosted checkout that works once, for ten minutes. A storefront with `settings.checkout.own` true gets its own `/checkout` page back instead. To build your own, call:\n") }
+    if hosted && has(served, "carts.checkout_link") {
+        line(mut out, "The hosted checkout above needs no page of yours. To build your own, call:\n")
+    } else if has(served, "carts.checkout_link") { line(mut out, "No checkout page of your own: `POST /v1/carts/<id>/checkout_link` `{\"return_url\":\"<your shop>\"}` and send the shopper to the `url` in the reply, a hosted checkout that works once, for ten minutes. A storefront with `settings.checkout.own` true gets its own `/checkout` page back instead. To build your own, call:\n") }
     line(mut out, "1. `POST /v1/carts/<id>/checkout` with `Idempotency-Key`: `{\"version\":n,\"payment_method\":\"<a payment_methods[].code>\",\"expected_total\":<totals.total.amount>,\"return_url\":\"<a page of yours, e.g. https://your.shop/paid>\"}`. Send `expected_total` exactly as shown to the shopper.")
     line(mut out, "   The order does not exist yet, so `return_url` names no order: after a redirect the server sends the shopper back to it with `?order_id=…&payment_id=…` added, and nothing else. Keep `order_token` from the reply (e.g. in `sessionStorage`, by order ID) before redirecting; the page then reads `GET /v1/payments/<payment_id>` and the order with `Order-Token`. While payments are not live `http://localhost` (any port) is accepted; else the address must be under the storefront's `urls`.")
     line(mut out, "2. Reply `{order, order_token, payment}`. Keep the token. `payment.next` says what your page does: `pay_again` offer to pay (`action.kind` `redirect`: go to `action.url`, or `orders.pay`; `widget` open the provider's widget), `wait` read again after `payment.poll_after_ms`, `done` show the order page. Show `payment.message` with it (it is in the order's language). A declined card stays `requires_action` with `error_code: \"declined\"` and `next: \"pay_again\"`. Reading the order (`orders.get`) or `payments.get` (both need `Order-Token`) asks the payment provider, so polling either one is enough.")
@@ -257,8 +334,13 @@ priv fn checkout(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "\n## 6. Order page `/orders/{id}`\n")
     line(mut out, "Links in mails to a guest end in `#token=<order token>`: read it from the address and send it as `Order-Token`.")
     line(mut out, "1. `GET /v1/orders/<id>` with `Order-Token`: status, lines, totals, payment and `needs[]`: what the shop still waits for (a prescription, a photo, the shopper's own item, a payment). Show each need's `message`.")
+    line(mut out, "   Each line shows what the shopper chose (`configuration.summary`). Where a line has `lead_days`, say the lead time on the product, the basket and this page.")
+    line(mut out, "   Before payment, show a typed prescription back for checking. Keep what was typed in the page until then: rows marked `private` come back with `value: null`.")
     if has(served, "orders.answer") { line(mut out, "2. `POST /v1/orders/<id>/answers` `{\"line\":\"<line id>\",\"answers\":{…}}` fills them; for posted items `{\"line\":…,\"tracking\":{\"tracking_number\":\"…\"}}`. A need with `missing: [\"pd\"]` takes the PD alone, `{\"<field>\":{\"pd\":63}}`; what was typed before is kept.") }
     if has(served, "orders.pay") { line(mut out, "3. An unpaid order: `POST /v1/orders/<id>/pay` `{\"payment_method\":\"…\"}`.") }
+    if has(served, "orders.line_answers") { line(mut out, "- **Read a prescription back, before and after paying:** `GET /v1/orders/<id>/lines/<line id>/answers` with `Order-Token` gives that line's answers, private ones included. Never store or log them.") }
+    line(mut out, "- `expected_dispatch` is the day the order should leave the shop (absent while something is awaited). `lines[].lead_days` is the lead time each line was sold with.")
+    if has(served, "orders.answer") { line(mut out, "- **The shopper posts an item to the shop:** show the need, then send its tracking number as above; the intake reads `on_its_way` until the shop receives it.") }
     if has(served, "files.create") { line(mut out, "4. Files: `POST /v1/files?cart=<id>&purpose=…&filename=…` (or `order=`), raw body; give the returned id as the answer.") }
 }
 
@@ -285,7 +367,7 @@ priv fn ending(mut out: str, served: Vec<Served>) {
     line(mut out, "\n## Addresses of your pages\n")
     let pages: str = "`/`, `/products/{handle}`, `/collections/{handle}`, `/pages/{handle}`, `/search?q=`"
     if has(served, "carts.create") { pages.push(", `/cart`") }
-    if has(served, "carts.checkout") { pages.push(", `/checkout`, `/orders/{id}`") }
+    if has(served, "carts.checkout") { pages.push(", `/checkout` (only if you build your own), `/orders/{id}`") }
     if has(served, "quotes.get") { pages.push(", `/quotes/{id}`") }
     if has(served, "auth.sign_in") { pages.push(", `/account`, `/sign-in`") }
     line(mut out, "$pages; a second market or language goes in front (`/fr/…`). Before your 404, ask `GET /v1/redirects?path=`; `to_path: null` means there is no redirect.")
@@ -307,28 +389,30 @@ priv fn ending(mut out: str, served: Vec<Served>) {
     out.push(storefront_ops(served))
 }
 
-priv fn write_guide(mut out: str, keyed: bool, known: Facts, served: Vec<Served>) {
+priv fn write_guide(mut out: str, keyed: bool, known: Facts, served: Vec<Served>, parts: Parts) {
     let title: str = if keyed { known.store.name.clone() } else { "Blood Shop" }
     if !keyed { line(mut out, "**This is the general guide. Fetch it again with your key to get your shop's own** (real handles, SKUs, markets): `curl SHOP/llms.txt -H 'Authorization: Bearer pk_…'`\n") }
     line(mut out, "# $title: how to build the shop front\n")
     intro(mut out)
     basics(mut out, served)
+    ready(mut out, parts, served)
     if keyed { shop(mut out, known, served) }
     browse(mut out, known, served)
+    if !ready_parts(parts, served).is_empty() { line(mut out, "\n## By hand, if you want your own") }
     configure(mut out, known, served)
     basket(mut out, known, served)
-    checkout(mut out, known, served)
+    checkout(mut out, known, served, parts.hosted)
     account(mut out, known, served)
     rest(mut out, known, served)
     ending(mut out, served)
 }
 
 /// The whole guide; `facts` is `.None` without a key.
-pub fn guide(facts: Option<Facts>, served: Vec<Served>) -> str {
+pub fn guide(facts: Option<Facts>, served: Vec<Served>, parts: Parts) -> str {
     let out: str = ""
     match facts {
-        .Some(known) => write_guide(mut out, true, known, served),
-        .None => write_guide(mut out, false, Facts { store: FactStore {} }, served),
+        .Some(known) => write_guide(mut out, true, known, served, parts.clone()),
+        .None => write_guide(mut out, false, Facts { store: FactStore {} }, served, parts.clone()),
     }
     out
 }

@@ -30,6 +30,29 @@ priv fn own_order(id: str) -> LockedOrder needs { sql.Db, sql.pg.Pg, kit.Ctx, st
     }
 }
 
+priv fn entered(tx: u64, id: str, line_id: str) -> Result<files.LineAnswers, http.Answered> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
+    provide { sql.InTx(tx) } {
+        try {
+            let order = own_order(id)?
+            let store = kit.need_store()?
+            try {
+                let found = public_answers(store, order.id, line_id)?
+                let .Some(public) = found else { fail kit.not_found() }
+                let actor: str = match kit.signed_in() {
+                    .Some(signed) => signed.id(),
+                    .None => "order_token",
+                }
+                .Ok(files.order_line_data(store, order.id, line_id, public, actor)?)
+            } catch {
+                http.Answered { answer } => fail http.Answered { answer },
+                e => fail kit.db_error(e),
+            }
+        } catch {
+            http.Answered { answer } => .Err(http.Answered { answer }),
+        }
+    }
+}
+
 priv fn take_phone(store: str, order: str, answers: Option<kit.Json>) needs { sql.Db } fails { sql.Error, http.Answered } {
     let refused = kit.invalid([kit.field_error("answers", "invalid", "Without a line, send only answers.phone.")])
     let .Some(sent) = answers else { fail refused }
@@ -52,7 +75,16 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
             http.Answered { answer } => fail http.Answered { answer },
             e => fail kit.db_error(e),
         }
-        let (made, skipped) = reorder_into_cart(id, market, order.locale.clone(), repeat)?
+        // Private answers go only into a cart of the same person or company as the order.
+        let acting: Option<str> = match kit.Ctx.caller().company {
+            .Some(m) => .Some(m.company_id.clone()),
+            .None => .None,
+        }
+        let mine: bool = match kit.signed_in() {
+            .Some(who) => acting == order.company_id && (order.company_id is .Some(_) || order.customer_id == .Some(who.id())),
+            .None => false,
+        }
+        let (made, skipped) = reorder_into_cart(id, market, order.locale.clone(), repeat, mine)?
         kit.Ctx.made(made)
         Reordered { cart: cart.view_of(made, .None)?, token: kit.holder_token(kit.Holder.Cart, made)?, skipped }
     }
@@ -73,6 +105,10 @@ pub layer FulfilApi.Live: FulfilApi needs { payment.Desk, sql.Db, sql.pg.Pg, kit
         }
         kit.Ctx.made(id)
         read_order(id)?
+    }
+
+    fn orders_line_answers(id: str, line_id: str) -> files.LineAnswers fails { http.Answered } {
+        kit.tx { tx => entered(tx, id, line_id) }?
     }
 
     fn orders_answer(id: str, input: OrderAnswerInput) -> cart.types.Order fails { http.Answered } {

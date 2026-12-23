@@ -1,0 +1,51 @@
+/// A Stripe webhook: whether it is theirs, and which of our rows it is about. Nothing in its body
+/// is believed: it names an object, and that is then read from Stripe.
+namespace payment
+
+/// `.None`: not signed with our secret, or too old.
+pub fn stripe_webhook(signature: str, body: [u8]) -> Option<Told> needs { sql.Db, Desk, std.sys.Clock } fails { sql.Error } {
+    let secret: str = Desk.settings().stripe_webhook_secret
+    if secret.len() == 0u64 { return .None }
+    let text: str = std.bytes.to_str(body) ?? ""
+    if text.len() == 0u64 { return .None }
+    let .Some(signed) = stripe_signed(signature, text, std.time.wall_ns() / 1000000000i64) else { return .None }
+    if !stripe_signature_matches(signature, kit.hmac(secret, signed)?) { return .None }
+    .Some(stripe_told(text))
+}
+
+@derive(sql.Row)
+priv struct StripeNamed {
+    store_id: str,
+    id: str,
+}
+
+priv fn stripe_row(ref: str) -> Option<Heard> needs { sql.Db } fails { sql.Error } {
+    let paid = sql"select store_id, id from payment where provider = 'stripe' and provider_ref = $ref limit 1".query_opt<StripeNamed>()?
+    if paid is .Some(r) { return .Some(.Payment(r.store_id.clone(), r.id.clone())) }
+    let back = sql"select r.store_id, r.id from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
+        where p.provider = 'stripe' and r.provider_ref = $ref limit 1".query_opt<StripeNamed>()?
+    if back is .Some(r) { return .Some(.Refund(r.store_id.clone(), r.id.clone())) }
+    .None
+}
+
+/// Our ID on an object we did not store, or, for the intent a session made, that session's row.
+priv fn stripe_named(ref: str) -> Option<str> needs { Desk, std.sys.Clock } fails { ProviderError } {
+    if !Desk.enter() { fail ProviderError { refused: false } }
+    defer Desk.leave()
+    stripe_owner(ref, std.sys.Clock.now())?
+}
+
+/// Which row `ref` is about. Fails when Stripe must be asked and does not answer, so that it
+/// sends the webhook again.
+pub fn stripe_heard(ref: str) -> Heard needs { sql.Db, Desk, std.sys.Clock } fails { sql.Error, ProviderError } {
+    if !is_ref(ref) { return .Nothing }
+    if stripe_row(ref)? is .Some(found) { return found }
+    let .Some(ours) = stripe_named(ref)? else { return .Nothing }
+    if stripe_row(ours)? is .Some(found) { return found }
+    let paid = sql"select store_id, id from payment where provider = 'stripe' and id = $ours limit 1".query_opt<StripeNamed>()?
+    if paid is .Some(r) { return .Payment(r.store_id.clone(), r.id.clone()) }
+    let back = sql"select r.store_id, r.id from refund r join payment p on p.store_id = r.store_id and p.id = r.payment_id
+        where p.provider = 'stripe' and r.id = $ours limit 1".query_opt<StripeNamed>()?
+    if back is .Some(r) { return .Refund(r.store_id.clone(), r.id.clone()) }
+    .Nothing
+}
