@@ -145,7 +145,8 @@ priv fn choices(s: State, step: std.json.Value) -> cart.html.Html {
             let why = web.part(option, "unavailable_message")
             words.push(cart.html.el("small", [cart.html.attr("class", "why")], [cart.html.text(if why.is_empty() { said(s, .Ruled) } else { why })]))
         }
-        let inside: Vec<cart.html.Html> = [input(if many { "checkbox" } else { "radio" }, id, value, on, out, id, [])]
+        let marks: Vec<cart.html.Attr> = if many { aria(s, id) } else { [] }
+        let inside: Vec<cart.html.Html> = [input(if many { "checkbox" } else { "radio" }, id, value, on, out, id, marks)]
         let media = get(option, "media")
         let src = media.as_str() ?? web.part(media, "url")
         if !src.is_empty() { inside.push(cart.html.el("img", [cart.html.attr("src", src), cart.html.attr("alt", "")], [])) }
@@ -163,8 +164,13 @@ priv fn choices(s: State, step: std.json.Value) -> cart.html.Html {
     if tapped && folded == 0u64 && applies.len() > 1u64 {
         more = cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "more narrow"), cart.html.attr("data-do", "more"), cart.html.attr("data-step", id)], [cart.html.text(said(s, .Change))])
     }
-    let group: Vec<cart.html.Attr> = [cart.html.attr("class", "options"), cart.html.attr("data-key", "l-$id")]
-    for a in aria(s, id) { group.push(a.clone()) }
+    let group: Vec<cart.html.Attr> = [
+        cart.html.attr("class", "options"), cart.html.attr("data-key", "l-$id"),
+        cart.html.attr("role", if many { "group" } else { "radiogroup" }), cart.html.attr("aria-labelledby", "g-$id"),
+        cart.html.attr("aria-describedby", "e-$id"),
+    ]
+    // A plain group takes no `aria-invalid`: its ticks do.
+    if !many && !problem(s, id).is_empty() { group.push(cart.html.attr("aria-invalid", "true")) }
     cart.html.join([cart.html.el("div", group, list), more, error(s, id)])
 }
 
@@ -441,7 +447,7 @@ priv fn section(s: State, step: std.json.Value) -> cart.html.Html {
     if s.ui.at == id && !s.ui.note.is_empty() {
         body.push(cart.html.el("p", [cart.html.attr("class", "status bad moved"), cart.html.attr("role", "status")], [cart.html.text(s.ui.note)]))
     }
-    cart.html.el("fieldset", [cart.html.attr("class", "step"), cart.html.attr("data-key", "s-$id")], [cart.html.el("legend", [], title), cart.html.el("div", [cart.html.attr("class", "body")], body)])
+    cart.html.el("fieldset", [cart.html.attr("class", "step"), cart.html.attr("data-key", "s-$id")], [cart.html.el("legend", [cart.html.attr("id", "g-$id")], title), cart.html.el("div", [cart.html.attr("class", "body")], body)])
 }
 
 /// What was entered in the forms and attached, to be read over before adding.
@@ -451,6 +457,13 @@ pub fn review(s: State) -> Vec<(str, str)> {
         let id = web.part(step, "id")
         let kind = web.part(step, "kind")
         if !shown(s, step) { continue }
+        if s.ui.fixed.contains(id) {
+            let chosen = s.picked(id)
+            for option in items(step, "options") {
+                if chosen.contains(web.part(option, "id")) { out.push((web.part(step, "label"), web.part(option, "label"))) }
+            }
+            continue
+        }
         if kind == "file" {
             if s.ui.files.contains(id) { out.push((web.part(step, "label"), s.ui.file_names.lookup(id) ?? "")) }
             continue
@@ -639,7 +652,10 @@ pub fn view(s: State) -> str {
             let all = steps(s)
             let out: Vec<cart.html.Html> = []
             for step in all {
-                if !stands_in(all, web.part(step, "id")) && shown(s, step) { out.push(section(s, step)) }
+                let id = web.part(step, "id")
+                // A chosen-for-you step is a line of the summary, unless something is wrong with it.
+                if s.ui.fixed.contains(id) && problem(s, id).is_empty() { continue }
+                if !stands_in(all, id) && shown(s, step) { out.push(section(s, step)) }
             }
             out.push(sum(s))
             cart.html.el("form", [cart.html.flag("novalidate")], out)

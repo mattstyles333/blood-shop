@@ -242,7 +242,31 @@ priv fn ready(mut s: State, doc: str) {
             s.ui.how.insert(web.part(step, "id"), "file")
         }
     }
+    settle(mut s)
     s.ui.phase = "ready"
+}
+
+/// A required choice with one possible answer is not a question: it is chosen. When more become
+/// possible again the step is asked, with nothing chosen.
+priv fn settle(mut s: State) {
+    // An order asks for one thing, which is shown even when only one answer can be given.
+    if !s.attr("order").is_empty() { return }
+    for step in steps(s) {
+        let id = web.part(step, "id")
+        let kind = web.part(step, "kind")
+        if (kind != "choice" && kind != "multi_choice") || !web.yes(step, "required") { continue }
+        let possible: Vec<str> = []
+        for option in items(step, "options") {
+            if !ruled(s, id, option) { possible.push(web.part(option, "id")) }
+        }
+        if possible.len() == 1u64 {
+            s.ui.picks.insert(id.clone(), possible)
+            put_in(mut s.ui.fixed, id, true)
+        } else if s.ui.fixed.contains(id) {
+            put_in(mut s.ui.fixed, id, false)
+            let _ = s.ui.picks.remove(id)
+        }
+    }
 }
 
 /// The path a change is of, noted as used.
@@ -504,7 +528,7 @@ priv fn tell(mut s: State, words: str, bad: bool) {
 
 /// Takes the shopper to what needs them: the first wrong control, else the message.
 priv fn to_fault(mut out: Step) {
-    out.work.push(.Focus("[aria-invalid],.options[aria-invalid] input,p.status"))
+    out.work.push(.Focus(".options[aria-invalid] input:not([disabled]),input[aria-invalid],select[aria-invalid],textarea[aria-invalid],p.status"))
 }
 
 priv fn emit(mut out: Step, name: str, detail: str) {
@@ -663,7 +687,7 @@ priv fn drop_ruled(mut s: State) {
     for step in steps(s) {
         let id = web.part(step, "id")
         let kind = web.part(step, "kind")
-        if kind != "choice" && kind != "multi_choice" { continue }
+        if (kind != "choice" && kind != "multi_choice") || s.ui.fixed.contains(id) { continue }
         for option in items(step, "options") {
             let value = web.part(option, "id")
             let chosen = s.picked(id)
@@ -688,6 +712,7 @@ priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
     out.state.reply = body.clone()
     out.state.ui.asked = out.state.ui.asking.clone()
     drop_ruled(mut out.state)
+    settle(mut out.state)
     // A step that has just appeared or gone changes what is sent.
     if out.state.ui.tries < 3i64 && asked_for(out.state) != out.state.ui.asked {
         out.state.ui.tries += 1i64
