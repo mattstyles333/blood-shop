@@ -62,6 +62,27 @@ pub fn open_cart(id: str, write: bool) -> HeadRow needs { sql.Db, sql.pg.Pg, kit
     head
 }
 
+/// The order a cart that is not open became. Its token goes to the cart's holder, not to a
+/// secret key, which reads orders as itself.
+priv fn became(store: str, head: HeadRow, id: str) -> Option<Became> needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+    if head.status == "open" { return .None }
+    let zone = kit.Ctx.zone()
+    let .Some(o) = order_of(store, id, zone)? else { return .None }
+    let lines: Vec<Sold> = []
+    for r in sold_lines(store, o.id)? {
+        lines.push(Sold { cart_line_id: r.cart_line_id.clone(), unit: r.unit, line_charge: r.line_charge, discount: r.discount, total: r.total })
+    }
+    // What checkout wrote, in the reply's own shapes.
+    let discounts: Vec<cart.types.Discount> = try { std.json.decode<Vec<cart.types.Discount>>(o.discounts)? } catch { _ => [] }
+    let taxes: Vec<cart.types.Tax> = try { std.json.decode<Vec<cart.types.Tax>>(o.taxes)? } catch { _ => [] }
+    let token: Option<str> = if kit.Ctx.caller().kind == kit.Kind.Secret { .None } else { .Some(kit.holder_token(kit.Holder.Order, o.id)?) }
+    .Some(Became {
+        id: o.id.clone(), number: o.number.clone(), waiting: o.waiting, express: o.express, subtotal: o.subtotal,
+        discount_total: o.discount_total, shipping_total: o.shipping_total, tax_total: o.tax_total, total: o.total,
+        credit: o.credit, payment_due_at: o.payment_due_at.clone(), discounts, taxes, lines, token,
+    })
+}
+
 /// The facts [[cart_view]] reads, for a cart the caller has been let into with [[open_cart]].
 pub fn load(id: str, head: HeadRow, pricing: bool) -> Facts needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
@@ -178,6 +199,7 @@ pub fn load(id: str, head: HeadRow, pricing: bool) -> Facts needs { sql.Db, sql.
             today: head.today.clone(),
             time: head.time.clone(),
             with_pricing: pricing,
+            order: became(store, head, id)?,
         }
     } catch {
         http.Answered { answer } => fail http.Answered { answer },

@@ -261,7 +261,7 @@ priv fn fail_list(mut faults: Vec<engine.ProblemField>) {
 }
 
 /// Writes the codes of a cart after a change; `link` empty takes the link's code off.
-priv fn change_codes(store: str, id: str, typed: Option<Vec<str>>, link: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+priv fn change_codes(store: str, front: str, id: str, typed: Option<Vec<str>>, link: Option<str>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
     if typed is .None && link is .None { return }
     let held: Vec<HeldCode> = []
     for row in codes_of(store, id)? { held.push(HeldCode { code: row.code.clone(), from_link: row.source == "link" }) }
@@ -270,6 +270,26 @@ priv fn change_codes(store: str, id: str, typed: Option<Vec<str>>, link: Option<
         .Some(code) => .Some(if rules.discount_code_ok(code) { code.clone() } else { "" }),
         .None => .None,
     }
+    // Only codes the cart does not hold yet are guesses.
+    let known: Set<str> = Set.new()
+    for c in held { known.insert(folded(c.code)) }
+    if typed is .Some(list) {
+        for code in list {
+            if known.contains(folded(code)) { continue }
+            if rules.codes_spent() { fail rules.codes_slow_down() }
+            rules.count_if_unknown(store, code, .Some(front.clone()))?
+            known.insert(folded(code))
+        }
+    }
+    if offered is .Some(code) && code.len() > 0u64 && !known.contains(folded(code)) {
+        // Past the limit a link's code is left as it was: it is never an error.
+        if rules.codes_spent() {
+            offered = .None
+        } else {
+            rules.count_if_unknown(store, code, .Some(front.clone()))?
+        }
+    }
+    if typed is .None && offered is .None { return }
     let .Some(codes) = codes_after(held, typed, offered) else { fail kit.refuse("too_many_codes", "A cart takes at most 5 discount codes.") }
     save_codes(store, id, codes)?
 }
@@ -343,7 +363,7 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) needs { sql.Db, sql.pg.
             currency,
             locale: if input.locale is .Some(_) { .Some(locale.clone()) } else { .None },
         })?
-        change_codes(store, id, input.discount_codes.clone(), link)?
+        change_codes(store, head.storefront_id.clone(), id, input.discount_codes.clone(), link)?
     } catch {
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
@@ -381,6 +401,7 @@ priv fn create(input: CartCreate) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std
         .None => .None,
     }
     let now = who.now.clone()
+    let front_id: str = front.clone()
     let new = NewCart {
         storefront_id: front,
         market_id: market.id.clone(),
@@ -393,7 +414,7 @@ priv fn create(input: CartCreate) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std
     }
     let id: str = try {
         let id = insert_cart(store, new, now)?
-        change_codes(store, id, input.discount_codes.clone(), input.link_code.clone())?
+        change_codes(store, front_id, id, input.discount_codes.clone(), input.link_code.clone())?
         id
     } catch {
         http.Answered { answer } => fail http.Answered { answer },

@@ -1,0 +1,98 @@
+/// What a cart that already became an order shows (contract sections 7 and 19).
+namespace cart
+
+/// One line of the order, in minor units.
+pub struct Sold {
+    pub cart_line_id: str,
+    pub unit: Option<i64>,
+    pub line_charge: i64,
+    pub discount: i64,
+    pub total: i64,
+}
+
+/// The order a completed cart became.
+pub struct Became {
+    pub id: str,
+    pub number: Option<str>,
+    /// It waits for payment: never placed, no hold, no quote.
+    pub waiting: bool,
+    pub express: bool,
+    pub subtotal: i64,
+    pub discount_total: i64,
+    pub shipping_total: i64,
+    pub tax_total: i64,
+    pub total: i64,
+    /// Store credit taken for it.
+    pub credit: i64,
+    pub payment_due_at: Option<str>,
+    pub discounts: Vec<cart.types.Discount>,
+    pub taxes: Vec<cart.types.Tax>,
+    pub lines: Vec<Sold>,
+    /// For the holder of the cart only.
+    pub token: Option<str>,
+}
+
+priv fn money(hidden: bool, currency: str, locale: str, amount: i64) -> Option<cart.types.Money> {
+    if hidden { .None } else { .Some(kit.money(amount, currency, locale)) }
+}
+
+/// A cart that is not open shows no blockers and no line problems. While its order waits for
+/// payment, lines, totals, discounts and credit are the order's own: priced again, the order's own
+/// reservation would make the last item look sold out, and its single-use code used up.
+pub fn with_order(move view: cart.types.Cart, order: Option<Became>) -> cart.types.Cart {
+    if view.status is cart.types.CartStatus.Open { return view }
+    view.blockers = []
+    view.ready = false
+    let lines: Vec<cart.types.Line> = []
+    for line in view.lines {
+        let kept: cart.types.Line = line.clone()
+        kept.problems = []
+        lines.push(move kept)
+    }
+    view.lines = move lines
+    let .Some(o) = order else { return view }
+    if !o.waiting {
+        if o.token is .Some(token) {
+            view.placed = .Some(cart.types.CartPlaced { order_id: o.id.clone(), number: o.number.clone(), order_token: token.clone() })
+        }
+        return view
+    }
+    let hidden = view.prices_hidden
+    let currency = view.currency.clone()
+    let locale = view.locale.clone()
+    let shown: Vec<cart.types.Line> = []
+    for sold in o.lines {
+        for line in view.lines {
+            if line.id != sold.cart_line_id { continue }
+            let kept: cart.types.Line = line.clone()
+            kept.unit = match sold.unit { .Some(u) => money(hidden, currency, locale, u), .None => .None }
+            kept.total = money(hidden, currency, locale, sold.total)
+            kept.discount = if sold.discount > 0 { money(hidden, currency, locale, sold.discount) } else { .None }
+            kept.subtotal = money(hidden, currency, locale, sold.total.saturating_add(sold.discount))
+            kept.was = .None
+            shown.push(move kept)
+        }
+    }
+    view.lines = move shown
+    let due = o.total.saturating_sub(o.credit)
+    view.totals = cart.types.Totals {
+        subtotal: money(hidden, currency, locale, o.subtotal),
+        discount: if o.discount_total > 0 { money(hidden, currency, locale, o.discount_total) } else { .None },
+        shipping: money(hidden, currency, locale, o.shipping_total),
+        tax: money(hidden, currency, locale, o.tax_total),
+        total: money(hidden, currency, locale, o.total),
+        due: money(hidden, currency, locale, due),
+    }
+    view.discounts = if hidden { [] } else { o.discounts.clone() }
+    view.taxes = if hidden { [] } else { o.taxes.clone() }
+    view.credit = if o.credit > 0 {
+        .Some(cart.types.CartCredit { applied: money(hidden, currency, locale, o.credit) })
+    } else {
+        .None
+    }
+    view.open_order = .Some(cart.types.OpenOrder { id: o.id.clone(), due: money(hidden, currency, locale, due), payment_due_at: o.payment_due_at.clone(), express: o.express })
+    view.pricing = .None
+    // "Continue to payment" is `carts.checkout`; an express order offers only "Change".
+    view.ready = !o.express && !hidden
+    view
+}

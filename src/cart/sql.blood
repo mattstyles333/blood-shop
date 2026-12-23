@@ -277,3 +277,50 @@ pub fn save_codes(store: str, cart_id: str, codes: Vec<HeldCode>) needs { sql.Db
         position += 1
     }
 }
+
+@derive(sql.Row)
+pub struct OrderRow {
+    pub id: str,
+    pub number: Option<str>,
+    pub waiting: bool,
+    pub express: bool,
+    pub subtotal: i64,
+    pub discount_total: i64,
+    pub shipping_total: i64,
+    pub tax_total: i64,
+    pub total: i64,
+    pub credit: i64,
+    pub payment_due_at: Option<str>,
+    pub discounts: str,
+    pub taxes: str,
+}
+
+/// The order of a cart that is not cancelled; `zone` is the shop's.
+pub fn order_of(store: str, cart_id: str, zone: str) -> Option<OrderRow> needs { sql.Db } fails { sql.Error } {
+    sql"select o.id, o.number::text as number,
+            o.status = 'pending_payment' and o.placed_at is null and o.hold is null and o.quote_id is null as waiting,
+            o.express, o.subtotal, o.discount_total, o.shipping_total, o.tax_total, o.total,
+            (select coalesce(sum(p.amount), 0)::bigint from payment p
+                where p.store_id = o.store_id and p.order_id = o.id and p.provider = 'store_credit') as credit,
+            to_char(o.payment_due_at at time zone ${zone}, 'YYYY-MM-DD\"T\"HH24:MI:SS')
+                || case when (o.payment_due_at at time zone ${zone}) < (o.payment_due_at at time zone 'UTC') then '-' else '+' end
+                || to_char(greatest((o.payment_due_at at time zone ${zone}) - (o.payment_due_at at time zone 'UTC'),
+                    (o.payment_due_at at time zone 'UTC') - (o.payment_due_at at time zone ${zone})), 'HH24:MI') as payment_due_at,
+            o.discounts::text as discounts, o.taxes::text as taxes
+        from orders o where o.store_id = $store and o.cart_id = $cart_id and o.status <> 'cancelled'".query_opt<OrderRow>()?
+}
+
+@derive(sql.Row)
+pub struct SoldRow {
+    pub cart_line_id: str,
+    pub unit: Option<i64>,
+    pub line_charge: i64,
+    pub discount: i64,
+    pub total: i64,
+}
+
+pub fn sold_lines(store: str, order_id: str) -> Vec<SoldRow> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(cart_line_id, '') as cart_line_id, unit_amount as unit, line_charge_amount as line_charge,
+            discount_amount as discount, total
+        from order_line where store_id = $store and order_id = $order_id order by position, id".query_as<SoldRow>()?
+}
