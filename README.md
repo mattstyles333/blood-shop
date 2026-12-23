@@ -41,11 +41,12 @@ On x86-64 Linux with Docker (Engine 25 or newer) and Compose 2.27.2 or newer:
 
 ```sh
 git clone https://github.com/mattstyles333/blood-shop.git
-cd blood-shop && deploy/start.sh
+cd blood-shop && deploy/start.sh --demo
 ```
 
 This builds the image, starts the server, Postgres, TLS and backups on `https://localhost:8443`,
-and on the first start prints a publishable key for an empty store, `demo`. On `localhost` the
+and on the first start prints a publishable key for a store, `demo`. `--demo` fills it with twelve
+invented products and prints the address of a page that shows them; leave it out for an empty store. On `localhost` the
 certificate is self-signed; fetch its root to call the server:
 
 ```sh
