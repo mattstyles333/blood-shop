@@ -324,15 +324,12 @@ priv fn record_of(row: RecordRow) -> CompanyRecord needs { kit.Ctx } fails { sql
 }
 
 /// Companies newest first: after `after` (an ID), in `status`, or the one of `only`. One query for
-/// the whole page. `owed` is the sum `exposure_of` makes.
+/// the whole page. `owed` is `company_owed`, as `exposure_of`.
 priv fn records(store: str, only: str, status: str, after: str, limit: u64) -> Vec<CompanyRecord> needs { kit.Ctx, sql.Db } fails { sql.Error } {
     let take = limit.to_i64()
     let rows = sql"select co.id, co.name, co.status, co.vat_number, co.registration_number, co.website, co.currency,
             co.terms_days::bigint as terms_days, co.credit_limit, co.tax_exempt, co.note, to_jsonb(co.created_at) #>> '{}' as created_at,
-            (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)::bigint
-                from orders o join money_entry m on m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency
-                where o.store_id = $store and o.company_id = co.id and o.currency = co.currency
-                    and (o.terms_due_at is not null or o.payment_status = 'on_account')) as owed,
+            company_owed($store, co.id) as owed,
             (select coalesce(jsonb_agg(jsonb_build_object('customer_id', cm.customer_id, 'email', coalesce(c.email::text, ''),
                     'first_name', c.first_name, 'last_name', c.last_name, 'role', cm.role, 'order_limit', cm.order_limit, 'active', c.status = 'active')
                     order by cm.created_at, cm.customer_id), '[]')::text
