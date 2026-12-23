@@ -3,6 +3,7 @@
  * (contract section 20). It is an app written in Blood (`packages/configure`), run as
  * WebAssembly by the one browser host (`docs/web.md`). This file only says where it is.
  *
+ * `signin` is where "Sign in to see prices and order" leads; `shop:signin` is fired on the press.
  * `line="line_…"` changes a basket line. `order="ord_…" need="<step>"` answers what an order
  * still waits for. `layout="form"` is the compact form of someone who enters many jobs.
  * `href` is where a press leads in a browser that cannot run WebAssembly.
@@ -41,17 +42,27 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
 
   const [failed, again] = WORDS[locale.slice(0, 2)] ?? WORDS["en"]!;
 
+  // The shop's look goes with the first message, and its own font files to the document.
+  const start: Record<string, unknown> = { url: api, key: options.key, market: options.market, locale: options.locale };
+
   each({
     tag,
     blank: `<p role="alert">${failed}</p><button type="button" data-do="again">${again}</button>`,
     prefix: `bs.${options.key.slice(-12)}.`,
-    start: { url: api, key: options.key, market: options.market, locale: options.locale },
-    observed: ["product", "variant", "line", "order", "need", "layout"],
+    start,
+    observed: ["product", "variant", "line", "order", "need", "layout", "signin"],
     file: () =>
       (file ??= (async () => {
         const reply = await get(`/v1/store${query({ locale })}`, "application/json");
         if (!reply.ok) throw new Error("store");
-        const found = (await reply.json()).engine?.form;
+        const store = await reply.json();
+        start["brand"] = store.brand;
+        for (const font of [store.brand?.font, store.brand?.font_head]) {
+          if (!font?.url) continue;
+          const family = font.family.split(",")[0].trim().replace(/^["']|["']$/g, "");
+          document.fonts.add(new FontFace(family, `url(${JSON.stringify(font.url)})`, { display: "swap" }));
+        }
+        const found = store.engine?.form;
         if (!found) throw new ReferenceError("no form");
         return [new URL(found.url, `${api}/`).href, found.hash] as [string, string];
       })().catch((error) => {

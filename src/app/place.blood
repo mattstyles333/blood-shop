@@ -60,9 +60,21 @@ fn localise(mut w: kit.Walk, keep: bool) needs { kit.Ctx } {
     }
 }
 
+/// The storefront's brand as `GET /v1/store` answers it, as JSON; empty when it cannot be read.
+priv fn form_brand() -> str needs { kit.Ctx, payment.Desk, sql.Db, sql.pg.Pg, std.sys.Stdio } {
+    let .Some(store_id) = kit.Ctx.caller().store_id else { return "" }
+    let .Some(front) = kit.Ctx.storefront() else { return "" }
+    try {
+        let .Some(shown) = store.find_front(store_id.clone(), front.id.clone())? else { return "" }
+        std.json.encode(store.resolved(store.served_brand(store.fitted(shown.brand, front.urls), payment.Desk.settings().public_url)))
+    } catch {
+        _ => "",
+    }
+}
+
 /// The product's configurator as the first view of `<shop-configurator>`, for `Accept: text/html`:
 /// the same reply, language, caller and cache rules, drawn.
-fn drawn_form(mut w: kit.Walk, html: bool) needs { kit.Ctx } {
+fn drawn_form(mut w: kit.Walk, html: bool) needs { kit.Ctx, payment.Desk, sql.Db, sql.pg.Pg, std.sys.Stdio } {
     if w.response.take() is .Some(res) {
         // One `Vary`: a second would replace the first.
         let out = res.with_header("Vary", "Accept, Accept-Language, Authorization, Customer-Token, Cart-Token, Order-Token, Quote-Token")
@@ -73,7 +85,7 @@ fn drawn_form(mut w: kit.Walk, html: bool) needs { kit.Ctx } {
                 _ => "",
             }
             out.content_type = "text/html; charset=utf-8"
-            out.body = http.Body.Text(configure.first_view(json, kit.Ctx.locale()))
+            out.body = http.Body.Text(configure.first_view(json, kit.Ctx.locale(), form_brand()))
         }
         w.response = .Some(move out)
     }
