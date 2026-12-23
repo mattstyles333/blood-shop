@@ -184,6 +184,12 @@ priv fn carry(mut to: State, from: State) {
     to.ui.open = u.open.clone()
     to.ui.fixed = u.fixed.clone()
     to.ui.basketing = u.basketing
+    if u.doing == "read" || u.doing == "write" {
+        to.ui.doing = u.doing.clone()
+        to.ui.round = u.round
+        to.ui.sent = u.sent.clone()
+        to.ui.sent_key = u.sent_key.clone()
+    }
     to.ui.emptied = u.emptied
     to.ui.reference = u.reference.clone()
     if to.ui.attrs.lookup("quantity") is .None { to.ui.quantity = u.quantity.clone() }
@@ -361,6 +367,9 @@ priv fn changed(mut out: Step, m: web.Message) {
 /// A file was picked: it is sent at once, to the order or to a basket made for it.
 priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
     let _ = out.state.ui.files.remove(step)
+    put_in(mut out.state.ui.later, step, false)
+    // Phones name every photo alike: a reply is told apart by the pick it answers.
+    out.state.ui.values.insert("pick#$step", m.seed.clone())
     touched(mut out.state, step, step)
     // The browser says `C:\fakepath\name`.
     let parts = std.text.split(path, "\\")
@@ -395,7 +404,8 @@ priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
 /// The file of `step` is not attached: its input is emptied and `why` said under it.
 priv fn no_file(mut s: State, step: str, why: str) {
     let _ = s.ui.file_names.remove(step)
-    s.ui.emptied += 1i64
+    let times: str = "${s.value("empty#$step")}."
+    s.ui.values.insert("empty#$step", times)
     s.ui.faults.insert(step.clone(), why.clone())
 }
 
@@ -414,7 +424,7 @@ priv fn upload(mut out: Step, m: web.Message, step: str, owner: str, token: str)
     if !token.is_empty() { all.push(("Cart-Token", token.clone())) }
     let name = out.state.ui.file_names.lookup(step) ?? ""
     let url = "${out.state.ui.url}/v1/files?$owner&purpose=${encoded(step)}&filename=${encoded(name)}"
-    out.work.push(.Upload { id: "upload-$step|$name", url: url, headers: all, field: step.clone() })
+    out.work.push(.Upload { id: "upload-$step|${out.state.value("pick#$step")}", url: url, headers: all, field: step.clone() })
 }
 
 priv fn keep_cart(mut out: Step, m: web.Message, body: std.json.Value) {
@@ -448,8 +458,8 @@ priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: st
     let parts = std.text.split(rest, "|")
     let step = parts[0u64].clone()
     // Of a file picked since, only the newest counts.
-    let name: str = if rest.len() > step.len() { rest[step.len() + 1u64..rest.len()].clone() } else { "" }
-    if (out.state.ui.file_names.lookup(step) ?? "") != name { return }
+    let pick: str = if rest.len() > step.len() { rest[step.len() + 1u64..rest.len()].clone() } else { "" }
+    if out.state.value("pick#$step") != pick || !out.state.ui.file_names.contains(step) { return }
     if ok {
         out.state.ui.files.insert(step, web.part(body, "id"))
         out.state.ui.stale = true
