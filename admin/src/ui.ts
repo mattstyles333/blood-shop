@@ -59,12 +59,15 @@ export const section = (title: string, ...children: Child[]): HTMLElement => {
 export const facts = (pairs: [string, Child][]): HTMLElement =>
   h('dl', {}, pairs.filter(([, v]) => v !== '' && v !== null && v !== undefined && v !== false).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
 
+/** The API's words without the marks it puts around names. */
+export const plain = (text: string): string => text.replaceAll('`', '');
+
 /** The server's refusal where it happened, with its own words. */
 export function problem(error: unknown): HTMLElement {
   const box = h('div', { class: 'problem', role: 'alert' });
   if (error instanceof Refusal) {
-    add(box, [h('strong', {}, error.detail), error.fix ? h('p', {}, error.fix) : null,
-      error.fields.length ? h('ul', {}, error.fields.map((f) => h('li', {}, h('code', {}, f.path || f.code), ' ', f.message))) : null]);
+    add(box, [h('strong', {}, plain(error.detail)), error.fix ? h('p', {}, plain(error.fix)) : null,
+      error.fields.length ? h('ul', {}, error.fields.map((f) => h('li', {}, h('code', {}, f.path || f.code), ' ', plain(f.message)))) : null]);
   } else {
     add(box, [h('strong', {}, error instanceof Error ? error.message : String(error))]);
   }
@@ -74,7 +77,7 @@ export function problem(error: unknown): HTMLElement {
 export interface Field {
   name: string;
   label: string;
-  type?: 'text' | 'number' | 'textarea' | 'select' | 'checkbox' | 'money' | 'email' | 'url';
+  type?: 'text' | 'number' | 'textarea' | 'select' | 'checkbox' | 'money' | 'email' | 'url' | 'datetime';
   value?: string | number | boolean;
   options?: [string, string][];
   hint?: string;
@@ -98,7 +101,7 @@ export function control(field: Field): Control {
   } else if (field.type === 'checkbox') {
     input = h('input', { ...shared, type: 'checkbox', checked: field.value === true });
   } else {
-    const type = field.type === 'number' ? 'number' : field.type === 'email' ? 'email' : field.type === 'url' ? 'url' : 'text';
+    const type = field.type === 'number' ? 'number' : field.type === 'email' ? 'email' : field.type === 'url' ? 'url' : field.type === 'datetime' ? 'datetime-local' : 'text';
     input = h('input', { ...shared, type, value: String(field.value ?? ''), inputMode: field.type === 'money' ? 'decimal' : undefined });
   }
   const label = h('label', { for: id }, field.label, field.type === 'money' && field.currency ? ` (${field.currency})` : '');
@@ -108,7 +111,7 @@ export function control(field: Field): Control {
   return {
     el, input,
     error(message) {
-      complaint.textContent = message;
+      complaint.textContent = plain(message);
       if (message) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
     },
   };

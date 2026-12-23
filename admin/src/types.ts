@@ -6,7 +6,7 @@ export interface Address { first_name: string; last_name: string; company: strin
 export interface SummaryRow { step: string; label: string; value: string | null; private: boolean; deferred: boolean }
 export interface Line {
   id: string; sku: string | null; title: string; variant_title: string | null; options: { label: string; value: string }[];
-  quantity: number; unit: Money | null; total: Money | null; reference: string | null; shipped: number | null; returned: number | null;
+  quantity: number; unit: Money | null; total: Money | null; subtotal: Money | null; discount: Money | null; reference: string | null; shipped: number | null; returned: number | null;
   configuration: { summary: SummaryRow[]; price_lines: { label: string; amount: Money | null; included: boolean }[]; confirm_pd: string[] } | null;
 }
 export interface Step {

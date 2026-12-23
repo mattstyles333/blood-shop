@@ -79,7 +79,9 @@ export async function write<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path
     const text = await answer.text();
     return (text ? JSON.parse(text) : null) as T;
   } catch (error) {
-    if (error instanceof Refusal && error.status !== 0 && error.status < 500) pending.delete(signature);
+    // "Still working on it" and "too often" are not answers: the same key goes again.
+    const unsettled = error instanceof Refusal && (error.code === 'idempotency_in_flight' || error.code === 'rate_limited' || error.status === 429);
+    if (error instanceof Refusal && error.status !== 0 && error.status < 500 && !unsettled) pending.delete(signature);
     throw error;
   }
 }

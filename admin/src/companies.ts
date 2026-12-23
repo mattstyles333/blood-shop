@@ -2,6 +2,7 @@
 import { get, seg, write, type Page } from './api.ts';
 import { h, type Child } from './dom.ts';
 import { pager } from './orders.ts';
+import { country } from './shop.ts';
 import type { Address } from './types.ts';
 import { action, amountOf, done, facts, form, major, opt, section, shown, state, table, when, words, invalid, type Field, type Money, type Values } from './ui.ts';
 
@@ -91,7 +92,7 @@ async function companyScreen(id: string): Promise<Child> {
     h('div', { class: 'two' },
       section('Credit', facts([['Limit', shown(c.credit_limit) || 'None'], ['Owes now', shown(c.owed)], ['Days to pay', c.terms_days], ['Currency', c.currency], ['Tax', c.tax_exempt ? 'Buys without tax' : 'Pays tax'], ['Note', c.note]])),
       section('Details', facts([['VAT number', c.vat_number], ['Registration', c.registration_number], ['Website', c.website], ['Applied', when(c.created_at)],
-        ['Addresses', c.addresses.length ? c.addresses.map((a) => h('div', {}, [a.label, a.address.line1, a.address.city, a.address.postcode].filter(Boolean).join(', '), a.is_default_shipping ? ' (delivery)' : '', a.is_default_billing ? ' (billing)' : '')) : '']]))),
+        ['Addresses', c.addresses.length ? c.addresses.map((a) => h('div', {}, [a.label, a.address.line1, a.address.city, a.address.postcode, country(a.address.country)].filter(Boolean).join(', '), a.is_default_shipping ? ' (delivery)' : '', a.is_default_billing ? ' (billing)' : '')) : '']]))),
     section('Members', table('Members', [
       { head: 'Person', cell: (m) => [[m.first_name, m.last_name].filter(Boolean).join(' '), h('small', {}, m.email)] },
       { head: 'Role', cell: (m) => words(m.role) },

@@ -1,7 +1,8 @@
 // Forms made from the server's own /openapi.json: a new field of the API needs nothing here.
 import { Refusal } from './api.ts';
 import { add, h, uid, type Child } from './dom.ts';
-import { control, invalid, problem, words, type Field } from './ui.ts';
+import { country, currencies, homeCurrency, loadShop, marketCurrency, shop } from './shop.ts';
+import { control, decimals, invalid, plain, problem, words, type Field } from './ui.ts';
 
 export interface Schema {
   $ref?: string; type?: string | string[]; enum?: unknown[]; description?: string;
@@ -20,15 +21,16 @@ export function spec(): Promise<Spec> {
   return loading;
 }
 
-interface Resolved { schema: Schema; nullable: boolean; description: string }
+interface Resolved { schema: Schema; nullable: boolean; description: string; name: string }
 
 /** Follows references and takes "or null" apart. */
 export function resolve(api: Spec, given: Schema): Resolved {
   let schema = given;
   let nullable = false;
   let description = given.description ?? '';
+  let name = '';
   for (let step = 0; step < 8; step++) {
-    if (schema.$ref) schema = api.components.schemas[schema.$ref.split('/').pop()!] ?? {};
+    if (schema.$ref) { name = schema.$ref.split('/').pop()!; schema = api.components.schemas[name] ?? {}; }
     else if (schema.allOf?.length === 1) schema = schema.allOf[0]!;
     else {
       const options = schema.anyOf ?? schema.oneOf;
@@ -42,7 +44,7 @@ export function resolve(api: Spec, given: Schema): Resolved {
     nullable ||= schema.type.includes('null');
     schema = { ...schema, type: schema.type.find((t) => t !== 'null')! };
   }
-  return { schema, nullable, description: description || (schema.description ?? '') };
+  return { schema, nullable, description: description || (schema.description ?? ''), name };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -65,6 +67,28 @@ export function project(api: Spec, given: Schema, value: unknown): unknown {
   return value;
 }
 
+/** Values the API names only in prose. The schema should state them as `enum`; until then they are listed here. */
+const KNOWN: Record<string, string[]> = {
+  'RuleDiscountInput.kind': ['percent', 'amount', 'free_shipping', 'quantity_free'],
+  'RuleDiscountInput.status': ['active', 'disabled'],
+  'StockLocationInput.status': ['active', 'disabled'],
+  'CustomerChange.status': ['active', 'disabled'],
+  'SettingsInput.private_on_delete': ['keep', 'erase'],
+  'RedirectInput.code': ['301', '302'],
+};
+/** Whole numbers that are money in minor units. */
+const MONEY = new Set(['VariantPriceInput.amount', 'VariantPriceInput.compare_at', 'ConfiguratorPriceInput.amount', 'RuleZoneRateInput.amount',
+  'RuleZoneRateInput.free_from', 'MarketCurrencyInput.round_to', 'MarketCurrencyInput.ending', 'RuleDiscountInput.min_subtotal', 'StoreCreditInput.amount']);
+
+/** What a field takes from the object it is in: its schema's name, and the currency and kind chosen there. */
+interface Env { key: string; currency: () => string; kind: () => string; refresh: (() => void)[] }
+const TOP: Env = { key: '', currency: homeCurrency, kind: () => '', refresh: [] };
+
+export async function prepare(): Promise<Spec> {
+  const [api] = await Promise.all([spec(), loadShop()]);
+  return api;
+}
+
 interface Node_ { el: HTMLElement; read: () => unknown }
 interface Scope { api: Spec; errors: Map<string, (message: string) => void>; openers: Map<string, () => void> }
 
@@ -80,6 +104,82 @@ function group(label: string, hint: string, ...children: Child[]): HTMLFieldSetE
   return h('fieldset', {}, h('legend', {}, label), hint ? h('small', {}, hint) : null, children);
 }
 
+type Unit = 'money' | 'percent' | 'ppm' | 'count';
+const unitOf = (env: Env): Unit | undefined => {
+  if (MONEY.has(env.key)) return 'money';
+  if (env.key === 'RuleTaxRateInput.rate_ppm') return 'ppm';
+  if (env.key !== 'RuleDiscountInput.value') return undefined;
+  return env.kind() === 'percent' ? 'percent' : env.kind() === 'amount' ? 'money' : 'count';
+};
+const places = (unit: Unit, currency: string): number => unit === 'money' ? (currency ? decimals(currency) : 2) : unit === 'percent' ? 2 : unit === 'ppm' ? 4 : 0;
+
+/** Money typed as 12.50 and a percentage as 10; written in the API's whole numbers. */
+function scaled(scope: Scope, path: string, label: string, value: unknown, env: Env, hint: string, required: boolean): Node_ {
+  const first = unitOf(env)!;
+  const at = places(first, env.currency());
+  const before = typeof value !== 'number' ? '' : first === 'money' ? (value / 10 ** at).toFixed(at) : String(value / 10 ** at);
+  const named = () => {
+    const unit = unitOf(env)!;
+    const what = label.replace(/ ppm$/, '');
+    return unit === 'money' ? `${what} (${env.currency() || 'in the currency chosen'})` : unit === 'percent' || unit === 'ppm' ? `${what} (%)` : what;
+  };
+  // The description speaks of the API's units, which the field does not take.
+  const c = control({ name: path, label: named(), value: before, required, hint: env.key === 'RuleDiscountInput.value' ? 'A percentage, an amount of money or free units, by the kind.' : first === 'ppm' ? '' : hint.replace(/,? (in )?minor units/i, '') });
+  const caption = c.el.querySelector('label')!;
+  env.refresh.push(() => { caption.textContent = named(); });
+  scope.errors.set(path, (message) => { c.error(message); c.input.focus(); });
+  return {
+    el: c.el,
+    read: () => {
+      const text = c.input.value.trim();
+      const unit = unitOf(env)!;
+      if (text === before && unit === first) return value;
+      if (!text) return value === null ? null : undefined;
+      const most = places(unit, env.currency());
+      const match = /^(-?)(\d+)(?:\.(\d*))?$/.exec(text.replaceAll(',', ''));
+      if (!match || (match[3] ?? '').length > most) throw invalid(path, unit === 'count' ? `${label} must be a whole number.` : `Write a number with at most ${most} decimal places.`);
+      return Number(match[1]! + match[2]! + (match[3] ?? '').padEnd(most, '0'));
+    },
+  };
+}
+
+/** `2026-12-23T09:50:00+00:00` as the date-time input of the reader's own time takes it. */
+function local(text: string): string {
+  const date = new Date(text);
+  if (isNaN(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+/** The values to choose from where a field's name says which list they come from. */
+function listed(env: Env, name: string): [string, string][] | undefined {
+  const known = KNOWN[env.key];
+  if (known) return known.map((v) => [v, words(v)]);
+  if (name === 'currency') {
+    const codes = env.key.startsWith('Market') ? Intl.supportedValuesOf('currency') : currencies();
+    return codes.map((c) => [c, c]);
+  }
+  if (name === 'storefront' || name === 'storefronts') return shop.storefronts.map((s) => [s.code, s.name]);
+  if (name === 'market' || name === 'markets' || name === 'default_market') return shop.markets.map((m) => [m.code, m.name]);
+  return undefined;
+}
+
+/** A list chosen from the store's own: a box each. The order read is kept; a new choice goes last. */
+function boxes(scope: Scope, path: string, label: string, hint: string, value: unknown, options: [string, string][]): Node_ {
+  const chosen = Array.isArray(value) ? value.map(String) : [];
+  const all: [string, string][] = [...options, ...chosen.filter((c) => !options.some(([v]) => v === c)).map((c): [string, string] => [c, c])];
+  const controls = all.map(([code, name]) => [code, control({ name: `${path}.${code}`, label: name, type: 'checkbox', value: chosen.includes(code) })] as const);
+  const el = group(label, hint, controls.map(([, c]) => c.el));
+  scope.errors.set(path, (message) => el.prepend(problem(new Error(message))));
+  return {
+    el,
+    read: () => {
+      const on = controls.filter(([, c]) => (c.input as HTMLInputElement).checked).map(([code]) => code);
+      const list = [...chosen.filter((c) => on.includes(c)), ...on.filter((c) => !chosen.includes(c))];
+      return !list.length && (value === undefined || value === null) ? value : list;
+    },
+  };
+}
+
 function json(scope: Scope, path: string, label: string, hint: string, value: unknown): Node_ {
   const text = value === undefined ? '' : JSON.stringify(value, null, 2);
   return leaf(scope, path, { name: path, label, type: 'textarea', value: text, hint: `${hint} Written as JSON.`.trim() }, (now) => {
@@ -88,12 +188,29 @@ function json(scope: Scope, path: string, label: string, hint: string, value: un
   });
 }
 
-function node(scope: Scope, given: Schema, value: unknown, path: string, label: string, required: boolean, depth: number, note = ''): Node_ {
-  const { schema, nullable, description } = resolve(scope.api, given);
-  const hint = note || description;
+function node(scope: Scope, given: Schema, value: unknown, path: string, label: string, required: boolean, depth: number, env: Env = TOP): Node_ {
+  const { schema, nullable, description, name: typeName } = resolve(scope.api, given);
+  const hint = plain(description);
+  const name = env.key.slice(env.key.indexOf('.') + 1);
   const optional = !required || nullable;
   if (depth > 5) return json(scope, path, label, hint, value);
 
+  if (unitOf(env)) return scaled(scope, path, label, value, env, hint, !optional);
+  const options = listed(env, name);
+  if (options && schema.type === 'array') return boxes(scope, path, label, hint, value, options);
+  if (options && (schema.type === 'string' || schema.type === 'integer')) {
+    const now = value === undefined || value === null ? '' : String(value);
+    if (now && !options.some(([v]) => v === now)) options.push([now, now]);
+    if (optional || !now) options.unshift(['', optional ? 'Not set' : 'Choose']);
+    // A hint that only lists the values says what the select already shows.
+    return leaf(scope, path, { name: path, label, type: 'select', options, value: now, hint: KNOWN[env.key] ? '' : hint }, (chosen) =>
+      chosen === now ? value : chosen === '' ? (value === null ? null : undefined) : schema.type === 'integer' ? Number(chosen) : chosen);
+  }
+  if (schema.type === 'string' && name.endsWith('_at')) {
+    const before = typeof value === 'string' ? local(value) : '';
+    return leaf(scope, path, { name: path, label: `${label} (your time)`, type: 'datetime', value: before, hint: hint.replace(/,? ?RFC 3339/, ''), required: !optional }, (text) =>
+      text === before ? value : text ? new Date(text).toISOString().replace(/\.\d+Z$/, 'Z') : value === null ? null : undefined);
+  }
   if (schema.enum) {
     const values = schema.enum.filter((v) => v !== null).map(String);
     const options: [string, string][] = values.map((v) => [v, words(v)]);
@@ -106,8 +223,7 @@ function node(scope: Scope, given: Schema, value: unknown, path: string, label: 
       (now) => now === '' ? (value === null ? null : undefined) : now === 'true');
   }
   if (schema.type === 'integer' || schema.type === 'number') {
-    const units = /(amount|price|min_subtotal|credit_limit)/.test(path) ? ' In minor units: 1250 is 12.50.' : '';
-    return leaf(scope, path, { name: path, label, type: 'text', value: typeof value === 'number' ? value : '', hint: `${hint}${units}`.trim(), required: !optional }, (now) => {
+    return leaf(scope, path, { name: path, label, type: 'text', value: typeof value === 'number' ? value : '', hint, required: !optional }, (now) => {
       if (!now.trim()) return value === null ? null : undefined;
       const number = Number(now);
       if (!Number.isFinite(number) || (schema.type === 'integer' && !Number.isInteger(number))) throw invalid(path, `${label} must be a ${schema.type === 'integer' ? 'whole ' : ''}number.`);
@@ -136,7 +252,7 @@ function node(scope: Scope, given: Schema, value: unknown, path: string, label: 
         return lines.map((l) => { const n = Number(l); if (!Number.isInteger(n)) throw invalid(path, `${label}: ${l} is not a whole number.`); return n; });
       });
     }
-    if (item.properties) return items(scope, schema.items, value, path, label, hint, depth);
+    if (item.properties) return items(scope, schema.items, value, path, label, hint, depth, env);
   }
   if (schema.properties) {
     if ((value === undefined || value === null) && optional) {
@@ -144,7 +260,7 @@ function node(scope: Scope, given: Schema, value: unknown, path: string, label: 
       const box = h('div', {});
       const open = () => {
         if (child) return;
-        child = node(scope, schema, {}, path, label, true, depth);
+        child = node(scope, given, {}, path, label, true, depth, env);
         box.replaceChildren(child.el);
       };
       box.append(h('button', { type: 'button', onclick: open }, `Add ${label.toLowerCase()}`));
@@ -153,8 +269,23 @@ function node(scope: Scope, given: Schema, value: unknown, path: string, label: 
     }
     const from = isObject(value) ? value : {};
     const needed = new Set(schema.required ?? []);
-    const children = Object.entries(schema.properties).map(([name, s]): [string, Node_] =>
-      [name, node(scope, s, from[name], path ? `${path}.${name}` : name, words(name), needed.has(name), depth + 1)]);
+    const byName = new Map<string, Node_>();
+    const peek = (field: string): string => {
+      const child = byName.get(field);
+      if (!child) return typeof from[field] === 'string' ? from[field] as string : '';
+      try { const now = child.read(); return typeof now === 'string' ? now : ''; } catch { return ''; }
+    };
+    const inner: Env = {
+      key: '', refresh: [],
+      // A discount's amounts are in the currency chosen on it, and in no other until one is.
+      currency: () => peek('currency') || marketCurrency(peek('market')) || (typeName === 'RuleDiscountInput' ? '' : env.currency()),
+      kind: () => peek('kind'),
+    };
+    const children = Object.entries(schema.properties).map(([field, s]): [string, Node_] => {
+      const child = node(scope, s, from[field], path ? `${path}.${field}` : field, words(field), needed.has(field), depth + 1, { ...inner, key: `${typeName}.${field}` });
+      byName.set(field, child);
+      return [field, child];
+    });
     const read = () => {
       const out: Record<string, unknown> = {};
       for (const [name, child] of children) {
@@ -164,6 +295,7 @@ function node(scope: Scope, given: Schema, value: unknown, path: string, label: 
       return out;
     };
     const el = path ? group(label, hint, children.map(([, c]) => c.el)) : h('div', {}, children.map(([, c]) => c.el));
+    el.addEventListener('change', () => inner.refresh.forEach((draw) => draw()));
     if (path) scope.errors.set(path, (message) => el.prepend(problem(new Error(message))));
     return { el, read };
   }
@@ -171,7 +303,7 @@ function node(scope: Scope, given: Schema, value: unknown, path: string, label: 
 }
 
 /** A list of objects. An item is drawn when it is opened; one never opened is sent as it was read. */
-function items(scope: Scope, schema: Schema, value: unknown, path: string, label: string, hint: string, depth: number): Node_ {
+function items(scope: Scope, schema: Schema, value: unknown, path: string, label: string, hint: string, depth: number, env: Env): Node_ {
   interface Item { el: HTMLDetailsElement; value: unknown; child?: Node_; path: string }
   let serial = 0;
   let list: Item[] = [];
@@ -185,7 +317,7 @@ function items(scope: Scope, schema: Schema, value: unknown, path: string, label
     const open = () => {
       el.open = true;
       if (item.child) return;
-      item.child = node(scope, schema, item.value, at, `${label} ${serial}`, true, depth + 1);
+      item.child = node(scope, schema, item.value, at, `${label} ${serial}`, true, depth + 1, env);
       add(el, [item.child.el, h('button', { type: 'button', class: 'danger', onclick: () => {
         list = list.filter((i) => i !== item);
         el.remove();

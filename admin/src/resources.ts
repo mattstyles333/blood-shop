@@ -1,8 +1,9 @@
 // The rest of the shop: one list and one form for every resource, taken from /openapi.json.
-import { all, get, seg, url, write, type Query } from './api.ts';
+import { all, get, Refusal, seg, url, write, type Query } from './api.ts';
 import { h, uid, type Child } from './dom.ts';
-import { diff, project, resolve, schemaForm, spec, type Schema, type Spec } from './schema.ts';
-import { action, control, dialog, done, form, invalid, problem, state, table, when, words, type Column, type Dialog } from './ui.ts';
+import { diff, prepare, project, resolve, schemaForm, type Schema, type Spec } from './schema.ts';
+import { country, currencies, marketName, shop } from './shop.ts';
+import { action, control, dialog, done, form, invalid, money, plain, problem, state, table, when, words, type Column, type Dialog } from './ui.ts';
 
 type Row = Record<string, unknown>;
 
@@ -52,6 +53,7 @@ const queryNames = (api: Spec, path: string, method = 'get') => (api.paths[path]
 function shownValue(name: string, value: unknown, row: Row): Child {
   if (value === null || value === undefined) return '';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (name === 'countries' && Array.isArray(value)) return value.length < 4 ? value.map((v) => country(String(v))).join(', ') : `${value.length} countries`;
   if (Array.isArray(value)) return value.every((v) => typeof v === 'string') && value.length < 5 ? value.join(', ') : String(value.length);
   if (typeof value === 'object') {
     const display = (value as Row).display;
@@ -61,8 +63,28 @@ function shownValue(name: string, value: unknown, row: Row): Child {
   if (/_at$/.test(name)) return when(text);
   if (name === 'status' || name === 'kind') return state(text);
   if (name === 'rate_ppm') return `${Number(value) / 10000}%`;
-  if (/(amount|total)$/.test(name) && typeof row.currency === 'string' && typeof value === 'number') return new Intl.NumberFormat('en-GB', { style: 'currency', currency: row.currency }).format(value / 100);
+  if (name === 'value' && row.kind === 'percent') return `${Number(value) / 100}%`;
+  if (name === 'country') return country(text);
+  if (name === 'market') return marketName(text);
+  if ((/(amount|total)$/.test(name) || (name === 'value' && row.kind === 'amount')) && typeof row.currency === 'string' && typeof value === 'number') return money(value, row.currency);
   return text.length > 90 ? `${text.slice(0, 90)}…` : text;
+}
+
+/** List filters whose values are known: the API names them only in prose. */
+const FILTERS: Record<string, string[]> = {
+  'reviews.status': ['pending', 'published', 'hidden'],
+  'returns.status': ['requested', 'approved', 'received', 'closed', 'rejected'],
+  'messages.status': ['queued', 'sent', 'failed', 'skipped'],
+  'translations.status': ['missing', 'stale', 'translated'],
+  'translations.resource': ['product', 'collection', 'attribute', 'configurator', 'page', 'menu', 'discount', 'shipping_rate', 'storefront'],
+  'stock.shortfall': ['true'],
+};
+
+function choices(slug: string, name: string): [string, string][] | undefined {
+  if (name === 'storefront') return shop.storefronts.map((s) => [s.code, s.name]);
+  if (name === 'locale') return [...new Set(shop.storefronts.flatMap((s) => s.locales ?? []))].map((l) => [l, l]);
+  if (name === 'currency') return currencies().map((c) => [c, c]);
+  return FILTERS[`${slug}.${name}`]?.map((v) => [v, v === 'true' ? 'Yes' : words(v)]);
 }
 
 const FIRST = ['number', 'title', 'name', 'handle', 'code', 'key', 'sku', 'email', 'from_path', 'country', 'resource', 'url'];
@@ -90,7 +112,7 @@ function columnsOf(rows: Row[], resource: Resource, linked: (row: Row) => string
 
 export async function resourceScreen(slug: string, parts: string[], query: URLSearchParams): Promise<Child> {
   const resource = RESOURCES[slug]!;
-  const api = await spec();
+  const api = await prepare();
   if (resource.single) return itemScreen(api, slug, resource, undefined, query);
   if (slug === 'translations' && parts.length === 3) return translationScreen(parts as [string, string, string], query);
   if (parts[0] !== undefined) return itemScreen(api, slug, resource, parts[0], query);
@@ -138,7 +160,13 @@ async function listScreen(api: Spec, slug: string, resource: Resource, query: UR
   // The list's own filters, as the API names them.
   const filters = params.length ? h('form', { class: 'filters' }, params.map((p) => {
     const id = uid();
-    return h('div', { class: 'field' }, h('label', { for: id }, words(p.name)), h('input', { id, name: p.name, value: String(asked[p.name] ?? '') }));
+    const options = choices(slug, p.name);
+    const value = String(asked[p.name] ?? '');
+    const input = options
+      ? h('select', { id, name: p.name }, p.required ? null : h('option', { value: '' }, 'Any'), options.map(([v, label]) => h('option', { value: v }, label)))
+      : h('input', { id, name: p.name, value });
+    input.value = value;
+    return h('div', { class: 'field' }, h('label', { for: id }, words(p.name)), input);
   }), h('button', { type: 'submit' }, 'Filter')) : null;
   filters?.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -227,7 +255,10 @@ function create(api: Spec, slug: string, resource: Resource, item: string): void
   const schema = body(api, item, 'put')!;
   dialog(`New: ${resource.title.toLowerCase()}`, (d) => {
     const key = control({ name: 'key', label: words(resource.key === 'id' ? 'identifier' : resource.key!), hint: 'Its name in addresses and in the API. It cannot be changed afterwards.', required: true });
-    const extras = queryNames(api, item, 'put').map((p) => control({ name: p.name, label: words(p.name), hint: p.description }));
+    const extras = queryNames(api, item, 'put').map((p) => {
+      const options = choices(slug, p.name);
+      return control({ name: p.name, label: words(p.name), type: options ? 'select' : 'text', options: options ? [['', 'Not set'], ...options] : undefined, hint: plain(p.description ?? '') });
+    });
     const fields = schemaForm(api, schema, {});
     const out = h('div', {});
     const button = h('button', { type: 'submit', class: 'primary' }, 'Create');
@@ -240,9 +271,13 @@ function create(api: Spec, slug: string, resource: Resource, item: string): void
         const name = key.input.value.trim();
         if (!name) throw invalid('key', 'Give it a name.');
         const path = `${base(resource)}/${seg(name)}`;
-        const taken = await get(path).then(() => true, () => false);
-        if (taken) throw invalid('key', `${name} exists already. Open it to change it.`);
         const query = Object.fromEntries(extras.map((e) => [e.input.name, e.input.value.trim()]));
+        // Only "not found" leaves the name free: any other answer must not lead to a write over it.
+        const taken = await get(path, query).then(() => true, (error: unknown) => {
+          if (error instanceof Refusal && error.status === 404) return false;
+          throw error;
+        });
+        if (taken) throw invalid('key', `${name} exists already. Open it to change it.`);
         const answer = await write<Row>('PUT', url(path, query), fields.read());
         d.close();
         if (typeof answer?.secret === 'string') secret(answer.secret);
@@ -293,6 +328,9 @@ async function itemScreen(api: Spec, slug: string, resource: Resource, key: stri
   const written = schema ? resolve(api, schema).schema.properties ?? {} : {};
   const readOnly = Object.entries(current).filter(([name, value]) => !(name in written) && value !== null && (typeof value !== 'object' || 'display' in (value as Row)));
 
+  const codes = slug === 'discounts' ? await get<{ data: Row[]; page: { has_more: boolean } }>(`${path}/codes`, { limit: 20 }) : undefined;
+  const count = Number(current.code_count ?? 0);
+
   return [
     resource.single ? null : h('p', { class: 'crumbs' }, h('a', { href: `#/${slug}` }, resource.title)),
     h('h1', { tabIndex: -1 }, title),
@@ -309,6 +347,8 @@ async function itemScreen(api: Spec, slug: string, resource: Resource, key: stri
         d.close();
         location.hash = `#/${slug}`;
       }, h('p', {}, 'This cannot be undone.'), true), 'danger') : null),
+    codes?.data.length ? [h('h2', {}, 'Codes'), h('ul', { class: 'codes' }, codes.data.map((c) => h('li', {}, h('code', {}, String(c.code))))),
+      codes.page.has_more ? h('p', { class: 'hint' }, count > codes.data.length ? `And ${count - codes.data.length} more.` : 'And more.') : null] : null,
     editing,
   ];
 }

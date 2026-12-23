@@ -2,14 +2,15 @@
 import { get, seg, send, write } from './api.ts';
 import { h, uid, type Child } from './dom.ts';
 import type { Line, Need, StaffOrder, Step } from './types.ts';
+import { country, lineAmount, loadShop, marketName, titleOf } from './shop.ts';
 import { action, amountOf, control, done, facts, form, invalid, major, money, opt, pressed, section, shown, state, table, when, words, type Dialog, type Field, type Values } from './ui.ts';
 
 export async function orderScreen(id: string): Promise<Child> {
-  const staff = await get<StaffOrder>(`/v1/admin/orders/${seg(id)}`);
+  const [staff] = await Promise.all([get<StaffOrder>(`/v1/admin/orders/${seg(id)}`), loadShop()]);
   const o = staff.order;
   const lineName = (lineId: string | null): string => {
     const line = o.lines.find((l) => l.id === lineId);
-    return line ? [line.title, line.variant_title].filter(Boolean).join(', ') : '';
+    return line ? titleOf(line) : '';
   };
   const left = (lineId: string): number => {
     const l = staff.lines.find((s) => s.line_id === lineId);
@@ -23,18 +24,18 @@ export async function orderScreen(id: string): Promise<Child> {
     h('p', { class: 'crumbs' }, h('a', { href: '#/orders' }, 'Orders')),
     h('header', { class: 'head' },
       h('h1', { tabIndex: -1 }, o.number ? `Order #${o.number}` : 'Order'),
-      h('p', {}, state(o.status), ' ', state(o.payment_status), ' ', state(o.fulfilment_status), ' ', state(staff.hold)),
+      facts([['Order', state(o.status)], ['Payment', state(o.payment_status)], ['Goods', state(o.fulfilment_status)], ['Held', state(staff.hold)]]),
       o.being_checked ? h('p', { class: 'hint' }, 'A payment is being checked with the provider.') : null),
     actions(staff, post, left, lineName),
     needs(o.needs, lineName, post, staff),
-    section('Items', o.lines.map((line) => lineView(line, left(line.id)))),
+    section('Items', o.lines.map((line) => lineView(line, left(line.id), o.tax_included))),
     privateAnswers(o.id, lineName),
     h('div', { class: 'two' },
       section('Money', moneyView(staff)),
       section('Customer and delivery', facts([
         ['Email', o.email], ['Phone', o.phone], ['Company', o.company ? h('a', { href: `#/companies/${seg(o.company.id)}` }, o.company.name) : ''],
         ['PO number', o.po_number], ['Their note', o.note], ['Delivery', o.shipping_option?.name ?? ''],
-        ['Deliver to', address(o.shipping_address)], ['Bill to', address(o.billing_address)], ['Market', o.market],
+        ['Deliver to', address(o.shipping_address)], ['Bill to', address(o.billing_address)], ['Market', marketName(o.market)],
       ]))),
     o.shipments.length ? section('Parcels', table('Parcels', [
       { head: 'Sent', cell: (s) => when(s.shipped_at) },
@@ -51,15 +52,15 @@ export async function orderScreen(id: string): Promise<Child> {
 type Post = (d: Dialog, path: string, body: unknown, said: string) => Promise<void>;
 
 const address = (a: StaffOrder['order']['shipping_address']): Child =>
-  a ? h('address', {}, [`${a.first_name} ${a.last_name}`, a.company, a.line1, a.line2, [a.city, a.region, a.postcode].filter(Boolean).join(' '), a.country]
+  a ? h('address', {}, [`${a.first_name} ${a.last_name}`, a.company, a.line1, a.line2, [a.city, a.region, a.postcode].filter(Boolean).join(' '), country(a.country)]
     .filter(Boolean).map((text) => [text, h('br')])) : '';
 
-function lineView(line: Line, unsent: number): HTMLElement {
+function lineView(line: Line, unsent: number, taxIncluded: boolean): HTMLElement {
   const config = line.configuration;
   return h('article', { class: 'line' },
     h('div', { class: 'line-head' },
-      h('h3', {}, `${line.quantity} × ${line.title}`, line.variant_title ? `, ${line.variant_title}` : ''),
-      h('span', { class: 'num' }, shown(line.total))),
+      h('h3', {}, `${line.quantity} × ${titleOf(line)}`),
+      h('span', { class: 'num' }, lineAmount(line, taxIncluded), taxIncluded ? null : h('small', {}, 'without tax'))),
     h('p', { class: 'hint' }, [line.sku, line.reference ? `Ref ${line.reference}` : '', shown(line.unit) ? `${shown(line.unit)} each` : 'No price yet',
       line.shipped ? `${line.shipped} sent` : '', unsent > 0 ? `${unsent} to send` : '', line.returned ? `${line.returned} returned` : ''].filter(Boolean).join(' · ')),
     line.options.length ? h('p', {}, line.options.map((o) => `${o.label}: ${o.value}`).join(', ')) : null,
@@ -129,7 +130,7 @@ function actions(staff: StaffOrder, post: Post, left: (id: string) => number, li
 
   if (o.status === 'awaiting_confirmation') {
     buttons.push(action('Price and confirm', 'Confirm the order', (d) => form(
-      [...o.lines.map((l, i): Field => ({ name: `lines[${i}].unit_amount`, label: `${l.title}${l.variant_title ? `, ${l.variant_title}` : ''}: price of one`, type: 'money', currency: c, value: l.unit ? major(l.unit.amount, c) : '', hint: l.unit ? 'Leave as it is to keep the price.' : 'Needs a price.' })),
+      [...o.lines.map((l, i): Field => ({ name: `lines[${i}].unit_amount`, label: `${titleOf(l)}: price of one`, type: 'money', currency: c, value: l.unit ? major(l.unit.amount, c) : '', hint: l.unit ? 'Leave as it is to keep the price.' : 'Needs a price.' })),
         { name: 'shipping_amount', label: 'Delivery', type: 'money', currency: c, hint: 'Only when the delivery was on request, or to change it.' }],
       'Confirm order', async (v) => {
         const lines = o.lines.flatMap((l, i) => {
@@ -294,14 +295,15 @@ function notes(staff: StaffOrder): Child {
 /** The API has no history of one order, so this is what its own dates say. */
 function timeline(staff: StaffOrder): Child {
   const o = staff.order;
-  const entries: [string | null, string][] = [
-    [o.created_at, 'Order started'], [o.placed_at, 'Placed'], [o.completed_at, 'Completed'],
-    [o.cancelled_at, `Cancelled${o.cancel_reason ? `: ${words(o.cancel_reason).toLowerCase()}` : ''}`],
-    ...o.shipments.map((s): [string, string] => [s.shipped_at, `Parcel sent${s.carrier ? ` by ${s.carrier}` : ''}`]),
-    ...o.intakes.map((i): [string | null, string] => [i.received_at, 'Goods received from the customer']),
-    ...staff.notes.map((n): [string, string] => [n.created_at, 'Staff note']),
+  // Events of the same moment are listed cause first: the last number breaks the tie.
+  const entries: [string | null, string, number][] = [
+    [o.created_at, 'Order started', 0], [o.placed_at, 'Placed', 1], [o.completed_at, 'Completed', 4],
+    [o.cancelled_at, `Cancelled${o.cancel_reason ? `: ${words(o.cancel_reason).toLowerCase()}` : ''}`, 4],
+    ...o.shipments.map((s): [string, string, number] => [s.shipped_at, `Parcel sent${s.carrier ? ` by ${s.carrier}` : ''}`, 3]),
+    ...o.intakes.map((i): [string | null, string, number] => [i.received_at, 'Goods received from the customer', 2]),
+    ...staff.notes.map((n): [string, string, number] => [n.created_at, 'Staff note', 5]),
   ];
-  const known = entries.filter((e): e is [string, string] => !!e[0]).sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
+  const known = entries.filter((e): e is [string, string, number] => !!e[0]).sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || a[2] - b[2]);
   return h('ol', { class: 'timeline', id: uid('t') }, known.map(([at, what]) => h('li', {}, h('time', { dateTime: at }, when(at)), ' ', what)));
 }
 
