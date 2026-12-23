@@ -211,7 +211,10 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                 .Some(a) => try { std.json.decode<Map<str, kit.Json>>(a.text)? } catch { _ => Map.new() },
                 .None => Map.new(),
             }
-            let dropped = false
+            // So does one the product no longer asks for.
+            let asked = kept_for(variant, move kept.clone())?
+            let dropped = !same_answers(pairs(asked.clone()), pairs(kept.clone()))
+            kept = asked
             let picks = loop {
                 let answers = merged_answers(line.answers, kept, sent)?
                 let wishes: Vec<Wish> = [Wish {
@@ -253,6 +256,9 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                     let path: str = if f.path.starts_with("line.") { f.path.replace("line.", "") } else { f.path.clone() }
                     faults.push(engine.ProblemField { path, code: f.code.clone(), message: f.message.clone() })
                 }
+                if input.answers is .None && faults.any({ p => p.path.starts_with("answers") }) {
+                    fail stale_answers(faults)
+                }
                 fail kit.invalid(faults)
             }
             let picked = picks.lines[0u64].clone()
@@ -263,10 +269,12 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
                 }
                 if mine > free { fail kit.invalid([kit.field_error("quantity", "out_of_stock", "Not enough in stock.")]) }
             }
-            if input.answers is .Some(_) {
+            // Both halves of what was checked: a step may have changed sides with the version,
+            // and what no longer applies goes with its file.
+            if input.answers is .Some(_) || dropped {
                 set_answers(store, id, line_id, picked.public, picked.version_id.clone())?
+                files.write_cart_answers(store, line_id, picked.private.clone(), true)?
             }
-            if input.answers is .Some(_) || dropped { files.write_cart_answers(store, line_id, picked.private.clone(), true)? }
         }
         if quantity != line.quantity { set_quantity(store, id, line_id, quantity)? }
         if input.reference is .Some(reference) { set_reference(store, id, line_id, reference)? }
@@ -274,6 +282,14 @@ priv fn change_line(id: str, head: HeadRow, line_id: str, input: CartLinePatch) 
         http.Answered { answer } => fail http.Answered { answer },
         e => fail kit.db_error(e),
     }
+}
+
+/// The refusal of a higher quantity whose stored answers no longer fit, naming the repair.
+priv fn stale_answers(faults: Vec<engine.ProblemField>) -> http.Answered {
+    let p = kit.problem("invalid_input", "The product has changed since these answers were given.")
+    p.fix = "Send the line's `answers` again as the product now asks them (`{}` when it asks nothing) to carts.update_line, PATCH /v1/carts/{id}/lines/{line_id}."
+    for f in faults { p.fields.push(f.clone()) }
+    http.Answered { answer: kit.problem_response(p) }
 }
 
 priv fn address_text(a: Option<cart.types.Address>, field: str, locale: str) -> Option<str> fails { http.Answered } {

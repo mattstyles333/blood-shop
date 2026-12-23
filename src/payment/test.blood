@@ -1,0 +1,245 @@
+/// The `test` provider. Its orders live in its own tables, so it can be right while our rows are
+/// wrong. Nothing leaves this machine.
+namespace payment
+
+/// The one row of `test_proof`: how to misbehave. Read only with `PAYMENTS_PROOF`.
+@derive(sql.Row)
+priv struct Proof {
+    create_ms: i64,
+    read_ms: i64,
+    close_ms: i64,
+    refund_ms: i64,
+    /// Sleep past the deadline and then act, as a call that outlives its lease.
+    overrun: bool,
+    ignore_key: bool,
+    lag_s: i64,
+    /// Empty, `fail` (no answer, nothing done), `refuse` (said no), or `cut` (done, no answer).
+    create_fault: str,
+    refund_fault: str,
+    read_fault: str,
+    close_fault: str,
+    /// A list by our ID longer than this is cut: its next page cannot be had. 0 is no limit.
+    page: i64,
+}
+
+priv fn honest() -> Proof {
+    Proof { create_ms: 0i64, read_ms: 0i64, close_ms: 0i64, refund_ms: 0i64, overrun: false, ignore_key: false, lag_s: 0i64, create_fault: "", refund_fault: "", read_fault: "", close_fault: "", page: 0i64 }
+}
+
+/// How long the order of a `timeout` stays out of a lookup, so that the caller sees `poll`.
+priv const TIMEOUT_LAG_S: i64 = 5i64
+
+priv fn silent() -> ProviderError { ProviderError { refused: false } }
+priv fn refused() -> ProviderError { ProviderError { refused: true, status: 400u16 } }
+
+priv fn proof(settings: Settings) -> Proof needs { sql.Db } fails { ProviderError } {
+    if !settings.proof { return honest() }
+    try {
+        sql"select create_ms, read_ms, close_ms, refund_ms, overrun, ignore_key, lag_s, create_fault, refund_fault, read_fault, close_fault, page from test_proof".query_opt<Proof>()? ?? honest()
+    } catch {
+        _ => fail silent(),
+    }
+}
+
+/// Waits as long as the row says, and gives up at the deadline unless told to overrun it. A
+/// `fail` or `refuse` ends here, before anything is done.
+priv fn behave(how: Proof, ms: i64, fault: str) needs { std.sys.Clock } fails { ProviderError } {
+    let most: i64 = DEADLINE_MS.to_i64()
+    let wait: i64 = if how.overrun || ms < most { ms } else { most }
+    if wait > 0i64 { std.sys.Clock.sleep(std.time.millis(wait)) }
+    if !how.overrun && ms > most { fail silent() }
+    if fault == "fail" { fail silent() }
+    if fault == "refuse" { fail refused() }
+    if fault == "conflict" { fail ProviderError { refused: refusal(409u16, true, true), status: 409u16 } }
+}
+
+fn test_capabilities(settings: Settings) -> Capabilities needs { sql.Db } {
+    let how: Proof = try { proof(settings)? } catch { _ => honest() }
+    Capabilities {
+        closes_for_certain: true,
+        honours_key: !how.ignore_key,
+        lookup_lag_s: if how.lag_s > TIMEOUT_LAG_S { how.lag_s } else { TIMEOUT_LAG_S },
+        page: true,
+        widget: true,
+        wallets: [],
+        part_refunds: true,
+    }
+}
+
+@derive(sql.Row)
+priv struct OrderRow {
+    id: str,
+    payment_id: str,
+    amount: i64,
+    currency: str,
+    state: str,
+    error: Option<str>,
+    page: bool,
+}
+
+priv fn error_of(code: str) -> cart.types.PaymentError {
+    match code {
+        "insufficient_funds" => .InsufficientFunds,
+        "authentication_failed" => .AuthenticationFailed,
+        "card_expired" => .CardExpired,
+        "cancelled_by_shopper" => .CancelledByShopper,
+        "timed_out" => .TimedOut,
+        "provider_error" => .ProviderError,
+        _ => .Declined,
+    }
+}
+
+priv fn found(settings: Settings, row: OrderRow) -> Found {
+    let said: Said = match row.state {
+        "paid" => .Captured { amount: row.amount, currency: row.currency.clone() },
+        "declined" => .Declined { error: error_of(row.error ?? "declined") },
+        "closed" => .Closed,
+        "authorised" => .Authorised,
+        "waiting" => .NeedsAction,
+        _ => .Unknown,
+    }
+    let action: Option<cart.types.PaymentAction> = if said != .NeedsAction {
+        .None
+    } else if row.page {
+        .Some(cart.types.PaymentAction { kind: .Redirect, url: .Some("${settings.public_url}/v1/test_payments/${row.payment_id}") })
+    } else {
+        .Some(cart.types.PaymentAction { kind: .Widget, provider: .Some("test"), mode: .Some("sandbox"), token: .Some(row.id.clone()) })
+    }
+    let last_error: Option<cart.types.PaymentError> = match row.error {
+        .Some(code) => if said == .NeedsAction { .Some(error_of(code)) } else { .None },
+        .None => .None,
+    }
+    Found { ref: row.id.clone(), said, action, last_error }
+}
+
+/// One order by its reference. One still lagging is not seen.
+priv fn by_ref(store: str, ref: str) -> Option<OrderRow> needs { sql.Db } fails { ProviderError } {
+    try {
+        sql"select id, payment_id, amount, currency, state, error, page from test_order
+            where store_id = $store and id = $ref and visible_at <= now()".query_opt<OrderRow>()?
+    } catch {
+        _ => fail silent(),
+    }
+}
+
+fn test_create(settings: Settings, ask: CreateAsk) -> Found needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.create_ms, how.create_fault)?
+    // Without a way of paying the order waits in its widget, as the real ones do.
+    let outcome: Option<TestOutcome> = if ask.method is .Some(_) { .Some(ask.test_outcome ?? .Paid) } else { .None }
+    let state: str = match outcome {
+        .Some(TestOutcome.Paid) | .Some(TestOutcome.Timeout) => "paid",
+        .Some(TestOutcome.Declined) => "declined",
+        .Some(TestOutcome.Redirect) | .None => "waiting",
+    }
+    let page: bool = outcome == .Some(TestOutcome.Redirect)
+    let key: Option<str> = if how.ignore_key { .None } else { .Some(ask.payment_id.clone()) }
+    let back: Option<str> = ask.return_url.clone()
+    let hidden: i64 = if outcome == .Some(TestOutcome.Timeout) && how.lag_s < TIMEOUT_LAG_S { TIMEOUT_LAG_S } else { how.lag_s }
+    let row = try {
+        let new = sql"insert into test_order (store_id, payment_id, key, amount, currency, state, page, return_url, visible_at)
+            values (${ask.store_id}, ${ask.payment_id}, $key, ${ask.amount}, ${ask.currency}, $state, $page, $back, now() + make_interval(secs => $hidden))
+            on conflict (store_id, key) do nothing returning id".scalar_opt<str>()?
+        // A key already used answers with the order it made then.
+        let made: str = new ?? ""
+        sql"select id, payment_id, amount, currency, state, error, page from test_order
+            where store_id = ${ask.store_id} and (id = $made or ($made = '' and key = ${ask.payment_id}))".query_opt<OrderRow>()?
+    } catch {
+        _ => fail silent(),
+    }
+    let .Some(made) = row else { fail silent() }
+    // `timeout`: the order is made and paid, the answer never arrives, and a lookup sees it later.
+    if outcome == .Some(TestOutcome.Timeout) || how.create_fault == "cut" { fail silent() }
+    found(settings, made)
+}
+
+fn test_read(settings: Settings, store: str, ref: str) -> Option<Found> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.read_ms, how.read_fault)?
+    match by_ref(store, ref)? {
+        .Some(row) => .Some(found(settings, row)),
+        .None => .None,
+    }
+}
+
+fn test_find(settings: Settings, store: str, payment_id: str) -> Vec<Found> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.read_ms, how.read_fault)?
+    let rows = try {
+        sql"select id, payment_id, amount, currency, state, error, page from test_order
+            where store_id = $store and payment_id = $payment_id and visible_at <= now() order by id".query_as<OrderRow>()?
+    } catch {
+        _ => fail silent(),
+    }
+    // Every page or an error: never the first one as if it were all.
+    if how.page > 0i64 && rows.len() > how.page.to_u64() { fail silent() }
+    let out: Vec<Found> = Vec.new()
+    for row in rows { out.push(found(settings, row)) }
+    out
+}
+
+fn test_close(settings: Settings, store: str, ref: str) -> Found needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.close_ms, how.close_fault)?
+    try {
+        let _ = sql"update test_order set state = 'closed' where store_id = $store and id = $ref and state in ('waiting', 'authorised')".exec()?
+    } catch {
+        _ => fail silent(),
+    }
+    if how.close_fault == "cut" { fail silent() }
+    let .Some(row) = by_ref(store, ref)? else { fail silent() }
+    found(settings, row)
+}
+
+@derive(sql.Row)
+priv struct RefundRow {
+    id: str,
+    state: str,
+    amount: i64,
+}
+
+priv fn refund_found(row: RefundRow) -> RefundFound {
+    let said: RefundSaid = match row.state {
+        "pending" => .Pending,
+        "done" => .Done,
+        "failed" => .Failed,
+        _ => .Unknown,
+    }
+    RefundFound { ref: row.id.clone(), said, amount: row.amount }
+}
+
+fn test_refund(settings: Settings, ask: RefundAsk) -> RefundFound needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.refund_ms, how.refund_fault)?
+    let key: Option<str> = if how.ignore_key { .None } else { .Some(ask.refund_id.clone()) }
+    let row = try {
+        // A provider refunds no more than it took.
+        let _ = sql"insert into test_refund (store_id, order_ref, refund_id, key, amount, currency, state, visible_at)
+            select o.store_id, o.id, ${ask.refund_id}, $key, ${ask.amount}, o.currency, 'done', now() + make_interval(secs => ${how.lag_s})
+            from test_order o
+            where o.store_id = ${ask.store_id} and o.id = ${ask.payment_ref} and o.state = 'paid' and o.currency = ${ask.currency}
+                and ${ask.amount} <= o.amount - (select coalesce(sum(amount), 0) from test_refund r where r.store_id = o.store_id and r.order_ref = o.id and r.state <> 'failed')
+            on conflict (store_id, key) do nothing".exec()?
+        sql"select id, state, amount from test_refund where store_id = ${ask.store_id} and refund_id = ${ask.refund_id} order by id desc limit 1".query_opt<RefundRow>()?
+    } catch {
+        _ => fail silent(),
+    }
+    let .Some(made) = row else { fail refused() }
+    if how.refund_fault == "cut" { fail silent() }
+    refund_found(made)
+}
+
+fn test_read_refund(settings: Settings, store: str, payment_ref: str, refund_id: str, ref: str) -> Vec<RefundFound> needs { sql.Db, std.sys.Clock } fails { ProviderError } {
+    let how = proof(settings)?
+    behave(how, how.read_ms, how.read_fault)?
+    let rows = try {
+        sql"select id, state, amount from test_refund where store_id = $store and order_ref = $payment_ref and visible_at <= now()
+            and (id = $ref or refund_id = $refund_id) order by id".query_as<RefundRow>()?
+    } catch {
+        _ => fail silent(),
+    }
+    if how.page > 0i64 && rows.len() > how.page.to_u64() { fail silent() }
+    let out: Vec<RefundFound> = Vec.new()
+    for r in rows { out.push(refund_found(r)) }
+    out
+}

@@ -1511,6 +1511,7 @@ export interface ProductInput {
    */
   storefronts?: string[] | null;
   options?: OptionInput[];
+  /** At most 2000. */
   variants?: VariantInput[];
   media?: MediaInput[];
 }
@@ -5598,6 +5599,8 @@ export type ProblemCode =
   | "price_changed"
   /** 409 Invalid state. Read the resource again: it cannot take this now. */
   | "invalid_state"
+  /** 409 Payment in progress. Wait, then read the order again before paying or cancelling. */
+  | "payment_in_progress"
   /** 409 Idempotency key reused. Use a new Idempotency-Key for a different request. */
   | "idempotency_mismatch"
   /** 409 Request in progress. Wait, then repeat the call with the same key. */
