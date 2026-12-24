@@ -61,11 +61,17 @@ pub fn link(store: str, storefront: str, cart_id: str, session: str, return_url:
     let own = sql"select coalesce(settings->'checkout'->>'own', '') = 'true' from storefront
         where store_id = $store and id = $storefront".scalar<bool>()?
     if own { return .None }
+    .Some(hosted(store, storefront, cart_id, session, return_url, public_url)?)
+}
+
+/// The same whatever the storefront's own checkout: for a cart this server made, whose token no
+/// shop holds. A path on this server when it has no public address.
+pub fn hosted(store: str, storefront: str, cart_id: str, session: str, return_url: str, public_url: str) -> str needs { sql.Db } fails { sql.Error } {
     let code = sql"select encode(gen_random_bytes(24), 'hex')".scalar<str>()?
     let _ = sql"insert into handoff (store_id, storefront_id, cart_id, customer_session_id, return_url, code_hash, expires_at)
         values ($store, $storefront, $cart_id, nullif($session, ''), nullif($return_url, ''), digest($code, 'sha256'), now() + interval '10 minutes')".exec()?
     let base: str = if public_url.ends_with("/") { "${public_url}checkout" } else { "$public_url/checkout" }
-    .Some("$base/$storefront/go?code=$code")
+    "$base/$storefront/go?code=$code"
 }
 
 /// Exchanges a code, once, for the cookie. `.None` for one that is used, late or unknown.

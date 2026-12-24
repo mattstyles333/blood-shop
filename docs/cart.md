@@ -62,7 +62,8 @@ A shop that runs on something else needs one page: [examples/other-shop](../exam
 "Go to checkout" button: for mails, posts, agents and the no-script `href` of a `data-shop-add`
 button. `variant=var_…:3` names a variant by ID; `country` and `locale` choose prices and words. At
 most 20 lines. A GET writes nothing. The press makes a cart of its own, so a basket the visitor
-already had stays as it was. A product that needs choosing, and a gift card, get a link to their
+already had stays as it was. It opens the hosted checkout, also on a storefront with
+`settings.checkout.own`: that shop holds no token for the new cart. A product that needs choosing, and a gift card, get a link to their
 page. Where prices are hidden the visitor signs in on the same page.
 
 ## Forms and hooks

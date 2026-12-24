@@ -217,7 +217,11 @@ priv fn price_of(d: Desk, market: Market, locale: str, country: str, buys: Vec<(
 
 /// The sums of the lines for the buyer's country, and what the code takes off them.
 priv fn priced(d: Desk, lang: cart.words.Lang, market: Market, locale: str, country: str, buys: Vec<(str, i64)>, code: str) -> (Option<cart.view.Sums>, str) needs { kit.Operations } {
-    let .Some(with) = price_of(d, market, locale, country, buys, code) else { return (.None, "") }
+    let .Some(with) = price_of(d, market, locale, country, buys, code) else {
+        if code.is_empty() { return (.None, "") }
+        let (sums, _) = priced(d, lang, market, locale, country, buys, "")
+        return (sums, cart.words.filled(lang, .BuylinkNocode, [("code", code.clone())]))
+    }
     if with.totals.total is .None { return (.None, "") }
     let said: str = ""
     if !code.is_empty() {
@@ -312,14 +316,11 @@ priv fn press(d: Desk, query: str, public_url: str) -> Reply needs { sql.Db, kit
     let made = plan(d, cart.words.Lang.of(locale), market, locale, wanted)?
     if made.hidden || made.buys.is_empty() { return shown(d, query, .None, cart.view.Refusal {}, 200u16)? }
     let body: Vec<(str, str)> = [("lines", lines_json(made.buys)), ("market", text(market.code)), ("currency", text(market.currency)), ("locale", text(locale))]
-    if !ask.code.is_empty() { body.push(("discount_codes", "[${text(ask.code)}]")) }
+    // A code no cart would take is left out, as the page said.
+    if !ask.code.is_empty() && price_of(d, market, locale, ask.country, made.buys, ask.code) is .Some(_) { body.push(("discount_codes", "[${text(ask.code)}]")) }
     let reply = call(d, "carts.create", [], object(body), .None)
     let .Some(new) = read<NewBuy>(reply) else { return shown(d, query, .None, refusal(reply), reply.status)? }
-    match link(d.v.store_id, d.v.storefront_id, new.cart.id, d.v.session_id, "", public_url)? {
-        .Some(url) => redirect(url),
-        // A storefront with its own checkout: its basket page, as a mail's link does.
-        .None => redirect("${d.v.return_url}cart?cart=${new.cart.id}"),
-    }
+    redirect(hosted(d.v.store_id, d.v.storefront_id, new.cart.id, d.v.session_id, "", public_url)?)
 }
 
 /// Signing in on the page itself, so that the shopper stays with what the link showed.
