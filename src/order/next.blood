@@ -17,11 +17,11 @@ priv fn day_of(at: str) -> str {
     at.clone()
 }
 
-priv fn dated(lang: cart.words.Lang, move s: cart.types.NextStep, at: Option<str>) -> cart.types.NextStep {
+priv fn dated(lang: cart.words.Lang, today: Option<str>, move s: cart.types.NextStep, at: Option<str>) -> cart.types.NextStep {
     if at is .Some(a) {
         let day: str = day_of(a)
         s.date = .Some(day.clone())
-        s.display = .Some(cart.words.date(lang, day, .None))
+        s.display = .Some(cart.words.day(lang, day, today.clone()))
     }
     s
 }
@@ -58,28 +58,29 @@ priv fn secured(o: cart.types.Order) -> bool {
     }
 }
 
-pub fn next_of(o: cart.types.Order) -> Next {
+/// `today`: the shop's day, `2026-07-01`; dates of its year are said without it.
+pub fn next_of(o: cart.types.Order, today: Option<str>) -> Next {
     let lang: cart.words.Lang = cart.words.Lang.of(o.locale)
-    let steps: Vec<cart.types.NextStep> = [dated(lang, one_step(.Placed, .Done, cart.words.word(lang, .SPlaced), ""), .Some((o.placed_at ?? o.created_at.clone()).clone()))]
+    let steps: Vec<cart.types.NextStep> = [dated(lang, today.clone(), one_step(.Placed, .Done, cart.words.word(lang, .SPlaced), ""), .Some((o.placed_at ?? o.created_at.clone()).clone()))]
     if o.status == .Cancelled {
         let expired: bool = match o.cancel_reason { .Some(r) => r == .Expired || r == .Reopened, .None => false }
         let said: str = if expired { cart.words.word(lang, .ExpiredAway) } else {
-            cart.words.filled(lang, .CancelMsg, [("d", cart.words.date(lang, o.cancelled_at.clone() ?? "", .None))])
+            cart.words.filled(lang, .CancelMsg, [("d", cart.words.day(lang, o.cancelled_at.clone() ?? "", today.clone()))])
         }
         let title: str = cart.words.word(lang, if expired { .ExpiredH } else { .CancelH })
-        steps.push(dated(lang, one_step(.Cancelled, .Now, title.clone(), said), o.cancelled_at.clone()))
-        refund_step(lang, o, mut steps)
+        steps.push(dated(lang, today.clone(), one_step(.Cancelled, .Now, title.clone(), said), o.cancelled_at.clone()))
+        refund_step(lang, today.clone(), o, mut steps)
         return Next { headline: title, needs_you: .None, steps: steps }
     }
     // Nothing moves while the price or the money is waited for.
     let held: bool = o.being_checked || o.status == .AwaitingConfirmation || o.status == .PendingPayment
         || (o.status == .Confirmed && o.payment_status == .Unpaid && !secured(o))
-    money_steps(lang, o, mut steps)
+    money_steps(lang, today.clone(), o, mut steps)
     let waiting: bool = held
     if details_step(lang, o, held, mut steps) { waiting = true }
-    if send_step(lang, o, held, mut steps) { waiting = true }
-    goods_steps(lang, o, waiting, mut steps)
-    after_steps(lang, o, mut steps)
+    if send_step(lang, today.clone(), o, held, mut steps) { waiting = true }
+    goods_steps(lang, today.clone(), o, waiting, mut steps)
+    after_steps(lang, today.clone(), o, mut steps)
     let needs_you: Option<cart.types.NextStep> = .None
     for s in steps {
         if s.yours && s.state == .Now {
@@ -92,7 +93,7 @@ pub fn next_of(o: cart.types.Order) -> Next {
 }
 
 /// Approval by the shop and payment.
-priv fn money_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<cart.types.NextStep>) {
+priv fn money_steps(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, mut steps: Vec<cart.types.NextStep>) {
     if o.being_checked {
         steps.push(one_step(.Approval, .Now, cart.words.word(lang, .CheckPayH), cart.words.word(lang, .CheckMsg)))
         return
@@ -111,12 +112,12 @@ priv fn money_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<c
     }
     let detail: str = if checking { cart.words.word(lang, .PendMsg) } else if more { "" } else {
         match o.payment_due_at {
-            .Some(at) => cart.words.filled(lang, .ConfirmedPay, [("d", cart.words.date(lang, at, .None))]),
+            .Some(at) => cart.words.filled(lang, .ConfirmedPay, [("d", cart.words.day(lang, at, today.clone()))]),
             .None => "",
         }
     }
     let title: str = cart.words.word(lang, if checking { .PendH } else { .NextPay })
-    let s: cart.types.NextStep = dated(lang, one_step(.Pay, .Now, title, detail), o.payment_due_at.clone())
+    let s: cart.types.NextStep = dated(lang, today.clone(), one_step(.Pay, .Now, title, detail), o.payment_due_at.clone())
     s.yours = !checking
     steps.push(move s)
 }
@@ -150,7 +151,7 @@ priv fn details_step(lang: cart.words.Lang, o: cart.types.Order, held: bool, mut
 }
 
 /// The shopper's own item on its way to the shop. True while it has not arrived.
-priv fn send_step(lang: cart.words.Lang, o: cart.types.Order, held: bool, mut steps: Vec<cart.types.NextStep>) -> bool {
+priv fn send_step(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, held: bool, mut steps: Vec<cart.types.NextStep>) -> bool {
     if o.intakes.is_empty() { return false }
     let ids: Vec<str> = []
     let said: Vec<str> = []
@@ -166,7 +167,7 @@ priv fn send_step(lang: cart.words.Lang, o: cart.types.Order, held: bool, mut st
         if !said.contains(k.instructions) { said.push(k.instructions.clone()) }
     }
     if ids.is_empty() {
-        steps.push(dated(lang, one_step(.SendItem, .Done, cart.words.word(lang, .InSYou), ""), got))
+        steps.push(dated(lang, today.clone(), one_step(.SendItem, .Done, cart.words.word(lang, .InSYou), ""), got))
         return false
     }
     let title: str = cart.words.word(lang, if yours { .InSendH } else { .InTrackedH })
@@ -186,7 +187,7 @@ priv fn pickup(o: cart.types.Order) -> Option<cart.types.Place> {
 }
 
 /// Making, sending and arriving.
-priv fn goods_steps(lang: cart.words.Lang, o: cart.types.Order, waiting: bool, mut steps: Vec<cart.types.NextStep>) {
+priv fn goods_steps(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, waiting: bool, mut steps: Vec<cart.types.NextStep>) {
     if !o.lines.is_empty() && o.lines.all({ l => l.gift.is_some() }) { return }
     let gone: bool = o.fulfilment_status == .Delivered || o.fulfilment_status == .Returned
     let all_sent: bool = gone || o.fulfilment_status == .Shipped
@@ -228,23 +229,23 @@ priv fn goods_steps(lang: cart.words.Lang, o: cart.types.Order, waiting: bool, m
         let last: u64 = steps.len() - 1u64
         if steps[last].code == .Make || steps[last].code == .Dispatch {
             steps[last].date = .Some(day.clone())
-            steps[last].display = .Some(cart.words.filled(lang, .SendsOn, [("d", cart.words.date(lang, day, .None))]))
+            steps[last].display = .Some(cart.words.filled(lang, .SendsOn, [("d", cart.words.day(lang, day, today.clone()))]))
         }
     }
     if collect {
-        collect_steps(lang, o, gone, ready, mut steps)
+        collect_steps(lang, today.clone(), o, gone, ready, mut steps)
     } else {
-        sent_steps(lang, o, gone, mut steps)
+        sent_steps(lang, today.clone(), o, gone, mut steps)
     }
 }
 
-priv fn collect_steps(lang: cart.words.Lang, o: cart.types.Order, gone: bool, ready: bool, mut steps: Vec<cart.types.NextStep>) {
+priv fn collect_steps(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, gone: bool, ready: bool, mut steps: Vec<cart.types.NextStep>) {
     let at: Option<str> = .None
     for s in o.shipments { if s.ready_at is .Some(a) { at = .Some(a.clone()) } }
     let place: str = match pickup(o) { .Some(p) => p.name.clone(), .None => "" }
     let waits: cart.types.StepState = if gone { .Done } else if ready { .Now } else { .Later }
     let first: cart.types.NextStep = one_step(.ReadyToCollect, waits, cart.words.word(lang, .CollectDone), place)
-    steps.push(dated(lang, first, if ready { at } else { o.delivery_day.clone() }))
+    steps.push(dated(lang, today.clone(), first, if ready { at } else { o.delivery_day.clone() }))
     let said: str = if !gone { "" } else { cart.words.word(lang, if o.status == .Completed { .CompletedMsg } else { .CollectGot }) }
     steps.push(one_step(.Collected, if gone { .Done } else { .Later }, cart.words.word(lang, .CollectGot), said))
 }
@@ -259,7 +260,7 @@ priv fn parcel_word(state: str) -> cart.words.Key {
     }
 }
 
-priv fn sent_steps(lang: cart.words.Lang, o: cart.types.Order, gone: bool, mut steps: Vec<cart.types.NextStep>) {
+priv fn sent_steps(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, gone: bool, mut steps: Vec<cart.types.NextStep>) {
     let carrier: str = ""
     let url: Option<str> = .None
     let sent: Option<str> = .None
@@ -290,15 +291,15 @@ priv fn sent_steps(lang: cart.words.Lang, o: cart.types.Order, gone: bool, mut s
         if part { s.line_ids = lines_named(o, ids) }
         s.tracking_url = url
     }
-    steps.push(dated(lang, s, if moving || gone { sent } else { .None }))
+    steps.push(dated(lang, today.clone(), s, if moving || gone { sent } else { .None }))
     let done: str = if gone && o.status == .Completed { cart.words.word(lang, .CompletedMsg) } else { "" }
     let last: cart.types.NextStep = one_step(.Delivered, if gone { .Done } else { .Later }, cart.words.word(lang, .SDelivered), done)
-    steps.push(if gone { dated(lang, last, arrived) } else { coming_day(lang, o, move last) })
+    steps.push(if gone { dated(lang, today.clone(), last, arrived) } else { coming_day(lang, today.clone(), o, move last) })
 }
 
 /// When it should arrive, where the server knows.
-priv fn coming_day(lang: cart.words.Lang, o: cart.types.Order, move s: cart.types.NextStep) -> cart.types.NextStep {
-    if o.delivery_day is .Some(day) { return dated(lang, s, .Some(day.clone())) }
+priv fn coming_day(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, move s: cart.types.NextStep) -> cart.types.NextStep {
+    if o.delivery_day is .Some(day) { return dated(lang, today.clone(), s, .Some(day.clone())) }
     // With a line nobody can time, the delivery's days are not the wait.
     if o.lines.any({ l => l.untimed }) {
         s.detail = cart.words.word(lang, .ReadyTell)
@@ -311,21 +312,23 @@ priv fn coming_day(lang: cart.words.Lang, o: cart.types.Order, move s: cart.type
         }
         s.date_from = .Some(a.from.clone())
         s.date_to = .Some(a.to.clone())
-        s.display = cart.view.arrival(lang, .Some(a.clone()), .None, .None, .None)
+        s.display = .Some(cart.words.days(lang, a.from.clone(), a.to.clone(), today))
         return s
     }
     if o.shipping_option is .Some(x) {
         if x.arrives is .Some(a) {
             s.date_from = .Some(a.from.clone())
             s.date_to = .Some(a.to.clone())
+            s.display = .Some(cart.words.days(lang, a.from.clone(), a.to.clone(), today))
+            return s
         }
-        s.display = cart.view.arrival(lang, x.arrives.clone(), x.min_days, x.max_days, .None)
+        s.display = cart.view.arrival(lang, .None, x.min_days, x.max_days, .None)
     }
     s
 }
 
 /// Returns, exchanges and money paid back.
-priv fn after_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<cart.types.NextStep>) {
+priv fn after_steps(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, mut steps: Vec<cart.types.NextStep>) {
     let ids: Vec<str> = []
     let asked: bool = false
     let agreed: bool = false
@@ -364,10 +367,10 @@ priv fn after_steps(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<c
         s.line_ids = lines_named(o, ids)
         steps.push(move s)
     }
-    refund_step(lang, o, mut steps)
+    refund_step(lang, today.clone(), o, mut steps)
 }
 
-priv fn refund_step(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<cart.types.NextStep>) {
+priv fn refund_step(lang: cart.words.Lang, today: Option<str>, o: cart.types.Order, mut steps: Vec<cart.types.NextStep>) {
     if o.refunds.is_empty() && o.refunded is .None { return }
     let waits: bool = o.refunds.any({ r => r.status != .Done })
     let at: Option<str> = .None
@@ -376,10 +379,10 @@ priv fn refund_step(lang: cart.words.Lang, o: cart.types.Order, mut steps: Vec<c
         at = .Some(r.created_at.clone())
         let .Some(m) = r.amount else { continue }
         let key: cart.words.Key = if r.status != .Done { .RefundWaits } else if r.to == .StoreCredit { .RefundToCredit } else { .RefundDone }
-        said = cart.words.filled(lang, key, [("x", m.display.clone()), ("d", cart.words.date(lang, r.created_at.clone(), .None))])
+        said = cart.words.filled(lang, key, [("x", m.display.clone()), ("d", cart.words.day(lang, r.created_at.clone(), today.clone()))])
     }
     let title: str = cart.words.word(lang, if waits { .NextRefund } else { .NextRefunded })
-    steps.push(dated(lang, one_step(.Refund, if waits { .Now } else { .Done }, title, said), at))
+    steps.push(dated(lang, today.clone(), one_step(.Refund, if waits { .Now } else { .Done }, title, said), at))
 }
 
 /// What the order leads with: what the shopper has to do, else the furthest thing that is going on.

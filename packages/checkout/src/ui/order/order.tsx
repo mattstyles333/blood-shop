@@ -47,7 +47,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
     ) : (
       <Skeleton />
     );
-  const thank = fresh ?? (order.status !== "cancelled" && Date.now() - Date.parse(order.created_at) < 86_400_000);
+  const thank = order.status !== "pending_payment" && (fresh ?? (order.status !== "cancelled" && Date.now() - Date.parse(order.created_at) < 86_400_000));
   const name = order.shipping_address?.first_name || order.billing_address?.first_name;
   const needs = order.needs_you;
   return (
@@ -56,7 +56,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
         <Logo />
         <div className="bsc-o-lead">
           <h1 ref={head} tabIndex={-1}>{thank && name ? say("ck.thanks", { name }) : order.headline}</h1>
-          <p>{thank ? say("ck.emailed", { n: order.number ?? "", email: order.email }) : say("order.h", { n: order.number ?? "" })}</p>
+          {order.number && <p>{thank ? say("ck.emailed", { n: order.number, email: order.email }) : say("order.h", { n: order.number })}</p>}
           {thank && order.headline && !needs && <p className="bsc-o-head">{order.headline}</p>}
           {needs && <Action key={needs.code} step={needs} order={order} use={use} />}
         </div>
@@ -110,22 +110,38 @@ function Row({ step, shownAbove }: { step: NextStep; shownAbove: boolean }) {
   );
 }
 
+/** The country by name, where it is not the shop's own. */
+function useAbroad(country: string | undefined): string {
+  const say = useWords();
+  const store = useStore();
+  const market = store?.markets.find((each) => each.is_default) ?? store?.markets[0];
+  const home = market?.locale.split("-")[1];
+  const own = home && market.countries.includes(home) ? home : market?.countries[0];
+  if (!country || country === own) return "";
+  return new Intl.DisplayNames(say.locale, { type: "region" }).of(country) ?? country;
+}
+
 function Going({ order }: { order: Order }) {
   const say = useWords();
+  const abroad = useAbroad(order.shipping_address?.country);
   const to = order.shipping_address;
   const place = order.shipping_option?.place;
   if (!to && !place) return null;
   return (
     <section>
       <h2>{place ? order.shipping_option!.name : say("ck.going")}</h2>
-      <p>{place ? place.name : [`${to!.first_name} ${to!.last_name}`, to!.company, to!.line1, to!.line2, to!.city, to!.postcode, to!.country].filter(Boolean).join(", ")}</p>
+      <p>{place ? place.name : [`${to!.first_name} ${to!.last_name}`, to!.company, to!.line1, to!.line2, [to!.city, to!.postcode].filter(Boolean).join(" "), abroad].filter(Boolean).join(", ")}</p>
     </section>
   );
 }
 
 function Bought({ order, use }: { order: Order; use: UseOrder }) {
   const say = useWords();
+  // A value of its own, or one for each eye.
+  const told = (row: { value: string | null; right: string | null; left: string | null }) =>
+    row.value ?? [row.right && `${say("rx.right")} ${row.right}`, row.left && `${say("rx.left")} ${row.left}`].filter(Boolean).join(", ");
   const [entered, setEntered] = useState<Record<string, [string, string][]>>({});
+  const [failed, setFailed] = useState<Record<string, string>>({});
   return (
     <section>
       <ul className="bsc-o-lines">
@@ -153,13 +169,17 @@ function Bought({ order, use }: { order: Order; use: UseOrder }) {
                   className="bsc-link"
                   onClick={() =>
                     void use.lineAnswers(line.id).then((result) => {
-                      if (result.ok) setEntered((was) => ({ ...was, [line.id]: result.answers.rows.map((row) => [row.label, row.value] as [string, string]) }));
+                      setFailed((was) => ({ ...was, [line.id]: result.ok ? "" : result.code === "internal" || result.code === "unavailable" ? say("broke.msg") : result.message || say("broke.msg") }));
+                      if (result.ok) setEntered((was) => ({ ...was, [line.id]: result.answers.rows.map((row) => [row.label, told(row)] as [string, string]) }));
                     })
                   }
                 >
                   {say("ck.entered")}
                 </button>
               )}
+              <p className="bsc-error" role="alert">
+                {failed[line.id]}
+              </p>
             </li>
           );
         })}
@@ -176,7 +196,8 @@ function Sums({ order, use }: { order: Order; use: UseOrder }) {
   const rows = [
     [say("subtotal"), totals.subtotal],
     ...order.discounts.filter((each) => each.applied && each.amount && each.amount.amount !== 0).map((each) => [each.code ?? each.title, each.amount] as const),
-    [say("delivery"), totals.shipping],
+    // A delivery price still to be given is stored as 0: it is not free, so nothing is said of it.
+    [say("delivery"), order.total_is_partial && totals.shipping?.amount === 0 ? null : totals.shipping],
   ] as const;
   return (
     <section>
@@ -185,12 +206,13 @@ function Sums({ order, use }: { order: Order; use: UseOrder }) {
           money ? (
             <div key={at}>
               <dt>{label}</dt>
-              <dd>{money.display}</dd>
+              <dd>{money === totals.shipping && money.amount === 0 ? say("free") : money.display}</dd>
             </div>
           ) : null,
         )}
       </dl>
-      {totals.total && <p className="bsc-o-total">{paid ? say("ck.paid", { x: totals.total.display }) : `${say("order.total")} ${totals.total.display}`}</p>}
+      {totals.total && !order.total_is_partial && <p className="bsc-o-total">{paid ? say("ck.paid", { x: totals.total.display }) : `${say("order.total")} ${totals.total.display}`}</p>}
+      {order.total_is_partial && <p className="bsc-hint">{say("total.partial")}</p>}
       {order.tax_included && totals.tax && totals.tax.amount > 0 && <p className="bsc-hint">{say("tax.incl", { x: totals.tax.display })}</p>}
       {order.documents.map((each) => (
         <button key={each.id} type="button" className="bsc-link bsc-o-doc" onClick={() => void use.openDocument(each.id).then((result) => setError(result.ok ? "" : result.message))}>

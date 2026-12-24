@@ -159,6 +159,8 @@ priv struct KeptNotes {
 priv struct ChosenDay {
     day: Option<str>,
     dispatch_by: Option<str>,
+    /// The shop's day now.
+    today: str,
 }
 
 /// Stores the day an order should leave, for staff to filter and sort by. A chosen day keeps the
@@ -370,7 +372,8 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
             out.lines = move lines
         }
     }
-    let chosen = sql"select to_char(delivery_day, 'YYYY-MM-DD') as day, to_char(dispatch_by, 'YYYY-MM-DD') as dispatch_by
+    let chosen = sql"select to_char(delivery_day, 'YYYY-MM-DD') as day, to_char(dispatch_by, 'YYYY-MM-DD') as dispatch_by,
+            to_char(now() at time zone $zone, 'YYYY-MM-DD') as today
         from orders where store_id = $store and id = ${out.id}".query_one<ChosenDay>()?
     out.delivery_day = chosen.day.clone()
     out.expected_dispatch = if chosen.day is .Some(_) { chosen.dispatch_by.clone() } else { expected_dispatch(store, out.id, zone, out.lines)? }
@@ -444,7 +447,7 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
         out.payment_methods = move methods
     }
     if !staff {
-        let next = next_of(out)
+        let next = next_of(out, .Some(chosen.today.clone()))
         out.next_steps = next.steps.clone()
         out.headline = next.headline.clone()
         out.needs_you = next.needs_you.clone()

@@ -52,8 +52,9 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
   // "Nothing has been taken" only where the last payment says so.
   const untouched = !last || !!last.error_code || last.status === "failed" || last.status === "cancelled";
   const { total } = order.totals;
-  const due = order.totals.due ?? total;
-  const amount = payment.amount?.display ?? due?.display ?? "";
+  // While a price is still to come the sum is not the amount to pay: none is said.
+  const due = order.total_is_partial ? null : (order.totals.due ?? total);
+  const amount = order.total_is_partial ? "" : (payment.amount?.display ?? due?.display ?? "");
   return (
     <Screen title={say("ck.unpaid")}>
       {!payment.busy && <p>{say(untouched ? "ck.unpaid.msg" : "ck.unpaid.open")}</p>}
@@ -69,19 +70,22 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
           </li>
         ))}
       </ul>
-      <dl className="bsc-sums bsc-state-sum">
-        {total && due && total.amount !== due.amount && (
+      {due && (
+        <dl className="bsc-sums bsc-state-sum">
+          {total && total.amount !== due.amount && (
+            <div>
+              <dt>{say("order.total")}</dt>
+              <dd>{total.display}</dd>
+            </div>
+          )}
           <div>
-            <dt>{say("order.total")}</dt>
-            <dd>{total.display}</dd>
+            <dt>{say("due")}</dt>
+            <dd>{due.display}</dd>
           </div>
-        )}
-        <div>
-          <dt>{say("due")}</dt>
-          <dd>{due?.display}</dd>
-        </div>
-      </dl>
-      {due && due.amount > 0 && payment.methods.length > 1 && (
+        </dl>
+      )}
+      {!due && <p className="bsc-hint">{say("total.partial")}</p>}
+      {(!due || due.amount > 0) && payment.methods.length > 1 && (
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
       <div className="bsc-card" ref={payment.fieldsRef} />
@@ -89,14 +93,14 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
       {payment.busy ? null : payment.declined || order.payment?.error_code ? (
         <Notice tone="bad" role="alert" title={say("declined.h")}>
           <p>{payment.message ?? order.payment?.message ?? say("pay.e.declined")}</p>
-          {(payment.message ?? order.payment?.message) && <p>{say("ck.nothing")}</p>}
+          {payment.declined && payment.message && <p>{say("ck.nothing")}</p>}
         </Notice>
       ) : (
         payment.message && <Notice tone="bad" role="alert" title={payment.message} />
       )}
       {!payment.ownButton && (
         <button type="button" className="bsc-button" aria-busy={payment.busy} aria-disabled={payment.busy} onClick={payment.pay}>
-          {payment.busy ? say("ck.sending") : due?.amount === 0 ? say("place.free") : say("pay.go", { x: amount })}
+          {payment.busy ? say("ck.sending") : due?.amount === 0 ? say("place.free") : amount ? say("pay.go", { x: amount }) : say("ck.pay")}
         </button>
       )}
       {mail && <a href={`mailto:${mail}`}>{say("help", { mail })}</a>}
