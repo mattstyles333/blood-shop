@@ -190,7 +190,8 @@ by writing storage itself:
 - `use(reply)`: `{id, token}`, or the `{cart: {id}, token}` of `carts.create` and `orders.reorder`.
 - `signed_in(reply)`: the whole reply of `POST /v1/auth/sessions`, or the token. Takes over
   `reply.cart`, reads the basket and every `<shop-configurator>` again; resolves when the basket is read.
-- `signed_out()`: forgets the token and the customer's basket.
+- `signed_out()`: forgets the token, the basket and everything else kept of the person, before it
+  returns. A session that ended by itself, and a sign-out in another tab, do the same.
 - `customer()`: the kept token or null.
 - `refresh()`: after `POST /v1/me/company/select` or an approval by staff.
 

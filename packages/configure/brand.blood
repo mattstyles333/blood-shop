@@ -14,7 +14,12 @@ pub fn brand_css(brand: std.json.Value) -> str {
         if !family.is_empty() { vars.push((name.clone(), family.clone())) }
     }
     if web.whole(brand, "weight_head") > 0i64 { vars.push(("weight-head", "${web.whole(brand, "weight_head")}")) }
-    if vars.is_empty() { return "" }
+    for name in ["bad_text", "ok_text", "warn_text"] {
+        let value = web.part(brand, name)
+        if !value.is_empty() { vars.push((swapped(name, "_", "-"), value.clone())) }
+    }
+    let dark_rules = dark_scheme(get(brand, "dark"))
+    if vars.is_empty() { return dark_rules }
     // A dark shop: its fields, errors and ticks are read on the paper, not on white.
     let dark = is_dark(web.part(brand, "paper"))
     if dark {
@@ -22,10 +27,28 @@ pub fn brand_css(brand: std.json.Value) -> str {
         vars.push(("bad", "#ffb4ab"))
         vars.push(("ok", "#8fdda9"))
     }
-    let drawn: str = cart.html.css_variables(vars).render()
-    let rule: str = drawn["<style>:root{".len()..drawn.len() - "}</style>".len()].clone()
+    let rule: str = declared(vars)
     let extra: str = if dark { ".c{color-scheme:dark;background:var(--paper);padding:0 12px 12px}" } else { "" }
-    ":host{$rule}$extra"
+    ":host{$rule}$extra$dark_rules"
+}
+
+priv fn declared(vars: Vec<(str, str)>) -> str {
+    let drawn: str = cart.html.css_variables(vars).render()
+    drawn["<style>:root{".len()..drawn.len() - "}</style>".len()].clone()
+}
+
+/// The dark colours of a brand: the visitor's setting, unless the storefront says
+/// `<shop-configurator theme="light|dark">`.
+priv fn dark_scheme(dark: std.json.Value) -> str {
+    if dark.is_null() { return "" }
+    let vars: Vec<(str, str)> = [("field", "var(--paper)")]
+    for name in ["accent", "on_accent", "ink", "muted", "paper", "wash", "line", "edge", "bad_text", "ok_text", "warn_text"] {
+        let value = web.part(dark, name)
+        if !value.is_empty() { vars.push((swapped(name, "_", "-"), value.clone())) }
+    }
+    let said = "color-scheme:dark;${declared(vars)}"
+    let inner = "color-scheme:dark;background:var(--paper);padding:0 12px 12px"
+    "@media(prefers-color-scheme:dark){:host(:not([theme=light])){$said}:host(:not([theme=light])) .c{$inner}}:host([theme=dark]){$said}:host([theme=dark]) .c{$inner}"
 }
 
 /// `#rgb` or `#rrggbb` whose light is nearer black than white.

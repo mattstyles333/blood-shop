@@ -789,5 +789,8 @@ A shop's logo and web fonts are files it uploads (`POST /v1/admin/assets`: JPEG,
 up to 300 KB); put the reply's `url` in `brand.logo.url`, `brand.font.url` or `brand.font_head.url`.
 They are served from `PUBLIC_URL`, on hosted pages and in mails.
 
+`brand.dark` takes the same colour names, all optional, for visitors who ask for dark pages; mails
+stay light. A colour too weak to read is shaded, and the reply's `warnings` say which.
+
 A storefront's `urls` list only the shop's own pages, since sign-in links may lead to each of them.
 Never add a CDN or another host there to load a file: upload it.

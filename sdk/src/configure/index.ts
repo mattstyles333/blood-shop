@@ -8,6 +8,7 @@
  * still waits for. `layout="form"` is the compact form of someone who enters many jobs.
  * `href` is where a press leads in a browser that cannot run WebAssembly.
  */
+import { forget, saved } from "../cart/net.ts";
 import { each } from "../cart/host.js";
 
 /** Said when the app itself could not be had; all else is in its own word table. */
@@ -37,6 +38,16 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
   // Every element runs the same file: asked for once.
   let file: Promise<[string, string]> | undefined;
 
+  // A session that ended by itself. Where the page has `cart.js`, it sees to it.
+  const kept = saved(options.key);
+  let who = kept.get("customer");
+  addEventListener("storage", (event) => {
+    if (event.key === `bs.${options.key.slice(-12)}.customer` && event.newValue === null && !(window as any).shop?.cart) forget(options.key);
+  });
+  document.addEventListener("shop:signin", () => {
+    if (who && !kept.get("customer") && !(window as any).shop?.cart) forget(options.key);
+    who = kept.get("customer");
+  });
   // The basket is shown after an add, except to someone entering job after job.
   document.addEventListener("shop:open-cart", () => void (window as any).shop?.cart?.open());
 
