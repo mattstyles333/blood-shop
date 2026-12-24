@@ -15,8 +15,8 @@ pub fn revolut_locale(locale: str) -> str {
         short = "$part"
         break
     }
-    let known: Vec<str> = ["en", "nl", "fr", "de", "cs", "it", "lt", "pl", "pt", "es", "hu", "sk", "ja", "sv", "bg", "ro", "ru", "el", "hr"]
-    if known.any({ k => k == short }) { short } else { "auto" }
+    // One string: a list of these costs the engine more.
+    if " en nl fr de cs it lt pl pt es hu sk ja sv bg ro ru el hr ".contains(" $short ") { short } else { "auto" }
 }
 
 /// Who draws the card fields: the first card method that is not a page of the provider's own.
@@ -34,8 +34,11 @@ pub struct Payer {
 }
 
 /// `load`: the provider's script.
-pub fn inline_load(setup: cart.types.PaymentSetup, locale: str) -> str {
-    "{\"do\":\"load\",\"box\":\"card\",\"script\":${quoted(setup.script ?? "")},\"public_key\":${quoted(setup.public_key ?? "")},\"options\":{\"locale\":${quoted(stripe_locale(locale))}}}"
+pub fn inline_load(setup: cart.types.PaymentSetup, locale: str) -> str { load_message(setup, locale, "card") }
+
+/// `load` for any box.
+pub fn load_message(setup: cart.types.PaymentSetup, locale: str, box: str) -> str {
+    "{\"do\":\"load\",\"box\":${quoted(box)},\"script\":${quoted(setup.script ?? "")},\"public_key\":${quoted(setup.public_key ?? "")},\"options\":{\"locale\":${quoted(stripe_locale(locale))}}}"
 }
 
 /// Revolut hides its billing form only for a whole address.
@@ -79,7 +82,8 @@ pub fn inline_ending(provider: str, told: std.json.Value) -> Ending {
     if told.get_view("closed") is .Some(_) { return .Closed }
     let status: str = match told.get_view("status") { .Some(v) => v.as_str() ?? "", .None => "" }
     match status {
-        "approved" => .Approved,
+        // The test sheet's "another amount": the order says what was taken.
+        "approved" | "other_amount" => .Approved,
         "declined" => .Declined,
         "closed" => .Closed,
         _ => .Waiting,

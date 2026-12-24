@@ -257,7 +257,14 @@ fn charge_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> kit.Reply ne
     call(d, "orders.pay", [("id", d.v.order_id.clone())], object(body), .None)
 }
 
-fn pay_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+/// The buyer says no to a confirmed order. Whatever was paid already goes back.
+priv fn cancel_order(d: Desk) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
+    let reply = call(d, "orders.cancel", [("id", d.v.order_id.clone())], object([("refund", text("full"))]), .None)
+    if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
+    order(d, refusal(reply), reply.status)?
+}
+
+priv fn pay_order(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
     let reply = charge_order(d, form, public_url)
     if read<cart.types.OrderReply>(reply) is .Some(done) { return placed(d, done)? }
     order(d, refusal(reply), reply.status)?
@@ -480,7 +487,7 @@ fn reopen(d: Desk, step: str) -> Reply needs { sql.Db, kit.Operations } fails { 
     here(d, step)
 }
 
-/// What `pay.js` posts: the members of its JSON `body` after `members`, which it cannot know.
+/// The members of the JSON object `body` after `members`.
 priv fn joined(members: Vec<(str, str)>, body: str) -> str {
     let head: str = object(members)
     let bytes: [u8] = body
@@ -491,28 +498,7 @@ priv fn joined(members: Vec<(str, str)>, body: str) -> str {
     "$kept,$rest"
 }
 
-priv fn json_of(reply: kit.Reply) -> Reply {
-    Reply { status: reply.status, html: (std.bytes.to_str(reply.body) ?? "{}").clone() }
-}
 
-/// A wallet's sheet asks what delivery and total are.
-priv fn express_quote(d: Desk, form: Vec<(str, str)>) -> Reply needs { kit.Operations } {
-    let body: str = value(form, "body")
-    let members: Vec<(str, str)> = [("cart", text(d.v.cart_id))]
-    if !body.contains("\"country\"") {
-        if cart_now(d) is .Some(c) { members.push(("country", text(address_view(d, c, [], cart.view.Refusal {}).country))) }
-    }
-    json_of(call(d, "carts.express_quote", [], joined(members, body), .None))
-}
-
-/// The shopper authorised in the sheet: `carts.checkout` with `express`.
-priv fn express_pay(d: Desk, form: Vec<(str, str)>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
-    let version: i64 = match cart_now(d) { .Some(c) => c.version, .None => 0i64 }
-    let sent_body: str = joined([("version", "$version"), ("return_url", return_to(d, public_url))], value(form, "body"))
-    let reply = call(d, "carts.checkout", on_cart(d), sent_body, .Some(once(d.secret, d.v, sent_body)?))
-    if read<cart.types.OrderReply>(reply) is .Some(done) { keep_order(d.v, done.order.id)? }
-    json_of(reply)
-}
 
 /// Runs a posted form of `page`.
 pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public_url: str) -> Reply needs { sql.Db, kit.Operations } fails { sql.Error } {
@@ -527,11 +513,12 @@ pub fn act(d: Desk, page: str, form: Vec<(str, str)>, files: Vec<Upload>, public
         "carts.reopen" => reopen(d, step)?,
         "carts.checkout" => if sent(form, "inline") { inline_cart(d, form, public_url)? } else { pay_cart(d, form, public_url)? },
         "payment.ended" => inline_ended(d, form)?,
-        "carts.express_quote" => express_quote(d, form),
-        "express.checkout" => express_pay(d, form, public_url)?,
+        "express.start" => express_start(d, form),
+        "express.told" => express_told(d, form, public_url)?,
         "auth.request_code" => send_code(d, value(form, "email").trim().clone())?,
         "auth.sign_in" => sign_in(d, form)?,
         "orders.pay" => if sent(form, "inline") { inline_order(d, form, public_url)? } else { pay_order(d, form, public_url)? },
+        "orders.cancel" => cancel_order(d)?,
         "orders.answer" => answer(d, form, files)?,
         "carts.request_quote" => ask_quote(d, form)?,
         "orders.request_return" => request_return(d, form)?,

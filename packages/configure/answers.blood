@@ -33,6 +33,37 @@ pub fn asked_elsewhere(s: State, by: std.json.Value) -> Option<bool> {
     .Some(false)
 }
 
+/// The option of `choice` that alone brings `step`: empty where its `when` says anything else.
+pub fn brought_by(step: std.json.Value, choice: str) -> str {
+    let is = texts(get(step, "when"), "is")
+    if is.len() == 2u64 && is[0u64] == choice { is[1u64].clone() } else { "" }
+}
+
+/// The form a two-way choice only leads to, where the other option attaches the file it reads:
+/// both ask how the same thing is given, and are drawn as one question. `null` otherwise.
+pub fn one_question(s: State, choice: std.json.Value) -> std.json.Value {
+    let id = web.part(choice, "id")
+    let options = items(choice, "options")
+    if web.part(choice, "kind") != "choice" || !web.yes(choice, "required") || options.len() != 2u64 || s.ui.fixed.contains(id) || !s.attr("order").is_empty() { return parsed("null") }
+    for option in options { if ruled(s, id, option) { return parsed("null") } }
+    for form in steps(s) {
+        let from = web.part(form, "read_from")
+        if from.is_empty() { continue }
+        let typed = brought_by(form, id)
+        let file = brought_by(step_of(s, from), id)
+        if !typed.is_empty() && !file.is_empty() && typed != file { return form.clone() }
+    }
+    parsed("null")
+}
+
+/// Whether `step` is the form or the file of such a question, which then asks no way of its own.
+pub fn in_one_question(s: State, step: std.json.Value) -> bool {
+    let is = texts(get(step, "when"), "is")
+    if is.len() != 2u64 { return false }
+    let form = one_question(s, step_of(s, is[0u64]))
+    !form.is_null() && (web.part(form, "id") == web.part(step, "id") || web.part(form, "read_from") == web.part(step, "id"))
+}
+
 /// Whether a form is answered after ordering, by a step that asks it or by its own choice.
 pub fn form_how(s: State, step: std.json.Value) -> str {
     match asked_elsewhere(s, get(step, "later_asked_by")) {

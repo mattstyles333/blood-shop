@@ -238,6 +238,7 @@ priv fn saved_picks(lang: cart.words.Lang, saved: Vec<cart.types.SavedAddress>, 
 pub fn address_page(lang: cart.words.Lang, site: Site, v: AddressView) -> str {
     let form_of: cart.types.Country = cart.address.country(lang, v.country)
     let names: Vec<(str, str)> = []
+    if v.country.is_empty() { names.push(("", cart.words.word(lang, .CountryPick))) }
     for code in cart.address.sorted(lang, v.countries.clone()) { names.push((code.clone(), cart.address.name(lang, code))) }
     let phone: str = v.cart.phone.clone() ?? held(v.address, "phone")
     let inside: Vec<cart.html.Html> = [
@@ -291,8 +292,9 @@ pub fn arrival(lang: cart.words.Lang, arrives: Option<cart.types.Arrives>, min_d
     .Some(cart.words.filled(lang, .Days, [("a", "$least"), ("b", "$most")]))
 }
 
-priv fn option_choice(lang: cart.words.Lang, o: cart.types.ShippingOption, why: Unpriced, today: Option<str>) -> Choice {
-    let sub: Option<str> = match arrival(lang, o.arrives, o.min_days, o.max_days, today) {
+/// `estimated`: the basket's own sentence says when it comes, so days in transit alone are not said.
+priv fn option_choice(lang: cart.words.Lang, o: cart.types.ShippingOption, why: Unpriced, today: Option<str>, estimated: bool) -> Choice {
+    let sub: Option<str> = match if estimated && o.arrives is .None { Option<str>.None } else { arrival(lang, o.arrives, o.min_days, o.max_days, today) } {
         .Some(s) => .Some(s),
         .None => o.description.clone(),
     }
@@ -319,9 +321,10 @@ pub fn delivery_page(lang: cart.words.Lang, site: Site, v: DeliveryView) -> str 
         return checkout_page(lang, site, c, cart.words.word(lang, .DeliveryH), 3u64, body, true)
     }
     if c.duties_unpaid { body.push(notice(.Neutral, .None, [para(cart.words.word(lang, .Duties))])) }
+    if c.delivery_estimate is .Some(e) && e.arrives is .None { body.push(para(e.text.clone())) }
     let list: Vec<Choice> = []
     for o in c.shipping_options {
-        if o.kind is .Ship { list.push(option_choice(lang, o.clone(), why, v.today.clone())) }
+        if o.kind is .Ship { list.push(option_choice(lang, o.clone(), why, v.today.clone(), c.delivery_estimate.is_some())) }
     }
     let inside: Vec<cart.html.Html> = [choices("shipping_option", cart.words.word(lang, .DeliveryH), v.refusal.of("shipping_option"), list)]
     for f in day_fields(lang, c, false, v.today.clone(), v.refusal.clone()) { inside.push(f.clone()) }

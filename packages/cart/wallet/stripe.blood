@@ -36,8 +36,8 @@ pub fn stripe_locale(locale: str) -> str {
         short = "$part"
         break
     }
-    let known: Vec<str> = ["ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "he", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "mt", "nb", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "th", "tr", "vi", "zh"]
-    if known.any({ k => k == short }) { short } else { "auto" }
+    // One string: a list of these costs the engine more.
+    if " ar bg cs da de el en es et fi fr he hr hu id it ja ko lt lv ms mt nb nl pl pt ro ru sk sl sv th tr vi zh ".contains(" $short ") { short } else { "auto" }
 }
 
 /// `load`: once, before anything is shown, so that a later press is answered at once.
@@ -125,12 +125,27 @@ priv fn inner(v: std.json.Value, key: str, name: str) -> str {
     match v.get_view(key) { .Some(x) => member(x, name), .None => "" }
 }
 
+/// The street: `lines` where the wallet gives a list, else Stripe's two.
+priv fn street(holder: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if holder.get_view("lines") is .Some(all) {
+        let i: u64 = 0u64
+        loop {
+            let .Some(line) = all.at_view(i) else { break }
+            out.push((line.as_str() ?? "").clone())
+            i += 1u64
+        }
+        return out
+    }
+    [inner(holder, "address", "line1"), inner(holder, "address", "line2")]
+}
+
 /// The address in a `quote` (`{address, name}`, only part of it) or in an `authorise`
 /// (`shipping` or `billing`), from Stripe's names for the fields.
 pub fn stripe_given(holder: std.json.Value) -> Given {
     Given {
         name: member(holder, "name"),
-        lines: [inner(holder, "address", "line1"), inner(holder, "address", "line2")],
+        lines: street(holder),
         city: inner(holder, "address", "city"),
         r#region: inner(holder, "address", "state"),
         postcode: inner(holder, "address", "postal_code"),
@@ -163,6 +178,9 @@ pub fn stripe_ending(told: std.json.Value) -> Ending {
         _ => {
             if kind == "validation_error" { return .Invalid }
             if kind == "card_error" { return .Declined }
+            // An error with no payment behind it: nothing was confirmed here. The server still
+            // asks Stripe before it gives the basket back, and its answer is believed.
+            if !kind.is_empty() && member(told, "status").is_empty() { return .Closed }
             // Nothing sure was heard.
             .Waiting
         },

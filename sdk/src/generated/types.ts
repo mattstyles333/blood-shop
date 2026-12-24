@@ -380,6 +380,11 @@ export interface NoteSettingInput {
 /** What the storefront reads first: its own name, look and offer. */
 export interface Store {
   /**
+   * The store's handle, as in its feed and sitemap addresses.
+   * @example "example"
+   */
+  handle: string;
+  /**
    * The storefront's name.
    * @example "Example Shop"
    */
@@ -1459,7 +1464,7 @@ export interface ShownAttribute {
   unit: string | null;
   /**
    * For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
-   * value. Show `label`, filter by `value`.
+   * value: a string, a number, or `true`/`false` for a yes/no attribute. Show `label`, filter by `value`.
    * @example {"value":"round","label":"Round"}
    */
   value: JsonValue;
@@ -1569,7 +1574,7 @@ export interface ShownVariant {
   /**
    * When one would arrive by the market's cheapest delivery, as the cart says it. On
    * `products.get` only; absent where nothing can be promised or the product must be
-   * configured first.
+   * configured first: then `products.configure` says it, as `delivery_estimate`.
    */
   delivery: Delivery | null;
 }
@@ -2619,7 +2624,10 @@ export interface Company {
    * @example 30
    */
   terms_days: number | null;
-  /** The most this member may order on account in one order; null without a limit. */
+  /**
+   * The most this member may order on account in one order, compared with the order's total
+   * including tax; null without a limit.
+   */
   order_limit: Money | null;
   /** The credit limit less what the company owes on account, never below 0; null without a limit. */
   credit_available: Money | null;
@@ -2708,7 +2716,10 @@ export interface MyCompany {
   invites: CompanyInvite[];
   /** Invites that wait for the person. */
   my_invites: CompanyInvitation[];
-  /** The company's addresses when it is the one acted for, the default ones first; else empty. */
+  /**
+   * The company's addresses when it is the one acted for, the default ones first; else empty.
+   * `me.addresses` lists these too, with the same IDs: show one of the two.
+   */
   addresses: SavedAddress[];
 }
 
@@ -2754,7 +2765,8 @@ export interface InviteRequest {
   email: string;
   role: CompanyRole;
   /**
-   * The most they may order on account in one order, minor units of the company's currency;
+   * The most they may order on account in one order, compared with the total including tax; minor
+   * units of the company's currency;
    * left out, no limit.
    * @example 50000
    */
@@ -2765,7 +2777,8 @@ export interface InviteRequest {
 export interface MemberChange {
   role: CompanyRole;
   /**
-   * The most they may order on account in one order, minor units of the company's currency;
+   * The most they may order on account in one order, compared with the total including tax; minor
+   * units of the company's currency;
    * left out or null, no limit.
    * @example 50000
    */
@@ -4606,6 +4619,23 @@ export interface TaxWords {
   total: string;
 }
 
+/**
+ * When something made or worked on to order is ready, in one sentence in the shopper's language
+ * that every page and mail shows as it is.
+ */
+export interface DeliveryEstimate {
+  /** The longest lead time of what was chosen, in the shop's working days. */
+  lead_days: LeadRange;
+  /**
+   * What the shop waits for before the days count: `item`, `prescription` or `details`; null
+   * when they count from the order.
+   */
+  after: string | null;
+  /** The arrival dates, when they can be promised. */
+  arrives: Arrives | null;
+  text: string;
+}
+
 /** Why something has no price yet. */
 export interface PriceReason {
   /** A sentence for the shopper, in the reply's language. */
@@ -4647,12 +4677,23 @@ export interface Configuration {
   /** Days. */
   lead_days: LeadRange | null;
   /**
+   * With `products.configure`: when it is ready, with arrival dates if the cheapest delivery
+   * allows them.
+   */
+  delivery_estimate: DeliveryEstimate | null;
+  /**
    * With `products.configure`: the sent answers without those of steps and fields that are not
    * shown. Send these to the cart.
    */
   answers: JsonValue;
   /** Only while `status` is `on_request`: why there is no price. */
   price: PriceReason | null;
+}
+
+/** Products that take a prescription. */
+export interface Alternatives {
+  /** As `products.list` shows them; `handle` links to each. */
+  data: ProductCard[];
 }
 
 /** A configurator in a list. */
@@ -6213,6 +6254,8 @@ export interface Line {
   check: string[];
   /** The lead time the line was sold with. Set on an order only. */
   lead_days: LeadRange | null;
+  /** A service: its `availability` says nothing about a shelf, so show no stock word. */
+  service: boolean;
   /** What stock, the product or a custom line allows; `+` stops there. Set on a cart only. */
   max_quantity: number | null;
   /** A custom line's page. */
@@ -6463,8 +6506,9 @@ export interface CartApproval {
   note: string | null;
   /** What the admin said when declining. */
   message: string | null;
-  /** Who asked: their name, else their email address. */
-  requested_by: string;
+  /** Who asked: their name, null when they gave none. */
+  requested_by: string | null;
+  requested_by_email: string;
   /** The cart changed since it was asked. */
   changed: boolean;
 }
@@ -6551,6 +6595,8 @@ export interface Cart {
   /** The chosen one has `selected`. */
   shipping_options: ShippingOption[];
   delivery_from: DeliveryFrom | null;
+  /** When what is made or worked on to order is ready; null for what leaves at once. */
+  delivery_estimate: DeliveryEstimate | null;
   open_order: OpenOrder | null;
   /** In the order to show. */
   payment_methods: PaymentMethod[];
@@ -6729,10 +6775,12 @@ export interface ApprovalSummary {
    */
   status: string;
   /**
-   * Who asked.
+   * Who asked: their name, null when they gave none.
    * @example "Sam Buyer"
    */
-  requested_by: string;
+  requested_by: string | null;
+  /** @example "buyer@example.com" */
+  requested_by_email: string;
   note: string | null;
   /** What the admin said when declining. */
   message: string | null;
@@ -6740,8 +6788,8 @@ export interface ApprovalSummary {
   changed: boolean;
   /** Units in the cart when asked. */
   items: number;
-  /** The cart's total when asked, in minor units. */
-  total: number;
+  /** The cart's total when asked, tax included. */
+  total: Money;
   /** @example "GBP" */
   currency: string;
   order_id: string | null;
@@ -7005,14 +7053,22 @@ export interface Order {
   email: string;
   phone: string | null;
   company: CompanyRef | null;
-  /** On an order that was approved, who asked and who placed it: names, else email addresses. */
+  /** On an order that was approved, who asked for it: their name, null when they gave none. */
   requested_by: string | null;
+  requested_by_email: string | null;
+  /** On a company's order, who placed it: their name, null when they gave none. */
   placed_by: string | null;
+  placed_by_email: string | null;
   po_number: string | null;
   note: string | null;
   shipping_address: Address | null;
   billing_address: Address | null;
   shipping_option: ChosenShipping | null;
+  /**
+   * When what is made or worked on to order is ready; null once it is sent, and for what leaves
+   * at once.
+   */
+  delivery_estimate: DeliveryEstimate | null;
   lines: Line[];
   totals: Totals;
   tax_included: boolean;
@@ -7260,8 +7316,8 @@ export interface QuoteSummary {
   company_name: string | null;
   /** @example "GBP" */
   currency: string;
-  /** Goods as offered, in minor units; null until offered. */
-  offered_total: number | null;
+  /** Goods as offered; null until offered. */
+  offered_total: Money | null;
   /**
    * UTC.
    * @example "2026-01-31T09:00:00"

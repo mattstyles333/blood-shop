@@ -42,11 +42,12 @@ priv fn sheet_supplies(code: str) -> bool {
         || code == "shipping_option_missing"
 }
 
-priv fn partial_address(input: ExpressQuoteInput) -> cart.types.Address needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+priv fn partial_address(input: ExpressQuoteInput, cart_market: Option<str>) -> cart.types.Address needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let country: str = input.country.upper()
-    // A button on a product page asks before a country is known.
+    // A button asks before a country is known: the first of the market's, a cart's own market
+    // when the request names none.
     if country.is_empty() {
-        let market = kit.need_market(input.market.clone(), .None)?
+        let market = kit.need_market(input.market.clone(), cart_market.clone())?
         if market.countries.len() > 0u64 { country = market.countries[0].clone() }
     }
     if country.len() != 2u64 { fail kit.invalid([kit.field_error("country", "invalid", "Use a two-letter country code.")]) }
@@ -134,7 +135,6 @@ priv fn loose_head(input: ExpressQuoteInput) -> HeadRow needs { sql.Db, sql.pg.P
 
 pub fn express_quote(input: ExpressQuoteInput) -> cart.types.ExpressQuote needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_store()?
-    let address = partial_address(input)?
     let id: str = (input.cart ?? "").clone()
     if (input.cart is .Some(_)) == (input.lines.len() > 0u64) {
         fail kit.invalid([kit.field_error("cart", "required", "Send `cart` or `lines`, one of them.")])
@@ -146,6 +146,7 @@ pub fn express_quote(input: ExpressQuoteInput) -> cart.types.ExpressQuote needs 
     } else {
         loose_head(input)?
     }
+    let address = partial_address(input, if input.cart is .Some(_) { .Some(head.market_id.clone()) } else { .None })?
     let lines: Vec<LineRow> = []
     let held: Vec<CodeRow> = []
     if input.cart is .Some(_) {

@@ -1,0 +1,81 @@
+/// Which products take a prescription typed on another one.
+namespace engine.configure.tests
+
+/// Distance lenses to `low` or none at all, the plain pair listed first.
+fn lenses(low: str) -> str {
+    r#"{"steps":[{"id":"use","label":"U","kind":"choice","required":true,"options":[{"id":"plano","label":"P"},{"id":"distance","label":"D"}]},{"id":"rx","label":"R","kind":"form","preset":"optical_rx","add":false,"prism":false,"pd":"optional","required":true,"may_defer":true,"when":{"is":["use","distance"]},"sph_cyl":{"min":@,"max":6}}]}"#.replace("@", low)
+}
+
+/// Field IDs of the shop's own, one eye each.
+const OWN: str = r#"{"steps":[{"id":"mine","label":"M","kind":"form","required":true,"fields":[{"id":"right_sphere","label":"R","kind":"number","side":"right","min":-10,"max":10,"required":true},{"id":"left_sphere","label":"L","kind":"number","side":"left","min":-10,"max":10,"required":true}]}]}"#
+const OTHER_IDS: str = r#"{"steps":[{"id":"mine","label":"M","kind":"form","fields":[{"id":"od","label":"R","kind":"number","side":"right"},{"id":"os","label":"L","kind":"number","side":"left"}]}]}"#
+
+/// The thin lens alone is made past −4.
+const BY_THICKNESS: str = r#"{"steps":[{"id":"rx","label":"R","kind":"form","required":true,"fields":[{"id":"right_sphere","label":"R","kind":"number","required":true,"side":"right"}]},{"id":"index","label":"I","kind":"choice","required":true,"options":[{"id":"std","label":"S","when":{"gte":["rx.right_sphere",-4]}},{"id":"thin","label":"T","price":{"GBP":4000},"when":{"gte":["rx.right_sphere",-8]}}]}]}"#
+
+fn carried(source: str, answers: str) -> Vec<engine.configure.Measure> needs { std.test.Asserts } {
+    let doc = doc_of(source)
+    engine.configure.prescription(doc, engine.configure.normalize_answers(doc, json_of(answers)))
+}
+
+fn bought_with(product: str, wanted: Vec<engine.configure.Measure>) -> bool needs { std.test.Asserts } {
+    engine.configure.takes(doc_of(product), engine.ConfiguratorLimits.new(), facts("GBP", 100, 1), engine.PriceMap.new(), wanted)
+}
+
+const MINUS_SEVEN: str = r#"{"use":"distance","rx":{"right_sphere":-7,"left_sphere":-7}}"#
+
+test "a power past one product's limit is taken by the product made to it, never by the plain pair" {
+    let wanted = carried(lenses("-6"), MINUS_SEVEN)
+    assert wanted.len() == 2
+    assert !bought_with(lenses("-6"), wanted.clone())
+    assert bought_with(lenses("-8"), wanted.clone())
+}
+
+test "every choice of lenses is tried" {
+    assert bought_with(BY_THICKNESS, carried(BY_THICKNESS, "{\"rx\":{\"right_sphere\":-7}}"))
+    assert !bought_with(BY_THICKNESS, carried(BY_THICKNESS, "{\"rx\":{\"right_sphere\":-9}}"))
+}
+
+test "a value with no field to go in rules a product out, a zero or a PD does not" {
+    let distance = lenses("-8")
+    let with_add = "{\"use\":\"distance\",\"rx\":{\"right_sphere\":-1,\"left_sphere\":-1,\"right_add\":2}}"
+    let zeros = "{\"use\":\"distance\",\"rx\":{\"right_sphere\":-1,\"right_cylinder\":0,\"left_sphere\":-1,\"right_add\":0}}"
+    let varifocal = r#"{"steps":[{"id":"rx","label":"R","kind":"form","preset":"optical_rx","prism":false,"pd":"none","required":true}]}"#
+    assert !bought_with(distance, carried(varifocal, with_add.replace("\"use\":\"distance\",", "")))
+    assert bought_with(distance, carried(distance, zeros))
+    assert bought_with(OWN, carried(distance, "{\"use\":\"distance\",\"rx\":{\"right_sphere\":-1,\"left_sphere\":-1,\"pd\":63}}"))
+}
+
+test "fields are matched by eye and ID, whatever the form is called, and by nothing else" {
+    let wanted = carried(lenses("-8"), MINUS_SEVEN)
+    assert bought_with(OWN, wanted.clone())
+    assert !bought_with(OTHER_IDS, wanted)
+}
+
+test "a value the shopper did not give is not made up" {
+    let one_eye = carried(OWN, "{\"mine\":{\"right_sphere\":-1}}")
+    assert !bought_with(OWN, one_eye)
+}
+
+test "no power typed, nothing to carry" {
+    assert carried(lenses("-8"), "{\"use\":\"plano\"}").is_empty()
+    assert carried(lenses("-8"), "{\"use\":\"distance\",\"rx\":{\"pd\":63}}").is_empty()
+}
+
+/// Twelve designs for one distance, nine colours nothing looks at, and reading lenses whose ADD form
+/// comes after them.
+fn many_choices() -> str {
+    let named: Vec<str> = []
+    for id in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"] { named.push(option(id)) }
+    let designs: str = std.text.join(named, ",")
+    r#"{"steps":[{"id":"use","label":"U","kind":"choice","required":true,"options":[{"id":"distance","label":"D"},{"id":"reading","label":"V","price":{"GBP":900}}]},{"id":"design","label":"S","kind":"choice","required":true,"options":[@]},{"id":"colour","label":"C","kind":"choice","required":true,"options":[@]},{"id":"coat","label":"K","kind":"multi_choice","options":[@]},{"id":"rx","label":"R","kind":"form","required":true,"fields":[{"id":"right_sphere","label":"R","kind":"number","side":"right","required":true},{"id":"right_add","label":"A","kind":"number","side":"right"}],"when":{"is":["use","reading"]}},{"id":"far","label":"F","kind":"form","required":true,"fields":[{"id":"right_sphere","label":"R","kind":"number","side":"right","required":true,"max":1}],"when":{"is":["use","distance"]}}]}"#.replace("@", designs)
+}
+
+fn option(id: str) -> str { "{\"id\":\"$id\",\"label\":\"$id\"}" }
+
+test "choices nothing looks at do not use up the search before the lenses that take it" {
+    let wanted = carried(OWN, "{\"mine\":{\"right_sphere\":2}}")
+    assert bought_with(many_choices(), wanted)
+    let looked = engine.configure.looked(doc_of(many_choices()))
+    assert looked.steps.contains("use") && !looked.steps.contains("colour")
+}
