@@ -53,7 +53,7 @@ pub fn update(move state: State, m: web.Message) -> Step {
 }
 
 priv fn attrs(mut s: State, given: std.json.Value) {
-    let held: Map<str, str> = Map.new()
+    let held: Table<str> = Table {}
     for name in ["product", "variant", "line", "order", "need", "layout", "quantity", "token", "signin"] {
         let value = web.part(given, name)
         if !value.is_empty() { held.insert(name.clone(), value) }
@@ -178,11 +178,11 @@ priv fn load(mut out: Step, m: web.Message, same: bool) {
 /// What the shopper entered, taken into a fresh state.
 priv fn carry(mut to: State, from: State) {
     let u = from.ui
-    u.values.for_each { k, v => to.ui.values.insert(k.clone(), v.clone()) }
-    u.picks.for_each { k, v => to.ui.picks.insert(k.clone(), v.clone()) }
-    u.how.for_each { k, v => to.ui.how.insert(k.clone(), v.clone()) }
-    u.files.for_each { k, v => to.ui.files.insert(k.clone(), v.clone()) }
-    u.file_names.for_each { k, v => to.ui.file_names.insert(k.clone(), v.clone()) }
+    for (k, v) in u.values.entries() { to.ui.values.insert(k, v) }
+    for (k, v) in u.picks.entries() { to.ui.picks.insert(k, v) }
+    for (k, v) in u.how.entries() { to.ui.how.insert(k, v) }
+    for (k, v) in u.files.entries() { to.ui.files.insert(k, v) }
+    for (k, v) in u.file_names.entries() { to.ui.file_names.insert(k, v) }
     to.ui.two_pd = u.two_pd.clone()
     to.ui.same = u.same.clone()
     to.ui.later = u.later.clone()
@@ -379,7 +379,7 @@ priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
     out.state.ui.values.insert("pick#$step", m.seed.clone())
     touched(mut out.state, step, step)
     // The browser says `C:\fakepath\name`.
-    let parts = std.text.split(path, "\\")
+    let parts = web.split(path, "\\")
     let name = parts[parts.len() - 1u64].clone()
     if name.is_empty() {
         let _ = out.state.ui.file_names.remove(step)
@@ -419,7 +419,7 @@ priv fn no_file(mut s: State, step: str, why: str) {
 /// The files picked that no basket has yet.
 priv fn waiting(s: State) -> Vec<str> {
     let out: Vec<str> = []
-    s.ui.file_names.for_each { step, _ => if !s.ui.files.contains(step) { out.push(step.clone()) } }
+    for (step, _) in s.ui.file_names.entries() { if !s.ui.files.contains(step) { out.push(step.clone()) } }
     out
 }
 
@@ -462,7 +462,7 @@ priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: st
         return
     }
     let rest: str = kind[7u64..kind.len()].clone()
-    let parts = std.text.split(rest, "|")
+    let parts = web.split(rest, "|")
     let step = parts[0u64].clone()
     // Of a file picked since, only the newest counts.
     let pick: str = if rest.len() > step.len() { rest[step.len() + 1u64..rest.len()].clone() } else { "" }
@@ -484,7 +484,7 @@ priv fn left(mut out: Step, path: str, value: str) {
     } else if path == "reference" {
         out.state.ui.reference = value.clone()
     } else {
-        let parts = std.text.split(path, ".")
+        let parts = web.split(path, ".")
         let id = parts[0u64].clone()
         let written: str = value.clone()
         if parts.len() == 2u64 {
@@ -502,7 +502,7 @@ priv fn left(mut out: Step, path: str, value: str) {
 pub fn with_sign(n: str) -> str {
     let negative = n.starts_with("-")
     let size: str = if negative { n[1u64..n.len()].clone() } else { n.clone() }
-    let parts = std.text.split(size, ".")
+    let parts = web.split(size, ".")
     let places: str = if parts.len() == 2u64 { parts[1u64].clone() } else { "" }
     while places.len() < 2u64 { places.push("0") }
     let zero = number(size) ?? "0"
@@ -528,7 +528,7 @@ priv fn pressed(mut out: Step, m: web.Message) {
                 with_sign("-$now")
             }
             out.state.ui.values.insert(path.clone(), next)
-            let parts = std.text.split(path, ".")
+            let parts = web.split(path, ".")
             touched(mut out.state, parts[0u64], path)
             price(mut out, m)
         },
@@ -544,6 +544,7 @@ priv fn pressed(mut out: Step, m: web.Message) {
 }
 
 priv fn variant(s: State) -> (str, str) {
+    if s.ui.phase == "gift" { return ("variant", gift_variant(s)) }
     let named = s.attr("variant")
     if named.is_empty() { named = web.part(s.target, "variant") }
     let all = items(s.info, "variants")
@@ -589,6 +590,7 @@ priv fn price(mut out: Step, m: web.Message) {
 }
 
 priv fn submitted(mut out: Step, m: web.Message) {
+    if out.state.ui.phase == "gift" { return add_gift(mut out, m) }
     if out.state.ui.phase != "ready" || !out.state.ui.doing.is_empty() { return }
     // Enter is pressed before the field is left.
     let fields = get(m.body, "fields")
@@ -610,6 +612,24 @@ priv fn submitted(mut out: Step, m: web.Message) {
     out.state.ui.doing = "price"
     out.state.ui.asked = ""
     price(mut out, m)
+}
+
+/// Enter is pressed before the field is left, so what the form holds is taken first.
+priv fn add_gift(mut out: Step, m: web.Message) {
+    if !out.state.ui.doing.is_empty() { return }
+    let fields = get(m.body, "fields")
+    for name in ["amount", "to_email", "to_name", "message", "send_on"] {
+        if fields.get_view("gift.$name") is .Some(x) { out.state.ui.values.insert("gift.$name", x.as_str() ?? "") }
+    }
+    out.state.ui.tried = true
+    out.state.ui.tries = 0i64
+    out.state.ui.status = ""
+    out.state.ui.faults = Table {}
+    if !amount_fault(out.state).is_empty() || !email_fault(out.state).is_empty() {
+        to_fault(mut out)
+        return
+    }
+    read_cart(mut out, m)
 }
 
 priv fn tell(mut s: State, words: str, bad: bool) {
@@ -686,6 +706,7 @@ priv fn read_cart(mut out: Step, m: web.Message) {
 
 /// The line as it is sent.
 priv fn item(s: State) -> str {
+    if s.ui.phase == "gift" { return gift_line(s) }
     let (name, value) = variant(s)
     let reference: str = s.ui.reference.trim()
     "{${member(name, value)}${member("reference", reference)}\"quantity\":${quantity(s)},\"answers\":${answers(s, false)}}"
@@ -728,10 +749,8 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     let faults: Vec<str> = []
     for name in ["errors", "fields"] {
         for item in items(body, name) {
-            // The server names a refused field as `path`.
-            let path: str = web.part(item, "path")
-            let at: str = if path.is_empty() { web.part(item, "field") } else { path }
-            let cut = std.text.split(at, "answers.")
+            let at: str = refused_at(item)
+            let cut = web.split(at, "answers.")
             let control: str = cut[cut.len() - 1u64].clone()
             out.state.ui.faults.insert(control.clone(), web.part(item, "message"))
             // A field of a step, or a step itself, has a control to go to.
@@ -750,6 +769,12 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     to_fault(mut out)
     price(mut out, m)
     emit(mut out, "shop:refused", "{\"code\":${std.json.encode(web.part(body, "code"))},\"message\":${std.json.encode(detail)}}")
+}
+
+/// The input a refusal names: a configurator says `field`, the API's refused fields say `path`.
+fn refused_at(item: std.json.Value) -> str {
+    let at: str = web.part(item, "field")
+    if at.is_empty() { web.part(item, "path") } else { at }
 }
 
 priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
@@ -858,7 +883,7 @@ priv fn priced_reply(mut out: Step, m: web.Message, status: i64, body: str) {
 
 priv fn replied(mut out: Step, m: web.Message) {
     let id = web.part(m.body, "id")
-    let parts = std.text.split(id, ":")
+    let parts = web.split(id, ":")
     let status = web.whole(m.body, "status")
     let raw = web.part(m.body, "body")
     let body = parsed(raw)
@@ -891,6 +916,7 @@ priv fn replied(mut out: Step, m: web.Message) {
             return
         }
         out.state.info = kept(raw)
+        if web.part(out.state.info, "kind") == "gift_card" { out.state.ui.phase = "gift" } else if out.state.ui.nodoc { out.state.ui.phase = "failed" }
         // A press that waited for it goes on.
         if out.state.ui.doing == "info" { read_cart(mut out, m) }
         return
@@ -903,7 +929,12 @@ priv fn replied(mut out: Step, m: web.Message) {
     let ok = status >= 200i64 && status < 300i64
     match kind {
         "doc" => {
-            if !ok { out.state.ui.phase = "failed"; return }
+            // A gift card has no document: the product, which may come after, says it is one.
+            if status == 404i64 && out.state.info.is_null() { out.state.ui.nodoc = true; return }
+            if !ok {
+                if out.state.ui.phase != "gift" { out.state.ui.phase = "failed" }
+                return
+            }
             ready(mut out.state, parsed(raw))
             price(mut out, m)
         },

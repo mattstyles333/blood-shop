@@ -69,3 +69,88 @@ pub fn texts(v: std.json.Value, key: str) -> Vec<str> fails { Bad } {
     }
     out
 }
+
+/// The first member found wrong. The readers of whole shapes go on past it and are asked once, at
+/// the end: an exit at every member is most of what such a reader weighs.
+struct Miss {
+    at: Option<str> = .None,
+}
+
+fn miss(at: str, mut bad: Miss) {
+    if bad.at.is_none() { bad.at = .Some(at.clone()) }
+}
+
+fn seen(bad: Miss) fails { Bad } {
+    if bad.at is .Some(at) { fail Bad { at: at.clone() } }
+}
+
+fn need_(v: std.json.Value, key: str, mut bad: Miss) -> view std.json.Value {
+    let .Some(x) = opt(v, key) else {
+        miss(key, mut bad)
+        return v
+    }
+    x
+}
+
+fn txt(v: std.json.Value, key: str, mut bad: Miss) -> str {
+    if opt(v, key) is .Some(x) { if x.as_str() is .Some(s) { return s } }
+    miss(key, mut bad)
+    ""
+}
+
+fn otxt(v: std.json.Value, key: str, mut bad: Miss) -> Option<str> {
+    let .Some(x) = opt(v, key) else { return .None }
+    let .Some(s) = x.as_str() else {
+        miss(key, mut bad)
+        return .None
+    }
+    .Some(s)
+}
+
+fn int(v: std.json.Value, key: str, mut bad: Miss) -> i64 {
+    if opt(v, key) is .Some(x) { if x.as_i64() is .Some(n) { return n } }
+    miss(key, mut bad)
+    0i64
+}
+
+fn oint(v: std.json.Value, key: str, mut bad: Miss) -> Option<i64> {
+    let .Some(x) = opt(v, key) else { return .None }
+    let .Some(n) = x.as_i64() else {
+        miss(key, mut bad)
+        return .None
+    }
+    .Some(n)
+}
+
+fn bit(v: std.json.Value, key: str, mut bad: Miss) -> bool {
+    if opt(v, key) is .Some(x) { if x.as_bool() is .Some(b) { return b } }
+    miss(key, mut bad)
+    false
+}
+
+fn rows(v: std.json.Value, key: str, mut bad: Miss) -> u64 {
+    let .Some(x) = v.get_view(key) else { return 0u64 }
+    if !x.is_array() {
+        miss(key, mut bad)
+        return 0u64
+    }
+    x.len()
+}
+
+fn row(v: std.json.Value, key: str, i: u64, mut bad: Miss) -> view std.json.Value {
+    if opt(v, key) is .Some(x) { if x.at_view(i) is .Some(at) { return at } }
+    miss(key, mut bad)
+    v
+}
+
+fn txts(v: std.json.Value, key: str, mut bad: Miss) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..rows(v, key, mut bad) {
+        let .Some(s) = row(v, key, i, mut bad).as_str() else {
+            miss(key, mut bad)
+            continue
+        }
+        out.push(s)
+    }
+    out
+}

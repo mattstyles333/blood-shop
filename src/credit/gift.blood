@@ -1,0 +1,262 @@
+/// Gift cards: credit accounts without a customer. A code is derived from the server's secret,
+/// the account and its `generation`; only its hash is kept. A card sold gets its code when its
+/// mail is first sent.
+namespace credit
+
+/// A gift card as a basket or the holder of its code sees it.
+@derive(sql.Row)
+pub struct Card {
+    pub id: str,
+    pub last4: str,
+    pub currency: str,
+    pub balance: i64,
+    pub expired: bool,
+    pub blocked: bool,
+}
+
+/// The code of this generation of a card, inside a request.
+pub fn code_here(account: str, generation: i64) -> str needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    code_from_hex(kit.gift_card_mac(account, generation)?)
+}
+
+priv fn generation_of(store: str, account: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"select generation::bigint from credit_account where store_id = $store and id = $account for no key update".scalar<i64>()?
+}
+
+priv fn keep_code(store: str, account: str, code: str) needs { sql.Db } fails { sql.Error } {
+    let bytes: [u8] = code
+    let tail: Vec<u8> = []
+    for i in 12u64..bytes.len { tail.push(bytes[i]) }
+    let last4: str = std.bytes.to_str(tail) ?? ""
+    let _ = sql"update credit_account set code_hash = digest(${code}, 'sha256'), last4 = $last4 where store_id = $store and id = $account".exec()?
+}
+
+/// Makes the code of the card's current generation the one that opens it, and answers it. The
+/// runner's, with the secret it holds.
+pub fn set_code(store: str, account: str, secret: str) -> str needs { sql.Db } fails { sql.Error } {
+    let code = code_from_hex(kit.gift_card_mac_with(secret, account, generation_of(store, account)?)?)
+    keep_code(store, account, code)?
+    code
+}
+
+/// `set_code` inside a request.
+pub fn set_code_here(store: str, account: str) -> str needs { kit.Ctx, sql.Db } fails { sql.Error } {
+    let code = code_here(account, generation_of(store, account)?)?
+    keep_code(store, account, code)?
+    code
+}
+
+/// The card a normalised code opens.
+pub fn card_of_code(store: str, code: str) -> Option<Card> needs { sql.Db } fails { sql.Error } {
+    sql"select id, coalesce(last4, '') as last4, currency, balance, coalesce(expires_at <= now(), false) as expired,
+            status = 'blocked' as blocked
+        from credit_account where store_id = $store and kind = 'gift_card' and code_hash = digest(${code}, 'sha256')".query_opt<Card>()?
+}
+
+/// The cards of these accounts (a JSON array), soonest expiry first: the order they pay in.
+pub fn cards_of(store: str, ids: str) -> Vec<Card> needs { sql.Db } fails { sql.Error } {
+    sql"select id, coalesce(last4, '') as last4, currency, balance, coalesce(expires_at <= now(), false) as expired,
+            status = 'blocked' as blocked
+        from credit_account where store_id = $store and kind = 'gift_card'
+            and id in (select jsonb_array_elements_text(${ids}::jsonb))
+        order by expires_at nulls last, id".query_as<Card>()?
+}
+
+/// Takes `amount` for a new order from the gift cards its cart holds, each locked first, in ID
+/// order. A card that is blocked, expired or of another currency gives nothing. `vouchers` is
+/// the value of the gift cards the order itself buys. Returns what was taken.
+pub fn spend_gifts(store: str, order: str, currency: str, smallest: i64) -> i64 needs { sql.Db } fails { sql.Error, http.Answered } {
+    let ids = sql"select c.gift_cards::text from cart c join orders o on o.store_id = c.store_id and o.cart_id = c.id
+        where o.store_id = $store and o.id = $order".scalar<str>()?
+    if ids == "[]" { return 0 }
+    let _ = sql"select id from credit_account where store_id = $store and id in (select jsonb_array_elements_text(${ids}::jsonb))
+        order by id for no key update".exec()?
+    let cards: Vec<Card> = []
+    let balances: Vec<i64> = []
+    let held: i64 = 0
+    for c in cards_of(store, ids)? {
+        if c.blocked || c.expired || c.currency != currency || c.balance <= 0 { continue }
+        held += c.balance
+        balances.push(c.balance)
+        cards.push(c.clone())
+    }
+    let vouchers = sql"select coalesce(sum(total), 0)::bigint from order_line
+        where store_id = $store and order_id = $order and kind = 'gift_card'".scalar<i64>()?
+    let limit = gift_limit(owed(store, order, currency)?, vouchers, held, smallest)
+    let parts = gift_parts(balances, limit)
+    let tx = sql"select pg_current_xact_id()::text".scalar<str>()?
+    let taken: i64 = 0
+    for i in 0u64..cards.len() {
+        if parts[i] <= 0 { continue }
+        let held_card = LockedAccount { store: store.clone(), account: cards[i].id.clone(), customer: "gift_card", currency: currency.clone(), order: order.clone(), tx: tx.clone() }
+        let _ = take(held_card, order, parts[i])?
+        taken += parts[i]
+    }
+    taken
+}
+
+/// Locks the account a `store_credit` payment was spent from, for its money to go back: a gift
+/// card, or the customer's own account through `lock_order`. The order is locked first.
+///
+/// Refuses: as `lock_order`, and `not_found` for a payment without a spend.
+pub fn lock_payment(store: str, order: str, payment: str) -> LockedAccount needs { sql.Db } fails { sql.Error, http.Answered } {
+    let found = sql"select a.id from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+        where e.store_id = $store and e.payment_id = $payment and e.kind = 'spend' and a.kind = 'gift_card'".scalar_opt<str>()?
+    let .Some(account) = found else { return lock_order(store, order)? }
+    let _ = sql"select id from orders where store_id = $store and id = $order for no key update".exec()?
+    let _ = sql"select id from payment where store_id = $store and order_id = $order order by id for no key update".exec()?
+    let currency = sql"select currency from credit_account where store_id = $store and id = $account for no key update".scalar<str>()?
+    let tx = sql"select pg_current_xact_id()::text".scalar<str>()?
+    LockedAccount { store: store.clone(), account: account.clone(), customer: "gift_card", currency, order: order.clone(), tx }
+}
+
+/// Locks the gift cards an order was paid with in ID order, as checkout does, before any is paid
+/// back. After the order's payments, as `lock_payment` locks them.
+pub fn lock_gifts(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select id from payment where store_id = $store and order_id = $order order by id for no key update".exec()?
+    let _ = sql"select id from credit_account where store_id = $store and kind = 'gift_card' and id in
+            (select e.account_id from credit_entry e join payment p on p.store_id = e.store_id and p.id = e.payment_id
+                where p.store_id = $store and p.order_id = $order and e.kind = 'spend')
+        order by id for no key update".exec()?
+}
+
+/// Whether a gift card paid towards this order.
+pub fn paid_by_gift(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select exists (select 1 from payment p join credit_entry e on e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend'
+        join credit_account a on a.store_id = e.store_id and a.id = e.account_id
+        where p.store_id = $store and p.order_id = $order and a.kind = 'gift_card')".scalar<bool>()?
+}
+
+@derive(sql.Row)
+priv struct Sold {
+    line_id: str,
+    unit_amount: i64,
+    units: i64,
+    to_email: str,
+    to_name: Option<str>,
+    message: Option<str>,
+    send_on: Option<str>,
+    email: str,
+    locale: str,
+    storefront_id: str,
+    currency: str,
+}
+
+/// Makes the cards a paid order sold, once each, and queues the mail that carries each code: on
+/// the day the buyer chose, else at once. Nothing for an order that is not paid for in full.
+pub fn issue_sold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let lines = sql"select l.id as line_id, l.unit_amount, (l.quantity - l.cancelled_quantity)::bigint as units,
+            coalesce(l.gift ->> 'to_email', o.email::text, '') as to_email, l.gift ->> 'to_name' as to_name,
+            l.gift ->> 'message' as message, l.gift ->> 'send_on' as send_on, coalesce(o.email::text, '') as email,
+            o.locale, o.storefront_id, o.currency
+        from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where l.store_id = $store and l.order_id = $order and l.kind = 'gift_card' and l.unit_amount > 0
+            and o.status in ('confirmed', 'completed') and o.hold is null
+            and 0 >= (select coalesce(sum(case when m.kind in ('charge', 'refund') then m.amount else -m.amount end), 0)
+                from money_entry m where m.store_id = o.store_id and m.order_id = o.id and m.currency = o.currency)
+        order by l.position, l.id".query_as<Sold>()?
+    let fresh: Vec<str> = []
+    for l in lines {
+        for i in 0..l.units {
+            let unit: i64 = i
+            let made = sql"insert into credit_account (store_id, kind, currency, code_hash, face, order_id, order_line_id, unit,
+                    to_email, to_name, message, send_on, locale, storefront_id)
+                values ($store, 'gift_card', ${l.currency}, gen_random_bytes(32), ${l.unit_amount}, $order, ${l.line_id}, $unit,
+                    ${l.to_email}, ${l.to_name}, ${l.message}, ${l.send_on}::date, ${l.locale}, ${l.storefront_id})
+                on conflict (store_id, order_line_id, unit) where order_line_id is not null do nothing
+                returning id".scalar_opt<str>()?
+            let .Some(card) = made else { continue }
+            let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
+                values ($store, $card, 'issue', ${l.unit_amount}, 'system', 'Sold')".exec()?
+            fresh.push(card.clone())
+        }
+    }
+    if fresh.len() == 0u64 { return }
+    // What was noted before the cards existed leaves them now: new cards always hold enough.
+    let _ = drain(store, order)?
+    for card in fresh {
+        let left = sql"select balance from credit_account where store_id = $store and id = $card".scalar<i64>()?
+        if left > 0 { queue_gift(store, card)? }
+    }
+}
+
+/// Queues the mail of a card to whom it is for. One chosen for a later day waits until 08:00 UTC
+/// of that day. Nothing for a card without an address.
+pub fn queue_gift(store: str, card: str) needs { sql.Db } fails { sql.Error } {
+    let found = sql"select coalesce(to_email::text, '') as to_email, coalesce(locale, 'en') as locale, storefront_id
+        from credit_account where store_id = $store and id = $card and to_email is not null".query_opt<Addressed>()?
+    let .Some(a) = found else { return }
+    let message = mail.queue(store, mail.Notice {
+        kind: mail.Kind.GiftCard, to: a.to_email.clone(), locale: a.locale.clone(), storefront_id: a.storefront_id.clone(),
+        subject_id: card.clone(),
+    })?
+    // `created_at` moves too: a mail is given up three days after it.
+    let _ = sql"update message m set next_at = d.at, created_at = d.at from
+            (select (send_on + time '08:00') at time zone 'UTC' as at from credit_account where store_id = $store and id = $card) d
+        where m.store_id = $store and m.id = $message and d.at > now()".exec()?
+}
+
+@derive(sql.Row)
+priv struct Addressed {
+    to_email: str,
+    locale: str,
+    storefront_id: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct Back {
+    sold: i64,
+    cancelled: i64,
+    noted: i64,
+    charged: i64,
+    removed: i64,
+}
+
+@derive(sql.Row)
+priv struct Held {
+    id: str,
+    balance: i64,
+}
+
+/// Takes off the order's cards what must still leave them. False, and nothing taken, when they
+/// hold less.
+priv fn drain(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let found = sql"select coalesce(sum(a.face), 0)::bigint as sold,
+            coalesce((select sum(greatest((select count(*) from credit_account c where c.store_id = l.store_id and c.order_line_id = l.id)
+                    - (l.quantity - l.cancelled_quantity), 0) * l.unit_amount) from order_line l
+                where l.store_id = $store and l.order_id = $order and l.kind = 'gift_card'), 0)::bigint as cancelled,
+            coalesce((select sum(m.amount) from money_entry m where m.store_id = $store and m.order_id = $order and m.kind = 'credit_note'), 0)::bigint as noted,
+            coalesce((select sum(m.amount) from money_entry m where m.store_id = $store and m.order_id = $order and m.kind = 'charge'), 0)::bigint as charged,
+            coalesce((select sum(e.amount) from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
+                where e.store_id = $store and c.order_id = $order and e.kind = 'remove' and e.actor = 'refund'), 0)::bigint as removed
+        from credit_account a where a.store_id = $store and a.order_id = $order".query_opt<Back>()?
+    let .Some(b) = found else { return true }
+    if b.sold == 0 { return true }
+    let need = to_take_back(b.sold, b.cancelled, b.noted, b.charged, b.removed)
+    if need == 0 { return true }
+    let cards = sql"select id, balance from credit_account where store_id = $store and order_id = $order order by id for no key update".query_as<Held>()?
+    let held: i64 = 0
+    for c in cards { held += c.balance }
+    if held < need { return false }
+    for c in cards {
+        let part = if c.balance < need { c.balance } else { need }
+        if part <= 0 { continue }
+        let _ = sql"insert into credit_entry (store_id, account_id, kind, amount, actor, reason)
+            values ($store, ${c.id}, 'remove', $part, 'refund', 'Order refunded')".exec()?
+        need -= part
+    }
+    true
+}
+
+/// Locks the cards an order sold.
+pub fn lock_sold(store: str, order: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"select id, balance from credit_account where store_id = $store and order_id = $order order by id for no key update".query_as<Held>()?
+}
+
+/// After a refund or a cancel: the value refunded of the cards an order sold leaves them, unused
+/// ones first. A card that was used can be refunded only for what is left on it.
+///
+/// Refuses: `conflict`, when the cards hold less than must come off; roll the refund back.
+pub fn take_back(store: str, order: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    if !drain(store, order)? { fail refuse("conflict", "A gift card this order sold was used: refund no more than what is left on it.") }
+}

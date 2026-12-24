@@ -195,7 +195,15 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
         let priced: [cart.types.ShippingStatus; 2] = [.Priced, .OnRequest]
         let arrives: Option<cart.types.Arrives> = .None
         if some(mut d) { arrives = .Some(cart.types.Arrives { from: word(mut d), to: word(mut d) }) }
+        let kind: cart.types.ShippingKind = if yes(mut d) { .Collect } else { .Ship }
+        let place: Option<cart.types.Place> = if some(mut d) { .Some(cart.types.Place {
+            name: word(mut d), hours: otext(mut d), instructions: otext(mut d),
+            address: cart.types.PlaceAddress { line1: word(mut d), line2: otext(mut d), city: word(mut d), r#region: otext(mut d), postcode: otext(mut d), country: word(mut d) },
+        }) } else { .None }
+        let ready: Option<cart.types.Arrives> = if some(mut d) { .Some(cart.types.Arrives { from: word(mut d), to: word(mut d) }) } else { .None }
         shipping_options.push(cart.types.ShippingOption {
+            kind, place: move place, ready: move ready,
+            days: if yes(mut d) { [word(mut d)] } else { [] }, no_days: otext(mut d),
             code: word(mut d), name: word(mut d), description: otext(mut d), status: priced[roll(mut d, 2u64)],
             amount: omoney(mut d), min_days: onum(mut d), max_days: onum(mut d), arrives: move arrives, selected: yes(mut d),
         })
@@ -228,6 +236,7 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
         delivery_from: move delivery_from, open_order: move open_order, placed: move placed,
         payment_methods: payment_methods, payment_setup: payment_setup, blockers: nexts_of(mut d),
         ready: yes(mut d), expires_at: word(mut d), pricing: move priced,
+        delivery_day: otext(mut d), dispatch_by: otext(mut d),
     }
 }
 
@@ -323,4 +332,14 @@ test "what a cart reader is given that it cannot read is refused, never a trap" 
     let empty = std.json.Value.parse("{}")?
     let refused: bool = try { let _ = cart(empty)?; false } catch { Bad { .. } => true }
     assert refused
+}
+
+test "a bad member refuses the whole read, and the first one is named" {
+    let v = std.json.Value.parse("{\"m\":{\"amount\":\"x\",\"currency\":1,\"display\":\"d\"},\"n\":{\"amount\":1,\"currency\":\"EUR\"},\"t\":{\"amount\":1,\"currency\":\"EUR\",\"display\":\"d\"}}")?
+    let first: str = try { let _ = opt_money(v, "m")?; "read" } catch { Bad { at } => at.clone() }
+    assert first == "amount"
+    let absent: str = try { let _ = opt_money(v, "n")?; "read" } catch { Bad { at } => at.clone() }
+    assert absent == "display"
+    let good: str = try { let _ = opt_money(v, "t")?; "read" } catch { Bad { at } => at.clone() }
+    assert good == "read"
 }
