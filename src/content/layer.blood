@@ -47,6 +47,16 @@ priv fn admin_menu(store: str, front: Option<str>, menu: StoredMenu) -> AdminMen
     }
 }
 
+/// The answer of an import that was made already.
+priv fn imported_counts(made: str) -> ReviewImported {
+    let counts: Vec<i64> = []
+    for part in made.split("/") {
+        let n: i64 = try { std.text.parse_i64(part)? } catch { _ => 0 }
+        counts.push(n)
+    }
+    ReviewImported { written: counts.get(0u64) ?? 0, unchanged: counts.get(1u64) ?? 0 }
+}
+
 /// Sets the reply, or takes it back with none.
 priv fn answered_with(id: str, input: Option<ReviewReplyInput>) -> AdminReview needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
     let store = kit.need_scope("write")?
@@ -468,6 +478,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             for f in imported_faults("reviews[$i].", line.source, line.source_id, line.review) { faults.push(f.clone()) }
         }
         if faults.len() > 0u64 { fail kit.invalid(faults) }
+        // What a claimed key keeps is the two counts, as `written/unchanged`.
+        if kit.replay() is .Some(made) { return imported_counts(made) }
         try {
             let products: Vec<str> = []
             for i in 0u64..input.reviews.len() {
@@ -488,6 +500,7 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                     unchanged += 1
                 }
             }
+            kit.Ctx.made("$written/$unchanged")
             ReviewImported { written, unchanged }
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
