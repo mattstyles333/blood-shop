@@ -694,7 +694,7 @@ field with a default, or an `Option`, may be left out of a request. Field attrib
 `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
 validate, so check the value in `logic`.
 A field with `@std.Json(omit_empty: true)` also takes `@kit.Shape(omit_empty: true)`, or the document
-says a response always has it.
+says a response always has it. `tools/omitted.sh` refuses one mark without the other on push.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
