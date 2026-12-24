@@ -651,7 +651,8 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
             units += room
         }
     }
-    let missing: Option<str> = v.refusal.of("lines")
+    // The claim form names `lines` too: only the form that was posted shows the error.
+    let missing: Option<str> = if v.refusal.said("claim_reason").is_empty() { v.refusal.of("lines") } else { .None }
     for l in lines {
         let room: i64 = returnable(o.clone(), l.clone())
         if room < 1i64 { continue }
@@ -741,7 +742,7 @@ priv fn claim_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html
         let options: Vec<(str, str)> = []
         for n in 0i64..(room + 1i64) { options.push(("$n", "$n")) }
         let what: str = match l.variant_title { .Some(t) => "${l.title} – $t", .None => l.title.clone() }
-        inside.push(field(lang, Field { id: "claim-${l.id}", name: name.clone(), label: cart.words.filled(lang, .ClaimUnits, [("t", what)]), control: Control.Select { options }, value: v.refusal.said(name), required: false, error: v.refusal.of("lines") }))
+        inside.push(field(lang, Field { id: "claim-${l.id}", name: name.clone(), label: cart.words.filled(lang, .ClaimUnits, [("t", what)]), control: Control.Select { options }, value: v.refusal.said(name), required: false, error: if v.refusal.said("claim_reason").is_empty() { .None } else { v.refusal.of("lines") } }))
     }
     if inside.is_empty() { return cart.html.none() }
     let reasons: Vec<(str, str)> = []
@@ -1082,8 +1083,6 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     if o.po_number is .Some(po) { body.push(para("${cart.words.word(lang, .Po)}: $po")) }
     if o.being_checked {
         body.push(notice(.Warn, .Some(cart.words.word(lang, .CheckPayH)), [para(cart.words.word(lang, .CheckMsg)), para(cart.words.word(lang, .CheckDont))]))
-        body.push(claims_said(lang, o.clone()))
-        body.push(claim_form(lang, site, v))
         body.push(delivery_to(lang, v))
     } else if o.status == .Cancelled {
         for part in cancelled(lang, site, v) { body.push(part.clone()) }
@@ -1157,6 +1156,8 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         body.push(money_back(lang, o.refunds.clone()))
         body.push(papers(lang, v))
         body.push(return_form(lang, site, v))
+        body.push(claims_said(lang, o.clone()))
+        body.push(claim_form(lang, site, v))
         body.push(delivery_to(lang, v))
         body.push(ways_on(lang, site, v))
         if o.status == .Completed || o.payment_status == .Refunded { body.push(reorder(lang, site, v)) }

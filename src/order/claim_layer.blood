@@ -97,11 +97,11 @@ priv fn replacement(store: str, order: str, lines: Vec<Claimed>) -> str needs { 
         from cart c join orders o on o.store_id = c.store_id and o.cart_id = c.id
         where o.store_id = $store and o.id = $order returning id".scalar<str>()?
     let made = sql"insert into orders select (jsonb_populate_record(o, jsonb_build_object('id', new_id('ord'), 'number', null,
-                'cart_id', $cart_id::text, 'cart_version', 1, 'quote_id', null, 'status', 'confirmed', 'hold', null, 'payment_status', 'paid',
+                'cart_id', $cart_id::text, 'cart_version', 1, 'quote_id', null, 'status', 'pending_payment', 'hold', null, 'payment_status', 'paid',
                 'fulfilment_status', 'unfulfilled', 'subtotal', 0, 'discount_total', 0, 'shipping_total', 0, 'shipping_tax', 0,
                 'tax_total', 0, 'total', 0, 'total_is_partial', false, 'refunded_total', 0, 'refund_unsent', 0, 'discounts', '[]'::jsonb,
                 'taxes', '[]'::jsonb, 'rule_uses', '[]'::jsonb, 'terms_due_at', null, 'note', null, 'attribution', null,
-                'placed_at', null, 'payment_due_at', null, 'next_at', null, 'leased_until', null, 'cancelled_at', null,
+                'placed_at', null, 'payment_due_at', now(), 'next_at', null, 'leased_until', null, 'cancelled_at', null,
                 'cancel_reason', null, 'completed_at', null, 'version', 1, 'created_at', now(), 'updated_at', now(), 'express', false,
                 'marketing_consent', false, 'delivery_day', null, 'dispatch_by', null, 'replaces_order_id', o.id))).*
         from orders o where o.store_id = $store and o.id = $order returning id".scalar<str>()?
@@ -119,6 +119,8 @@ priv fn replacement(store: str, order: str, lines: Vec<Claimed>) -> str needs { 
     let short = stock.reserve(store, made, stock_lines(store, made)?)?
     if !short.is_empty() { fail kit.refuse("conflict", "There is not enough stock for a replacement.") }
     place_order(store, made)?
+    // Confirmed only once it has its number.
+    let _ = sql"update orders set status = 'confirmed', payment_due_at = null where store_id = $store and id = $made".exec()?
     made
 }
 
