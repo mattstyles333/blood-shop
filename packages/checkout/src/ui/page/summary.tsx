@@ -1,0 +1,172 @@
+/** The dark top: what is bought, what it costs, when it comes. */
+import { useState, type FormEvent } from "react";
+import { useCart, useStore } from "../../react/index.ts";
+import type { Cart } from "../../core/types.ts";
+import { useParts } from "../context.ts";
+import { chosen, Picture } from "../parts/lines.tsx";
+import { days, useWords, type Said } from "../words.ts";
+
+/** When it arrives and what delivery costs, in one line; empty while nothing is known. */
+export function deliveryLine(cart: Cart, say: Said): string {
+  const option = cart.shipping_options.find((each) => each.selected);
+  const estimate = cart.delivery_estimate;
+  const arrives = estimate?.arrives ?? option?.arrives;
+  const free = option?.amount?.amount === 0;
+  if (arrives) {
+    const d = days(say.locale, arrives.from, arrives.to);
+    if (free) return say("ck.with.free", { d });
+    return option?.amount ? say("ck.with.cost", { d, x: option.amount.display }) : say("ck.with", { d });
+  }
+  if (estimate?.text) return estimate.text;
+  const from = option?.amount ?? cart.delivery_from?.amount;
+  if (!from) return "";
+  return from.amount === 0 ? say("ck.delivery.free") : say(option ? "ck.delivery.cost" : "delivery.from", { x: from.display });
+}
+
+function Logo() {
+  const store = useStore();
+  const logo = store?.brand.logo;
+  if (logo) return <img className="bsc-logo" src={logo.url} alt={logo.alt || store.name} width={logo.width} height={logo.height} />;
+  return <p className="bsc-logo">{store?.name}</p>;
+}
+
+/** The rows of the sum, as the server words them. */
+function Sums({ cart }: { cart: Cart }) {
+  const say = useWords();
+  const { totals } = cart;
+  const rows = [
+    [say("subtotal"), totals.subtotal],
+    ...cart.discounts.filter((each) => each.applied && each.amount && each.amount.amount !== 0).map((each) => [each.code ?? each.title, each.amount] as const),
+    [say("delivery"), totals.shipping],
+    [say("total"), totals.total],
+    [say("credit"), cart.use_credit ? cart.credit?.applied : null],
+    ...(cart.gift_cards ?? []).map((each) => [say("gift.card", { n: each.last4 }), each.applied] as const),
+    [say("due"), totals.due && totals.total && totals.due.amount !== totals.total.amount ? totals.due : null],
+  ] as const;
+  return (
+    <dl className="bsc-sums">
+      {rows.map(([label, money], at) =>
+        money ? (
+          <div key={at}>
+            <dt>{label}</dt>
+            <dd>{money.display}</dd>
+          </div>
+        ) : null,
+      )}
+      {cart.tax_included && totals.tax && totals.tax.amount > 0 && <p className="bsc-hint">{say("tax.incl", { x: totals.tax.display })}</p>}
+    </dl>
+  );
+}
+
+function CodeEntry() {
+  const say = useWords();
+  const { Field } = useParts();
+  const { applyCode } = useCart();
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!open)
+    return (
+      <button type="button" className="bsc-link bsc-code-open" onClick={() => setOpen(true)}>
+        {say("ck.code.add")}
+      </button>
+    );
+  const send = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const code = String(new FormData(event.currentTarget).get("code") ?? "").trim();
+    if (!code || busy) return;
+    setBusy(true);
+    const result = await applyCode(code);
+    setBusy(false);
+    if (result.ok) {
+      setOpen(false);
+      setError("");
+    } else setError(result.fields.code ?? result.message);
+  };
+  return (
+    <form className="bsc-code" onSubmit={send} noValidate>
+      <Field label={say("code.label")} name="code" autoFocus autoCapitalize="characters" autoComplete="off" spellCheck={false} error={error || undefined} />
+      <button type="submit" className="bsc-quiet" aria-busy={busy}>
+        {say("code.apply")}
+      </button>
+    </form>
+  );
+}
+
+export function Summary({ amount }: { amount: string | null }) {
+  const say = useWords();
+  const { Money, Lines } = useParts();
+  const cart = useCart();
+  const [open, setOpen] = useState(false);
+  const lines = cart.lines;
+  const only = lines.length === 1 ? lines[0]! : null;
+  const full = cart.cart;
+  if (!full) return null;
+  const image = only?.line?.image;
+  return (
+    <>
+      <header className="bsc-head">
+        <Logo />
+      </header>
+      <h1 className="bsc-sr">{say("checkout")}</h1>
+      <div className="bsc-pair" data-one={only ? "" : undefined}>
+        {only ? (
+          <Picture src={image?.url ?? only.image} srcset={image?.srcset} sizes="(min-width:880px) 45vw, 100vw" alt={image?.alt ?? ""} eager />
+        ) : (
+          <div className="bsc-strip" aria-hidden="true">
+            {lines.slice(0, 5).map((row) => (
+              <Picture key={row.id} src={row.line?.image?.url ?? row.image} srcset={row.line?.image?.srcset} sizes="72px" alt={row.title} eager />
+            ))}
+          </div>
+        )}
+        <button type="button" className="bsc-name" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span>{only ? only.title : say("items.short", { n: cart.count })}</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24">
+            <path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" strokeWidth="2.2" />
+          </svg>
+        </button>
+        {only && chosen(only.line) && <p className="bsc-chosen">{chosen(only.line)}</p>}
+      </div>
+      {open && (
+        <div className="bsc-open">
+          <Lines lines={lines} current={cart.amountsCurrent} />
+          <Sums cart={full} />
+        </div>
+      )}
+      <p className="bsc-total" aria-live="polite" aria-atomic="true">
+        <span className="bsc-sr">{say("total")} </span>
+        <Money value={amount} current={cart.amountsCurrent} big />
+      </p>
+      <p className="bsc-when">{deliveryLine(full, say)}</p>
+      {full.discounts.map((each) =>
+        each.code ? (
+          <p key={each.code} className={each.applied ? "bsc-saves" : "bsc-unsaved"}>
+            <span>{each.applied && each.amount ? say("ck.saves", { code: each.code, x: each.amount.display }) : `${each.code}: ${each.message ?? ""}`}</span>
+            <button type="button" className="bsc-link" onClick={() => cart.removeCode(each.code!)}>
+              {say("remove")}
+              <span className="bsc-sr"> {each.code}</span>
+            </button>
+          </p>
+        ) : null,
+      )}
+      {(full.gift_cards ?? []).map((each) => (
+        <p key={each.id} className="bsc-saves">
+          <span>
+            {say("gift.card", { n: each.last4 })} {each.applied?.display}
+          </span>
+          <button type="button" className="bsc-link" onClick={() => cart.removeGiftCard(each.id)}>
+            {say("remove")}
+            <span className="bsc-sr"> {say("gift.card", { n: each.last4 })}</span>
+          </button>
+        </p>
+      ))}
+      <CodeEntry />
+      {full.credit?.available && full.credit.available.amount > 0 && (
+        <label className="bsc-check">
+          <input type="checkbox" checked={cart.useCredit} onChange={(event) => cart.setUseCredit(event.target.checked)} />
+          <span>{say("credit.have", { x: full.credit.available.display })}</span>
+        </label>
+      )}
+    </>
+  );
+}
