@@ -465,3 +465,51 @@ pub fn page_base_of(store: str, id: str) -> str needs { sql.Db } fails { sql.Err
 pub fn collects(store: str, code: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"select exists (select 1 from shipping_rate where store_id = $store and code = $code and kind = 'collect')".scalar<bool>()?
 }
+
+/// A custom line as the shop's key writes it.
+pub struct ItemRow {
+    pub item: str,
+    pub quantity: i64,
+    pub custom: str,
+    pub data: Option<str>,
+    pub unit: i64,
+    pub compare_at: Option<i64>,
+    pub max_quantity: Option<i64>,
+    pub valid_until: Option<str>,
+}
+
+/// Whether the database reads this as a time with a day.
+pub fn time_ok(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    text.len() >= 10u64 && text.len() <= 40u64 && sql"select pg_input_is_valid($text, 'timestamptz')".scalar<bool>()?
+}
+
+/// Puts the item in, or replaces the line that has it. A new line has been seen at its price, so a
+/// later price of the shop's is shown as changed.
+pub fn upsert_item(store: str, cart_id: str, row: ItemRow) -> str needs { sql.Db } fails { sql.Error } {
+    sql"insert into cart_line (store_id, cart_id, source, item, quantity, custom, custom_unit_amount, custom_compare_at,
+            max_quantity, valid_until, seen_unit_amount, seen_line_charge, position)
+        values ($store, $cart_id, 'custom', ${row.item}, ${row.quantity},
+            ${row.custom}::jsonb || case when ${row.data}::jsonb is null then '{}'::jsonb else jsonb_build_object('data', ${row.data}::jsonb) end,
+            ${row.unit}, ${row.compare_at}, ${row.max_quantity}, ${row.valid_until}::timestamptz, ${row.unit}, 0,
+            (select coalesce(max(position), 0) + 1 from cart_line where store_id = $store and cart_id = $cart_id))
+        on conflict (store_id, cart_id, item) where item is not null do update set quantity = excluded.quantity,
+            custom = excluded.custom, custom_unit_amount = excluded.custom_unit_amount, custom_compare_at = excluded.custom_compare_at,
+            max_quantity = excluded.max_quantity, valid_until = excluded.valid_until
+        returning id".scalar<str>()?
+}
+
+pub fn delete_item(store: str, cart_id: str, item: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"delete from cart_line where store_id = $store and cart_id = $cart_id and item = $item".exec()?
+}
+
+/// Sets who buys: a customer of the store, for a company where they are a member who may order.
+pub fn set_buyer(store: str, id: str, customer: str, company: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"update cart c set customer_id = cu.id, company_id = ${company}::text from customer cu
+        where c.store_id = $store and c.id = $id and cu.store_id = c.store_id and cu.id = $customer
+            and (${company}::text is null or exists (select 1 from company_member m where m.store_id = c.store_id
+                and m.company_id = ${company} and m.customer_id = cu.id and m.role <> 'viewer'))".exec()? > 0
+}
+
+pub fn set_email(store: str, id: str, email: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"update cart set email = $email where store_id = $store and id = $id".exec()?
+}

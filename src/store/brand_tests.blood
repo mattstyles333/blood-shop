@@ -19,11 +19,24 @@ test "contrast is that of WCAG" {
     assert contrast("red", "#fff") == .None
 }
 
-test "weak text and weak field edges are refused, lines are not" {
-    assert refused(brand_faults("brand", BrandSettings { accent: .Some("#ffee00") }, [])) == ["brand.accent"]
-    assert refused(brand_faults("brand", BrandSettings { edge: .Some("#d5d1c9") }, [])) == ["brand.edge"]
-    assert brand_faults("brand", BrandSettings { line: .Some("#fefefe") }, []).len() == 0u64
+priv fn warned(look: BrandSettings) -> Vec<str> { refused(contrast_warnings(look, "")) }
+
+test "weak text and weak field edges are shaded and said, lines are not" {
+    assert warned(BrandSettings { accent: .Some("#ffee00") }) == ["brand.accent"]
+    assert warned(BrandSettings { edge: .Some("#d5d1c9") }) == ["brand.edge"]
+    assert warned(BrandSettings { line: .Some("#fefefe") }) == []
+    assert warned(BrandSettings {}) == []
+    assert refused(brand_faults("brand", BrandSettings { accent: .Some("#ffee00") }, [])) == []
     assert refused(brand_faults("brand", BrandSettings { ink: .Some("black;}") }, [])) == ["brand.ink"]
+}
+
+test "the warning names the colour, what it is on, the ratio and the shade used" {
+    // Yellow on the wash #f4f2ee reads worse than on white.
+    let used = resolved(BrandSettings { accent: .Some("#ffee00") }).accent.clone()
+    let said = contrast_warnings(BrandSettings { accent: .Some("#ffee00") }, "")[0u64].message.clone()
+    assert said.starts_with("accent #ffee00 on wash #f4f2ee has a contrast of 1.0:1 and needs 4.5:1")
+    assert said.contains(used)
+    assert (contrast(used, "#f4f2ee") ?? 0.0) >= 4.5
 }
 
 test "a web font comes from the storefront's own origin, as WOFF2" {
@@ -54,21 +67,33 @@ test "the colour named passes, darker or lighter of the same hue" {
     assert nearest_passing("#000", ["#fff"], 4.5) == .Some("#000")
 }
 
-test "all the colours named pass together" {
-    let bad = BrandSettings { accent: .Some("#ffee00"), on_accent: .Some("#333333"), ink: .Some("#cccccc") }
-    assert refused(brand_faults("brand", bad, [])) == ["brand.ink", "brand.accent", "brand.on_accent"]
-    let accent = nearest_passing("#ffee00", ["#ffffff"], 4.5) ?? ""
-    let good = BrandSettings {
-        accent: .Some(accent.clone()),
-        on_accent: nearest_passing("#333333", [accent.clone()], 4.5),
-        ink: nearest_passing("#cccccc", ["#ffffff", "#f4f2ee"], 4.5),
+test "every colour of a weak brand reads where the parts put it" {
+    for paper in ["#ffffff", "#000000", "#222222", "#fdf6e3"] {
+        let b = resolved(BrandSettings { paper: .Some(paper.clone()), ink: .Some("#888888"), accent: .Some("#7a1d6b") })
+        for back in [b.paper.clone(), b.wash.clone()] {
+            for colour in [b.ink.clone(), b.muted.clone(), b.accent.clone()] { assert (contrast(colour, back) ?? 0.0) >= 4.5 }
+            assert (contrast(b.edge, back) ?? 0.0) >= 3.0
+        }
+        assert (contrast(b.on_accent, b.accent) ?? 0.0) >= 4.5
+        assert (contrast(b.head_ink, b.head_bg) ?? 0.0) >= 4.5
     }
-    assert brand_faults("brand", good, []).len() == 0u64
 }
 
-test "a dark page's wash gives way when no text passes on both" {
-    let dark = BrandSettings { paper: .Some("#000000") }
-    assert refused(brand_faults("brand", dark, [])).contains("brand.wash")
+test "dark colours are filled in only when the shop gave some, and read" {
+    assert resolved(BrandSettings {}).dark.is_none()
+    let b = resolved(BrandSettings { accent: .Some("#1d2a6b"), dark: .Some(BrandDarkSettings {}) })
+    assert b.paper == "#ffffff" && b.accent == "#1d2a6b"
+    let dark = b.dark ?? resolved(BrandSettings { dark: .Some(BrandDarkSettings {}) }).dark ?? cart.types.BrandColours { accent: "", on_accent: "", ink: "", muted: "", paper: "", wash: "", picture_bg: "", line: "", edge: "", head_bg: "", head_ink: "", bad_text: "", ok_text: "", warn_text: "" }
+    assert dark.paper == "#15181c"
+    for colour in [dark.ink.clone(), dark.muted.clone(), dark.accent.clone(), dark.bad_text.clone()] { assert (contrast(colour, dark.wash) ?? 0.0) >= 4.5 }
+    // The light accent was not named for dark pages: shading it is not a warning.
+    assert contrast_warnings(BrandSettings { accent: .Some("#1d2a6b"), dark: .Some(BrandDarkSettings {}) }, "") == []
+}
+
+test "a brand on white keeps the colours it was given and the pages' own status colours" {
+    let b = resolved(BrandSettings {})
+    assert b.accent == "#0f5c63" && b.muted == "#535c6b" && b.wash == "#f4f2ee" && b.edge == "#767d89" && b.bad_text == ""
+    assert resolved(BrandSettings { paper: .Some("#000000"), ink: .Some("#ffffff") }).bad_text != ""
 }
 
 test "a path of the storefront is printed with its address and page_base, a full address as it is" {

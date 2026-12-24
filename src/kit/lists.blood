@@ -11,7 +11,6 @@ pub fn list_of(name: str) -> Option<ListDesc> {
         "quotes" => .Some(quotes_list_desc()),
         "returns" => .Some(returns_list_desc()),
         "reviews" => .Some(reviews_list_desc()),
-        "events" => .Some(events_list_desc()),
         "audit" => .Some(audit_list_desc()),
         "stock" => .Some(stock_list_desc()),
         "baskets" => .Some(baskets_list_desc()),
@@ -26,6 +25,9 @@ pub fn list_of(name: str) -> Option<ListDesc> {
         "price_history" => .Some(price_history_list_desc()),
         "money_entries" => .Some(money_entries_list_desc()),
         "private_access" => .Some(private_access_list_desc()),
+        "events" => .Some(events_list_desc()),
+        "deliveries" => .Some(deliveries_list_desc()),
+        "messages" => .Some(messages_list_desc()),
         _ => .None,
     }
 }
@@ -163,25 +165,6 @@ priv fn reviews_list_desc() -> ListDesc {
     ]
     date_fields(mut fields, "r.created_at", "")
     ListDesc { fields, sorts: [oldest("r.created_at"), newest("r.created_at")], id: "r.id" }
-}
-
-/// `event e`, in the order of the log.
-priv fn events_list_desc() -> ListDesc {
-    let fields: Vec<Field> = [
-        typed_field("after", Value.Count, Test.Own, "Events whose `seq` is above this."),
-        words_field("type", Test.Own, "Only these types, comma separated, such as `order.placed`."),
-        words_field("subject", Test.Equals("e.subject_id"), "The ID of what the events are about."),
-        words_field("subject_type", Test.Equals("e.subject_type"), "Such as `order`."),
-    ]
-    date_fields(mut fields, "e.created_at", "")
-    ListDesc {
-        fields,
-        sorts: [
-            SortKey { name: "oldest", column: "e.seq", kind: SortValue.Amount, descending: false },
-            SortKey { name: "newest", column: "e.seq", kind: SortValue.Amount, descending: true },
-        ],
-        id: "e.id",
-    }
 }
 
 /// `audit_entry a`.
@@ -432,4 +415,36 @@ priv fn private_access_list_desc() -> ListDesc {
         ],
         id: "a.id",
     }
+}
+
+/// `event e`. No sorts: it is a feed, read in the order of `seq`.
+priv fn events_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        words_field("kind", Test.OneOf("e.type"), "Only events of these types, such as `order.paid`, comma separated."),
+        words_field("subject_type", Test.Equals("e.subject_type"), "Only about this sort of record, such as `order`."),
+        words_field("subject_id", Test.Equals("e.subject_id"), "Only about the record of this ID."),
+    ]
+    date_fields(mut fields, "e.created_at", "")
+    ListDesc { fields, sorts: [], id: "e.id" }
+}
+
+/// `webhook_delivery d` with its `event e`. No sorts: newest event first.
+priv fn deliveries_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        choice_field("status", "d.status", "pending,delivered,failed", "Only these."),
+        words_field("kind", Test.OneOf("e.type"), "Only events of these types, comma separated."),
+    ]
+    date_fields(mut fields, "e.created_at", "")
+    ListDesc { fields, sorts: [], id: "d.event_id" }
+}
+
+/// `message m`. No sorts: newest first.
+priv fn messages_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        choice_field("status", "m.status", "queued,sent,failed,skipped", "Only these."),
+        words_field("kind", Test.OneOf("m.kind"), "Only mails of these kinds, such as `order_paid`, comma separated."),
+        words_field("subject_id", Test.Equals("m.subject_id"), "Only those about this order, shipment or other subject."),
+    ]
+    date_fields(mut fields, "m.created_at", "")
+    ListDesc { fields, sorts: [], id: "m.id" }
 }

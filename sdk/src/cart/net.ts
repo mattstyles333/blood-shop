@@ -49,6 +49,14 @@ export function saved(key: string, box: () => Storage = () => localStorage): Sav
   };
 }
 
+/** What belongs to the browser, not the person: where it came from. Every other kept name is theirs. */
+const DEVICE = ["campaign", "landed"];
+
+/** Removes what is kept of a person from both storages, before it returns. */
+export function forget(key: string, kept: Saved = saved(key)) {
+  for (const box of [kept, saved(key, () => sessionStorage)]) for (const name of box.names("")) if (!DEVICE.includes(name)) box.set(name, null);
+}
+
 export function random(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }

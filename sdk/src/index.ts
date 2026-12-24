@@ -195,6 +195,11 @@ export function cookieStorage(
   };
 }
 
+/** Every token is the person's: none outlives their session. */
+async function forgetPerson(storage: TokenStorage) {
+  for (const kind of Object.keys(tokenHeaders) as TokenKind[]) await storage.set(kind, null);
+}
+
 /** Stores the tokens a reply handed out: `<kind>_token`, or `token` told apart by its prefix. */
 async function keepTokens(storage: TokenStorage, group: string, reply: unknown): Promise<void> {
   if (typeof reply !== "object" || reply === null) return;
@@ -277,10 +282,10 @@ async function call(shop: ShopOptions, storage: TokenStorage, group: string, ope
     // The stored session has ended: forget it. The call is not repeated as a guest.
     // A sign-in made while this call was out has stored a newer token: that one stays.
     const sent = headers[tokenHeaders.customer];
-    if (problem.code === "session_ended" && sent && sent === (await storage.get("customer"))) await storage.set("customer", null);
+    if (problem.code === "session_ended" && sent && sent === (await storage.get("customer"))) await forgetPerson(storage);
     throw problem;
   }
-  if (operation.method === "DELETE" && operation.path === "/v1/auth/sessions") await storage.set("customer", null);
+  if (operation.method === "DELETE" && (operation.path === "/v1/auth/sessions" || operation.path === "/v1/me")) await forgetPerson(storage);
   if (operation.response === "raw") return reply;
   if (operation.response === "none") return undefined;
   let data: unknown;

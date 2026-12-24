@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -282,6 +282,7 @@ export interface Shop {
     /**
      * The configurator of a product as this caller sees it: the steps with the product's limits,
      * the market's prices and the shopper's language. A caller who may not see prices gets none.
+     * A product without a configurator answers with no steps.
      *
      * `GET /v1/products/{handle}/configurator`. Any key of the store. Also reads the customer token.
      * @param handle the product's handle or ID.
@@ -1869,24 +1870,21 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
+      after?: number;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before; it wins over `after`. */
       cursor?: string;
-      /** Events whose `seq` is above this. */
-      after?: number;
-      /** Only these types, comma separated, such as `order.placed`. */
-      type?: string;
-      /** The ID of what the events are about. */
-      subject?: string;
-      /** Such as `order`. */
+      /** Only events of these types, such as `order.paid`, comma separated. */
+      kind?: string;
+      /** Only about this sort of record, such as `order`. */
       subject_type?: string;
+      /** Only about the record of this ID. */
+      subject_id?: string;
       /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
       created_since?: string;
       /** Made at or before this moment. */
       created_until?: string;
-      /** One of `oldest`, `newest`; the first is the default. */
-      sort?: string;
     }, options?: CallOptions): Promise<EventList>;
   };
   webhooks: {
@@ -1925,6 +1923,59 @@ export interface Shop {
      * @param id the endpoint's ID.
      */
     delete(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * What was queued for an endpoint, newest first, with how each send went. Finished
+     * deliveries are kept for 30 days.
+     *
+     * `GET /v1/admin/webhooks/{id}/deliveries`. Needs the secret key.
+     * @param id the endpoint's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    deliveries(id: string, query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `pending`, `delivered`, `failed`, comma separated. */
+      status?: string;
+      /** Only events of these types, comma separated. */
+      kind?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+    }, options?: CallOptions): Promise<WebhookDeliveryList>;
+    /**
+     * One delivery.
+     *
+     * `GET /v1/admin/webhooks/{id}/deliveries/{event_id}`. Needs the secret key.
+     * @param id the endpoint's ID.
+     * @param event_id the event's `id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delivery(id: string, event_id: number, options?: CallOptions): Promise<WebhookDelivery>;
+    /**
+     * Queues a delivery again, whether it was delivered, failed or is waiting for a retry. Its
+     * tries start at 0. An event more than three days old is tried once.
+     *
+     * `POST /v1/admin/webhooks/{id}/deliveries/{event_id}/redeliver`. Needs the secret key.
+     * @param id the endpoint's ID.
+     * @param event_id the event's `id`.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    redeliver(id: string, event_id: number, options?: CallOptions): Promise<WebhookDelivery>;
+    /**
+     * Records a `webhook.test` event and queues it for this endpoint alone, whatever types it
+     * takes. Read the delivery to see what the receiver answered.
+     *
+     * `POST /v1/admin/webhooks/{id}/test`. Needs the secret key.
+     * @param id the endpoint's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    test(id: string, options?: CallOptions): Promise<WebhookDelivery>;
   };
   configurators: {
     /**
@@ -2609,6 +2660,30 @@ export interface Shop {
      */
     checkout_link(id: string, body: CheckoutLinkInput, options?: CallOptions): Promise<CheckoutLink>;
     /**
+     * Makes a cart with custom lines, or puts them into an existing one (`cart_id`). The reply
+     * has the cart, its token and the address of its checkout.
+     *
+     * `POST /v1/admin/carts`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    admin_create(body: AdminCartCreate, options?: CallOptions): Promise<AdminCartMade>;
+    /**
+     * Adds, replaces (the same `item`) or removes (`quantity: 0`) custom lines, all or none.
+     *
+     * `POST /v1/admin/carts/{id}/lines`. Needs the secret key.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `currency_fixed` (409 Currency fixed). A cart with a custom line keeps its market and currency.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    admin_lines(id: string, body: AdminCartLines, options?: CallOptions): Promise<Cart>;
+    /**
      * Asks for a quote on the cart. The goods, their answers and files are copied into the quote;
      * the cart stays the shopper's own. The reply alone carries `quote_token`: send it as
      * `Quote-Token`. The cart needs an `email`, unless the shopper is signed in.
@@ -2797,17 +2872,38 @@ export interface Shop {
      * The queued, sent, failed and skipped messages, newest first. A sign-in mail is never here.
      *
      * `GET /v1/admin/messages`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** `queued`, `sent`, `failed` or `skipped`; left out, all. */
-      status?: string;
       /** only those of the last so many days, 1 to 365; left out, all. */
       days?: number;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only these. One or several of `queued`, `sent`, `failed`, `skipped`, comma separated. */
+      status?: string;
+      /** Only mails of these kinds, such as `order_paid`, comma separated. */
+      kind?: string;
+      /** Only those about this order, shipment or other subject. */
+      subject_id?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
     }, options?: CallOptions): Promise<MessageViewList>;
+    /**
+     * Queues a copy of a mail that was sent, failed or skipped. It is written from what is true
+     * now: a mail whose news or link no longer holds is skipped as `stale`. Sign-in mails are
+     * never stored, so none can be sent again.
+     *
+     * `POST /v1/admin/messages/{id}/resend`. Needs the secret key.
+     * @param id the message's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    resend(id: string, options?: CallOptions): Promise<MessageView>;
     /**
      * One mail of the outbox. A sign-in mail is never here.
      *
@@ -2827,6 +2923,32 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     preview(body: PreviewInput, options?: CallOptions): Promise<Preview>;
+    /**
+     * The shop's own wording, by mail and language, with the `{fields}` each mail takes. A mail
+     * with none set is listed once, with an empty `locale`.
+     *
+     * `GET /v1/admin/mail_wordings`. Needs the secret key.
+     */
+    wordings_list(options?: CallOptions): Promise<MailWordingList>;
+    /**
+     * Sets the shop's words for one mail in one language. A mail in `de-AT` takes `de-AT`, else
+     * `de`. The shop's notes are printed as before.
+     *
+     * `PUT /v1/admin/mail_wordings/{kind}/{locale}`. Needs the secret key.
+     * @param kind the mail, as `GET /mail_wordings` lists it.
+     * @param locale BCP 47.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    wordings_put(kind: string, locale: string, body: Wording, options?: CallOptions): Promise<MailWording>;
+    /**
+     * Goes back to the release's own words.
+     *
+     * `DELETE /v1/admin/mail_wordings/{kind}/{locale}`. Needs the secret key.
+     * @param kind the mail.
+     * @param locale BCP 47, as it was set.
+     */
+    wordings_delete(kind: string, locale: string, options?: CallOptions): Promise<void>;
     /**
      * Who asked for no more of a kind of mail, newest first. Only a hash of the address is
      * kept: ask with `email` whether one is here.
@@ -3654,6 +3776,10 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/admin/webhooks/{id}"},
     put: {"method":"PUT","path":"/v1/admin/webhooks/{id}","body":"json"},
     delete: {"method":"DELETE","path":"/v1/admin/webhooks/{id}","response":"none"},
+    deliveries: {"method":"GET","path":"/v1/admin/webhooks/{id}/deliveries","query":true},
+    delivery: {"method":"GET","path":"/v1/admin/webhooks/{id}/deliveries/{event_id}"},
+    redeliver: {"method":"POST","path":"/v1/admin/webhooks/{id}/deliveries/{event_id}/redeliver","idempotent":true},
+    test: {"method":"POST","path":"/v1/admin/webhooks/{id}/test","idempotent":true},
   },
   configurators: {
     list: {"method":"GET","path":"/v1/admin/configurators","query":true},
@@ -3728,6 +3854,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     checkout: {"method":"POST","path":"/v1/carts/{id}/checkout","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     reopen: {"method":"POST","path":"/v1/carts/{id}/reopen","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout_link: {"method":"POST","path":"/v1/carts/{id}/checkout_link","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    admin_create: {"method":"POST","path":"/v1/admin/carts","body":"json","idempotent":true},
+    admin_lines: {"method":"POST","path":"/v1/admin/carts/{id}/lines","body":"json","idempotent":true},
     request_quote: {"method":"POST","path":"/v1/carts/{id}/quote","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
   },
   quotes: {
@@ -3748,10 +3876,14 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},
+    resend: {"method":"POST","path":"/v1/admin/messages/{id}/resend","idempotent":true},
     get: {"method":"GET","path":"/v1/admin/messages/{id}"},
   },
   mail: {
     preview: {"method":"POST","path":"/v1/admin/mail_previews","body":"json"},
+    wordings_list: {"method":"GET","path":"/v1/admin/mail_wordings"},
+    wordings_put: {"method":"PUT","path":"/v1/admin/mail_wordings/{kind}/{locale}","body":"json"},
+    wordings_delete: {"method":"DELETE","path":"/v1/admin/mail_wordings/{kind}/{locale}","response":"none"},
     stops_list: {"method":"GET","path":"/v1/admin/mail_stops","query":true},
   },
   imports: {

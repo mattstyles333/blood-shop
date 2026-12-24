@@ -19,10 +19,36 @@ pub fn number_events() -> i64 needs { sql.Db } fails { sql.Error } {
     sql"select number_events()".scalar<i64>()?
 }
 
-/// The numbered events of these IDs.
-pub fn events_by_id(store: str, ids: str, order: sql.Query) -> Vec<Event> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"select id, seq, type as kind, subject_type, subject_id, data::text as data, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
-        from event e where store_id = $store and id = any(string_to_array($ids, ',')::bigint[]) order by ${order}".query_as<EventRow>()?
+@derive(sql.Row)
+priv struct Lapsed {
+    store_id: str,
+    id: str,
+}
+
+/// Writes `quote.expired` once for each offer that ran out in the last three days, of any store.
+/// The quote itself is not changed: it reads `expired` from its date.
+pub fn announce_expired_quotes() -> u64 needs { sql.Db } fails { sql.Error } {
+    let due = sql"select q.store_id, q.id from quote q
+        where q.status = 'offered' and q.expires_at <= now() and q.expires_at > now() - interval '3 days'
+            and not exists (select 1 from event e where e.store_id = q.store_id and e.type = 'quote.expired'
+                and e.subject_id = q.id and e.created_at >= q.expires_at)
+        limit 100".query_as<Lapsed>()?
+    let told: u64 = 0u64
+    for q in due {
+        kit.emit_for(q.store_id, "quote.expired", "quote", q.id, kit.empty_object())?
+        told += 1u64
+    }
+    told
+}
+
+/// Up to `limit` numbered events after `after`.
+pub fn events_after(store: str, after: i64, mut filters: Vec<sql.Query>, limit: u64) -> Vec<Event> needs { sql.Db, sql.pg.Pg } fails { sql.Error } {
+    let take = limit.to_i64()
+    filters.push(sql"e.store_id = $store")
+    filters.push(sql"e.seq > $after")
+    let wanted = sql.and_all(filters)
+    let rows = sql"select e.id, e.seq, e.type as kind, e.subject_type, e.subject_id, e.data::text as data, to_char(e.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from event e where ${wanted} order by e.seq limit $take".query_as<EventRow>()?
     let out: Vec<Event> = []
     for r in rows {
         out.push(Event {
@@ -268,4 +294,43 @@ pub fn purge_idempotency() -> u64 needs { sql.Db } fails { sql.Error } {
         delete from idempotency i using old
         where i.store_id = old.store_id and i.operation = old.operation and i.holder_hash = old.holder_hash and i.key = old.key".exec()?
     std.num.max(gone, 0i64).to_u64()
+}
+
+/// An endpoint's deliveries that `filters` keeps, newest event first.
+pub fn deliveries_of(store: str, endpoint: str, mut filters: Vec<sql.Query>, limit: u64) -> Vec<WebhookDelivery> needs { sql.Db, sql.pg.Pg } fails { sql.Error } {
+    let take = limit.to_i64()
+    filters.push(sql"d.store_id = $store")
+    filters.push(sql"d.endpoint_id = $endpoint")
+    let wanted = sql.and_all(filters)
+    sql"select d.event_id, e.type as kind, e.subject_type, e.subject_id, d.status, d.attempt::bigint as tries,
+            d.response_code::bigint as response_code,
+            to_char(e.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
+            to_char(d.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as updated_at,
+            case when d.status = 'pending' then to_char(d.next_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') end as next_at
+        from webhook_delivery d join event e on e.store_id = d.store_id and e.id = d.event_id
+        where ${wanted} order by d.event_id desc limit $take".query_as<WebhookDelivery>()?
+}
+
+/// Whether this server's connections queue and send webhooks.
+pub fn webhooks_on() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(current_setting('bloodshop.webhooks', true), '') = 'on'".scalar<bool>()?
+}
+
+/// Makes a delivery due now, with no tries behind it. False when there is none.
+pub fn requeue(store: str, endpoint: str, event: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let moved = sql"update webhook_delivery set status = 'pending', attempt = 0, next_at = now(), response_code = null
+        where store_id = $store and endpoint_id = $endpoint and event_id = $event".exec()?
+    if moved > 0 {
+        let _ = sql"update webhook_endpoint set next_at = now() where store_id = $store and id = $endpoint".exec()?
+    }
+    moved > 0
+}
+
+/// A `webhook.test` event queued for one endpoint only, and its `id`.
+pub fn queue_test(store: str, endpoint: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"with made as (
+            insert into event (store_id, type, subject_type, subject_id) values ($store, 'webhook.test', 'webhook', $endpoint)
+            returning id)
+        insert into webhook_delivery (store_id, event_id, endpoint_id) select $store, made.id, $endpoint from made
+        returning event_id".scalar<i64>()?
 }
