@@ -243,7 +243,7 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
                 if held is .None { fail missing("collection") }
             }
             let ask = Ask {
-                q: asked,
+                q: asked.clone(),
                 locales: text.locale_chain(locale),
                 sort: order.clone(),
                 collection: held,
@@ -262,6 +262,12 @@ pub layer Catalog.Live: Catalog needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx
             let found = product_page(store, front.id, hidden, at, locale, ask, size)?
             // Only an empty list asks whether a filter's name is one the shop has.
             if codes.len() > 0u64 && found.data.len() == 0u64 { refuse_unknown_filters(store, front.id, hidden.products.clone(), codes)? }
+            // A shop's own search words that lead nowhere; the one write of this read besides the counts.
+            if found.data.len() == 0u64 && cursor is .None && collection is .None && codes.len() == 0u64 && brand is .None
+                && price_min is .None && price_max is .None && in_stock is .None && updated_since is .None
+                && kit.Ctx.caller().kind is .Publishable {
+                if asked is .Some(text) { note_miss(store, kit.Ctx.zone(), locale, text)? }
+            }
             found
         } catch {
             http.Answered { answer } => fail http.Answered { answer },

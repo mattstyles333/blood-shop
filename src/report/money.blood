@@ -1,0 +1,286 @@
+/// Tax, refunds, discounts and best sellers: all start from the entries of the money ledger.
+namespace report
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct TaxRow {
+    /// Where the goods went; empty when the order has no delivery or billing address.
+    @kit.Shape(example: "GB")
+    pub country: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    @kit.Shape(example: "VAT")
+    pub name: str,
+    /// Parts per million: 200000 is 20%.
+    pub rate_ppm: i64,
+    pub tax: i64,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct TaxTotal {
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub charged: i64,
+    pub credited: i64,
+    /// `charged` less `credited`, the same as `net` of the sales report.
+    pub net: i64,
+    pub tax: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct TaxReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<TaxRow>,
+    /// One for each currency.
+    pub totals: Vec<TaxTotal>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct RefundRow {
+    /// The first day of the period.
+    @kit.Shape(example: "2026-12-01")
+    pub period: str,
+    @kit.Shape(example: "uk")
+    pub market: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// The way of payment the money went back by; `store_credit` is credit and gift cards.
+    @kit.Shape(example: "stripe")
+    pub provider: str,
+    pub refunds: i64,
+    pub amount: i64,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct MoneyTotal {
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub count: i64,
+    pub amount: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct RefundReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<RefundRow>,
+    pub totals: Vec<MoneyTotal>,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct DiscountRow {
+    /// The code entered; none for a discount that applied by itself.
+    pub code: Option<str>,
+    @kit.Shape(example: "Round frame")
+    pub title: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub orders: i64,
+    /// What it took off: off the goods, or off delivery for free delivery.
+    pub amount: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct DiscountReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<DiscountRow>,
+    pub totals: Vec<MoneyTotal>,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct BestSeller {
+    @kit.Shape(example: "prod_01")
+    pub product_id: Option<str>,
+    @kit.Shape(example: "Round frame")
+    pub title: str,
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    pub units: i64,
+    pub orders: i64,
+    /// What the lines came to after discounts.
+    pub sales: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct BestSellerReport {
+    @kit.Shape(example: "2026-12-01")
+    pub from: str,
+    @kit.Shape(example: "2026-12-23")
+    pub to: str,
+    @kit.Shape(example: "Europe/London")
+    pub timezone: str,
+    @kit.Shape(example: "What this report counts, in words.")
+    pub counts: str,
+    pub rows: Vec<BestSeller>,
+}
+
+const TAX_COUNTS: str = "Each charge and credit note of the money ledger carries its order's tax in proportion to its amount, by rate and delivery country, per currency, rounded for each row. Refunds move money, not tax: the credit note written when staff decided already took it off."
+const REFUND_COUNTS: str = "Refund entries of the money ledger, on the day the money went, in the store's time zone, per currency. Money given back to store credit or a gift card is `store_credit`."
+const DISCOUNT_COUNTS: str = "Discounts on the orders whose sale is in these days, as the money ledger has them, per currency. An order cancelled or returned later still counts here; its credit note is in the sales report."
+const BEST_COUNTS: str = "Lines of the orders whose sale is in these days, as the money ledger has them, per currency, the most units first. `sales` is the lines after discounts; later returns and refunds are not taken off."
+
+priv fn tax_rows(store: str, zone: str, first: str, last: str, market: str) -> Vec<TaxRow> needs { sql.Db } fails { sql.Error } {
+    let entries = ledger_entries(store, zone, market)
+    sql"with entry as (${entries}), part as (
+            select case when e.kind = 'charge' then e.amount else -e.amount end as amount, e.currency, o.total, o.taxes,
+                coalesce(o.shipping_address->>'country', o.billing_address->>'country', '') as country
+            from entry e join orders o on o.store_id = $store and o.id = e.order_id
+            where e.kind <> 'refund' and e.day between $first::date and $last::date
+        )
+        select p.country, p.currency, coalesce(t.name, 'No tax') as name, coalesce(t.rate_ppm, 0)::bigint as rate_ppm,
+            coalesce(round(sum(p.amount::numeric * (t.amount->>'amount')::numeric / nullif(p.total, 0))), 0)::bigint as tax
+        from part p left join lateral jsonb_to_recordset(p.taxes) as t(name text, rate_ppm bigint, amount jsonb) on true
+        group by 1, 2, 3, 4 order by 1, 2, 4, 3".query_as<TaxRow>()?
+}
+
+priv fn tax_totals(store: str, zone: str, first: str, last: str, market: str) -> Vec<TaxTotal> needs { sql.Db } fails { sql.Error } {
+    let entries = ledger_entries(store, zone, market)
+    sql"with entry as (${entries})
+        select e.currency,
+            coalesce(sum(e.amount) filter (where e.kind = 'charge'), 0)::bigint as charged,
+            coalesce(sum(e.amount) filter (where e.kind = 'credit_note'), 0)::bigint as credited,
+            sum(case when e.kind = 'charge' then e.amount else -e.amount end)::bigint as net,
+            coalesce(round(sum((case when e.kind = 'charge' then e.amount else -e.amount end)::numeric * o.tax_total / nullif(o.total, 0))), 0)::bigint as tax
+        from entry e join orders o on o.store_id = $store and o.id = e.order_id
+        where e.kind <> 'refund' and e.day between $first::date and $last::date
+        group by 1 order by 1".query_as<TaxTotal>()?
+}
+
+pub fn tax_report(from: Option<str>, to: Option<str>, market: Option<str>) -> TaxReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let days = need_days(from, to, zone)?
+    let wanted: str = market ?? ""
+    try {
+        let rows = tax_rows(store, zone, days.first, days.last, wanted)?
+        let totals = tax_totals(store, zone, days.first, days.last, wanted)?
+        TaxReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: TAX_COUNTS, rows, totals }
+    } catch {
+        e => fail kit.db_error(e),
+    }
+}
+
+priv fn refund_rows(store: str, zone: str, first: str, last: str, market: str, by: str) -> Vec<RefundRow> needs { sql.Db } fails { sql.Error } {
+    let entries = ledger_entries(store, zone, market)
+    sql"with entry as (${entries})
+        select date_trunc($by, e.day::timestamp)::date::text as period, e.market_code as market, e.currency,
+            coalesce(p.provider, '') as provider, count(*)::bigint as refunds, sum(e.amount)::bigint as amount
+        from entry e
+            left join refund r on r.store_id = $store and r.id = e.refund_id
+            left join payment p on p.store_id = $store and p.id = r.payment_id
+        where e.kind = 'refund' and e.day between $first::date and $last::date
+        group by 1, 2, 3, 4 order by 1, 2, 3, 4".query_as<RefundRow>()?
+}
+
+pub fn refund_totals(rows: Vec<RefundRow>) -> Vec<MoneyTotal> {
+    let out: Vec<MoneyTotal> = []
+    let seen: Vec<str> = []
+    for r in rows {
+        if !seen.any({ c => c == r.currency }) { seen.push(r.currency.clone()) }
+    }
+    for currency in seen {
+        let t = MoneyTotal { currency: currency.clone(), count: 0, amount: 0 }
+        for r in rows {
+            if r.currency == currency {
+                t.count += r.refunds
+                t.amount += r.amount
+            }
+        }
+        out.push(t)
+    }
+    out
+}
+
+pub fn refund_report(from: Option<str>, to: Option<str>, by: Option<str>, market: Option<str>) -> RefundReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let period: str = by ?? "day"
+    if period != "day" && period != "week" && period != "month" { fail kit.refuse("invalid_input", "`by` is `day`, `week` or `month`.") }
+    let days = need_days(from, to, zone)?
+    let wanted: str = market ?? ""
+    let rows = try { refund_rows(store, zone, days.first, days.last, wanted, period)? } catch { e => fail kit.db_error(e) }
+    let totals = refund_totals(rows)
+    RefundReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: REFUND_COUNTS, rows, totals }
+}
+
+priv fn discount_rows(store: str, zone: str, first: str, last: str, market: str) -> Vec<DiscountRow> needs { sql.Db } fails { sql.Error } {
+    let entries = ledger_entries(store, zone, market)
+    sql"with entry as (${entries})
+        select d.code, coalesce(d.title, '') as title, e.currency, count(distinct e.order_id)::bigint as orders,
+            coalesce(sum((d.amount->>'amount')::bigint), 0)::bigint as amount
+        from entry e join orders o on o.store_id = $store and o.id = e.order_id
+            cross join lateral jsonb_to_recordset(o.discounts) as d(code text, title text, amount jsonb)
+        where e.head and e.day between $first::date and $last::date
+        group by 1, 2, 3 order by e.currency, amount desc, 2, 1".query_as<DiscountRow>()?
+}
+
+pub fn discount_totals(rows: Vec<DiscountRow>) -> Vec<MoneyTotal> {
+    let out: Vec<MoneyTotal> = []
+    let seen: Vec<str> = []
+    for r in rows {
+        if !seen.any({ c => c == r.currency }) { seen.push(r.currency.clone()) }
+    }
+    for currency in seen {
+        let t = MoneyTotal { currency: currency.clone(), count: 0, amount: 0 }
+        for r in rows {
+            if r.currency == currency {
+                t.count += r.orders
+                t.amount += r.amount
+            }
+        }
+        out.push(t)
+    }
+    out
+}
+
+pub fn discount_report(from: Option<str>, to: Option<str>, market: Option<str>) -> DiscountReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let days = need_days(from, to, zone)?
+    let wanted: str = market ?? ""
+    let rows = try { discount_rows(store, zone, days.first, days.last, wanted)? } catch { e => fail kit.db_error(e) }
+    let totals = discount_totals(rows)
+    DiscountReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: DISCOUNT_COUNTS, rows, totals }
+}
+
+pub fn best_seller_report(from: Option<str>, to: Option<str>, market: Option<str>, limit: Option<u64>) -> BestSellerReport needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { http.Answered } {
+    let store = kit.need_scope("read")?
+    let zone = kit.Ctx.zone()
+    let size = kit.page_limit(limit)
+    let days = need_days(from, to, zone)?
+    let wanted: str = market ?? ""
+    let found = try { summed(store, zone, days.first, days.last, "product", wanted)? } catch { e => fail kit.db_error(e) }
+    let all: Vec<BestSeller> = []
+    for s in found {
+        if s.title is .Some(title) {
+            if s.units > 0 {
+                all.push(BestSeller { product_id: s.product_id.clone(), title: title.clone(), currency: s.currency.clone(), units: s.units, orders: s.orders, sales: s.charged })
+            }
+        }
+    }
+    all.sort_by({ a, b => if a.units != b.units { b.units.cmp(a.units) } else { b.sales.cmp(a.sales) } })
+    let rows: Vec<BestSeller> = []
+    for r in all {
+        if rows.len() < size { rows.push(r.clone()) }
+    }
+    BestSellerReport { from: days.first.clone(), to: days.last.clone(), timezone: zone.clone(), counts: BEST_COUNTS, rows }
+}

@@ -94,7 +94,7 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
         sql"select order_id from payment where store_id = $store and id = ${go.id}".scalar<str>()?
     } catch { _ => return Asked {} }
     // A mark that fails leaves nothing sent, so nothing is loose.
-    let marked: bool = try { mark_payment_sent(store, go.id, claim.until)? } catch { _ => return Asked { by_id: .Some(true) } }
+    let marked: bool = try { mark_payment_sent(store, go.id, claim.until, settings.account_id)? } catch { _ => return Asked { by_id: .Some(true) } }
     if !marked { return Asked {} }
     // The mark may have waited for a lock or a connection.
     if !may_send(elapsed_ms(started_ns)) { return Asked {} }
@@ -111,6 +111,7 @@ priv fn create_at(settings: Settings, store: str, go: Go, claim: PaymentClaim, s
         },
         return_url: if asked_back.len() > 0u64 { .Some(returning(asked_back, order, go.id)) } else { .None },
         due_at: claim.due_at.clone(),
+        field: method == .Some(cart.types.PaymentCode.Card) && settings.revolut_card_field,
     }
     try {
         let made = Provider.create(provider, ask)?
