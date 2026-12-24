@@ -1,8 +1,47 @@
 /// Contract section 19: how a store is reached, its policies and its look, and what a `PUT` checks.
 namespace store
 
+/// The colours of dark pages, for a visitor who asks for them. What is left out is worked out.
+@derive(std.Json, kit.Shape)
+pub struct BrandDarkSettings {
+    /// Links and buttons; left out, the light accent, lightened until it reads.
+    @kit.Shape(example: "#5cc4cc")
+    pub accent: Option<str> = .None,
+    /// Text on the accent colour.
+    @kit.Shape(example: "#0b1418")
+    pub on_accent: Option<str> = .None,
+    /// Text.
+    @kit.Shape(example: "#eef0f3")
+    pub ink: Option<str> = .None,
+    /// Quieter text.
+    @kit.Shape(example: "#a9b0bb")
+    pub muted: Option<str> = .None,
+    /// The page.
+    @kit.Shape(example: "#15181c")
+    pub paper: Option<str> = .None,
+    /// Panels on the page.
+    @kit.Shape(example: "#1f2328")
+    pub wash: Option<str> = .None,
+    /// Behind product pictures.
+    @kit.Shape(example: "#ffffff")
+    pub picture_bg: Option<str> = .None,
+    /// Dividing lines.
+    @kit.Shape(example: "#383d45")
+    pub line: Option<str> = .None,
+    /// Edges of fields.
+    @kit.Shape(example: "#8b93a0")
+    pub edge: Option<str> = .None,
+    /// The header.
+    @kit.Shape(example: "#15181c")
+    pub head_bg: Option<str> = .None,
+    /// Text of the header.
+    @kit.Shape(example: "#eef0f3")
+    pub head_ink: Option<str> = .None,
+}
+
 /// The look of the pages. The names are the CSS variables; what is left out takes the page's
-/// default. Colours are `#rgb` or `#rrggbb`.
+/// default. Colours are `#rgb` or `#rrggbb`. A colour too weak to read is not refused: the pages use
+/// the nearest shade that reads, and the reply's `warnings` say which.
 @derive(std.Json, kit.Shape)
 pub struct BrandSettings {
     @kit.Shape(example: "{\"url\":\"https://shop.example.com/logo.svg\",\"alt\":\"Example Shop\",\"width\":160,\"height\":40}")
@@ -51,6 +90,9 @@ pub struct BrandSettings {
     @kit.Shape(example: "700")
     pub weight_head: Option<u32> = .None,
     pub case_head: Option<cart.types.HeadCase> = .None,
+    /// Dark colours. The hosted pages, drawer and lens form then follow the visitor's
+    /// `prefers-color-scheme`; mails stay light.
+    pub dark: Option<BrandDarkSettings> = .None,
 }
 
 priv fn first(top: Option<str>, base: Option<str>) -> Option<str> {
@@ -80,7 +122,26 @@ pub fn brand_over(base: BrandSettings, top: BrandSettings) -> BrandSettings {
         font_head: match top.font_head { .Some(v) => .Some(v.clone()), .None => base.font_head.clone() },
         weight_head: match top.weight_head { .Some(v) => .Some(v), .None => base.weight_head },
         case_head: match top.case_head { .Some(v) => .Some(v.clone()), .None => base.case_head.clone() },
+        dark: dark_over(base.dark, top.dark),
     }
+}
+
+priv fn dark_over(base: Option<BrandDarkSettings>, top: Option<BrandDarkSettings>) -> Option<BrandDarkSettings> {
+    let .Some(over) = top else { return base.clone() }
+    let .Some(under) = base else { return .Some(over.clone()) }
+    .Some(BrandDarkSettings {
+        accent: first(over.accent, under.accent),
+        on_accent: first(over.on_accent, under.on_accent),
+        ink: first(over.ink, under.ink),
+        muted: first(over.muted, under.muted),
+        paper: first(over.paper, under.paper),
+        wash: first(over.wash, under.wash),
+        picture_bg: first(over.picture_bg, under.picture_bg),
+        line: first(over.line, under.line),
+        edge: first(over.edge, under.edge),
+        head_bg: first(over.head_bg, under.head_bg),
+        head_ink: first(over.head_ink, under.head_ink),
+    })
 }
 
 priv fn hex(c: u8) -> Option<u8> {
@@ -253,89 +314,28 @@ priv fn font_faults(path: str, font: cart.types.Font, origins: Vec<str>, mut fau
     }
 }
 
-/// The colours a page uses when the brand names none.
-priv fn shown(colour: Option<str>, fallback: str) -> str {
-    match colour {
-        .Some(c) => c.clone(),
-        .None => fallback.clone(),
-    }
-}
-
-priv fn needs_contrast(path: str, name: str, on: str, ratio: str, better: str) -> engine.ProblemField {
-    kit.field_error("$path.$name", "contrast", "$name needs a contrast of $ratio:1 on $on; the nearest colour that passes is $better.")
-}
-
-/// Text needs 4.5:1, the edge of a field 3:1 (contract section 19). Each colour named is given the
-/// nearest shade that passes, and all the shades given pass together. `colours` are in the order
-/// `brand_faults` lists them.
-priv fn contrast_faults(path: str, colours: Vec<(str, str)>) -> Vec<engine.ProblemField> {
-    let faults: Vec<engine.ProblemField> = []
-    let accent: str = colours[0u64].1.clone()
-    let paper: str = colours[4u64].1.clone()
-    let wash: str = colours[5u64].1.clone()
-    let new_wash: str = wash.clone()
-    // The text on paper and wash. Where no shade passes on both, the wash gives way.
-    let texts: Vec<str> = []
-    for i in [2u64, 3u64] {
-        let name: str = colours[i].0.clone()
-        let colour: str = colours[i].1.clone()
-        match nearest_passing(colour, [paper.clone(), new_wash.clone()], 4.5) {
-            .Some(better) => {
-                if better != colour { faults.push(needs_contrast(path, name, "paper and wash", "4.5", better)) }
-                texts.push(better)
-            },
-            .None => {
-                let better: str = nearest_passing(colour, [paper.clone()], 4.5) ?? "#000000"
-                if better != colour { faults.push(needs_contrast(path, name, "paper", "4.5", better)) }
-                texts.push(better)
-                new_wash = nearest_passing(new_wash, texts.clone(), 4.5) ?? paper.clone()
-            },
-        }
-    }
-    if new_wash != wash { faults.push(needs_contrast(path, "wash", "the text", "4.5", new_wash)) }
-    // Accent is settled before the text that stands on it.
-    let new_accent: str = nearest_passing(accent, [paper.clone()], 4.5) ?? accent.clone()
-    if new_accent != accent { faults.push(needs_contrast(path, "accent", "paper", "4.5", new_accent)) }
-    let pairs: Vec<(u64, str, str, f64, str)> = [
-        (1u64, new_accent.clone(), "accent", 4.5, "4.5"),
-        (9u64, colours[8u64].1.clone(), "head_bg", 4.5, "4.5"),
-        (7u64, paper.clone(), "paper", 3.0, "3"),
-    ]
-    for (i, back, on, least, ratio) in pairs {
-        let name: str = colours[i].0.clone()
-        let colour: str = colours[i].1.clone()
-        let better: str = nearest_passing(colour, [back.clone()], least) ?? colour.clone()
-        if better != colour { faults.push(needs_contrast(path, name, on, ratio, better)) }
-    }
-    faults
-}
-
 /// What is refused in `look`, the brand as a page will show it. `origins` are those a font may be
 /// loaded from; `path` is where the brand stands in the body.
 pub fn brand_faults(path: str, look: BrandSettings, origins: Vec<str>) -> Vec<engine.ProblemField> {
     let faults: Vec<engine.ProblemField> = []
-    let colours: Vec<(str, str)> = [
-        ("accent", shown(look.accent, "#0f5c63")),
-        ("on_accent", shown(look.on_accent, "#ffffff")),
-        ("ink", shown(look.ink, "#1c2430")),
-        ("muted", shown(look.muted, "#535c6b")),
-        ("paper", shown(look.paper, "#ffffff")),
-        ("wash", shown(look.wash, "#f4f2ee")),
-        ("line", shown(look.line, "#d5d1c9")),
-        ("edge", shown(look.edge, "#767d89")),
-        ("head_bg", shown(look.head_bg, "#ffffff")),
-        ("head_ink", shown(look.head_ink, "#1c2430")),
+    let colours: Vec<(str, Option<str>)> = [
+        ("accent", look.accent.clone()), ("on_accent", look.on_accent.clone()), ("ink", look.ink.clone()),
+        ("muted", look.muted.clone()), ("paper", look.paper.clone()), ("wash", look.wash.clone()),
+        ("picture_bg", look.picture_bg.clone()), ("line", look.line.clone()), ("edge", look.edge.clone()),
+        ("head_bg", look.head_bg.clone()), ("head_ink", look.head_ink.clone()),
     ]
-    for (name, colour) in colours {
-        if luminance(colour) == .None {
+    if look.dark is .Some(d) {
+        for (name, colour) in [
+            ("dark.accent", d.accent.clone()), ("dark.on_accent", d.on_accent.clone()), ("dark.ink", d.ink.clone()),
+            ("dark.muted", d.muted.clone()), ("dark.paper", d.paper.clone()), ("dark.wash", d.wash.clone()),
+            ("dark.picture_bg", d.picture_bg.clone()), ("dark.line", d.line.clone()), ("dark.edge", d.edge.clone()),
+            ("dark.head_bg", d.head_bg.clone()), ("dark.head_ink", d.head_ink.clone()),
+        ] { colours.push((name.clone(), colour.clone())) }
+    }
+    for (name, given) in colours {
+        if given is .Some(colour) && luminance(colour) == .None {
             faults.push(kit.field_error("$path.$name", "invalid", "Use #rgb or #rrggbb."))
         }
-    }
-    if faults.len() == 0u64 {
-        for fault in contrast_faults(path, colours) { faults.push(fault.clone()) }
-    }
-    if look.picture_bg is .Some(colour) && luminance(colour) == .None {
-        faults.push(kit.field_error("$path.picture_bg", "invalid", "Use #rgb or #rrggbb."))
     }
     if look.logo is .Some(logo) {
         if logo.width <= 0 || logo.height <= 0 { faults.push(kit.field_error("$path.logo", "invalid", "Give the size in pixels, above 0.")) }
@@ -358,30 +358,37 @@ pub fn policy_faults(path: str, policies: Vec<cart.types.Policy>) -> Vec<engine.
     faults
 }
 
-/// `look` with every value a page needs: what was left out takes its default, and headings the
-/// body's font.
+/// `look` with every value a page needs: what was left out takes its default, headings the body's
+/// font, and every colour is one that reads where the pages put it (`readable.blood`).
 pub fn resolved(look: BrandSettings) -> cart.types.Brand {
     let font: cart.types.Font = match look.font {
         .Some(f) => f.clone(),
         .None => cart.types.Font { family: "system-ui, sans-serif" },
     }
+    let light = light_palette(look, "").colours
+    let plain_paper = (luminance(light.paper) ?? 1.0) > 0.99
     cart.types.Brand {
         logo: match look.logo { .Some(v) => .Some(v.clone()), .None => .None },
-        accent: shown(look.accent, "#0f5c63"),
-        on_accent: shown(look.on_accent, "#ffffff"),
-        ink: shown(look.ink, "#1c2430"),
-        muted: shown(look.muted, "#535c6b"),
-        paper: shown(look.paper, "#ffffff"),
-        wash: shown(look.wash, "#f4f2ee"),
-        picture_bg: match look.picture_bg { .Some(v) => v.clone(), .None => "" },
-        line: shown(look.line, "#d5d1c9"),
-        edge: shown(look.edge, "#767d89"),
-        head_bg: shown(look.head_bg, "#ffffff"),
-        head_ink: shown(look.head_ink, "#1c2430"),
+        accent: light.accent.clone(),
+        on_accent: light.on_accent.clone(),
+        ink: light.ink.clone(),
+        muted: light.muted.clone(),
+        paper: light.paper.clone(),
+        wash: light.wash.clone(),
+        picture_bg: light.picture_bg.clone(),
+        line: light.line.clone(),
+        edge: light.edge.clone(),
+        head_bg: light.head_bg.clone(),
+        head_ink: light.head_ink.clone(),
         radius_px: (look.radius_px ?? 4u32).to_i64(),
         font_head: match look.font_head { .Some(f) => f.clone(), .None => font.clone() },
         font,
         weight_head: (look.weight_head ?? 700u32).to_i64(),
         case_head: match look.case_head { .Some(v) => v.clone(), .None => cart.types.HeadCase.AsWritten },
+        // On white the stylesheet's own status colours read, and follow a host page's colours.
+        bad_text: if plain_paper { "" } else { light.bad_text.clone() },
+        ok_text: if plain_paper { "" } else { light.ok_text.clone() },
+        warn_text: if plain_paper { "" } else { light.warn_text.clone() },
+        dark: match dark_palette(look, "") { .Some(p) => .Some(p.colours.clone()), .None => .None },
     }
 }
