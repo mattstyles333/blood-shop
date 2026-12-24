@@ -115,7 +115,7 @@ test "a press to sign in tells the page and goes where it says" {
     let s = ready_state()
     s.ui.attrs.insert("signin", "/login")
     let after = told(s, "{\"type\":\"press\",\"data\":{\"do\":\"signin\"}}")
-    assert after.work.len() == 2u64
+    assert after.work.len() == 3u64
 }
 
 test "a field left empty is asked for by name and eye, once" {
@@ -143,8 +143,8 @@ test "the count of wrong answers is a press to the first, and a bare address is 
     let other = ready_state()
     other.ui.attrs.insert("signin", "login")
     let went = told(other, "{\"type\":\"press\",\"data\":{\"do\":\"signin\"}}")
-    assert went.work.len() == 2u64
-    if went.work[1u64] is .Go(to) { assert to == "/login" } else { assert false }
+    assert went.work.len() == 3u64
+    if went.work[2u64] is .Go(to) { assert to.starts_with("/login?return_url=") } else { assert false }
 }
 
 test "an empty form is not said to be empty above its empty fields" {
@@ -152,6 +152,13 @@ test "an empty form is not said to be empty above its empty fields" {
     s.ui.tried = true
     s.reply = parsed("{\"problems\":[{\"field\":\"answers.rx\",\"code\":\"required\",\"message\":\"Prescription: enter a value.\"},{\"field\":\"answers.rx.right_sph\",\"code\":\"required\",\"message\":\"m\"}]}")
     assert problem(s, "rx") == ""
+}
+
+test "a field the API refused is found by its path" {
+    let at: str = try {
+        refused_at(std.json.Value.parse("{\"path\":\"lines[0].gift.to_email\",\"code\":\"invalid\"}")?)
+    } catch { std.json.Bad { .. } => "bad" }
+    assert at == "lines[0].gift.to_email"
 }
 
 test "a column is named without its eye, with a capital" {
@@ -162,4 +169,77 @@ test "a column is named without its eye, with a capital" {
     assert short("Left øje") == "Øje"
     assert short("Left ÷") == "÷"
     assert short("Pupil distance") == "Pupil distance"
+}
+
+test "what fits comes before what does not, and the total says the least until there is one" {
+    let s = ready_state()
+    s.info = parsed("{\"price\":{\"status\":\"from\",\"unit\":{\"amount\":3400,\"currency\":\"GBP\",\"display\":\"£34.00\"}}}")
+    s.doc = parsed("{\"steps\":[{\"id\":\"d\",\"label\":\"Design\",\"kind\":\"choice\",\"required\":true,\"available\":true,\"options\":[{\"id\":\"a\",\"label\":\"Alpha\",\"available\":false,\"unavailable_message\":\"Single vision only.\"},{\"id\":\"b\",\"label\":\"Bravo\",\"available\":false,\"unavailable_message\":\"Single vision only.\"},{\"id\":\"c\",\"label\":\"Charlie\",\"available\":false,\"unavailable_message\":\"Single vision only.\"},{\"id\":\"e\",\"label\":\"Delta\",\"available\":false,\"unavailable_message\":\"Single vision only.\"},{\"id\":\"f\",\"label\":\"Echo\",\"available\":false,\"unavailable_message\":\"Single vision only.\"},{\"id\":\"g\",\"label\":\"Varifocal\",\"available\":true}]}]}")
+    s.reply = parsed("{\"visible_steps\":[\"d\"],\"problems\":[{\"field\":\"answers.d\",\"code\":\"required\",\"message\":\"m\"}]}")
+    let html = view(s)
+    assert html.contains("Varifocal") && !html.contains("Echo")
+    assert html.contains("From £34.00")
+}
+
+test "a basket the form makes carries the discount of the link, and one already there is told" {
+    let url = "https://a.test/p?discount=WELCOME10"
+    assert cart.app.link_patch(url) == .Some("{\"link_code\":\"WELCOME10\"}")
+    assert cart.app.link_patch("https://a.test/p").is_none()
+    let (came, _) = cart.app.arrived(url, "", 5i64)
+    assert cart.app.create_body(came, "gb", "en-GB", "{\"lines\":[]}") == "{\"market\":\"gb\",\"locale\":\"en-GB\",\"link_code\":\"WELCOME10\",\"lines\":[]}"
+}
+
+test "a choice that only leads to typing or attaching one prescription is one question of three ways" {
+    let s = ready_state()
+    s.doc = parsed("{\"steps\":[{\"id\":\"m\",\"label\":\"Your prescription\",\"kind\":\"choice\",\"required\":true,\"available\":true,\"options\":[{\"id\":\"type\",\"label\":\"Type it in\",\"available\":true},{\"id\":\"photo\",\"label\":\"Upload a photo\",\"available\":true}]},{\"id\":\"rx\",\"label\":\"Values\",\"kind\":\"form\",\"may_defer\":true,\"available\":true,\"read_from\":\"f\",\"when\":{\"is\":[\"m\",\"type\"]},\"fields\":[]},{\"id\":\"f\",\"label\":\"Photo\",\"kind\":\"file\",\"may_defer\":true,\"available\":true,\"when\":{\"is\":[\"m\",\"photo\"]}}]}")
+    s.reply = parsed("{\"visible_steps\":[\"m\",\"rx\"],\"problems\":[]}")
+    let after = told(move s, "{\"type\":\"change\",\"value\":\"later\",\"data\":{\"step\":\"m\",\"join\":\"rx\"}}")
+    let html = view(after.state)
+    assert html.contains("Type it in") && html.contains("Upload a photo") && !html.contains("data-how") && !html.contains("data-defer")
+    assert answers(after.state, false) == "{\"m\":\"type\",\"rx\":{\"defer\":true}}"
+}
+
+test "a power is written signed with two decimals" {
+    assert dioptres("2") == "+2.00" && dioptres("-1,5") == "-1.50" && dioptres("0") == "0.00" && dioptres("plano") == "plano"
+}
+
+test "the entries are kept for the press on sign in, come back, and are then forgotten" {
+    let s = ready_state()
+    s.ui.attrs.insert("product", "p")
+    s.ui.attrs.insert("signin", "/sign-in")
+    s.doc = parsed("{\"steps\":[{\"id\":\"n\",\"label\":\"Note\",\"kind\":\"text\",\"available\":true}]}")
+    s.ui.values.insert("n", "rimless")
+    let went = told(move s, "{\"type\":\"press\",\"now\":1000,\"url\":\"https://a.test/p?x=1#f\",\"data\":{\"do\":\"signin\"}}")
+    let kept: str = ""
+    let to: str = ""
+    for e in went.work {
+        if e is .Stash { value, .. } { kept = value.clone() }
+        if e is .Go(at) { to = at.clone() }
+    }
+    assert to == "/sign-in?return_url=https%3A%2F%2Fa.test%2Fp%3Fx%3D1"
+    assert kept.contains("rimless")
+}
+
+test "a choice taken off before signing in stays off" {
+    let s = ready_state()
+    s.ui.attrs.insert("product", "p")
+    s.doc = parsed("{\"steps\":[{\"id\":\"x\",\"kind\":\"multi_choice\",\"available\":true,\"options\":[{\"id\":\"a\",\"available\":true,\"default\":true}]}]}")
+    s.ui.picks.insert("x", ["a"])
+    let out = Step { state: move s }
+    let job: str = "{\"at\":1000,\"about\":\"p\\n\\n\\n\",\"used\":[\"x\"],\"how\":{},\"answers\":{}}"
+    let body = parsed("{\"kept\":{\"job\":${std.json.encode(job)}}}")
+    restore(mut out, web.Message { kind: "reply", now: 2000i64, online: true, seed: "", body: move body })
+    assert out.state.picked("x").is_empty()
+}
+
+test "a wait taken off before signing in stays off" {
+    let s = ready_state()
+    s.ui.attrs.insert("product", "p")
+    s.doc = parsed("{\"steps\":[{\"id\":\"f\",\"kind\":\"file\",\"available\":true}]}")
+    s.ui.later = ["f"]
+    let out = Step { state: move s }
+    let job: str = "{\"at\":1000,\"about\":\"p\\n\\n\\n\",\"used\":[\"f\"],\"how\":{},\"answers\":{\"f\":\"file_1\"}}"
+    let body = parsed("{\"kept\":{\"job\":${std.json.encode(job)}}}")
+    restore(mut out, web.Message { kind: "reply", now: 2000i64, online: true, seed: "", body: move body })
+    assert out.state.ui.later.is_empty() && out.state.ui.files.contains("f")
 }

@@ -30,8 +30,11 @@ priv struct ConfirmRow {
 pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered, engine.BadMoneyInput, engine.TaxRateMissing, std.Overflow } {
     let o = lock_rows(store, order)?
     if o.status != "awaiting_confirmation" { fail kit.refuse("invalid_state", "This order does not wait for confirmation.") }
-    let head = sql"select coalesce(shipping_address->>'country', billing_address->>'country', '') as country,
-            coalesce(shipping_address->>'region', '') as region, tax_inclusive as inclusive, tax_exempt as exempt,
+    // What is collected is taxed where it is collected.
+    let head = sql"select coalesce(case when shipping_rate->>'kind' = 'collect' then shipping_rate->'place'->'address'->>'country' end,
+                shipping_address->>'country', billing_address->>'country', '') as country,
+            coalesce(case when shipping_rate->>'kind' = 'collect' then shipping_rate->'place'->'address'->>'region'
+                else shipping_address->>'region' end, '') as region, tax_inclusive as inclusive, tax_exempt as exempt,
             (total_is_partial and shipping_rate is not null and shipping_total = 0) as rate_on_request,
             shipping_total, shipping_tax, taxes::text as taxes, locale,
             (select c.terms_days::bigint from company c where c.store_id = orders.store_id and c.id = orders.company_id
@@ -57,6 +60,7 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
     let tax_sum: i64 = 0
     let total: i64 = 0
     let by_rate: Vec<(i64, i64)> = []
+    let checked: Vec<Priced> = []
     for r in rows {
         let unit: Option<i64> = r.unit
         let charge: i64 = r.charge
@@ -69,6 +73,7 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
         }
         let .Some(price) = unit else { fail kit.refuse("invalid_input", "Every line without a price needs one.") }
         if r.unit is .None && !head.exempt { rate = engine.tax_rate(tax_rules.view_of(), head.country, area, r.tax_class)? }
+        checked.push(Priced { was_unit: r.unit, was_charge: r.charge, unit: price, charge })
         let goods: i64 = price * r.quantity + charge
         let kept: i64 = std.num.min(r.discount, goods)
         let taxed = engine.tax(goods - kept, rate, head.inclusive)?
@@ -109,7 +114,9 @@ pub fn confirm_order(store: str, order: str, input: ConfirmInput) needs { sql.Db
     let _ = sql"update orders set subtotal = $subtotal, discount_total = $discount, shipping_total = $delivery,
             shipping_tax = $delivery_tax, tax_total = $tax_sum, total = $total, total_is_partial = false, taxes = ${taxes}::jsonb
         where store_id = $store and id = $order".exec()?
-    start_confirmed(store, order, o, total, head.terms_days)?
+    let agree: bool = buyer_must_agree(checked, head.rate_on_request, head.shipping_total, delivery)
+    start_confirmed(store, order, o, total, head.terms_days, agree)?
+    tell_buyer(store, order, mail.Kind.OrderConfirmed, order)?
     after_ledger(store, order)?
 }
 
@@ -132,11 +139,12 @@ fn tax_rows(before: str, by_rate: Vec<(i64, i64)>, currency: str, locale: str) -
 }
 
 /// Charged, then paid at once at 0, on account for a company on terms, else waiting 14 days to be
-/// paid.
-priv fn start_confirmed(store: str, order: str, o: OrderNow, total: i64, terms_days: Option<i64>) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
+/// paid. With `agree` there is a price the buyer has not seen: nothing goes on account and no gift
+/// card pays until they say so with `orders.pay`.
+priv fn start_confirmed(store: str, order: str, o: OrderNow, total: i64, terms_days: Option<i64>, agree: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let days: Option<i64> = .None
     // The limit is checked before the charge is written, or the order counts twice.
-    if total > 0 && terms_days is .Some(_) {
+    if !agree && total > 0 && terms_days is .Some(_) {
         if o.company_id is .Some(company_id) {
             if company.lock_company(store, company_id)? is .Some(locked) {
                 let terms = company.check_terms(locked, company.Orderer.Confirming(o.customer_id.clone()), total, o.currency)?
@@ -145,7 +153,9 @@ priv fn start_confirmed(store: str, order: str, o: OrderNow, total: i64, terms_d
         }
     }
     ledger(store, order, "charge", total, o.currency)?
-    if total == 0 {
+    // The cards the basket held pay their part now that there is a charge.
+    if !agree { let _ = credit.spend_gifts(store, order, o.currency, engine.smallest_charge(o.currency))? }
+    if credit.owed(store, order, o.currency)? <= 0 {
         confirm_paid(store, order)?
     } else if days is .Some(term) {
         place_order(store, order)?

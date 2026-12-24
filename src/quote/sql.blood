@@ -140,7 +140,7 @@ pub fn set_declined(store: str, id: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// A quote in the staff list.
-@derive(sql.Row, std.Json, kit.Shape)
+@derive(std.Json, kit.Shape)
 pub struct QuoteSummary {
     @kit.Shape(example: "quo_06c3w8kqjz0000000000000000")
     pub id: str,
@@ -154,15 +154,45 @@ pub struct QuoteSummary {
     pub company_name: Option<str>,
     @kit.Shape(example: "GBP")
     pub currency: str,
-    /// Goods as offered, in minor units; null until offered.
-    pub offered_total: Option<i64>,
+    /// Goods as offered; null until offered.
+    pub offered_total: Option<cart.types.Money>,
     /// UTC.
     @kit.Shape(example: "2026-01-31T09:00:00")
     pub created_at: str,
 }
 
+@derive(sql.Row)
+pub struct QuoteListed {
+    pub id: str,
+    pub number: i64,
+    pub status: str,
+    pub email: str,
+    pub company_id: Option<str>,
+    pub company_name: Option<str>,
+    pub currency: str,
+    pub offered_total: Option<i64>,
+    pub created_at: str,
+}
+
+/// The stored rows as the lists answer them.
+pub fn summaries(rows: Vec<QuoteListed>, locale: str) -> Vec<QuoteSummary> {
+    let out: Vec<QuoteSummary> = []
+    for r in rows {
+        let offered: Option<cart.types.Money> = match r.offered_total {
+            .Some(n) => .Some(kit.money(n, r.currency.clone(), locale)),
+            .None => .None,
+        }
+        out.push(QuoteSummary {
+            id: r.id.clone(), number: r.number, status: r.status.clone(), email: r.email.clone(),
+            company_id: r.company_id.clone(), company_name: r.company_name.clone(), currency: r.currency.clone(),
+            offered_total: offered, created_at: r.created_at.clone(),
+        })
+    }
+    out
+}
+
 /// `me.quotes`: the acting company's quotes and the shopper's own that are no company's.
-pub fn my_quotes(store: str, who: str, company: str, status: str, after: str, limit: u64) -> Vec<QuoteSummary> needs { sql.Db } fails { sql.Error } {
+pub fn my_quotes(store: str, who: str, company: str, status: str, after: str, limit: u64) -> Vec<QuoteListed> needs { sql.Db } fails { sql.Error } {
     let take: i64 = limit.to_i64()
     sql"select x.* from (
             select q.id, q.number, case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
@@ -173,11 +203,11 @@ pub fn my_quotes(store: str, who: str, company: str, status: str, after: str, li
             where q.store_id = $store and (q.company_id = nullif($company, '')
                 or (q.company_id is null and q.customer_id = $who))) x
         where ($status = '' or x.status = $status) and ($after = '' or x.number < nullif($after, '')::bigint)
-        order by x.number desc limit $take".query_as<QuoteSummary>()?
+        order by x.number desc limit $take".query_as<QuoteListed>()?
 }
 
 /// Newest first; `after` is the number of the last row of the page before.
-pub fn list_quotes(store: str, status: str, after: str, limit: u64) -> Vec<QuoteSummary> needs { sql.Db } fails { sql.Error } {
+pub fn list_quotes(store: str, status: str, after: str, limit: u64) -> Vec<QuoteListed> needs { sql.Db } fails { sql.Error } {
     let take: i64 = limit.to_i64()
     sql"select x.* from (
             select q.id, q.number, case when q.status = 'offered' and q.expires_at <= now() then 'expired' else q.status end as status,
@@ -187,5 +217,5 @@ pub fn list_quotes(store: str, status: str, after: str, limit: u64) -> Vec<Quote
             left join company co on co.store_id = q.store_id and co.id = q.company_id
             where q.store_id = $store) x
         where ($status = '' or x.status = $status) and ($after = '' or x.number < nullif($after, '')::bigint)
-        order by x.number desc limit $take".query_as<QuoteSummary>()?
+        order by x.number desc limit $take".query_as<QuoteListed>()?
 }

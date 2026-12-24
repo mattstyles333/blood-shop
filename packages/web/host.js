@@ -34,6 +34,8 @@ function patch(old, next, focused) {
   // `open` is the shopper's on a <details> and `show`'s on a <dialog>; `data-typed` is ours.
   const mine = (name) => (name == "open" && /^(DETAILS|DIALOG)$/.test(old.nodeName)) || name == "data-typed" || name == "data-quiet";
   const was = attr(old, "value");
+  // Opened when the app first says so: replacing the node would drop the focus inside it.
+  if (next.hasAttribute("data-open") && !old.hasAttribute("data-open")) old.setAttribute("open", "");
   for (const { name, value } of next.attributes) if (!mine(name) && attr(old, name) !== value) old.setAttribute(name, value);
   for (const { name } of [...old.attributes]) if (!mine(name) && !next.hasAttribute(name)) old.removeAttribute(name);
   if (old.nodeName == "INPUT" || old.nodeName == "TEXTAREA") {

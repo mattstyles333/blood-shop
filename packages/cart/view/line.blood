@@ -54,10 +54,11 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
 
     let more: Vec<cart.html.Html> = []
     if moved(lang, l) is .Some(m) { more.push(flag_line(m)) }
-    if l.availability is .Some(a) {
+    // A line with no price cannot be bought: its stock says nothing.
+    if l.availability is .Some(a) && !l.problems.any({ p => p.code == "unpriced" }) {
         if a.status == cart.types.AvailabilityStatus.OutOfStock || a.status == cart.types.AvailabilityStatus.Unavailable {
             more.push(flag_line(cart.words.word(lang, .SoldMsg)))
-        } else if ready_in(lang, a) is .Some(t) {
+        } else if !l.service && ready_in(lang, a) is .Some(t) {
             more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(t)]))
         }
     }
@@ -66,6 +67,7 @@ pub fn line(lang: cart.words.Lang, v: LineView) -> cart.html.Html {
     for part in details(lang, l) { more.push(part.clone()) }
     more.push(if v.lazy { unopened(lang, l) } else { entered(lang, v.entered.clone(), l.id) })
     if l.reference is .Some(r) { more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(r)])) }
+    if gift_to(lang, l) is .Some(to) { more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(to)])) }
     match v.edit {
         .Some(post) => more.push(quantity(lang, post, l.id, l.title, l.quantity, l.max_quantity)),
         .None => more.push(cart.html.el("p", [cart.html.attr("class", "hint")], [cart.html.text(cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")]))])),
@@ -90,12 +92,13 @@ priv fn mini(lang: cart.words.Lang, l: cart.types.Line, why: Unpriced, typed: Ve
     let said: Vec<cart.html.Html> = [cart.html.text(l.title)]
     if moved(lang, l) is .Some(m) { said.push(small_line("flag", m)) }
     for p in l.problems { said.push(small_line("flag", p.message.clone())) }
-    if l.availability is .Some(a) {
+    if l.availability is .Some(a) && !l.service {
         if ready_in(lang, a) is .Some(t) { said.push(small_line("", t)) }
     }
     if line_off(lang, l) is .Some(off) { said.push(small_line("", off)) }
     for (label, value) in chosen(lang, l) { said.push(small_line("", "$label: $value")) }
     if l.reference is .Some(r) { said.push(small_line("", r)) }
+    if gift_to(lang, l) is .Some(to) { said.push(small_line("", to)) }
     said.push(small_line("", cart.words.filled(lang, .QtyN, [("n", "${l.quantity}")])))
     said.push(entered(lang, typed, l.id))
     cart.html.el("li", [cart.html.attr("data-line", l.id)], [
@@ -178,10 +181,6 @@ priv fn moved(lang: cart.words.Lang, l: cart.types.Line) -> Option<str> {
 priv fn ready_in(lang: cart.words.Lang, a: cart.types.Availability) -> Option<str> {
     if a.status == cart.types.AvailabilityStatus.InStock { return .Some(cart.words.word(lang, .Instock)) }
     let .Some(d) = a.lead_days else { return .None }
-    // Lead days are working days: a week is five of them.
-    if d.min > 0u32 && d.min % 5u32 == 0u32 && d.max % 5u32 == 0u32 {
-        return .Some(cart.words.filled(lang, .Made, [("a", "${d.min / 5u32}"), ("b", "${d.max / 5u32}")]))
-    }
     .Some(cart.words.filled(lang, .MadeDays, [("a", "${d.min}"), ("b", "${d.max}")]))
 }
 

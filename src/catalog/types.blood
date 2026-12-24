@@ -49,6 +49,20 @@ pub enum ProductKind {
     Goods,
     MadeToOrder,
     Service,
+    /// Its variants are fixed amounts; `gift_amounts` lets the shopper choose one. No tax, no
+    /// delivery and no discount code; a gift card cannot pay for it.
+    GiftCard,
+}
+
+/// The amounts a shopper may choose for a gift card in one currency, both ends included.
+@derive(std.Json, kit.Shape, Eq)
+pub struct GiftAmount {
+    @kit.Shape(example: "GBP")
+    pub currency: str,
+    /// Minor units.
+    pub min: i64,
+    /// Minor units.
+    pub max: i64,
 }
 
 @derive(std.Json, kit.Shape, Eq)
@@ -218,6 +232,9 @@ pub struct ProductInput {
     pub lead_max_days: Option<i64> = .None,
     /// The shopper sends their own item in; needs `content.intake_instructions` to be active.
     pub intake_required: bool = false,
+    /// For a `gift_card`: the amounts a shopper may choose, one per currency. Empty: only the
+    /// variants' prices.
+    pub gift_amounts: Vec<GiftAmount> = [],
     /// Lists sort by this, lowest first.
     pub rank: i64 = 0i64,
     /// Storefront codes that sell it; left out, every storefront does.
@@ -265,6 +282,7 @@ pub struct AdminProduct {
     /// Most working days before it can be sent.
     pub lead_max_days: Option<i64> = .None,
     pub intake_required: bool,
+    pub gift_amounts: Vec<GiftAmount> = [],
     pub rank: i64,
     @kit.Shape(example: "main")
     pub storefronts: Option<Vec<str>> = .None,
@@ -368,7 +386,7 @@ pub struct ShownAttribute {
     @kit.Shape(example: "mm")
     pub unit: Option<str> = .None,
     /// For `choice`, `{"value","label"}`; for `multi_choice`, a list of those; else the plain
-    /// value. Show `label`, filter by `value`.
+    /// value: a string, a number, or `true`/`false` for a yes/no attribute. Show `label`, filter by `value`.
     @kit.Shape(example: "{\"value\":\"round\",\"label\":\"Round\"}")
     pub value: kit.Json,
 }
@@ -432,7 +450,7 @@ pub struct ShownVariant {
     pub availability: Availability,
     /// When one would arrive by the market's cheapest delivery, as the cart says it. On
     /// `products.get` only; absent where nothing can be promised or the product must be
-    /// configured first.
+    /// configured first: then `products.configure` says it, as `delivery_estimate`.
     pub delivery: Option<Delivery> = .None,
 }
 
@@ -488,12 +506,13 @@ pub struct Product {
     /// Cannot be bought without those choices.
     pub requires_configuration: bool,
     pub intake_required: bool,
-    /// The shop's notes for `product` (`products.get` only).
+    /// Of a gift card: the amounts that may be chosen.
     @std.Json(omit_empty: true)
+    pub gift_amounts: Vec<GiftAmount> = [],
+    /// The shop's notes for `product` (`products.get` only).
     @kit.Shape(example: "[{\"key\":\"post_in\",\"place\":\"product\",\"title\":null,\"text\":\"Pack it well.\",\"html\":\"<p>Pack it well.</p>\",\"tone\":\"plain\"}]")
     pub notes: Vec<cart.types.ShopNote> = [],
     /// Linked products this storefront sells (`products.get` only).
-    @std.Json(omit_empty: true)
     pub links: Vec<ProductLink> = [],
 }
 
@@ -518,7 +537,6 @@ pub struct ProductCard {
     pub configurable: bool,
     pub requires_configuration: bool,
     /// Only with `include=attributes`.
-    @std.Json(omit_empty: true)
     pub attributes: Vec<ShownAttribute> = [],
 }
 

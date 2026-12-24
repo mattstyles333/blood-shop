@@ -107,7 +107,7 @@ fn a_line(mut d: Dice) -> cart.types.Line {
         quantity: num(mut d), unit: omoney(mut d), total: omoney(mut d), tax: omoney(mut d), subtotal: omoney(mut d),
         discount: omoney(mut d), compare_at: omoney(mut d), was: move was,
         configuration: move configuration, availability: move availability, reference: otext(mut d),
-        max_quantity: onum(mut d), url: otext(mut d), problems: nexts_of(mut d),
+        max_quantity: onum(mut d), service: yes(mut d), url: otext(mut d), problems: nexts_of(mut d),
         lead_days: a_lead(mut d),
         shipped: onum(mut d), returned: onum(mut d),
     }
@@ -195,13 +195,25 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
         let priced: [cart.types.ShippingStatus; 2] = [.Priced, .OnRequest]
         let arrives: Option<cart.types.Arrives> = .None
         if some(mut d) { arrives = .Some(cart.types.Arrives { from: word(mut d), to: word(mut d) }) }
+        let kind: cart.types.ShippingKind = if yes(mut d) { .Collect } else { .Ship }
+        let place: Option<cart.types.Place> = if some(mut d) { .Some(cart.types.Place {
+            name: word(mut d), hours: otext(mut d), instructions: otext(mut d),
+            address: cart.types.PlaceAddress { line1: word(mut d), line2: otext(mut d), city: word(mut d), r#region: otext(mut d), postcode: otext(mut d), country: word(mut d) },
+        }) } else { .None }
+        let ready: Option<cart.types.Arrives> = if some(mut d) { .Some(cart.types.Arrives { from: word(mut d), to: word(mut d) }) } else { .None }
         shipping_options.push(cart.types.ShippingOption {
+            kind, place: move place, ready: move ready,
+            days: if yes(mut d) { [word(mut d)] } else { [] }, no_days: otext(mut d),
             code: word(mut d), name: word(mut d), description: otext(mut d), status: priced[roll(mut d, 2u64)],
             amount: omoney(mut d), min_days: onum(mut d), max_days: onum(mut d), arrives: move arrives, selected: yes(mut d),
         })
     }
     let delivery_from: Option<cart.types.DeliveryFrom> = .None
     if some(mut d) { delivery_from = .Some(cart.types.DeliveryFrom { amount: omoney(mut d), country: word(mut d), min_days: onum(mut d), max_days: onum(mut d) }) }
+    let estimate: Option<cart.types.DeliveryEstimate> = if some(mut d) { .Some(cart.types.DeliveryEstimate {
+        lead_days: engine.LeadRange.new(1u32, 2u32), after: otext(mut d),
+        arrives: if some(mut d) { .Some(cart.types.Arrives { from: word(mut d), to: word(mut d) }) } else { .None }, text: word(mut d),
+    }) } else { .None }
     let open_order: Option<cart.types.OpenOrder> = .None
     if some(mut d) { open_order = .Some(cart.types.OpenOrder { id: word(mut d), due: omoney(mut d), payment_due_at: otext(mut d), express: yes(mut d) }) }
     let placed: Option<cart.types.CartPlaced> = .None
@@ -228,6 +240,7 @@ fn a_cart(mut d: Dice) -> cart.types.Cart {
         delivery_from: move delivery_from, open_order: move open_order, placed: move placed,
         payment_methods: payment_methods, payment_setup: payment_setup, blockers: nexts_of(mut d),
         ready: yes(mut d), expires_at: word(mut d), pricing: move priced,
+        delivery_day: otext(mut d), dispatch_by: otext(mut d), delivery_estimate: move estimate,
     }
 }
 
@@ -292,8 +305,12 @@ test "a cart reads the same by hand as by the derived decoder" {
     }
     // The drawer is HTML for `cart.js`, which takes it out before the cart is read here. The
     // engine shows nothing of the company, an approval or a quote, and its size is budgeted: the
-    // server draws the screens that do, so none of the three is read.
-    assert never_filled(seen) == ["cart.company", "cart.lines.answers", "cart.approval", "cart.quote", "cart.drawer"]
+    // server draws the screens that do, so none of the three is read. The other names are lists
+    // the dice never fill, written as `[]`.
+    let left = never_filled(seen)
+    let known: Vec<str> = ["cart.company", "cart.lines.configuration.hidden_options", "cart.lines.configuration.confirm_pd", "cart.lines.configuration.problems.markets", "cart.lines.answers", "cart.lines.check", "cart.lines.swaps", "cart.blockers.markets", "cart.approval", "cart.quote", "cart.notices", "cart.notes", "cart.drawer", "cart.goes_with", "cart.lines.problems.markets"]
+    for path in left { assert known.contains(path) }
+    for path in known { assert left.contains(path) }
 }
 
 fn joined(parts: Vec<str>) -> str {
@@ -323,6 +340,13 @@ test "what a cart reader is given that it cannot read is refused, never a trap" 
     let empty = std.json.Value.parse("{}")?
     let refused: bool = try { let _ = cart(empty)?; false } catch { Bad { .. } => true }
     assert refused
+}
+
+test "a wallet's quote is read as the derived decoder reads it" {
+    let body: str = "{\"status\":\"ok\",\"reason\":null,\"shipping_options\":[{\"code\":\"std\",\"name\":\"Standard\",\"status\":\"priced\",\"amount\":{\"amount\":395,\"currency\":\"GBP\",\"display\":\"3.95\"},\"min_days\":2,\"selected\":true}],\"shipping_option\":\"std\",\"totals\":{\"total\":{\"amount\":2395,\"currency\":\"GBP\",\"display\":\"23.95\"}},\"prices_hidden\":false,\"due\":{\"amount\":2395,\"currency\":\"GBP\",\"display\":\"23.95\"},\"currency\":\"GBP\",\"payment_methods\":[{\"code\":\"apple_pay\",\"provider\":\"test\",\"kind\":\"wallet\",\"label\":\"Apple Pay\",\"express\":true}],\"payment_setup\":[{\"provider\":\"test\",\"mode\":\"test\"}]}"
+    let read: cart.types.ExpressQuote = express_quote(std.json.Value.parse(body)?)?
+    let derived: cart.types.ExpressQuote = std.json.decode<cart.types.ExpressQuote>(body)?
+    assert read == derived
 }
 
 test "a bad member refuses the whole read, and the first one is named" {

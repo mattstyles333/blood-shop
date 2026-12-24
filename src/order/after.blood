@@ -135,6 +135,8 @@ priv fn pay_on_account(tx: u64, store: str, order: str, company_id: str) -> Resu
             if !payment.settled(store, order)? { fail being_paid() }
             let .Some(locked) = company.lock_company(store, company_id)? else { fail kit.not_found() }
             let terms = company.check_terms_to_pay(locked, order)?
+            let currency = sql"select currency from orders where store_id = $store and id = $order".scalar<str>()?
+            let _ = credit.spend_gifts(store, order, currency, engine.smallest_charge(currency))?
             give_number(store, order)?
             let _ = sql"update orders set status = 'confirmed', payment_due_at = null,
                 terms_due_at = now() + make_interval(days => ${terms.days}::int) where store_id = $store and id = $order".exec()?

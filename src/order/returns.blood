@@ -174,7 +174,9 @@ priv struct UnitsRow {
 }
 
 priv fn delivery_of(store: str, order: str) -> Option<DeliveryRow> needs { sql.Db } fails { sql.Error } {
-    sql"select (o.shipping_total + case when o.tax_inclusive then 0 else o.shipping_tax end)::bigint as charged,
+    // A collected order has no delivery to give back, whatever its way was priced at.
+    sql"select (case when o.shipping_rate::jsonb ->> 'kind' = 'collect' then 0
+            else o.shipping_total + case when o.tax_inclusive then 0 else o.shipping_tax end end)::bigint as charged,
             o.total, o.refunded_total as refunded, o.currency,
             coalesce((select sum(r.delivery) from return_request r where r.store_id = o.store_id and r.order_id = o.id), 0)::bigint as paid
         from orders o where o.store_id = $store and o.id = $order".query_opt<DeliveryRow>()?
@@ -183,7 +185,7 @@ priv fn delivery_of(store: str, order: str) -> Option<DeliveryRow> needs { sql.D
 priv fn all_came_back(store: str, order: str) -> bool needs { sql.Db } fails { sql.Error } {
     let rows = sql"select (quantity - cancelled_quantity)::bigint as ordered, shipped_quantity::bigint as shipped,
             returned_quantity::bigint as returned
-        from order_line where store_id = $store and order_id = $order".query_as<UnitsRow>()?
+        from order_line where store_id = $store and order_id = $order and kind is distinct from 'gift_card'".query_as<UnitsRow>()?
     let lines: Vec<(i64, i64, i64)> = []
     for r in rows { lines.push((r.ordered, r.shipped, r.returned)) }
     everything_back(lines)

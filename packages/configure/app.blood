@@ -62,7 +62,7 @@ priv fn attrs(mut s: State, given: std.json.Value) {
 }
 
 /// What the entries are about.
-priv fn about(s: State) -> str { "${s.attr("product")}\n${s.attr("line")}\n${s.attr("order")}\n${s.attr("need")}" }
+fn about(s: State) -> str { "${s.attr("product")}\n${s.attr("line")}\n${s.attr("order")}\n${s.attr("need")}" }
 
 priv fn start(mut out: Step, m: web.Message) {
     let config = get(m.body, "start")
@@ -73,6 +73,14 @@ priv fn start(mut out: Step, m: web.Message) {
     let locale = web.part(config, "locale")
     out.state.ui.locale = if locale.is_empty() { web.part(m.body, "lang") } else { locale }
     attrs(mut out.state, get(config, "attrs"))
+    // The form may be all of the shop a page has: it keeps where the shopper came from, as the
+    // drawer does, and puts a discount link's code on a basket made before it.
+    let url = web.part(m.body, "url")
+    let (_, keep) = cart.app.arrived(url, m.kept("campaign") ?? "", m.now)
+    if keep is .Some(text) { out.work.push(.Keep { key: "campaign", value: text }) }
+    if cart.app.link_patch(url) is .Some(body) && m.kept("id") is .Some(id) {
+        post(mut out, m, "code", "PATCH", "/v1/carts/$id", body, m.seed)
+    }
     out.work.push(web.Effect.Style("${css()}${brand_css(get(config, "brand"))}"))
     let broke: str = cart.html.broke(said(out.state, .Broke), said(out.state, .Reload))
     out.work.push(web.Effect.Expose { name: "broke", value: std.json.encode(broke) })
@@ -95,6 +103,7 @@ priv fn resume(mut out: Step, m: web.Message, drawn: str) {
     if out.state.ui.market.is_empty() { out.state.ui.market = web.part(doc, "market") }
     if out.state.ui.attrs.lookup("quantity") is .Some(n) { out.state.ui.quantity = n }
     ready(mut out.state, move doc)
+    restore(mut out, m)
     info_of(mut out, m)
     price(mut out, m)
 }
@@ -229,7 +238,7 @@ priv fn text_of(v: std.json.Value) -> str {
 }
 
 /// The entries of one kept answer.
-priv fn fill(mut s: State, step: std.json.Value, value: std.json.Value) {
+fn fill(mut s: State, step: std.json.Value, value: std.json.Value) {
     let id = web.part(step, "id")
     if web.yes(value, "defer") {
         if web.part(step, "kind") == "form" { s.ui.how.insert(id.clone(), "later") } else { s.ui.later.push(id.clone()) }
@@ -286,7 +295,7 @@ priv fn ready(mut s: State, move doc: std.json.Value) {
     // A kept upload is shown as the way the form was given.
     for step in steps(s) {
         let from = web.part(step, "read_from")
-        if !from.is_empty() && s.ui.files.contains(from) && answer_of(s, step) is .None {
+        if !from.is_empty() && s.ui.files.contains(from) && answer_of(s, step) is .None && !s.ui.how.contains(web.part(step, "id")) {
             s.ui.how.insert(web.part(step, "id"), "file")
         }
     }
@@ -297,7 +306,7 @@ priv fn ready(mut s: State, move doc: std.json.Value) {
 /// A required choice with one possible answer is not a question: it is chosen. A tick box is a
 /// consent, and one that may be answered later is still asked. When more become
 /// possible again the step is asked, with nothing chosen.
-priv fn settle(mut s: State) {
+fn settle(mut s: State) {
     // An order asks for one thing, which is shown even when only one answer can be given.
     if !s.attr("order").is_empty() { return }
     for step in steps(s) {
@@ -344,7 +353,16 @@ priv fn changed(mut out: Step, m: web.Message) {
         out.state.ui.values.insert(path.clone(), value)
         touched(mut out.state, step, path)
     } else {
-        if !web.part(data, "pd").is_empty() {
+        let form = web.part(data, "join")
+        if !form.is_empty() {
+            // One question, two answers: which way, and whether the form waits.
+            let later = value == "later"
+            let asked = step_of(out.state, form)
+            out.state.ui.picks.insert(step.clone(), [if later { brought_by(asked, step) } else { value }])
+            out.state.ui.how.insert(form.clone(), if later { "later" } else { "type" })
+            put_in(mut out.state.ui.later, web.part(asked, "read_from"), false)
+            put_in(mut out.state.ui.used, form.clone(), true)
+        } else if !web.part(data, "pd").is_empty() {
             put_in(mut out.state.ui.two_pd, step, value == "two")
         } else if !web.part(data, "how").is_empty() {
             out.state.ui.how.insert(step.clone(), value)
@@ -401,7 +419,7 @@ priv fn picked_file(mut out: Step, m: web.Message, step: str, path: str) {
             // One basket for however many files are picked before it is there.
             .None => if !out.state.ui.basketing {
                 out.state.ui.basketing = true
-                let body = "{${member("market", out.state.ui.market)}${member("locale", out.state.ui.locale)}\"lines\":[]}"
+                let body = created(out.state, m, "{\"lines\":[]}")
                 post(mut out, m, "basket", "POST", "/v1/carts", body, m.seed)
             },
         }
@@ -477,7 +495,7 @@ priv fn uploaded(mut out: Step, m: web.Message, kind: str, status: i64, body: st
 }
 
 /// A typed field was left, or sent with the form.
-priv fn left(mut out: Step, path: str, value: str) {
+fn left(mut out: Step, path: str, value: str) {
     if path.is_empty() { return }
     if path == "quantity" {
         out.state.ui.quantity = value.clone()
@@ -537,13 +555,18 @@ priv fn pressed(mut out: Step, m: web.Message) {
         "signin" => {
             emit(mut out, "shop:signin", "{}")
             let at = out.state.attr("signin")
-            if !at.is_empty() { out.work.push(.Go(if at.starts_with("/") || at.starts_with("http") || at.starts_with("#") { at.clone() } else { "/$at" })) }
+            // With no page named, the page's script signs in and nothing is left behind.
+            if !at.is_empty() {
+                let to = leave(mut out, m, if at.starts_with("/") || at.starts_with("http") || at.starts_with("#") { at.clone() } else { "/$at" })
+                out.work.push(.Go(to))
+            }
         },
         _ => {},
     }
 }
 
 priv fn variant(s: State) -> (str, str) {
+    if s.ui.phase == "gift" { return ("variant", gift_variant(s)) }
     let named = s.attr("variant")
     if named.is_empty() { named = web.part(s.target, "variant") }
     let all = items(s.info, "variants")
@@ -589,6 +612,7 @@ priv fn price(mut out: Step, m: web.Message) {
 }
 
 priv fn submitted(mut out: Step, m: web.Message) {
+    if out.state.ui.phase == "gift" { return add_gift(mut out, m) }
     if out.state.ui.phase != "ready" || !out.state.ui.doing.is_empty() { return }
     // Enter is pressed before the field is left.
     let fields = get(m.body, "fields")
@@ -610,6 +634,24 @@ priv fn submitted(mut out: Step, m: web.Message) {
     out.state.ui.doing = "price"
     out.state.ui.asked = ""
     price(mut out, m)
+}
+
+/// Enter is pressed before the field is left, so what the form holds is taken first.
+priv fn add_gift(mut out: Step, m: web.Message) {
+    if !out.state.ui.doing.is_empty() { return }
+    let fields = get(m.body, "fields")
+    for name in ["amount", "to_email", "to_name", "message", "send_on"] {
+        if fields.get_view("gift.$name") is .Some(x) { out.state.ui.values.insert("gift.$name", x.as_str() ?? "") }
+    }
+    out.state.ui.tried = true
+    out.state.ui.tries = 0i64
+    out.state.ui.status = ""
+    out.state.ui.faults = Table {}
+    if !amount_fault(out.state).is_empty() || !email_fault(out.state).is_empty() {
+        to_fault(mut out)
+        return
+    }
+    read_cart(mut out, m)
 }
 
 priv fn tell(mut s: State, words: str, bad: bool) {
@@ -686,9 +728,16 @@ priv fn read_cart(mut out: Step, m: web.Message) {
 
 /// The line as it is sent.
 priv fn item(s: State) -> str {
+    if s.ui.phase == "gift" { return gift_line(s) }
     let (name, value) = variant(s)
     let reference: str = s.ui.reference.trim()
     "{${member(name, value)}${member("reference", reference)}\"quantity\":${quantity(s)},\"answers\":${answers(s, false)}}"
+}
+
+/// The body of a new cart, as the drawer makes it: where the shopper is and came from.
+priv fn created(s: State, m: web.Message, inner: str) -> str {
+    let (came, _) = cart.app.arrived(web.part(m.body, "url"), m.kept("campaign") ?? "", m.now)
+    cart.app.create_body(came, s.ui.market, s.ui.locale, inner)
 }
 
 priv fn write_cart(mut out: Step, m: web.Message, cart: Option<std.json.Value>) {
@@ -703,7 +752,7 @@ priv fn write_cart(mut out: Step, m: web.Message, cart: Option<std.json.Value>) 
     } else if open {
         ("POST", "/v1/carts/$id/lines", "{\"version\":$version,\"lines\":[${item(out.state)}]}")
     } else {
-        ("POST", "/v1/carts", "{${member("market", out.state.ui.market)}${member("locale", out.state.ui.locale)}\"lines\":[${item(out.state)}]}")
+        ("POST", "/v1/carts", created(out.state, m, "{\"lines\":[${item(out.state)}]}"))
     }
     // One key for one thing sent: a second press sends the same again.
     let sent = "$method $path $body"
@@ -728,7 +777,7 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     tell(mut out.state, words, true)
     for name in ["errors", "fields"] {
         for item in items(body, name) {
-            let at: str = web.part(item, "field")
+            let at: str = refused_at(item)
             let cut = web.split(at, "answers.")
             out.state.ui.faults.insert(cut[cut.len() - 1u64].clone(), web.part(item, "message"))
         }
@@ -736,6 +785,12 @@ priv fn refused(mut out: Step, m: web.Message, status: i64, body: std.json.Value
     to_fault(mut out)
     price(mut out, m)
     emit(mut out, "shop:refused", "{\"code\":${std.json.encode(web.part(body, "code"))},\"message\":${std.json.encode(detail)}}")
+}
+
+/// The input a refusal names: a configurator says `field`, the API's refused fields say `path`.
+fn refused_at(item: std.json.Value) -> str {
+    let at: str = web.part(item, "field")
+    if at.is_empty() { web.part(item, "path") } else { at }
 }
 
 priv fn written(mut out: Step, m: web.Message, body: std.json.Value) {
@@ -877,20 +932,29 @@ priv fn replied(mut out: Step, m: web.Message) {
             return
         }
         out.state.info = kept(raw)
+        if web.part(out.state.info, "kind") == "gift_card" { out.state.ui.phase = "gift" } else if out.state.ui.nodoc { out.state.ui.phase = "failed" }
         // A press that waited for it goes on.
         if out.state.ui.doing == "info" { read_cart(mut out, m) }
         return
     }
     // What a later question replaced is not read. A basket written to is the shopper's all the same.
     if parts[1u64] != "${out.state.ui.round}" {
-        if kind == "write" && status >= 200i64 && status < 300i64 { keep_cart(mut out, m, body) }
+        if (kind == "write" || kind == "code") && status >= 200i64 && status < 300i64 { keep_cart(mut out, m, body) }
         return
     }
     let ok = status >= 200i64 && status < 300i64
     match kind {
+        // The code of a discount link is on the basket: the drawer reads it again.
+        "code" => if ok { keep_cart(mut out, m, body) },
         "doc" => {
-            if !ok { out.state.ui.phase = "failed"; return }
+            // A gift card has no document: the product, which may come after, says it is one.
+            if status == 404i64 && out.state.info.is_null() { out.state.ui.nodoc = true; return }
+            if !ok {
+                if out.state.ui.phase != "gift" { out.state.ui.phase = "failed" }
+                return
+            }
             ready(mut out.state, parsed(raw))
+            restore(mut out, m)
             price(mut out, m)
         },
         "need" => {
@@ -957,6 +1021,8 @@ priv fn replied(mut out: Step, m: web.Message) {
             let order = std.json.encode(out.state.attr("order"))
             let need = std.json.encode(out.state.attr("need"))
             emit(mut out, "shop:added", "{\"order\":$order,\"need\":$need}")
+            // The order page redraws itself on this one.
+            emit(mut out, "shop:answered", "{\"order_id\":$order,\"need\":$need}")
         },
         _ => {},
     }

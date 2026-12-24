@@ -155,6 +155,12 @@ priv fn choices(s: State, step: std.json.Value) -> cart.html.Html {
             applies.push(option.clone())
         }
     }
+    // What can be chosen comes first, so that "More choices" never folds all of it.
+    let first: Vec<std.json.Value> = []
+    let last: Vec<std.json.Value> = []
+    for option in applies { if ruled(s, id, option) { last.push(option.clone()) } else { first.push(option.clone()) } }
+    for option in last { first.push(option.clone()) }
+    applies = first
     let preselected = false
     let any = false
     for option in applies {
@@ -181,7 +187,7 @@ priv fn choices(s: State, step: std.json.Value) -> cart.html.Html {
         let value = web.part(option, "id")
         let out = ruled(s, id, option)
         let on = chosen(picked, option) && !out
-        if i >= keep && !on {
+        if i >= keep && !chosen(picked, option) {
             folded += 1u64
             continue
         }
@@ -448,9 +454,12 @@ priv fn fields(s: State, step: std.json.Value) -> cart.html.Html {
         let inside: Vec<cart.html.Html> = [tagged("summary", said(s, .MoreRx))]
         for eye in rare_eyes { inside.push(eye.clone()) }
         if !rare_rest.is_empty() { inside.push(boxed("div", "row eye", rare_rest)) }
-        // The host leaves `open` to the shopper: a new key draws it open when something in it needs them.
-        let attrs: Vec<cart.html.Attr> = [cart.html.attr("class", "extra"), cart.html.attr("data-key", "extra-$id-$force")]
-        if force { attrs.push(cart.html.flag("open")) }
+        // The host leaves `open` to the shopper, and opens it when `data-open` first appears.
+        let attrs: Vec<cart.html.Attr> = [cart.html.attr("class", "extra"), cart.html.attr("data-key", "extra-$id")]
+        if force {
+            attrs.push(cart.html.flag("open"))
+            attrs.push(cart.html.flag("data-open"))
+        }
         out.push(cart.html.el("details", attrs, inside))
     }
     cart.html.join(out)
@@ -464,7 +473,9 @@ priv fn form(s: State, step: std.json.Value) -> cart.html.Html {
     let may = web.yes(step, "may_defer") && later_by == .None && s.attr("order").is_empty()
     let how = form_how(s, step)
     let out: Vec<cart.html.Html> = []
-    if from.is_null() && may {
+    if in_one_question(s, step) {
+        // The question before this one asks how.
+    } else if from.is_null() && may {
         out.push(check("later-$id", id, how == "later", said(s, .Later), "data-defer"))
     } else {
         let ways: Vec<(str, str)> = [("type", said(s, .Type))]
@@ -510,6 +521,36 @@ priv fn text_box(s: State, step: std.json.Value) -> cart.html.Html {
     cart.html.join([control, error(s, id)])
 }
 
+/// Typed, attached or sent after ordering, side by side: the two options of the choice and, where
+/// the form may wait, the third.
+priv fn ways(s: State, choice: std.json.Value, form: std.json.Value) -> cart.html.Html {
+    let id = web.part(choice, "id")
+    let target = web.part(form, "id")
+    let typed = brought_by(form, id)
+    let picked = s.picked(id)
+    let later = picked.contains(typed) && form_how(s, form) == "later"
+    let offered = items(choice, "options")
+    if web.yes(form, "may_defer") && asked_elsewhere(s, get(form, "later_asked_by")) == .None {
+        offered.push(parsed("{\"id\":\"later\",\"label\":${std.json.encode(said(s, .Later))}}"))
+    }
+    let list: Vec<cart.html.Html> = []
+    for option in offered {
+        let value = web.part(option, "id")
+        let on = if value == "later" { later } else { !later && picked.contains(value) }
+        let words: Vec<cart.html.Html> = [classed("span", "name", web.part(option, "label"))]
+        let help = web.part(option, "help")
+        if !help.is_empty() { words.push(tagged("small", help)) }
+        list.push(cart.html.el("label", [cart.html.attr("class", "option"), cart.html.attr("data-key", "o-$id-$value")], [
+            input("radio", id, value, on, false, id, [cart.html.attr("data-join", target)]),
+            boxed("span", "words", words),
+        ]))
+    }
+    cart.html.join([
+        cart.html.el("div", [cart.html.attr("class", "options"), cart.html.attr("role", "radiogroup"), cart.html.attr("aria-labelledby", "g-$id")], list),
+        error(s, id),
+    ])
+}
+
 priv fn section(s: State, step: std.json.Value) -> cart.html.Html {
     let id = web.part(step, "id")
     let kind = web.part(step, "kind")
@@ -522,12 +563,15 @@ priv fn section(s: State, step: std.json.Value) -> cart.html.Html {
     let help = web.part(step, "help")
     if !help.is_empty() { body.push(p("help", help)) }
     body.push(match kind {
-        "choice" | "multi_choice" => choices(s, step),
+        "choice" | "multi_choice" => {
+            let form = one_question(s, step)
+            if form.is_null() { choices(s, step) } else { ways(s, step, form) }
+        },
         "text" => text_box(s, step),
         "file" => attached(s, step),
         _ => form(s, step),
     })
-    if web.yes(step, "may_defer") && kind != "form" && s.attr("order").is_empty() {
+    if web.yes(step, "may_defer") && kind != "form" && s.attr("order").is_empty() && !in_one_question(s, step) {
         body.push(check("later-$id", id, s.ui.later.contains(id), said(s, .Later), "data-later"))
     }
     if s.ui.at == id && !s.ui.note.is_empty() {
@@ -572,6 +616,17 @@ pub fn review(s: State) -> Vec<(str, str)> {
     kept
 }
 
+/// A sphere, cylinder or addition, which is written signed with two decimals.
+priv fn is_power(name: str) -> bool {
+    for end in ["sphere", "cylinder", "sph", "cyl", "add"] { if name.ends_with(end) { return true } }
+    false
+}
+
+/// `2` as `+2.00`; what is no number stays as typed.
+pub fn dioptres(text: str) -> str {
+    match number(text) { .Some(n) => with_sign(n), .None => text.clone() }
+}
+
 /// The entries of one line of the review.
 priv fn summed(s: State, step: std.json.Value, which: str, sided: bool) -> str {
     let id = web.part(step, "id")
@@ -587,6 +642,7 @@ priv fn summed(s: State, step: std.json.Value, which: str, sided: bool) -> str {
         }
         let value: str = field_value(s, id, name).trim()
         if !mine || value.is_empty() || !asked(s, step, f) { continue }
+        if is_power(name) { value = dioptres(value) }
         if web.part(f, "kind") == "choice" {
             for option in items(f, "options") { if web.part(option, "id") == value { value = web.part(option, "label") } }
         }
@@ -657,6 +713,49 @@ priv fn press(what: str, class: str, words: str) -> cart.html.Html {
     cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", class), cart.html.attr("data-do", what), cart.html.attr("part", what)], [cart.html.text(words)])
 }
 
+/// `From £34.00` for the quantity typed, empty where the product has no such price.
+priv fn starting(s: State) -> str {
+    let price = get(s.info, "price")
+    if web.part(price, "status") != "from" { return "" }
+    let unit = get(price, "unit")
+    if unit.is_null() { return "" }
+    let n = quantity(s)
+    let written: str = if n == 1i64 { web.part(unit, "display") } else { written_like(web.part(unit, "display"), web.part(unit, "currency"), lang(s), web.whole(unit, "amount") * n) }
+    say(s, .From, [("price", priced(s, written))])
+}
+
+/// `n` minor units written as `like` is.
+priv fn as_like(s: State, like: std.json.Value, n: i64) -> str {
+    priced(s, written_like(web.part(like, "display"), web.part(like, "currency"), lang(s), n))
+}
+
+/// The price of one lens of each eye, from the lines the server charges by the lens (and by the
+/// eye): empty where nothing is charged so, or a part has no amount.
+priv fn per_lens(s: State) -> str {
+    // With one lens the total says it.
+    if sides(s) != 2i64 { return "" }
+    let right: i64 = 0
+    let left: i64 = 0
+    let sided = false
+    let like = std.json.Value.Null
+    for line in items(s.reply, "price_lines") {
+        let id = web.part(line, "id")
+        let both = web.part(line, "charge") == "side"
+        let on_right = both || (id.starts_with("fees.") && id.ends_with(".right"))
+        let on_left = both || (id.starts_with("fees.") && id.ends_with(".left"))
+        if !on_right && !on_left { continue }
+        if web.yes(line, "included") { continue }
+        let amount = get(line, "amount")
+        if amount.is_null() { return "" }
+        if both { sided = true }
+        like = amount.clone()
+        if on_right { right += web.whole(amount, "amount") }
+        if on_left { left += web.whole(amount, "amount") }
+    }
+    if !sided { return "" }
+    if right == left { say(s, .PerLens, [("price", as_like(s, like, right))]) } else { say(s, .PerEye, [("right", as_like(s, like, right)), ("left", as_like(s, like, left))]) }
+}
+
 priv fn sum(s: State) -> cart.html.Html {
     let order = !s.attr("order").is_empty()
     let line = !s.attr("line").is_empty()
@@ -686,10 +785,14 @@ priv fn sum(s: State) -> cart.html.Html {
         }
         out.push(boxed("ul", "lines", lines))
         let total = if open { "" } else { priced(s, web.of(reply, "line_total", "display")) }
-        let shown = if !have { said(s, .Checking) } else if total.is_empty() { "–" } else { total }
+        // Until the choices make a price, the least the product can cost.
+        let least = if total.is_empty() && !signed_out(s) && (open || !have || web.part(reply, "status") == "priced") { starting(s) } else { "" }
+        let shown = if !least.is_empty() { least } else if !have { said(s, .Checking) } else if total.is_empty() { "–" } else { total.clone() }
         out.push(boxed("p", if s.ui.stale { "total stale" } else { "total" }, [
             tagged("span", said(s, .Total)), classed("span", "price", shown),
         ]))
+        let each = if total.is_empty() { "" } else { per_lens(s) }
+        if !each.is_empty() { out.push(p("note each", each)) }
         let note = if open && !signed_out(s) {
             said(s, .Pick)
         } else {
@@ -739,6 +842,7 @@ pub fn view(s: State) -> str {
     let inside = match s.ui.phase {
         "loading" => cart.html.el("p", [cart.html.attr("class", "note"), cart.html.attr("role", "status")], [cart.html.text(said(s, .Loading))]),
         "gone" => p("note", said(s, .Gone)),
+        "gift" => gift_view(s),
         "failed" => cart.html.join([
             cart.html.el("p", [cart.html.attr("class", "status bad"), cart.html.attr("role", "alert")], [cart.html.text(said(s, .Failed))]),
             press("again", "", said(s, .Again)),

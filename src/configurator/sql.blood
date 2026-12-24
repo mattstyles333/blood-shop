@@ -150,3 +150,35 @@ pub fn cart_files(store: str, ids: str) -> Vec<FileRow> needs { sql.Db } fails {
 pub fn cart_files_of(store: str, cart: str) -> Vec<FileRow> needs { sql.Db } fails { sql.Error } {
     sql"select id, content_type, cart_id from file where store_id = $store and cart_id = $cart and content is not null".query_as<FileRow>()?
 }
+
+/// One product that may take a prescription, with the variant it would be bought as.
+@derive(sql.Row)
+pub struct CandidateRow {
+    pub product_id: str,
+    pub variant_id: str,
+}
+
+/// The other products this storefront sells that have a configurator and a variant to be had (in
+/// stock, on backorder or made as ordered), the nearest to `product_id` first: in one of its
+/// collections, then of its kind, then by how near the listed price is.
+pub fn candidates(store: str, storefront: str, at: price.Context, product_id: str) -> Vec<CandidateRow> needs { sql.Db } fails { sql.Error } {
+    let visible = catalog.visible_condition(store, storefront)
+    sql"with listed as materialized (
+            select product_id, amount from price_listed($store, ${at.market_id}, ${at.currency}, ${at.company}, ${at.sees}, ${at.now}::timestamptz)),
+        own as (select kind, (select amount from listed where product_id = $product_id) as amount
+            from product where store_id = $store and id = $product_id)
+        select p.id as product_id, v.id as variant_id
+        from product p
+        cross join own o
+        join configurator c on c.store_id = p.store_id and c.id = p.configurator_id and c.archived_at is null and c.live_version is not null
+        join lateral (select x.id from variant x where x.store_id = $store and x.product_id = p.id and x.status = 'active'
+            and (x.stock_policy in ('untracked', 'backorder') or (p.kind <> 'goods' and x.stock_policy <> 'tracked')
+                or coalesce((select sum(s.on_hand - s.reserved) from stock s where s.store_id = $store and s.variant_id = x.id), 0) > 0)
+            order by x.position, x.id limit 1) v on true
+        left join listed f on f.product_id = p.id
+        where $visible and p.id <> $product_id
+        order by exists (select 1 from collection_product a join collection_product b
+                on b.store_id = $store and b.collection_id = a.collection_id and b.product_id = p.id
+                where a.store_id = $store and a.product_id = $product_id) desc,
+            (p.kind = o.kind) desc, abs(f.amount - o.amount) nulls last, p.rank, p.id".query_as<CandidateRow>()?
+}

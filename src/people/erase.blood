@@ -136,7 +136,7 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
             then (billing_address - 'phone') || jsonb_build_object('first_name', '', 'last_name', '') else billing_address end
         from customer c where c.store_id = $store and c.id = $customer
             and t.store_id = $store and t.id = any(string_to_array($o, ',')) and t.company_id is not null".exec()?
-    let _ = sql"update cart_line set answers = null, reference = null, updated_at = now()
+    let _ = sql"update cart_line set answers = null, reference = null, gift = gift - 'to_email' - 'to_name' - 'message', updated_at = now()
         where store_id = $store and cart_id in (select id from cart where store_id = $store and id = any(string_to_array($c, ',')) and company_id is null)".exec()?
     let _ = sql"update cart set email = null, phone = null, first_name = null, last_name = null, updated_at = now()
         where store_id = $store and id = any(string_to_array($c, ','))".exec()?
@@ -154,7 +154,7 @@ priv fn erase_records(store: str, customer: str, email: str, theirs: Theirs) nee
                 else jsonb_strip_nulls(jsonb_build_object('country', shipping_address->'country', 'region', shipping_address->'region')) end
         where store_id = $store and id = any(string_to_array($o, ',')) and company_id is null".exec()?
     let own: str = sql"select coalesce(string_agg(id, ','), '') from orders where store_id = $store and id = any(string_to_array($o, ',')) and company_id is null".scalar<str>()?
-    let _ = sql"update order_line set reference = null, answers = null where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
+    let _ = sql"update order_line set reference = null, answers = null, gift = gift - 'to_email' - 'to_name' - 'message' where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
     let _ = sql"set local bloodshop.privacy_erasure = 'on'".exec()?
     let _ = sql"update order_event set message = '', data = '{}', actor = 'erased'
         where store_id = $store and order_id = any(string_to_array($own, ','))".exec()?
@@ -234,6 +234,11 @@ priv fn mail_about(store: str, customer: str) -> str needs { sql.Db } fails { sq
                 join money_entry e on e.store_id = m.store_id and e.id = m.subject_id
                 join orders o on o.store_id = e.store_id and o.id = e.order_id
                 where m.store_id = $store and m.subject_type = 'money_entry' and o.customer_id = $customer".scalar<str>()?,
+            mail.Subject.GiftCard => sql"select coalesce(string_agg(m.id, ','), '') from message m
+                join credit_account a on a.store_id = m.store_id and a.id = m.subject_id
+                join orders o on o.store_id = a.store_id and o.id = a.order_id
+                where m.store_id = $store and m.subject_type = 'credit_account' and o.customer_id = $customer
+                    and (m.status <> 'queued' or a.to_email = o.email)".scalar<str>()?,
             // Told to members and invitees, several people about one row: found by address.
             mail.Subject.CompanyInvite | mail.Subject.Company => "",
         }
@@ -264,6 +269,13 @@ priv fn erase_account(store: str, customer: str, email: str) needs { sql.Db } fa
                     and m.created_at <= f.created_at + interval '10 minutes')
         update message set to_email = null, status = case when status = 'queued' then 'skipped' else status end
         where store_id = $store and id in (select id from mine)".exec()?
+    // Gift cards bought or received: the card and its money stay, who it was for goes. One still on
+    // its way to someone else keeps it.
+    let _ = sql"update credit_account a set to_email = null, to_name = null, message = null
+        where a.store_id = $store and a.kind = 'gift_card' and (a.to_email = nullif($email, '')::citext
+            or a.order_id in (select id from orders where store_id = $store and customer_id = $customer)
+                and not exists (select 1 from message m where m.store_id = a.store_id and m.subject_type = 'credit_account'
+                    and m.subject_id = a.id and m.status = 'queued'))".exec()?
     // After `mail_about`, which finds the mails about them by these rows.
     let _ = sql"delete from stock_alert where store_id = $store and email = nullif($email, '')::citext".exec()?
     let _ = sql"delete from sign_in_code where store_id = $store and id in (

@@ -50,6 +50,22 @@ priv fn summary_of(step: Step, answer: Answer) -> Option<engine.SummaryRow> {
     })
 }
 
+/// Typing a prescription or attaching it is not something bought: that choice's row goes wherever
+/// the prescription has a row of its own.
+priv fn without_how(doc: Doc, summary: Vec<engine.SummaryRow>) -> Vec<engine.SummaryRow> {
+    let how: Set<str> = Set.new()
+    for form in doc.steps {
+        if !form.optical || form.read_from.is_empty() { continue }
+        let .Some(at) = find_step(doc.steps, form.read_from) else { continue }
+        let .Some(cond) = doc.steps[at].when else { continue }
+        let .Chosen { step, .. } = cond.expr else { continue }
+        if summary.any({ row => row.step == form.id || row.step == form.read_from }) { how.insert(step.clone()) }
+    }
+    let kept: Vec<engine.SummaryRow> = []
+    for row in summary { if !how.contains(row.step) { kept.push(row.clone()) } }
+    kept
+}
+
 /// `unit`, `line_charge` and `line_total`, or `.None` on overflow.
 priv fn totals(s: Sum, base: i64, sides: i64, quantity: i64) -> Option<(i64, i64, i64)> {
     try {
@@ -244,7 +260,7 @@ pub fn configure(
         status: status,
         visible_steps: visible,
         problems: problems,
-        summary: summary,
+        summary: without_how(doc, summary),
         price_lines: s.lines.clone(),
         unit: unit,
         line_charge: line_charge,

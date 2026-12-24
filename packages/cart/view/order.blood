@@ -38,8 +38,17 @@ priv fn order_sums(o: cart.types.Order) -> Sums {
             if m.amount > 0i64 { used = .Some(m.clone()) }
         }
     }
-    let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
-    Sums { totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, words: o.tax_words.clone(), tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, refunded: o.refunded.clone(), kept: o.kept.clone(), why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
+    let why: Unpriced = Unpriced.OnRequest
+    // A placed order has its delivery: a price still missing is on request, not to be chosen.
+    let delivery: Option<cart.types.DeliveryFrom> = match o.totals.shipping {
+        .Some(_) => .None,
+        .None => .Some(cart.types.DeliveryFrom { amount: .None, country: "" }),
+    }
+    let gifts: Vec<(str, cart.types.Money)> = []
+    for g in o.gift_cards {
+        if g.applied is .Some(m) { gifts.push((g.last4.clone(), m.clone())) }
+    }
+    Sums { delivery_from: move delivery, send: !nothing_to_send(o.clone()), gifts: gifts, totals: o.totals.clone(), discounts: o.discounts.clone(), tax_included: o.tax_included, words: o.tax_words.clone(), tax_estimated: o.tax_estimated, duties_unpaid: o.duties_unpaid, partial: o.total_is_partial, credit: used, refunded: o.refunded.clone(), kept: o.kept.clone(), why: why, settle: settle_of(o.clone()), locale: o.locale.clone() }
 }
 
 priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpriced) -> cart.html.Html {
@@ -49,7 +58,8 @@ priv fn fixed_lines(lang: cart.words.Lang, list: Vec<cart.types.Line>, why: Unpr
 }
 
 priv fn order_aside(lang: cart.words.Lang, list: Vec<cart.types.Line>, s: Sums, why: Unpriced) -> cart.html.Html {
-    cart.html.el("aside", [cart.html.attr("id", "summary"), cart.html.attr("aria-labelledby", "sum-h")], [
+    // Beside the page it scrolls on its own and holds nothing to tab to: the keyboard needs the box.
+    cart.html.el("aside", [cart.html.attr("id", "summary"), cart.html.attr("aria-labelledby", "sum-h"), cart.html.attr("tabindex", "0")], [
         cart.html.el("h2", [cart.html.attr("id", "sum-h")], [cart.html.text(cart.words.word(lang, .YourOrder))]),
         mini_lines(lang, list, why, []),
         totals(lang, s),
@@ -74,10 +84,50 @@ priv fn all_back(o: cart.types.Order) -> bool {
         if sent > 0i64 { any = true }
     }
     any
+    any
+}
+
+/// The place an order is collected from.
+priv fn collected_at(o: cart.types.Order) -> Option<cart.types.Place> {
+    let .Some(s) = o.shipping_option.clone() else { return .None }
+    if s.kind != .Collect { return .None }
+    s.place.clone()
+}
+
+priv fn waiting_at_place(o: cart.types.Order) -> bool {
+    o.shipments.any({ s => s.ready_at is .Some(_) })
+}
+
+priv fn collect_from(lang: cart.words.Lang, p: cart.types.Place, day: Option<str>) -> cart.html.Html {
+    let out: Vec<cart.html.Html> = [
+        cart.html.el("b", [], [cart.html.text(cart.words.word(lang, .CollectFrom))]),
+        cart.html.el("br", [], []),
+        cart.html.text(where_is(lang, p.clone())),
+    ]
+    for more in [p.hours.clone(), p.instructions.clone()] {
+        if more is .Some(said) {
+            out.push(cart.html.el("br", [], []))
+            out.push(cart.html.text(said))
+        }
+    }
+    if day is .Some(d) {
+        out.push(cart.html.el("br", [], []))
+        out.push(cart.html.text(day_said(lang, d.clone(), true, .None)))
+    }
+    cart.html.el("p", [cart.html.attr("class", "address")], out)
 }
 
 priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
-    let .Some(a) = v.order.shipping_address else { return cart.html.none() }
+    // Everything having come back is said alone: no day, place to collect from or arrival beside it.
+    let back: bool = all_back(v.order.clone())
+    if collected_at(v.order) is .Some(place) { return if back { cart.html.none() } else { collect_from(lang, place, v.order.delivery_day.clone()) } }
+    let waited: Option<str> = match v.order.delivery_estimate.clone() {
+        .Some(e) => if e.arrives is .None && !back { .Some(e.text.clone()) } else { .None },
+        .None => .None,
+    }
+    let .Some(a) = v.order.shipping_address else {
+        return match waited { .Some(said) => para(said), .None => cart.html.none() }
+    }
     let out: Vec<cart.html.Html> = [
         cart.html.el("b", [], [cart.html.text(cart.words.word(lang, .ShipTo))]),
         cart.html.el("br", [], []),
@@ -86,8 +136,9 @@ priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
     if v.order.shipping_option is .Some(s) {
         out.push(cart.html.el("br", [], []))
         out.push(cart.html.text(s.name))
-        if !all_back(v.order.clone()) {
-            if arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) is .Some(when) {
+        if !back {
+            let chosen: Option<str> = match v.order.delivery_day.clone() { .Some(d) => .Some(day_said(lang, d, false, .None)), .None => match waited.clone() { .Some(said) => .Some(said), .None => arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) } }
+            if chosen is .Some(when) {
                 out.push(cart.html.el("br", [], []))
                 out.push(cart.html.text(when))
             }
@@ -276,7 +327,12 @@ priv fn refunds(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     let out: Vec<cart.html.Html> = []
     for r in o.refunds {
         if r.status != .Done || r.to != .StoreCredit { continue }
-        if r.amount is .Some(m) { out.push(notice(.Good, .None, [para(cart.words.filled(lang, .RefundCredit, [("x", m.display.clone())]))])) }
+        let .Some(m) = r.amount else { continue }
+        let said: str = match r.to_gift_card {
+            .Some(card) => cart.words.filled(lang, .GiftRefund, [("x", m.display.clone()), ("n", card.clone())]),
+            .None => cart.words.filled(lang, .RefundCredit, [("x", m.display.clone())]),
+        }
+        out.push(notice(.Good, .None, [para(said)]))
     }
     if o.refunded is .Some(m) {
         if o.payment_status == .Refunded {
@@ -313,7 +369,12 @@ priv fn money_back(lang: cart.words.Lang, list: Vec<cart.types.Refund>) -> cart.
     for r in list {
         let .Some(m) = r.amount else { continue }
         let key: cart.words.Key = if r.status != .Done { .RefundWaits } else if r.to == .StoreCredit { .RefundToCredit } else { .RefundDone }
-        out.push(cart.html.el("li", [], [cart.html.text(cart.words.filled(lang, key, [("x", m.display.clone()), ("d", cart.words.date(lang, r.created_at.clone(), .None))]))]))
+        let day: str = cart.words.date(lang, r.created_at.clone(), .None)
+        let said: str = match r.to_gift_card {
+            .Some(card) if r.status == .Done => cart.words.filled(lang, .GiftRefundOn, [("x", m.display.clone()), ("n", card.clone()), ("d", day.clone())]),
+            _ => cart.words.filled(lang, key, [("x", m.display.clone()), ("d", day.clone())]),
+        }
+        out.push(cart.html.el("li", [], [cart.html.text(said)]))
     }
     if out.is_empty() { return cart.html.none() }
     cart.html.join([cart.html.el("h2", [], [cart.html.text(cart.words.word(lang, .RefundsH))]), cart.html.el("ul", [], out)])
@@ -385,8 +446,11 @@ priv fn return_form(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.htm
 /// works after this checkout ends, and the shop.
 priv fn ways_on(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Html {
     let out: Vec<cart.html.Html> = []
-    if v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress {
-        if v.order.expected_dispatch is .Some(d) {
+    // A collected order is not sent: its own words say when to come.
+    if v.order.delivery_day is .None && collected_at(v.order.clone()) is .None && (v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress) {
+        // A day to send by means nothing while something is still waited for.
+        let waiting: bool = match v.order.delivery_estimate.clone() { .Some(e) => e.after.is_some(), .None => false }
+        if v.order.expected_dispatch is .Some(d) && !waiting {
             out.push(para(cart.words.filled(lang, .SendsOn, [("d", cart.words.date(lang, d.clone(), .None))])))
         }
     }
@@ -480,8 +544,6 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
         }
         failed = p.error_code
     }
-    // Nobody pays a sum the page does not show.
-    if o.prices_hidden { return out }
     if failed is .Some(e) { out.push(asked(notice(.Bad, .Some(cart.words.word(lang, .FailH)), [para(pay_error(lang, e))]))) }
     if o.payment_due_at is .Some(at) {
         out.push(para(held_until(lang, at, v.today.clone())))
@@ -505,6 +567,25 @@ priv fn waiting_body(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<car
     inside.push(button(Button { label: cart.words.filled(lang, .PayGo, [("x", due)]), sends: sends }))
     out.push(form(post, "", inside))
     for said in withheld(o.withheld_methods.clone()) { out.push(said.clone()) }
+    out
+}
+
+/// Beside paying now: order on account, where the company may, or say no.
+priv fn other_answers(lang: cart.words.Lang, site: Site, v: OrderView) -> Vec<cart.html.Html> {
+    let o: cart.types.Order = v.order.clone()
+    let out: Vec<cart.html.Html> = []
+    if offers(o.payment_methods.clone(), .Invoice) {
+        let post = site.post(v.order_url, "orders.pay")
+        post.hidden.push(("payment_method", "invoice"))
+        if o.totals.due is .Some(m) { post.hidden.push(("expected_due", "${m.amount}")) }
+        out.push(form(post, "", [button(Button { label: cart.words.word(lang, .AgreeAccount), look: .Quiet })]))
+    } else if o.company is .Some(_) {
+        out.push(para(cart.words.word(lang, .AgreeSignIn)))
+    }
+    out.push(cart.html.el("details", [], [
+        cart.html.el("summary", [], [cart.html.text(cart.words.word(lang, .AgreeNo))]),
+        form(site.post(v.order_url, "orders.cancel"), "", [button(Button { label: cart.words.word(lang, .AgreeCancel), look: .Quiet })]),
+    ]))
     out
 }
 
@@ -535,6 +616,17 @@ priv fn progress(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     for s in shipments {
         if s.carrier is .Some(c) { carrier = c.clone() }
     }
+    if collected_at(o) is .Some(_) {
+        return match o.fulfilment_status {
+            .Shipped => if waiting_at_place(o) {
+                notice(.Good, .Some(cart.words.word(lang, .CollectDone)), [])
+            } else {
+                cart.html.none()
+            },
+            .Delivered => notice(.Good, .None, [para(cart.words.word(lang, if o.status == .Completed { .CompletedMsg } else { .CollectGot }))]),
+            _ => cart.html.none(),
+        }
+    }
     let said: str = match o.fulfilment_status {
         .Shipped => if carrier.is_empty() { cart.words.word(lang, .OnWay) } else { cart.words.filled(lang, .OnWayWith, [("c", carrier.clone())]) },
         .PartShipped => cart.words.word(lang, .OnWayPart),
@@ -545,9 +637,15 @@ priv fn progress(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     notice(.Good, .None, [para(said)])
 }
 
+/// Only gift cards: they are mailed, so there is no parcel to follow.
+priv fn nothing_to_send(o: cart.types.Order) -> bool {
+    !o.lines.is_empty() && o.lines.all({ l => l.gift.is_some() })
+}
+
 /// Where a placed order is. Only a parcel that arrived reads as delivered: an order staff closed
 /// while it was only shipped keeps "Sent" as its last done step.
 fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
+    if nothing_to_send(o.clone()) { return cart.html.none() }
     let open: bool = false
     let wanted: Vec<cart.types.Need> = o.needs.clone()
     for n in wanted {
@@ -556,15 +654,17 @@ fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     let names: Vec<cart.words.Key> = [.SPlaced]
     if open { names.push(.SNeed) }
     names.push(if made(o.clone()) { .SMake } else { .SPrepare })
-    names.push(.SSent)
-    names.push(.SDelivered)
+    let collect: bool = collected_at(o) is .Some(_)
+    names.push(if collect { .CollectDone } else { .SSent })
+    names.push(if collect { .CollectGot } else { .SDelivered })
     let make: u64 = if open { 2u64 } else { 1u64 }
     // Steps before `done` are past; `now` is the current one.
     let (done, now) = match o.fulfilment_status {
         .Unfulfilled => (1u64, 1u64),
         .InProgress => (make, make),
         .PartShipped => (make + 1u64, make + 1u64),
-        .Shipped => (make + 2u64, 99u64),
+        // A parcel made for collecting is still being prepared until it is said to be ready.
+        .Shipped => if collect && !waiting_at_place(o) { (make, make) } else { (make + 2u64, 99u64) },
         .Delivered => (make + 3u64, 99u64),
         .Returned => (make + 3u64, 99u64),
     }
@@ -635,10 +735,10 @@ priv fn order_errors(lang: cart.words.Lang, o: cart.types.Order, r: Refusal) -> 
 /// The order page, whatever state the order is in.
 pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     let o: cart.types.Order = v.order.clone()
-    let why: Unpriced = if o.prices_hidden { Unpriced.SignIn } else { Unpriced.OnRequest }
+    let why: Unpriced = Unpriced.OnRequest
     let title: str = cart.words.filled(lang, .OrderH, [("n", o.number.clone() ?? "")])
     let body: Vec<cart.html.Html> = [order_errors(lang, o.clone(), v.refusal.clone())]
-    if o.prices_hidden { body.push(gate(lang, site)) }
+    if o.po_number is .Some(po) { body.push(para("${cart.words.word(lang, .Po)}: $po")) }
     if o.being_checked {
         body.push(notice(.Warn, .Some(cart.words.word(lang, .CheckPayH)), [para(cart.words.word(lang, .CheckMsg)), para(cart.words.word(lang, .CheckDont))]))
         body.push(delivery_to(lang, v))
@@ -647,7 +747,13 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
     } else if o.status == .PendingPayment {
         // Read again where the money is taken.
         body.push(shop_notes(o.notes.clone(), cart.types.NotePlace.Pay))
+        // Placed and not paid: staff confirmed it, and the buyer says what happens now.
+        let asked: bool = o.placed_at is .Some(_) && !o.prices_hidden
+        if asked { body.push(notice(.Neutral, .Some(cart.words.word(lang, .AgreeH)), [para(cart.words.word(lang, .AgreeMsg))])) }
         for part in waiting_body(lang, site, v) { body.push(part.clone()) }
+        if asked {
+            for part in other_answers(lang, site, v) { body.push(part.clone()) }
+        }
     } else if o.status == .AwaitingConfirmation {
         body.push(notice(.Neutral, .Some(cart.words.word(lang, .AwaitH)), [para(cart.words.word(lang, .AwaitMsg))]))
         body.push(delivery_to(lang, v))
