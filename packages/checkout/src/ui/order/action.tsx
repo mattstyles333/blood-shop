@@ -67,8 +67,9 @@ type Need = Order["needs"][number];
 function Answer({ need, order, use }: { need: Need; order: Order; use: UseOrder }) {
   const say = useWords();
   const steps = [need.input, need.or_input];
-  const file = steps.find((each) => each?.kind === "file");
   const form = steps.find((each) => each?.kind === "form");
+  // Parts of an answer are typed in, not photographed again.
+  const file = form && need.missing.length ? undefined : steps.find((each) => each?.kind === "file");
   const [typing, setTyping] = useState(!file);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -156,7 +157,7 @@ function Typed({ step, only, busy, quiet, send }: { step: Step; only: string[]; 
         </button>
       )}
       <button type="submit" className={quiet ? "bsc-quiet" : "bsc-button"} aria-busy={busy}>
-        {say("rx.save")}
+        {say(only.length ? "save" : "rx.save")}
       </button>
     </form>
   );

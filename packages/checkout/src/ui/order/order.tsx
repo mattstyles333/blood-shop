@@ -56,7 +56,7 @@ export function OrderPage({ order: asked, fresh }: OrderPageProps) {
         <Logo />
         <div className="bsc-o-lead">
           <h1 ref={head} tabIndex={-1}>{thank && name ? say("ck.thanks", { name }) : order.headline}</h1>
-          <p>{thank ? say("ck.emailed", { n: order.number ?? "", email: order.email }) : say("order.h", { n: order.number ?? "" })}</p>
+          {order.number && <p>{thank ? say("ck.emailed", { n: order.number, email: order.email }) : say("order.h", { n: order.number })}</p>}
           {thank && order.headline && !needs && <p className="bsc-o-head">{order.headline}</p>}
           {needs && <Action key={needs.code} step={needs} order={order} use={use} />}
         </div>
@@ -137,6 +137,9 @@ function Going({ order }: { order: Order }) {
 
 function Bought({ order, use }: { order: Order; use: UseOrder }) {
   const say = useWords();
+  // A value of its own, or one for each eye.
+  const told = (row: { value: string | null; right: string | null; left: string | null }) =>
+    row.value ?? [row.right && `${say("rx.right")} ${row.right}`, row.left && `${say("rx.left")} ${row.left}`].filter(Boolean).join(", ");
   const [entered, setEntered] = useState<Record<string, [string, string][]>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
   return (
@@ -166,8 +169,8 @@ function Bought({ order, use }: { order: Order; use: UseOrder }) {
                   className="bsc-link"
                   onClick={() =>
                     void use.lineAnswers(line.id).then((result) => {
-                      setFailed((was) => ({ ...was, [line.id]: result.ok ? "" : result.message || say("broke.msg") }));
-                      if (result.ok) setEntered((was) => ({ ...was, [line.id]: result.answers.rows.map((row) => [row.label, row.value] as [string, string]) }));
+                      setFailed((was) => ({ ...was, [line.id]: result.ok ? "" : result.code === "internal" || result.code === "unavailable" ? say("broke.msg") : result.message || say("broke.msg") }));
+                      if (result.ok) setEntered((was) => ({ ...was, [line.id]: result.answers.rows.map((row) => [row.label, told(row)] as [string, string]) }));
                     })
                   }
                 >
@@ -208,6 +211,7 @@ function Sums({ order, use }: { order: Order; use: UseOrder }) {
         )}
       </dl>
       {totals.total && !order.total_is_partial && <p className="bsc-o-total">{paid ? say("ck.paid", { x: totals.total.display }) : `${say("order.total")} ${totals.total.display}`}</p>}
+      {order.total_is_partial && <p className="bsc-hint">{say("total.partial")}</p>}
       {order.tax_included && totals.tax && totals.tax.amount > 0 && <p className="bsc-hint">{say("tax.incl", { x: totals.tax.display })}</p>}
       {order.documents.map((each) => (
         <button key={each.id} type="button" className="bsc-link bsc-o-doc" onClick={() => void use.openDocument(each.id).then((result) => setError(result.ok ? "" : result.message))}>

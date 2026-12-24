@@ -84,6 +84,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
           </div>
         </dl>
       )}
+      {!due && <p className="bsc-hint">{say("total.partial")}</p>}
       {due && due.amount > 0 && payment.methods.length > 1 && (
         <Choice legend={say("ck.payment")} value={payment.method} onChange={(code) => payment.choose(code as PaymentCode)} options={payment.methods.map((each) => ({ value: each.code, label: each.label }))} />
       )}
@@ -92,7 +93,7 @@ export function OrderDue({ link, continueUrl, placed }: { link: { id: string; to
       {payment.busy ? null : payment.declined || order.payment?.error_code ? (
         <Notice tone="bad" role="alert" title={say("declined.h")}>
           <p>{payment.message ?? order.payment?.message ?? say("pay.e.declined")}</p>
-          {(payment.message ?? order.payment?.message) && <p>{say("ck.nothing")}</p>}
+          {payment.declined && payment.message && <p>{say("ck.nothing")}</p>}
         </Notice>
       ) : (
         payment.message && <Notice tone="bad" role="alert" title={payment.message} />
