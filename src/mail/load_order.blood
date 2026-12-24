@@ -145,6 +145,12 @@ priv fn ready_said(held: str) -> Option<str> {
 }
 
 @derive(sql.Row)
+priv struct Land {
+    locale: str,
+    country: str,
+}
+
+@derive(sql.Row)
 priv struct SoldRow {
     about: Option<str>,
     title: str,
@@ -220,12 +226,15 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
     let to = sql"select v.part as text from orders o cross join lateral (values
             (1, concat_ws(' ', o.shipping_address ->> 'first_name', o.shipping_address ->> 'last_name')),
             (2, o.shipping_address ->> 'company'), (3, o.shipping_address ->> 'line1'), (4, o.shipping_address ->> 'line2'),
-            (5, concat_ws(' ', o.shipping_address ->> 'city', o.shipping_address ->> 'postcode')),
-            (6, o.shipping_address ->> 'country')) v(at, part)
+            (5, concat_ws(' ', o.shipping_address ->> 'city', o.shipping_address ->> 'postcode'))) v(at, part)
         where o.store_id = $store and o.id = $order and o.shipping_address is not null and coalesce(v.part, '') <> ''
         order by v.at".query_as<TextRow>()?
     let ship_to: Vec<str> = []
     for r in to { ship_to.push(r.text.clone()) }
+    // The country by its name, in the mail's language.
+    let land = sql"select locale, coalesce(shipping_address ->> 'country', '') as country from orders
+        where store_id = $store and id = $order".query_one<Land>()?
+    if land.country != "" { ship_to.push(cart.address.name(cart.words.Lang.of(land.locale), land.country)) }
     let gone = sql"select
             coalesce(sum((unit_amount * quantity + line_charge_amount) * cancelled_quantity / quantity), 0)::bigint as subtotal,
             coalesce(sum(discount_amount * cancelled_quantity / quantity), 0)::bigint as discount,

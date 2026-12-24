@@ -189,7 +189,8 @@ priv fn estimate_of(order: cart.types.Order, day_chosen: bool, unknown: bool) ->
     if order.shipping_option is .Some(s) && s.kind is cart.types.ShippingKind.Collect { return .None }
     let longest: Option<engine.LeadRange> = .Some(engine.LeadRange.new(0u32, 0u32))
     let after: Option<str> = .None
-    let asked: bool = order.needs.any({ n => n.status is cart.types.NeedStatus.Open })
+    // A photo the shop holds and has not typed in is still waited for.
+    let asked: bool = order.needs.any({ n => !(n.status is cart.types.NeedStatus.Answered) })
     let parcel: bool = order.intakes.any({ i => i.status is cart.types.IntakeStatus.AwaitingItem || i.status is cart.types.IntakeStatus.OnItsWay })
     for line in order.lines {
         if line.lead_days is .Some(range) { longest = engine.longest_lead(longest, .Some(range)) }
@@ -358,6 +359,15 @@ pub fn shown_order(store: str, head: HeadRow, zone: str, staff: bool = false) ->
     let unknown: bool = out.lines.any({ line => line.untimed })
     if unknown && chosen.day is .None { out.expected_dispatch = .None }
     out.delivery_estimate = estimate_of(out, chosen.day is .Some(_), unknown)
+    // No date stands while the shop waits for something: not the day to send, not the arrival.
+    if !staff && (match out.delivery_estimate.clone() { .Some(e) => e.after.is_some(), .None => false }) {
+        out.expected_dispatch = .None
+        if out.shipping_option is .Some(s) {
+            let kept: cart.types.ChosenShipping = s.clone()
+            kept.arrives = .None
+            out.shipping_option = .Some(move kept)
+        }
+    }
     // Nobody is promised a day for what has arrived or will not come. Staff read the record.
     if !staff && cart.view.nothing_coming(out.clone()) {
         out.delivery_day = .None

@@ -4857,7 +4857,11 @@ export interface Configuration {
 
 /** Products that take a prescription. */
 export interface Alternatives {
-  /** As `products.list` shows them; `handle` links to each. */
+  /**
+   * As `products.list` shows them, except `price`: it is what one unit costs with the answers
+   * sent, and its `unit` is null (with `status` `from`) while that cannot be known, as for
+   * answers not yet complete. `handle` links to each.
+   */
   data: ProductCard[];
 }
 
@@ -7262,7 +7266,8 @@ export interface Order {
   shipping_option: ChosenShipping | null;
   /**
    * When what is made or worked on to order is ready; null once it is sent, and for what leaves
-   * at once, and left out of a cancelled, delivered or returned order.
+   * at once, and left out of a cancelled, delivered or returned order. `after` names what
+   * the shop still waits for, a photo it has not typed in included; no date is given then.
    */
   delivery_estimate: DeliveryEstimate | null;
   lines: Line[];
