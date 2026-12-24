@@ -14,6 +14,7 @@ pub struct Head {
     pub locale: str,
     pub storefront: str,
     pub customer_id: Option<str>,
+    pub company_location_id: Option<str> = .None,
     pub email: Option<str>,
     pub phone: Option<str>,
     pub first_name: Option<str>,
@@ -74,6 +75,8 @@ pub struct Facts {
     pub quote: Option<cart.types.CartQuote> = .None,
     /// The storefront's notes, already translated.
     pub notes: Vec<store.NoteSetting> = [],
+    /// The quantity rules that count for this buyer on the things in the cart.
+    pub limits: Vec<price.QuantityRow> = [],
 }
 
 /// Every blocker and warning a cart can show: code, the operation that clears it, the field, and
@@ -105,6 +108,7 @@ pub enum Trouble {
     Unpriced
     ConfigurationInvalid
     PriceChanged
+    QuantityRule
 }
 
 pub fn every_trouble() -> Vec<Trouble> {
@@ -112,7 +116,7 @@ pub fn every_trouble() -> Vec<Trouble> {
         Trouble.AddressInvalid, Trouble.NotDeliverable, Trouble.ShippingOptionMissing, Trouble.DeliveryDayGone, Trouble.TaxRateMissing,
         Trouble.CompanyNotApproved, Trouble.OrderLimit, Trouble.SignInRequired, Trouble.AccountNotApproved, Trouble.CartCompleted, Trouble.CartQuoted, Trouble.CartExpired, Trouble.ExpressOrder, Trouble.TooLarge,
         Trouble.Unavailable, Trouble.LineLapsed, Trouble.OutOfStock,
-        Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged]
+        Trouble.Unpriced, Trouble.ConfigurationInvalid, Trouble.PriceChanged, Trouble.QuantityRule]
 }
 
 pub struct TroubleRow {
@@ -153,6 +157,7 @@ pub fn trouble_row(t: Trouble) -> TroubleRow {
         .Unpriced => row("unpriced", "carts.remove_line", ""),
         .ConfigurationInvalid => row("configuration_invalid", "carts.update_line", "answers"),
         .PriceChanged => row("price_changed", "carts.update", ""),
+        .QuantityRule => row("quantity_rule", "carts.update_line", "quantity"),
     }
 }
 
@@ -162,6 +167,38 @@ pub fn next_of(t: Trouble, locale: str, move line_id: Option<str>) -> engine.Nex
     let field: Option<str> = if r.field.len() == 0u64 { .None } else { .Some(r.field.clone()) }
     let message: str = text.say(locale, r.code) ?? r.code.clone()
     engine.Next { code: r.code.clone(), message, field, line_id, operation: r.operation.clone() }
+}
+
+/// How many of the cart count towards this rule: every line it is the rule of, so that a product's
+/// rule counts its variants together.
+priv fn ruled_quantity(f: Facts, rule: price.QuantityRow, variant: str) -> i64 {
+    let total: i64 = 0
+    for line in f.lines {
+        let .Some(other) = line.variant_id else { continue }
+        if rule.variant_id is .Some(_) {
+            if other == variant { total += line.quantity }
+        } else if f.goods.by_line.get_view_str(line.id) is .Some(found) {
+            let good: Good = found.to_owned()
+            if price.quantity_rule_for(f.limits, good.product_id, other).map({ move r => r.product_id }) == .Some(rule.product_id.clone()) {
+                total += line.quantity
+            }
+        }
+    }
+    total
+}
+
+/// The blocker of a quantity no rule allows, with the nearest ones it does.
+priv fn quantity_refused(below: Option<i64>, above: Option<i64>, locale: str, move line_id: Option<str>) -> engine.Next {
+    let next: engine.Next = next_of(.QuantityRule, locale, line_id)
+    match (below, above) {
+        (.Some(a), .Some(b)) => {
+            if text.say(locale, "quantity_two") is .Some(said) { next.message = said.replace("{x}", "$a").replace("{y}", "$b") }
+        },
+        (.Some(a), .None) => { next.message = next.message.replace("{x}", "$a") },
+        (.None, .Some(b)) => { next.message = next.message.replace("{x}", "$b") },
+        (.None, .None) => {},
+    }
+    next
 }
 
 /// The blocker of a line with no price in the basket's market, which it names.
@@ -581,6 +618,13 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
             .None => line.quantity,
         }
         if short_of_stock(good.free, of_variant) { problems.push(next_of(.OutOfStock, locale, id.clone())) }
+        if line.variant_id is .Some(variant) && good.sellable {
+            if price.quantity_rule_for(f.limits, good.product_id, variant) is .Some(rule) {
+                if price.quantity_near(ruled_quantity(f, rule, variant), rule.min, rule.max, rule.step) is .Some((below, above)) {
+                    problems.push(quantity_refused(below, above, locale, id.clone()))
+                }
+            }
+        }
         if good.configuration is .Some(c) {
             // A line that cannot be bought here is only removed: nothing is left to answer.
             if !good.unpriced && (!c.valid || !c.complete) {
@@ -1047,6 +1091,7 @@ pub fn cart_view(move f: Facts) -> cart.types.Cart {
         storefront: head.storefront.clone(),
         customer,
         company: f.company.clone(),
+        company_location_id: head.company_location_id.clone(),
         email: head.email.clone(),
         phone: head.phone.clone(),
         first_name: head.first_name.clone(),

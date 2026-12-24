@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, Location, LocationInput, LocationList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -516,6 +516,61 @@ export interface Shop {
      */
     lists_delete(code: string, options?: CallOptions): Promise<void>;
   };
+  quantity: {
+    /**
+     * The store's quantity rules.
+     *
+     * `GET /v1/admin/quantity_rules`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    rules_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** The rules of the variant of this SKU. */
+      sku?: string;
+      /** The rules of the product of this handle. */
+      product?: string;
+      /** The rules on this price list. */
+      price_list?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<QuantityRuleList>;
+    /**
+     * One quantity rule.
+     *
+     * `GET /v1/admin/quantity_rules/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    rules_get(key: string, options?: CallOptions): Promise<QuantityRule>;
+    /**
+     * Creates or replaces a quantity rule, for one variant (`sku`) or a whole product (`product`,
+     * whose variants are then counted together). Allowed numbers are the multiples of `step` from
+     * `min` to `max`. A basket that breaks it cannot be checked out. Idempotent.
+     *
+     * `PUT /v1/admin/quantity_rules/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    rules_put(key: string, body: QuantityRuleInput, options?: CallOptions): Promise<QuantityRule>;
+    /**
+     * Removes a quantity rule.
+     *
+     * `DELETE /v1/admin/quantity_rules/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    rules_delete(key: string, options?: CallOptions): Promise<void>;
+  };
   files: {
     /**
      * Uploads a file for a cart or an order; it is ready when the call returns.
@@ -661,6 +716,14 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     revoke_invite(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * The branches of the company acted for that the signed-in person may buy for.
+     *
+     * `GET /v1/me/company/locations`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    company_locations(options?: CallOptions): Promise<Location[]>;
     /**
      * The signed-in customer's store credit: balances and history, newest first.
      *
@@ -1022,6 +1085,8 @@ export interface Shop {
       customer?: string;
       /** A company's ID. */
       company?: string;
+      /** A company branch's ID. */
+      company_location?: string;
       /** The order of this number. */
       number?: number;
       /** An order number, or the start of an email address or last name. */
@@ -1310,6 +1375,70 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     revoke_invite(id: string, invite_id: string, options?: CallOptions): Promise<void>;
+    /**
+     * A company's branches.
+     *
+     * `GET /v1/admin/companies/{id}/locations`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    locations_list(id: string, query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Branches whose name holds this. */
+      q?: string;
+      /** Only these. One or several of `active`, `archived`, comma separated. */
+      status?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<LocationList>;
+    /**
+     * Adds a branch to a company. At most 200.
+     *
+     * `POST /v1/admin/companies/{id}/locations`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    locations_create(id: string, body: LocationInput, options?: CallOptions): Promise<Location>;
+    /**
+     * One branch.
+     *
+     * `GET /v1/admin/companies/{id}/locations/{location_id}`. Needs the secret key.
+     * @param id the company.
+     * @param location_id the branch.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    locations_get(id: string, location_id: string, options?: CallOptions): Promise<Location>;
+    /**
+     * Replaces a branch, its buyers included.
+     *
+     * `PUT /v1/admin/companies/{id}/locations/{location_id}`. Needs the secret key.
+     * @param id the company.
+     * @param location_id the branch.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    locations_put(id: string, location_id: string, body: LocationInput, options?: CallOptions): Promise<Location>;
+    /**
+     * Archives a branch: orders keep it, nothing new is bought for it, and its buyers are untied.
+     *
+     * `DELETE /v1/admin/companies/{id}/locations/{location_id}`. Needs the secret key.
+     * @param id the company.
+     * @param location_id the branch.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    locations_archive(id: string, location_id: string, options?: CallOptions): Promise<void>;
   };
   locations: {
     /**
@@ -3141,6 +3270,12 @@ export const operations: Record<string, Record<string, Operation>> = {
     lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
     lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},
   },
+  quantity: {
+    rules_list: {"method":"GET","path":"/v1/admin/quantity_rules","query":true},
+    rules_get: {"method":"GET","path":"/v1/admin/quantity_rules/{key}"},
+    rules_put: {"method":"PUT","path":"/v1/admin/quantity_rules/{key}","body":"json"},
+    rules_delete: {"method":"DELETE","path":"/v1/admin/quantity_rules/{key}","response":"none"},
+  },
   files: {
     create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
     delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]]},
@@ -3156,6 +3291,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     accept_invite: {"method":"POST","path":"/v1/me/invites/{id}/accept","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     decline_invite: {"method":"POST","path":"/v1/me/invites/{id}/decline","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    company_locations: {"method":"GET","path":"/v1/me/company/locations","tokens":["customer"],"needs":[["customer"]]},
     credit: {"method":"GET","path":"/v1/me/credit","query":true,"tokens":["customer"],"needs":[["customer"]]},
     get: {"method":"GET","path":"/v1/me","tokens":["customer"],"needs":[["customer"]]},
     update: {"method":"PATCH","path":"/v1/me","body":"json","tokens":["customer"],"needs":[["customer"]]},
@@ -3217,6 +3353,11 @@ export const operations: Record<string, Record<string, Operation>> = {
     set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address_id}","body":"json"},
     remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address_id}","response":"none"},
     revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite_id}","response":"none"},
+    locations_list: {"method":"GET","path":"/v1/admin/companies/{id}/locations","query":true},
+    locations_create: {"method":"POST","path":"/v1/admin/companies/{id}/locations","body":"json","idempotent":true},
+    locations_get: {"method":"GET","path":"/v1/admin/companies/{id}/locations/{location_id}"},
+    locations_put: {"method":"PUT","path":"/v1/admin/companies/{id}/locations/{location_id}","body":"json"},
+    locations_archive: {"method":"DELETE","path":"/v1/admin/companies/{id}/locations/{location_id}","response":"none"},
   },
   locations: {
     list: {"method":"GET","path":"/v1/admin/locations","query":true},
