@@ -254,11 +254,10 @@ priv struct LatestRow {
 pub fn approval_of(store: str, cart_id: str, version: i64) -> Option<cart.types.CartApproval> needs { sql.Db } fails { sql.Error } {
     let found = sql"select a.status, a.note, a.message, a.cart_version, 
             nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), '') as person, coalesce(c.email::text, '') as email
-        from cart_approval a join customer c on c.store_id = a.store_id and c.id = a.requested_by
-        where a.store_id = $store and a.cart_id = $cart_id
-            -- With other contents the refusal is gone.
-            and (a.declined_basket is null or a.declined_basket = cart_basket_mark($store, $cart_id))
-        order by a.id desc limit 1".query_opt<LatestRow>()?
+        from (select * from cart_approval where store_id = $store and cart_id = $cart_id order by id desc limit 1) a
+        join customer c on c.store_id = a.store_id and c.id = a.requested_by
+        -- With other contents the latest refusal is gone, and no older request takes its place.
+        where a.declined_basket is null or a.declined_basket = cart_basket_mark($store, $cart_id)".query_opt<LatestRow>()?
     let .Some(r) = found else { return .None }
     .Some(cart.types.CartApproval {
         status: r.status.clone(),
