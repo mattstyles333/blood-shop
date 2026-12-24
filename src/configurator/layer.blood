@@ -240,6 +240,13 @@ priv fn publish(store: str, code: str, name: str, doc: str, parsed: engine.confi
     moved || renamed
 }
 
+/// The country a market's prices are shown for, its first, and whether a tax rate applies there.
+priv fn market_tax(store: str, market: str) -> (str, bool) needs { sql.Db } fails { sql.Error } {
+    let country: str = sql"select countries[1] from market where store_id = $store and id = $market".scalar_opt<str>()? ?? ""
+    let rated: bool = sql"select exists (select 1 from tax_rate where store_id = $store and country = $country and region is null)".scalar<bool>()?
+    (country, rated)
+}
+
 pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
     fn products_configurator(handle: str, market: Option<str>, variant: Option<str>, currency: Option<str>) -> engine.configure.ResolvedDoc fails { http.Answered } {
         try {
@@ -261,7 +268,8 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
                 tree.fees[i].price = price
             }
             tree.steps = steps
-            tree.tax = if a.ctx.tax_inclusive { "included" } else { "excluded" }
+            let (_, rated) = market_tax(a.ctx.store_id, a.ctx.market_id)?
+            tree.tax = if !rated { "" } else if a.ctx.tax_inclusive { "included" } else { "excluded" }
             tree
         } catch {
             http.Answered { answer } => fail http.Answered { answer },
@@ -282,12 +290,10 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
             let out = found.configuration.clone()
             out.market = a.market.clone()
             out.currency = a.ctx.currency.clone()
-            out.tax = if a.ctx.tax_inclusive { "included" } else { "excluded" }
-            let store: str = a.ctx.store_id.clone()
-            let market_id: str = a.ctx.market_id.clone()
-            let country: Option<str> = sql"select countries[1] from market where store_id = $store and id = $market_id".scalar_opt<str>()?
+            let (country, rated) = market_tax(a.ctx.store_id, a.ctx.market_id)?
+            out.tax = if !rated { "" } else if a.ctx.tax_inclusive { "included" } else { "excluded" }
             // These prices are the market's own, whoever asks: an exemption shows in the cart.
-            out.tax_words = .Some(cart.tax_words(country ?? "", a.ctx.locale, a.ctx.tax_inclusive, false))
+            out.tax_words = .Some(cart.tax_words(country, a.ctx.locale, a.ctx.tax_inclusive, false, rated))
             out.answers = .Some(shown_answers(out, answers.clone()))
             out
         } catch {

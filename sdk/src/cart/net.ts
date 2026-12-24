@@ -1,4 +1,4 @@
-/** Requests of the drop-in cart: headers, kept tokens and what a reply was. */
+/** Requests of the wallet buttons: headers, kept tokens and what a reply was. */
 
 export interface Saved {
   get(name: string): string | null;
@@ -66,12 +66,10 @@ export type Ask = (method: string, path: string, body?: string, key?: string | n
 export function asker(api: string, publishable: string, kept: Saved, locale: string): Ask {
   return async (method, path, body, key, token, order) => {
     const headers: Record<string, string> = { Authorization: `Bearer ${publishable}` };
-    // What every shopper is answered alike goes without their tokens, so that it can be cached.
-    const anyone = path.startsWith("/v1/cart_drawer") || path.startsWith("/v1/store");
-    const cart = anyone ? null : token === undefined ? kept.get("token") : token;
+    const cart = token === undefined ? kept.get("token") : token;
     if (cart) headers["Cart-Token"] = cart;
     if (order) headers["Order-Token"] = order;
-    const customer = anyone ? null : kept.get("customer");
+    const customer = kept.get("customer");
     if (customer) headers["Customer-Token"] = customer;
     if (locale) headers["Accept-Language"] = locale;
     if (key) headers["Idempotency-Key"] = key;

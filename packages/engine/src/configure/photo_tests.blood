@@ -61,3 +61,21 @@ test "a file step with no condition does not call for a hidden form" {
 test "a form left for later asks for no file" {
     assert sent("", needed(), "{\"rx\":{\"defer\":true}}") == "ok later:rx"
 }
+
+test "a photo does not call for a form these answers have no use for" {
+    let text: str = "{\"steps\":[{\"id\":\"lens\",\"label\":\"L\",\"kind\":\"choice\",\"options\":[{\"id\":\"distance\",\"label\":\"D\"},{\"id\":\"inter\",\"label\":\"I\"}]},{\"id\":\"how\",\"label\":\"H\",\"kind\":\"choice\",\"options\":[{\"id\":\"typed\",\"label\":\"T\"},{\"id\":\"photo\",\"label\":\"P\"}]},{\"id\":\"add\",\"label\":\"A\",\"kind\":\"form\",\"may_defer\":true,\"read_from\":\"file\",\"when\":{\"all\":[{\"is\":[\"how\",\"typed\"]},{\"is\":[\"lens\",\"inter\"]}]},\"fields\":[{\"id\":\"x\",\"label\":\"X\",\"kind\":\"text\"}]},{\"id\":\"file\",\"label\":\"F\",\"kind\":\"file\",\"may_defer\":true,\"when\":{\"is\":[\"how\",\"photo\"]},\"accept\":[\"application/pdf\"]}]}"
+    try {
+        let doc: Doc = parse(text)?
+        let facts: engine.ProductFacts = engine.ProductFacts.new("GBP", .Some(.Amount(100)))
+        facts.files.insert("f1", "application/pdf")
+        for (lens, wanted) in [("distance", false), ("inter", true)] {
+            for sent in ["\"f1\"", "{\"defer\":true}"] {
+                let answers: str = "{\"lens\":\"$lens\",\"how\":\"photo\",\"file\":$sent}"
+                let made: engine.Configuration = configure(doc, engine.ConfiguratorLimits.new(), facts, engine.PriceMap.new(), std.json.Value.parse(answers)?)
+                assert made.summary.any({ row => row.step == "add" }) == wanted
+            }
+        }
+    } catch {
+        _ => assert false,
+    }
+}

@@ -279,7 +279,7 @@ priv fn browse(mut out: str, facts: Facts, served: Vec<Served>) {
     line(mut out, "\n## Your pages\n\n### List and product\n")
     line(mut out, "1. `GET /v1/products?limit=24&facets=true`, plus `collection=<handle>`, `q=<words>` (typos, joined words and model numbers forgiven; when the reply has `searched_for`, say \"Showing results for …\"; words the shop calls the same go in `settings.search.same_words`), `sort=price_asc|price_desc|newest|title`, `price_min`/`price_max`, `in_stock=true`, `filter[<code>]=a,b` with codes and values from `facets`. Next page: same parameters with `cursor=<page.next_cursor>`. `updated_since` sees changes of text and structure, not of price, stock or translation: cache no prices by it.")
     let handle: str = if facts.products.len() > 0u64 { facts.products[0u64].handle.clone() } else { "<handle>" }
-    line(mut out, "2. `GET /v1/products/$handle`: `variants[]` (each `id`, `sku`, `options`, `price`, `availability`), `media` (put `srcset` straight on the `<img>` with `sizes`; `null` for outside pictures), `configurable`, `requires_configuration`, `intake_required` (the shopper posts in their own item after ordering).")
+    line(mut out, "2. `GET /v1/products/$handle`: `variants[]` (each `id`, `sku`, `options`, `price`, `availability`), `media` (put `srcset` straight on the `<img>` with `sizes`; `null` for outside pictures), `configurable`, `requires_configuration`, `intake_required` (the shopper posts in their own item after ordering). Variants carry `delivery {arrives {from, to}, order_by}`: the cart's dates for one, sent the cheapest way; show nothing when it is absent.")
     line(mut out, "3. `price.status`: `priced` show `unit.display`; `from` show \"from …\"; `sign_in` show \"sign in for prices\"; `on_request` or `unpriced` no price, not buyable online. `availability.status` `out_of_stock` or `unavailable`: not buyable. The law asks for two more things, show them unasked: `price.per_unit.display` beside the price wherever it is there (card, product), and `price.price_label` beside a struck-through `compare_at` where the market's `show_lowest_price` is true.")
 }
 
@@ -287,7 +287,8 @@ priv fn product_page(mut out: str, parts: Parts, served: Vec<Served>) {
     if parts.configure && has(served, "products.configure") { line(mut out, "- When `configurable`, put `<shop-configurator>` on the page: draw no steps of your own.") }
     line(mut out, "- A product that needs choices: show `price.status` `from` as \"from …\", never the bare item's price. Where `availability.lead_days` is set, say the making time in working days.")
     if has(served, "products.configure") { line(mut out, "- When a choice does not fit what the shopper entered (`problems[]`, or `shop:refused`), link to products it does fit, not only the refusal.") }
-    line(mut out, "- Related products: a product\'s `links[]`; for a basket page of your own, `GET /v1/carts/<id>?include=goes_with` (up to 6).")
+    let cart_too: str = if has(served, "carts.get") { "; for a basket page of your own, `GET /v1/carts/<id>?include=goes_with` (up to 6)" } else { "" }
+    line(mut out, "- Related products: a product\'s `links[]`$cart_too.")
 }
 
 priv fn configure(mut out: str, facts: Facts, served: Vec<Served>) {
@@ -387,7 +388,7 @@ priv fn order_page(mut out: str, parts: Parts, served: Vec<Served>) {
         line(mut out, "Order mails and paying lead to the hosted order page, which does all of the below. Yours is for the links in your account pages, and for all of it when the shop sets `settings.order_page` to `own`.")
     }
     line(mut out, "A guest's link ends in `#token=<order token>`: read it from the address and send it as `Order-Token`.")
-    line(mut out, "1. `GET /v1/orders/<id>`: `status`, `lines[]`, `totals` with `tax_words`, `payment`, `needs[]`, `shipments[]` (tracking), `refunded` and `refunds[]` (show the amounts; a return has none of its own), `documents[]` (invoices and credit notes: get each `url` with `Order-Token` for a PDF, or with `Accept: text/html` to print), `notes[]`, `expected_dispatch`.")
+    line(mut out, "1. `GET /v1/orders/<id>`: `status`, `lines[]`, `totals` with `tax_words`, `payment`, `needs[]`, `shipments[]` (tracking), `expected_dispatch` (the latest day it leaves: say \"sent by … at the latest\"; absent while something is awaited or no date can be promised), `refunded` and `refunds[]` (show the amounts; a return has none of its own), `documents[]` (invoices and credit notes: get each `url` with `Order-Token` for a PDF, or with `Accept: text/html` to print), `notes[]`.")
     line(mut out, "2. **What to do** is `payment.next` (`pay_again`…) and the `needs[]` with `status: \"open\"`: show each `message` with the control that fills it (`payment_needed` is the pay button; a file: `POST /v1/files?order=<id>` with `Order-Token`; other answers as under lens form of your own). `with_us` and `answered` ask nothing: show them as done. Where `lines[].lead_days` is set, say the making time in working days (weeks only by fives).")
     if has(served, "orders.line_answers") { line(mut out, "3. **Show what you entered**, before and after paying: `GET /v1/orders/<id>/lines/<line id>/answers` gives `rows[]`: each `label` with its `value`, or `right` and `left`; format nothing yourself. Never store or log them.") }
     if has(served, "orders.pay") { line(mut out, "4. Unpaid: `POST /v1/orders/<id>/pay` `{\"payment_method\":\"<payment_methods[].code>\"}`; follow `payment.action`.") }
