@@ -128,7 +128,16 @@ fn line_view(line: Line, unsent: i64, gone: i64, tax_included: bool) -> cart.htm
     el("article", [cls("line")], kids)
 }
 
+/// Shown for what has no value, as the shopper reads it.
+const NO_VALUE: str = "—"
+
+/// A zero cylinder is stored as null: the same eye has a sphere.
+fn zero_cylinder(form: std.json.Value, key: str) -> bool {
+    key.ends_with("cylinder") && member_of(form, key).is_null() && !member_of(form, std.text.replace(key, "cylinder", "sphere")).is_null()
+}
+
 fn answer_text(v: std.json.Value) -> cart.html.Html {
+    if v.is_null() { return t(NO_VALUE) }
     if v.as_str() is .Some(s) { return t(s) }
     if v.as_i64() is .Some(n) { return t("$n") }
     if v.as_bool() is .Some(b) { return t("$b") }
@@ -136,14 +145,14 @@ fn answer_text(v: std.json.Value) -> cart.html.Html {
     if keys.is_empty() {
         let out: Vec<str> = []
         for i in 0u64..v.len() {
-            if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? std.json.encode(x)) }
+            if v.at_view(i) is .Some(x) { out.push(if x.is_null() { NO_VALUE.clone() } else { x.as_str() ?? std.json.encode(x) }) }
         }
         if out.is_empty() { return t(std.json.encode(v)) }
         return t(std.text.join(out, ", "))
     }
     let rows: Vec<cart.html.Html> = []
     for k in keys {
-        if v.get_view(k) is .Some(x) { rows.push(pair(words(k), answer_text(x))) }
+        if v.get_view(k) is .Some(x) { rows.push(pair(words(k), if zero_cylinder(v, k) { t("0.00") } else { answer_text(x) })) }
     }
     el("dl", [cls("config")], rows)
 }
