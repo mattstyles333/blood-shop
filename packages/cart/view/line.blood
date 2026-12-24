@@ -189,9 +189,16 @@ priv fn ready_in(lang: cart.words.Lang, l: cart.types.Line) -> Option<str> {
         .Some(a) => match chosen { .Some(d) => .Some(d), .None => a.lead_days },
         .None => if (l.shipped ?? 0i64) < l.quantity { l.lead_days } else { .None },
     }
-    if lead is .Some(d) && d.max > 0u32 { return .Some(cart.words.filled(lang, .MadeDays, [("a", "${d.min}"), ("b", "${d.max}")])) }
+    if lead is .Some(d) && d.max > 0u32 { return .Some(lead_said(lang, d)) }
     let .Some(a) = l.availability else { return .None }
     if a.status == cart.types.AvailabilityStatus.InStock { .Some(cart.words.word(lang, .Instock)) } else { .None }
+}
+
+/// A line's lead time, as every page and mail says it.
+pub fn lead_said(lang: cart.words.Lang, d: engine.LeadRange) -> str {
+    if d.min != d.max { return cart.words.filled(lang, .MadeDays, [("a", "${d.min}"), ("b", "${d.max}")]) }
+    let key: cart.words.Key = cart.words.plural(lang, d.max.to_i64(), .DaysOne, .Days)
+    cart.words.filled(lang, .ReadyIn, [("d", cart.words.filled(lang, key, [("a", "${d.max}"), ("b", "${d.max}")]))])
 }
 
 /// What was chosen, as label and value. A private answer has no value here and is not named.
@@ -202,16 +209,25 @@ pub fn chosen(lang: cart.words.Lang, l: cart.types.Line) -> Vec<(str, str)> {
     let rows: Vec<(str, str)> = []
     for o in l.options { rows.push((labelled(o.label), o.value.clone())) }
     let .Some(c) = l.configuration else { return rows }
+    for row in answered(lang, c.summary) { rows.push(row.clone()) }
+    rows
+}
+
+/// The rows of a configuration's answers: a "no …" choice is left out, what is answered later says
+/// so, and a private answer has no value here and is not named.
+pub fn answered(lang: cart.words.Lang, summary: Vec<engine.SummaryRow>) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
     let later: str = cart.words.word(lang, .ChoiceLater)
     // The labels of choices that said "later", so that the deferred step is not said twice.
     let said: Vec<str> = []
-    for r in c.summary {
+    for r in summary {
         // Read from a file that is attached: nothing more is asked of the shopper.
         if r.deferred && r.value is .Some(_) {
             rows.push((labelled(r.label), cart.words.word(lang, .RowPhoto)))
             continue
         }
         if r.value is .Some(value) {
+            if value.is_empty() { continue }
             let low: str = std.text.ascii_lower_str(value.clone())
             if low.starts_with("no ") { continue }
             if low.ends_with(" later") {
@@ -222,7 +238,7 @@ pub fn chosen(lang: cart.words.Lang, l: cart.types.Line) -> Vec<(str, str)> {
             }
         }
     }
-    for r in c.summary {
+    for r in summary {
         if !r.deferred || r.value is .Some(_) { continue }
         let low: str = std.text.ascii_lower_str(r.label.clone())
         let done: bool = false

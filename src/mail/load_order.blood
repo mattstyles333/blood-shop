@@ -26,38 +26,33 @@ priv struct ItemRow {
 priv struct About {
     summary: Option<Vec<engine.SummaryRow>> = .None,
     lead: Option<engine.LeadRange> = .None,
+    service: Option<bool> = .None,
     locale: Option<str> = .None,
     /// The line's own reference (a job number).
     reference: Option<str> = .None,
 }
 
-/// The lines under a title, as the basket shows them: the variant, the choices without the private
-/// ones, and the lead time.
+/// The lines under a title, as the basket shows them: the variant, the choices and the lead time.
 fn line_details(variant_title: Option<str>, about: Option<str>) -> Vec<str> {
     let details: Vec<str> = []
     if variant_title is .Some(v) { details.push(v.clone()) }
     let .Some(held) = about else { return details }
     let found: Option<About> = try { .Some(std.json.decode<About>(held)?) } catch { _ => .None }
     let .Some(about) = found else { return details }
+    let lang = cart.words.Lang.of(about.locale ?? "en")
+    // The rows and the words of the basket and the order page.
     if about.summary is .Some(rows) {
+        // A private answer is kept out of a mail, whatever the row holds.
+        let open: Vec<engine.SummaryRow> = []
         for row in rows {
-            if row.private { continue }
-            if row.value is .Some(value) {
-                if value.len() > 0u64 { details.push("${row.label}: $value") }
-            }
+            if !row.private || row.deferred { open.push(row.clone()) }
         }
+        for (label, value) in cart.view.answered(lang, open) { details.push("$label: $value") }
     }
     if about.reference is .Some(r) {
         if r.len() > 0u64 { details.push(r.clone()) }
     }
-    if about.lead is .Some(lead) {
-        if lead.max > 0u32 {
-            let key: str = if lead.min == lead.max { "mail.lead_one" } else { "mail.lead" }
-            if text.say(about.locale ?? "en", key) is .Some(words) {
-                details.push(words.replace("{a}", "${lead.min}").replace("{b}", "${lead.max}"))
-            }
-        }
-    }
+    if about.lead is .Some(lead) && lead.max > 0u32 && about.service != .Some(true) { details.push(cart.view.lead_said(lang, lead)) }
     details
 }
 
@@ -197,7 +192,7 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
                 when $inclusive then total else total - tax_amount end)
                 * (quantity - case when $live then cancelled_quantity else 0 end) / quantity)::bigint as total,
             unit_amount is not null as priced,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'service', shown -> 'service', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and (not $live or quantity > cancelled_quantity)
         order by position, id".query_as<SoldRow>()?
@@ -266,12 +261,12 @@ pub fn shipped_facts(store: str, shipment: str, address: str, secret: str) -> Lo
     let .Some(r) = found else { return Loaded.Stale }
     let order: str = r.order_id.clone()
     let sent = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
-            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'service', l.shown -> 'service', 'reference', l.reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
         where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
     let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'service', shown -> 'service', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity and kind is distinct from 'gift_card'
         order by position, id".query_as<ItemRow>()?
@@ -431,7 +426,7 @@ pub fn units_off_facts(store: str, order: str, address: str, secret: str) -> Loa
     let .Some(o) = found else { return Loaded.Stale }
     let gone = sql"select title, variant_title, image_url as picture, cancelled_quantity::bigint as quantity,
             (total * cancelled_quantity / quantity)::bigint as total, unit_amount is not null as priced,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'service', shown -> 'service', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and cancelled_quantity > 0 order by position, id".query_as<SoldRow>()?
     let taken: Vec<Item> = []
@@ -440,7 +435,7 @@ pub fn units_off_facts(store: str, order: str, address: str, secret: str) -> Loa
         taken.push(Item { title: r.title.clone(), details, quantity: r.quantity, total: r.total, picture: r.picture.clone(), priced: r.priced })
     }
     let left = sql"select title, variant_title, image_url as picture, (quantity - shipped_quantity - cancelled_quantity)::bigint as quantity,
-            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'reference', reference,
+            jsonb_build_object('summary', configuration -> 'summary', 'lead', shown -> 'lead_days', 'service', shown -> 'service', 'reference', reference,
             'locale', (select locale from orders where store_id = $store and id = $order))::text as about
         from order_line where store_id = $store and order_id = $order and quantity > shipped_quantity + cancelled_quantity and kind is distinct from 'gift_card'
         order by position, id".query_as<ItemRow>()?
@@ -521,7 +516,7 @@ pub fn item_received_facts(store: str, intake: str, address: str, secret: str) -
         where i.store_id = $store and i.id = $intake and i.status <> 'awaiting_item' and o.status <> 'cancelled'".query_opt<NewsRow>()?
     let .Some(r) = found else { return Loaded.Stale }
     let rows = sql"select l.title, l.variant_title, l.image_url as picture, l.quantity::bigint as quantity,
-            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'service', l.shown -> 'service', 'reference', l.reference,
             'locale', o.locale)::text as about
         from intake i join order_line l on l.store_id = i.store_id and l.id = i.line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
@@ -579,7 +574,7 @@ priv fn return_mail(store: str, id: str, stage: ReturnStage, address: str, secre
         return Loaded.Stale
     }
     let rows = sql"select l.title, l.variant_title, l.image_url as picture, q.quantity::bigint as quantity,
-            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'service', l.shown -> 'service', 'reference', l.reference,
             'locale', o.locale)::text as about
         from return_line q join order_line l on l.store_id = q.store_id and l.id = q.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
@@ -611,7 +606,7 @@ pub fn cancelled_facts(store: str, order: str, address: str, secret: str) -> Loa
         from orders o where o.store_id = $store and o.id = $order and o.status = 'cancelled'".query_opt<NewsRow>()?
     let .Some(r) = found else { return Loaded.Stale }
     let rows = sql"select l.title, l.variant_title, l.image_url as picture, l.quantity::bigint as quantity,
-            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'service', l.shown -> 'service', 'reference', l.reference,
             'locale', o.locale)::text as about
         from order_line l join orders o on o.store_id = l.store_id and o.id = l.order_id
         where l.store_id = $store and l.order_id = $order order by l.position, l.id".query_as<ItemRow>()?
@@ -624,7 +619,7 @@ pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> 
         where s.store_id = $store and s.id = $shipment and s.status = 'delivered'".query_opt<NewsRow>()?
     let .Some(r) = found else { return Loaded.Stale }
     let rows = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
-            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'service', l.shown -> 'service', 'reference', l.reference,
             'locale', o.locale)::text as about
         from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
@@ -647,7 +642,7 @@ pub fn ready_facts(store: str, shipment: str, address: str, secret: str) -> Load
         where s.store_id = $store and s.id = $shipment and s.status = 'shipped' and s.ready_at is not null".query_opt<NewsRow>()?
     let .Some(r) = found else { return Loaded.Stale }
     let rows = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
-            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'reference', l.reference,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'lead', l.shown -> 'lead_days', 'service', l.shown -> 'service', 'reference', l.reference,
             'locale', o.locale)::text as about
         from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
