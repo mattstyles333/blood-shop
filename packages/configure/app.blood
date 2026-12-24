@@ -40,12 +40,14 @@ pub fn update(move state: State, m: web.Message) -> Step {
         "reply" => replied(mut out, m),
         _ => {},
     }
+    // Who is looking: hidden prices are answered by a sign-in only for someone not signed in.
+    if m.kept("customer") is .Some(_) { out.state.ui.values.insert("signed", "1") } else { let _ = out.state.ui.values.remove("signed") }
     out
 }
 
 priv fn attrs(mut s: State, given: std.json.Value) {
     let held: Map<str, str> = Map.new()
-    for name in ["product", "variant", "line", "order", "need", "layout", "quantity", "token"] {
+    for name in ["product", "variant", "line", "order", "need", "layout", "quantity", "token", "signin"] {
         let value = web.part(given, name)
         if !value.is_empty() { held.insert(name.clone(), value) }
     }
@@ -64,10 +66,10 @@ priv fn start(mut out: Step, m: web.Message) {
     let locale = web.part(config, "locale")
     out.state.ui.locale = if locale.is_empty() { web.part(m.body, "lang") } else { locale }
     attrs(mut out.state, get(config, "attrs"))
-    out.work.push(web.Effect.Style(css()))
+    out.work.push(web.Effect.Style("${css()}${brand_css(get(config, "brand"))}"))
     let drawn = web.part(m.body, "drawn")
     // A line or an order is not what a server's first view shows.
-    if drawn.is_empty() || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
+    if drawn.is_empty() || m.kept("customer") is .Some(_) || !out.state.attr("line").is_empty() || !out.state.attr("order").is_empty() {
         load(mut out, m, false)
     } else {
         resume(mut out, m, drawn)
@@ -96,7 +98,7 @@ priv fn resume(mut out: Step, m: web.Message, drawn: str) {
 /// The first view of a product, as `GET /v1/products/{handle}/configurator` answers it to
 /// `Accept: text/html`: `doc` is that reply's JSON. The host keeps it until the app draws, and
 /// the app starts from `data-state`.
-pub fn first_view(doc: str, locale: str) -> str {
+pub fn first_view(doc: str, locale: str, brand: str = "") -> str {
     let s = State.new()
     s.ui.locale = locale.clone()
     s.ui.market = web.part(parsed(doc), "market")
@@ -104,7 +106,7 @@ pub fn first_view(doc: str, locale: str) -> str {
     // The box is written around the view's own markup: its state is escaped as any attribute is.
     let box: str = cart.html.el("div", [cart.html.attr("class", "app"), cart.html.attr("data-state", s.write())], []).render()
     let open: str = box[0u64..box.len() - "</div>".len()].clone()
-    "<template shadowrootmode=\"open\"><style>${css()}</style>$open${view(s)}</div></template>"
+    "<template shadowrootmode=\"open\"><style>${css()}${brand_css(parsed(brand))}</style>$open${view(s)}</div></template>"
 }
 
 priv fn headers(s: State, m: web.Message) -> Vec<(str, str)> {
@@ -526,6 +528,11 @@ priv fn pressed(mut out: Step, m: web.Message) {
             price(mut out, m)
         },
         "again" => load(mut out, m, true),
+        "signin" => {
+            emit(mut out, "shop:signin", "{}")
+            let at = out.state.attr("signin")
+            if !at.is_empty() { out.work.push(.Go(at.clone())) }
+        },
         _ => {},
     }
 }
@@ -629,7 +636,7 @@ fn answers_wrong(faults: Vec<str>) -> Vec<str> {
 priv fn checked(mut out: Step, m: web.Message) {
     let reply = parsed(out.state.reply)
     let status = web.part(reply, "status")
-    if !web.yes(reply, "complete") || !web.yes(reply, "valid") || status == "unavailable" || status == "sign_in" {
+    if !web.yes(reply, "complete") || !web.yes(reply, "valid") || status == "unavailable" {
         out.state.ui.doing = ""
         let faults: Vec<str> = []
         for item in items(reply, "problems") {
@@ -642,7 +649,7 @@ priv fn checked(mut out: Step, m: web.Message) {
         } else if !apart.is_empty() {
             say(out.state, .Fix, [("n", "${apart.len()}")])
         } else {
-            say(out.state, if status == "sign_in" { .SignIn } else { .Unavailable }, [])
+            say(out.state, .Unavailable, [])
         }
         tell(mut out.state, words, true)
         to_fault(mut out)

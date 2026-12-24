@@ -38,7 +38,6 @@ priv fn option_price(s: State, price: std.json.Value) -> str {
             "+ ${priced(s, web.part(price, "display"))}$each"
         },
         "on_request" => said(s, .OnRequest),
-        "sign_in" => said(s, .SignIn),
         _ => "",
     }
 }
@@ -52,9 +51,38 @@ pub fn problem(s: State, path: str) -> str {
         if code == "needs_confirmation" { continue }
         let at: str = swapped(web.part(item, "field"), "answers.", "")
         if at != path { continue }
-        if s.ui.tried || (code != "required" && s.ui.used.contains(path)) { return web.part(item, "message") }
+        if s.ui.tried || (code != "required" && s.ui.used.contains(path)) {
+            let own = if code == "required" { wanted(s, path) } else { "" }
+            return if own.is_empty() { web.part(item, "message") } else { own }
+        }
     }
     ""
+}
+
+/// "Enter the SPH for the right eye." for a field left empty; empty for a whole step.
+priv fn wanted(s: State, path: str) -> str {
+    let parts = std.text.split(path, ".")
+    if parts.len() != 2u64 { return "" }
+    for f in items(step_of(s, parts[0u64].clone()), "fields") {
+        if web.part(f, "id") != parts[1u64] { continue }
+        let choice = web.part(f, "kind") == "choice"
+        let key: Word = match web.part(f, "side") {
+            "right" => if choice { .SelectRight } else { .EnterRight },
+            "left" => if choice { .SelectLeft } else { .EnterLeft },
+            _ => if choice { .SelectAny } else { .EnterAny },
+        }
+        return say(s, key, [("field", short(web.part(f, "label")))])
+    }
+    ""
+}
+
+/// Prices need a sign-in: the price says so, or before it is here the document's options do.
+priv fn signed_out(s: State) -> bool {
+    if !s.reply.is_empty() { return web.part(parsed(s.reply), "status") == "sign_in" }
+    for step in steps(s) {
+        for option in items(step, "options") { if web.of(option, "price", "status") == "sign_in" { return true } }
+    }
+    false
 }
 
 priv fn error(s: State, path: str) -> cart.html.Html {
@@ -317,7 +345,11 @@ priv fn fields(s: State, step: std.json.Value) -> cart.html.Html {
                     let label = short(web.part(f, "label"))
                     cell = cart.html.el("label", [cart.html.attr("class", "field")], [control(s, step, f, "$title: $label")])
                     let path = "$id.${web.part(f, "id")}"
-                    errors.push(cart.html.el("p", [cart.html.attr("class", "error"), cart.html.attr("id", "e-$path"), cart.html.attr("data-label", "$title: $label")], [cart.html.text(problem(s, path))]))
+                    let message = problem(s, path)
+                    let named: Vec<cart.html.Attr> = [cart.html.attr("class", "error"), cart.html.attr("id", "e-$path")]
+                    // Which field it is stands before a message that does not say.
+                    if !message.contains(label) { named.push(cart.html.attr("data-label", "$title: $label")) }
+                    errors.push(cart.html.el("p", named, [cart.html.text(message)]))
                     found = true
                 }
             }
@@ -615,12 +647,12 @@ priv fn sum(s: State) -> cart.html.Html {
         out.push(cart.html.el("p", [cart.html.attr("class", if s.ui.stale { "total stale" } else { "total" })], [
             cart.html.el("span", [], [cart.html.text(said(s, .Total))]), cart.html.el("span", [cart.html.attr("class", "price")], [cart.html.text(shown)]),
         ]))
-        let note = if open {
+        let note = if open && !signed_out(s) {
             said(s, .Pick)
         } else {
-            let status = match web.part(reply, "status") {
+            let status = match if signed_out(s) { "sign_in" } else { web.part(reply, "status") } {
                 "on_request" => said(s, .OnRequest),
-                "sign_in" => said(s, .SignIn),
+                "sign_in" => said(s, if s.value("signed").is_empty() { .SignIn } else { .NotApproved }),
                 "unavailable" => said(s, .Unavailable),
                 "needs_confirmation" => said(s, if get(reply, "line_total").is_null() { .ConfirmPrice } else { .Confirm }),
                 _ => "",
@@ -645,7 +677,12 @@ priv fn sum(s: State) -> cart.html.Html {
             }
         }
     }
-    let go: Vec<cart.html.Attr> = [cart.html.attr("type", "submit"), cart.html.attr("class", "go"), cart.html.attr("part", "add")]
+    // Signed out where prices need a sign-in, that is the way forward; the basket still takes the line.
+    let locked = !order && signed_out(s) && s.value("signed").is_empty()
+    if locked {
+        out.push(cart.html.el("button", [cart.html.attr("type", "button"), cart.html.attr("class", "go"), cart.html.attr("part", "signin"), cart.html.attr("data-do", "signin")], [cart.html.text(said(s, .SignInOrder))]))
+    }
+    let go: Vec<cart.html.Attr> = [cart.html.attr("type", "submit"), cart.html.attr("class", if locked { "alt" } else { "go" }), cart.html.attr("part", "add")]
     if !s.ui.doing.is_empty() { go.push(cart.html.attr("aria-busy", "true")) }
     if order && s.ui.phase == "sent" { go.push(cart.html.flag("hidden")) }
     out.push(cart.html.el("button", go, [cart.html.text(said(s, if order { .Send } else if line { .Save } else if daily { .Next } else { .Add }))]))
