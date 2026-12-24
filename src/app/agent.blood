@@ -104,7 +104,7 @@ priv fn json_text(text: str) -> http.Response { json_response(200u16, text.clone
 
 /// One of the agent operations, the caller's key already at hand in `kit.Operations`. `keyed` is
 /// whether a key came with the request.
-priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin: str, key: str) -> http.Response needs { kit.Operations } {
+priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin: str, key: str) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     try {
         let served = served_of(kit.Operations.list())
         match operation {
@@ -116,7 +116,7 @@ priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin
                 let facts = gather()?
                 json_text(std.json.encode(agent.blueprint(facts, served, parts_of(origin, key))))
             },
-            _ => checkup_reply((storefront ?? "main").clone(), served),
+            _ => checkup_reply((storefront ?? "main").clone(), served, false),
         }
     } catch {
         http.Answered { answer } => move answer,
@@ -124,7 +124,7 @@ priv fn agent_reply(operation: str, keyed: bool, storefront: Option<str>, origin
 }
 
 /// Asked first with an admin read, so that its refusal is the checkup's.
-priv fn checkup_reply(front: str, served: Vec<agent.Served>) -> http.Response needs { kit.Operations } {
+priv fn checkup_reply(front: str, served: Vec<agent.Served>, local: bool) -> http.Response needs { kit.Operations, payment.Desk, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let first = run_op("storefronts.get", [arg("code", front)], [], "")
     if first.status >= 300u16 {
         return http.Response { status: first.status, content_type: "application/problem+json", headers: "", body: http.Body.Text(first.body.clone()) }
@@ -150,7 +150,9 @@ priv fn checkup_reply(front: str, served: Vec<agent.Served>) -> http.Response ne
             if list.data.len() > 0u64 { facts.untranslated.push((locale.clone(), list.data.len())) }
         }
     }
-    json_text(std.json.encode(agent.checkup(facts, served)))
+    let report = agent.checkup(facts, served)
+    for found in apple_pay_findings(payment.Desk.settings(), facts.front.urls.clone(), local) { report.findings.push(found.clone()) }
+    json_text(std.json.encode(report))
 }
 
 /// The `doctor` command: the checkup of a shop, run with one of its own secret keys, as lines.
@@ -159,7 +161,7 @@ pub fn doctor(config: Config, money: payment.Settings, handle: str, storefront: 
     let pool = open_pool(config, 2u64)?
     defer pool.close()
     let routes = routes_of(pool)?
-    provide { sql.pg.Pooled(pool), payment.Counter(payment.Settings {}, payment.new_waiting(), 1u64), mail.LogMailer(false) } {
+    provide { sql.pg.Pooled(pool), payment.Counter(money.clone(), payment.new_waiting(), 1u64), mail.LogMailer(false) } {
         try {
             let key_id: Option<str> = sql"select k.id from api_key k join store s on s.id = k.store_id
                 where s.handle = $handle and k.kind = 'secret' and k.revoked_at is null and 'read' = any(k.scopes)
@@ -169,18 +171,12 @@ pub fn doctor(config: Config, money: payment.Settings, handle: str, storefront: 
                 .Some(id) => {
                     provide { Operations.Live(routes.clone(), plans_of(routes), Acting.KeyId { id }, "", config.token_secret.clone(), kit.new_counts(), kit.new_sending()) } {
                         let served = served_of(kit.Operations.list())
-                        let res = checkup_reply(storefront.clone(), served)
+                        let res = checkup_reply(storefront.clone(), served, true)
                         let status: u16 = res.status
                         let body = reply_body(move res)
                         if status >= 300u16 { fail Stop { code: 1u8, message: body } }
                         let checked: agent.FactCheckup = try { std.json.decode<agent.FactCheckup>(body)? } catch { _ => fail Stop { code: 1u8, message: "the checkup could not be read" } }
-                        let urls: Vec<str> = []
-                        let listed: str = sql"select coalesce(json_agg(u), '[]')::text from storefront f
-                            join store s on s.id = f.store_id, unnest(f.urls) u
-                            where s.handle = $handle and f.code = $storefront".scalar<str>()?
-                        if (try std.json.decode<Vec<str>>(listed)).ok() is .Some(found) { for u in found { urls.push(u.clone()) } }
                         let lines: Vec<str> = agent.doctor_lines(checked)
-                        for line in apple_pay_lines(money.clone(), urls) { lines.push(line.clone()) }
                         .Some(lines)
                     }
                 },

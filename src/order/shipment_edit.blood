@@ -1,0 +1,137 @@
+/// A parcel put right after it was recorded: corrected, cancelled, and what was heard of it.
+namespace order
+
+@derive(sql.Row)
+priv struct ParcelRow {
+    status: str,
+    carrier: Option<str>,
+    carrier_code: Option<str>,
+    tracking_number: Option<str>,
+    tracking_url: Option<str>,
+    invoiced: bool,
+}
+
+priv fn parcel_of(store: str, order: str, shipment: str) -> ParcelRow needs { sql.Db } fails { sql.Error, http.Answered } {
+    let found = sql"select s.status, s.carrier, s.carrier_code, s.tracking_number, s.tracking_url,
+            exists (select 1 from invoice i where i.store_id = s.store_id and i.order_id = s.order_id and i.shipment_id = s.id) as invoiced
+        from shipment s where s.store_id = $store and s.order_id = $order and s.id = $shipment".query_opt<ParcelRow>()?
+    let .Some(row) = found else { fail kit.not_found() }
+    row
+}
+
+/// The units of a parcel as they stand, for a parcel that did not go.
+@derive(sql.Row)
+priv struct SentRow {
+    line: str,
+    quantity: i64,
+    tracked: bool,
+    asked_back: bool,
+}
+
+/// Puts the units of a parcel back to be sent, with their stock held again. The parcel keeps its
+/// lines; a correction removes them afterwards.
+priv fn take_back(store: str, order: str, shipment: str) needs { sql.Db } fails { sql.Error, http.Answered } {
+    let rows = sql"select p.order_line_id as line, p.quantity::bigint as quantity, l.variant_id is not null as tracked,
+            coalesce((select sum(r.quantity) from return_line r join return_request q on q.store_id = r.store_id and q.id = r.return_id
+                where r.store_id = l.store_id and r.order_line_id = l.id and q.status <> 'rejected'), 0) > l.shipped_quantity - p.quantity as asked_back
+        from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
+        where p.store_id = $store and p.order_id = $order and p.shipment_id = $shipment order by l.position, l.id".query_as<SentRow>()?
+    if rows.any({ r => r.asked_back }) { fail kit.refuse("conflict", "Goods of this parcel are already on a return.") }
+    let takes: Vec<stock.StockTake> = []
+    for r in rows { if r.tracked { takes.push(stock.StockTake { order_line_id: r.line.clone(), quantity: r.quantity }) } }
+    if takes.len() > 0u64 {
+        if stock.unship(store, takes)?.len() > 0u64 { fail kit.refuse("conflict", "The stock of this parcel has moved on since it was sent.") }
+    }
+    // With units to send again, an order that was over is not.
+    let _ = sql"update orders set status = 'confirmed' where store_id = $store and id = $order and status = 'completed'".exec()?
+    for r in rows {
+        let line: str = r.line.clone()
+        let quantity: i64 = r.quantity
+        let _ = sql"update order_line set shipped_quantity = shipped_quantity - $quantity::int where store_id = $store and id = $line".exec()?
+        // An item that was to travel with these units is still here.
+        let _ = sql"update intake set status = 'ready', updated_at = now() where store_id = $store and line_id = $line and status = 'returned'".exec()?
+    }
+}
+
+priv fn refuse_fixed(row: ParcelRow) fails { http.Answered } {
+    if row.status != "shipped" { fail kit.refuse("conflict", "Only a parcel on its way can be changed: this one is ${row.status}.") }
+}
+
+/// `orders.edit_shipment`, on a locked order.
+pub fn edit_parcel(store: str, order: LockedOrder, shipment: str, input: ShipmentEdit) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let id = order.id.clone()
+    let row = parcel_of(store, id, shipment)?
+    refuse_fixed(row.clone())?
+    if input.lines is .Some(wanted) {
+        if row.invoiced { fail kit.refuse("conflict", "An invoice names what is in this parcel. Its lines can no longer change.") }
+        if wanted.len() == 0u64 { fail line_refused("lines", "required", "Name what is in the parcel, or cancel it.") }
+        take_back(store, id, shipment)?
+        let _ = sql"delete from shipment_line where store_id = $store and order_id = $id and shipment_id = $shipment".exec()?
+        let pairs: Vec<(str, i64)> = []
+        for l in wanted { pairs.push((l.line_id.clone(), l.quantity)) }
+        // Read again: taking the units back can reopen the order.
+        fill_parcel(store, lock_order_row(store, id)?, shipment, pairs)?
+    }
+    if input.carrier is .Some(_) || input.tracking_number is .Some(_) || input.tracking_url is .Some(_) {
+        // A carrier deleted since is known by the name the parcel kept, not by its old code.
+        let listed: Vec<CarrierDef> = carriers(store)?
+        let kept: Option<str> = match row.carrier_code.clone() {
+            .Some(c) => if find_carrier(listed, c.clone()) is .Some(_) { .Some(c) } else { row.carrier.clone() },
+            .None => row.carrier.clone(),
+        }
+        let said: Option<str> = match input.carrier.clone() { .Some(c) => .Some(c), .None => kept }
+        let number: Option<str> = match input.tracking_number.clone() { .Some(n) => .Some(n), .None => row.tracking_number.clone() }
+        let moved: bool = input.carrier is .Some(_) || input.tracking_number is .Some(_)
+        // A link made for the old number would lead to another parcel.
+        let url: Option<str> = match input.tracking_url.clone() { .Some(u) => .Some(u), .None => if moved { .None } else { row.tracking_url.clone() } }
+        let said_of = parcel_carrier(store, move said, number.clone(), move url)?
+        let _ = sql"update shipment set carrier = ${said_of.name}, carrier_code = ${said_of.code}, tracking_number = $number,
+                tracking_url = ${said_of.url}, updated_at = now() where store_id = $store and order_id = $id and id = $shipment".exec()?
+    }
+    kit.emit_for(store, "shipment.updated", "shipment", shipment, kit.json("{\"order_id\":${std.json.encode(id)}}"))?
+}
+
+/// `orders.cancel_shipment`, on a locked order. Cancelling again changes nothing.
+pub fn cancel_parcel(store: str, order: LockedOrder, shipment: str) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let id = order.id.clone()
+    let row = parcel_of(store, id, shipment)?
+    if row.status == "cancelled" { return }
+    refuse_fixed(row.clone())?
+    if row.invoiced { fail kit.refuse("conflict", "An invoice was issued for this parcel. Take the goods back as a return.") }
+    take_back(store, id, shipment)?
+    let _ = sql"update shipment set status = 'cancelled', cancelled_at = now(), ready_at = null, updated_at = now()
+        where store_id = $store and order_id = $id and id = $shipment".exec()?
+    // What has not left is not sent. The shopper hears of the cancelling only if they heard of the parcel.
+    let _ = sql"update message set status = 'skipped' where store_id = $store and subject_type = 'shipment' and subject_id = $shipment and status = 'queued'".exec()?
+    let told = sql"select exists (select 1 from message where store_id = $store and subject_type = 'shipment' and subject_id = $shipment
+            and kind in ('shipped', 'ready_to_collect') and status = 'sent')".scalar<bool>()?
+    if told {
+        let _ = mail.queue(store, mail.Notice {
+            kind: mail.Kind.ShipmentCancelled, to: order.email.clone(), locale: order.locale.clone(),
+            storefront_id: order.storefront_id.clone(), subject_id: shipment.clone(),
+        })?
+    }
+    kit.emit_for(store, "shipment.cancelled", "shipment", shipment, kit.json("{\"order_id\":${std.json.encode(id)}}"))?
+}
+
+/// `orders.track_shipment`, on a locked order. An `external_id` already taken adds nothing.
+pub fn track_parcel(store: str, order: str, shipment: str, input: TrackingInput) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let faults = tracking_faults(input.clone())
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    let row = parcel_of(store, order, shipment)?
+    // A sender's retry is answered as the first time, whatever has happened to the parcel since.
+    if input.external_id is .Some(external) {
+        let known = sql"select exists (select 1 from shipment_event where store_id = $store and shipment_id = $shipment and external_id = $external)".scalar<bool>()?
+        if known { return }
+    }
+    if row.status == "cancelled" { fail kit.refuse("conflict", "This parcel is cancelled.") }
+    let count = sql"select count(*) from shipment_event where store_id = $store and shipment_id = $shipment".scalar<i64>()?
+    if count >= 200i64 { fail kit.refuse("conflict", "A parcel takes 200 events.") }
+    let added = sql"insert into shipment_event (store_id, shipment_id, order_id, external_id, state, words, place, at)
+        values ($store, $shipment, $order, ${input.external_id}, ${input.state}, ${input.words}, ${input.place}, coalesce(${input.at}::timestamptz, now()))
+        on conflict (store_id, shipment_id, external_id) do nothing".exec()?
+    if added == 0i64 { return }
+    let state: str = input.state.clone()
+    kit.emit_for(store, "shipment.tracked", "shipment", shipment, kit.json("{\"order_id\":${std.json.encode(order)},\"state\":${std.json.encode(state)}}"))?
+    if state == "delivered" { deliver_parcel(store, order, shipment)? }
+}

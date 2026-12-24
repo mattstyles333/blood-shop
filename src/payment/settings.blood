@@ -30,6 +30,12 @@ pub struct Settings {
     pub revolut_card_field: bool = false,
     /// `REVOLUT_APPLE_PAY_FILE`, the text of Apple Pay's domain file itself: served at `APPLE_PAY_PATH`. Empty when not set.
     pub apple_pay_file: str = "",
+    /// `TOKEN_SECRET`, under which stores' own keys are sealed. Never logged.
+    pub seal: str = "",
+    /// The `payment_account` these keys come from; empty for the installation's.
+    pub account_id: str = "",
+    /// The methods the store's account offers, comma separated; empty for all.
+    pub methods: str = "",
 }
 
 /// Whether any key of a provider that moves real money is on this server.
@@ -66,6 +72,7 @@ pub fn load_settings() -> Settings needs { std.sys.Env } fails { BadSettings } {
     Settings {
         revolut_card_field,
         stripe_publishable_key,
+        seal: std.sys.Env.var("TOKEN_SECRET") ?? "",
         stripe_webhook_secret: std.sys.Env.var("STRIPE_WEBHOOK_SECRET") ?? "",
         stripe_url: std.sys.Env.var("STRIPE_API_BASE") ?? "",
         apple_pay_file: std.sys.Env.var("REVOLUT_APPLE_PAY_FILE") ?? "",
@@ -98,18 +105,30 @@ pub fn close_waiting(move waiting: std.sync.Shared<std.sync.Mutex<u64>>) {
 /// What a handler needs to call a provider. `serve` gives one to every request.
 pub service Desk {
     fn settings() -> Settings
+    /// The installation's own, whichever store's `settings` are.
+    fn base() -> Settings
     /// Takes a place to wait in. False when as many wait as may.
     fn enter() -> bool
     fn leave()
     /// One request to the provider; `.None` when nothing answered.
     fn send(call: WireCall) -> Option<WireReply>
+    /// The same with the keys of `with`.
+    fn send_as(with: Settings, call: WireCall) -> Option<WireReply>
+    /// Registers a host for Apple Pay with the provider of `with`.
+    fn register_domain(with: Settings, host: str) -> Result<(), str>
+    /// What Stripe says of a registered host.
+    fn domain_active(with: Settings, host: str) -> Option<bool>
 }
 
 pub layer Counter(settings_now: Settings, move waiting: std.sync.Shared<std.sync.Mutex<u64>>, limit: u64): Desk needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     defer close_waiting(move waiting)
 
     fn settings() -> Settings { settings_now.clone() }
+    fn base() -> Settings { settings_now.clone() }
     fn send(call: WireCall) -> Option<WireReply> { send_wire(settings_now.clone(), call) }
+    fn send_as(with: Settings, call: WireCall) -> Option<WireReply> { send_wire(with, call) }
+    fn register_domain(with: Settings, host: str) -> Result<(), str> { register_apple_domain(with, host) }
+    fn domain_active(with: Settings, host: str) -> Option<bool> { stripe_apple_active(with, host) }
     fn enter() -> bool {
         std.sync.Shared.with_mutex(waiting, |mut held: u64| -> bool {
             if held >= limit { return false }

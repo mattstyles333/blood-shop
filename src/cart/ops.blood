@@ -672,6 +672,12 @@ priv fn update(id: str, head: HeadRow, input: CartPatch) -> bool needs { sql.Db,
                 if line.source == "custom" { fail kit.refuse("currency_fixed", "A cart with a custom line keeps its market and currency.") }
             }
         }
+        // Before the fields: an address sent with it stands.
+        if input.company_location_id is .Some(chosen) {
+            if chosen.len() == 0u64 || !apply_location(store, id, chosen)? {
+                fail kit.invalid([kit.field_error("company_location_id", "unknown", "No branch of this cart's company that you buy for has this ID.")])
+            }
+        }
         let email: Option<str> = input.email.clone()
         update_fields(store, id, Fields {
             email,
@@ -757,6 +763,7 @@ pub fn create(input: CartCreate) -> str needs { payment.Desk, sql.Db, sql.pg.Pg,
     let id: str = try {
         let id = insert_cart(store, new, now)?
         take_contact(store, id)?
+        let _ = apply_location(store, id, "")?
         change_codes(store, front_id, id, input.discount_codes.clone(), input.link_code.clone())?
         id
     } catch {

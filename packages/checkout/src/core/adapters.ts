@@ -5,6 +5,8 @@
  */
 import type { Address, AddressInput, Cart, ExpressQuote, PaymentAction, PaymentSetup, ShippingOption } from "../../../../sdk/src/generated/types.ts";
 
+import { splitName } from "./name.ts";
+
 export type Run = (data: any, tell: (told: any) => void, box: HTMLElement) => void;
 
 /** A provider's script that has not come by now is given up. */
@@ -52,7 +54,7 @@ export const loadMessage = (setup: PaymentSetup, locale: string, box: string) =>
 });
 
 /** Card fields before any order exists. Null: they cannot be drawn, so the provider's page pays. */
-export function cardMessage(setup: PaymentSetup, locale: string, cart: Cart): object | null {
+export function cardMessage(setup: PaymentSetup, locale: string, cart: Pick<Cart, "totals" | "email" | "billing_address" | "shipping_address">): object | null {
   const due = cart.totals.due ?? cart.totals.total;
   const base = { do: "card", box: "card" };
   if (setup.provider === "test") return base;
@@ -168,12 +170,12 @@ export function confirmMessage(provider: string, box: string, ask: number, payme
 /** An address as a sheet gives it (Stripe's names, which every adapter uses). */
 export function addressOf(holder: any, fallbackName = ""): AddressInput | null {
   if (!holder?.address?.country) return null;
-  const words = String(holder.name || fallbackName).trim().split(/\s+/);
+  const named = splitName(String(holder.name || fallbackName));
   const lines: string[] = (holder.lines ?? [holder.address.line1, holder.address.line2]).filter(Boolean);
-  const last = words.length > 1 ? words.pop()! : "";
   return {
-    first_name: words.join(" "),
-    last_name: last,
+    first_name: named.first_name,
+    // A sheet has no field to send the shopper back to: one word is both.
+    last_name: named.last_name || named.first_name,
     line1: lines[0] ?? "",
     ...(lines[1] && { line2: lines.slice(1).join(", ") }),
     city: holder.address.city ?? "",

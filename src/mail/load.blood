@@ -141,7 +141,7 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
         Kind.EmailChange => sql"select $to::text from customer where store_id = $store and id = $subject and status <> 'deleted'".scalar_opt<str>()?,
         Kind.OrderPlaced | Kind.OrderPaid | Kind.UnitsOff | Kind.AnswerNeeded | Kind.OrderCancelled | Kind.OrderChanged | Kind.OrderConfirmed =>
             sql"select email::text from orders where store_id = $store and id = $subject and email <> ''".scalar_opt<str>()?,
-        Kind.Shipped | Kind.Delivered | Kind.ReadyToCollect => sql"select o.email::text from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+        Kind.Shipped | Kind.Delivered | Kind.ReadyToCollect | Kind.ShipmentCancelled => sql"select o.email::text from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
             where s.store_id = $store and s.id = $subject and o.email <> ''".scalar_opt<str>()?,
         Kind.Refunded => sql"select o.email::text from refund r join orders o on o.store_id = r.store_id and o.id = r.order_id
             where r.store_id = $store and r.id = $subject and o.email <> ''".scalar_opt<str>()?,
@@ -154,7 +154,7 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
             where r.store_id = $store and r.id = $subject and o.email <> ''".scalar_opt<str>()?,
         // Asked again here: consent, the basket as it is now, the shop's switch and a stop.
         Kind.CartReminder => sql"select $to::text from cart c
-            join store s on s.id = c.store_id and s.settings->'mail'->'cart_reminder'->>'enabled' = 'true'
+            join store s on s.id = c.store_id and s.closed_at is null and s.settings->'mail'->'cart_reminder'->>'enabled' = 'true'
             left join customer u on u.store_id = c.store_id and u.id = c.customer_id
             where c.store_id = $store and c.id = $subject and c.status = 'open' and c.order_id is null and c.expires_at > now()
                 and coalesce(c.email, u.email) = $to::citext
@@ -163,11 +163,11 @@ priv fn recipient(store: str, kind: Kind, subject: str, to: str) -> Option<str> 
                 and not exists (select 1 from quote q where q.store_id = c.store_id and (q.cart_id = c.id or q.source_cart_id = c.id))
                 and not exists (select 1 from cart_approval a where a.store_id = c.store_id and a.cart_id = c.id and a.status = 'requested')".scalar_opt<str>()?,
         Kind.ReviewRequest => sql"select o.email::text from orders o
-            join store s on s.id = o.store_id and s.settings->'mail'->'review_request'->>'enabled' = 'true'
+            join store s on s.id = o.store_id and s.closed_at is null and s.settings->'mail'->'review_request'->>'enabled' = 'true'
             where o.store_id = $store and o.id = $subject and o.status <> 'cancelled' and o.email <> ''
                 and mail_consents(o.store_id, o.email::citext, o.marketing_consent, o.created_at)".scalar_opt<str>()?,
         Kind.BackInStock => sql"select a.email::text from stock_alert a
-            join store s on s.id = a.store_id and s.settings->'mail'->'back_in_stock'->>'enabled' = 'true'
+            join store s on s.id = a.store_id and s.closed_at is null and s.settings->'mail'->'back_in_stock'->>'enabled' = 'true'
             join variant v on v.store_id = a.store_id and v.id = a.variant_id and v.status = 'active'
             join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
             where a.store_id = $store and a.id = $subject and a.status = 'sent'".scalar_opt<str>()?,
@@ -269,6 +269,7 @@ pub fn load_facts(store: str, kind: str, subject: str, to: Option<str>, secret: 
         Kind.OrderCancelled => cancelled_facts(store, subject, address, secret)?,
         Kind.Delivered => delivered_facts(store, subject, address, secret)?,
         Kind.ReadyToCollect => ready_facts(store, subject, address, secret)?,
+        Kind.ShipmentCancelled => parcel_cancelled_facts(store, subject, address, secret)?,
         Kind.CartReminder => cart_reminder_facts(store, subject, address)?,
         Kind.ReviewRequest => review_request_facts(store, subject, address)?,
         Kind.BackInStock => back_in_stock_facts(store, subject, address)?,

@@ -124,7 +124,7 @@ The table needs a `store_id` column, and its constraints names.
   change for an operation named in `own_tx`. The one exception is `products.list`, which remembers
   the facet counts of an unfiltered list (`catalog_counts`). That is safe: one statement, a cache
   that any server can make again, written under the number read before counting, and replaced only
-  by a newer number.
+  by a newer number. `products.list` also counts a storefront search that found nothing (`search_miss`, one upsert), for the report.
 - A statement, a lock wait and an idle transaction are each cut off (`STATEMENT_TIMEOUT_MS` 10000,
   `LOCK_TIMEOUT_MS` 3000, `IDLE_TX_TIMEOUT_MS` 30000) and answer 503. `migrate` has no limit.
 - A constraint in a refusal is this request's own: each worker has its own connections.
@@ -1232,6 +1232,23 @@ themselves, so a viewer or somebody with only a link cannot order on account in 
 - Paying now needs no check: `order_limit` and the credit limit cover orders on account only. That a
   member with an `order_limit` orders in the company's currency only (contract section 12) is the
   cart's and checkout's to enforce: `memberships` gives `order_limit` and `currency`.
+
+### Branches and quantity rules
+
+A company may have branches (`/v1/admin/companies/{id}/locations`): a delivery address, an invoice
+address, days to pay and a VAT number of its own, and the members who buy for it. A member named on
+any branch buys for those only; a member named on none, for any. The SQL function
+`company_location_of` is the one answer to "which branch is this for": the one chosen where the
+buyer may, else their first by name where they are tied, else none. Choosing a branch
+(`company_location_id` on a cart) writes its addresses into the cart. Days to pay are the branch's,
+else the company's; the currency and the credit limit stay the company's, so the limit counts every
+branch together. A company without branches is as it was. Company admins do not manage branches.
+
+Quantity rules (`/v1/admin/quantity_rules/{key}`) set a minimum, maximum and step for a variant or a
+product, for all or for the buyers of a price list. One rule counts per line: a list's before
+everyone's, the higher list first, then a variant's before its product's; a product's rule counts its
+lines together (`src/price/quantity.blood`). A broken rule is a basket blocker with the nearest
+allowed numbers; adding a line is not refused. Product reads do not show the rules yet.
 
 ## Idempotency keys
 
