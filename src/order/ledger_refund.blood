@@ -24,22 +24,23 @@ priv struct FlowPaid {
     provider: str,
     captured: i64,
     refunded: i64,
+    gift: bool,
 }
 
-/// The payments of an order in one currency, in the order money goes back: gift cards, card and wallet, then
+/// The payments of an order in one currency, in the order money goes back: card and wallet, then
 /// `manual`, store credit last, the newest first within each. `only` is one payment's ID or "". On
 /// terms a payment marked late is passed over unless `only` names it: its money settles that payment
-/// and nothing else.
+/// and nothing else. `engine.split_refund` puts the gift card ones before all of these.
 priv fn payments_of(store: str, order: str, currency: str, only: str = "") -> Vec<FlowPaid> needs { sql.Db } fails { sql.Error } {
     sql"select p.id, p.provider, p.captured_amount as captured, coalesce((select sum(r.amount) from refund r
-            where r.store_id = p.store_id and r.payment_id = p.id and r.status <> 'failed'), 0)::bigint as refunded
+            where r.store_id = p.store_id and r.payment_id = p.id and r.status <> 'failed'), 0)::bigint as refunded,
+            exists (select 1 from credit_entry e join credit_account c on c.store_id = e.store_id and c.id = e.account_id
+                where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and c.kind = 'gift_card') as gift
         from payment p where p.store_id = $store and p.order_id = $order and p.status = 'paid' and p.captured_currency = $currency
             and ($only = '' or p.id = $only)
             and ($only <> '' or not p.late or not exists (select 1 from orders o where o.store_id = p.store_id and o.id = p.order_id
                 and o.terms_due_at is not null and o.status <> 'cancelled'))
-        order by case when exists (select 1 from credit_entry e join credit_account a on a.store_id = e.store_id and a.id = e.account_id
-                where e.store_id = p.store_id and e.payment_id = p.id and e.kind = 'spend' and a.kind = 'gift_card') then -1
-            when p.provider = 'store_credit' then 2 when p.provider = 'manual' then 1 else 0 end,
+        order by case when p.provider = 'store_credit' then 2 when p.provider = 'manual' then 1 else 0 end,
             (select max(m.created_at) from money_entry m where m.store_id = p.store_id and m.payment_id = p.id
                 and m.kind = 'payment') desc nulls last, p.created_at desc, p.id".query_as<FlowPaid>()?
 }
@@ -94,7 +95,7 @@ priv fn send_back(store: str, order: str, order_currency: str, currency: str, am
     let paid: Vec<engine.CapturedPayment> = []
     let by_staff: str = ""
     for p in payments_of(store, order, currency, only)? {
-        let tender: engine.TenderKind = if p.provider == "store_credit" { .StoreCredit } else { .Provider }
+        let tender: engine.TenderKind = if p.gift { .GiftCard } else if p.provider == "store_credit" { .StoreCredit } else { .Provider }
         if p.provider == "manual" { by_staff = "$by_staff ${p.id}" }
         paid.push(engine.CapturedPayment { payment: p.id.clone(), tender, captured: p.captured, refunded: p.refunded })
     }
