@@ -1,0 +1,60 @@
+/// What an express sheet has said and been shown, kept between its messages: by the drawer in its
+/// state, by the server's checkout in the page that posts it back.
+namespace cart.wallet
+
+@derive(Eq, std.Json)
+pub struct Sheet {
+    pub country: str = "",
+    pub r#region: str = "",
+    pub city: str = "",
+    pub postcode: str = "",
+    /// The delivery picked, or the one the last quote counted.
+    pub delivery: str = "",
+    /// Of the last usable quote: the only figures the sheet showed.
+    pub total: i64 = 0,
+    pub due: i64 = 0,
+}
+
+/// Takes in what a `quote` asks about. A sheet that names only a delivery keeps the address.
+pub fn sheet_asked(mut s: Sheet, told: std.json.Value) {
+    let (given, rate) = express_asked(told)
+    if !given.country.is_empty() {
+        s.country = capitals(given.country)
+        s.r#region = given.r#region.clone()
+        s.city = given.city.clone()
+        s.postcode = given.postcode.clone()
+    }
+    if !rate.is_empty() { s.delivery = rate.clone() }
+}
+
+/// The address and delivery members of `carts.express_quote`, as JSON values.
+pub fn sheet_members(s: Sheet) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let all: Vec<(str, str)> = [("country", s.country.clone()), ("region", s.r#region.clone()), ("city", s.city.clone()), ("postcode", s.postcode.clone()), ("shipping_option", s.delivery.clone())]
+    for (name, value) in all {
+        if !value.is_empty() { out.push((name.clone(), std.json.encode(value.clone()))) }
+    }
+    out
+}
+
+/// Takes in the quote the sheet is now shown. An unusable one changes nothing.
+pub fn sheet_quoted(mut s: Sheet, quote: cart.types.ExpressQuote) {
+    if !quote_usable(quote) { return }
+    let .Some(total) = quote.totals.total else { return }
+    let .Some(due) = quote.due else { return }
+    s.total = total.amount
+    s.due = due.amount
+    s.delivery = (quote.shipping_option ?? "").clone()
+}
+
+/// The members of `carts.checkout` for what a wallet authorised: an express checkout of exactly
+/// what the sheet showed. `waits`: the `test` provider's order waits for its dialog.
+pub fn sheet_checkout(s: Sheet, a: Authorised, waits: bool) -> str {
+    let delivery: str = if a.delivery.is_empty() { s.delivery.clone() } else { a.delivery.clone() }
+    let express: str = "{\"email\":${std.json.encode(a.email.clone())},\"shipping_address\":${std.json.encode(a.shipping)}"
+    if !a.phone.is_empty() { express = "$express,\"phone\":${std.json.encode(a.phone.clone())}" }
+    if a.billing is .Some(b) { express = "$express,\"billing_address\":${std.json.encode(b)}" }
+    if !delivery.is_empty() { express = "$express,\"shipping_option\":${std.json.encode(delivery)}" }
+    let end: str = if waits { ",\"test_outcome\":\"widget\"" } else { "" }
+    "{\"express\":$express},\"payment_method\":${std.json.encode(a.method)},\"expected_total\":${s.total},\"expected_due\":${s.due}$end}"
+}

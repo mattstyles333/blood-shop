@@ -25,7 +25,7 @@ const script = (src: string) =>
     document.head.append(tag);
   }));
 
-export function adapter(data: any, tell: (told: any) => void, box: HTMLElement | null): void {
+export function inline(data: any, tell: (told: any) => void, box: HTMLElement | null): void {
   const name = data.box;
   const say = (is: string, more?: object) => tell({ is, box: name, ...more });
   const fail = (error?: any) => say("failed", { do: data.do, message: error?.message });
@@ -98,5 +98,3 @@ export function adapter(data: any, tell: (told: any) => void, box: HTMLElement |
     fail(error);
   }
 }
-
-export { adapter as inline };
