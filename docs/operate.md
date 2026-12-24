@@ -388,6 +388,29 @@ answers 200 when the database is reachable.
 
 Logs: `docker compose logs app`, JSON lines without request bodies or tokens, 5 files of 10 MB.
 
+## A store's own sender and switches
+
+A store sends with the server's `MAIL_*` settings until it sets its own with a key that has
+`manage`. Until then its mail comes from the server's `MAIL_FROM` under the store's name, with its
+contact address for replies; it never takes another store's sender.
+
+```sh
+curl -s -X PUT "$SHOP/v1/admin/sending" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"from":"orders@shop.example.com","webhook_url":"https://mail.example.com/in","webhook_secret":"..."}'
+curl -s -X POST "$SHOP/v1/admin/sending/test" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"to":"you@example.com"}'
+```
+
+A store's receiver is called as `MAIL_WEBHOOK_URL` is, signed with its own secret, over HTTPS on a
+public address, and it sends even where the server has `MAIL_MODE=log`. With Docker Compose its
+host must also be in `EGRESS_HOSTS`. A store has no SMTP setting of its own. `webhooks: false`
+stops calls to the store's endpoints; a server with `WEBHOOKS_ENABLED=false` calls none whatever
+the store says. `GET /v1/admin/checkup` names what is missing.
+
+Releases before this one know none of these settings: after a rollback to one, every store sends
+with the server's. Likewise they know no store's own payment keys, so payments taken with those are
+settled at the provider.
+
 ## Outgoing calls
 
 `egress` listens on `egress:3128`, inside the stack only. It takes plain HTTP and calls a listed
@@ -400,7 +423,7 @@ Anything else gets 403. List hosts in `deploy/.env`, separated by spaces, then
 `docker compose up -d`:
 
 ```sh
-EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.service.hmrc.gov.uk ec.europa.eu hooks.example.com
+EGRESS_HOSTS=api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.ideal-postcodes.co.uk api.service.hmrc.gov.uk ec.europa.eu hooks.example.com
 ```
 
 Setting `EGRESS_HOSTS` replaces the default, so keep the payment hosts in it.
@@ -422,7 +445,10 @@ sets its own, by API or in the console:
 - The webhook at the provider points at the same `/v1/webhooks/{provider}` of this server.
 - A payment already under way, a payment session, and their refunds, keep the keys they began
   with. Do not revoke old keys at the provider until those are over. A basket whose session was
-  opened on the old keys gets a new one on the new keys the next time it asks.
+  opened on the old keys gets a new one on the new keys the next time it asks. If the old key is
+  already revoked (401 or 403), that session ends as `unreadable` (event
+  `payment.session_unreadable`, listed by `GET /v1/admin/payment_sessions`): check at the
+  provider whether it took money.
 - Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
   owner or a secret key with the scope `payments`. On such a server a store that sets test keys
   takes test money: its orders are confirmed and nothing is paid.
@@ -433,6 +459,27 @@ sets its own, by API or in the console:
   no longer be read or refunded here: settle those at the provider.
 - A release from before these settings uses the installation's keys for every payment. Rolling
   back to one leaves payments begun on a store's own keys to be settled at the provider.
+
+## Address search in the checkout
+
+Off until a store chooses a provider. Each store sets its own, by API or in the console:
+
+| Call | What it does |
+|---|---|
+| `PUT /v1/admin/address_provider` | `provider` (`ideal_postcodes`, `test` or `none`), `key`, `daily_cap` (500 at first), `countries`. What is left out is kept. |
+| `GET /v1/admin/address_provider` | The setting, the last four characters of the key and the addresses picked today. |
+| `POST /v1/admin/address_provider/check` | Asks the provider whether the key can be used. Costs no lookup. |
+
+- The page calls `GET /v1/addresses?q=&country=` and `GET /v1/addresses/{id}` with a publishable
+  key, and a `Customer-Token` or `cart_id` with that basket's `Cart-Token`. `GET /v1/store` names
+  the countries in `address_search`.
+- A picked address is what the provider charges for. The daily cap (UTC day) bounds it; after it,
+  or when the provider does not answer within 2 s, the answers are empty and the shopper types.
+- `ideal_postcodes` has not been tried with a real key yet. `test` answers invented addresses in
+  GB, IE, DE and FR: never set it on a shop that sells.
+- The stack reaches the provider through `egress`. If you set `EGRESS_HOSTS` yourself, add
+  `api.ideal-postcodes.co.uk`.
+- What a shopper types is not stored or logged by this server; it is sent to the provider.
 
 ## Revolut
 
@@ -639,7 +686,7 @@ The stack:
 | `HTTP_PORT` | `8181` | published port that redirects to HTTPS (to port 443) |
 | `HTTPS_PORT` | `8443` | published HTTPS port |
 | `SITE_ADDRESS` | `localhost` | the name Caddy gets a certificate for |
-| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.service.hmrc.gov.uk ec.europa.eu` | hosts `egress` may call |
+| `EGRESS_HOSTS` | `api.stripe.com merchant.revolut.com sandbox-merchant.revolut.com api.ideal-postcodes.co.uk api.service.hmrc.gov.uk ec.europa.eu` | hosts `egress` may call |
 | `APP_MEMORY` | `512m` | memory limit of the server |
 | `DB_MEMORY` | `1g` | memory limit of Postgres |
 | `IMAGE` | `bloodshop:local` | name of the image built and run |

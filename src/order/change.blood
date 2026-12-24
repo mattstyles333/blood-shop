@@ -184,6 +184,7 @@ priv fn cart_lines_for(store: str, o: OrderNow, order: str, head: cart.HeadRow, 
     for i in 0u64..more.len() {
         let line = more[i].clone()
         if line.quantity < 1 || line.quantity > 9999 { fail kit.refuse("invalid_input", "Use a quantity from 1 to 9999.") }
+        if line.prescription_id is .Some(_) { fail refuse("A saved prescription is put on a cart's line, not on an order change: send `answers`.") }
         let answers: str = match line.answers { .Some(a) => a.text.clone(), .None => "" }
         wishes.push(cart.Wish { variant_id: line.variant_id.clone(), sku: line.sku.clone(), quantity: line.quantity, answers, path: "add[$i]" })
     }
@@ -212,14 +213,21 @@ priv fn priced_change(store: str, o: OrderNow, head: cart.HeadRow, lines: Vec<Ch
             continue
         }
         let live: i64 = 0
+        let kept = row.clone()
         for l in lines {
             if (l.cart_line_id ?? "") != row.id { continue }
+            // A sold part of a bundle keeps what it was sold for: the whole-bundle rule is for
+            // buying, and a bundle with a part taken off would otherwise be in no total.
+            if row.bundle is .Some(_) {
+                kept.bundle = .None
+                kept.fixed_unit = l.unit
+                kept.fixed_charge = .Some(l.charge)
+            }
             let left: i64 = l.quantity - l.cancelled
             for f in off { if f.line == l.id { left -= f.units } }
             live += left
         }
         if live <= 0 { continue }
-        let kept = row.clone()
         kept.quantity = live
         rows.push(kept)
     }

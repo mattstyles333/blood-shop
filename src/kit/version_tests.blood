@@ -1,0 +1,41 @@
+namespace kit
+
+test "a version holds while nothing changes, and names what did" {
+    let first = "{\"title\":\"Tee\",\"status\":\"active\",\"note\":null}"
+    let seen = version_of(first)
+    assert seen == version_of(first)
+    assert version_matches(seen, version_of(first))
+    let later = "{\"title\":\"Tee shirt\",\"status\":\"active\",\"note\":null}"
+    assert !version_matches(seen, version_of(later))
+    assert changed_since(seen, later) == ["title"]
+}
+
+test "a field that is gone or new is told" {
+    let seen = version_of("{\"a\":1,\"b\":2}")
+    assert changed_since(seen, "{\"a\":1}") == ["…"]
+    assert changed_since(seen, "{\"a\":1,\"b\":2,\"c\":3}") == ["c"]
+}
+
+test "a star or a list of versions is accepted, and a stranger's tag says nothing" {
+    assert version_matches("*", "\"v1-x\"")
+    assert version_matches("W/\"v1-x\"", "\"v1-x\"")
+    assert version_matches("\"other\", \"v1-x\"", "\"v1-x\"")
+    assert changed_since("\"abc\"", "{\"a\":1}").len() == 0u64
+}
+
+test "only a write whose mistake is expensive is rehearsed" {
+    assert takes_dry_run("POST", "/v1/admin/discounts", false)
+    assert takes_dry_run("DELETE", "/v1/admin/pages/{handle}", false)
+    assert !takes_dry_run("DELETE", "/v1/admin/webhooks/{id}", true)
+    assert !takes_dry_run("POST", "/v1/admin/orders/{id}/refund", false)
+    assert !takes_dry_run("GET", "/v1/admin/products", false)
+    assert !takes_dry_run("POST", "/v1/carts", false)
+}
+
+test "a rehearsal says what would happen to the record" {
+    assert would_do("DELETE", true, false, 0u64) == "remove"
+    assert would_do("PATCH", true, true, 2u64) == "change"
+    assert would_do("PUT", false, true, 0u64) == "create"
+    assert would_do("PUT", true, true, 0u64) == "nothing"
+    assert would_do("POST", false, false, 0u64) == "apply"
+}

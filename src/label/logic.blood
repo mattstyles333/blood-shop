@@ -1,0 +1,100 @@
+/// The rules about tags, own fields and outside IDs. Values in, values out.
+namespace label
+
+/// The kinds of record that carry tags and own fields.
+pub const LABELLED: [str; 7] = ["product", "variant", "customer", "company", "order", "quote", "collection"]
+
+/// Records with an outside ID: those, and these two.
+pub fn takes_external(record: str) -> bool { takes_labels(record) || record == "location" || record == "price_list" }
+
+pub fn takes_labels(record: str) -> bool {
+    for one in LABELLED {
+        if one == record { return true }
+    }
+    false
+}
+
+/// A tag as it is kept, or none: 1 to 64 characters, no comma.
+pub fn tag_of(text: str) -> Option<str> {
+    let tag: str = text.trim().clone()
+    if tag.len() == 0u64 || tag.len() > 64u64 || tag.contains(",") { return .None }
+    .Some(tag)
+}
+
+priv fn small_name(text: str, most: u64, dashes: bool) -> bool {
+    let bytes: [u8] = text
+    if bytes.len == 0u64 || bytes.len > most || bytes[0u64] < 'a' || bytes[0u64] > 'z' { return false }
+    for i in 0u64..bytes.len {
+        let c = bytes[i]
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || dashes && c == '-') { return false }
+    }
+    true
+}
+
+/// Why a field cannot have this name. A field is never a price or a secret: a storefront may
+/// read it, and it is kept as plain text.
+pub fn name_fault(name: str) -> Option<str> {
+    if !small_name(name, 64u64, false) { return .Some("Small letters, digits and underscores, starting with a letter.") }
+    for part in name.split("_") {
+        if part == "price" || part == "cost" || part == "secret" || part == "password" || part == "token" {
+            return .Some("A field never holds a price or a secret.")
+        }
+    }
+    .None
+}
+
+/// A name another system goes by.
+pub fn system_ok(system: str) -> bool { small_name(system, 32u64, true) }
+
+/// `system:id`, as `?external=` sends it.
+pub fn external_of(text: str) -> Option<(str, str)> {
+    let .Some(at) = (try text.find(":")).ok() else { return .None }
+    let bytes: [u8] = text
+    let system: str = (std.bytes.to_str(bytes[0u64..at]) ?? "").clone()
+    let id: str = (std.bytes.to_str(bytes[at + 1u64..bytes.len]) ?? "").clone()
+    if !system_ok(system) || id.len() == 0u64 || id.len() > 128u64 { return .None }
+    .Some((system, id))
+}
+
+/// Whether a JSON value is what a field of this kind holds. A date is checked further by the
+/// database.
+pub fn value_fits(kind: str, value: std.json.Value) -> bool {
+    match value {
+        .Str { value: text } => (kind == "text" && text.len() <= 2000u64) || kind == "date" && text.len() == 10u64
+            || kind == "reference" && text.len() > 0u64 && text.len() <= 200u64 || kind == "json",
+        .Bool { .. } => kind == "boolean" || kind == "json",
+        .Null => false,
+        .List { .. } | .Object { .. } => kind == "json",
+        _ => kind == "number" || kind == "json",
+    }
+}
+
+/// An operation that reads or writes one labelled record.
+pub struct Labelled {
+    pub record: str,
+    /// `tags`, `fields` and `external_ids` may be sent with it.
+    pub write: bool,
+    /// A single read: it takes `?external=system:id`.
+    pub read: bool,
+}
+
+pub fn labelled_operation(operation: str) -> Option<Labelled> {
+    let (record, write, read) = match operation {
+        "products.get" | "products.admin_get" => ("product", false, true),
+        "products.put" => ("product", true, false),
+        "collections.get" | "collections.admin_get" => ("collection", false, true),
+        "collections.put" => ("collection", true, false),
+        "customers.get" => ("customer", false, true),
+        "customers.create" | "customers.put" | "customers.update" => ("customer", true, false),
+        "companies.get" => ("company", false, true),
+        "companies.create" | "companies.update" => ("company", true, false),
+        "orders.get" | "orders.admin_get" => ("order", false, true),
+        "quotes.get" => ("quote", false, true),
+        "locations.get" => ("location", false, true),
+        "locations.put" => ("location", true, false),
+        "price.lists_get" => ("price_list", false, true),
+        "price.lists_put" => ("price_list", true, false),
+        _ => return .None,
+    }
+    .Some(Labelled { record, write, read })
+}

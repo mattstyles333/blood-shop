@@ -131,12 +131,16 @@ priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput,
             amount: line_goods(unit, charge, facts.lines[i].quantity)?,
             groups: facts.lines[i].groups.clone(),
             voucher: facts.lines[i].voucher,
+            gift_of: facts.lines[i].gift_of.clone(),
         })
     }
     if facts.tax_exempt {
         if facts.tax_inclusive {
             for n in 0..offered.len() {
                 if offered[n].amount is .Some(price) { offered[n].amount = .Some(net_of(price, delivery_rate)?) }
+                for k in 0..offered[n].for_items.len() {
+                    offered[n].for_items[k].amount = net_of(offered[n].for_items[k].amount, delivery_rate)?
+                }
             }
         }
         for n in 0..rates.len() {
@@ -154,12 +158,27 @@ priv fn basis_of(facts: CartFacts) -> Basis fails { std.Overflow, BadMoneyInput,
     }
 }
 
+/// Whether goods worth `value` after discounts may go by `rate`.
+priv fn in_value(rate: DeliveryRate, value: i64) -> bool {
+    if rate.min_value is .Some(low) && value < low { return false }
+    if rate.max_value is .Some(high) && value > high { return false }
+    true
+}
+
 /// The cart priced with exactly the discounts `chosen`, given in the order they stack.
 priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals fails { std.Overflow, BadMoneyInput } {
     // Discounts, each on what the ones before it left.
     let left: Vec<i64> = []
     for item in basis.goods {
-        left.push(item.amount)
+        // A gift that is not given is not in the sum at all; one that is given costs nothing.
+        left.push(if item.gift_of.is_some() { 0 } else { item.amount })
+    }
+    let given: Vec<bool> = []
+    for item in basis.goods {
+        given.push(match item.gift_of {
+            .Some(id) => chosen.any({ i => facts.discounts[i].id == id }),
+            .None => true,
+        })
     }
     let saved: Vec<i64> = []
     let free_delivery: bool = false
@@ -169,7 +188,13 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
             left[n] = left[n] - taken[n]
         }
         if facts.discounts[i].kind is .FreeShipping { free_delivery = true }
-        saved.push(total_of(taken.view_of())?)
+        let off: i64 = total_of(taken.view_of())?
+        if facts.discounts[i].kind is .Gift {
+            for n in 0..basis.goods.len() {
+                if basis.goods[n].gift_of == .Some(facts.discounts[i].id.clone()) { off = off.checked_add(basis.goods[n].amount)? }
+            }
+        }
+        saved.push(off)
     }
 
     // Lines.
@@ -191,6 +216,7 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
     let tax_sum: i64 = 0
     let total: i64 = 0
     for n in 0..basis.goods.len() {
+        if !given[n] { continue }
         let at = basis.goods[n].line
         let shown: i64 = basis.goods[n].amount
         let after: i64 = left[n]
@@ -210,22 +236,30 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
 
     // Delivery.
     let selected: Option<str> = .None
+    let discounted = total_of(left.view_of())?
     let sent: Vec<str> = []
+    let open: Vec<str> = []
     for rate in basis.offered {
+        if !in_value(rate, discounted) { continue }
+        open.push(rate.code.clone())
         if rate.collect is .None { sent.push(rate.code.clone()) }
     }
-    if facts.selected_rate is .Some(code) && basis.offered.any({ r => r.code == code }) {
+    let carried: Vec<Vec<str>> = []
+    for n in 0..basis.goods.len() {
+        if given[n] && facts.lines[basis.goods[n].line].ships { carried.push(basis.goods[n].groups.clone()) }
+    }
+    if facts.selected_rate is .Some(code) && open.contains(code) {
         selected = .Some(code.clone())
     } else if sent.len() == 1u64 {
         selected = .Some(sent[0u64].clone())
     }
-    let discounted = total_of(left.view_of())?
     let options: Vec<DeliveryOption> = []
     let delivery: i64 = 0
     let delivery_saved: i64 = 0
     let unknown: bool = false
     for rate in basis.offered {
-        let price: i64 = rate.amount ?? 0
+        if !in_value(rate, discounted) { continue }
+        let price: i64 = rate_price(rate, carried.view_of())? ?? 0
         if rate.amount.is_some() && rate.free_from is .Some(from) && !basis.goods.is_empty() && discounted >= from { price = 0 }
         let is_selected = match selected {
             .Some(code) => code == rate.code,
@@ -261,6 +295,7 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
             code: facts.discounts[at].code.clone(),
             title: facts.discounts[at].title.clone(),
             amount: amount,
+            kind: facts.discounts[at].kind,
         })
     }
 
@@ -279,7 +314,7 @@ priv fn price_with(facts: CartFacts, basis: Basis, chosen: [u64]) -> CartTotals 
         tax_exempt: facts.tax_exempt,
         delivery_options: options,
         selected_rate: selected,
-        not_deliverable: basis.not_deliverable,
+        not_deliverable: basis.not_deliverable || (sent.is_empty() && basis.offered.any({ r => r.collect is .None }) && !basis.offered.any({ r => r.collect is .Some(_) && r.code == (facts.selected_rate ?? "") })),
         discounts: applied,
         refused: [],
     }

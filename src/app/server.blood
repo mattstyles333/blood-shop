@@ -27,7 +27,7 @@ priv fn finished(move res: http.Response, id: str, cors: bool) -> http.Response 
     let shaped: http.Response = if rpc { res } else { kit.finish_problem(move res, id) }
     let out = shaped.with_header("X-Request-Id", id)
     if !cors { return move out }
-    out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After")
+    out.with_header("Access-Control-Allow-Origin", "*").with_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, ETag, Idempotency-Replayed")
 }
 
 /// A request is received whole within this long, however slowly it drips.
@@ -53,6 +53,15 @@ priv fn query_value(query: str, name: str) -> Option<str> {
     .None
 }
 
+/// `?external=`, decoded; empty when not sent.
+priv fn external_asked(query: str) -> str {
+    let pairs: Vec<(str, str)> = try { http.parse_query_pairs(query)? } catch { _ => return "" }
+    for (name, value) in pairs {
+        if name == "external" { return value.clone() }
+    }
+    ""
+}
+
 priv fn method_name(method: http.Method) -> str {
     match method {
         http.Method.Get => "GET",
@@ -64,6 +73,30 @@ priv fn method_name(method: http.Method) -> str {
         http.Method.Options => "OPTIONS",
         _ => "OTHER",
     }
+}
+
+priv fn declares(names: Vec<kit.QueryName>, name: str) -> bool { names.any({ n => n.name == name }) }
+
+priv fn times_sent(query: str, name: str) -> u64 {
+    let n: u64 = 0u64
+    for pair in query.split("&") {
+        if pair == name || pair.starts_with("$name=") { n += 1u64 }
+    }
+    n
+}
+
+priv fn without(query: str, name: str) -> str {
+    let out: str = ""
+    for pair in query.split("&") {
+        if pair.starts_with("$name=") { continue }
+        if out.len() > 0u64 { out.push("&") }
+        out.push(pair)
+    }
+    out
+}
+
+priv fn copy_of(res: http.Response) -> http.Response {
+    http.Response { status: res.status, content_type: res.content_type.clone(), headers: res.headers.clone(), body: http.Body.Text(text_of_body(res)) }
 }
 
 /// One line per request. No path, query, header or body: any of them may hold a token or
@@ -117,6 +150,26 @@ pub struct Plan {
     pub query: Vec<kit.QueryName>,
     /// Where it is described.
     pub see: str,
+    /// A `GET` of staff whose path also takes a `PATCH`, `PUT` or `DELETE`: it answers an `ETag`.
+    pub versioned: bool,
+    /// For such a write: the read of the same record.
+    pub reading: Option<Reading>,
+}
+
+priv fn changes(method: http.Method) -> bool {
+    method is http.Method.Patch || method is http.Method.Put || method is http.Method.Delete
+}
+
+priv fn reading_of(routes: Vec<kit.Route>, route: kit.Route) -> Option<Reading> {
+    if !changes(route.ep.method) || !kit.admin_path(route.ep.path) { return .None }
+    let at: u64 = 0u64
+    for other in routes {
+        if single_read(other) && other.ep.path == route.ep.path {
+            return .Some(Reading { at, service: other.service, base: other.base, pattern: other.ep.path.clone(), operation: other.operation.clone() })
+        }
+        at += 1u64
+    }
+    .None
 }
 
 priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
@@ -137,6 +190,8 @@ priv fn plans_of(routes: Vec<kit.Route>) -> Vec<Plan> {
             form: kit.takes_form(route),
             query: kit.query_names(route),
             see: kit.described(route),
+            versioned: single_read(route) && kit.admin_path(route.ep.path) && routes.any({ r => r.ep.path == route.ep.path && changes(r.ep.method) }),
+            reading: reading_of(routes, route),
         })
     }
     plans
@@ -158,7 +213,7 @@ priv fn unavailable() -> http.Response { kit.problem_response(kit.problem("unava
 ///
 /// `domains` MUST be called inside the `provide`: a handler's closure takes `sql.Db` from where
 /// `mount` creates it, so a transaction opened later (inside `kit.serve`) would not reach it.
-priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn in_transaction(mut w: kit.Walk, read_only: bool, guard: Guard, pending: Option<label.Pending>) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     // A committed request is never run again, whatever a handler saw on the way.
     let committed = false
     for _ in 0u64..4u64 {
@@ -171,16 +226,42 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
             defer {
                 if !done { let _ = (try sql.Db.rollback(tx)).ok() }
             }
+            let reply: str = ""
+            let was: Option<str> = .None
             provide { sql.InTx(tx) } {
-                if read_only { let _ = sql"set transaction read only".exec()? }
-                domains(mut w)
+                if read_only { let _ = sql"set transaction read only".exec()? } else { kit.note_actor()? }
+                let (found, stale) = before_write(guard)?
+                was = found
+                if stale is .Some(res) {
+                    w.response = .Some(res)
+                } else {
+                    domains(mut w)
+                    label.after(mut w, pending)
+                }
+            }
+            if guard.rehearse {
+                let fine: bool = match w.response {
+                    .Some(res) => res.status < 400u16,
+                    .None => false,
+                }
+                if fine {
+                    reply = match w.response {
+                        .Some(res) => text_of_body(res),
+                        .None => "",
+                    }
+                    provide { sql.InTx(tx) } { w.response = .Some(rehearsal(guard, was, reply)?) }
+                }
+                // Never committed: the deferred rollback takes all of it back.
+                if fine || !kit.Ctx.was_busy() { break }
+                continue
             }
             let status: u16 = match w.response {
                 .Some(res) => res.status,
                 .None => 500u16,
             }
             if status < 400u16 {
-                if replay_missed() {
+                // A POST handler answers its own repeats: nothing of its reply is kept for it.
+                if (kit.Ctx.held().keeps && repeat_missed()) || (!kit.Ctx.held().keeps && replay_missed()) {
                     w.response = .Some(kit.unasked())
                 } else {
                     // Before the key's row, which is a write of its own.
@@ -188,8 +269,13 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
                     let wrote = match kit.Ctx.held().claim {
                         .Some(claim) => {
                             let made = kit.Ctx.resource_made()
-                            if made.len() == 0u64 {
-                                false
+                            if !kit.Ctx.asked() || made.len() == 0u64 {
+                                if w.response is .Some(res) {
+                                    provide { sql.InTx(tx) } {
+                                        if !keep_reply(claim, res, guard.secret)? { w.response = .Some(kit.in_flight()) }
+                                    }
+                                }
+                                true
                             } else {
                                 provide { sql.InTx(tx) } {
                                     if !kit.complete(claim, made, if status < 300u16 { status } else { 200u16 })? { w.response = .Some(kit.in_flight()) }
@@ -204,6 +290,12 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
                         .None => true,
                     }
                     if !lost {
+                        // The new version, so that the next change can follow without a read.
+                        if guard.if_match.len() > 0u64 {
+                            provide { sql.InTx(tx) } {
+                                if record_now(guard) is .Some(now) && w.response.take() is .Some(res) { w.response = .Some(res.with_header("ETag", kit.version_of(now))) }
+                            }
+                        }
                         sql.Db.commit(tx)?
                         done = true
                         committed = true
@@ -220,12 +312,13 @@ priv fn in_transaction(mut w: kit.Walk, read_only: bool) needs { sql.Db, sql.pg.
 }
 
 /// Runs the handler under a savepoint of the transaction `tx`, which the caller ends.
-priv fn in_savepoint(mut w: kit.Walk, tx: u64, read_only: bool) needs { sql.Db, sql.pg.Pg, payment.Desk, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+priv fn in_savepoint(mut w: kit.Walk, tx: u64, read_only: bool, pending: Option<label.Pending>) needs { sql.Db, sql.pg.Pg, payment.Desk, kit.Ctx, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
     provide { sql.InTx(tx) } {
         try {
             let _ = sql"savepoint kit_call".exec()?
-            if read_only { let _ = sql"set transaction read only".exec()? }
+            if read_only { let _ = sql"set transaction read only".exec()? } else { kit.note_actor()? }
             domains(mut w)
+            label.after(mut w, pending)
             let ok: bool = match w.response {
                 .Some(res) => res.status < 400u16,
                 .None => false,
@@ -281,13 +374,17 @@ priv fn log_idempotency(error: str) needs { std.sys.Stdio } {
 /// After the handler: records what an `own_tx` handler named outside `kit.tx`, and lets go of the
 /// key only when nothing was committed. Otherwise the key is kept, whatever the answer is. True for
 /// an `own_tx` success that recorded nothing: that answer must not read as done.
-priv fn settle(plan: Plan, status: u16) -> bool needs { sql.Db, kit.Ctx, std.sys.Stdio } {
+priv fn settle(plan: Plan, status: u16, reply: Option<http.Response>, secret: str) -> bool needs { sql.Db, kit.Ctx, std.sys.Stdio } {
     let .Some(claim) = kit.Ctx.held().claim else { return false }
     if kit.Ctx.recorded() { return false }
     let made = kit.Ctx.resource_made()
     let succeeded = !plan.wrapped && status < 400u16
     let unrecorded = succeeded && (!kit.Ctx.asked() || made.len() == 0u64)
     try {
+        if unrecorded && kit.Ctx.held().keeps && reply is .Some(res) {
+            if !keep_reply(claim, res, secret)? { log_idempotency("another request took over the key") }
+            return false
+        }
         if succeeded && !unrecorded {
             if !kit.complete(claim, made, if status < 300u16 { status } else { 200u16 })? { log_idempotency("another request took over the key") }
         } else if unrecorded {
@@ -372,8 +469,13 @@ priv fn for_mcp(req: http.Request, spec: str, routes: Vec<kit.Route>, plans: Vec
     let headers: [str; 3] = [sent_header(req, "mcp-protocol-version") ?? "", sent_header(req, "mcp-method") ?? "", sent_header(req, "mcp-name") ?? ""]
     let client: str = if behind_proxy { kit.client_address(req.header("x-forwarded-for") ?? "") } else { "" }
     let store: str = (who.store_id ?? "").clone()
+    let asked = McpAsk {
+        key: key.clone(),
+        areas: query_value(std.bytes.to_str(req.query()) ?? "", "areas"),
+        origin: agent.reached_at(sent_header(req, "host") ?? "", behind_proxy, sent_header(req, "x-forwarded-proto") ?? ""),
+    }
     let res: http.Response = provide { Operations.Live(routes.clone(), plans_of(routes), Acting.Key { key: key.clone() }, client, secret.clone(), std.sync.Shared.share(counts), std.sync.Shared.share(sending)) } {
-        mcp_reply(message, headers, spec, who)
+        mcp_reply(message, headers, spec, who, asked)
     }
     Done { res, store }
 }
@@ -387,7 +489,8 @@ priv fn serve_as(plan: Plan, mut req: http.Request, move who: kit.Caller, api_ke
     let store: str = (who.store_id ?? "").clone()
     if store.len() == 0u64 { return serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
     let own: payment.Settings = payment.store_settings(payment.Desk.base(), store)?
-    provide { payment.StoreDesk(own) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
+    let sends = mail.transport_for(mail.Mailer.installation(), store)?
+    provide { payment.StoreDesk(own), mail.StoreMailer(sends) } { serve_scoped(plan, mut req, who, api_key, txn, secret, behind_proxy, counts, request, sending, outer_client)? }
 }
 
 /// `serve_as` with the desk already set to the store's own provider accounts.
@@ -429,12 +532,66 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
         // Before a handler, a claim of a key or an upload check sees what the client sent.
         let sent_path: str = std.bytes.to_str(req.path()) ?? ""
         let sent_query: str = std.bytes.to_str(req.query()) ?? ""
+        let versioned_read = req.head.method is http.Method.Get && sent_query.len() == 0u64
         let sent_form: str = if plan.form { std.bytes.to_str(req.body_bytes()) ?? "" } else { "" }
         if kit.refused_nul(sent_path, sent_query, sent_form) is .Some(refused) {
             return Done { res: move refused, store }
         }
-        if kit.refused_query(sent_query, plan.query, plan.check, plan.see, reads && !kit.admin_path(plan.path)) is .Some(refused) {
+        let rehearsable = kit.takes_dry_run(method_name(req.head.method), plan.path, plan.own_tx) && !declares(plan.query, "dry_run")
+        if !declares(plan.query, "dry_run") && times_sent(sent_query, "dry_run") > 1u64 {
+            return Done { res: kit.problem_response(kit.problem("invalid_input", "Send dry_run once.")), store }
+        }
+        let rehearse = rehearsable && query_value(sent_query, "dry_run") == .Some("true")
+        if !declares(plan.query, "dry_run") && query_value(sent_query, "dry_run") is .Some(value) {
+            if !rehearsable || (value != "true" && value != "false") {
+                let why: str = if rehearsable { "Send dry_run=true or dry_run=false." } else { "This operation takes no dry_run. It does nothing until you send it without." }
+                return Done { res: kit.problem_response(kit.problem("invalid_input", why)), store }
+            }
+            sent_query = without(sent_query, "dry_run")
+        }
+        let if_match: str = if changes(req.head.method) && kit.admin_path(plan.path) { sent_header(req, "if-match") ?? "" } else { "" }
+        if if_match.len() > 0u64 && (!(plan.reading is .Some(_)) || plan.own_tx) {
+            return Done { res: kit.problem_response(kit.problem("invalid_input", "This record has no single read and so no version: leave If-Match out.")), store }
+        }
+        // Tags, own fields and outside IDs: a read takes `?external=`, a write carries them beside
+        // its own fields (`label/after.blood`).
+        let labelled: Option<label.Labelled> = label.labelled_operation(plan.operation)
+        let takes_external: bool = match labelled {
+            .Some(l) => l.read,
+            .None => false,
+        }
+        let allowed: Vec<kit.QueryName> = []
+        for q in plan.query { allowed.push(kit.QueryName { name: q.name.clone(), schema: q.schema.clone(), required: q.required }) }
+        if takes_external { allowed.push(kit.QueryName { name: "external", schema: "{\"type\":\"string\"}", required: false }) }
+        if kit.refused_query(sent_query, allowed, plan.check, plan.see, reads && !kit.admin_path(plan.path)) is .Some(refused) {
             return Done { res: move refused, store }
+        }
+        let members: str = ""
+        let own_body: str = ""
+        if labelled is .Some(l) && l.write && who.kind == kit.Kind.Secret {
+            if label.split_members(std.bytes.to_str(req.body_bytes()) ?? "", l.record == "product")? is .Some((rest, taken)) {
+                own_body = rest.clone()
+                members = taken.clone()
+            }
+        }
+        if labelled is .Some(l) && l.read {
+            let asked: str = external_asked(sent_query)
+            if asked.len() > 0u64 {
+                let found: Option<str> = match label.external_of(asked) {
+                    .Some((system, id)) if who.kind == kit.Kind.Secret || l.record == "product" || l.record == "collection" =>
+                        label.by_external(store, l.record, system, id)?,
+                    _ => .None,
+                }
+                let .Some(record) = found else {
+                    return Done { res: kit.problem_response(kit.problem("not_found", "Nothing has this outside ID: send ?external=system:id.")), store }
+                }
+                let record: str = label.path_key(store, l.record, record)?
+                if req.param_count > 0u8 {
+                    let off: u32 = req.rx.len().to_u32()
+                    req.rx.push_bytes(std.bytes.of_str(record).view_of())
+                    req.params[(req.param_count - 1u8).to_u64()] = std.bytes.Span { off: off, len: record.len().to_u32() }
+                }
+            }
         }
         if plan.check is .Some(check) {
             let shopper: Option<str> = if who.kind == kit.Kind.Secret {
@@ -442,7 +599,8 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             } else {
                 .Some(kit.choose_locale(who.asked_locale.clone(), who.accept_language, ["en", "fr", "de"], who.store_locale))
             }
-            if kit.check_body(req.body_bytes(), check, shopper) is .Some(refused) {
+            let checked: [u8] = if members.len() > 0u64 { own_body } else { req.body_bytes() }
+            if kit.check_body(checked, check, shopper) is .Some(refused) {
                 return Done { res: move refused, store }
             }
         }
@@ -465,13 +623,19 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             held.audit = .Some(kit.Audit { operation: plan.operation.clone(), subject_type, subject_id, changed })
         }
         let sent: Option<str> = sent_header(req, "idempotency-key")
+        // A repeat of a finished request writes no labels: they may have changed since.
+        let replayed: bool = false
         let method: str = match req.head.method {
             http.Method.Post => "post",
+            http.Method.Put => "put",
             http.Method.Patch => "patch",
             http.Method.Delete => "delete",
             _ => "",
         }
-        if sent is .Some(key) && store.len() > 0u64 && plan.keyed && takes_idempotency_key(method, plan.path) {
+        let replayed = false
+        held.keeps = method != "post"
+        // A rehearsal does nothing, so it takes no key.
+        if !rehearse && sent is .Some(key) && store.len() > 0u64 && plan.keyed && takes_idempotency_key(method, plan.path) {
             if kit.key_fault(key) is .Some(why) {
                 let p = kit.problem("invalid_input", "The Idempotency-Key cannot be used.")
                 p.fields.push(kit.field_error("Idempotency-Key", "invalid", why))
@@ -504,14 +668,42 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
             )
             match kit.claim(store, plan.operation, holder, held.key, "$path?$query", req.body_bytes().to_vec())? {
                 kit.Claimed.Fresh(claim) => held.claim = .Some(claim.clone()),
-                kit.Claimed.Done(resource) => held.done = resource.clone(),
+                kit.Claimed.Done(resource) => {
+                    if kit.kept_reply(store, plan.operation, holder, held.key)? is .Some((status, sealed)) {
+                        return Done { res: kept_answer(status, sealed, secret)?, store }
+                    }
+                    held.done = resource.clone()
+                    replayed = true
+                },
                 kit.Claimed.Mismatch => {
                     return Done { res: kit.key_mismatch().answer, store }
                 },
                 kit.Claimed.InFlight => return Done { res: kit.in_flight(), store },
             }
         }
+        let pending: Option<label.Pending> = match labelled {
+            .Some(l) => .Some(label.Pending {
+                kind: l.record.clone(), store: store.clone(), members: if replayed { "" } else { members.clone() },
+                shown_only: who.kind != kit.Kind.Secret || !kit.admin_path(plan.path) && (l.record == "product" || l.record == "collection"),
+            }),
+            .None => .None,
+        }
+        // The handler reads the body without them; the key's hash above covers all of it.
+        if members.len() > 0u64 {
+            let off: u32 = req.rx.len().to_u32()
+            req.rx.push_bytes(std.bytes.of_str(own_body).view_of())
+            req.body_span = std.bytes.Span { off: off, len: own_body.len().to_u32() }
+        }
         let form: bool = (req.header("accept") ?? "").contains("text/html")
+        // The version is made from the read as it is answered, labels included.
+        let labels: Option<label.Pending> = match plan.reading {
+            .Some(reading) => match label.labelled_operation(reading.operation) {
+                .Some(l) if l.read => .Some(label.Pending { kind: l.record.clone(), store: store.clone(), members: "", shown_only: who.kind != kit.Kind.Secret }),
+                _ => .None,
+            },
+            .None => .None,
+        }
+        let guard = Guard { if_match, rehearse, labels, reading: plan.reading.clone(), path: std.bytes.to_str(req.path()) ?? "", method: method_name(req.head.method), operation: plan.operation.clone(), secret: secret.clone() }
         // The worker lane wants `req` back; the router gets the real one.
         let wire = req.wire()
         let owned = std.mem.replace(mut req, http.Request.from_wire(wire, std.bytes.Bytes.new()))
@@ -520,13 +712,19 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
         provide { kit.Request(who, held, secret.clone(), client, now_ms, std.sync.Shared.share(counts), request, std.sync.Shared.share(sending)) } {
             match txn {
                 .Own => if plan.wrapped {
-                    in_transaction(mut w, plan.read_only)
+                    in_transaction(mut w, plan.read_only, guard, pending)
                 } else {
                     domains(mut w)
+                    label.after(mut w, pending)
                     if repeat_missed() { w.response = .Some(kit.unasked()) }
                 },
                 .Inside { tx } => {
-                    in_savepoint(mut w, tx, plan.read_only)
+                    // Inside a caller's transaction there is nothing to take back or to compare for.
+                    if guard.rehearse || guard.if_match.len() > 0u64 {
+                        w.response = .Some(kit.problem_response(kit.problem("conflict", "dry_run and If-Match are not taken inside a transaction.")))
+                    } else {
+                        in_savepoint(mut w, tx, plan.read_only, pending)
+                    }
                     retry = kit.Ctx.was_busy()
                 },
             }
@@ -535,7 +733,16 @@ priv fn serve_scoped(plan: Plan, mut req: http.Request, move who: kit.Caller, ap
                 .None => 500u16,
             }
             teach(plan, mut w)
-            if settle(plan, status) { w.response = .Some(kit.unrecorded()) }
+            let kept: Option<http.Response> = match w.response {
+                .Some(res) => .Some(copy_of(res)),
+                .None => .None,
+            }
+            if settle(plan, status, kept, secret) { w.response = .Some(kit.unrecorded()) }
+            if replayed && w.response.take() is .Some(res) { w.response = .Some(res.with_header("Idempotency-Replayed", "true")) }
+            if plan.versioned && versioned_read && status == 200u16 && w.response.take() is .Some(res) {
+                let tag = kit.version_of(text_of_body(res))
+                w.response = .Some(res.with_header("ETag", tag))
+            }
             if !kit.admin_path(plan.path) { localise(mut w, plan.operation == "store.cart_drawer") }
             if plan.operation == "products.configurator" { drawn_form(mut w, form) }
         }
@@ -577,7 +784,7 @@ priv fn teach(plan: Plan, mut w: kit.Walk) {
     w.req = .Some(move req)
 }
 
-priv fn is_download(operation: str) -> bool { operation == "files.get" || operation == "me.file" }
+priv fn is_download(operation: str) -> bool { operation == "files.get" || operation == "prescriptions.file" || operation == "me.prescription_file" || operation == "me.file" }
 
 /// The head of a reply that is sent in pieces.
 priv fn head_of(status: u16, content_type: str, lines: str) -> http.ResponseHead {
@@ -630,8 +837,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             log_request(id, method, operation, res.status, started, "")
             return answer(move res, id, cors)
         }
-        if at == plans.len() + MCP_ROUTE && req.body_bytes().len > kit.MAX_BODY {
-            let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
+        if at == plans.len() + MCP_ROUTE && req.body_bytes().len > MCP_BODY {
+            let res = kit.problem_response(kit.problem("payload_too_large", MCP_TOO_LARGE))
             log_request(id, method, operation, res.status, started, "")
             return answer(move res, id, cors)
         }
@@ -668,6 +875,8 @@ priv layer Work(move slots: Slots, move routes: Vec<kit.Route>, move plans: Vec<
             http.Body.Bytes(data) => data.len() > BIG,
             _ => false,
         }
+        // So does a file sent out through MCP.
+        if operation == "mcp" { if res.body is http.Body.Text(sent) && sent.len() > BIG { recycle_slot(slots, slot) } }
         if operation == "feed" { if res.body is http.Body.Text(sent) && sent.len() > BIG { recycle_slot(slots, slot) } }
         if big_body || read || heavy { recycle_slot(slots, slot) }
         let res = if operation == "orders.private_answers" || operation == "orders.line_answers" || operation == "carts.line_answers" || operation == "mcp" { res.with_header("Cache-Control", "no-store") } else { move res }
@@ -752,7 +961,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         b.add_with_plan(http.Method.Get, "/readyz", i, http.BodyPlan.Worker { max_bytes: .Some(0u64) })?
         b.add_with_plan(http.Method.Get, "/healthz", i + 1u32, http.BodyPlan.Discard)?
         b.add_with_plan(http.Method.Get, "/openapi.json", i + 2u32, http.BodyPlan.Discard)?
-        b.add_with_plan(http.Method.Post, "/mcp", routes.len().to_u32() + MCP_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(transport_cap(kit.MAX_BODY)) })?
+        b.add_with_plan(http.Method.Post, "/mcp", routes.len().to_u32() + MCP_ROUTE.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(transport_cap(MCP_BODY)) })?
         let first: u32 = routes.len().to_u32() + CHECKOUT_ROUTE.to_u32()
         let form = http.BodyPlan.Worker { max_bytes: .Some(transport_cap(CHECKOUT_BODY)) }
         let n: u32 = 0u32
@@ -815,7 +1024,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
                 return http.ExchangeHeadVerdict.Reply(finished(move res, request_id(meta), !kit.admin_path(path)))
             }
             let now: u64 = std.sys.Clock.now() / 1000000u64
-            let staff = routes[at].operation == "files.get"
+            let staff = routes[at].operation == "files.get" || routes[at].operation == "prescriptions.file"
             let new = kit.Sending { request: meta.request_id, slot: meta.conn_id.slot, staff, client: client.clone(), until_ms: now + kit.DOWNLOAD_MS }
             std.sync.Shared.with_mutex(sending, |mut list: Vec<kit.Sending>| { kit.expect_download(mut list, move new, now) })
         }
@@ -830,19 +1039,20 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
             return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
         }
         if meta.match_status == 200u16 && at == routes.len() + MCP_ROUTE {
-            if !chunked && declared > kit.MAX_BODY {
-                let res = kit.problem_response(kit.problem("payload_too_large", "The body is over ${kit.MAX_BODY} bytes."))
+            if !chunked && declared > MCP_BODY {
+                let res = kit.problem_response(kit.problem("payload_too_large", MCP_TOO_LARGE))
                 return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
             }
             if req.header("authorization") == .None {
                 let res = kit.problem_response(kit.problem("invalid_key", "Send Authorization: Bearer with a key of this store."))
                 return http.ExchangeHeadVerdict.Reply(finished(move res, id, cors))
             }
-            // Counted with the other large bodies.
-            let bytes: u64 = if chunked { transport_cap(kit.MAX_BODY) } else { declared }
+            // One with a file in it counts as an upload: the others' share for one address is smaller
+            // than it. A smaller one counts with the other large bodies.
+            let bytes: u64 = if chunked { transport_cap(MCP_BODY) } else { declared }
             if bytes <= UNCOUNTED { return http.ExchangeHeadVerdict.Proceed }
             let now: u64 = std.sys.Clock.now() / 1000000u64
-            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: false, client, import: false }
+            let new = Hold { slot: meta.conn_id.slot, request: meta.request_id, bytes, until_ms: now + REQUEST_MS + 5000u64, upload: bytes > OTHER_PER_CLIENT, client, import: false }
             let fits: bool = std.sync.Shared.with_mutex(bodies, |mut held: Vec<Hold>| -> bool { admit(mut held, new, now) })
             if fits { return http.ExchangeHeadVerdict.Proceed }
             let res = kit.problem_response(kit.problem("unavailable", "Too many large requests at once: wait, then try again.")).with_header("Retry-After", "2")
@@ -910,7 +1120,7 @@ priv layer Front(routes: Vec<kit.Route>, spec: str, behind_proxy: bool, apple_pa
         if head.status == 503u16 && !admin && !head.headers.contains("Access-Control-Allow-Origin") {
             try {
                 head.headers.set("Access-Control-Allow-Origin", "*")?
-                head.headers.set("Access-Control-Expose-Headers", "Retry-After")?
+                head.headers.set("Access-Control-Expose-Headers", "Retry-After, ETag, Idempotency-Replayed")?
             } catch {
                 _ => (),
             }

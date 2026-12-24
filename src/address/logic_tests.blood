@@ -1,0 +1,49 @@
+namespace address
+
+test "Every word typed must be in the address, in its own country only" {
+    let found = test_matches("flat 2 sample", "GB", 8u64)
+    assert found.len() == 1u64
+    assert found[0u64].id == "test_gb_2"
+    assert test_matches("sample crescent", "IE", 8u64).len() == 0u64
+    assert test_matches("exampleton", "GB", 3u64).len() == 3u64
+    assert test_matches("  ,  ", "GB", 8u64).len() == 0u64
+}
+
+test "There are twenty invented addresses and each can be picked" {
+    assert invented().len() == 20u64
+    for a in invented() { assert test_pick(a.id) is .Some(_) }
+    assert test_pick("test_gb_99") is .None
+}
+
+test "An ID that could leave its path segment is refused" {
+    assert id_fits("paf_23747771")
+    assert !id_fits("../keys")
+    assert !id_fits("a/b")
+    assert !id_fits("a?x=1")
+    assert !id_fits("")
+}
+
+test "An Ideal Postcodes suggestion reply is read, and rubbish gives none" {
+    let body = "{\"result\":{\"hits\":[{\"id\":\"paf_1\",\"suggestion\":\"Flat 10, Sample Court\",\"udprn\":1},{\"id\":\"a/b\",\"suggestion\":\"x\"}]},\"code\":2000}"
+    let found = ideal_suggestions(body, 8u64)
+    assert found.len() == 1u64
+    assert found[0u64].label == "Flat 10, Sample Court"
+    assert ideal_suggestions("<html>", 8u64).len() == 0u64
+}
+
+test "A resolved address is put into our fields" {
+    let body = "{\"result\":{\"line_1\":\"Flat 1\",\"line_2\":\"Sample House\",\"line_3\":\"2 Demo Road\",\"post_town\":\"Exampleton\",\"county\":\"\",\"postcode\":\"ZZ1 1AA\",\"country_iso_2\":\"GB\",\"organisation_name\":\"\"},\"code\":2000}"
+    let found = ideal_address(body)
+    assert found is .Some(_)
+    let a = found ?? AddressFound {}
+    assert (a.line2 ?? "") == "Sample House, 2 Demo Road"
+    assert (a.city ?? "") == "Exampleton"
+    assert a.r#region is .None
+    assert a.company is .None
+    assert ideal_address("{}") is .None
+}
+
+test "Whether a key can be used" {
+    assert ideal_key_usable("{\"result\":{\"available\":false},\"code\":2000}") == .Some(false)
+    assert ideal_key_usable("no") is .None
+}

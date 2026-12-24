@@ -49,16 +49,27 @@ priv fn store_of(handle: Option<str>) -> Option<StoreFound> needs { sql.Db, sql.
     .Some(found[0u64].clone())
 }
 
+/// The mail is the named store's, never that of the store whose key came with the call: with
+/// another store's receiver, its owner would read the code.
 pub fn request_code(input: StaffCodeInput) -> people.CodeSent needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } fails { http.Answered } {
     let email: str = input.email.clone()
     if !people.usable_email(email) { fail kit.invalid([kit.field_error("email", "invalid", "Give an email address.")]) }
+    let found: Option<StoreFound> = store_of(input.store)?
+    let sends: mail.Transport = match found {
+        .Some(f) => try { mail.transport_for(mail.Mailer.installation(), f.id)? } catch { e => fail kit.db_error(e) },
+        .None => mail.Mailer.installation(),
+    }
+    provide { mail.StoreMailer(sends) } { send_code(found, email)? }
+}
+
+priv fn send_code(found: Option<StoreFound>, email: str) -> people.CodeSent needs { payment.Desk, sql.Db, sql.pg.Pg, kit.Ctx, mail.Mailer, std.sys.Stdio } fails { http.Answered } {
     let request_id = try { kit.new_token("sir")? } catch { e => fail kit.db_error(e) }
     people.reserve_send()?
     defer mail.Mailer.release()
     let most: i64 = mail.Mailer.codes_an_hour()
     people.limit_code_mail(most)?
-    let letter: Option<mail.Letter> = match store_of(input.store)? {
-        .Some(found) => .Some(kit.tx { tx => try make_code(tx, found, email, request_id, most) }?),
+    let letter: Option<mail.Letter> = match found {
+        .Some(f) => .Some(kit.tx { tx => try make_code(tx, f, email, request_id, most) }?),
         .None => .None,
     }
     people.sent_reply(request_id, letter)

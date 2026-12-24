@@ -29,6 +29,18 @@ pub struct LineRow {
     pub lapsed: bool,
     /// What a gift card line carries, as JSON; empty for none.
     pub gift: str = "",
+    /// The gift discount that added this line; no shopper wrote it.
+    pub gift_of: Option<str> = .None,
+    /// Set on a part line of a bundle.
+    pub bundle: Option<LineBundle> = .None,
+}
+
+/// What makes a line a part of a bundle.
+pub struct LineBundle {
+    pub key: str,
+    pub group: str,
+    /// Units of this part in one bundle.
+    pub per: i64,
 }
 
 /// What can be said about the thing a line buys.
@@ -502,6 +514,7 @@ pub fn read(move company: Option<str>, move currency: str, storefront: str, cart
         }
         by_line.insert(line.id.clone(), move good)
     }
+    price_bundles(store, ctx.currency, lines, prices, mut by_line)?
     Goods { sees: ctx.sees, by_line }
 }
 
@@ -562,6 +575,30 @@ pub fn kept_for(variant: str, move kept: Vec<files.Answer>) -> Vec<files.Answer>
     let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
     if doc is .None { return kept }
     still_asked(doc, kept)
+}
+
+/// The configurator document of a variant named by ID or SKU: false when the shop sells no such
+/// variant, and no document when it has none that reads.
+pub fn lens_doc(variant_id: Option<str>, sku: Option<str>) -> (bool, Option<engine.configure.Doc>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    let store = kit.need_store()?
+    let variant: str = match variant_id {
+        .Some(v) => v.clone(),
+        .None => {
+            let code: str = (sku ?? "").clone()
+            let skus: Vec<str> = [code.clone()]
+            let found = ids_of_skus(store, skus)?
+            match found.get_view_str(code) {
+                .Some(v) => v.to_owned(),
+                .None => "",
+            }
+        },
+    }
+    let ids: Vec<str> = [variant.clone()]
+    let setups = configurator.product_setups(store, ids)?
+    let .Some(found) = setups.get_view_str(variant) else { return (false, .None) }
+    let setup: configurator.Setup = found.to_owned()
+    let doc: Option<engine.configure.Doc> = try { .Some(engine.configure.parse(setup.doc)?) } catch { _ => .None }
+    (true, doc)
 }
 
 /// What a write asks a line to become.
@@ -839,4 +876,103 @@ pub fn limit_of(limits: Limits, product: str, variant: str) -> Option<price.Quan
 /// The allowed numbers either side of one that is not allowed.
 pub fn limit_near(quantity: i64, min: Option<i64>, max: Option<i64>, step: i64) -> Option<(Option<i64>, Option<i64>)> {
     price.quantity_near(quantity, min, max, step)
+}
+
+/// A bundle that can be added.
+pub struct BundleOffer {
+    pub title: str,
+    pub parts: Vec<catalog.BundlePart>,
+}
+
+pub fn bundle_for_sale(store: str, key: str) -> Option<BundleOffer> needs { sql.Db } fails { sql.Error } {
+    let .Some(found) = catalog.bundle_named(store, key)? else { return .None }
+    if found.status != "active" { return .None }
+    .Some(BundleOffer { title: found.title.clone(), parts: found.parts.clone() })
+}
+
+/// Gives each part line of a bundle its share of the bundle's price, in place of its own price:
+/// the share per unit, and the pennies that do not divide as the line's once-only charge. What a
+/// configurator adds over the part's list price stays on top. A group that no longer matches its
+/// bundle, or has a part that cannot be bought, cannot be bought at all.
+priv fn price_bundles(store: str, currency: str, lines: Vec<LineRow>, list: Map<str, kit.Price>, mut by_line: Map<str, Good>) needs { sql.Db } fails { sql.Error } {
+    let done: Set<str> = Set.new()
+    for first in lines {
+        let .Some(bundle) = first.bundle else { continue }
+        if done.contains(bundle.group) { continue }
+        done.insert(bundle.group.clone())
+        let members: Vec<LineRow> = []
+        for line in lines {
+            if line.bundle is .Some(other) && other.group == bundle.group { members.push(line.clone()) }
+        }
+        let found = catalog.bundle_named(store, bundle.key)?
+        let count: i64 = first.quantity / bundle.per
+        let whole = true
+        let weights: Vec<i64> = []
+        let sum: i64 = 0
+        let taken: Set<u64> = Set.new()
+        for line in members {
+            let .Some(held) = by_line.get_view_str(line.id) else {
+                whole = false
+                continue
+            }
+            let good: Good = held.to_owned()
+            let per: i64 = match line.bundle { .Some(b) => b.per, .None => 1 }
+            if !good.sellable || good.unpriced || line.quantity != per * count { whole = false }
+            // Each line stands for a part of the bundle as it is now.
+            if found is .Some(def) {
+                let matched = false
+                for p in 0u64..def.parts.len() {
+                    let part = def.parts[p].clone()
+                    if !matched && !taken.contains(p) && part.quantity == per && part.skus.contains((good.sku ?? "").clone()) {
+                        taken.insert(p)
+                        matched = true
+                    }
+                }
+                if !matched { whole = false }
+            }
+            let each: i64 = match list.get_view_str(line.id) {
+                .Some(price) => amount_of(price.to_owned().unit) ?? 0,
+                .None => 0,
+            }
+            weights.push(each * line.quantity)
+            sum += each * line.quantity
+        }
+        let total: i64 = 0
+        match found {
+            .Some(def) => {
+                if def.status != "active" || def.parts.len() != members.len() { whole = false }
+                if def.percent_off_bp is .Some(bp) {
+                    total = bundle_after_percent(sum, bp)
+                } else {
+                    let own: Option<i64> = .None
+                    for price in def.prices { if price.currency == currency { own = .Some(price.amount) } }
+                    match own {
+                        .Some(amount) => total = amount * count,
+                        .None => whole = false,
+                    }
+                }
+            },
+            .None => whole = false,
+        }
+        let shares = if whole { bundle_shares(total, weights) } else { [] }
+        for i in 0u64..members.len() {
+            let line = members[i].clone()
+            let .Some(held) = by_line.get_view_str(line.id) else { continue }
+            let good: Good = held.to_owned()
+            if !whole {
+                good.sellable = false
+            } else if good.unit is .Some(configured) {
+                let each: i64 = match list.get_view_str(line.id) {
+                    .Some(price) => amount_of(price.to_owned().unit) ?? 0,
+                    .None => 0,
+                }
+                let unit: i64 = shares[i] / line.quantity + configured - each
+                good.unit = .Some(if unit > 0 { unit } else { 0 })
+                good.line_charge = .Some((good.line_charge ?? 0) + shares[i] % line.quantity)
+                good.compare_at = .None
+                good.ladder = []
+            }
+            by_line.insert(line.id.clone(), move good)
+        }
+    }
 }

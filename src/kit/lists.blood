@@ -13,6 +13,8 @@ pub fn list_of(name: str) -> Option<ListDesc> {
         "reviews" => .Some(reviews_list_desc()),
         "audit" => .Some(audit_list_desc()),
         "stock" => .Some(stock_list_desc()),
+        "stock_movements" => .Some(stock_movements_list_desc()),
+        "transfers" => .Some(transfers_list_desc()),
         "baskets" => .Some(baskets_list_desc()),
         "payments" => .Some(payments_list_desc()),
         "refunds" => .Some(refunds_list_desc()),
@@ -30,7 +32,10 @@ pub fn list_of(name: str) -> Option<ListDesc> {
         "messages" => .Some(messages_list_desc()),
         "stores" => .Some(stores_list_desc()),
         "company_locations" => .Some(company_locations_list_desc()),
+        "order_lists" => .Some(order_lists_list_desc()),
         "quantity_rules" => .Some(quantity_rules_list_desc()),
+        "suppliers" => .Some(suppliers_list_desc()),
+        "purchase_orders" => .Some(purchase_orders_list_desc()),
         _ => .None,
     }
 }
@@ -58,6 +63,7 @@ priv fn orders_list_desc() -> ListDesc {
         typed_field("overdue", Value.Flag, Test.Holds("o.payment_status = 'on_account' and o.terms_due_at < now() and o.status <> 'cancelled'"), "Orders on account past their due date."),
         typed_field("dispatch_by_to", Value.Day, Test.DayUntil("o.dispatch_by"), "Only orders to leave on or before this day."),
     ]
+    label_fields(mut fields, "order", "o")
     date_fields(mut fields, "o.created_at", "o.updated_at")
     ListDesc {
         fields,
@@ -81,6 +87,7 @@ priv fn customers_list_desc() -> ListDesc {
         words_field("company", Test.Own, "Members of the company of this ID."),
         typed_field("marketing_consent", Value.Flag, Test.Holds("c.marketing_consent"), "Whether they agreed to marketing."),
     ]
+    label_fields(mut fields, "customer", "c")
     date_fields(mut fields, "c.created_at", "c.updated_at")
     ListDesc {
         fields,
@@ -103,6 +110,7 @@ priv fn products_list_desc() -> ListDesc {
         words_field("attribute", Test.Own, "`code:value`: products whose attribute has this value."),
         words_field("sku", Test.Own, "The product of the variant with this SKU."),
     ]
+    label_fields(mut fields, "product", "p")
     date_fields(mut fields, "p.created_at", "p.updated_at")
     ListDesc {
         fields,
@@ -193,6 +201,32 @@ priv fn stock_list_desc() -> ListDesc {
         typed_field("updated_since", Value.Time, Test.Since("s.updated_at"), "Changed at or after this moment."),
     ]
     ListDesc { fields, sorts: [], id: "v.sku" }
+}
+
+/// `stock_movement m`, joined to `location l` and `variant v`.
+priv fn stock_movements_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        words_field("sku", Test.Own, "Only this SKU."),
+        words_field("location", Test.Equals("l.code"), "Only this location's code."),
+        choice_field("kind", "m.kind", "receive,adjust,reserve,release,ship,return,unship,transfer_out,transfer_in,write_off", "Only these."),
+        choice_field("reason_code", "m.reason_code", "count,damaged,lost,found,other", "Only corrections for these."),
+        words_field("order_id", Test.Equals("m.order_id"), "Only this order's ID."),
+        words_field("document_id", Test.Equals("m.document_id"), "Only this document's ID, such as a transfer's."),
+        words_field("actor", Test.Equals("m.actor_id"), "Who did it: a member of staff's or a key's ID."),
+    ]
+    dated(move fields, "m.created_at", "m.id")
+}
+
+/// `transfer t`, joined to `location f` (from) and `location d` (to).
+priv fn transfers_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [
+        choice_field("status", "t.status", "draft,on_the_way,part_arrived,arrived,cancelled", "Only these."),
+        words_field("from", Test.Equals("f.code"), "The code of the location the goods leave."),
+        words_field("to", Test.Equals("d.code"), "The code of the location the goods go to."),
+        words_field("q", Test.Own, "Transfers whose reference has this in it."),
+    ]
+    date_fields(mut fields, "t.created_at", "t.updated_at")
+    ListDesc { fields, sorts: [newest("t.created_at"), oldest("t.created_at")], id: "t.id" }
 }
 
 /// `cart c`.
@@ -478,6 +512,13 @@ priv fn company_locations_list_desc() -> ListDesc {
         words_field("q", Test.Own, "Branches whose name holds this."),
         choice_field("status", "l.status", "active,archived", "Only these."),
     ]
+    date_fields(mut fields, "l.created_at", "l.updated_at")
+    ListDesc { fields, sorts: [newest("l.created_at"), oldest("l.created_at")], id: "l.id" }
+}
+
+/// `order_list l`.
+priv fn order_lists_list_desc() -> ListDesc {
+    let fields: Vec<Field> = [words_field("q", Test.Own, "Lists whose name holds this.")]
     date_fields(mut fields, "l.created_at", "l.updated_at")
     ListDesc { fields, sorts: [newest("l.created_at"), oldest("l.created_at")], id: "l.id" }
 }

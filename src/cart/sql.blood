@@ -112,6 +112,9 @@ priv struct StoredLine {
     max_quantity: Option<i64>,
     lapsed: bool,
     gift: str,
+    bundle_key: Option<str>,
+    bundle_group: Option<str>,
+    bundle_per: Option<i64>,
 }
 
 pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.Db } fails { sql.Error } {
@@ -120,15 +123,21 @@ pub fn lines_of(store: str, cart_id: str, now: str) -> Vec<LineRow> needs { sql.
             fixed_line_charge as fixed_charge, custom::text as custom, custom_unit_amount as custom_unit, custom_compare_at,
             max_quantity::bigint as max_quantity, coalesce(valid_until <= ${now}::timestamptz, false) as lapsed,
             coalesce(gift::text, case when exists (select 1 from variant v join product p on p.store_id = v.store_id and p.id = v.product_id
-                where v.store_id = cart_line.store_id and v.id = cart_line.variant_id and p.kind = 'gift_card') then '{}' else '' end) as gift
-        from cart_line where store_id = $store and cart_id = $cart_id order by position, id".query_as<StoredLine>()?
+                where v.store_id = cart_line.store_id and v.id = cart_line.variant_id and p.kind = 'gift_card') then '{}' else '' end) as gift,
+            bundle_key, bundle_group, bundle_per::bigint as bundle_per
+        from cart_line where store_id = $store and cart_id = $cart_id and (gift_of is null or exists (select 1 from cart c where c.store_id = cart_line.store_id and c.id = cart_line.cart_id and c.status <> 'open'))
+        order by position, id".query_as<StoredLine>()?
     let out: Vec<LineRow> = []
     for r in rows {
+        let bundle: Option<LineBundle> = match (r.bundle_key, r.bundle_group, r.bundle_per) {
+            (.Some(key), .Some(group), .Some(per)) => .Some(LineBundle { key: key.clone(), group: group.clone(), per }),
+            _ => .None,
+        }
         out.push(LineRow {
             id: r.id.clone(), source: r.source.clone(), variant_id: r.variant_id.clone(), quantity: r.quantity,
             answers: r.answers.clone(), check: r.check_steps.clone(), reference: r.reference.clone(), seen_unit: r.seen_unit, seen_charge: r.seen_charge,
             fixed_unit: r.fixed_unit, fixed_charge: r.fixed_charge, custom: r.custom.clone(), custom_unit: r.custom_unit,
-            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed, gift: r.gift.clone(),
+            custom_compare_at: r.custom_compare_at, max_quantity: r.max_quantity, lapsed: r.lapsed, gift: r.gift.clone(), bundle,
         })
     }
     out
@@ -275,7 +284,7 @@ pub struct TwinRow {
 
 pub fn twins(store: str, cart_id: str, variant: str, answers: str, reference: Option<str>) -> Vec<TwinRow> needs { sql.Db } fails { sql.Error } {
     sql"select id, quantity::bigint as quantity from cart_line where store_id = $store and cart_id = $cart_id
-            and source = 'product' and variant_id = $variant and fixed_unit_amount is null and gift is null
+            and source = 'product' and variant_id = $variant and fixed_unit_amount is null and gift is null and gift_of is null and bundle_group is null
             and answers is not distinct from nullif($answers, '')::jsonb and reference is not distinct from $reference
         order by position, id".query_as<TwinRow>()?
 }

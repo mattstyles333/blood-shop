@@ -1,0 +1,187 @@
+/// What the server does around a write without the handler knowing: `If-Match`, `?dry_run=true`
+/// and the kept reply of an `Idempotency-Key`. `src/kit/version.blood` holds the rules.
+namespace app
+
+/// The single read of the record a write is about: the `GET` of the same path.
+pub struct Reading {
+    pub at: u64,
+    pub service: u32,
+    pub base: u32,
+    pub pattern: str,
+    pub operation: str,
+}
+
+/// A `GET` of one record. A list pages, so its first page is no version of the rows behind it.
+pub fn single_read(route: kit.Route) -> bool {
+    route.ep.method is http.Method.Get && !route.ep.params.any({ p => p.wire_name == "cursor" || p.wire_name == "limit" })
+}
+
+/// What this write asks of the server.
+pub struct Guard {
+    /// `If-Match` as sent; empty for none.
+    pub if_match: str = "",
+    /// `?dry_run=true`: run it, say what it would do, take it back.
+    pub rehearse: bool = false,
+    pub reading: Option<Reading> = .None,
+    /// The labels that read's reply carries.
+    pub labels: Option<label.Pending> = .None,
+    /// The path as sent, without its query.
+    pub path: str = "",
+    pub method: str = "",
+    pub operation: str = "",
+    /// For the kept reply.
+    pub secret: str = "",
+}
+
+/// A `GET` of `path`, as a request of the route `reading`.
+priv fn read_request(reading: Reading, path: str) -> Option<http.Request> {
+    let head: str = "GET "
+    let spans = [NO_SPAN; 16]
+    let count: u8 = 0u8
+    let sent: Vec<str> = []
+    for part in path.split("/") { sent.push(part.clone()) }
+    let n: u64 = 0u64
+    for part in reading.pattern.split("/") {
+        if n >= sent.len() { return .None }
+        let value: str = sent[n].clone()
+        if n > 0u64 {
+            head.push("/")
+            if part.starts_with("{") {
+                if count >= 16u8 { return .None }
+                spans[count.to_u64()] = std.bytes.Span { off: head.len().to_u32(), len: value.len().to_u32() }
+                count += 1u8
+            }
+            head.push(value)
+        }
+        n += 1u64
+    }
+    head.push(" HTTP/1.1\r\nHost: inside\r\n\r\n")
+    let bytes: [u8] = head
+    let end: u64 = bytes.len
+    let all: Vec<u8> = bytes.to_vec()
+    let parsed: Option<http.RequestHead> = try {
+        .Some(http.parse_head(all.view_of()[0u64..end], end, http.ConnLimits { max_head: 65536u64, max_headers: 32u64 })?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(found) = parsed else { return .None }
+    let req = http.Request.from_wire(http.WireRequest { head: found, body: std.bytes.Span { off: end.to_u32(), len: 0u32 } }, std.bytes.Bytes.from_vec(move all))
+    req.params = spans
+    req.param_count = count
+    req.route_id = reading.at.to_u32()
+    req.match_status = 200u16
+    .Some(move req)
+}
+
+priv fn text_of_body(res: http.Response) -> str {
+    match res.body {
+        http.Body.Text(text) => text.clone(),
+        _ => "",
+    }
+}
+
+/// The record as it stands now, in the caller's transaction; `.None` when it cannot be read.
+priv fn record_now(guard: Guard) -> Option<str> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+    let .Some(res) = read_now(guard) else { return .None }
+    if res.status != 200u16 { return .None }
+    .Some(text_of_body(res))
+}
+
+/// The single read's own answer, refusals and all.
+priv fn read_now(guard: Guard) -> Option<http.Response> needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } {
+    let .Some(reading) = guard.reading else { return .None }
+    let .Some(req) = read_request(reading, guard.path) else { return .None }
+    let w = kit.Walk { req: .Some(move req), service: reading.service, base: reading.base }
+    domains(mut w)
+    label.after(mut w, guard.labels)
+    w.response.take()
+}
+
+priv fn comma_list(names: Vec<str>) -> str {
+    let out: str = ""
+    for name in names {
+        if out.len() > 0u64 { out.push(", ") }
+        out.push(name)
+    }
+    out
+}
+
+/// Before the handler: holds the record for writers that send `If-Match`, and answers 412 when
+/// theirs is stale. Also the record as it was, for a rehearsal.
+priv fn before_write(guard: Guard) -> (Option<str>, Option<http.Response>) needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+    if guard.if_match.len() == 0u64 && !guard.rehearse { return (.None, .None) }
+    if guard.if_match.len() > 0u64 {
+        let key: str = "${kit.Ctx.caller().store_id ?? ""} ${guard.path}"
+        let _ = sql"select pg_advisory_xact_lock(hashtextextended(${key}, 8200)) is null".scalar<bool>()?
+    }
+    let was: Option<str> = .None
+    if read_now(guard) is .Some(res) {
+        if res.status == 200u16 {
+            was = .Some(text_of_body(res))
+        } else if guard.if_match.len() > 0u64 {
+            // Never write on a version that could not be compared.
+            if res.status != 404u16 { return (.None, .Some(res)) }
+            let gone = kit.problem("precondition_failed", "The record in If-Match is not there any more.")
+            return (.None, .Some(kit.problem_response(gone)))
+        }
+    } else if guard.if_match.len() > 0u64 {
+        let p = kit.problem("precondition_failed", "The record could not be read to compare it with If-Match.")
+        return (.None, .Some(kit.problem_response(p)))
+    }
+    if guard.if_match.len() > 0u64 && was is .Some(body) {
+        let now = kit.version_of(body)
+        if !kit.version_matches(guard.if_match, now) {
+            let changed = kit.changed_since(guard.if_match, body)
+            let what: str = if changed.len() == 0u64 { "" } else { " Changed: ${comma_list(changed)}." }
+            let p = kit.problem("precondition_failed", "The record has changed since the version in If-Match.$what")
+            for name in changed {
+                if name != "…" { p.fields.push(kit.field_error(name, "changed", "Changed since you read it.")) }
+            }
+            return (.Some(body.clone()), .Some(kit.problem_response(p).with_header("ETag", now)))
+        }
+    }
+    (was, .None)
+}
+
+/// After a rehearsed handler that would have succeeded: what would happen, for the answer.
+priv fn rehearsal(guard: Guard, was: Option<str>, reply: str) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.Desk, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, mail.Mailer } fails { sql.Error } {
+    let now = record_now(guard)
+    let changed: Vec<str> = if was is .Some(a) && now is .Some(b) { kit.changed_since(kit.version_of(a), b) } else { [] }
+    let would = kit.would_do(guard.method, was is .Some(_), now is .Some(_), changed.len())
+    let store: str = (kit.Ctx.caller().store_id ?? "").clone()
+    // `created_at` defaults to the transaction's start, so these are this write's own.
+    let events = sql"select coalesce(json_agg(type order by id), '[]')::text from event where store_id = ${store} and created_at = now()".scalar<str>()?
+    let before: str = was ?? "null"
+    let after: str = now ?? "null"
+    let answer: str = if reply.len() > 0u64 { reply.clone() } else { "null" }
+    http.Response {
+        status: 200u16,
+        content_type: "application/json",
+        headers: "",
+        body: http.Body.Text("{\"dry_run\":true,\"operation\":${std.json.encode(guard.operation)},\"would\":\"$would\",\"changed\":${std.json.encode(changed)},\"events\":$events,\"reply\":$answer,\"before\":$before,\"after\":$after}"),
+    }
+}
+
+/// Keeps the reply of a write whose handler cannot answer a repeat itself, sealed, beside its key.
+priv fn keep_reply(claim: kit.Claim, res: http.Response, secret: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let sealed = kit.seal(secret, "${res.content_type}\n${text_of_body(res)}")?
+    kit.complete_with(claim, res.status, sealed)?
+}
+
+/// The kept reply as the answer to a repeat.
+priv fn kept_answer(status: u16, sealed: str, secret: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let text = kit.unseal(secret, sealed)?
+    let kind: str = ""
+    let body: str = ""
+    let first = true
+    for line in text.split("\n") {
+        if first {
+            kind = line.clone()
+            first = false
+        } else {
+            if body.len() > 0u64 { body.push("\n") }
+            body.push(line)
+        }
+    }
+    http.Response { status, content_type: kind, headers: "", body: http.Body.Text(body) }.with_header("Idempotency-Replayed", "true")
+}

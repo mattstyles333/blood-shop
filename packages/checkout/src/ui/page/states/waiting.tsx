@@ -1,0 +1,89 @@
+/** While money may be moving: nothing to press that could pay again. */
+import { useEffect, useState } from "react";
+import { useWords } from "../../words.ts";
+import { Screen } from "./screen.tsx";
+
+export function Confirming() {
+  const say = useWords();
+  return (
+    <Screen title={say("ck.confirming")}>
+      <p role="alert">{say("say.confirming")}</p>
+      <div className="bsc-bone" aria-hidden="true" />
+      <p className="bsc-hint">{say("ck.confirming.why")}</p>
+    </Screen>
+  );
+}
+
+/** A minute passed and nothing says whether it was paid. */
+export function Unheard({ number, onCheck, continueUrl }: { number: string | null; onCheck(): void; continueUrl: string }) {
+  const say = useWords();
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (!asked) return;
+    const timer = setTimeout(() => setAsked(0), 4000);
+    return () => clearTimeout(timer);
+  }, [asked]);
+  return (
+    <Screen title={say("ck.unheard")}>
+      <p>{say("ck.unheard.msg")}</p>
+      {number && <p>{say("order.h", { n: number })}</p>}
+      <button
+        type="button"
+        className="bsc-button"
+        aria-busy={!!asked}
+        onClick={() => {
+          setAsked(Date.now());
+          onCheck();
+        }}
+      >
+        {say(asked ? "ck.sending" : "ck.check")}
+      </button>
+      <p className="bsc-hint" role="status">
+        {asked ? say("ck.check.none") : ""}
+      </p>
+      <a className="bsc-link" href={continueUrl}>
+        {say("empty.keep")}
+      </a>
+    </Screen>
+  );
+}
+
+/** The provider still has it: read again for a minute, then said as not heard. */
+export function Held({ number, onCheck, continueUrl }: { number: string | null; onCheck(): void; continueUrl: string }) {
+  const [reads, setReads] = useState(0);
+  useEffect(() => {
+    if (reads >= 12) return;
+    const timer = setTimeout(() => {
+      onCheck();
+      setReads(reads + 1);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [reads]);
+  return reads < 12 ? <Confirming /> : <Unheard number={number} onCheck={onCheck} continueUrl={continueUrl} />;
+}
+
+/** The order was ended: never thanked for. */
+export function Cancelled({ message, continueUrl }: { message: string | null | undefined; continueUrl: string }) {
+  const say = useWords();
+  return (
+    <Screen title={say("ck.cancelled")}>
+      <p>{message ?? say("expired.away")}</p>
+      <a className="bsc-link" href={continueUrl}>
+        {say("empty.keep")}
+      </a>
+    </Screen>
+  );
+}
+
+/** The shop could not be read at all: there is no basket to show yet. */
+export function Unreached() {
+  const say = useWords();
+  return (
+    <Screen title={say(navigator.onLine ? "ck.down" : "sync.offline.h")}>
+      <p role="alert">{say("ck.down.msg")}</p>
+      <button type="button" className="bsc-button" onClick={() => location.reload()}>
+        {say("pay.again.plain")}
+      </button>
+    </Screen>
+  );
+}

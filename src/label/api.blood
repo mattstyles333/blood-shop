@@ -1,0 +1,128 @@
+/// A shop's tags, its own fields and the IDs other systems know its records by.
+namespace label
+
+/// Tags, own fields and outside IDs.
+@derive(http.Api, kit.Docs)
+@http.api(prefix: "/v1", summary: "Labels")
+pub service Labels {
+    /// The fields the shop defined.
+    /// - `record_kind`: only those of this kind of record.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/fields")
+    fn fields_list(record_kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<FieldDefinition> fails { http.Answered }
+
+    /// One field's definition.
+    @http.get(path: "/admin/fields/{record_kind}/{name}")
+    fn fields_get(record_kind: str, name: str) -> FieldDefinition fails { http.Answered }
+
+    /// Defines a field, or changes its label and whether a storefront reads it. Its kind stays once
+    /// a record has a value.
+    ///
+    /// Refuses: invalid_input, conflict.
+    @http.put(path: "/admin/fields/{record_kind}/{name}")
+    fn fields_put(record_kind: str, name: str, input: FieldInput) -> FieldDefinition fails { http.Answered }
+
+    /// Removes a definition that no record has a value of.
+    ///
+    /// Refuses: conflict.
+    @http.delete(path: "/admin/fields/{record_kind}/{name}")
+    fn fields_delete(record_kind: str, name: str) fails { http.Answered }
+
+    /// The tags in use, with how many records have each.
+    /// - `record_kind`: only those of this kind of record.
+    /// - `limit`: page size, 1 to 100, default 20.
+    /// - `cursor`: `page.next_cursor` of the page before.
+    @http.get(path: "/admin/tags")
+    fn tags_list(record_kind: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<TagUse> fails { http.Answered }
+
+    /// Adds and removes tags on up to 200 records at once.
+    ///
+    /// Refuses: invalid_input, not_found.
+    @http.post(path: "/admin/tags")
+    fn tags_change(input: TagChange) -> TagsChanged fails { http.Answered }
+
+    /// A record's tags, fields and outside IDs. `record_id` may be the handle, SKU, email, number
+    /// or code.
+    @http.get(path: "/admin/labels/{record_kind}/{record_id}")
+    fn labels_get(record_kind: str, record_id: str) -> RecordLabels fails { http.Answered }
+
+    /// Writes a record's labels: each member sent replaces that set, one left out stays.
+    ///
+    /// Refuses: invalid_input, conflict, not_found.
+    @http.patch(path: "/admin/labels/{record_kind}/{record_id}")
+    fn labels_update(record_kind: str, record_id: str, input: LabelChange) -> RecordLabels fails { http.Answered }
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct FieldDefinition {
+    @kit.Shape(example: "product")
+    pub record_kind: str,
+    @kit.Shape(example: "frame_width")
+    pub name: str,
+    /// `text`, `number`, `date`, `boolean`, `json` or `reference`.
+    @kit.Shape(example: "number")
+    pub kind: str,
+    @kit.Shape(example: "Frame width")
+    pub label: str,
+    /// A storefront reads it.
+    pub storefront: bool,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct FieldInput {
+    /// `text`, `number`, `date`, `boolean`, `json` or `reference`.
+    @kit.Shape(example: "number")
+    pub kind: str,
+    @kit.Shape(example: "Frame width")
+    pub label: str,
+    pub storefront: bool = false,
+}
+
+@derive(sql.Row, std.Json, kit.Shape)
+pub struct TagUse {
+    @kit.Shape(example: "customer")
+    pub record_kind: str,
+    @kit.Shape(example: "vip")
+    pub tag: str,
+    pub records: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct TagChange {
+    @kit.Shape(example: "customer")
+    pub record_kind: str,
+    /// IDs, or handles, SKUs, emails, numbers or codes.
+    @kit.Shape(example: "[\"cus_06c3w8kqjz0000000000000000\"]")
+    pub records: Vec<str>,
+    @kit.Shape(example: "[\"vip\"]")
+    pub add: Vec<str> = [],
+    @kit.Shape(example: "[\"lapsed\"]")
+    pub remove: Vec<str> = [],
+}
+
+@derive(std.Json, kit.Shape)
+pub struct TagsChanged {
+    /// Records the call named.
+    pub records: i64,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct RecordLabels {
+    @kit.Shape(example: "[\"vip\"]")
+    pub tags: Vec<str>,
+    /// Name to value.
+    pub fields: kit.Json,
+    /// System to ID.
+    pub external_ids: kit.Json,
+}
+
+@derive(std.Json, kit.Shape)
+pub struct LabelChange {
+    @kit.Shape(example: "[\"vip\"]")
+    pub tags: Option<Vec<str>> = .None,
+    /// Name to value, for fields the shop defined.
+    pub fields: Option<kit.Json> = .None,
+    /// System to ID.
+    pub external_ids: Option<kit.Json> = .None,
+}
