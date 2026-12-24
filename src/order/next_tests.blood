@@ -1,0 +1,120 @@
+namespace order
+
+priv fn next_item(id: str, quantity: i64, shipped: i64, made: bool) -> cart.types.Line {
+    cart.types.Line { id: id.clone(), title: id.clone(), quantity: quantity, shipped: .Some(shipped),
+        lead_days: if made { .Some(engine.LeadRange { min: 3u32, max: 5u32 }) } else { .None } }
+}
+
+priv fn next_order(move lines: Vec<cart.types.Line>) -> cart.types.Order {
+    let nothing = cart.types.Totals { subtotal: .None, discount: .None, shipping: .None, tax: .None, total: .None, due: .None }
+    cart.types.Order {
+        id: "ord_1", status: .Confirmed, payment_status: .Paid, fulfilment_status: .Unfulfilled, being_checked: false,
+        created_at: "2026-03-01T10:00:00+00:00", market: "uk", currency: "GBP", locale: "en-GB", email: "a@example.test",
+        lines: lines, totals: nothing, tax_included: true, prices_hidden: false, tax_estimated: false, tax_exempt: false,
+        total_is_partial: false, duties_unpaid: false,
+    }
+}
+
+priv fn next_told(o: cart.types.Order) -> str {
+    let out: Vec<str> = []
+    for s in next_of(o).steps {
+        let code: str = std.json.encode(s.code).replace("\"", "")
+        let mark: str = match s.state { .Done => "+", .Now => "*", .Later => "" }
+        let yours: str = if s.yours { "!" } else { "" }
+        out.push("$code$mark$yours")
+    }
+    std.text.join(out, " ")
+}
+
+priv fn next_need(line: str, status: cart.types.NeedStatus) -> cart.types.Need {
+    cart.types.Need { code: "answer_needed", message: "Your prescription", field: .Some("prescription"), line_id: .Some(line.clone()), operation: "orders.answer", status: status }
+}
+
+test "a product in stock is prepared, sent and delivered" {
+    let o = next_order([next_item("a", 1i64, 0i64, false)])
+    assert next_told(o) == "placed+ dispatch* on_way delivered"
+    assert next_of(o).needs_you.is_none()
+}
+
+test "a made to order line waiting for a prescription asks for it first" {
+    let o = next_order([next_item("a", 1i64, 0i64, true), next_item("b", 1i64, 0i64, false)])
+    o.needs = [next_need("a", .Open)]
+    assert next_told(o) == "placed+ details*! make dispatch on_way delivered"
+    let next = next_of(o)
+    assert next.headline == "We need your details"
+    let asked: Vec<str> = match next.needs_you { .Some(s) => s.line_ids.clone(), .None => [] }
+    assert asked == ["a"]
+}
+
+test "the shopper's own item is waited for, then worked on" {
+    let o = next_order([next_item("a", 1i64, 0i64, false)])
+    o.intakes = [cart.types.Intake { line_id: "a", status: .AwaitingItem, instructions: "Post it to us." }]
+    assert next_told(o) == "placed+ send_item*! make on_way delivered"
+    o.intakes = [cart.types.Intake { line_id: "a", status: .InWork, instructions: "Post it to us." }]
+    assert next_told(o) == "placed+ send_item+ make* on_way delivered"
+}
+
+test "an unpaid order is paid before anything else" {
+    let o = next_order([next_item("a", 1i64, 0i64, true)])
+    o.status = .PendingPayment
+    o.payment_status = .Unpaid
+    o.needs = [next_need("a", .Open)]
+    assert next_told(o) == "placed+ pay*! details! make on_way delivered"
+    assert next_of(o).headline == "Pay to keep your order"
+}
+
+test "an order waiting for approval pays later" {
+    let o = next_order([next_item("a", 1i64, 0i64, false)])
+    o.status = .AwaitingConfirmation
+    o.payment_status = .Unpaid
+    assert next_told(o) == "placed+ approval* pay dispatch on_way delivered"
+}
+
+test "part sent names the lines still to go and the newest event" {
+    let o = next_order([next_item("a", 1i64, 1i64, false), next_item("b", 1i64, 0i64, false)])
+    o.fulfilment_status = .PartShipped
+    o.shipments = [cart.types.Shipment { shipped_at: "2026-03-02T10:00:00+00:00", tracking_url: .Some("https://post.test/1"),
+        lines: [cart.types.Quantity { line_id: "a", quantity: 1i64 }],
+        events: [cart.types.TrackingEvent { state: "in_transit", place: .Some("Leeds"), at: "2026-03-02T12:00:00+00:00" }] }]
+    assert next_told(o) == "placed+ dispatch* on_way* delivered"
+    for s in next_of(o).steps {
+        if s.code == .Dispatch { assert s.line_ids == ["b"] }
+        if s.code == .OnWay {
+            assert s.line_ids == ["a"]
+            assert s.detail.ends_with("On its way · Leeds")
+            assert s.tracking_url.is_some()
+        }
+    }
+}
+
+test "returned and refunded, and cancelled" {
+    let o = next_order([next_item("a", 1i64, 1i64, false)])
+    o.status = .Completed
+    o.fulfilment_status = .Returned
+    o.returns = [cart.types.Return { id: "r", status: .Closed, lines: [cart.types.Quantity { line_id: "a", quantity: 1i64 }] }]
+    o.refunds = [cart.types.Refund { to: .Original, status: .Done, created_at: "2026-03-09T10:00:00+00:00" }]
+    assert next_told(o) == "placed+ dispatch+ on_way+ delivered+ return+ refund+"
+    o.returns = [cart.types.Return { id: "r", status: .Approved }]
+    assert next_of(o).headline == "Send your return"
+    let gone = next_order([next_item("a", 1i64, 0i64, false)])
+    gone.status = .Cancelled
+    assert next_told(gone) == "placed+ cancelled*"
+}
+
+test "work does not read as begun while a photo is still to be typed in" {
+    let o = next_order([next_item("a", 1i64, 0i64, true)])
+    o.fulfilment_status = .InProgress
+    o.needs = [next_need("a", .WithUs)]
+    assert next_told(o) == "placed+ details* make on_way delivered"
+}
+
+test "a closed order that was only shipped is not called delivered, and says so once delivered" {
+    let o = next_order([next_item("a", 1i64, 1i64, false)])
+    o.status = .Completed
+    o.fulfilment_status = .Shipped
+    assert next_told(o) == "placed+ dispatch+ on_way* delivered"
+    assert next_of(o).headline == "Your order is on its way."
+    o.fulfilment_status = .Delivered
+    assert next_told(o) == "placed+ dispatch+ on_way+ delivered+"
+    assert next_of(o).steps.any({ s => s.detail == "Your order is complete." })
+}

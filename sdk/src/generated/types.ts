@@ -7627,6 +7627,30 @@ export interface OrderGiftCard {
   applied: Money | null;
 }
 
+/** What a step of `next_steps` is about. */
+export type StepCode = "placed" | "approval" | "pay" | "details" | "send_item" | "make" | "dispatch" | "on_way" | "delivered" | "ready_to_collect" | "collected" | "return" | "exchange" | "refund" | "cancelled";
+
+export type StepState = "done" | "now" | "later";
+
+/** One step of an order. */
+export interface NextStep {
+  code: StepCode;
+  title: string;
+  detail: string;
+  state: StepState;
+  /** `YYYY-MM-DD`; else `date_from` and `date_to`, where the server knows them. */
+  date?: string;
+  date_from?: string;
+  date_to?: string;
+  /** The date or dates as the page says them. */
+  display?: string;
+  /** The shopper has to do it. */
+  yours: boolean;
+  /** The lines it is about; empty when it is the whole order. */
+  line_ids: string[];
+  tracking_url?: string;
+}
+
 /** The order view (contract section 19). */
 export interface Order {
   id: string;
@@ -7719,6 +7743,15 @@ export interface Order {
    * span of dates. Left out of a cancelled, delivered or returned order.
    */
   delivery_day?: string;
+  /**
+   * What happens next, in the order it happens, in the order's language; at most one step per
+   * code. Said to the shopper; empty in staff reads.
+   */
+  next_steps?: NextStep[];
+  /** One short sentence a page can lead with. */
+  headline?: string;
+  /** The most urgent thing the shopper has to do, or null. */
+  needs_you: NextStep | null;
 }
 
 export interface OrderList {
