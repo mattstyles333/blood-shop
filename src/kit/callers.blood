@@ -60,8 +60,8 @@ pub fn SignedIn.id(who: SignedIn) -> str { who.customer.clone() }
 pub fn need_company(role: Role) -> Membership needs { kit.Ctx } fails { http.Answered } {
     let _ = need_customer()?
     let who = kit.Ctx.caller()
-    let .Some(member) = who.company else { fail kit.refuse("forbidden", "This needs an approved company account.") }
-    if !role_allows(member.role, role) { fail kit.refuse("forbidden", "Your role in the company does not allow this.") }
+    let .Some(member) = who.company else { fail kit.forbid("This needs an approved company account.", kit.company_fix()) }
+    if !role_allows(member.role, role) { fail kit.forbid("Your role in the company does not allow this.", kit.role_fix()) }
     member.clone()
 }
 
@@ -109,7 +109,8 @@ pub fn holder_token(kind: Holder, id: str) -> str needs { kit.Ctx, sql.Db, sql.p
 /// What the sent token is worth for a row.
 @derive(sql.Row)
 priv struct Token {
-    /// It is the row's token, and the key's storefront may see the row.
+    /// It is the row's token, the key's storefront may see the row, and it is not the cart of a
+    /// customer other than the one signed in.
     matches: bool,
     /// The row is a company's cart and no member acting for that company is signed in: the token
     /// alone opens nothing.
@@ -134,10 +135,12 @@ priv fn token_of(kind: Holder, id: str) -> Token needs { kit.Ctx, sql.Db, sql.pg
         .Some(m) => m.company_id.clone(),
         .None => "",
     }
+    let person: str = (who.customer_id ?? "").clone()
     // Digests are compared, so the time taken says nothing about how much of a token matched.
     try {
         let found = sql"select digest(${given}, 'sha256') = digest(${prefix} || encode(hmac(${id}, ${secret}, 'sha256'), 'hex'), 'sha256')
-                and not exists (select 1 from cart where ${front} <> '' and store_id = ${store} and id = ${id} and storefront_id <> ${front}) as matches,
+                and not exists (select 1 from cart where ${front} <> '' and store_id = ${store} and id = ${id} and storefront_id <> ${front})
+                and not exists (select 1 from cart where ${cart_store} <> '' and ${person} <> '' and store_id = ${cart_store} and id = ${id} and company_id is null and customer_id <> ${person}) as matches,
             exists (select 1 from cart where ${cart_store} <> '' and store_id = ${cart_store} and id = ${id} and company_id is not null and company_id <> ${acting}) as barred".query_opt<Token>()?
         let .Some(token) = found else { return Token { matches: false, barred: false } }
         token
@@ -231,6 +234,8 @@ pub fn need_holder(kind: Holder, id: str) needs { kit.Ctx, sql.Db, sql.pg.Pg, st
 /// THE rule for carts, orders, quotes, payments and files: open to the holder token of the cart,
 /// order or quote it is or belongs to, to its customer, and to a member of its company. Pass the
 /// row's own columns; what the row does not have opens nothing. Read the row by store first.
+///
+/// A customer's cart does not open with its token while someone else is signed in.
 ///
 /// A cart of a company opens only to a member acting for that company: neither its token nor its
 /// customer is enough. A publishable key opens no cart of another storefront.

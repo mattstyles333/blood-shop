@@ -883,10 +883,11 @@ priv fn nothing_to_send(o: cart.types.Order) -> bool {
 /// while it was only shipped keeps "Sent" as its last done step.
 fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     if nothing_to_send(o.clone()) { return cart.html.none() }
+    // What a line still lacks, typed by the shopper or by staff from a photo, holds up the work.
     let open: bool = false
     let wanted: Vec<cart.types.Need> = o.needs.clone()
     for n in wanted {
-        if n.status == .Open && n.line_id is .Some(_) { open = true }
+        if n.status != .Answered && n.line_id is .Some(_) { open = true }
     }
     let names: Vec<cart.words.Key> = [.SPlaced]
     if open { names.push(.SNeed) }
@@ -898,7 +899,7 @@ fn track(lang: cart.words.Lang, o: cart.types.Order) -> cart.html.Html {
     // Steps before `done` are past; `now` is the current one.
     let (done, now) = match o.fulfilment_status {
         .Unfulfilled => (1u64, 1u64),
-        .InProgress => (make, make),
+        .InProgress => if open { (1u64, 1u64) } else { (make, make) },
         .PartShipped => (make + 1u64, make + 1u64),
         // A parcel made for collecting is still being prepared until it is said to be ready.
         .Shipped => if collect && !waiting_at_place(o) { (make, make) } else { (make + 2u64, 99u64) },
@@ -999,7 +1000,13 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
             for part in other_answers(lang, site, v) { body.push(part.clone()) }
         }
     } else if o.status == .AwaitingConfirmation {
-        body.push(notice(.Neutral, .Some(cart.words.word(lang, .AwaitH)), [para(cart.words.word(lang, .AwaitMsg))]))
+        // The shop's own words for this page say what happens next in place of ours.
+        let said: Vec<cart.html.Html> = []
+        for n in o.notes {
+            if n.place == .Order { said.push(note_markup(n.text)) }
+        }
+        if said.is_empty() { said.push(para(cart.words.word(lang, .AwaitMsg))) }
+        body.push(notice(.Neutral, .Some(cart.words.word(lang, .AwaitH)), said))
         body.push(delivery_to(lang, v))
     } else {
         if o.status == .Completed {
@@ -1057,7 +1064,8 @@ pub fn order_page(lang: cart.words.Lang, site: Site, v: OrderView) -> str {
         if o.status == .Completed || o.payment_status == .Refunded { body.push(reorder(lang, site, v)) }
     }
     // Where nothing was paid yet or nothing is left to do, the notes follow what is said.
-    if o.being_checked || o.status == .Cancelled || o.status == .PendingPayment || o.status == .AwaitingConfirmation {
+    // While the price is checked they stand under that heading already.
+    if o.being_checked || o.status == .Cancelled || o.status == .PendingPayment {
         body.push(order_notes(o.clone()))
     }
     body.push(read_back(lang, v.read_back.clone()))

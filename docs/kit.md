@@ -545,6 +545,7 @@ The rules:
 ## Webhooks
 
 `kit.emit` queues the deliveries in the statement that writes the event; a domain does nothing.
+(`kit.emit_for` is the same where the store is at hand and no request is.)
 It does so only on connections of a server with `WEBHOOKS_ENABLED=true` (they carry
 `bloodshop.webhooks = on`), so a command line tool that writes queues none.
 
@@ -586,6 +587,9 @@ What a receiver is told:
   event, whatever webhooks did.
 - `GET /v1/admin/webhooks/{id}` shows `failing_since`, the last response code and how many wait,
   failed and, of those, `expired` by age. Finished deliveries are dropped after 30 days.
+- `GET /v1/admin/webhooks/{id}/deliveries` lists what was queued, with tries and reply code;
+  `POST …/deliveries/{event_id}/redeliver` queues one again, and `POST …/webhooks/{id}/test` sends
+  a `webhook.test` event to that endpoint alone.
 - `DELETE` removes the queue in batches. If it does not finish, send it again.
 
 **Through the proxy** a host that is not in `EGRESS_HOSTS` is answered 403, and counts as a failed
@@ -693,6 +697,8 @@ Two sentences in an operation's doc comment are read:
 field with a default, or an `Option`, may be left out of a request. Field attributes:
 `@kit.Shape(example: "uk", format: "email", minimum: 0, maximum: 100)`; they describe and do not
 validate, so check the value in `logic`.
+A field with `@std.Json(omit_empty: true)` also takes `@kit.Shape(omit_empty: true)`, or the document
+says a response always has it.
 
 - Raw bytes in: `@http.raw_body(body)` with `body: [u8]`. A form: `@http.form(input)` with a type
   that derives `http.Query` as well. A file or HTML out: return `http.Response`.
@@ -1267,6 +1273,10 @@ kit.Ctx.made(id)                                       // in the transaction tha
 Rows older than 24 hours are no longer used. The runner's `purge_idempotency` job deletes them.
 
 ## Mail
+
+A shop may word a mail itself (`PUT /v1/admin/mail_wordings/{kind}/{locale}`): subject, a paragraph
+under the title and one at the end. A new kind names its `{fields}` in `mail.wording_fields`; a
+secret is never one.
 
 A mail that tells of a change is queued in the transaction that makes the change. It holds IDs,
 never a code, link or private answer; the words are made when it is sent.
