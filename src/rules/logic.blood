@@ -67,6 +67,15 @@ pub fn zone_faults(name: str, input: RuleZoneInput) -> Vec<engine.ProblemField> 
         if outside(r.free_from, 0, RULE_MONEY_MAX) { faults.push(kit.field_error("$at.free_from", "invalid", "Use 0 or more.")) }
         if outside(r.min_weight_g, 0, RULE_COUNT_MAX) { faults.push(kit.field_error("$at.min_weight_g", "invalid", "Use 0 or more.")) }
         if outside(r.max_weight_g, r.min_weight_g ?? 0, RULE_COUNT_MAX) { faults.push(kit.field_error("$at.max_weight_g", "invalid", "Not below min_weight_g.")) }
+        if outside(r.min_value, 0, RULE_MONEY_MAX) { faults.push(kit.field_error("$at.min_value", "invalid", "Use 0 or more.")) }
+        if outside(r.max_value, r.min_value ?? 0, RULE_MONEY_MAX) { faults.push(kit.field_error("$at.max_value", "invalid", "Not below min_value.")) }
+        if outside(r.handling_days, 0, 1000) { faults.push(kit.field_error("$at.handling_days", "invalid", "Use 0 to 1000.")) }
+        if r.for_items.len() > 20u64 { faults.push(kit.field_error("$at.for_items", "invalid", "Use up to 20 prices.")) }
+        for item in r.for_items {
+            if item.amount < 0 || item.amount > RULE_MONEY_MAX { faults.push(kit.field_error("$at.for_items", "invalid", "Use 0 or more.")) }
+            if item.products.is_empty() && item.collections.is_empty() { faults.push(kit.field_error("$at.for_items", "invalid", "Name products or collections.")) }
+        }
+        if r.on_request && !r.for_items.is_empty() { faults.push(kit.field_error("$at.for_items", "invalid", "A rate on request has no prices.")) }
         if outside(r.min_days, 0, 1000) { faults.push(kit.field_error("$at.min_days", "invalid", "Use 0 to 1000.")) }
         if outside(r.max_days, r.min_days ?? 0, 1000) { faults.push(kit.field_error("$at.max_days", "invalid", "Not below min_days, at most 1000.")) }
         if r.position < -RULE_COUNT_MAX || r.position > RULE_COUNT_MAX { faults.push(kit.field_error("$at.position", "invalid", "Too large.")) }
@@ -129,12 +138,35 @@ pub fn discount_faults(key: str, input: RuleDiscountInput) -> Vec<engine.Problem
         },
         "quantity_free" => {
             if input.value < 1 || input.value > RULE_COUNT_MAX { faults.push(kit.field_error("value", "invalid", "Use 1 or more free units.")) }
-            if (input.min_quantity ?? 0) <= input.value { faults.push(kit.field_error("min_quantity", "invalid", "The group is larger than its free units.")) }
+            let apart: bool = !input.gets.products.is_empty() || !input.gets.variants.is_empty() || !input.gets.collections.is_empty() || !input.gets.groups.is_empty()
+            if apart && (input.min_quantity ?? 0) < 1 { faults.push(kit.field_error("min_quantity", "invalid", "Say how many are bought.")) }
+            if !apart && (input.min_quantity ?? 0) <= input.value { faults.push(kit.field_error("min_quantity", "invalid", "The group is larger than its free units.")) }
         },
         "free_shipping" => { if input.value != 0 { faults.push(kit.field_error("value", "invalid", "Free delivery has no value.")) } },
-        _ => faults.push(kit.field_error("kind", "invalid", "Use percent, amount, free_shipping or quantity_free.")),
+        "tier_percent" | "tier_amount" => {
+            if input.value != 0 { faults.push(kit.field_error("value", "invalid", "A tiered discount takes its values from tiers.")) }
+            if input.tiers.is_empty() || input.tiers.len() > 20u64 { faults.push(kit.field_error("tiers", "required", "Give 1 to 20 steps.")) }
+            let below: i64 = 0
+            let most: i64 = if input.kind == "tier_percent" { 10000 } else { RULE_MONEY_MAX }
+            for tier in input.tiers {
+                if tier.quantity <= below || tier.quantity > RULE_COUNT_MAX { faults.push(kit.field_error("tiers", "invalid", "Each step asks for more units than the one before.")) }
+                if tier.value < 1 || tier.value > most { faults.push(kit.field_error("tiers", "invalid", "Give each step 1 or more; a percentage at most 10000.")) }
+                below = tier.quantity
+            }
+        },
+        "gift" => {
+            if input.value < 1 || input.value > 100 { faults.push(kit.field_error("value", "invalid", "Use 1 to 100 gift units.")) }
+            if input.gift is .None { faults.push(kit.field_error("gift", "required", "Name the SKU that is given.")) }
+            if input.min_quantity is .None && input.min_subtotal is .None { faults.push(kit.field_error("min_quantity", "required", "Say what earns the gift: min_quantity or min_subtotal.")) }
+        },
+        _ => faults.push(kit.field_error("kind", "invalid", "Use percent, amount, free_shipping, quantity_free, tier_percent, tier_amount or gift.")),
     }
-    let money: bool = input.kind == "amount" || input.min_subtotal.is_some()
+    if input.kind != "tier_percent" && input.kind != "tier_amount" && !input.tiers.is_empty() { faults.push(kit.field_error("tiers", "invalid", "Only a tiered discount has tiers.")) }
+    if input.kind != "gift" && input.gift.is_some() { faults.push(kit.field_error("gift", "invalid", "Only a gift names one.")) }
+    let gets: bool = !input.gets.products.is_empty() || !input.gets.variants.is_empty() || !input.gets.collections.is_empty() || !input.gets.groups.is_empty()
+    if input.kind != "quantity_free" && (gets || input.off != 10000) { faults.push(kit.field_error("off", "invalid", "Only quantity_free has off and gets.")) }
+    if input.off < 1 || input.off > 10000 { faults.push(kit.field_error("off", "invalid", "Use 1 to 10000 basis points.")) }
+    let money: bool = input.kind == "amount" || input.kind == "tier_amount" || input.min_subtotal.is_some()
     match input.currency {
         .Some(c) => { if !upper_letters(c, 3u64) { faults.push(kit.field_error("currency", "invalid", "Use a three letter ISO 4217 code.")) } },
         .None => { if money { faults.push(kit.field_error("currency", "required", "An amount needs its currency.")) } },

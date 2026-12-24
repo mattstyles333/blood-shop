@@ -1107,6 +1107,15 @@ after the later of `quote.ended_at` and the cart's last write, never while `requ
 `offered`; an order's `private_retention_days` (store setting, 730) after `cancelled_at` or
 `completed_at`.
 
+### Saved prescriptions
+
+A signed-in customer keeps up to 20 (`saved_prescription`, `src/files/rx*.blood`): typed values or
+a file, private like an answer. Lists carry no values; a staff read needs `private` and is recorded.
+`prescription_id` on `carts.add_lines` or `carts.update_line` fills the lens form of the line, which
+is then checked like anything typed. `prescription_rules` says how old an eye test may be: words
+only, unless the shop set `refuse`. They go with the person, or after `private_retention_days`
+without use.
+
 ## Companies
 
 `src/company/` owns every company table (`company`, `company_member`, `company_invite`, company
@@ -1571,3 +1580,9 @@ The area reads it with `kit.need_list("<name>", req, cursor)?`. `kit.list_condit
 ordinary conditions and the page's; push the `Own` ones and the store's onto them and join with
 `sql.and_all`. Select `kit.list_key` for the cursor, order by `kit.list_order`, and give
 `kit.list_cursor` to `kit.page`. Every filter needs an index.
+
+## Tags, own fields, outside IDs
+
+`src/label` holds them for every domain: name a new record's operations in `labelled_operation`
+and dispatch writes the `tags`, `fields` and `external_ids` sent, adds them to the reply and answers
+`?external=system:id`. A list takes `?tag=` and `?field=` with one `label_fields` line.
