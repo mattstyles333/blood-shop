@@ -42,10 +42,13 @@ pub fn announce_expired_quotes() -> u64 needs { sql.Db } fails { sql.Error } {
 }
 
 /// Up to `limit` numbered events after `after`.
-pub fn events_after(store: str, after: i64, kind: str, limit: u64) -> Vec<Event> needs { sql.Db } fails { sql.Error } {
+pub fn events_after(store: str, after: i64, mut filters: Vec<sql.Query>, limit: u64) -> Vec<Event> needs { sql.Db, sql.pg.Pg } fails { sql.Error } {
     let take = limit.to_i64()
-    let rows = sql"select id, seq, type as kind, subject_type, subject_id, data::text as data, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
-        from event where store_id = $store and seq > $after and ($kind = '' or type = $kind) order by seq limit $take".query_as<EventRow>()?
+    filters.push(sql"e.store_id = $store")
+    filters.push(sql"e.seq > $after")
+    let wanted = sql.and_all(filters)
+    let rows = sql"select e.id, e.seq, e.type as kind, e.subject_type, e.subject_id, e.data::text as data, to_char(e.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at
+        from event e where ${wanted} order by e.seq limit $take".query_as<EventRow>()?
     let out: Vec<Event> = []
     for r in rows {
         out.push(Event {
@@ -293,32 +296,19 @@ pub fn purge_idempotency() -> u64 needs { sql.Db } fails { sql.Error } {
     std.num.max(gone, 0i64).to_u64()
 }
 
-/// The filters of the deliveries list; an empty one does not filter.
-pub struct DeliveryAsk {
-    pub status: str,
-    pub kind: str,
-    pub since: str,
-    pub until: str,
-    /// Only events with an `id` below this; 0 for all.
-    pub before: i64,
-    /// Only this event; 0 for all.
-    pub only: i64,
-}
-
-pub fn deliveries_of(store: str, endpoint: str, ask: DeliveryAsk, limit: u64) -> Vec<WebhookDelivery> needs { sql.Db } fails { sql.Error } {
+/// An endpoint's deliveries that `filters` keeps, newest event first.
+pub fn deliveries_of(store: str, endpoint: str, mut filters: Vec<sql.Query>, limit: u64) -> Vec<WebhookDelivery> needs { sql.Db, sql.pg.Pg } fails { sql.Error } {
     let take = limit.to_i64()
+    filters.push(sql"d.store_id = $store")
+    filters.push(sql"d.endpoint_id = $endpoint")
+    let wanted = sql.and_all(filters)
     sql"select d.event_id, e.type as kind, e.subject_type, e.subject_id, d.status, d.attempt::bigint as tries,
             d.response_code::bigint as response_code,
             to_char(e.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at,
             to_char(d.updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as updated_at,
             case when d.status = 'pending' then to_char(d.next_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') end as next_at
         from webhook_delivery d join event e on e.store_id = d.store_id and e.id = d.event_id
-        where d.store_id = $store and d.endpoint_id = $endpoint
-            and (${ask.before} = 0 or d.event_id < ${ask.before}) and (${ask.only} = 0 or d.event_id = ${ask.only})
-            and (${ask.status} = '' or d.status = ${ask.status}) and (${ask.kind} = '' or e.type = ${ask.kind})
-            and (${ask.since} = '' or e.created_at >= nullif(${ask.since}, '')::timestamptz)
-            and (${ask.until} = '' or e.created_at < nullif(${ask.until}, '')::timestamptz)
-        order by d.event_id desc limit $take".query_as<WebhookDelivery>()?
+        where ${wanted} order by d.event_id desc limit $take".query_as<WebhookDelivery>()?
 }
 
 /// Whether this server's connections queue and send webhooks.

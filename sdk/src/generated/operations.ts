@@ -1736,16 +1736,26 @@ export interface Shop {
      * What happened in the store, oldest first.
      *
      * `GET /v1/admin/events`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
       /** only events whose `seq` is greater: the last one you have handled. */
       after?: number;
-      /** only events of this type, such as `order.paid`. */
-      kind?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before; it wins over `after`. */
       cursor?: string;
+      /** Only events of these types, such as `order.paid`, comma separated. */
+      kind?: string;
+      /** Only about this sort of record, such as `order`. */
+      subject_type?: string;
+      /** Only about the record of this ID. */
+      subject_id?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
     }, options?: CallOptions): Promise<EventList>;
   };
   webhooks: {
@@ -1794,18 +1804,18 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     deliveries(id: string, query?: {
-      /** `pending`, `delivered` or `failed`; left out, all. */
-      status?: string;
-      /** only events of this type, such as `order.paid`. */
-      kind?: string;
-      /** only events recorded at or after this time. */
-      created_since?: string;
-      /** only events recorded before this time. */
-      created_until?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only these. One or several of `pending`, `delivered`, `failed`, comma separated. */
+      status?: string;
+      /** Only events of these types, comma separated. */
+      kind?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
     }, options?: CallOptions): Promise<WebhookDeliveryList>;
     /**
      * One delivery.
