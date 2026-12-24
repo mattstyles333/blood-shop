@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, InstallationHealth, IntakeInput, InviteRequest, Issued, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedPrescription, SavedPrescriptions, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, TagChange, TagUseList, TagsChanged, TaxReport, TestInput, TestResult, TrackingInput, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AddressFound, AddressProvider, AddressProviderCheck, AddressProviderInput, AddressSuggestion, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, BestSellerReport, Blueprint, Bundle, BundleInput, BundleList, CancelInput, Carrier, CarrierInput, CarrierList, Cart, CartAdd, CartBundleAdd, CartBundlePatch, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, CheckoutWords, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerMerge, CustomerMerged, CustomerNew, CustomerPut, CustomerRecord, DiscountReport, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FieldDefinition, FieldDefinitionList, FieldInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, HostedStore, HostedStoreInput, HostedStoreList, HostedStorePatch, Import, ImportList, ImportResultList, IncomingStockList, InstallationHealth, IntakeInput, InviteRequest, Issued, LabelChange, LeftReport, LineAnswers, Location, LocationInput, LocationList, LowStockReport, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NewStore, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, OwnerInput, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, PrescriptionChange, PrescriptionEntry, PrescriptionRule, PrescriptionRuleSet, PrescriptionWithValues, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, ProviderAccount, ProviderAccounts, ProviderCheck, ProviderInput, PurchaseOrder, PurchaseOrderInput, PurchaseOrderList, PurchaseReceiptInput, QuantityRule, QuantityRuleInput, QuantityRuleList, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, RecordLabels, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, RefundReport, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReasonReport, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, SavedList, SavedListCart, SavedListCartInput, SavedListFromOrder, SavedListFromOrderInput, SavedListInput, SavedListSummary, SavedListSummaryList, SavedPrescription, SavedPrescriptions, SearchReport, Sending, SendingInput, SessionsEnded, Settings, SettingsInput, ShipInput, ShipmentEdit, ShipmentRecord, ShipmentRecordList, ShownBundle, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovement, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Supplier, SupplierInput, SupplierItem, SupplierItemInput, SupplierItemList, SupplierList, SupplierRemoved, TagChange, TagUseList, TagsChanged, TaxReport, TestInput, TestResult, TrackingInput, Transfer, TransferArrival, TransferInput, TransferList, Translation, TranslationEntryList, TranslationInput, UnsoldReport, WalletDomain, WalletDomainInput, WalletDomains, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -41,6 +41,16 @@ export interface Shop {
       /** the language to answer in; else `Accept-Language`. */
       locale?: string;
     }, options?: CallOptions): Promise<CartDrawer>;
+    /**
+     * Every sentence the React checkout says itself, in the shopper's language, with its
+     * `{placeholders}` to fill. May be kept for 5 minutes per key and language.
+     *
+     * `GET /v1/checkout_words`. Any key of the store. Also reads the customer token.
+     */
+    checkout_words(query?: {
+      /** the language to answer in; else `Accept-Language`. */
+      locale?: string;
+    }, options?: CallOptions): Promise<CheckoutWords>;
     /**
      * Start here: how to build a shop front on this server, in Markdown.
      * No key needed; with a key it is about that shop, with its real handles, SKUs and markets.
@@ -127,14 +137,20 @@ export interface Shop {
      * `PUT /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.
      */
-    put(code: string, body: MarketInput, options?: CallOptions): Promise<Market>;
+    put(code: string, body: MarketInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<Market>;
     /**
      * Removes a market. 409 while it is a storefront's default, only or last open market.
      *
      * `DELETE /v1/admin/markets/{code}`. Needs the secret key.
      * @param code the market's code.
      */
-    delete(code: string, options?: CallOptions): Promise<void>;
+    delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   settings: {
     /**
@@ -277,7 +293,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `payload_too_large` (413 Payload too large). Send a smaller body.
      */
-    put(handle: string, body: ProductInput, options?: CallOptions): Promise<AdminProduct>;
+    put(handle: string, body: ProductInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<AdminProduct>;
     /**
      * Removes a product, or archives it when a cart or an order names one of its variants.
      *
@@ -285,7 +304,10 @@ export interface Shop {
      * @param handle the product's handle.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    delete(handle: string, options?: CallOptions): Promise<void>;
+    delete(handle: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * The configurator of a product as this caller sees it: the steps with the product's limits,
      * the market's prices and the shopper's language. A caller who may not see prices gets none.
@@ -412,7 +434,10 @@ export interface Shop {
      * Refuses: `unknown_field` (422 Unknown field). Remove the field, or check its spelling in /openapi.json.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    put(handle: string, body: CollectionInput, options?: CallOptions): Promise<AdminCollection>;
+    put(handle: string, body: CollectionInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<AdminCollection>;
     /**
      * Removes a collection that has no collection under it.
      *
@@ -421,7 +446,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    delete(handle: string, options?: CallOptions): Promise<void>;
+    delete(handle: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   attributes: {
     /**
@@ -452,7 +480,10 @@ export interface Shop {
      * Refuses: `unknown_field` (422 Unknown field). Remove the field, or check its spelling in /openapi.json.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    put(code: string, body: AttributeInput, options?: CallOptions): Promise<Attribute>;
+    put(code: string, body: AttributeInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<Attribute>;
     /**
      * Removes an attribute. Values that products hold stay, unshown.
      *
@@ -460,7 +491,61 @@ export interface Shop {
      * @param code the attribute's code.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    delete(code: string, options?: CallOptions): Promise<void>;
+    delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
+  };
+  bundles: {
+    /**
+     * The store's bundles, by key.
+     *
+     * `GET /v1/admin/bundles`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<BundleList>;
+    /**
+     * One bundle.
+     *
+     * `GET /v1/admin/bundles/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(key: string, options?: CallOptions): Promise<Bundle>;
+    /**
+     * Creates or replaces a bundle. Give `prices` (one bundle, per currency) or `percent_off_bp`
+     * (off the sum of its parts' prices), one of the two. A part with several `skus` is a choice
+     * the shopper makes. Idempotent.
+     *
+     * `PUT /v1/admin/bundles/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    put(key: string, body: BundleInput, options?: CallOptions): Promise<Bundle>;
+    /**
+     * Removes a bundle: it is archived, can no longer be bought and blocks a cart that holds it.
+     *
+     * `DELETE /v1/admin/bundles/{key}`. Needs the secret key.
+     * @param key your own name for it.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(key: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
+    /**
+     * A bundle as a shopper's page needs it. Add it to a cart with `carts.add_bundle`.
+     *
+     * `GET /v1/bundles/{key}`. Any key of the store. Also reads the customer token.
+     * @param key the bundle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    shown(key: string, options?: CallOptions): Promise<ShownBundle>;
   };
   price: {
     /**
@@ -520,14 +605,20 @@ export interface Shop {
      * @param code the list's code.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    lists_put(code: string, body: PriceListInput, options?: CallOptions): Promise<PriceListDetail>;
+    lists_put(code: string, body: PriceListInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<PriceListDetail>;
     /**
      * Removes a price list and its rows.
      *
      * `DELETE /v1/admin/price_lists/{code}`. Needs the secret key.
      * @param code the list's code.
      */
-    lists_delete(code: string, options?: CallOptions): Promise<void>;
+    lists_delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * What each variant was shown at, in each market and currency, and when: the newest first.
      *
@@ -599,7 +690,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    rules_put(key: string, body: QuantityRuleInput, options?: CallOptions): Promise<QuantityRule>;
+    rules_put(key: string, body: QuantityRuleInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<QuantityRule>;
     /**
      * Removes a quantity rule.
      *
@@ -607,7 +701,10 @@ export interface Shop {
      * @param key your own name for it.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    rules_delete(key: string, options?: CallOptions): Promise<void>;
+    rules_delete(key: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   me: {
     /**
@@ -902,6 +999,80 @@ export interface Shop {
       cursor?: string;
     }, options?: CallOptions): Promise<ApprovalSummaryList>;
     /**
+     * The signed-in person's own lists, and those shared in the company acted for.
+     *
+     * `GET /v1/me/order_lists`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    order_lists(options?: CallOptions): Promise<SavedListSummary[]>;
+    /**
+     * Makes a list. `shared` puts it in the company acted for, for a buyer or admin of it.
+     *
+     * `POST /v1/me/order_lists`. Any key of the store. Needs the customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    order_lists_create(body: SavedListInput, options?: CallOptions): Promise<SavedList>;
+    /**
+     * One list with its lines.
+     *
+     * `GET /v1/me/order_lists/{id}`. Any key of the store. Needs the customer token.
+     * @param id the list.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    order_lists_get(id: string, options?: CallOptions): Promise<SavedList>;
+    /**
+     * Replaces a list's name and lines. Only the person who made a list may change `shared`.
+     *
+     * `PUT /v1/me/order_lists/{id}`. Any key of the store. Needs the customer token.
+     * @param id the list.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    order_lists_put(id: string, body: SavedListInput, options?: CallOptions): Promise<SavedList>;
+    /**
+     * Removes a list.
+     *
+     * `DELETE /v1/me/order_lists/{id}`. Any key of the store. Needs the customer token.
+     * @param id the list.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    order_lists_delete(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * Puts a list into a basket: the one named, with its `Cart-Token`, or a new one. A line that
+     * cannot be bought is named in `unavailable` and the others go in.
+     *
+     * `POST /v1/me/order_lists/{id}/cart`. Any key of the store. Needs the customer token.
+     * @param id the list.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     */
+    order_lists_cart(id: string, body: SavedListCartInput, options?: CallOptions): Promise<SavedListCart>;
+    /**
+     * Makes a list from an order of the signed-in person or of the company acted for.
+     *
+     * `POST /v1/me/orders/{id}/order_list`. Any key of the store. Needs the customer token.
+     * @param id the order.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    order_lists_from_order(id: string, body: SavedListFromOrderInput, options?: CallOptions): Promise<SavedListFromOrder>;
+    /**
      * The signed-in shopper's own orders, and those they placed for the company they act for,
      * newest first.
      *
@@ -985,7 +1156,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    save_prescription(id: string, body: PrescriptionEntry, options?: CallOptions): Promise<SavedPrescription>;
+    save_prescription(id: string, body: PrescriptionEntry, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<SavedPrescription>;
     /**
      * A customer's store credit: balances and history, newest first.
      *
@@ -1011,7 +1185,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `idempotency_mismatch` (409 Idempotency key reused). Use a new Idempotency-Key for a different request.
      */
-    change_credit(id: string, body: StoreCreditInput, options?: CallOptions): Promise<StoreCreditChanged>;
+    change_credit(id: string, body: StoreCreditInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<StoreCreditChanged>;
     /**
      * The store's customers, newest first.
      *
@@ -1056,7 +1233,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    create(body: CustomerNew, options?: CallOptions): Promise<CustomerRecord>;
+    create(body: CustomerNew, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CustomerRecord>;
     /**
      * One customer, with their addresses, companies and past orders.
      *
@@ -1078,7 +1258,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    put(id: string, body: CustomerPut, options?: CallOptions): Promise<CustomerRecord>;
+    put(id: string, body: CustomerPut, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CustomerRecord>;
     /**
      * Changes a customer: name, phone, language, address, marketing consent with where and when
      * it was given, or switches them off or on. Off ends every session. What is left out stays.
@@ -1089,7 +1272,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    update(id: string, body: CustomerChange, options?: CallOptions): Promise<Customer>;
+    update(id: string, body: CustomerChange, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<Customer>;
     /**
      * The customer's saved addresses.
      *
@@ -1107,7 +1293,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    add_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    add_address(id: string, body: AddressBookEntry, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<SavedAddress>;
     /**
      * One saved address.
      *
@@ -1127,7 +1316,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    put_address(id: string, address: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    put_address(id: string, address: string, body: AddressBookEntry, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<SavedAddress>;
     /**
      * Removes a saved address.
      *
@@ -1137,7 +1329,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    remove_address(id: string, address: string, options?: CallOptions): Promise<void>;
+    remove_address(id: string, address: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Signs the customer out everywhere.
      *
@@ -1146,7 +1341,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    end_sessions(id: string, options?: CallOptions): Promise<SessionsEnded>;
+    end_sessions(id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<SessionsEnded>;
     /**
      * Merges `from_id` into this customer: orders, quotes, carts, addresses, companies, reviews,
      * store credit and past orders move, and the old ID answers with this record. A dry run
@@ -1158,7 +1356,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    merge(id: string, body: CustomerMerge, options?: CallOptions): Promise<CustomerMerged>;
+    merge(id: string, body: CustomerMerge, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CustomerMerged>;
     /**
      * Everything held about a customer, for a request made by letter. Needs the `private` scope
      * and is written to the access log.
@@ -1180,7 +1381,10 @@ export interface Shop {
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    erase(id: string, body: Erasure, options?: CallOptions): Promise<Erased>;
+    erase(id: string, body: Erasure, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<Erased>;
   };
   prescriptions: {
     /**
@@ -1198,7 +1402,10 @@ export interface Shop {
      * @param id the prescription ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    delete(id: string, options?: CallOptions): Promise<void>;
+    delete(id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Downloads its file. Needs `private`; the read is recorded first.
      *
@@ -1655,7 +1862,10 @@ export interface Shop {
      * @param note_id the note, `notes[].id`.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    delete_note(id: string, note_id: string, options?: CallOptions): Promise<StaffOrder>;
+    delete_note(id: string, note_id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<StaffOrder>;
     /**
      * On terms: keeps what a failed refund left as the company's credit.
      *
@@ -1706,7 +1916,10 @@ export interface Shop {
      *
      * `POST /v1/admin/companies`. Needs the secret key.
      */
-    create(body: CompanyApplication, options?: CallOptions): Promise<CompanyRecord>;
+    create(body: CompanyApplication, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyRecord>;
     /**
      * One company with its members, invites, addresses, needs and what it owes on account.
      *
@@ -1726,7 +1939,10 @@ export interface Shop {
      * @param id the company.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    update(id: string, body: CompanyChange, options?: CallOptions): Promise<CompanyRecord>;
+    update(id: string, body: CompanyChange, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyRecord>;
     /**
      * Invites an email address into any company. An open invite to the same address is replaced.
      *
@@ -1735,7 +1951,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    invite(id: string, body: InviteRequest, options?: CallOptions): Promise<CompanyInvite>;
+    invite(id: string, body: InviteRequest, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyInvite>;
     /**
      * Sets a member's role and order limit; both are replaced. This is how a company whose only
      * admin has gone gets a new one.
@@ -1746,7 +1965,10 @@ export interface Shop {
      * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_member(id: string, customer_id: string, body: MemberChange, options?: CallOptions): Promise<CompanyMember>;
+    set_member(id: string, customer_id: string, body: MemberChange, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyMember>;
     /**
      * Takes a member out of a company, its last admin too: the company then needs one
      * (`no_admin`). The member's sessions stop acting for it; its carts, quotes and orders stay
@@ -1757,14 +1979,20 @@ export interface Shop {
      * @param customer_id the member's customer ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    remove_member(id: string, customer_id: string, options?: CallOptions): Promise<void>;
+    remove_member(id: string, customer_id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Approves a company; its admins are mailed. Its members get its prices from their next call.
      *
      * `POST /v1/admin/companies/{id}/approve`. Needs the secret key.
      * @param id the company.
      */
-    approve(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    approve(id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyRecord>;
     /**
      * Turns an application down.
      *
@@ -1772,7 +2000,10 @@ export interface Shop {
      * @param id the company.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    reject(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    reject(id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyRecord>;
     /**
      * Suspends an approved company: from the next call no member sees its prices, opens its carts
      * or orders on its terms.
@@ -1781,7 +2012,10 @@ export interface Shop {
      * @param id the company.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    suspend(id: string, options?: CallOptions): Promise<CompanyRecord>;
+    suspend(id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyRecord>;
     /**
      * Replaces the company's terms. The currency stays while the company owes anything on account
      * or a member or open invite has an order limit. Idempotent.
@@ -1791,7 +2025,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    terms(id: string, body: CompanyTermsInput, options?: CallOptions): Promise<CompanyRecord>;
+    terms(id: string, body: CompanyTermsInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<CompanyRecord>;
     /**
      * The company's addresses, the default ones first.
      *
@@ -1807,7 +2044,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    add_address(id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    add_address(id: string, body: AddressBookEntry, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<SavedAddress>;
     /**
      * Replaces a company's address.
      *
@@ -1817,7 +2057,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    set_address(id: string, address_id: string, body: AddressBookEntry, options?: CallOptions): Promise<SavedAddress>;
+    set_address(id: string, address_id: string, body: AddressBookEntry, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<SavedAddress>;
     /**
      * Removes a company's address. A default it held passes to another of its addresses.
      *
@@ -1826,7 +2069,10 @@ export interface Shop {
      * @param address_id the address ID.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    remove_address(id: string, address_id: string, options?: CallOptions): Promise<void>;
+    remove_address(id: string, address_id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Takes back an invite that has not been accepted; taking it back again changes nothing.
      *
@@ -1836,7 +2082,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    revoke_invite(id: string, invite_id: string, options?: CallOptions): Promise<void>;
+    revoke_invite(id: string, invite_id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * A company's branches.
      *
@@ -1872,7 +2121,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    locations_create(id: string, body: LocationInput, options?: CallOptions): Promise<Location>;
+    locations_create(id: string, body: LocationInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<Location>;
     /**
      * One branch.
      *
@@ -1891,7 +2143,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    locations_put(id: string, location_id: string, body: LocationInput, options?: CallOptions): Promise<Location>;
+    locations_put(id: string, location_id: string, body: LocationInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<Location>;
     /**
      * Archives a branch: orders keep it, nothing new is bought for it, and its buyers are untied.
      *
@@ -1900,7 +2155,43 @@ export interface Shop {
      * @param location_id the branch.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    locations_archive(id: string, location_id: string, options?: CallOptions): Promise<void>;
+    locations_archive(id: string, location_id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
+    /**
+     * The lists shared in a company.
+     *
+     * `GET /v1/admin/companies/{id}/order_lists`. Needs the secret key.
+     * @param id the company.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    order_lists_list(id: string, query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Lists whose name holds this. */
+      q?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<SavedListSummaryList>;
+    /**
+     * One list shared in a company.
+     *
+     * `GET /v1/admin/companies/{id}/order_lists/{list_id}`. Needs the secret key.
+     * @param id the company.
+     * @param list_id the list.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    order_lists_get(id: string, list_id: string, options?: CallOptions): Promise<SavedList>;
   };
   locations: {
     /**
@@ -1935,7 +2226,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    put(code: string, body: StockLocationInput, options?: CallOptions): Promise<StockLocation>;
+    put(code: string, body: StockLocationInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<StockLocation>;
     /**
      * Removes a location with no stock and no movements; disable any other. The last active one
      * stays.
@@ -1945,7 +2239,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    delete(code: string, options?: CallOptions): Promise<void>;
+    delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   stock: {
     /**
@@ -1970,12 +2267,58 @@ export interface Shop {
       updated_since?: string;
     }, options?: CallOptions): Promise<StockLevelList>;
     /**
-     * Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason.
+     * Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason: words, a
+     * `reason_code`, or both. To move goods between locations use a transfer instead.
      *
      * `POST /v1/admin/stock`. Needs the secret key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    change(body: StockChange, options?: CallOptions): Promise<StockLevel>;
+    change(body: StockChange, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<StockLevel>;
+    /**
+     * Stock movements, newest first: every change of stock, who made it, why and for which
+     * document.
+     *
+     * `GET /v1/admin/stock_movements`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    movements_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only this SKU. */
+      sku?: string;
+      /** Only this location's code. */
+      location?: string;
+      /** Only these. One or several of `receive`, `adjust`, `reserve`, `release`, `ship`, `return`, `unship`, `transfer_out`, `transfer_in`, `write_off`, comma separated. */
+      kind?: string;
+      /** Only corrections for these. One or several of `count`, `damaged`, `lost`, `found`, `other`, comma separated. */
+      reason_code?: string;
+      /** Only this order's ID. */
+      order_id?: string;
+      /** Only this document's ID, such as a transfer's. */
+      document_id?: string;
+      /** Who did it: a member of staff's or a key's ID. */
+      actor?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<StockMovementList>;
+    /**
+     * One stock movement.
+     *
+     * `GET /v1/admin/stock_movements/{id}`. Needs the secret key.
+     * @param id the movement's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    movements_get(id: string, options?: CallOptions): Promise<StockMovement>;
     /**
      * Who asked to be told when something is back in stock, newest first.
      *
@@ -2011,22 +2354,111 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     alerts_get(id: string, options?: CallOptions): Promise<StockAlertRecord>;
-  };
-  movements: {
     /**
-     * Stock movements, newest first.
+     * Goods on order per variant: what is still to arrive on orders that are `ordered` or
+     * `part_received`.
      *
-     * `GET /v1/admin/stock_movements`. Needs the secret key.
+     * `GET /v1/admin/stock/incoming`. Needs the secret key.
      */
-    list(query?: {
+    incoming(query?: {
       /** only this SKU. */
       sku?: string;
-      order_id?: string;
+      /** only what is to arrive at the location of this code. */
+      location?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
-    }, options?: CallOptions): Promise<StockMovementList>;
+    }, options?: CallOptions): Promise<IncomingStockList>;
+  };
+  transfers: {
+    /**
+     * Transfers, newest first.
+     *
+     * `GET /v1/admin/transfers`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `draft`, `on_the_way`, `part_arrived`, `arrived`, `cancelled`, comma separated. */
+      status?: string;
+      /** The code of the location the goods leave. */
+      from?: string;
+      /** The code of the location the goods go to. */
+      to?: string;
+      /** Transfers whose reference has this in it. */
+      q?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<TransferList>;
+    /**
+     * Plans a transfer as a `draft`. No stock changes until it is sent.
+     *
+     * `POST /v1/admin/transfers`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    create(body: TransferInput, options?: CallOptions): Promise<Transfer>;
+    /**
+     * One transfer.
+     *
+     * `GET /v1/admin/transfers/{id}`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Replaces a `draft`: places, lines, reference and notes.
+     *
+     * `PATCH /v1/admin/transfers/{id}`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    update(id: string, body: TransferInput, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Sends a `draft`: the goods leave the first location's stock and are on the way. Units held
+     * for orders cannot be sent.
+     *
+     * `POST /v1/admin/transfers/{id}/send`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    send(id: string, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Books what came: `arrived` goes into the second location's stock; `damaged` and `missing`
+     * units are written off with that reason. Call again for the rest. Send an
+     * `Idempotency-Key`, so that a repeat does not book twice.
+     *
+     * `POST /v1/admin/transfers/{id}/arrive`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    arrive(id: string, body: TransferArrival, options?: CallOptions): Promise<Transfer>;
+    /**
+     * Cancels a `draft`, or a transfer `on_the_way` of which nothing has arrived: its goods are
+     * back in the first location's stock.
+     *
+     * `POST /v1/admin/transfers/{id}/cancel`. Needs the secret key.
+     * @param id the transfer's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    cancel(id: string, options?: CallOptions): Promise<Transfer>;
   };
   discounts: {
     /**
@@ -2071,7 +2503,10 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      * Refuses: `codes_or_automatic` (422 Codes or automatic). Give the discount codes or automatic: true, not both.
      */
-    put(key: string, body: RuleDiscountInput, options?: CallOptions): Promise<RuleDiscount>;
+    put(key: string, body: RuleDiscountInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<RuleDiscount>;
     /**
      * Removes a discount that no order has used; disable a used one.
      *
@@ -2080,7 +2515,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    delete(key: string, options?: CallOptions): Promise<void>;
+    delete(key: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   shipping: {
     /**
@@ -2109,7 +2547,10 @@ export interface Shop {
      * @param name the zone's name.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    zones_put(name: string, body: RuleZoneInput, options?: CallOptions): Promise<RuleZone>;
+    zones_put(name: string, body: RuleZoneInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<RuleZone>;
     /**
      * Removes a zone and its rates.
      *
@@ -2117,7 +2558,10 @@ export interface Shop {
      * @param name the zone's name.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    zones_delete(name: string, options?: CallOptions): Promise<void>;
+    zones_delete(name: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   tax: {
     /**
@@ -2140,7 +2584,10 @@ export interface Shop {
      * `PUT /v1/admin/tax_rates`. Needs the secret key.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    rates_put(body: RuleTaxRateInput, options?: CallOptions): Promise<RuleTaxRate>;
+    rates_put(body: RuleTaxRateInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<RuleTaxRate>;
     /**
      * Removes one rate.
      *
@@ -2154,6 +2601,8 @@ export interface Shop {
       tax_class: string;
       /** its region; left out for the country's own rate. */
       region?: string;
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
     }, options?: CallOptions): Promise<void>;
   };
   discount: {
@@ -2179,7 +2628,10 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      * Refuses: `codes_or_automatic` (422 Codes or automatic). Give the discount codes or automatic: true, not both.
      */
-    codes_create(key: string, body: RuleCodeBatch, options?: CallOptions): Promise<RuleCodesMade>;
+    codes_create(key: string, body: RuleCodeBatch, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<RuleCodesMade>;
     /**
      * Switches one code off. It stays.
      *
@@ -2188,7 +2640,10 @@ export interface Shop {
      * @param code the code.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    codes_disable(key: string, code: string, options?: CallOptions): Promise<void>;
+    codes_disable(key: string, code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Every order a discount or one of its codes was used on, newest first.
      *
@@ -2432,7 +2887,10 @@ export interface Shop {
      * `DELETE /v1/admin/fields/{record_kind}/{name}`. Needs the secret key.
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
-    delete(record_kind: string, name: string, options?: CallOptions): Promise<void>;
+    delete(record_kind: string, name: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   tags: {
     /**
@@ -2503,7 +2961,10 @@ export interface Shop {
      * @param code the configurator's code.
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
-    put(code: string, body: ConfiguratorInput, options?: CallOptions): Promise<Configurator>;
+    put(code: string, body: ConfiguratorInput, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<Configurator>;
     /**
      * Archives a configurator; its versions are kept for what was sold. 409 while a product that is
      * not archived names it.
@@ -2511,7 +2972,10 @@ export interface Shop {
      * `DELETE /v1/admin/configurators/{code}`. Needs the secret key.
      * @param code the configurator's code.
      */
-    delete(code: string, options?: CallOptions): Promise<void>;
+    delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   translations: {
     /**
@@ -2562,6 +3026,8 @@ export interface Shop {
     put(resource: string, key: string, locale: string, body: TranslationInput, query?: {
       /** the storefront's own page or menu; without it the shared one. */
       storefront?: string;
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
     }, options?: CallOptions): Promise<Translation>;
   };
   pages: {
@@ -2633,6 +3099,8 @@ export interface Shop {
     delete(handle: string, query?: {
       /** the storefront's own row; absent means the shared one. */
       storefront?: string;
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
     }, options?: CallOptions): Promise<void>;
   };
   menus: {
@@ -2691,6 +3159,8 @@ export interface Shop {
     delete(handle: string, query?: {
       /** the storefront's own row; absent means the shared one. */
       storefront?: string;
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
     }, options?: CallOptions): Promise<void>;
   };
   redirects: {
@@ -2734,6 +3204,8 @@ export interface Shop {
     put(body: RedirectInput, query?: {
       /** the storefront's own row; absent means the shared one. */
       storefront?: string;
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
     }, options?: CallOptions): Promise<Redirect>;
     /**
      * Removes a redirect.
@@ -2747,6 +3219,8 @@ export interface Shop {
       from_path: string;
       /** the storefront's own row; absent means the shared one. */
       storefront?: string;
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
     }, options?: CallOptions): Promise<void>;
   };
   reviews: {
@@ -3013,7 +3487,10 @@ export interface Shop {
      * `DELETE /v1/admin/sending`. Needs the secret key.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
-    delete(options?: CallOptions): Promise<void>;
+    delete(query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Sends one test mail now, with the settings in use, and says what became of it.
      *
@@ -3023,6 +3500,62 @@ export interface Shop {
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     test(body: TestInput, options?: CallOptions): Promise<TestResult>;
+  };
+  addresses: {
+    /**
+     * Up to 8 addresses that match what was typed. Empty where the store offers no search, the
+     * daily cap is reached or the provider does not answer: show the address fields then.
+     *
+     * `GET /v1/addresses`. Any key of the store. Also reads the cart or customer token.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    list(query?: {
+      /** what was typed, 3 to 100 characters. */
+      q?: string;
+      /** ISO 3166 alpha-2; left out, the first country offered. */
+      country?: string;
+      /** at most 8. */
+      limit?: number;
+      /** the basket, for a shopper who is not signed in. Reads only. */
+      cart_id?: string;
+    }, options?: CallOptions): Promise<AddressSuggestion[]>;
+    /**
+     * One suggested address in full. All null where it cannot be had: show the fields then.
+     *
+     * `GET /v1/addresses/{id}`. Any key of the store. Also reads the cart or customer token.
+     * @param id from `addresses.list`.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     */
+    get(id: string, query?: {
+      /** the basket, for a shopper who is not signed in. */
+      cart_id?: string;
+    }, options?: CallOptions): Promise<AddressFound>;
+  };
+  address: {
+    /**
+     * What the address search is set to.
+     *
+     * `GET /v1/admin/address_provider`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    provider_get(options?: CallOptions): Promise<AddressProvider>;
+    /**
+     * Chooses the provider, its key, the daily cap and the countries.
+     *
+     * `PUT /v1/admin/address_provider`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    provider_put(body: AddressProviderInput, options?: CallOptions): Promise<AddressProvider>;
+    /**
+     * Asks the provider whether the key can be used. Costs no lookup.
+     *
+     * Reads only.
+     *
+     * `POST /v1/admin/address_provider/check`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    provider_check(options?: CallOptions): Promise<AddressProviderCheck>;
   };
   auth: {
     /**
@@ -3276,6 +3809,58 @@ export interface Shop {
      * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
      */
     decline_approval(id: string, body: ApprovalDecline, query?: {
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Adds a bundle in one call. Each part becomes a line named by the bundle in its `reference`;
+     * their amounts add up to the bundle's price.
+     *
+     * `POST /v1/carts/{id}/bundles`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     */
+    add_bundle(id: string, body: CartBundleAdd, query?: {
+      /** as for `carts.add_lines`. */
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Changes how many of a bundle the cart holds.
+     *
+     * `PATCH /v1/carts/{id}/bundles/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * @param line_id any line of the bundle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     */
+    update_bundle(id: string, line_id: string, body: CartBundlePatch, query?: {
+      include?: string;
+    }, options?: CallOptions): Promise<Cart>;
+    /**
+     * Takes a bundle out: all its lines.
+     *
+     * `DELETE /v1/carts/{id}/bundles/{line_id}`. Any key of the store. Needs the cart token. Also reads the customer token.
+     * @param id the cart.
+     * @param line_id any line of the bundle.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `sign_in_required` (401 Sign in required). Send a customer token.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `version` (409 The cart changed since you read it.). Read it again and repeat the change.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     * Refuses: `cart_completed` (409 Cart already ordered). Reopen the order to change it, or start a new cart.
+     */
+    remove_bundle(id: string, line_id: string, query?: {
+      version?: number;
       include?: string;
     }, options?: CallOptions): Promise<Cart>;
     /**
@@ -3572,7 +4157,10 @@ export interface Shop {
      * @param code its code.
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
-    delete(code: string, options?: CallOptions): Promise<void>;
+    delete(code: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   messages: {
     /**
@@ -3655,7 +4243,10 @@ export interface Shop {
      * @param kind the mail.
      * @param locale BCP 47, as it was set.
      */
-    wordings_delete(kind: string, locale: string, options?: CallOptions): Promise<void>;
+    wordings_delete(kind: string, locale: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * Who asked for no more of a kind of mail, newest first. Only a hash of the address is
      * kept: ask with `email` whether one is here.
@@ -4180,7 +4771,10 @@ export interface Shop {
      * `DELETE /v1/admin/session`. Needs the secret key.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      */
-    sign_out(options?: CallOptions): Promise<void>;
+    sign_out(query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
     /**
      * The staff, by address.
      *
@@ -4287,7 +4881,10 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      * Refuses: `in_use` (409 In use). Take it off everything that names it, then delete it.
      */
-    delete(id: string, options?: CallOptions): Promise<void>;
+    delete(id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
   };
   media: {
     /**
@@ -4475,12 +5072,209 @@ export interface Shop {
      */
     first_key(store: string, body: ApiKeyInput, options?: CallOptions): Promise<NewApiKey>;
   };
+  suppliers: {
+    /**
+     * Suppliers, newest first. Publishable keys reach none of this: costs need a secret key.
+     *
+     * `GET /v1/admin/suppliers`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Suppliers whose name or code holds this. */
+      q?: string;
+      /** Only these. One or several of `active`, `archived`, comma separated. */
+      status?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<SupplierList>;
+    /**
+     * Adds a supplier.
+     *
+     * `POST /v1/admin/suppliers`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    create(body: SupplierInput, options?: CallOptions): Promise<Supplier>;
+    /**
+     * One supplier.
+     *
+     * `GET /v1/admin/suppliers/{id}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<Supplier>;
+    /**
+     * Replaces a supplier's details. What it sells stays.
+     *
+     * `PUT /v1/admin/suppliers/{id}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
+     */
+    put(id: string, body: SupplierInput, options?: CallOptions): Promise<Supplier>;
+    /**
+     * Removes a supplier. One that has purchase orders is archived instead, and the reply says so.
+     *
+     * `DELETE /v1/admin/suppliers/{id}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    delete(id: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<SupplierRemoved>;
+    /**
+     * What a supplier sells, by SKU.
+     *
+     * `GET /v1/admin/suppliers/{id}/items`. Needs the secret key.
+     * @param id the supplier's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    items_list(id: string, query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<SupplierItemList>;
+    /**
+     * Says that a supplier sells a variant, or changes on what terms. Idempotent. With
+     * `preferred`, no other supplier of the variant stays preferred.
+     *
+     * `PUT /v1/admin/suppliers/{id}/items/{sku}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * @param sku the variant's SKU.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    items_put(id: string, sku: string, body: SupplierItemInput, options?: CallOptions): Promise<SupplierItem>;
+    /**
+     * Says that a supplier no longer sells a variant.
+     *
+     * `DELETE /v1/admin/suppliers/{id}/items/{sku}`. Needs the secret key.
+     * @param id the supplier's ID.
+     * @param sku the variant's SKU.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    items_delete(id: string, sku: string, query?: {
+      /** true: answer what this would do (`would`, `changed`, `events`, `before`, `after`) and write nothing. */
+      dry_run?: boolean;
+    }, options?: CallOptions): Promise<void>;
+  };
+  purchase: {
+    /**
+     * Purchase orders, newest first.
+     *
+     * `GET /v1/admin/purchase_orders`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     */
+    orders_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `draft`, `ordered`, `part_received`, `received`, `cancelled`, comma separated. */
+      status?: string;
+      /** A supplier's ID. */
+      supplier?: string;
+      /** Goods to arrive at the location of this code. */
+      location?: string;
+      /** An order number such as `PO-1001`, or part of the reference. */
+      q?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<PurchaseOrderList>;
+    /**
+     * Starts a draft. A line with a SKU takes the supplier's code and cost when it gives none.
+     *
+     * `POST /v1/admin/purchase_orders`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    orders_create(body: PurchaseOrderInput, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * One purchase order.
+     *
+     * `GET /v1/admin/purchase_orders/{id}`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    orders_get(id: string, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Replaces a draft, lines and all. After `ordered`, send every line with its `id`: a quantity
+     * may only fall, to what has arrived at the least; `expected_on`, `reference` and `notes`
+     * change; everything else stays.
+     *
+     * `PUT /v1/admin/purchase_orders/{id}`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_put(id: string, body: PurchaseOrderInput, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Marks a draft as ordered. The goods then count as incoming.
+     *
+     * `POST /v1/admin/purchase_orders/{id}/order`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_order(id: string, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Cancels an order that is not wholly received. What has arrived stays in stock.
+     *
+     * `POST /v1/admin/purchase_orders/{id}/cancel`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_cancel(id: string, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * Books what has arrived. Needs `Idempotency-Key`. Good units raise the stock of the order's
+     * location at once; damaged ones are only counted on the order.
+     *
+     * `POST /v1/admin/purchase_orders/{id}/receive`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
+     */
+    orders_receive(id: string, body: PurchaseReceiptInput, options?: CallOptions): Promise<PurchaseOrder>;
+    /**
+     * The order as a PDF, to send to the supplier.
+     *
+     * `GET /v1/admin/purchase_orders/{id}/document`. Needs the secret key.
+     * @param id the order's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    orders_document(id: string, options?: CallOptions): Promise<Response>;
+  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
   store: {
     get: {"method":"GET","path":"/v1/store","query":true,"tokens":["customer"]},
     cart_drawer: {"method":"GET","path":"/v1/cart_drawer","query":true,"tokens":["customer"]},
+    checkout_words: {"method":"GET","path":"/v1/checkout_words","query":true,"tokens":["customer"]},
     llms: {"method":"GET","path":"/llms.txt","response":"raw"},
     guide: {"method":"GET","path":"/v1/guide","tokens":["customer"],"response":"raw"},
     blueprint: {"method":"GET","path":"/v1/blueprint","tokens":["customer"]},
@@ -4489,25 +5283,25 @@ export const operations: Record<string, Record<string, Operation>> = {
   storefronts: {
     list: {"method":"GET","path":"/v1/admin/storefronts","query":true},
     get: {"method":"GET","path":"/v1/admin/storefronts/{code}"},
-    put: {"method":"PUT","path":"/v1/admin/storefronts/{code}","body":"json"},
+    put: {"method":"PUT","path":"/v1/admin/storefronts/{code}","body":"json","idempotent":true},
   },
   markets: {
     list: {"method":"GET","path":"/v1/admin/markets","query":true},
     get: {"method":"GET","path":"/v1/admin/markets/{code}"},
-    put: {"method":"PUT","path":"/v1/admin/markets/{code}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/markets/{code}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/markets/{code}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/markets/{code}","query":true,"idempotent":true,"response":"none"},
   },
   settings: {
     get: {"method":"GET","path":"/v1/admin/settings"},
-    put: {"method":"PUT","path":"/v1/admin/settings","body":"json"},
+    put: {"method":"PUT","path":"/v1/admin/settings","body":"json","idempotent":true},
   },
   products: {
     list: {"method":"GET","path":"/v1/products","query":true,"tokens":["customer"]},
     get: {"method":"GET","path":"/v1/products/{handle}","query":true,"tokens":["customer"]},
     admin_list: {"method":"GET","path":"/v1/admin/products","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/products/{handle}","query":true},
-    put: {"method":"PUT","path":"/v1/admin/products/{handle}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/products/{handle}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/products/{handle}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/products/{handle}","query":true,"idempotent":true,"response":"none"},
     configurator: {"method":"GET","path":"/v1/products/{handle}/configurator","query":true,"tokens":["customer"]},
     configure: {"method":"POST","path":"/v1/products/{handle}/configure","body":"json","tokens":["customer"]},
     alternatives: {"method":"POST","path":"/v1/products/{handle}/alternatives","body":"json","query":true,"tokens":["customer"]},
@@ -4519,14 +5313,21 @@ export const operations: Record<string, Record<string, Operation>> = {
     get: {"method":"GET","path":"/v1/collections/{handle}","tokens":["customer"]},
     admin_list: {"method":"GET","path":"/v1/admin/collections","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/collections/{handle}","query":true},
-    put: {"method":"PUT","path":"/v1/admin/collections/{handle}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/collections/{handle}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/collections/{handle}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/collections/{handle}","query":true,"idempotent":true,"response":"none"},
   },
   attributes: {
     list: {"method":"GET","path":"/v1/admin/attributes","query":true},
     get: {"method":"GET","path":"/v1/admin/attributes/{code}"},
-    put: {"method":"PUT","path":"/v1/admin/attributes/{code}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/attributes/{code}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/attributes/{code}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/attributes/{code}","query":true,"idempotent":true,"response":"none"},
+  },
+  bundles: {
+    list: {"method":"GET","path":"/v1/admin/bundles","query":true},
+    get: {"method":"GET","path":"/v1/admin/bundles/{key}"},
+    put: {"method":"PUT","path":"/v1/admin/bundles/{key}","body":"json","idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/bundles/{key}","query":true,"idempotent":true,"response":"none"},
+    shown: {"method":"GET","path":"/v1/bundles/{key}","tokens":["customer"]},
   },
   price: {
     lists_list: {"method":"GET","path":"/v1/admin/price_lists","query":true},
@@ -4534,82 +5335,89 @@ export const operations: Record<string, Record<string, Operation>> = {
     problems_list: {"method":"GET","path":"/v1/admin/price_problems","query":true},
     problems_retry: {"method":"POST","path":"/v1/admin/price_problems/retry","idempotent":true},
     lists_get: {"method":"GET","path":"/v1/admin/price_lists/{code}","query":true},
-    lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
-    lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},
+    lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json","query":true,"idempotent":true},
+    lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","query":true,"idempotent":true,"response":"none"},
     history_list: {"method":"GET","path":"/v1/admin/price_history","query":true},
   },
   quantity: {
     rules_list: {"method":"GET","path":"/v1/admin/quantity_rules","query":true},
     rules_get: {"method":"GET","path":"/v1/admin/quantity_rules/{key}"},
-    rules_put: {"method":"PUT","path":"/v1/admin/quantity_rules/{key}","body":"json"},
-    rules_delete: {"method":"DELETE","path":"/v1/admin/quantity_rules/{key}","response":"none"},
+    rules_put: {"method":"PUT","path":"/v1/admin/quantity_rules/{key}","body":"json","query":true,"idempotent":true},
+    rules_delete: {"method":"DELETE","path":"/v1/admin/quantity_rules/{key}","query":true,"idempotent":true,"response":"none"},
   },
   me: {
     prescriptions: {"method":"GET","path":"/v1/me/prescriptions","tokens":["customer"],"needs":[["customer"]]},
     save_prescription: {"method":"POST","path":"/v1/me/prescriptions","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     prescription: {"method":"GET","path":"/v1/me/prescriptions/{id}","tokens":["customer"],"needs":[["customer"]]},
-    change_prescription: {"method":"PATCH","path":"/v1/me/prescriptions/{id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    remove_prescription: {"method":"DELETE","path":"/v1/me/prescriptions/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    change_prescription: {"method":"PATCH","path":"/v1/me/prescriptions/{id}","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    remove_prescription: {"method":"DELETE","path":"/v1/me/prescriptions/{id}","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     prescription_file: {"method":"GET","path":"/v1/me/prescriptions/{id}/file","tokens":["customer"],"needs":[["customer"]],"response":"raw"},
     file: {"method":"GET","path":"/v1/me/files/{id}","tokens":["customer"],"needs":[["customer"]],"response":"raw"},
     company: {"method":"GET","path":"/v1/me/company","query":true,"tokens":["customer"],"needs":[["customer"]]},
     select_company: {"method":"POST","path":"/v1/me/company/select","body":"json","tokens":["cart","customer"],"needs":[["customer"]],"idempotent":true},
     add_member: {"method":"POST","path":"/v1/me/company/members","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
-    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer_id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer_id}","query":true,"tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    set_member: {"method":"PUT","path":"/v1/me/company/members/{customer_id}","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    remove_member: {"method":"DELETE","path":"/v1/me/company/members/{customer_id}","query":true,"tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     accept_invite: {"method":"POST","path":"/v1/me/invites/{id}/accept","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     decline_invite: {"method":"POST","path":"/v1/me/invites/{id}/decline","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
-    revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    revoke_invite: {"method":"DELETE","path":"/v1/me/invites/{id}","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     company_locations: {"method":"GET","path":"/v1/me/company/locations","tokens":["customer"],"needs":[["customer"]]},
     credit: {"method":"GET","path":"/v1/me/credit","query":true,"tokens":["customer"],"needs":[["customer"]]},
     get: {"method":"GET","path":"/v1/me","tokens":["customer"],"needs":[["customer"]]},
-    update: {"method":"PATCH","path":"/v1/me","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    delete: {"method":"DELETE","path":"/v1/me","query":true,"tokens":["customer"],"needs":[["customer"]]},
+    update: {"method":"PATCH","path":"/v1/me","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/me","query":true,"tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     export: {"method":"GET","path":"/v1/me/export","tokens":["customer"],"needs":[["customer"]]},
     addresses: {"method":"GET","path":"/v1/me/addresses","tokens":["customer"],"needs":[["customer"]]},
     add_address: {"method":"POST","path":"/v1/me/addresses","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
-    set_address: {"method":"PUT","path":"/v1/me/addresses/{id}","body":"json","tokens":["customer"],"needs":[["customer"]]},
-    remove_address: {"method":"DELETE","path":"/v1/me/addresses/{id}","tokens":["customer"],"needs":[["customer"]],"response":"none"},
+    set_address: {"method":"PUT","path":"/v1/me/addresses/{id}","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    remove_address: {"method":"DELETE","path":"/v1/me/addresses/{id}","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
     carts: {"method":"GET","path":"/v1/me/carts","tokens":["customer"],"needs":[["customer"]]},
     change_email: {"method":"POST","path":"/v1/me/email","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     confirm_email: {"method":"POST","path":"/v1/me/email/confirm","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     approvals: {"method":"GET","path":"/v1/me/approvals","query":true,"tokens":["customer"],"needs":[["customer"]]},
+    order_lists: {"method":"GET","path":"/v1/me/order_lists","tokens":["customer"],"needs":[["customer"]]},
+    order_lists_create: {"method":"POST","path":"/v1/me/order_lists","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    order_lists_get: {"method":"GET","path":"/v1/me/order_lists/{id}","tokens":["customer"],"needs":[["customer"]]},
+    order_lists_put: {"method":"PUT","path":"/v1/me/order_lists/{id}","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    order_lists_delete: {"method":"DELETE","path":"/v1/me/order_lists/{id}","tokens":["customer"],"needs":[["customer"]],"idempotent":true,"response":"none"},
+    order_lists_cart: {"method":"POST","path":"/v1/me/order_lists/{id}/cart","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
+    order_lists_from_order: {"method":"POST","path":"/v1/me/orders/{id}/order_list","body":"json","tokens":["customer"],"needs":[["customer"]],"idempotent":true},
     orders: {"method":"GET","path":"/v1/me/orders","query":true,"tokens":["customer"],"needs":[["customer"]]},
     quotes: {"method":"GET","path":"/v1/me/quotes","query":true,"tokens":["customer"],"needs":[["customer"]]},
   },
   prescription: {
     rule: {"method":"GET","path":"/v1/prescription_rule","tokens":["customer"]},
     rules_get: {"method":"GET","path":"/v1/admin/prescription_rules"},
-    rules_set: {"method":"PUT","path":"/v1/admin/prescription_rules","body":"json"},
+    rules_set: {"method":"PUT","path":"/v1/admin/prescription_rules","body":"json","idempotent":true},
   },
   customers: {
     prescriptions: {"method":"GET","path":"/v1/admin/customers/{id}/prescriptions"},
-    save_prescription: {"method":"POST","path":"/v1/admin/customers/{id}/prescriptions","body":"json","idempotent":true},
+    save_prescription: {"method":"POST","path":"/v1/admin/customers/{id}/prescriptions","body":"json","query":true,"idempotent":true},
     credit: {"method":"GET","path":"/v1/admin/customers/{id}/credit","query":true},
-    change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","idempotent":true},
+    change_credit: {"method":"POST","path":"/v1/admin/customers/{id}/credit","body":"json","query":true,"idempotent":true},
     list: {"method":"GET","path":"/v1/admin/customers","query":true},
-    create: {"method":"POST","path":"/v1/admin/customers","body":"json","idempotent":true},
+    create: {"method":"POST","path":"/v1/admin/customers","body":"json","query":true,"idempotent":true},
     get: {"method":"GET","path":"/v1/admin/customers/{id}","query":true},
-    put: {"method":"PUT","path":"/v1/admin/customers/{id}","body":"json"},
-    update: {"method":"PATCH","path":"/v1/admin/customers/{id}","body":"json"},
+    put: {"method":"PUT","path":"/v1/admin/customers/{id}","body":"json","query":true,"idempotent":true},
+    update: {"method":"PATCH","path":"/v1/admin/customers/{id}","body":"json","query":true,"idempotent":true},
     addresses: {"method":"GET","path":"/v1/admin/customers/{id}/addresses"},
-    add_address: {"method":"POST","path":"/v1/admin/customers/{id}/addresses","body":"json","idempotent":true},
+    add_address: {"method":"POST","path":"/v1/admin/customers/{id}/addresses","body":"json","query":true,"idempotent":true},
     get_address: {"method":"GET","path":"/v1/admin/customers/{id}/addresses/{address}"},
-    put_address: {"method":"PUT","path":"/v1/admin/customers/{id}/addresses/{address}","body":"json"},
-    remove_address: {"method":"DELETE","path":"/v1/admin/customers/{id}/addresses/{address}","response":"none"},
-    end_sessions: {"method":"DELETE","path":"/v1/admin/customers/{id}/sessions"},
-    merge: {"method":"POST","path":"/v1/admin/customers/{id}/merge","body":"json","idempotent":true},
+    put_address: {"method":"PUT","path":"/v1/admin/customers/{id}/addresses/{address}","body":"json","query":true,"idempotent":true},
+    remove_address: {"method":"DELETE","path":"/v1/admin/customers/{id}/addresses/{address}","query":true,"idempotent":true,"response":"none"},
+    end_sessions: {"method":"DELETE","path":"/v1/admin/customers/{id}/sessions","query":true,"idempotent":true},
+    merge: {"method":"POST","path":"/v1/admin/customers/{id}/merge","body":"json","query":true,"idempotent":true},
     export: {"method":"GET","path":"/v1/admin/customers/{id}/export"},
-    erase: {"method":"POST","path":"/v1/admin/customers/{id}/erase","body":"json","idempotent":true},
+    erase: {"method":"POST","path":"/v1/admin/customers/{id}/erase","body":"json","query":true,"idempotent":true},
   },
   prescriptions: {
     get: {"method":"GET","path":"/v1/admin/prescriptions/{id}"},
-    delete: {"method":"DELETE","path":"/v1/admin/prescriptions/{id}","response":"none"},
+    delete: {"method":"DELETE","path":"/v1/admin/prescriptions/{id}","query":true,"idempotent":true,"response":"none"},
     file: {"method":"GET","path":"/v1/admin/prescriptions/{id}/file","response":"raw"},
   },
   files: {
     create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
-    delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]]},
+    delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
     get: {"method":"GET","path":"/v1/admin/files/{id}","response":"raw"},
     list: {"method":"GET","path":"/v1/admin/files","query":true},
   },
@@ -4625,7 +5433,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     ship: {"method":"POST","path":"/v1/admin/orders/{id}/ship","body":"json","idempotent":true},
     ready: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/ready","idempotent":true},
     deliver: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/deliver","idempotent":true},
-    edit_shipment: {"method":"PATCH","path":"/v1/admin/orders/{id}/shipments/{shipment_id}","body":"json"},
+    edit_shipment: {"method":"PATCH","path":"/v1/admin/orders/{id}/shipments/{shipment_id}","body":"json","idempotent":true},
     cancel_shipment: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/cancel","idempotent":true},
     track_shipment: {"method":"POST","path":"/v1/admin/orders/{id}/shipments/{shipment_id}/events","body":"json","idempotent":true},
     intake: {"method":"POST","path":"/v1/admin/orders/{id}/intake","body":"json","idempotent":true},
@@ -4641,71 +5449,82 @@ export const operations: Record<string, Record<string, Operation>> = {
     hold: {"method":"POST","path":"/v1/admin/orders/{id}/hold","body":"json","idempotent":true},
     release_hold: {"method":"POST","path":"/v1/admin/orders/{id}/release_hold","body":"json","idempotent":true},
     note: {"method":"POST","path":"/v1/admin/orders/{id}/note","body":"json","idempotent":true},
-    edit_note: {"method":"PATCH","path":"/v1/admin/orders/{id}/notes/{note_id}","body":"json"},
-    delete_note: {"method":"DELETE","path":"/v1/admin/orders/{id}/notes/{note_id}"},
+    edit_note: {"method":"PATCH","path":"/v1/admin/orders/{id}/notes/{note_id}","body":"json","idempotent":true},
+    delete_note: {"method":"DELETE","path":"/v1/admin/orders/{id}/notes/{note_id}","query":true,"idempotent":true},
     waive_refund: {"method":"POST","path":"/v1/admin/orders/{id}/needs/refund_due/waive","idempotent":true},
   },
   companies: {
     apply: {"method":"POST","path":"/v1/companies","body":"json","tokens":["customer"],"idempotent":true},
     list: {"method":"GET","path":"/v1/admin/companies","query":true},
-    create: {"method":"POST","path":"/v1/admin/companies","body":"json","idempotent":true},
+    create: {"method":"POST","path":"/v1/admin/companies","body":"json","query":true,"idempotent":true},
     get: {"method":"GET","path":"/v1/admin/companies/{id}","query":true},
-    update: {"method":"PATCH","path":"/v1/admin/companies/{id}","body":"json"},
-    invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","idempotent":true},
-    set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer_id}","body":"json"},
-    remove_member: {"method":"DELETE","path":"/v1/admin/companies/{id}/members/{customer_id}","response":"none"},
-    approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","idempotent":true},
-    reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","idempotent":true},
-    suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","idempotent":true},
-    terms: {"method":"PUT","path":"/v1/admin/companies/{id}/terms","body":"json"},
+    update: {"method":"PATCH","path":"/v1/admin/companies/{id}","body":"json","query":true,"idempotent":true},
+    invite: {"method":"POST","path":"/v1/admin/companies/{id}/invites","body":"json","query":true,"idempotent":true},
+    set_member: {"method":"PUT","path":"/v1/admin/companies/{id}/members/{customer_id}","body":"json","query":true,"idempotent":true},
+    remove_member: {"method":"DELETE","path":"/v1/admin/companies/{id}/members/{customer_id}","query":true,"idempotent":true,"response":"none"},
+    approve: {"method":"POST","path":"/v1/admin/companies/{id}/approve","query":true,"idempotent":true},
+    reject: {"method":"POST","path":"/v1/admin/companies/{id}/reject","query":true,"idempotent":true},
+    suspend: {"method":"POST","path":"/v1/admin/companies/{id}/suspend","query":true,"idempotent":true},
+    terms: {"method":"PUT","path":"/v1/admin/companies/{id}/terms","body":"json","query":true,"idempotent":true},
     addresses: {"method":"GET","path":"/v1/admin/companies/{id}/addresses"},
-    add_address: {"method":"POST","path":"/v1/admin/companies/{id}/addresses","body":"json","idempotent":true},
-    set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address_id}","body":"json"},
-    remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address_id}","response":"none"},
-    revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite_id}","response":"none"},
+    add_address: {"method":"POST","path":"/v1/admin/companies/{id}/addresses","body":"json","query":true,"idempotent":true},
+    set_address: {"method":"PUT","path":"/v1/admin/companies/{id}/addresses/{address_id}","body":"json","query":true,"idempotent":true},
+    remove_address: {"method":"DELETE","path":"/v1/admin/companies/{id}/addresses/{address_id}","query":true,"idempotent":true,"response":"none"},
+    revoke_invite: {"method":"DELETE","path":"/v1/admin/companies/{id}/invites/{invite_id}","query":true,"idempotent":true,"response":"none"},
     locations_list: {"method":"GET","path":"/v1/admin/companies/{id}/locations","query":true},
-    locations_create: {"method":"POST","path":"/v1/admin/companies/{id}/locations","body":"json","idempotent":true},
+    locations_create: {"method":"POST","path":"/v1/admin/companies/{id}/locations","body":"json","query":true,"idempotent":true},
     locations_get: {"method":"GET","path":"/v1/admin/companies/{id}/locations/{location_id}"},
-    locations_put: {"method":"PUT","path":"/v1/admin/companies/{id}/locations/{location_id}","body":"json"},
-    locations_archive: {"method":"DELETE","path":"/v1/admin/companies/{id}/locations/{location_id}","response":"none"},
+    locations_put: {"method":"PUT","path":"/v1/admin/companies/{id}/locations/{location_id}","body":"json","query":true,"idempotent":true},
+    locations_archive: {"method":"DELETE","path":"/v1/admin/companies/{id}/locations/{location_id}","query":true,"idempotent":true,"response":"none"},
+    order_lists_list: {"method":"GET","path":"/v1/admin/companies/{id}/order_lists","query":true},
+    order_lists_get: {"method":"GET","path":"/v1/admin/companies/{id}/order_lists/{list_id}"},
   },
   locations: {
     list: {"method":"GET","path":"/v1/admin/locations","query":true},
     get: {"method":"GET","path":"/v1/admin/locations/{code}","query":true},
-    put: {"method":"PUT","path":"/v1/admin/locations/{code}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/locations/{code}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/locations/{code}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/locations/{code}","query":true,"idempotent":true,"response":"none"},
   },
   stock: {
     list: {"method":"GET","path":"/v1/admin/stock","query":true},
-    change: {"method":"POST","path":"/v1/admin/stock","body":"json","idempotent":true},
+    change: {"method":"POST","path":"/v1/admin/stock","body":"json","query":true,"idempotent":true},
+    movements_list: {"method":"GET","path":"/v1/admin/stock_movements","query":true},
+    movements_get: {"method":"GET","path":"/v1/admin/stock_movements/{id}"},
     alerts_list: {"method":"GET","path":"/v1/admin/stock_alerts","query":true},
     alerts_get: {"method":"GET","path":"/v1/admin/stock_alerts/{id}"},
+    incoming: {"method":"GET","path":"/v1/admin/stock/incoming","query":true},
   },
-  movements: {
-    list: {"method":"GET","path":"/v1/admin/stock_movements","query":true},
+  transfers: {
+    list: {"method":"GET","path":"/v1/admin/transfers","query":true},
+    create: {"method":"POST","path":"/v1/admin/transfers","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/transfers/{id}"},
+    update: {"method":"PATCH","path":"/v1/admin/transfers/{id}","body":"json","idempotent":true},
+    send: {"method":"POST","path":"/v1/admin/transfers/{id}/send","idempotent":true},
+    arrive: {"method":"POST","path":"/v1/admin/transfers/{id}/arrive","body":"json","idempotent":true},
+    cancel: {"method":"POST","path":"/v1/admin/transfers/{id}/cancel","idempotent":true},
   },
   discounts: {
     get: {"method":"GET","path":"/v1/discounts/{code}","query":true,"tokens":["customer"]},
     list: {"method":"GET","path":"/v1/admin/discounts","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/discounts/{key}"},
-    put: {"method":"PUT","path":"/v1/admin/discounts/{key}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/discounts/{key}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/discounts/{key}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/discounts/{key}","query":true,"idempotent":true,"response":"none"},
   },
   shipping: {
     zones_list: {"method":"GET","path":"/v1/admin/shipping_zones","query":true},
     zones_get: {"method":"GET","path":"/v1/admin/shipping_zones/{name}"},
-    zones_put: {"method":"PUT","path":"/v1/admin/shipping_zones/{name}","body":"json"},
-    zones_delete: {"method":"DELETE","path":"/v1/admin/shipping_zones/{name}","response":"none"},
+    zones_put: {"method":"PUT","path":"/v1/admin/shipping_zones/{name}","body":"json","query":true,"idempotent":true},
+    zones_delete: {"method":"DELETE","path":"/v1/admin/shipping_zones/{name}","query":true,"idempotent":true,"response":"none"},
   },
   tax: {
     rates_list: {"method":"GET","path":"/v1/admin/tax_rates","query":true},
-    rates_put: {"method":"PUT","path":"/v1/admin/tax_rates","body":"json"},
-    rates_delete: {"method":"DELETE","path":"/v1/admin/tax_rates","query":true,"response":"none"},
+    rates_put: {"method":"PUT","path":"/v1/admin/tax_rates","body":"json","query":true,"idempotent":true},
+    rates_delete: {"method":"DELETE","path":"/v1/admin/tax_rates","query":true,"idempotent":true,"response":"none"},
   },
   discount: {
     codes_list: {"method":"GET","path":"/v1/admin/discounts/{key}/codes","query":true},
-    codes_create: {"method":"POST","path":"/v1/admin/discounts/{key}/codes","body":"json","idempotent":true},
-    codes_disable: {"method":"DELETE","path":"/v1/admin/discounts/{key}/codes/{code}","response":"none"},
+    codes_create: {"method":"POST","path":"/v1/admin/discounts/{key}/codes","body":"json","query":true,"idempotent":true},
+    codes_disable: {"method":"DELETE","path":"/v1/admin/discounts/{key}/codes/{code}","query":true,"idempotent":true,"response":"none"},
     uses_list: {"method":"GET","path":"/v1/admin/discount_uses","query":true},
   },
   gift: {
@@ -4713,7 +5532,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     cards_list: {"method":"GET","path":"/v1/admin/gift_cards","query":true},
     cards_create: {"method":"POST","path":"/v1/admin/gift_cards","body":"json","idempotent":true},
     cards_get: {"method":"GET","path":"/v1/admin/gift_cards/{id}"},
-    cards_update: {"method":"PATCH","path":"/v1/admin/gift_cards/{id}","body":"json"},
+    cards_update: {"method":"PATCH","path":"/v1/admin/gift_cards/{id}","body":"json","idempotent":true},
     cards_resend: {"method":"POST","path":"/v1/admin/gift_cards/{id}/resend","body":"json","idempotent":true},
   },
   events: {
@@ -4722,8 +5541,8 @@ export const operations: Record<string, Record<string, Operation>> = {
   webhooks: {
     list: {"method":"GET","path":"/v1/admin/webhooks","query":true},
     get: {"method":"GET","path":"/v1/admin/webhooks/{id}"},
-    put: {"method":"PUT","path":"/v1/admin/webhooks/{id}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/webhooks/{id}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/webhooks/{id}","body":"json","idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/webhooks/{id}","idempotent":true,"response":"none"},
     deliveries: {"method":"GET","path":"/v1/admin/webhooks/{id}/deliveries","query":true},
     delivery: {"method":"GET","path":"/v1/admin/webhooks/{id}/deliveries/{event_id}"},
     redeliver: {"method":"POST","path":"/v1/admin/webhooks/{id}/deliveries/{event_id}/redeliver","idempotent":true},
@@ -4732,8 +5551,8 @@ export const operations: Record<string, Record<string, Operation>> = {
   fields: {
     list: {"method":"GET","path":"/v1/admin/fields","query":true},
     get: {"method":"GET","path":"/v1/admin/fields/{record_kind}/{name}"},
-    put: {"method":"PUT","path":"/v1/admin/fields/{record_kind}/{name}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/fields/{record_kind}/{name}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/fields/{record_kind}/{name}","body":"json","idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/fields/{record_kind}/{name}","query":true,"idempotent":true,"response":"none"},
   },
   tags: {
     list: {"method":"GET","path":"/v1/admin/tags","query":true},
@@ -4741,39 +5560,39 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   labels: {
     get: {"method":"GET","path":"/v1/admin/labels/{record_kind}/{record_id}"},
-    update: {"method":"PATCH","path":"/v1/admin/labels/{record_kind}/{record_id}","body":"json"},
+    update: {"method":"PATCH","path":"/v1/admin/labels/{record_kind}/{record_id}","body":"json","idempotent":true},
   },
   configurators: {
     list: {"method":"GET","path":"/v1/admin/configurators","query":true},
     get: {"method":"GET","path":"/v1/admin/configurators/{code}"},
-    put: {"method":"PUT","path":"/v1/admin/configurators/{code}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/configurators/{code}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/configurators/{code}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/configurators/{code}","query":true,"idempotent":true,"response":"none"},
   },
   translations: {
     list: {"method":"GET","path":"/v1/admin/translations","query":true},
     get: {"method":"GET","path":"/v1/admin/translations/{resource}/{key}/{locale}","query":true},
-    put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true},
+    put: {"method":"PUT","path":"/v1/admin/translations/{resource}/{key}/{locale}","body":"json","query":true,"idempotent":true},
   },
   pages: {
     list: {"method":"GET","path":"/v1/pages","query":true,"tokens":["customer"]},
     get: {"method":"GET","path":"/v1/pages/{handle}","tokens":["customer"]},
     admin_list: {"method":"GET","path":"/v1/admin/pages","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/pages/{handle}","query":true},
-    put: {"method":"PUT","path":"/v1/admin/pages/{handle}","body":"json","query":true},
-    delete: {"method":"DELETE","path":"/v1/admin/pages/{handle}","query":true,"response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/pages/{handle}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/pages/{handle}","query":true,"idempotent":true,"response":"none"},
   },
   menus: {
     get: {"method":"GET","path":"/v1/menus/{handle}","tokens":["customer"]},
     admin_list: {"method":"GET","path":"/v1/admin/menus","query":true},
     admin_get: {"method":"GET","path":"/v1/admin/menus/{handle}","query":true},
-    put: {"method":"PUT","path":"/v1/admin/menus/{handle}","body":"json","query":true},
-    delete: {"method":"DELETE","path":"/v1/admin/menus/{handle}","query":true,"response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/menus/{handle}","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/menus/{handle}","query":true,"idempotent":true,"response":"none"},
   },
   redirects: {
     resolve: {"method":"GET","path":"/v1/redirects","query":true,"tokens":["customer"]},
     list: {"method":"GET","path":"/v1/admin/redirects","query":true},
-    put: {"method":"PUT","path":"/v1/admin/redirects","body":"json","query":true},
-    delete: {"method":"DELETE","path":"/v1/admin/redirects","query":true,"response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/redirects","body":"json","query":true,"idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/redirects","query":true,"idempotent":true,"response":"none"},
   },
   reviews: {
     create: {"method":"POST","path":"/v1/products/{handle}/reviews","body":"json","tokens":["customer"],"idempotent":true},
@@ -4790,8 +5609,8 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   payment: {
     providers_list: {"method":"GET","path":"/v1/admin/payment_providers"},
-    providers_put: {"method":"PUT","path":"/v1/admin/payment_providers/{provider}","body":"json"},
-    providers_remove: {"method":"DELETE","path":"/v1/admin/payment_providers/{provider}","response":"none"},
+    providers_put: {"method":"PUT","path":"/v1/admin/payment_providers/{provider}","body":"json","idempotent":true},
+    providers_remove: {"method":"DELETE","path":"/v1/admin/payment_providers/{provider}","idempotent":true,"response":"none"},
     providers_check: {"method":"POST","path":"/v1/admin/payment_providers/{provider}/check"},
     sessions_create: {"method":"POST","path":"/v1/carts/{id}/payment_session","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     sessions_list: {"method":"GET","path":"/v1/admin/payment_sessions"},
@@ -4805,9 +5624,18 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   sending: {
     get: {"method":"GET","path":"/v1/admin/sending"},
-    put: {"method":"PUT","path":"/v1/admin/sending","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/sending","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/sending","body":"json","idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/sending","query":true,"idempotent":true,"response":"none"},
     test: {"method":"POST","path":"/v1/admin/sending/test","body":"json"},
+  },
+  addresses: {
+    list: {"method":"GET","path":"/v1/addresses","query":true,"tokens":["cart","customer"],"needs":[["cart"],["customer"]]},
+    get: {"method":"GET","path":"/v1/addresses/{id}","query":true,"tokens":["cart","customer"],"needs":[["cart"],["customer"]]},
+  },
+  address: {
+    provider_get: {"method":"GET","path":"/v1/admin/address_provider"},
+    provider_put: {"method":"PUT","path":"/v1/admin/address_provider","body":"json","idempotent":true},
+    provider_check: {"method":"POST","path":"/v1/admin/address_provider/check"},
   },
   auth: {
     request_code: {"method":"POST","path":"/v1/auth/codes","body":"json"},
@@ -4816,7 +5644,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   past: {
     orders_get: {"method":"GET","path":"/v1/admin/past_orders/{source}/{number}"},
-    orders_put: {"method":"PUT","path":"/v1/admin/past_orders/{source}/{number}","body":"json"},
+    orders_put: {"method":"PUT","path":"/v1/admin/past_orders/{source}/{number}","body":"json","idempotent":true},
     orders_list: {"method":"GET","path":"/v1/admin/past_orders","query":true},
   },
   countries: {
@@ -4834,6 +5662,9 @@ export const operations: Record<string, Record<string, Operation>> = {
     request_approval: {"method":"POST","path":"/v1/carts/{id}/approval","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     withdraw_approval: {"method":"DELETE","path":"/v1/carts/{id}/approval","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     decline_approval: {"method":"POST","path":"/v1/carts/{id}/approval/decline","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    add_bundle: {"method":"POST","path":"/v1/carts/{id}/bundles","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    update_bundle: {"method":"PATCH","path":"/v1/carts/{id}/bundles/{line_id}","body":"json","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
+    remove_bundle: {"method":"DELETE","path":"/v1/carts/{id}/bundles/{line_id}","query":true,"tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout: {"method":"POST","path":"/v1/carts/{id}/checkout","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     reopen: {"method":"POST","path":"/v1/carts/{id}/reopen","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     checkout_link: {"method":"POST","path":"/v1/carts/{id}/checkout_link","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
@@ -4843,7 +5674,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   quotes: {
     get: {"method":"GET","path":"/v1/quotes/{id}","query":true,"tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
-    update: {"method":"PATCH","path":"/v1/quotes/{id}","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
+    update: {"method":"PATCH","path":"/v1/quotes/{id}","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]],"idempotent":true},
     accept: {"method":"POST","path":"/v1/quotes/{id}/accept","body":"json","tokens":["quote","customer"],"needs":[["quote"],["customer"]],"idempotent":true},
     decline: {"method":"POST","path":"/v1/quotes/{id}/decline","tokens":["quote","customer"],"needs":[["quote"],["customer"]],"idempotent":true},
     list: {"method":"GET","path":"/v1/admin/quotes","query":true},
@@ -4860,8 +5691,8 @@ export const operations: Record<string, Record<string, Operation>> = {
   carriers: {
     list: {"method":"GET","path":"/v1/admin/carriers","query":true},
     get: {"method":"GET","path":"/v1/admin/carriers/{code}"},
-    put: {"method":"PUT","path":"/v1/admin/carriers/{code}","body":"json"},
-    delete: {"method":"DELETE","path":"/v1/admin/carriers/{code}","response":"none"},
+    put: {"method":"PUT","path":"/v1/admin/carriers/{code}","body":"json","idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/carriers/{code}","query":true,"idempotent":true,"response":"none"},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},
@@ -4871,8 +5702,8 @@ export const operations: Record<string, Record<string, Operation>> = {
   mail: {
     preview: {"method":"POST","path":"/v1/admin/mail_previews","body":"json"},
     wordings_list: {"method":"GET","path":"/v1/admin/mail_wordings"},
-    wordings_put: {"method":"PUT","path":"/v1/admin/mail_wordings/{kind}/{locale}","body":"json"},
-    wordings_delete: {"method":"DELETE","path":"/v1/admin/mail_wordings/{kind}/{locale}","response":"none"},
+    wordings_put: {"method":"PUT","path":"/v1/admin/mail_wordings/{kind}/{locale}","body":"json","idempotent":true},
+    wordings_delete: {"method":"DELETE","path":"/v1/admin/mail_wordings/{kind}/{locale}","query":true,"idempotent":true,"response":"none"},
     stops_list: {"method":"GET","path":"/v1/admin/mail_stops","query":true},
   },
   imports: {
@@ -4915,7 +5746,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   },
   keys: {
     get: {"method":"GET","path":"/v1/admin/keys/{id}"},
-    revoke: {"method":"DELETE","path":"/v1/admin/keys/{id}","response":"none"},
+    revoke: {"method":"DELETE","path":"/v1/admin/keys/{id}","idempotent":true,"response":"none"},
     list: {"method":"GET","path":"/v1/admin/keys","query":true},
     create: {"method":"POST","path":"/v1/admin/keys","body":"json"},
   },
@@ -4925,7 +5756,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     request_code: {"method":"POST","path":"/v1/admin/sign_in/code","body":"json"},
     sign_in: {"method":"POST","path":"/v1/admin/sign_in","body":"json"},
     me: {"method":"GET","path":"/v1/admin/session"},
-    sign_out: {"method":"DELETE","path":"/v1/admin/session","response":"none"},
+    sign_out: {"method":"DELETE","path":"/v1/admin/session","query":true,"idempotent":true,"response":"none"},
     list: {"method":"GET","path":"/v1/admin/staff","query":true},
     disable: {"method":"POST","path":"/v1/admin/staff/{email}/disable"},
   },
@@ -4937,7 +5768,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     create: {"method":"POST","path":"/v1/admin/assets","body":"raw","query":true,"idempotent":true},
     list: {"method":"GET","path":"/v1/admin/assets","query":true},
     get: {"method":"GET","path":"/v1/admin/assets/{id}"},
-    delete: {"method":"DELETE","path":"/v1/admin/assets/{id}","response":"none"},
+    delete: {"method":"DELETE","path":"/v1/admin/assets/{id}","query":true,"idempotent":true,"response":"none"},
   },
   media: {
     file: {"method":"GET","path":"/media/{store}/{key}/{name}","response":"raw"},
@@ -4956,10 +5787,30 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/admin/stores","query":true},
     create: {"method":"POST","path":"/v1/admin/stores","body":"json","idempotent":true},
     get: {"method":"GET","path":"/v1/admin/stores/{store}"},
-    update: {"method":"PATCH","path":"/v1/admin/stores/{store}","body":"json"},
+    update: {"method":"PATCH","path":"/v1/admin/stores/{store}","body":"json","idempotent":true},
     close: {"method":"POST","path":"/v1/admin/stores/{store}/close","idempotent":true},
     reopen: {"method":"POST","path":"/v1/admin/stores/{store}/reopen","idempotent":true},
     invite_owner: {"method":"POST","path":"/v1/admin/stores/{store}/owners","body":"json","idempotent":true},
     first_key: {"method":"POST","path":"/v1/admin/stores/{store}/keys","body":"json","idempotent":true},
+  },
+  suppliers: {
+    list: {"method":"GET","path":"/v1/admin/suppliers","query":true},
+    create: {"method":"POST","path":"/v1/admin/suppliers","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/suppliers/{id}"},
+    put: {"method":"PUT","path":"/v1/admin/suppliers/{id}","body":"json","idempotent":true},
+    delete: {"method":"DELETE","path":"/v1/admin/suppliers/{id}","query":true,"idempotent":true},
+    items_list: {"method":"GET","path":"/v1/admin/suppliers/{id}/items","query":true},
+    items_put: {"method":"PUT","path":"/v1/admin/suppliers/{id}/items/{sku}","body":"json","idempotent":true},
+    items_delete: {"method":"DELETE","path":"/v1/admin/suppliers/{id}/items/{sku}","query":true,"idempotent":true,"response":"none"},
+  },
+  purchase: {
+    orders_list: {"method":"GET","path":"/v1/admin/purchase_orders","query":true},
+    orders_create: {"method":"POST","path":"/v1/admin/purchase_orders","body":"json","idempotent":true},
+    orders_get: {"method":"GET","path":"/v1/admin/purchase_orders/{id}"},
+    orders_put: {"method":"PUT","path":"/v1/admin/purchase_orders/{id}","body":"json","idempotent":true},
+    orders_order: {"method":"POST","path":"/v1/admin/purchase_orders/{id}/order","idempotent":true},
+    orders_cancel: {"method":"POST","path":"/v1/admin/purchase_orders/{id}/cancel","idempotent":true},
+    orders_receive: {"method":"POST","path":"/v1/admin/purchase_orders/{id}/receive","body":"json","idempotent":true},
+    orders_document: {"method":"GET","path":"/v1/admin/purchase_orders/{id}/document","response":"raw"},
   },
 };
