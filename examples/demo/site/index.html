@@ -3,13 +3,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Demo shop</title>
-<style>
-body{font:1rem/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem}
-ul{list-style:none;padding:0;display:grid;gap:1.5rem;grid-template-columns:repeat(auto-fill,minmax(12rem,1fr))}
-img{width:100%;height:auto;border-radius:.5rem}
-h2{font-size:1rem;margin:.5rem 0 0}
-input,button{font:inherit;min-height:44px;padding:0 1rem}
-</style>
+<meta name="description" content="A demo shop of invented goods, with test payments: glasses made to a prescription, an engraved box and things for the home.">
+<link rel="canonical" href="./">
+<link rel="stylesheet" href="demo.css">
 <shop-cart></shop-cart>
 <h1>Demo shop</h1>
 <p>Invented products. Payments are test payments. Try the code <code>WELCOME10</code> in the basket.</p>
@@ -22,71 +18,57 @@ input,button{font:inherit;min-height:44px;padding:0 1rem}
 </form>
 <ul id="products"></ul>
 <script type="module">
-  const key = new URLSearchParams(location.search).get("key");
+  import { key, make, read, part, link, price, describe, schema } from "./demo.js";
   const note = document.getElementById("note");
-  const make = (tag, text) => Object.assign(document.createElement(tag), { textContent: text ?? "" });
   const again = document.getElementById("again");
   again.onclick = () => location.reload();
   const failed = (message) => { note.textContent = message; again.hidden = false; };
-  // A browser drops requests when its machine's network changes (Docker starting a container does
-  // that), so a read that got no answer, or a passing server error, is asked again.
-  async function read(path) {
-    for (let tries = 1; ; tries++) {
-      try {
-        const reply = await fetch(path, { headers: { Authorization: `Bearer ${key}` } });
-        if (reply.ok) return await reply.json();
-        if (reply.status < 500 && reply.status !== 429) tries = 4;
-        throw new Error(`The server answered ${reply.status}.`);
-      } catch (error) {
-        if (tries >= 4) throw error;
-        await new Promise((done) => setTimeout(done, tries * 700));
-      }
-    }
-  }
-  async function show() {
-    const cart = make("script");
-    cart.type = "module";
-    cart.src = "/cart.js";
-    cart.dataset.key = key;
-    cart.onerror = () => failed("The basket could not be loaded.");
-    document.head.append(cart);
-    search.onsubmit = (event) => {
-      event.preventDefault();
-      list(new FormData(search).get("q").trim()).catch((error) => failed(`The search failed. ${error.message}`));
-    };
-    await list("");
-  }
   const search = document.getElementById("search");
   let asked = 0;
+  let described = false;
   async function list(q) {
     const mine = ++asked;
     const products = (await read(`/v1/products?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}`)).data;
-    const details = await Promise.all(products.map((p) => read(`/v1/products/${p.handle}`)));
+    // The button adds a variant, which only the product itself names.
+    const details = await Promise.all(products.map((p) => (p.requires_configuration ? p : read(`/v1/products/${p.handle}`))));
     // A newer search has been asked for meanwhile.
     if (mine !== asked) return;
-    const items = [];
-    for (const [at, product] of products.entries()) {
-      const detail = details[at];
+    const items = products.map((product, at) => {
       const item = make("li");
-      const image = make("img");
-      image.src = product.image.url;
-      image.alt = product.image.alt;
-      image.width = image.height = 200;
-      const money = product.price.unit;
-      const price = new Intl.NumberFormat("en-GB", { style: "currency", currency: money.currency }).format(money.amount / 100);
-      const add = make("button", "Add to basket");
-      add.type = "button";
-      add.dataset.shopAdd = detail.variants[0].sku;
-      add.setAttribute("aria-label", `Add to basket: ${product.title}`);
-      item.append(image, make("h2", product.title), make("p", price), add);
-      items.push(item);
-    }
+      const address = link("product.html", { p: product.handle });
+      const image = make("img", "", { src: product.image.url, alt: "", width: 200, height: 200 });
+      const title = make("h2");
+      title.append(make("a", product.title, { href: address }));
+      item.append(image, title, make("p", price(product)));
+      if (product.requires_configuration) {
+        item.append(make("a", "Choose options", { href: address, class: "button", "aria-label": `Choose options: ${product.title}` }));
+      } else {
+        const add = make("button", "Add to basket", { type: "button", "aria-label": `Add to basket: ${product.title}` });
+        add.dataset.shopAdd = details[at].variants[0].sku;
+        item.append(add);
+      }
+      return item;
+    });
     document.getElementById("products").replaceChildren(...items);
+    if (!described && !q) {
+      described = true;
+      describe(document.querySelector('meta[name="description"]').content, "./", {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        itemListElement: products.map((p, at) => ({ "@type": "ListItem", position: at + 1, item: schema(p) })),
+      });
+    }
     // A basket that failed to load has already said so.
     if (again.hidden) note.textContent = products.length ? "" : q ? `Nothing matches “${q}”.` : "This shop has no products yet.";
     if (!products.length && !q) again.hidden = false;
   }
-  if (key) show().catch((error) => failed(`The products could not be loaded. ${error.message}`));
-  else note.textContent = "Open this page with ?key=pk_… (deploy/demo.sh prints the address).";
+  if (key) {
+    part("/cart.js", () => failed("The basket could not be loaded."));
+    search.onsubmit = (event) => {
+      event.preventDefault();
+      list(new FormData(search).get("q").trim()).catch((error) => failed(`The search failed. ${error.message}`));
+    };
+    list("").catch((error) => failed(`The products could not be loaded. ${error.message}`));
+  } else note.textContent = "Open this page with ?key=pk_… (deploy/demo.sh prints the address).";
 </script>
 </html>
