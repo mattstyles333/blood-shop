@@ -1,0 +1,124 @@
+/// The handlers of a store's sending settings.
+namespace mail
+
+pub fn mount_sending(mut w: kit.Walk) needs { sql.Db, sql.pg.Pg, kit.Ctx, Mailer, std.sys.Stdio } {
+    kit.serve<SendingApi.Routes>(mut w, { () -> http.ApiContract => SendingApi.contract() }, { () -> Vec<kit.OpDoc> => SendingApi.docs() }, []) { mut at => answer_sending(mut at) }
+}
+
+priv fn answer_sending(mut at: http.At<SendingApi.Routes>) -> http.Response needs { sql.Db, sql.pg.Pg, kit.Ctx, Mailer, std.sys.Stdio } {
+    provide { SendingApi.Live } { SendingApi.handle(mut at) }
+}
+
+/// Where the settings of the request's store end up: the request's mailer already has them over
+/// the server's, so this only reads back what was written.
+priv fn shown(store: str, now: Transport) -> Sending needs { sql.Db } fails { sql.Error } {
+    let own: Option<Own> = own_of(store)?
+    let (url, switched): (str, str) = match own { .Some(o) => (o.webhook_url.clone(), o.webhooks.clone()), .None => ("", "") }
+    let secret_set: bool = match own { .Some(o) => o.webhook_secret.len() > 0u64, .None => false }
+    Sending {
+        mail: if url.len() > 0u64 { "store" } else if now.mode == Mode.Log { "none" } else { "installation" },
+        from: now.from.clone(), reply_to: now.reply_to.clone(), webhook_url: url.clone(), webhook_secret_set: secret_set,
+        codes_an_hour: now.codes_an_hour,
+        webhooks: events.webhooks_on()? && switched != "off",
+    }
+}
+
+priv fn faults_of(input: SendingInput, taken: bool, allow_private: bool) -> Vec<engine.ProblemField> {
+    let faults: Vec<engine.ProblemField> = []
+    for (name, value) in [("from", (input.from ?? "").clone()), ("reply_to", (input.reply_to ?? "").clone())] {
+        if value.len() > 0u64 && !usable_address(value) {
+            faults.push(kit.field_error(name, "invalid", "Not an e-mail address."))
+        }
+    }
+    if taken { faults.push(kit.field_error("from", "taken", "Another store of this server sends from this address.")) }
+    let url: str = input.webhook_url ?? ""
+    if url.len() > 0u64 && events.address_fault(url, allow_private) is .Some(why) {
+        faults.push(kit.field_error("webhook_url", "invalid", why))
+    }
+    let secret: str = input.webhook_secret ?? ""
+    if secret.len() > 300u64 { faults.push(kit.field_error("webhook_secret", "invalid", "At most 300 characters.")) }
+    let codes: i64 = input.codes_an_hour ?? 0i64
+    if codes < 0i64 || codes > 60i64 { faults.push(kit.field_error("codes_an_hour", "invalid", "1 to 60, or 0 for the server's.")) }
+    faults
+}
+
+priv fn keep(store: str, input: SendingInput, base: Transport) needs { sql.Db, kit.Ctx } fails { http.Answered, sql.Error } {
+    let _ = sql"insert into store_sending (store_id) values ($store) on conflict (store_id) do nothing".exec()?
+    let old: Option<Own> = own_of(store)?
+    let was_url: str = match old { .Some(o) => o.webhook_url.clone(), .None => "" }
+    let from: str = input.from ?? ""
+    let taken: bool = from.len() > 0u64 && sql"select exists (select 1 from store_sending
+            where lower(from_address) = lower($from) and store_id <> $store)".scalar<bool>()?
+    let faults = faults_of(input, taken, base.allow_private)
+    let url: str = input.webhook_url ?? was_url
+    let had_secret: bool = match old { .Some(o) => o.webhook_secret.len() > 0u64, .None => false }
+    let secret: str = input.webhook_secret ?? ""
+    // A new receiver never gets mail signed with the secret of the one before.
+    if url.len() > 0u64 && secret.len() == 0u64 && (url != was_url || !had_secret) {
+        faults.push(kit.field_error("webhook_secret", "required", "Give the secret this receiver checks."))
+    }
+    if faults.len() > 0u64 { fail kit.invalid(faults) }
+    if input.from is .Some(v) { let _ = sql"update store_sending set from_address = $v where store_id = $store".exec()? }
+    if input.reply_to is .Some(v) { let _ = sql"update store_sending set reply_to = $v where store_id = $store".exec()? }
+    if input.webhook_url is .Some(v) {
+        let _ = sql"update store_sending set webhook_url = $v, webhook_secret = case when $v = '' then '' else webhook_secret end
+            where store_id = $store".exec()?
+    }
+    if secret.len() > 0u64 && url.len() > 0u64 {
+        let sealed: str = kit.seal(base.seal, secret)?
+        let _ = sql"update store_sending set webhook_secret = $sealed where store_id = $store".exec()?
+    }
+    if input.codes_an_hour is .Some(n) {
+        let _ = sql"update store_sending set codes_an_hour = nullif($n, 0) where store_id = $store".exec()?
+    }
+    if input.webhooks is .Some(v) { let _ = sql"update store_sending set webhooks = $v where store_id = $store".exec()? }
+    let _ = sql"update store_sending set updated_at = now() where store_id = $store".exec()?
+    kit.emit("sending.set", "store", store, kit.empty_object())?
+}
+
+pub layer SendingApi.Live: SendingApi needs { sql.Db, sql.pg.Pg, kit.Ctx, Mailer, std.sys.Stdio } {
+    fn sending_get() -> Sending fails { http.Answered } {
+        let store = kit.need_scope("read")?
+        try { shown(store, Mailer.current())? } catch { e => fail kit.db_error(e) }
+    }
+
+    fn sending_put(input: SendingInput) -> Sending fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        let now = Mailer.current()
+        try {
+            keep(store, input, now)?
+            // The request began with the settings before: the installation's are laid under again.
+            shown(store, transport_for(Mailer.installation(), store)?)?
+        } catch {
+            http.Answered { answer } => fail http.Answered { answer },
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn sending_delete() fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        try {
+            let gone = sql"delete from store_sending where store_id = $store".exec()?
+            if gone > 0 { kit.emit("sending.removed", "store", store, kit.empty_object())? }
+        } catch {
+            e => fail kit.db_error(e),
+        }
+    }
+
+    fn sending_test(input: TestInput) -> TestResult fails { http.Answered } {
+        let store = kit.need_scope("manage")?
+        if !usable_address(input.to) { fail kit.invalid([kit.field_error("to", "invalid", "Not an e-mail address.")]) }
+        let now = Mailer.current()
+        if now.mode == Mode.Log {
+            return TestResult { ok: false, detail: "Nothing is sent: set a receiver with PUT /v1/admin/sending, or mail on the server." }
+        }
+        let name: str = try { sql"select name from store where id = $store".scalar<str>()? } catch { e => fail kit.db_error(e) }
+        if !Mailer.hold() { fail kit.refuse("unavailable", "Mail is slow at the moment. Try again in a few seconds.") }
+        defer Mailer.let_go()
+        match Mailer.probe(now, name, store, input.to) {
+            Delivery.Sent => TestResult { ok: true, detail: "Handed over." },
+            Delivery.Refused { why } => TestResult { ok: false, detail: "Refused: $why" },
+            Delivery.Failed { why } => TestResult { ok: false, detail: "Failed: $why" },
+        }
+    }
+}
