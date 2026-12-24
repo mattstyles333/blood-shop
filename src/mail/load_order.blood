@@ -188,9 +188,13 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
         partial: o.partial,
         total: o.total - gone.total,
     }
+    let collect: Vec<str> = []
+    if o.collected {
+        for line in place_of(store, order)?.split("\n") { collect.push(line.clone()) }
+    }
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
-        credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to,
+        credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to, collect: move collect,
         po: o.po.clone(), invoiced: o.invoiced,
         day: match o.day.clone() { .Some(d) => .Some((d, o.collected)), .None => .None },
     } }, address.clone())
@@ -508,6 +512,14 @@ pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> 
     news(store, r.clone(), .Delivered, rows, address, secret)?
 }
 
+/// The place an order is collected from as it was placed with: name, address, hours and
+/// words, a line each.
+priv fn place_of(store: str, order: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select concat_ws(chr(10), p->>'name', concat_ws(', ', p->'address'->>'line1', p->'address'->>'line2', p->'address'->>'city', p->'address'->>'postcode'),
+            p->>'hours', p->>'instructions')
+        from (select o.shipping_rate->'place' as p from orders o where o.store_id = $store and o.id = $order) x".scalar<str>()?
+}
+
 /// A parcel waiting at its place to be collected.
 pub fn ready_facts(store: str, shipment: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
     let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, s.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
@@ -520,9 +532,7 @@ pub fn ready_facts(store: str, shipment: str, address: str, secret: str) -> Load
         from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
             join orders o on o.store_id = l.store_id and o.id = l.order_id
         where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
-    let place: str = sql"select concat_ws(chr(10), p->>'name', concat_ws(', ', p->'address'->>'line1', p->'address'->>'line2', p->'address'->>'city', p->'address'->>'postcode'),
-            p->>'hours', p->>'instructions')
-        from (select o.shipping_rate->'place' as p from orders o where o.store_id = $store and o.id = ${r.order_id}) x".scalar<str>()?
+    let place: str = place_of(store, r.order_id.clone())?
     match news(store, r.clone(), .ReadyToCollect, rows, address, secret)? {
         Loaded.Ready(Facts.Order { told }, to) => {
             let held = told.clone()
