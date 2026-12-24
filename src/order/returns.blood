@@ -273,14 +273,12 @@ priv struct ReturnRow {
     locale: str,
 }
 
-/// Returns of the store, newest first.
-pub fn return_page(store: str, status: str, after: str, take: i64) -> Vec<ReturnSummary> needs { sql.Db } fails { sql.Error } {
+/// The returns of these IDs as staff list them.
+pub fn returns_by_id(store: str, ids: str, order: sql.Query) -> Vec<ReturnSummary> needs { sql.Db } fails { sql.Error } {
     let rows = sql"select r.id, r.order_id, o.number::text as order_number, r.status, r.reason, r.note,
             to_char(r.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as created_at, o.currency, o.locale
         from return_request r join orders o on o.store_id = r.store_id and o.id = r.order_id
-        where r.store_id = $store and (${status} = '' or r.status = $status)
-            and (${after} = '' or (r.created_at, r.id) < (select created_at, id from return_request where store_id = $store and id = $after))
-        order by r.created_at desc, r.id desc limit $take".query_as<ReturnRow>()?
+        where r.store_id = $store and r.id = any(string_to_array($ids, ',')) order by ${order}".query_as<ReturnRow>()?
     let out: Vec<ReturnSummary> = []
     for r in rows {
         let left = charge_left(store, r.order_id, r.currency)?

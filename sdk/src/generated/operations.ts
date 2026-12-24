@@ -1,7 +1,7 @@
 // Written by tools/generate.sh from the server's OpenAPI document. Do not edit.
 
 import type { CallOptions, Operation } from "../index.ts";
-import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntryList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PayInput, Payment, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceStatusNow, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
+import type { AddressBookEntry, AdminCartCreate, AdminCartLines, AdminCartMade, AdminCollection, AdminCollectionList, AdminMenu, AdminMenuList, AdminPage, AdminPageList, AdminProduct, AdminProductList, AdminReview, AdminReviewList, Alternatives, ApiKey, ApiKeyInput, ApiKeyList, ApprovalDecline, ApprovalRequest, ApprovalSummaryList, Asset, AssetList, Attribute, AttributeInput, AttributeList, AuditEntry, AuditEntryList, BasketDetail, BasketList, Blueprint, CancelInput, Cart, CartAdd, CartCreate, CartCreated, CartDrawer, CartLinePatch, CartPatch, ChangeInput, CheckoutInput, CheckoutLink, CheckoutLinkInput, Checkup, CodeRequest, CodeSent, Collection, CollectionInput, CollectionList, Company, CompanyApplication, CompanyChange, CompanyInvite, CompanyMember, CompanyRecord, CompanyRecordList, CompanySelected, CompanySelection, CompanyTermsInput, Configuration, Configurator, ConfiguratorInput, ConfiguratorSummaryList, ConfigureInput, ConfirmInput, ContentPage, Country, Customer, CustomerChange, CustomerList, CustomerPut, CustomerRecord, DiscountUseList, DocumentRowList, EmailChange, EmailConfirm, Erased, Erasure, EventList, ExpressQuote, ExpressQuoteInput, FileInfo, FileRecordList, GiftCard, GiftCardBalance, GiftCardCode, GiftCardDetail, GiftCardInput, GiftCardList, GiftCardMade, GiftCardPatch, GiftCardResend, HoldInput, Import, ImportList, ImportResultList, IntakeInput, InviteRequest, Issued, LineAnswers, MailStopList, MailWording, MailWordingList, MarkPaidInput, Market, MarketInput, MarketList, Me, MemberChange, Menu, MenuInput, MessageView, MessageViewList, MoneyEntryList, MyCart, MyCompany, MyStoreCredit, NeedAnswerInput, NeedWaiveInput, NewApiKey, NoteInput, Order, OrderAnswerInput, OrderChange, OrderList, OrderPrivateData, OrderReply, PageCardList, PageInput, PastOrder, PastOrderPut, PastOrderRecordList, PayInput, Payment, PaymentRecord, PaymentRecordList, PaymentSession, PaymentSessionInput, PersonalData, Preview, PreviewInput, PriceListDetail, PriceListInput, PriceListSummaryList, PriceProblemList, PriceSeenList, PriceStatusNow, PrivateAccessList, Product, ProductInput, ProductList, ProfileChange, Quote, QuoteAcceptance, QuoteCreated, QuoteOffer, QuotePatch, QuoteRequest, QuoteSummaryList, Redirect, RedirectInput, RedirectList, RedirectTarget, RefundInput, RefundRecord, RefundRecordList, ReleaseInput, ReopenInput, Reopened, Reordered, ResolvedDoc, ReturnAnswerInput, ReturnApproveInput, ReturnInput, ReturnNoteInput, ReturnReceiveInput, ReturnSummary, ReturnSummaryList, Review, ReviewInput, ReviewList, RuleCodeBatch, RuleCodeList, RuleCodeState, RuleCodesMade, RuleDiscount, RuleDiscountInput, RuleDiscountList, RuleTaxRate, RuleTaxRateInput, RuleTaxRateList, RuleZone, RuleZoneInput, RuleZoneList, SalesReport, SavedAddress, Settings, SettingsInput, ShipInput, ShipmentRecord, ShipmentRecordList, SignInInput, SignedIn, StaffCancelInput, StaffCodeInput, StaffMember, StaffMemberInput, StaffMemberList, StaffOrder, StaffOrderRowList, StaffSession, StaffSessionInfo, StaffSignInInput, StaffUnordered, StockAlert, StockAlertInput, StockAlertRecord, StockAlertRecordList, StockChange, StockLevel, StockLevelList, StockLocation, StockLocationInput, StockLocationList, StockMovementList, Store, StoreCreditChanged, StoreCreditHistory, StoreCreditInput, Storefront, StorefrontInput, StorefrontList, Translation, TranslationEntryList, TranslationInput, WebhookDelivery, WebhookDeliveryList, WebhookDetail, WebhookInput, WebhookList, WebhookWithSecret, Wording } from "./types.ts";
 
 /**
  * Every operation of the server, grouped as its operation ID: `shop.store.get()`.
@@ -515,6 +515,31 @@ export interface Shop {
      * @param code the list's code.
      */
     lists_delete(code: string, options?: CallOptions): Promise<void>;
+    /**
+     * What each variant was shown at, in each market and currency, and when: the newest first.
+     *
+     * `GET /v1/admin/price_history`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    history_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** A variant's ID. */
+      variant?: string;
+      /** A market's ID. */
+      market?: string;
+      /** Such as `GBP`. */
+      currency?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<PriceSeenList>;
   };
   files: {
     /**
@@ -567,6 +592,34 @@ export interface Shop {
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     get(id: string, options?: CallOptions): Promise<Response>;
+    /**
+     * The files shoppers uploaded, newest first, without their content: download one with
+     * `files.get`. Needs the `private` scope.
+     *
+     * `GET /v1/admin/files`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** An order's ID. */
+      order?: string;
+      /** A basket's ID. */
+      cart?: string;
+      /** What the file is for. */
+      purpose?: string;
+      /** Private files, or the others. */
+      private?: boolean;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<FileRecordList>;
   };
   me: {
     /**
@@ -1168,14 +1221,24 @@ export interface Shop {
      * Every company of the store, newest first.
      *
      * `GET /v1/admin/companies`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** `applied`, `approved`, `suspended` or `rejected`. */
-      status?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only these. One or several of `applied`, `approved`, `suspended`, `rejected`, comma separated. */
+      status?: string;
+      /** Companies whose name has this in it. */
+      q?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
     }, options?: CallOptions): Promise<CompanyRecordList>;
     /**
      * Makes a company with no members yet; invite its first admin next.
@@ -1358,18 +1421,22 @@ export interface Shop {
      * Stock levels, by location and SKU.
      *
      * `GET /v1/admin/stock`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** only this SKU. */
-      sku?: string;
-      /** only this location. */
-      location?: string;
-      /** `true` for only the levels with more reserved than on the shelf. */
-      shortfall?: boolean;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only this SKU. */
+      sku?: string;
+      /** Only this location's code. */
+      location?: string;
+      /** Stock with more reserved than is on the shelf. */
+      shortfall?: boolean;
+      /** Changed at or after this moment. */
+      updated_since?: string;
     }, options?: CallOptions): Promise<StockLevelList>;
     /**
      * Sets what is on the shelf (`on_hand`) or changes it (`change`), with a reason.
@@ -1378,6 +1445,41 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     change(body: StockChange, options?: CallOptions): Promise<StockLevel>;
+    /**
+     * Who asked to be told when something is back in stock, newest first.
+     *
+     * `GET /v1/admin/stock_alerts`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    alerts_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `waiting`, `sent`, `cancelled`, comma separated. */
+      status?: string;
+      /** Only this address's. */
+      email?: string;
+      /** A variant's ID. */
+      variant?: string;
+      /** A SKU. */
+      sku?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<StockAlertRecordList>;
+    /**
+     * One of `stock_alerts.list`.
+     *
+     * `GET /v1/admin/stock_alerts/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    alerts_get(id: string, options?: CallOptions): Promise<StockAlertRecord>;
   };
   movements: {
     /**
@@ -1556,6 +1658,33 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     codes_disable(key: string, code: string, options?: CallOptions): Promise<void>;
+    /**
+     * Every order a discount or one of its codes was used on, newest first.
+     *
+     * `GET /v1/admin/discount_uses`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    uses_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** A discount's ID. */
+      discount?: string;
+      /** A discount code. */
+      code?: string;
+      /** An order's ID. */
+      order?: string;
+      /** Only this address's. */
+      email?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<DiscountUseList>;
   };
   gift: {
     /**
@@ -1741,7 +1870,6 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** only events whose `seq` is greater: the last one you have handled. */
       after?: number;
       /** page size, 1 to 100, default 20. */
       limit?: number;
@@ -2139,14 +2267,26 @@ export interface Shop {
      * Reviews to moderate, oldest first.
      *
      * `GET /v1/admin/reviews`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** `pending`, `published` or `hidden`. */
-      status?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only these. One or several of `pending`, `published`, `hidden`, comma separated. */
+      status?: string;
+      /** A product's handle. */
+      product?: string;
+      /** Only this many stars. */
+      rating?: number;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `oldest`, `created`; the first is the default. */
+      sort?: string;
     }, options?: CallOptions): Promise<AdminReviewList>;
     /**
      * Shows a review on the storefront.
@@ -2164,6 +2304,14 @@ export interface Shop {
      * Refuses: `not_found` (404 Not found). Check the path and the ID.
      */
     hide(id: string, options?: CallOptions): Promise<AdminReview>;
+    /**
+     * A review, published or not.
+     *
+     * `GET /v1/admin/reviews/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<AdminReview>;
   };
   payments: {
     /**
@@ -2259,6 +2407,34 @@ export interface Shop {
      * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     orders_put(source: string, number: string, body: PastOrderPut, options?: CallOptions): Promise<PastOrder>;
+    /**
+     * The orders brought over from the shop's earlier system, the one placed last first. Read
+     * one with its lines at `/admin/past_orders/{source}/{number}`.
+     *
+     * `GET /v1/admin/past_orders`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    orders_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only this address's. */
+      email?: string;
+      /** The system it came from. */
+      source?: string;
+      /** Its number there. */
+      number?: string;
+      /** As the earlier system said. */
+      status?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<PastOrderRecordList>;
   };
   countries: {
     /**
@@ -2565,6 +2741,45 @@ export interface Shop {
      * Refuses: `unavailable` (503 Unavailable). Retry shortly.
      */
     sessions_refund(id: string, options?: CallOptions): Promise<StaffUnordered>;
+    /**
+     * Every attempt to pay, newest first.
+     *
+     * `GET /v1/admin/payments`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    records_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `created`, `requires_action`, `authorised`, `paid`, `failed`, `cancelled`, comma separated. */
+      status?: string;
+      /** An order's ID. */
+      order?: string;
+      /** Such as `stripe`. */
+      provider?: string;
+      /** At least this, in minor units. */
+      amount_min?: number;
+      /** At most this, in minor units. */
+      amount_max?: number;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<PaymentRecordList>;
+    /**
+     * One of `payment_records.list`.
+     *
+     * `GET /v1/admin/payments/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    records_get(id: string, options?: CallOptions): Promise<PaymentRecord>;
   };
   quotes: {
     /**
@@ -2622,14 +2837,27 @@ export interface Shop {
      * `GET /v1/admin/quotes`. Needs the secret key.
      * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
      * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** `requested`, `offered`, `accepted`, `declined` or `expired`. */
-      status?: string;
       /** 1 to 100, 20 when left out. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only these. One or several of `requested`, `offered`, `accepted`, `declined`, `expired`, comma separated. */
+      status?: string;
+      /** A company's ID. */
+      company?: string;
+      /** Only this shopper's. */
+      email?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
     }, options?: CallOptions): Promise<QuoteSummaryList>;
     /**
      * Offers prices, and mails the shopper. A line left out is offered at its price of now.
@@ -2649,14 +2877,24 @@ export interface Shop {
      * The store's returns, newest first.
      *
      * `GET /v1/admin/returns`. Needs the secret key.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
      */
     list(query?: {
-      /** only those `requested`, `approved`, `received`, `closed` or `rejected`. */
-      status?: string;
       /** page size, 1 to 100, default 20. */
       limit?: number;
       /** `page.next_cursor` of the page before. */
       cursor?: string;
+      /** Only these. One or several of `requested`, `approved`, `received`, `closed`, `rejected`, comma separated. */
+      status?: string;
+      /** An order's ID. */
+      order?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
     }, options?: CallOptions): Promise<ReturnSummaryList>;
     /**
      * Agrees to a requested return. With `replace_with` it is an exchange: those products go on
@@ -2700,6 +2938,14 @@ export interface Shop {
      * Refuses: `conflict` (409 Conflict). Read the resource again, then retry.
      */
     close(id: string, body: ReturnNoteInput, options?: CallOptions): Promise<Order>;
+    /**
+     * A return.
+     *
+     * `GET /v1/admin/returns/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<ReturnSummary>;
   };
   messages: {
     /**
@@ -2738,6 +2984,14 @@ export interface Shop {
      * Refuses: `invalid_state` (409 Invalid state). Read the resource again: it cannot take this now.
      */
     resend(id: string, options?: CallOptions): Promise<MessageView>;
+    /**
+     * One mail of the outbox. A sign-in mail is never here.
+     *
+     * `GET /v1/admin/messages/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<MessageView>;
   };
   mail: {
     /**
@@ -2775,6 +3029,30 @@ export interface Shop {
      * @param locale BCP 47, as it was set.
      */
     wordings_delete(kind: string, locale: string, options?: CallOptions): Promise<void>;
+    /**
+     * Who asked for no more of a kind of mail, newest first. Only a hash of the address is
+     * kept: ask with `email` whether one is here.
+     *
+     * `GET /v1/admin/mail_stops`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    stops_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `cart_reminder`, `review_request`, `back_in_stock`, comma separated. */
+      kind?: string;
+      /** Only this address's. */
+      email?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<MailStopList>;
   };
   imports: {
     /**
@@ -2870,6 +3148,340 @@ export interface Shop {
       /** as above. */
       by?: string;
     }, options?: CallOptions): Promise<Response>;
+  };
+  baskets: {
+    /**
+     * Every basket, the one changed last first. `value` adds up its lines at the prices last
+     * shown to the shopper, before discounts, delivery and tax.
+     *
+     * `GET /v1/admin/baskets`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `open`, `quoted`, `completed`, `expired`, comma separated. */
+      status?: string;
+      /** Only this address's. */
+      email?: string;
+      /** A customer's ID. */
+      customer?: string;
+      /** A company's ID. */
+      company?: string;
+      /** Open baskets with something in them, not changed since this moment. */
+      abandoned_since?: string;
+      /** Lines worth at least this, in minor units. */
+      value_min?: number;
+      /** Lines worth at most this, in minor units. */
+      value_max?: number;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `updated`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<BasketList>;
+    /**
+     * One of `baskets.list`.
+     *
+     * `GET /v1/admin/baskets/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<BasketDetail>;
+  };
+  refunds: {
+    /**
+     * Every refund, newest first.
+     *
+     * `GET /v1/admin/refunds`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `pending`, `done`, `failed`, comma separated. */
+      status?: string;
+      /** An order's ID. */
+      order?: string;
+      /** A payment's ID. */
+      payment?: string;
+      /** At least this, in minor units. */
+      amount_min?: number;
+      /** At most this, in minor units. */
+      amount_max?: number;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<RefundRecordList>;
+    /**
+     * One of `refunds.list`.
+     *
+     * `GET /v1/admin/refunds/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<RefundRecord>;
+  };
+  shipments: {
+    /**
+     * Every parcel, the one sent last first.
+     *
+     * `GET /v1/admin/shipments`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `shipped`, `delivered`, comma separated. */
+      status?: string;
+      /** An order's ID. */
+      order?: string;
+      /** As written on the shipment. */
+      carrier?: string;
+      /** The whole number. */
+      tracking_number?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** Changed at or after this moment. */
+      updated_since?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<ShipmentRecordList>;
+    /**
+     * One of `shipments.list`.
+     *
+     * `GET /v1/admin/shipments/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<ShipmentRecord>;
+  };
+  money: {
+    /**
+     * The money ledger, newest first: every charge, payment, refund and credit note.
+     *
+     * `GET /v1/admin/money_entries`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    entries_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Only these. One or several of `charge`, `payment`, `refund`, `credit_note`, comma separated. */
+      kind?: string;
+      /** An order's ID. */
+      order?: string;
+      /** A payment's ID. */
+      payment?: string;
+      /** A refund's ID. */
+      refund?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<MoneyEntryList>;
+  };
+  private: {
+    /**
+     * Who read private data, newest first.
+     *
+     * `GET /v1/admin/private_access`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    access_list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Who read. */
+      actor?: string;
+      /** The ID of what was read. */
+      subject?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<PrivateAccessList>;
+  };
+  keys: {
+    /**
+     * An API key, revoked or not. Never the key itself.
+     *
+     * `GET /v1/admin/keys/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<ApiKey>;
+    /**
+     * Revokes a key: every request with it is refused from now on. Idempotent.
+     *
+     * `DELETE /v1/admin/keys/{id}`. Needs the secret key.
+     * @param id the key's ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    revoke(id: string, options?: CallOptions): Promise<void>;
+    /**
+     * The store's API keys, oldest first, the revoked ones too. Never the key itself.
+     *
+     * `GET /v1/admin/keys`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<ApiKeyList>;
+    /**
+     * Makes an API key and shows it, once. Among staff only an owner makes one that holds
+     * `manage`.
+     *
+     * `POST /v1/admin/keys`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    create(body: ApiKeyInput, options?: CallOptions): Promise<NewApiKey>;
+  };
+  staff: {
+    /**
+     * A member of staff, by email address or ID.
+     *
+     * `GET /v1/admin/staff/{email}`. Needs the secret key.
+     * @param email the address they sign in with, or the ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(email: string, options?: CallOptions): Promise<StaffMember>;
+    /**
+     * Invites a member of staff, or changes their name or role; a disabled person is active
+     * again. They sign in with their own address, so no mail is sent. Only an owner, or a secret
+     * key, makes or changes an owner, nobody gives a role with scopes they lack, and the last active owner keeps the role. Idempotent.
+     *
+     * `PUT /v1/admin/staff/{email}`. Needs the secret key.
+     * @param email the address they sign in with.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     */
+    put(email: string, body: StaffMemberInput, options?: CallOptions): Promise<StaffMember>;
+    /**
+     * Mails a 6-digit code to sign in to the admin. No link is mailed yet. The reply does not say
+     * whether the address is known. Takes no key.
+     *
+     * `POST /v1/admin/sign_in/code`. No key needed.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
+     */
+    request_code(body: StaffCodeInput, options?: CallOptions): Promise<CodeSent>;
+    /**
+     * Signs in with the code or the link. Takes no key.
+     *
+     * `POST /v1/admin/sign_in`. No key needed.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `code_refused` (422 Code refused). Ask for a new code.
+     * Refuses: `link_other_device` (409 Other device). Type the code, or open the link where it was asked for.
+     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
+     */
+    sign_in(body: StaffSignInInput, options?: CallOptions): Promise<StaffSession>;
+    /**
+     * Who is signed in, and what they may do. Only for a session: a key has none.
+     *
+     * `GET /v1/admin/session`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    me(options?: CallOptions): Promise<StaffSessionInfo>;
+    /**
+     * Ends this session.
+     *
+     * `DELETE /v1/admin/session`. Needs the secret key.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     */
+    sign_out(options?: CallOptions): Promise<void>;
+    /**
+     * The staff, by address.
+     *
+     * `GET /v1/admin/staff`. Needs the secret key.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+    }, options?: CallOptions): Promise<StaffMemberList>;
+    /**
+     * Stops a member of staff and ends their sessions at once. Not the last active owner.
+     * Idempotent.
+     *
+     * `POST /v1/admin/staff/{email}/disable`. Needs the secret key.
+     * @param email the address they sign in with.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
+     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
+     */
+    disable(email: string, options?: CallOptions): Promise<StaffMember>;
+  };
+  audit: {
+    /**
+     * One entry of who changed what.
+     *
+     * `GET /v1/admin/audit/{id}`. Needs the secret key.
+     * @param id its ID.
+     * Refuses: `not_found` (404 Not found). Check the path and the ID.
+     */
+    get(id: string, options?: CallOptions): Promise<AuditEntry>;
+    /**
+     * Who changed what: one entry for every admin write that succeeded, newest first. An import
+     * is one entry per run.
+     *
+     * `GET /v1/admin/audit`. Needs the secret key.
+     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
+     * Refuses: `bad_request` (400 Bad request). Check the path, query and headers against /openapi.json.
+     */
+    list(query?: {
+      /** page size, 1 to 100, default 20. */
+      limit?: number;
+      /** `page.next_cursor` of the page before. */
+      cursor?: string;
+      /** Who did it: a member of staff's or a key's ID. */
+      actor?: string;
+      /** The ID of what was changed. */
+      subject?: string;
+      /** At or after this time or date. */
+      since?: string;
+      /** Before this time or date. */
+      until?: string;
+      /** Made at or after this moment, such as `2026-01-05T09:00:00Z`. */
+      created_since?: string;
+      /** Made at or before this moment. */
+      created_until?: string;
+      /** One of `created`, `oldest`; the first is the default. */
+      sort?: string;
+    }, options?: CallOptions): Promise<AuditEntryList>;
   };
   assets: {
     /**
@@ -2997,129 +3609,6 @@ export interface Shop {
      */
     issue(id: string, options?: CallOptions): Promise<Issued>;
   };
-  staff: {
-    /**
-     * Mails a 6-digit code to sign in to the admin. No link is mailed yet. The reply does not say
-     * whether the address is known. Takes no key.
-     *
-     * `POST /v1/admin/sign_in/code`. No key needed.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
-     * Refuses: `unavailable` (503 Unavailable). Retry shortly.
-     */
-    request_code(body: StaffCodeInput, options?: CallOptions): Promise<CodeSent>;
-    /**
-     * Signs in with the code or the link. Takes no key.
-     *
-     * `POST /v1/admin/sign_in`. No key needed.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `code_refused` (422 Code refused). Ask for a new code.
-     * Refuses: `link_other_device` (409 Other device). Type the code, or open the link where it was asked for.
-     * Refuses: `rate_limited` (429 Too many requests). Wait, then retry.
-     */
-    sign_in(body: StaffSignInInput, options?: CallOptions): Promise<StaffSession>;
-    /**
-     * Who is signed in, and what they may do. Only for a session: a key has none.
-     *
-     * `GET /v1/admin/session`. Needs the secret key.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     */
-    me(options?: CallOptions): Promise<StaffSessionInfo>;
-    /**
-     * Ends this session.
-     *
-     * `DELETE /v1/admin/session`. Needs the secret key.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     */
-    sign_out(options?: CallOptions): Promise<void>;
-    /**
-     * The staff, by address.
-     *
-     * `GET /v1/admin/staff`. Needs the secret key.
-     */
-    list(query?: {
-      /** page size, 1 to 100, default 20. */
-      limit?: number;
-      /** `page.next_cursor` of the page before. */
-      cursor?: string;
-    }, options?: CallOptions): Promise<StaffMemberList>;
-    /**
-     * Invites a member of staff, or changes their name or role; a disabled person is active
-     * again. They sign in with their own address, so no mail is sent. Only an owner, or a secret
-     * key, makes or changes an owner, nobody gives a role with scopes they lack, and the last active owner keeps the role. Idempotent.
-     *
-     * `PUT /v1/admin/staff/{email}`. Needs the secret key.
-     * @param email the address they sign in with.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
-     */
-    put(email: string, body: StaffMemberInput, options?: CallOptions): Promise<StaffMember>;
-    /**
-     * Stops a member of staff and ends their sessions at once. Not the last active owner.
-     * Idempotent.
-     *
-     * `POST /v1/admin/staff/{email}/disable`. Needs the secret key.
-     * @param email the address they sign in with.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     * Refuses: `last_admin` (409 Last admin of a company). Make another member an admin first.
-     */
-    disable(email: string, options?: CallOptions): Promise<StaffMember>;
-  };
-  keys: {
-    /**
-     * The store's API keys, oldest first, the revoked ones too. Never the key itself.
-     *
-     * `GET /v1/admin/keys`. Needs the secret key.
-     */
-    list(query?: {
-      /** page size, 1 to 100, default 20. */
-      limit?: number;
-      /** `page.next_cursor` of the page before. */
-      cursor?: string;
-    }, options?: CallOptions): Promise<ApiKeyList>;
-    /**
-     * Makes an API key and shows it, once. Among staff only an owner makes one that holds
-     * `manage`.
-     *
-     * `POST /v1/admin/keys`. Needs the secret key.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     * Refuses: `forbidden` (403 Forbidden). Use a key or account with the needed scope.
-     */
-    create(body: ApiKeyInput, options?: CallOptions): Promise<NewApiKey>;
-    /**
-     * Revokes a key: every request with it is refused from now on. Idempotent.
-     *
-     * `DELETE /v1/admin/keys/{id}`. Needs the secret key.
-     * @param id the key's ID.
-     * Refuses: `not_found` (404 Not found). Check the path and the ID.
-     */
-    revoke(id: string, options?: CallOptions): Promise<void>;
-  };
-  audit: {
-    /**
-     * Who changed what: one entry for every admin write that succeeded, newest first. An import
-     * is one entry per run.
-     *
-     * `GET /v1/admin/audit`. Needs the secret key.
-     * Refuses: `invalid_input` (422 Invalid input). Correct the listed fields and send again.
-     */
-    list(query?: {
-      /** a staff member's ID or a key's. */
-      actor?: string;
-      /** the ID of the thing changed. */
-      subject?: string;
-      /** from this time on, as RFC 3339. */
-      since?: string;
-      /** before this time. */
-      until?: string;
-      /** page size, 1 to 100, default 20. */
-      limit?: number;
-      /** `page.next_cursor` of the page before. */
-      cursor?: string;
-    }, options?: CallOptions): Promise<AuditEntryList>;
-  };
 }
 
 export const operations: Record<string, Record<string, Operation>> = {
@@ -3181,11 +3670,13 @@ export const operations: Record<string, Record<string, Operation>> = {
     lists_get: {"method":"GET","path":"/v1/admin/price_lists/{code}"},
     lists_put: {"method":"PUT","path":"/v1/admin/price_lists/{code}","body":"json"},
     lists_delete: {"method":"DELETE","path":"/v1/admin/price_lists/{code}","response":"none"},
+    history_list: {"method":"GET","path":"/v1/admin/price_history","query":true},
   },
   files: {
     create: {"method":"POST","path":"/v1/files","body":"raw","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]],"idempotent":true},
     delete: {"method":"DELETE","path":"/v1/files/{id}","query":true,"tokens":["cart","order","customer"],"needs":[["cart"],["order"]]},
     get: {"method":"GET","path":"/v1/admin/files/{id}","response":"raw"},
+    list: {"method":"GET","path":"/v1/admin/files","query":true},
   },
   me: {
     file: {"method":"GET","path":"/v1/me/files/{id}","tokens":["customer"],"needs":[["customer"]],"response":"raw"},
@@ -3268,6 +3759,8 @@ export const operations: Record<string, Record<string, Operation>> = {
   stock: {
     list: {"method":"GET","path":"/v1/admin/stock","query":true},
     change: {"method":"POST","path":"/v1/admin/stock","body":"json","idempotent":true},
+    alerts_list: {"method":"GET","path":"/v1/admin/stock_alerts","query":true},
+    alerts_get: {"method":"GET","path":"/v1/admin/stock_alerts/{id}"},
   },
   movements: {
     list: {"method":"GET","path":"/v1/admin/stock_movements","query":true},
@@ -3294,6 +3787,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     codes_list: {"method":"GET","path":"/v1/admin/discounts/{key}/codes","query":true},
     codes_create: {"method":"POST","path":"/v1/admin/discounts/{key}/codes","body":"json","idempotent":true},
     codes_disable: {"method":"DELETE","path":"/v1/admin/discounts/{key}/codes/{code}","response":"none"},
+    uses_list: {"method":"GET","path":"/v1/admin/discount_uses","query":true},
   },
   gift: {
     cards_balance: {"method":"POST","path":"/v1/gift_cards/balance","body":"json","tokens":["customer"],"idempotent":true},
@@ -3363,6 +3857,7 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/admin/reviews","query":true},
     publish: {"method":"POST","path":"/v1/admin/reviews/{id}/publish","idempotent":true},
     hide: {"method":"POST","path":"/v1/admin/reviews/{id}/hide","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/reviews/{id}"},
   },
   payments: {
     test_page: {"method":"GET","path":"/v1/test_payments/{id}","response":"raw"},
@@ -3378,6 +3873,7 @@ export const operations: Record<string, Record<string, Operation>> = {
   past: {
     orders_get: {"method":"GET","path":"/v1/admin/past_orders/{source}/{number}"},
     orders_put: {"method":"PUT","path":"/v1/admin/past_orders/{source}/{number}","body":"json"},
+    orders_list: {"method":"GET","path":"/v1/admin/past_orders","query":true},
   },
   countries: {
     list: {"method":"GET","path":"/v1/countries","query":true,"tokens":["customer"]},
@@ -3405,6 +3901,8 @@ export const operations: Record<string, Record<string, Operation>> = {
     sessions_create: {"method":"POST","path":"/v1/carts/{id}/payment_session","body":"json","tokens":["cart","customer"],"needs":[["cart"]],"idempotent":true},
     sessions_list: {"method":"GET","path":"/v1/admin/payment_sessions"},
     sessions_refund: {"method":"POST","path":"/v1/admin/payment_sessions/{id}/refund","idempotent":true},
+    records_list: {"method":"GET","path":"/v1/admin/payments","query":true},
+    records_get: {"method":"GET","path":"/v1/admin/payments/{id}"},
   },
   quotes: {
     get: {"method":"GET","path":"/v1/quotes/{id}","tokens":["quote","customer"],"needs":[["quote"],["customer"]]},
@@ -3420,16 +3918,19 @@ export const operations: Record<string, Record<string, Operation>> = {
     reject: {"method":"POST","path":"/v1/admin/returns/{id}/reject","body":"json","idempotent":true},
     receive: {"method":"POST","path":"/v1/admin/returns/{id}/receive","body":"json","idempotent":true},
     close: {"method":"POST","path":"/v1/admin/returns/{id}/close","body":"json","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/returns/{id}"},
   },
   messages: {
     list: {"method":"GET","path":"/v1/admin/messages","query":true},
     resend: {"method":"POST","path":"/v1/admin/messages/{id}/resend","idempotent":true},
+    get: {"method":"GET","path":"/v1/admin/messages/{id}"},
   },
   mail: {
     preview: {"method":"POST","path":"/v1/admin/mail_previews","body":"json"},
     wordings_list: {"method":"GET","path":"/v1/admin/mail_wordings"},
     wordings_put: {"method":"PUT","path":"/v1/admin/mail_wordings/{kind}/{locale}","body":"json"},
     wordings_delete: {"method":"DELETE","path":"/v1/admin/mail_wordings/{kind}/{locale}","response":"none"},
+    stops_list: {"method":"GET","path":"/v1/admin/mail_stops","query":true},
   },
   imports: {
     create: {"method":"POST","path":"/v1/admin/imports","body":"raw","query":true,"idempotent":true},
@@ -3441,6 +3942,44 @@ export const operations: Record<string, Record<string, Operation>> = {
   reports: {
     sales: {"method":"GET","path":"/v1/admin/reports/sales","query":true},
     sales_csv: {"method":"GET","path":"/v1/admin/reports/sales.csv","query":true,"response":"raw"},
+  },
+  baskets: {
+    list: {"method":"GET","path":"/v1/admin/baskets","query":true},
+    get: {"method":"GET","path":"/v1/admin/baskets/{id}"},
+  },
+  refunds: {
+    list: {"method":"GET","path":"/v1/admin/refunds","query":true},
+    get: {"method":"GET","path":"/v1/admin/refunds/{id}"},
+  },
+  shipments: {
+    list: {"method":"GET","path":"/v1/admin/shipments","query":true},
+    get: {"method":"GET","path":"/v1/admin/shipments/{id}"},
+  },
+  money: {
+    entries_list: {"method":"GET","path":"/v1/admin/money_entries","query":true},
+  },
+  private: {
+    access_list: {"method":"GET","path":"/v1/admin/private_access","query":true},
+  },
+  keys: {
+    get: {"method":"GET","path":"/v1/admin/keys/{id}"},
+    revoke: {"method":"DELETE","path":"/v1/admin/keys/{id}","response":"none"},
+    list: {"method":"GET","path":"/v1/admin/keys","query":true},
+    create: {"method":"POST","path":"/v1/admin/keys","body":"json"},
+  },
+  staff: {
+    get: {"method":"GET","path":"/v1/admin/staff/{email}"},
+    put: {"method":"PUT","path":"/v1/admin/staff/{email}","body":"json"},
+    request_code: {"method":"POST","path":"/v1/admin/sign_in/code","body":"json"},
+    sign_in: {"method":"POST","path":"/v1/admin/sign_in","body":"json"},
+    me: {"method":"GET","path":"/v1/admin/session"},
+    sign_out: {"method":"DELETE","path":"/v1/admin/session","response":"none"},
+    list: {"method":"GET","path":"/v1/admin/staff","query":true},
+    disable: {"method":"POST","path":"/v1/admin/staff/{email}/disable"},
+  },
+  audit: {
+    get: {"method":"GET","path":"/v1/admin/audit/{id}"},
+    list: {"method":"GET","path":"/v1/admin/audit","query":true},
   },
   assets: {
     create: {"method":"POST","path":"/v1/admin/assets","body":"raw","query":true,"idempotent":true},
@@ -3457,22 +3996,5 @@ export const operations: Record<string, Record<string, Operation>> = {
     list: {"method":"GET","path":"/v1/admin/documents","query":true},
     list_csv: {"method":"GET","path":"/v1/admin/documents.csv","query":true,"response":"raw"},
     issue: {"method":"POST","path":"/v1/admin/orders/{id}/documents","idempotent":true},
-  },
-  staff: {
-    request_code: {"method":"POST","path":"/v1/admin/sign_in/code","body":"json"},
-    sign_in: {"method":"POST","path":"/v1/admin/sign_in","body":"json"},
-    me: {"method":"GET","path":"/v1/admin/session"},
-    sign_out: {"method":"DELETE","path":"/v1/admin/session","response":"none"},
-    list: {"method":"GET","path":"/v1/admin/staff","query":true},
-    put: {"method":"PUT","path":"/v1/admin/staff/{email}","body":"json"},
-    disable: {"method":"POST","path":"/v1/admin/staff/{email}/disable"},
-  },
-  keys: {
-    list: {"method":"GET","path":"/v1/admin/keys","query":true},
-    create: {"method":"POST","path":"/v1/admin/keys","body":"json"},
-    revoke: {"method":"DELETE","path":"/v1/admin/keys/{id}","response":"none"},
-  },
-  audit: {
-    list: {"method":"GET","path":"/v1/admin/audit","query":true},
   },
 };

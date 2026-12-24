@@ -341,3 +341,36 @@ pub fn list_order(given: Given) -> sql.Query {
 
 /// The cursor's content for a row.
 pub fn list_cursor(given: Given, key: str, id: str) -> str { "${given.list.sorts[given.sort].name}\n$key\n$id" }
+
+/// The IDs of one page of a list, in its order and comma separated, and where the next one starts.
+pub struct IdPage {
+    pub ids: str,
+    pub page: PageInfo,
+}
+
+@derive(sql.Row)
+priv struct IdRow {
+    id: str,
+    sort_key: str,
+}
+
+/// One page of `from` (a table and its alias, and any joins). `parts` are the store's condition and
+/// the `Own` ones. Read the rows by these IDs and order them by `list_order`.
+pub fn list_page(given: Given, from: str, move parts: Vec<sql.Query>, limit: Option<u64>) -> IdPage needs { sql.Db } fails { sql.Error } {
+    let size = page_limit(limit)
+    let take = (size + 1u64).to_i64()
+    for c in list_conditions(given) { parts.push(c.clone()) }
+    let wanted = sql.and_all(parts)
+    let tables = sql.frag(from)
+    let id = sql.frag(given.list.id)
+    let key = list_key(given)
+    let order = list_order(given)
+    let rows = sql"select (${id})::text as id, ${key} as sort_key from ${tables} where ${wanted} order by ${order} limit $take".query_as<IdRow>()?
+    let found = page(move rows, size, |r: IdRow| list_cursor(given, r.sort_key, r.id))
+    let ids: str = ""
+    for r in found.data {
+        if ids.len() > 0u64 { ids.push(",") }
+        ids.push(r.id)
+    }
+    IdPage { ids, page: PageInfo { next_cursor: found.page.next_cursor.clone(), has_more: found.page.has_more } }
+}

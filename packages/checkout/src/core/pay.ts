@@ -280,7 +280,7 @@ export function paying(store: StoreParts) {
     end(null, told.error?.message ?? null);
   }
 
-  async function declined(message: string | null) {
+  async function declined(message?: string | null) {
     kept.set("paying", null);
     kept.set("sent", null);
     await store.read();
@@ -288,7 +288,7 @@ export function paying(store: StoreParts) {
     // closed cart does not show all of it (a code that was not taken).
     await change();
     asked = 0;
-    changed({ busy: false, confirming: false, declined: true, message });
+    changed({ busy: false, confirming: false, declined: true, message: message ?? null });
   }
 
   /** Reads until the order says what became of its payment; after a minute it is shown as it is. */

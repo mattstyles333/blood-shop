@@ -340,14 +340,15 @@ pub layer QuoteApi.Live: QuoteApi needs { sql.Db, sql.pg.Pg, kit.Ctx, payment.De
         view_of(id)?
     }
 
-    fn quotes_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<QuoteSummary> fails { http.Answered } {
+    fn quotes_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<QuoteSummary> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
-        let wanted: str = (status ?? "").clone()
+        let given = kit.need_list("quotes", req, cursor)?
         try {
-            let rows = summaries(list_quotes(store, wanted, after, size + 1u64)?, kit.Ctx.locale())
-            kit.page(move rows, size, |q: QuoteSummary| "${q.number}")
+            let parts: Vec<sql.Query> = [sql"q.store_id = $store"]
+            if kit.given_value(given, "email") is .Some(e) { parts.push(sql"q.email = ${e}::citext") }
+            let found = kit.list_page(given, "quote q", move parts, limit)?
+            let data = summaries(quotes_by_id(store, found.ids, kit.list_order(given))?, kit.Ctx.locale())
+            kit.List { data, page: found.page.clone() }
         } catch {
             e => fail kit.db_error(e),
         }

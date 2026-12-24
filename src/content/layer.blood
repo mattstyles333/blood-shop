@@ -392,13 +392,22 @@ pub layer Api.Live: Api needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } {
         }
     }
 
-    fn reviews_list(status: Option<str>, limit: Option<u64>, cursor: Option<str>) -> kit.List<AdminReview> fails { http.Answered } {
+    fn reviews_list(limit: Option<u64>, cursor: Option<str>, req: http.Request) -> kit.List<AdminReview> fails { http.Answered } {
         let store = kit.need_scope("read")?
-        let size = kit.page_limit(limit)
-        let after = kit.cursor_key(cursor)?
+        let given = kit.need_list("reviews", req, cursor)?
         try {
-            let rows = queued_reviews(store, status ?? "", after, size + 1u64)?
-            kit.page(move rows, size, |r: AdminReview| r.id.clone())
+            let parts: Vec<sql.Query> = [sql"r.store_id = $store"]
+            if kit.given_value(given, "product") is .Some(p) {
+                parts.push(sql"r.product_id = (select id from product where store_id = $store and handle = $p)")
+            }
+            if kit.given_value(given, "rating") is .Some(n) { parts.push(sql"r.rating = ${n}::bigint") }
+            let found = kit.list_page(given, "review r", move parts, limit)?
+            let data: Vec<AdminReview> = []
+            for id in found.ids.split(",") {
+                if id.len() == 0u64 { continue }
+                if find_admin_review(store, id.clone())? is .Some(r) { data.push(r) }
+            }
+            kit.List { data, page: found.page.clone() }
         } catch {
             e => fail kit.db_error(e),
         }
