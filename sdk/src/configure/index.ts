@@ -41,6 +41,9 @@ export function defineConfigurator(options: ConfiguratorOptions, tag = "shop-con
   // A session that ended by itself. Where the page has `cart.js`, it sees to it.
   const kept = saved(options.key);
   let who = kept.get("customer");
+  addEventListener("storage", (event) => {
+    if (event.key === `bs.${options.key.slice(-12)}.customer` && event.newValue === null && !(window as any).shop?.cart) forget(options.key);
+  });
   document.addEventListener("shop:signin", () => {
     if (who && !kept.get("customer") && !(window as any).shop?.cart) forget(options.key);
     who = kept.get("customer");
