@@ -104,6 +104,32 @@ priv struct Placed {
     invoiced: bool,
     day: Option<str>,
     collected: bool,
+    /// What `ready_said` reads, as JSON.
+    ready: str,
+}
+
+@derive(std.Json)
+priv struct ReadyAbout {
+    locale: str,
+    arrives: Option<cart.types.Arrives> = .None,
+    unsent: bool,
+    min: Option<i64> = .None,
+    max: Option<i64> = .None,
+    parcel: bool,
+    asked: bool,
+    private: bool,
+}
+
+/// The sentence the order page says about when the order is ready.
+priv fn ready_said(held: str) -> Option<str> {
+    let found: Option<ReadyAbout> = try { .Some(std.json.decode<ReadyAbout>(held)?) } catch { _ => .None }
+    let .Some(about) = found else { return .None }
+    if !about.unsent { return .None }
+    let .Some(most) = about.max else { return .None }
+    let days = engine.LeadRange.new((about.min ?? most).to_u32(), most.to_u32())
+    let after = cart.line_wait(about.parcel, about.private, about.asked)
+    let said = cart.estimate(about.locale.clone(), .Some(days), after, about.arrives.clone())?
+    .Some(said.text.clone())
 }
 
 @derive(sql.Row)
@@ -145,7 +171,19 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
             order_owed(o.store_id, o.id, o.currency) as due,
             o.total_is_partial as partial, o.po_number as po,
             to_char(o.delivery_day, 'YYYY-MM-DD') as day, coalesce(o.shipping_rate->>'kind' = 'collect', false) as collected,
-            exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice') as invoiced
+            exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice') as invoiced,
+            jsonb_build_object(
+                'locale', o.locale, 'arrives', o.shipping_rate -> 'arrives',
+                'unsent', o.fulfilment_status in ('unfulfilled', 'in_progress'),
+                'min', (select max((shown -> 'lead_days' ->> 'min')::int) from order_line where store_id = o.store_id and order_id = o.id),
+                'max', (select max((shown -> 'lead_days' ->> 'max')::int) from order_line where store_id = o.store_id and order_id = o.id),
+                'parcel', exists (select 1 from intake n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'awaiting_item'),
+                'asked', exists (select 1 from order_need n where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open'),
+                'private', exists (select 1 from order_need n join order_line l on l.store_id = n.store_id and l.id = n.line_id
+                    where n.store_id = o.store_id and n.order_id = o.id and n.status = 'open' and (n.kind = 'confirm_pd'
+                        or exists (select 1 from jsonb_array_elements(coalesce(l.configuration -> 'summary', '[]')) s
+                            where s ->> 'step' = n.field and (s ->> 'private')::boolean)))
+            )::text as ready
         from orders o where o.store_id = $store and o.id = $order and o.status <> 'cancelled'".query_opt<Placed>()?
     let .Some(o) = found else { return Loaded.Stale }
     let inclusive: bool = o.tax_included
@@ -200,10 +238,11 @@ priv fn sold_facts(store: str, order: str, address: str, secret: str, live: bool
     if o.collected {
         for line in place_of(store, order)?.split("\n") { collect.push(line.clone()) }
     }
+    let ready: Option<str> = if o.day is .Some(_) || o.collected { .None } else { ready_said(o.ready.clone()) }
     Loaded.Ready(Facts.OrderPlaced { order: OrderFacts {
         number: o.number.clone(), page: page_of(store, order, secret)?, currency: o.currency.clone(), items: move lines, sums,
         credit_used: .Some(o.credit_used), paid: .Some(o.paid), due: .Some(o.due), ship_to: move ship_to, collect: move collect,
-        po: o.po.clone(), invoiced: o.invoiced, gift_used: move gift_used,
+        po: o.po.clone(), invoiced: o.invoiced, gift_used: move gift_used, ready: ready,
         day: match o.day.clone() { .Some(d) => .Some((d, o.collected)), .None => .None },
     } }, address.clone())
 }

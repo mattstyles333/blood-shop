@@ -106,7 +106,13 @@ priv fn collect_from(lang: cart.words.Lang, p: cart.types.Place, day: Option<str
 
 priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
     if collected_at(v.order) is .Some(place) { return collect_from(lang, place, v.order.delivery_day.clone()) }
-    let .Some(a) = v.order.shipping_address else { return cart.html.none() }
+    let waited: Option<str> = match v.order.delivery_estimate.clone() {
+        .Some(e) => if e.arrives is .None { .Some(e.text.clone()) } else { .None },
+        .None => .None,
+    }
+    let .Some(a) = v.order.shipping_address else {
+        return match waited { .Some(said) => para(said), .None => cart.html.none() }
+    }
     let out: Vec<cart.html.Html> = [
         cart.html.el("b", [], [cart.html.text(cart.words.word(lang, .ShipTo))]),
         cart.html.el("br", [], []),
@@ -115,7 +121,7 @@ priv fn delivery_to(lang: cart.words.Lang, v: OrderView) -> cart.html.Html {
     if v.order.shipping_option is .Some(s) {
         out.push(cart.html.el("br", [], []))
         out.push(cart.html.text(s.name))
-        let chosen: Option<str> = match v.order.delivery_day.clone() { .Some(d) => .Some(day_said(lang, d, false, .None)), .None => arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) }
+        let chosen: Option<str> = match v.order.delivery_day.clone() { .Some(d) => .Some(day_said(lang, d, false, .None)), .None => match waited.clone() { .Some(said) => .Some(said), .None => arrival(lang, s.arrives, s.min_days, s.max_days, v.today.clone()) } }
         if chosen is .Some(when) {
             out.push(cart.html.el("br", [], []))
             out.push(cart.html.text(when))
@@ -355,7 +361,9 @@ priv fn ways_on(lang: cart.words.Lang, site: Site, v: OrderView) -> cart.html.Ht
     let out: Vec<cart.html.Html> = []
     // A collected order is not sent: its own words say when to come.
     if v.order.delivery_day is .None && collected_at(v.order.clone()) is .None && (v.order.fulfilment_status == .Unfulfilled || v.order.fulfilment_status == .InProgress) {
-        if v.order.expected_dispatch is .Some(d) {
+        // A day to send by means nothing while something is still waited for.
+        let waiting: bool = match v.order.delivery_estimate.clone() { .Some(e) => e.after.is_some(), .None => false }
+        if v.order.expected_dispatch is .Some(d) && !waiting {
             out.push(para(cart.words.filled(lang, .SendsOn, [("d", cart.words.date(lang, d.clone(), .None))])))
         }
     }
