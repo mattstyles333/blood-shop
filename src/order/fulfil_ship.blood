@@ -39,6 +39,54 @@ pub fn send_parcel(store: str, order: LockedOrder, wanted: Vec<(str, i64)>, carr
         fail kit.refuse("conflict", "Only a confirmed order that is paid or on account, with no hold, can ship.")
     }
     let id = order.id.clone()
+    let said = parcel_carrier(store, carrier.clone(), number.clone(), url.clone())?
+    let shipment = sql"insert into shipment (store_id, order_id, carrier, carrier_code, tracking_number, tracking_url)
+        values ($store, $id, ${said.name}, ${said.code}, $number, ${said.url}) returning id".scalar<str>()?
+    let email: str = order.email.clone()
+    let locale: str = order.locale.clone()
+    let storefront: Option<str> = order.storefront_id.clone()
+    fill_parcel(store, order, shipment, wanted)?
+    // What is collected is not on its way: the buyer hears from `ready_parcel`.
+    if !is_collected(store, id)? {
+        let _ = mail.queue(store, mail.Notice {
+            kind: mail.Kind.Shipped, to: email, locale: locale,
+            storefront_id: storefront, subject_id: shipment.clone(),
+        })?
+    }
+    kit.emit("order.shipped", "order", id, kit.empty_object())?
+    shipment
+}
+
+/// What a parcel is told of its carrier.
+pub struct ParcelCarrier {
+    pub code: Option<str>,
+    pub name: Option<str>,
+    pub url: Option<str>,
+}
+
+/// A carrier named by code or name takes the listed name and makes the link; any other words
+/// are kept as they are. A link that was sent wins.
+pub fn parcel_carrier(store: str, move carrier: Option<str>, move number: Option<str>, move url: Option<str>) -> ParcelCarrier needs { sql.Db } fails { sql.Error } {
+    let .Some(given) = carrier else { return ParcelCarrier { code: .None, name: .None, url } }
+    match find_carrier(carriers(store)?, given.clone()) {
+        .Some(c) => {
+            let made: Option<str> = match url {
+                .Some(u) => .Some(u),
+                .None => tracking_link(c.url_pattern.clone(), number ?? ""),
+            }
+            ParcelCarrier { code: .Some(c.code.clone()), name: .Some(c.name.clone()), url: made }
+        },
+        .None => ParcelCarrier { code: .None, name: .Some(given), url },
+    }
+}
+
+/// Puts `wanted`, or everything still to send when empty, into a parcel that holds nothing yet.
+/// The caller has locked the order.
+pub fn fill_parcel(store: str, order: LockedOrder, shipment: str, wanted: Vec<(str, i64)>) needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+    if !may_ship(order.status, order.payment_status, order.held) {
+        fail kit.refuse("conflict", "Only a confirmed order that is paid or on account, with no hold, can ship.")
+    }
+    let id = order.id.clone()
     let rows = ship_rows(store, id)?
     let asked: Map<str, i64> = Map.new()
     for pair in wanted {
@@ -64,8 +112,6 @@ pub fn send_parcel(store: str, order: LockedOrder, wanted: Vec<(str, i64)>, carr
         let done = stock.ship(store, takes)?
         if done.short.len() > 0u64 { fail kit.refuse("conflict", "Line ${done.short[0u64].order_line_id} holds too few units in stock.") }
     }
-    let shipment = sql"insert into shipment (store_id, order_id, carrier, tracking_number, tracking_url)
-        values ($store, $id, $carrier, $number, $url) returning id".scalar<str>()?
     for i in 0u64..lines.len() {
         let line: str = lines[i].clone()
         let quantity = counts[i]
@@ -76,15 +122,6 @@ pub fn send_parcel(store: str, order: LockedOrder, wanted: Vec<(str, i64)>, carr
         let _ = sql"update intake set status = 'returned', updated_at = now() where store_id = $store and line_id = $line and status = 'ready'
             and exists (select 1 from order_line l where l.store_id = $store and l.id = $line and l.shipped_quantity + l.cancelled_quantity = l.quantity)".exec()?
     }
-    // What is collected is not on its way: the buyer hears from `ready_parcel`.
-    if !is_collected(store, id)? {
-        let _ = mail.queue(store, mail.Notice {
-            kind: mail.Kind.Shipped, to: order.email.clone(), locale: order.locale.clone(),
-            storefront_id: order.storefront_id.clone(), subject_id: shipment.clone(),
-        })?
-    }
-    kit.emit("order.shipped", "order", id, kit.empty_object())?
-    shipment
 }
 
 /// Moves the service job of a line on and keeps what staff say about it.
@@ -113,8 +150,9 @@ pub fn deliver_parcel(store: str, order: str, shipment: str) needs { sql.Db, kit
     let changed = sql"update shipment set status = 'delivered', delivered_at = now()
         where store_id = $store and order_id = $order and id = $shipment and status = 'shipped'".exec()?
     if changed == 0i64 {
-        let known = sql"select exists (select 1 from shipment where store_id = $store and order_id = $order and id = $shipment)".scalar<bool>()?
-        if !known { fail kit.not_found() }
+        let known = sql"select status from shipment where store_id = $store and order_id = $order and id = $shipment".scalar_opt<str>()?
+        if known is .None { fail kit.not_found() }
+        if known is .Some(status) && status == "cancelled" { fail kit.refuse("conflict", "This parcel is cancelled.") }
         return
     }
     if !is_collected(store, order)? { tell_buyer(store, order, mail.Kind.Delivered, shipment)? }
@@ -132,8 +170,9 @@ pub fn ready_parcel(store: str, order: str, shipment: str) needs { sql.Db, kit.C
     let changed = sql"update shipment set ready_at = now() where store_id = $store and order_id = $order and id = $shipment
             and status = 'shipped' and ready_at is null".exec()?
     if changed == 0i64 {
-        let known = sql"select exists (select 1 from shipment where store_id = $store and order_id = $order and id = $shipment)".scalar<bool>()?
-        if !known { fail kit.not_found() }
+        let known = sql"select status from shipment where store_id = $store and order_id = $order and id = $shipment".scalar_opt<str>()?
+        if known is .None { fail kit.not_found() }
+        if known is .Some(status) && status == "cancelled" { fail kit.refuse("conflict", "This parcel is cancelled.") }
         return
     }
     kit.emit_for(store, "shipment.ready", "shipment", shipment, kit.json("{\"order_id\":${std.json.encode(order)}}"))?

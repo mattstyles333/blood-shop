@@ -40,7 +40,7 @@ priv fn queue_cart_reminders() -> i64 needs { sql.Db } fails { sql.Error } {
     sql"insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
         select c.store_id, c.storefront_id, 'cart_reminder', coalesce(c.email, u.email), c.locale, 'cart', c.id
         from cart c
-        join store s on s.id = c.store_id and s.settings->'mail'->'cart_reminder'->>'enabled' = 'true'
+        join store s on s.id = c.store_id and s.closed_at is null and s.settings->'mail'->'cart_reminder'->>'enabled' = 'true'
         left join customer u on u.store_id = c.store_id and u.id = c.customer_id
         where c.status = 'open' and c.order_id is null and c.expires_at > now() and coalesce(c.email, u.email) is not null
             and c.updated_at <= now() - make_interval(hours => (s.settings->'mail'->'cart_reminder'->>'after_hours')::int)
@@ -62,7 +62,7 @@ priv fn queue_review_requests() -> i64 needs { sql.Db } fails { sql.Error } {
     sql"insert into message (store_id, storefront_id, kind, to_email, locale, subject_type, subject_id)
         select o.store_id, o.storefront_id, 'review_request', o.email, o.locale, 'order', o.id
         from orders o
-        join store s on s.id = o.store_id and s.settings->'mail'->'review_request'->>'enabled' = 'true'
+        join store s on s.id = o.store_id and s.closed_at is null and s.settings->'mail'->'review_request'->>'enabled' = 'true'
         join lateral (select max(p.delivered_at) as at from shipment p where p.store_id = o.store_id and p.order_id = o.id) d on true
         where o.fulfilment_status = 'delivered' and o.status <> 'cancelled' and o.email <> ''
             and mail_consents(o.store_id, o.email::citext, o.marketing_consent, o.created_at)
@@ -93,7 +93,7 @@ priv fn queue_back_in_stock() -> i64 needs { sql.Db } fails { sql.Error } {
                     - (select count(*) from stock_alert t where t.store_id = a.store_id and t.variant_id = a.variant_id
                         and t.status = 'sent' and t.queued_at > now() - interval '1 day') end as room
             from stock_alert a
-            join store s on s.id = a.store_id and s.settings->'mail'->'back_in_stock'->>'enabled' = 'true'
+            join store s on s.id = a.store_id and s.closed_at is null and s.settings->'mail'->'back_in_stock'->>'enabled' = 'true'
             join variant v on v.store_id = a.store_id and v.id = a.variant_id and v.status = 'active'
             join product p on p.store_id = v.store_id and p.id = v.product_id and p.status = 'active'
             where a.status = 'waiting'

@@ -7,7 +7,7 @@ priv fn no_form(message: str) -> http.Answered {
 }
 
 /// `sent` (the answers as one object, or empty) with the lens form filled from the saved one.
-pub fn with_saved(cart_id: str, variant_id: Option<str>, sku: Option<str>, sent: str, saved: str) -> str needs { sql.Db, kit.Ctx } fails { sql.Error, http.Answered } {
+pub fn with_saved(cart_id: str, variant_id: Option<str>, sku: Option<str>, sent: str, saved: str) -> str needs { sql.Db, sql.pg.Pg, kit.Ctx, std.sys.Stdio } fails { sql.Error, http.Answered } {
     let used = files.use_saved(saved)?
     let (there, doc) = lens_doc(variant_id, sku)?
     // An unknown variant is left for the check of the line to refuse.
@@ -18,7 +18,9 @@ pub fn with_saved(cart_id: str, variant_id: Option<str>, sku: Option<str>, sent:
         if used.values.len() > 0u64 {
             let asks_pd: bool = step.fields.any({ f => f.id == "pd" || f.id == "right_pd" })
             let values: str = if asks_pd { used.values.clone() } else { files.without_pd(used.values) }
-            return with_member(sent, step.id, values)?
+            // A photo answered before belongs to another prescription: it does not stand beside this one.
+            let filled: str = with_member(sent, step.id, values)?
+            return if step.read_from.len() == 0u64 { filled } else { with_member(filled, step.read_from, "null")? }
         }
         if step.read_from.len() == 0u64 { fail no_form("This product takes no photo of a prescription.") }
         let file: str = files.saved_file_on_cart(saved, cart_id)?

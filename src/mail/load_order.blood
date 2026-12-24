@@ -288,7 +288,7 @@ pub fn shipped_facts(store: str, shipment: str, address: str, secret: str) -> Lo
     let found = sql"select s.order_id, coalesce(o.number::text, '') as number, s.carrier, s.tracking_number, s.tracking_url, o.po_number as po,
             exists (select 1 from invoice i where i.store_id = o.store_id and i.order_id = o.id and i.kind = 'invoice') as invoiced
         from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
-        where s.store_id = $store and s.id = $shipment".query_opt<OrderRef>()?
+        where s.store_id = $store and s.id = $shipment and s.status <> 'cancelled'".query_opt<OrderRef>()?
     let .Some(r) = found else { return Loaded.Stale }
     let order: str = r.order_id.clone()
     let sent = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
@@ -659,6 +659,20 @@ pub fn delivered_facts(store: str, shipment: str, address: str, secret: str) -> 
             join orders o on o.store_id = l.store_id and o.id = l.order_id
         where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
     news(store, r.clone(), .Delivered, rows, address, secret)?
+}
+
+pub fn parcel_cancelled_facts(store: str, shipment: str, address: str, secret: str) -> Loaded needs { sql.Db } fails { sql.Error } {
+    let found = sql"select o.id as order_id, coalesce(o.number::text, '') as number, o.po_number as po, s.status, 0::bigint as amount, o.currency, false as credit_note, false as refunding
+        from shipment s join orders o on o.store_id = s.store_id and o.id = s.order_id
+        where s.store_id = $store and s.id = $shipment and s.status = 'cancelled'".query_opt<NewsRow>()?
+    let .Some(r) = found else { return Loaded.Stale }
+    let rows = sql"select l.title, l.variant_title, l.image_url as picture, p.quantity::bigint as quantity,
+            jsonb_build_object('summary', l.configuration -> 'summary', 'version', l.configurator_version_id, 'reference', l.reference,
+            'locale', o.locale)::text as about
+        from shipment_line p join order_line l on l.store_id = p.store_id and l.id = p.order_line_id
+            join orders o on o.store_id = l.store_id and o.id = l.order_id
+        where p.store_id = $store and p.shipment_id = $shipment order by l.position, l.id".query_as<ItemRow>()?
+    news(store, r.clone(), .ShipmentCancelled, rows, address, secret)?
 }
 
 /// The place an order is collected from as it was placed with: name, address, hours and
