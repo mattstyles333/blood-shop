@@ -127,6 +127,20 @@ pub struct RuleCodeState {
     pub ends_at: Option<str>,
 }
 
+/// A rate's price for some products.
+@derive(std.Json, kit.Shape)
+pub struct RuleItemRate {
+    /// Product handles.
+    @kit.Shape(example: "[\"lens\"]")
+    pub products: Vec<str> = [],
+    /// Collection handles.
+    @kit.Shape(example: "[\"small-parcels\"]")
+    pub collections: Vec<str> = [],
+    /// Price in minor units.
+    @kit.Shape(example: "195")
+    pub amount: i64,
+}
+
 /// One way of delivering within a zone.
 @derive(std.Json, kit.Shape)
 pub struct RuleZoneRate {
@@ -158,6 +172,18 @@ pub struct RuleZoneRate {
     /// Heaviest parcel it takes, in grams.
     @kit.Shape(example: "2000")
     pub max_weight_g: Option<i64> = .None,
+    /// Least goods, after discounts, that it is offered for.
+    @kit.Shape(example: "0")
+    pub min_value: Option<i64> = .None,
+    /// Most goods, after discounts, that it is offered for.
+    @kit.Shape(example: "10000")
+    pub max_value: Option<i64> = .None,
+    /// Prices for some products or collections in place of `amount`, which the other lines pay. A
+    /// line takes the first that names it; the zone's `add_up` says how different prices meet.
+    pub for_items: Vec<RuleItemRate> = [],
+    /// Working days before it is sent, added to `min_days` and `max_days` (or `ready_days`).
+    @kit.Shape(example: "1")
+    pub handling_days: Option<i64> = .None,
     /// Fewest delivery days.
     @kit.Shape(example: "2")
     pub min_days: Option<i64> = .None,
@@ -221,6 +247,9 @@ pub struct RuleZone {
     /// Import charges fall on the receiver.
     @kit.Shape(example: "false")
     pub duties_unpaid: bool,
+    /// Lines that take different `for_items` prices pay their sum, not the dearest.
+    @kit.Shape(example: "false")
+    pub add_up: bool,
     /// The zone's rates.
     pub rates: Vec<RuleZoneRate>,
 }
@@ -243,6 +272,9 @@ pub struct RuleZoneInput {
     /// Import charges fall on the receiver.
     @kit.Shape(example: "false")
     pub duties_unpaid: bool = false,
+    /// Lines that take different `for_items` prices pay their sum, not the dearest.
+    @kit.Shape(example: "false")
+    pub add_up: bool = false,
     /// The zone's rates.
     pub rates: Vec<RuleZoneRate> = [],
 }
@@ -284,6 +316,17 @@ pub struct RuleTargets {
     pub groups: Vec<str> = [],
 }
 
+/// One step of a tiered discount.
+@derive(std.Json, kit.Shape)
+pub struct RuleTier {
+    /// Units from which it holds.
+    @kit.Shape(example: "2")
+    pub quantity: i64,
+    /// Basis points or minor units, by the discount's kind.
+    @kit.Shape(example: "1000")
+    pub value: i64,
+}
+
 /// A discount.
 @derive(std.Json, kit.Shape)
 pub struct RuleDiscount {
@@ -296,10 +339,11 @@ pub struct RuleDiscount {
     /// The name a shopper sees.
     @kit.Shape(example: "10% off")
     pub title: str,
-    /// `percent`, `amount`, `free_shipping` or `quantity_free`.
+    /// `percent`, `amount`, `free_shipping`, `quantity_free`, `tier_percent`, `tier_amount` or
+    /// `gift`.
     @kit.Shape(example: "percent")
     pub kind: str,
-    /// Basis points, minor units or free units, by `kind`.
+    /// Basis points, minor units, free units or gift units, by `kind`; 0 for a tiered one.
     @kit.Shape(example: "1000")
     pub value: i64,
     /// Currency of the amounts.
@@ -331,6 +375,16 @@ pub struct RuleDiscount {
     /// May be added to others that also combine.
     @kit.Shape(example: "false")
     pub combines: bool,
+    /// The steps of a tiered discount.
+    pub tiers: Vec<RuleTier>,
+    /// `quantity_free`: what comes off each reward unit, in basis points.
+    @kit.Shape(example: "10000")
+    pub off: i64,
+    /// `quantity_free`: what the reward is, when it is not among what is bought.
+    pub gets: RuleTargets,
+    /// `gift`: the SKU given.
+    @kit.Shape(example: "CASE-BLK")
+    pub gift: Option<str>,
     /// `active` or `disabled`.
     @kit.Shape(example: "active")
     pub status: str,
@@ -354,10 +408,11 @@ pub struct RuleDiscountInput {
     /// The name a shopper sees.
     @kit.Shape(example: "10% off")
     pub title: str,
-    /// `percent`, `amount`, `free_shipping` or `quantity_free`.
+    /// `percent`, `amount`, `free_shipping`, `quantity_free`, `tier_percent`, `tier_amount` or
+    /// `gift`.
     @kit.Shape(example: "percent")
     pub kind: str,
-    /// Basis points, minor units or free units, by `kind`.
+    /// Basis points, minor units, free units or gift units, by `kind`; 0 for a tiered one.
     @kit.Shape(example: "1000")
     pub value: i64 = 0,
     /// Needed with any amount of money.
@@ -383,9 +438,23 @@ pub struct RuleDiscountInput {
     /// Times one email address may use it.
     @kit.Shape(example: "1")
     pub per_customer_limit: Option<i64> = .None,
-    /// May be added to others that also combine.
+    /// May be added to others that also combine. A gift is left out when a discount that does
+    /// not combine applies, or when it does not combine itself and any other applies.
     @kit.Shape(example: "false")
     pub combines: bool = false,
+    /// `tier_percent`, `tier_amount`: the steps, fewest units first; the highest reached applies.
+    pub tiers: Vec<RuleTier> = [],
+    /// `quantity_free`: what comes off each reward unit, in basis points; 10000 is free, 5000 is
+    /// half price.
+    @kit.Shape(example: "10000")
+    pub off: i64 = 10000,
+    /// `quantity_free`: left empty, `value` units of each `min_quantity` bought are the reward,
+    /// cheapest first (2 for 1 is `value` 1, `min_quantity` 2). Given, each `min_quantity` units
+    /// of `applies_to` earn `value` units of these.
+    pub gets: RuleTargets = RuleTargets {},
+    /// `gift`: the SKU added free while `min_quantity` or `min_subtotal` of `applies_to` holds.
+    @kit.Shape(example: "CASE-BLK")
+    pub gift: Option<str> = .None,
     /// `active` or `disabled`.
     @kit.Shape(example: "active")
     pub status: str = "active",

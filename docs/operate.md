@@ -388,6 +388,29 @@ answers 200 when the database is reachable.
 
 Logs: `docker compose logs app`, JSON lines without request bodies or tokens, 5 files of 10 MB.
 
+## A store's own sender and switches
+
+A store sends with the server's `MAIL_*` settings until it sets its own with a key that has
+`manage`. Until then its mail comes from the server's `MAIL_FROM` under the store's name, with its
+contact address for replies; it never takes another store's sender.
+
+```sh
+curl -s -X PUT "$SHOP/v1/admin/sending" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"from":"orders@shop.example.com","webhook_url":"https://mail.example.com/in","webhook_secret":"..."}'
+curl -s -X POST "$SHOP/v1/admin/sending/test" -H "Authorization: Bearer $SK" -H 'Content-Type: application/json' \
+  -d '{"to":"you@example.com"}'
+```
+
+A store's receiver is called as `MAIL_WEBHOOK_URL` is, signed with its own secret, over HTTPS on a
+public address, and it sends even where the server has `MAIL_MODE=log`. With Docker Compose its
+host must also be in `EGRESS_HOSTS`. A store has no SMTP setting of its own. `webhooks: false`
+stops calls to the store's endpoints; a server with `WEBHOOKS_ENABLED=false` calls none whatever
+the store says. `GET /v1/admin/checkup` names what is missing.
+
+Releases before this one know none of these settings: after a rollback to one, every store sends
+with the server's. Likewise they know no store's own payment keys, so payments taken with those are
+settled at the provider.
+
 ## Outgoing calls
 
 `egress` listens on `egress:3128`, inside the stack only. It takes plain HTTP and calls a listed
@@ -422,7 +445,10 @@ sets its own, by API or in the console:
 - The webhook at the provider points at the same `/v1/webhooks/{provider}` of this server.
 - A payment already under way, a payment session, and their refunds, keep the keys they began
   with. Do not revoke old keys at the provider until those are over. A basket whose session was
-  opened on the old keys gets a new one on the new keys the next time it asks.
+  opened on the old keys gets a new one on the new keys the next time it asks. If the old key is
+  already revoked (401 or 403), that session ends as `unreadable` (event
+  `payment.session_unreadable`, listed by `GET /v1/admin/payment_sessions`): check at the
+  provider whether it took money.
 - Live needs `PAYMENTS_MODE=live`. Going live, and any change on a server in that mode, needs the
   owner or a secret key with the scope `payments`. On such a server a store that sets test keys
   takes test money: its orders are confirmed and nothing is paid.

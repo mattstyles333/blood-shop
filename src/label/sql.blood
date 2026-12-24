@@ -1,0 +1,42 @@
+namespace label
+
+@derive(sql.Row)
+struct Definition {
+    kind: str,
+}
+
+pub fn record_of(store: str, kind: str, key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select label_record($store, $kind, $key)".scalar<Option<str>>()?
+}
+
+pub fn by_external(store: str, kind: str, system: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"select record_id from external_id where store_id = $store and record_kind = $kind and system = $system and external_id = $id".scalar_opt<str>()?
+}
+
+/// What a single read of the record takes in its path.
+pub fn path_key(store: str, kind: str, record: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select label_key($store, $kind, $record)".scalar<str>()?
+}
+
+pub fn decorated(store: str, kind: str, body: str, shown_only: bool) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select labelled($store, $kind, $body::jsonb, $shown_only)::text".scalar<str>()?
+}
+
+pub fn labels_of(store: str, kind: str, record: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"select labels_of($store, $kind, $record, false)::text".scalar<str>()?
+}
+
+@derive(sql.Row)
+pub struct VariantMembers {
+    /// Empty when the product has no variant of the SKU sent.
+    pub id: str,
+    pub members: str,
+}
+
+/// The labels sent with each of a product's variants.
+pub fn variant_members(store: str, product: str, members: str) -> Vec<VariantMembers> needs { sql.Db } fails { sql.Error } {
+    sql"select coalesce(v.id, '') as id, x.value::text as members
+        from jsonb_array_elements(coalesce($members::jsonb -> 'variants', '[]')) with ordinality as x(value, n)
+        left join variant v on v.store_id = $store and v.product_id = $product and v.sku = btrim(x.value ->> 'sku')
+        order by x.n".query_as<VariantMembers>()?
+}

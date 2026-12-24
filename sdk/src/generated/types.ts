@@ -1721,6 +1721,11 @@ export interface Delivery {
 
 export interface ShownVariant {
   /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
    * Put this in a cart line.
    * @example "var_01mag26dnhas5wt37rgh3wd9qv"
    */
@@ -1787,6 +1792,11 @@ export interface ProductLink {
 
 /** One product, with all a product page shows. */
 export interface Product {
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
   id: string;
   /**
@@ -1865,6 +1875,11 @@ export interface CollectionMediaInput {
 
 /** A collection as a shopper sees it. Its products: `products.list?collection=<handle>`. */
 export interface Collection {
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
   /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
   id: string;
   /** @example "sunglasses" */
@@ -1958,6 +1973,18 @@ export interface AdminOption {
 export type StockPolicy = "tracked" | "untracked" | "backorder";
 
 export interface AdminVariant {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "var_01mag26dnhas5wt37rgh3wd9qv" */
   id: string;
   /** @example "AV-100-BLK" */
@@ -2010,6 +2037,18 @@ export interface ProductLinkInput {
 
 /** A product as staff see it: the body of its `PUT`, with its IDs. */
 export interface AdminProduct {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "prod_01mag26dmj0kj7w0xgj98w935x" */
   id: string;
   /** @example "aviator" */
@@ -2086,6 +2125,18 @@ export interface OptionInput {
 
 /** One thing that can be bought. Variants are matched by `sku`, and keep their IDs. */
 export interface VariantInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * Unique in the store.
    * @example "AV-100-BLK"
@@ -2154,6 +2205,18 @@ export interface MediaInput {
  * media. What is left out takes its default, and a variant or image not listed is removed.
  */
 export interface ProductInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "Aviator" */
   title: string;
   /** @example "Classic metal frame" */
@@ -2280,6 +2343,18 @@ export interface RuleInput {
 }
 
 export interface AdminCollection {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "col_01mag26dtcachw5r6q1hj00zn5" */
   id: string;
   /** @example "sunglasses" */
@@ -2311,6 +2386,18 @@ export interface AdminCollectionList {
 
 /** The body of `PUT /v1/admin/collections/{handle}`. The whole collection. */
 export interface CollectionInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "Sunglasses" */
   title: string;
   /** @example "A light metal frame." */
@@ -2523,6 +2610,18 @@ export interface PriceWarning {
 
 /** A price list as stored. */
 export interface PriceListDetail {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "trade" */
   code: string;
   /** @example "Trade" */
@@ -2561,6 +2660,18 @@ export interface PriceListDetail {
  * default.
  */
 export interface PriceListInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The store's own name for the list.
    * @example "Trade"
@@ -2629,6 +2740,111 @@ export interface QuantityRuleInput {
   max?: number | null;
   /** @example 5 */
   step?: number | null;
+}
+
+/** A saved prescription without what it holds. */
+export interface SavedPrescription {
+  /**
+   * Give it as `prescription_id` of a basket line.
+   * @example "rx_01j9z3k4m5n6p7q8r9s0t1v2w3"
+   */
+  id: string;
+  /** @example "Reading glasses, May" */
+  name: string;
+  /**
+   * `values` or `file`.
+   * @example "values"
+   */
+  holds: string;
+  /** @example "2026-05-14" */
+  tested_on: string | null;
+  /** @example "2028-05-14" */
+  expires_on: string | null;
+  /**
+   * False when the shop refuses one this old.
+   * @example true
+   */
+  usable: boolean;
+  /**
+   * Words to show beside it, if any.
+   * @example "This eye test is more than 2 years old."
+   */
+  notice: string | null;
+  /**
+   * Format: date-time.
+   * @example "2026-12-24T10:00:00Z"
+   */
+  created_at: DateTime;
+}
+
+export interface SavedPrescriptions {
+  items: SavedPrescription[];
+  /**
+   * The shop's rule in words, for the form.
+   * @example "Your eye test should be no more than 2 years old."
+   */
+  rule_words: string | null;
+}
+
+export interface PrescriptionEntry {
+  /**
+   * The person's own name for it.
+   * @example "Reading glasses, May"
+   */
+  name: string;
+  /**
+   * The day of the eye test.
+   * @example "2026-05-14"
+   */
+  tested_on?: string | null;
+  /** @example "2028-05-14" */
+  expires_on?: string | null;
+  /**
+   * The members of the lens form, as they are sent in a line's answers.
+   * @example {"right_sphere":-1.25,"left_sphere":-1,"pd":63}
+   */
+  values?: JsonValue;
+  /** With `line_id`: take what is on this basket line. */
+  cart_id?: string | null;
+  /** With `line_id`: take what is on this order line. */
+  order_id?: string | null;
+  line_id?: string | null;
+}
+
+export interface PrescriptionWithValues {
+  prescription: SavedPrescription;
+  /**
+   * `null` when it is a file.
+   * @example {"right_sphere":-1.25}
+   */
+  values: JsonValue;
+  /** Where to download the file; `null` when it is typed values. */
+  file_url: string | null;
+}
+
+export interface PrescriptionChange {
+  /** @example "Reading glasses, May" */
+  name?: string | null;
+  tested_on?: string | null;
+  expires_on?: string | null;
+}
+
+export interface PrescriptionRule {
+  /** @example 24 */
+  max_age_months: number | null;
+  /** @example false */
+  refuse: boolean;
+  /** @example "Your eye test should be no more than 2 years old." */
+  words: string | null;
+}
+
+export interface PrescriptionRuleSet {
+  /**
+   * 1 to 240; left out for no rule.
+   * @example 24
+   */
+  max_age_months?: number | null;
+  refuse?: boolean;
 }
 
 /** A file, without its content. */
@@ -2779,6 +2995,18 @@ export interface AddressInput {
  * sign-up form.
  */
 export interface CompanyApplication {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The business's name, 1 to 200 characters.
    * @example "Reed & Daughters Ltd"
@@ -3016,6 +3244,18 @@ export interface CompanyNeed {
 
 /** A company as the shop sees it. */
 export interface CompanyRecord {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "comp_06c3w8kqjz0000000000000000" */
   id: string;
   /** @example "Reed & Daughters Ltd" */
@@ -3087,6 +3327,18 @@ export interface CompanyTermsInput {
 
 /** The body of `PATCH /v1/admin/companies/{id}`: what is left out stays as it is. */
 export interface CompanyChange {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The business's name, 1 to 200 characters.
    * @example "Reed & Daughters Ltd"
@@ -3172,6 +3424,18 @@ export interface LocationInput {
 
 /** A place stock is held. */
 export interface StockLocation {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * The store's own name for it.
    * @example "main"
@@ -3206,6 +3470,18 @@ export interface StockLocationList {
 
 /** The body of `PUT /v1/admin/locations/{code}`. */
 export interface StockLocationInput {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * Its name for staff.
    * @example "Main"
@@ -3371,6 +3647,44 @@ export interface RuleCodeState {
   ends_at: string | null;
 }
 
+/** A rate's price for some products. */
+export interface RuleItemRate {
+  /**
+   * Product handles.
+   * @example ["lens"]
+   */
+  products: string[];
+  /**
+   * Collection handles.
+   * @example ["small-parcels"]
+   */
+  collections: string[];
+  /**
+   * Price in minor units.
+   * @example 195
+   */
+  amount: number;
+}
+
+/** A rate's price for some products. */
+export interface RuleItemRateInput {
+  /**
+   * Product handles.
+   * @example ["lens"]
+   */
+  products?: string[];
+  /**
+   * Collection handles.
+   * @example ["small-parcels"]
+   */
+  collections?: string[];
+  /**
+   * Price in minor units.
+   * @example 195
+   */
+  amount: number;
+}
+
 /** The postal address of a place to collect from. */
 export interface PlaceAddress {
   /** @example "1 Example Street" */
@@ -3497,6 +3811,26 @@ export interface RuleZoneRate {
    */
   max_weight_g: number | null;
   /**
+   * Least goods, after discounts, that it is offered for.
+   * @example 0
+   */
+  min_value: number | null;
+  /**
+   * Most goods, after discounts, that it is offered for.
+   * @example 10000
+   */
+  max_value: number | null;
+  /**
+   * Prices for some products or collections in place of `amount`, which the other lines pay. A
+   * line takes the first that names it; the zone's `add_up` says how different prices meet.
+   */
+  for_items: RuleItemRate[];
+  /**
+   * Working days before it is sent, added to `min_days` and `max_days` (or `ready_days`).
+   * @example 1
+   */
+  handling_days: number | null;
+  /**
    * Fewest delivery days.
    * @example 2
    */
@@ -3580,6 +3914,26 @@ export interface RuleZoneRateInput {
    */
   max_weight_g?: number | null;
   /**
+   * Least goods, after discounts, that it is offered for.
+   * @example 0
+   */
+  min_value?: number | null;
+  /**
+   * Most goods, after discounts, that it is offered for.
+   * @example 10000
+   */
+  max_value?: number | null;
+  /**
+   * Prices for some products or collections in place of `amount`, which the other lines pay. A
+   * line takes the first that names it; the zone's `add_up` says how different prices meet.
+   */
+  for_items?: RuleItemRateInput[];
+  /**
+   * Working days before it is sent, added to `min_days` and `max_days` (or `ready_days`).
+   * @example 1
+   */
+  handling_days?: number | null;
+  /**
    * Fewest delivery days.
    * @example 2
    */
@@ -3646,6 +4000,11 @@ export interface RuleZone {
    * @example false
    */
   duties_unpaid: boolean;
+  /**
+   * Lines that take different `for_items` prices pay their sum, not the dearest.
+   * @example false
+   */
+  add_up: boolean;
   /** The zone's rates. */
   rates: RuleZoneRate[];
 }
@@ -3682,6 +4041,11 @@ export interface RuleZoneInput {
    * @example false
    */
   duties_unpaid?: boolean;
+  /**
+   * Lines that take different `for_items` prices pay their sum, not the dearest.
+   * @example false
+   */
+  add_up?: boolean;
   /** The zone's rates. */
   rates?: RuleZoneRateInput[];
 }
@@ -3797,6 +4161,20 @@ export interface RuleTargetsInput {
   groups?: string[];
 }
 
+/** One step of a tiered discount. */
+export interface RuleTier {
+  /**
+   * Units from which it holds.
+   * @example 2
+   */
+  quantity: number;
+  /**
+   * Basis points or minor units, by the discount's kind.
+   * @example 1000
+   */
+  value: number;
+}
+
 /** A discount. */
 export interface RuleDiscount {
   /**
@@ -3815,12 +4193,13 @@ export interface RuleDiscount {
    */
   title: string;
   /**
-   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * `percent`, `amount`, `free_shipping`, `quantity_free`, `tier_percent`, `tier_amount` or
+   * `gift`.
    * @example "percent"
    */
   kind: string;
   /**
-   * Basis points, minor units or free units, by `kind`.
+   * Basis points, minor units, free units or gift units, by `kind`; 0 for a tiered one.
    * @example 1000
    */
   value: number;
@@ -3873,6 +4252,20 @@ export interface RuleDiscount {
    * @example false
    */
   combines: boolean;
+  /** The steps of a tiered discount. */
+  tiers: RuleTier[];
+  /**
+   * `quantity_free`: what comes off each reward unit, in basis points.
+   * @example 10000
+   */
+  off: number;
+  /** `quantity_free`: what the reward is, when it is not among what is bought. */
+  gets: RuleTargets;
+  /**
+   * `gift`: the SKU given.
+   * @example "CASE-BLK"
+   */
+  gift: string | null;
   /**
    * `active` or `disabled`.
    * @example "active"
@@ -3913,12 +4306,13 @@ export interface RuleDiscountInput {
    */
   title: string;
   /**
-   * `percent`, `amount`, `free_shipping` or `quantity_free`.
+   * `percent`, `amount`, `free_shipping`, `quantity_free`, `tier_percent`, `tier_amount` or
+   * `gift`.
    * @example "percent"
    */
   kind: string;
   /**
-   * Basis points, minor units or free units, by `kind`.
+   * Basis points, minor units, free units or gift units, by `kind`; 0 for a tiered one.
    * @example 1000
    */
   value?: number;
@@ -3962,10 +4356,30 @@ export interface RuleDiscountInput {
    */
   per_customer_limit?: number | null;
   /**
-   * May be added to others that also combine.
+   * May be added to others that also combine. A gift is left out when a discount that does
+   * not combine applies, or when it does not combine itself and any other applies.
    * @example false
    */
   combines?: boolean;
+  /** `tier_percent`, `tier_amount`: the steps, fewest units first; the highest reached applies. */
+  tiers?: RuleTier[];
+  /**
+   * `quantity_free`: what comes off each reward unit, in basis points; 10000 is free, 5000 is
+   * half price.
+   * @example 10000
+   */
+  off?: number;
+  /**
+   * `quantity_free`: left empty, `value` units of each `min_quantity` bought are the reward,
+   * cheapest first (2 for 1 is `value` 1, `min_quantity` 2). Given, each `min_quantity` units
+   * of `applies_to` earn `value` units of these.
+   */
+  gets?: RuleTargetsInput;
+  /**
+   * `gift`: the SKU added free while `min_quantity` or `min_subtotal` of `applies_to` holds.
+   * @example "CASE-BLK"
+   */
+  gift?: string | null;
   /**
    * `active` or `disabled`.
    * @example "active"
@@ -4562,6 +4976,88 @@ export interface WebhookDelivery {
 export interface WebhookDeliveryList {
   data: WebhookDelivery[];
   page: PageInfo;
+}
+
+export interface FieldDefinition {
+  /** @example "product" */
+  record_kind: string;
+  /** @example "frame_width" */
+  name: string;
+  /**
+   * `text`, `number`, `date`, `boolean`, `json` or `reference`.
+   * @example "number"
+   */
+  kind: string;
+  /** @example "Frame width" */
+  label: string;
+  /** A storefront reads it. */
+  storefront: boolean;
+}
+
+export interface FieldDefinitionList {
+  data: FieldDefinition[];
+  page: PageInfo;
+}
+
+export interface FieldInput {
+  /**
+   * `text`, `number`, `date`, `boolean`, `json` or `reference`.
+   * @example "number"
+   */
+  kind: string;
+  /** @example "Frame width" */
+  label: string;
+  storefront?: boolean;
+}
+
+export interface TagUse {
+  /** @example "customer" */
+  record_kind: string;
+  /** @example "vip" */
+  tag: string;
+  records: number;
+}
+
+export interface TagUseList {
+  data: TagUse[];
+  page: PageInfo;
+}
+
+export interface TagChange {
+  /** @example "customer" */
+  record_kind: string;
+  /**
+   * IDs, or handles, SKUs, emails, numbers or codes.
+   * @example ["cus_06c3w8kqjz0000000000000000"]
+   */
+  records: string[];
+  /** @example ["vip"] */
+  add?: string[];
+  /** @example ["lapsed"] */
+  remove?: string[];
+}
+
+export interface TagsChanged {
+  /** Records the call named. */
+  records: number;
+}
+
+export interface RecordLabels {
+  /** @example ["vip"] */
+  tags: string[];
+  /** Name to value. */
+  fields: JsonValue;
+  /** System to ID. */
+  external_ids: JsonValue;
+}
+
+export interface LabelChange {
+  /** @example ["vip"] */
+  tags?: string[] | null;
+  /** Name to value, for fields the shop defined. */
+  fields?: JsonValue;
+  /** System to ID. */
+  external_ids?: JsonValue;
 }
 
 /** Which step says how many sides the job has; without it a job has two. */
@@ -5858,6 +6354,63 @@ export interface WalletDomainInput {
   host: string;
 }
 
+/** What is in use now. */
+export interface Sending {
+  /**
+   * `store`: the store's own receiver. `installation`: the server's mail. `none`: nothing is sent.
+   * @example "store"
+   */
+  mail: string;
+  /** @example "orders@shop.example.com" */
+  from: string;
+  /**
+   * Empty: the shop's contact address.
+   * @example "help@shop.example.com"
+   */
+  reply_to: string;
+  /** @example "https://mail.example.com/in" */
+  webhook_url: string;
+  webhook_secret_set: boolean;
+  codes_an_hour: number;
+  /** Whether events are sent to the store's webhook endpoints. */
+  webhooks: boolean;
+}
+
+export interface SendingInput {
+  /**
+   * The address this store's mail comes from. Empty goes back to the server's.
+   * @example "orders@shop.example.com"
+   */
+  from?: string | null;
+  /**
+   * Where replies go. Empty goes back to the shop's contact address.
+   * @example "help@shop.example.com"
+   */
+  reply_to?: string | null;
+  /**
+   * Your own mail receiver: each message is posted to it, signed. Empty goes back to the server's.
+   * @example "https://mail.example.com/in"
+   */
+  webhook_url?: string | null;
+  /** The secret the posted messages are signed with. Written and never read back. */
+  webhook_secret?: string | null;
+  /** Sign-in codes one address may be sent in an hour, 1 to 60; 0 goes back to the server's. */
+  codes_an_hour?: number | null;
+  /** Whether this store's webhook endpoints are called. A server with webhooks off calls none. */
+  webhooks?: boolean | null;
+}
+
+export interface TestInput {
+  /** @example "you@example.com" */
+  to: string;
+}
+
+export interface TestResult {
+  ok: boolean;
+  /** @example "Handed over." */
+  detail: string;
+}
+
 /**
  * What a new person fills in, sent in one go with the request for a code. It changes nothing until
  * the code or the link is used.
@@ -5952,6 +6505,18 @@ export interface SignInInput {
 
 /** A customer of one store. */
 export interface Customer {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "cus_06c3w8kqjz0000000000000000" */
   id: string;
   /**
@@ -6111,12 +6676,26 @@ export interface ExportedFile {
   url: string | null;
 }
 
+/** A saved prescription in a person's export. */
+export interface ExportedPrescription {
+  prescription: SavedPrescription;
+  /**
+   * `null` when it is a file.
+   * @example {"right_sphere":-1.25}
+   */
+  values: JsonValue;
+  /** Where to download the file: `me.prescription_file`, or `prescriptions.file` in a staff export. */
+  file_url: string | null;
+}
+
 /** Every file and private answer of one person. */
 export interface CustomerData {
   /** Without their content. */
   files: ExportedFile[];
   /** Of cart and order lines. */
   answers: PrivateAnswer[];
+  /** The saved ones. */
+  prescriptions: ExportedPrescription[];
 }
 
 /** Everything the shop holds about a person. */
@@ -6198,6 +6777,18 @@ export interface ConsentGiven {
 
 /** The body of `POST /v1/admin/customers`. */
 export interface CustomerNew {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * Format: email.
    * @example "new.person@example.com"
@@ -6286,6 +6877,18 @@ export interface PastOrder {
 
 /** A customer with what hangs on them. */
 export interface CustomerRecord {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /** @example "cus_06c3w8kqjz0000000000000000" */
   id: string;
   /**
@@ -6344,6 +6947,18 @@ export interface CustomerRecord {
 }
 
 export interface CustomerPut {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * This and the next two fill what is empty; what the customer has is left.
    * @example "Ada"
@@ -6396,6 +7011,18 @@ export interface PastOrderPut {
 
 /** The body of `PATCH /v1/admin/customers/{id}`. */
 export interface CustomerChange {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   /**
    * `disabled` signs the person out and stops new sign-ins; `active` lets them in again.
    * @example "active"
@@ -6573,6 +7200,8 @@ export interface CartLineInput {
   reference?: string | null;
   /** Only for a gift card product. */
   gift?: CartGift | null;
+  /** A saved prescription of the signed-in customer, for the lens form of this product. */
+  prescription_id?: string | null;
 }
 
 export interface ExpressQuoteInput {
@@ -6841,6 +7470,8 @@ export interface Line {
   item?: string;
   /** The shop's own facts of a custom line, on an order read by staff or a secret key only. */
   data?: JsonValue;
+  /** An offer added this line free. It follows the offer: it cannot be changed or removed. */
+  free_gift: boolean;
 }
 
 /** Why a way of paying is not offered (contract section 25). */
@@ -6916,6 +7547,8 @@ export interface Discount {
   min_subtotal: Money | null;
   /** Still needed, with `below_minimum`. */
   missing: Money | null;
+  /** What an offer of units gives or still asks for, in the cart's language. */
+  note?: string;
   kept: Kept | null;
 }
 
@@ -6989,10 +7622,20 @@ export interface PricingLine {
   weight_g: number;
   ships: boolean;
   ladder: PricingTier[];
+  /** The gift discount that added it. */
+  gift_of?: string;
 }
 
 /** What a discount does. */
-export type DiscountKind = "percent" | "amount" | "free_shipping" | "quantity_free";
+export type DiscountKind = "percent" | "amount" | "free_shipping" | "quantity_free" | "tier_percent" | "tier_amount" | "gift";
+
+/** One step of a tiered discount. */
+export interface Tier {
+  /** Units of the covered lines from which this step holds. */
+  quantity: number;
+  /** Basis points or minor units, by the discount's kind. */
+  value: number;
+}
 
 /**
  * A discount the cart already has or gets by itself. Its limits and use counts stay on the
@@ -7015,6 +7658,18 @@ export interface PricingDiscount {
   ends_at: number | null;
   combines: boolean;
   usable: boolean;
+  /** As `engine.Discount.tiers`, `off_bp` and `gets`. */
+  tiers: Tier[];
+  off_bp: number;
+  gets: string[];
+}
+
+/** A rate's price for some products or collections. */
+export interface ItemRate {
+  /** Product, variant or collection ids. */
+  ids: string[];
+  /** Price in minor units, as `DeliveryRate.amount`. */
+  amount: number;
 }
 
 /** One way of delivering within a zone. */
@@ -7039,6 +7694,14 @@ export interface DeliveryRate {
    * Offered whatever the destination, and chosen only by asking for it.
    */
   collect?: Destination;
+  /** Least goods, after discounts, that the rate is offered for, itself included. */
+  min_value?: number;
+  /** Most goods, after discounts, that the rate is offered for, itself included. */
+  max_value?: number;
+  /** Prices for some products in place of `amount`; a line takes the first that names it. */
+  for_items?: ItemRate[];
+  /** What is charged when lines take different prices: the sum of them, not the dearest. */
+  add_up: boolean;
 }
 
 /** Everything the engine needs besides the cart's `currency` and `prices_hidden`. */
@@ -7262,6 +7925,11 @@ export interface CartLinePatch {
   /** @example 2 */
   quantity?: number | null;
   answers?: JsonValue;
+  /**
+   * A saved prescription of the signed-in customer: fills the line's lens form, over what
+   * `answers` or the line held for it.
+   */
+  prescription_id?: string | null;
   /** Empty text clears it. */
   reference?: string | null;
   /** The version the cart was read at. */
@@ -7638,8 +8306,44 @@ export interface OrderGiftCard {
   applied: Money | null;
 }
 
+/** What a step of `next_steps` is about. */
+export type StepCode = "placed" | "approval" | "pay" | "details" | "send_item" | "make" | "dispatch" | "on_way" | "delivered" | "ready_to_collect" | "collected" | "return" | "exchange" | "refund" | "cancelled";
+
+export type StepState = "done" | "now" | "later";
+
+/** One step of an order. */
+export interface NextStep {
+  code: StepCode;
+  title: string;
+  detail: string;
+  state: StepState;
+  /** `YYYY-MM-DD`; else `date_from` and `date_to`, where the server knows them. */
+  date?: string;
+  date_from?: string;
+  date_to?: string;
+  /** The date or dates as the page says them. */
+  display?: string;
+  /** The shopper has to do it. */
+  yours: boolean;
+  /** The lines it is about; empty when it is the whole order. */
+  line_ids: string[];
+  tracking_url?: string;
+}
+
 /** The order view (contract section 19). */
 export interface Order {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   id: string;
   /** Null until the order is placed. */
   number: string | null;
@@ -7730,6 +8434,15 @@ export interface Order {
    * span of dates. Left out of a cancelled, delivered or returned order.
    */
   delivery_day?: string;
+  /**
+   * What happens next, in the order it happens, in the order's language; at most one step per
+   * code. Said to the shopper; empty in staff reads.
+   */
+  next_steps?: NextStep[];
+  /** One short sentence a page can lead with. */
+  headline?: string;
+  /** The most urgent thing the shopper has to do, or null. */
+  needs_you: NextStep | null;
 }
 
 export interface OrderList {
@@ -8063,6 +8776,18 @@ export interface QuoteRequest {
 
 /** The quote view (contract section 19). It has no discounts. */
 export interface Quote {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   id: string;
   number: string;
   status: QuoteState;
@@ -8610,6 +9335,18 @@ export interface StaffNote {
 
 /** One order as staff see it. Sums are minor units in the order's currency. */
 export interface StaffOrder {
+  /** @example ["vip"] */
+  tags?: string[];
+  /**
+   * The shop's own fields, name to value.
+   * @example {"frame_width":54}
+   */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
   order: Order;
   /** Send it as `expected_version` to `orders.change`. */
   version: number;
@@ -8798,6 +9535,8 @@ export interface StaffUnordered {
   provider_ref: string;
   /**
    * `captured`: to be refunded, or taken by the basket's next checkout. `refunding`, `refunded`.
+   * `unreadable`: its key was replaced and is refused, so whether money was taken is unknown:
+   * look at the provider. `amount` is the session's and `captured_at` when it was given up.
    * @example "captured"
    */
   state: string;
