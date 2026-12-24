@@ -1,0 +1,41 @@
+namespace checkout
+
+priv fn link_said(query: Vec<(str, str)>) -> str {
+    match read_link(query) {
+        .TooMany => "too many",
+        .Bad => "bad",
+        .Lines(list) => {
+            let out: str = ""
+            for w in list { out.push("${w.key}x${w.quantity};") }
+            out
+        },
+    }
+}
+
+test "a link's lines are SKUs and variant ids with a count, the same one added up" {
+    assert link_said([("lines", "TEE-M:2, CAP,TEE-M")]) == "TEE-Mx3;CAPx1;"
+    assert link_said([("lines", "A:B:4"), ("variant", "var_1:2")]) == "A:Bx4;var_1x2;"
+    assert link_said([("discount", "SAVE10")]) == "bad"
+    assert link_said([("lines", "CAP:0")]) == "bad"
+    assert link_said([("lines", "CAP:two")]) == "bad"
+    assert link_said([("lines", "CAP:9999,CAP")]) == "bad"
+}
+
+test "a link holds at most twenty lines" {
+    let many: str = ""
+    for i in 0u64..20u64 { many.push("S$i,") }
+    assert link_said([("lines", "${many}S0")]).starts_with("S0x2;")
+    assert link_said([("lines", "${many}S20")]) == "too many"
+}
+
+priv fn sold(free: Option<i64>, least: i64) -> Sold { Sold { page: false, priced: true, least, out: false, free } }
+
+test "what a link may buy follows stock, the case size and the page" {
+    assert may_buy(sold(.None, 1i64), 3i64) == May.Buy(3i64)
+    assert may_buy(sold(.Some(2i64), 1i64), 3i64) == May.Only(2i64)
+    assert may_buy(sold(.Some(0i64), 1i64), 1i64) == May.SoldOut
+    assert may_buy(sold(.Some(4i64), 6i64), 6i64) == May.SoldOut
+    assert may_buy(sold(.None, 6i64), 5i64) == May.Least(6i64)
+    assert may_buy(Sold { page: true, priced: false, least: 1i64, out: false, free: .None }, 1i64) == May.Page
+    assert may_buy(Sold { page: false, priced: false, least: 1i64, out: false, free: .None }, 1i64) == May.Gone
+}
