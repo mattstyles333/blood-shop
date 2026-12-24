@@ -156,7 +156,7 @@ export interface Brand {
   paper: string;
   wash: string;
   /** Behind product pictures; empty for the wash. */
-  picture_bg: string;
+  picture_bg?: string;
   line: string;
   edge: string;
   head_bg: string;
@@ -167,13 +167,13 @@ export interface Brand {
   weight_head: number;
   case_head: HeadCase;
   /** Error text where the paper is not white; empty for the pages' own. */
-  bad_text: string;
+  bad_text?: string;
   /** Good news, as `bad_text`. */
-  ok_text: string;
+  ok_text?: string;
   /** A warning, as `bad_text`. */
-  warn_text: string;
-  /** For a visitor who asks for dark pages; null when the shop gave no dark colours. */
-  dark: BrandColours | null;
+  warn_text?: string;
+  /** For a visitor who asks for dark pages; left out when the shop gave no dark colours. */
+  dark?: BrandColours;
 }
 
 /** How to reach the store (contract section 19, Store). */
