@@ -2,9 +2,12 @@
 ///
 ///   PK=pk_… SK=sk_… blood run tools.hostile.main -- http://127.0.0.1:8080
 ///   PK=pk_… SK=sk_… blood run tools.hostile.main -- http://127.0.0.1:8080 --deep [path part]
+///   PK=pk_… SK=sk_… blood run tools.hostile.main -- http://127.0.0.1:8080 --examples
 ///
 /// The first round puts a NUL in each path, query, header and body field (nul.blood) and checks
-/// what a refusal says (teach.blood). `--deep` is deep.blood. Use a throwaway database: the header
+/// what a refusal says (teach.blood). `--deep` is deep.blood. `--examples` sends the document's own
+/// examples and lists what is refused in them (examples.blood): read each line, since an example
+/// may name a record this store does not have. Use a throwaway database: the header
 /// cases and the second round send real writes.
 namespace tools.hostile
 
@@ -26,8 +29,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net,
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { tools.Fault, std.json.Bad } {
     let args: Vec<str> = []
     let second: bool = false
+    let examples: bool = false
     for a in tools.args() {
-        if a == "--deep" { second = true } else { args.push(a.clone()) }
+        if a == "--deep" { second = true } else if a == "--examples" { examples = true } else { args.push(a.clone()) }
     }
     let url: str = if args.is_empty() { "http://127.0.0.1:8080" } else { args[0u64].clone() }
     let .Some(base) = base_of(url) else { fail tools.Fault { message: "the server is given as http://address:port" } }
@@ -41,6 +45,12 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net,
         return if count == 0u64 { 0u8 } else { 1u8 }
     }
     let spec = tools.json.parse(tools.read("sdk/openapi.json")?)?
+    if examples {
+        let (count, refused) = examples_round(base, spec, pk, sk)
+        let lines = first(refused, 200u64)
+        std.sys.Stdio.eprintln("examples: $count sent, ${refused.len()} refused\n$lines")
+        return if refused.is_empty() { 0u8 } else { 1u8 }
+    }
     let (_, failed, report) = nul_round(base, spec, pk, sk)
     let (asked, broken) = teaches(base, spec, pk, sk)
     let count = broken.len()

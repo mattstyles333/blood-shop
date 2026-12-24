@@ -1,0 +1,29 @@
+/// Sends the example of every request body, as the document prints it, and lists what the server
+/// refuses in it. A path's `{name}` is `a`, so most calls end in a 404: that is not listed, nor is a
+/// refusal of the path's own `a`.
+namespace tools.hostile
+
+/// How many examples were sent, and each answer 400 or 422 with what it says.
+pub fn examples_round(base: Base, spec: tools.json.Json, pk: str, sk: str) -> (u64, Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let count: u64 = 0u64
+    let refused: Vec<str> = []
+    for item in tools.json.members(at(spec, "paths")) {
+        for m in tools.json.members(item.value) {
+            let .Some(example) = tools.json.get(at(at(at(m.value, "requestBody"), "content"), "application/json"), "example") else { continue }
+            count += 1u64
+            let key: str = if item.key.starts_with("/v1/admin") { sk.clone() } else { pk.clone() }
+            let method = std.text.ascii_upper_str(m.key)
+            let headers: Vec<Header> = [header("Authorization", "Bearer $key"), header("Content-Type", "application/json"), header("Idempotency-Key", "example-$count-0123456789")]
+            let res = send(base, method, target_of(plain(item.key)), headers, std.bytes.of_str(tools.json.write(example, 0u64)))
+            if res.status != 400u64 && res.status != 422u64 { continue }
+            let problem: tools.json.Json = try { tools.json.parse(res.text)? } catch { std.json.Bad { .. } => tools.json.Json.Null }
+            let why: str = "${said(problem, "code")}: ${said(problem, "detail")}"
+            let of_path = tools.sdk.path_names(item.key)
+            let faults = tools.json.items(at(problem, "fields"))
+            if !faults.is_empty() && !faults.any({ f => !of_path.contains(said(f, "path")) }) { continue }
+            for f in faults { why.push(" [${said(f, "path")}: ${said(f, "message")}]") }
+            refused.push("$method ${item.key}: ${cut(why, 400u64)}")
+        }
+    }
+    (count, refused)
+}

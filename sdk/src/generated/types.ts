@@ -1717,7 +1717,7 @@ export interface SearchExplained {
   pinned: number | null;
   /**
    * The words of the search it holds, in its own text or a label.
-   * @example "goggles"
+   * @example ["goggles"]
    */
   matched: string[];
 }
@@ -2124,7 +2124,7 @@ export interface AdminProduct {
   intake_required: boolean;
   gift_amounts: GiftAmount[];
   rank: number;
-  /** @example "main" */
+  /** @example ["main"] */
   storefronts: string[] | null;
   options: AdminOption[];
   variants: AdminVariant[];
@@ -2169,10 +2169,7 @@ export interface OptionInput {
 export interface VariantInput {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -2249,10 +2246,7 @@ export interface MediaInput {
 export interface ProductInput {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -2313,7 +2307,7 @@ export interface ProductInput {
   rank?: number;
   /**
    * Storefront codes that sell it; left out, every storefront does.
-   * @example "main"
+   * @example ["main"]
    */
   storefronts?: string[] | null;
   options?: OptionInput[];
@@ -2326,9 +2320,9 @@ export interface ProductInput {
 
 /** One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`. */
 export interface RuleTerm {
-  /** @example "Acme" */
+  /** @example ["Acme"] */
   brand: string[] | null;
-  /** @example "goods" */
+  /** @example ["goods"] */
   kind: string[] | null;
   /** @example "frame_shape" */
   attribute: string | null;
@@ -2336,7 +2330,7 @@ export interface RuleTerm {
   option: string | null;
   /**
    * Any of these values, with `attribute` or `option`.
-   * @example "round"
+   * @example ["round"]
    */
   in: string[] | null;
   /** At least this number, with `attribute`. */
@@ -2347,9 +2341,9 @@ export interface RuleTerm {
 
 /** One term of a collection rule. Give exactly one of `brand`, `kind`, `attribute` or `option`. */
 export interface RuleTermInput {
-  /** @example "Acme" */
+  /** @example ["Acme"] */
   brand?: string[] | null;
-  /** @example "goods" */
+  /** @example ["goods"] */
   kind?: string[] | null;
   /** @example "frame_shape" */
   attribute?: string | null;
@@ -2357,7 +2351,7 @@ export interface RuleTermInput {
   option?: string | null;
   /**
    * Any of these values, with `attribute` or `option`.
-   * @example "round"
+   * @example ["round"]
    */
   in?: string[] | null;
   /** At least this number, with `attribute`. */
@@ -2415,9 +2409,9 @@ export interface AdminCollection {
   rule: Rule | null;
   position: number;
   status: ProductStatus;
-  /** @example "aviator" */
+  /** @example ["aviator"] */
   products: string[];
-  /** @example "main" */
+  /** @example ["main"] */
   storefronts: string[] | null;
 }
 
@@ -2430,10 +2424,7 @@ export interface AdminCollectionList {
 export interface CollectionInput {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -2459,12 +2450,12 @@ export interface CollectionInput {
   status?: ProductStatus;
   /**
    * Handles of products picked by hand, in the order to show them; they come before the rule's.
-   * @example "aviator"
+   * @example ["aviator"]
    */
   products?: string[];
   /**
    * Storefront codes that show it; left out, every storefront does.
-   * @example "main"
+   * @example ["main"]
    */
   storefronts?: string[] | null;
 }
@@ -2534,8 +2525,12 @@ export interface BundleInput {
   /** @example "Frame with case" */
   title: string;
   parts: BundlePartInput[];
+  /** What the whole costs, one for each currency; or give `percent_off_bp`. */
   prices?: BundlePrice[];
-  /** Basis points off the sum of the parts: 1000 is 10 percent. */
+  /**
+   * Basis points off the sum of the parts: 1000 is 10 percent. Instead of `prices`.
+   * @example 1000
+   */
   percent_off_bp?: number | null;
 }
 
@@ -2781,13 +2776,6 @@ export interface PriceListDetail {
  * default.
  */
 export interface PriceListInput {
-  /** @example ["vip"] */
-  tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
-  fields?: Record<string, JsonValue>;
   /**
    * System to ID.
    * @example {"erp":"A-100"}
@@ -2855,9 +2843,12 @@ export interface QuantityRuleList {
 
 /** A rule as the request says it: `sku` or `product`, and at least one of `min`, `max`, `step`. */
 export interface QuantityRuleInput {
-  /** A variant's SKU. */
+  /**
+   * A variant's SKU; or give `product`.
+   * @example "FRAME-52-BLK"
+   */
   sku?: string | null;
-  /** A product's handle. */
+  /** A product's handle; or give `sku`. */
   product?: string | null;
   /** A price list's code: the rule then counts only for buyers that list is for. */
   price_list?: string | null;
@@ -3121,18 +3112,6 @@ export interface AddressInput {
  * sign-up form.
  */
 export interface CompanyApplication {
-  /** @example ["vip"] */
-  tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
-  fields?: Record<string, JsonValue>;
-  /**
-   * System to ID.
-   * @example {"erp":"A-100"}
-   */
-  external_ids?: Record<string, string>;
   /**
    * The business's name, 1 to 200 characters.
    * @example "Reed & Daughters Ltd"
@@ -3467,6 +3446,38 @@ export interface CompanyRecordList {
   page: PageInfo;
 }
 
+/** The body of `POST /v1/admin/companies`: the same, and staff may send labels with it. */
+export interface CompanyNew {
+  /** @example ["vip"] */
+  tags?: string[];
+  /** The shop's own fields, name to value. */
+  fields?: Record<string, JsonValue>;
+  /**
+   * System to ID.
+   * @example {"erp":"A-100"}
+   */
+  external_ids?: Record<string, string>;
+  /**
+   * The business's name, 1 to 200 characters.
+   * @example "Reed & Daughters Ltd"
+   */
+  name: string;
+  /**
+   * As the business writes it; not checked with any register.
+   * @example "GB123456789"
+   */
+  vat_number?: string | null;
+  /**
+   * Company register number, not checked.
+   * @example "01234567"
+   */
+  registration_number?: string | null;
+  /** @example "https://example.com" */
+  website?: string | null;
+  /** Where the business is. */
+  address?: AddressInput | null;
+}
+
 /** The body of `PUT /v1/admin/companies/{id}/terms`: what is left out is removed. */
 export interface CompanyTermsInput {
   /**
@@ -3494,10 +3505,7 @@ export interface CompanyTermsInput {
 export interface CompanyChange {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -3642,7 +3650,7 @@ export interface Location {
   status: string;
   /**
    * Customer IDs of the members tied to it.
-   * @example "cus_06c3w8kqjz0000000000000000"
+   * @example ["cus_06c3w8kqjz0000000000000000"]
    */
   buyers: string[];
 }
@@ -3722,13 +3730,6 @@ export interface StockLocationList {
 
 /** The body of `PUT /v1/admin/locations/{code}`. */
 export interface StockLocationInput {
-  /** @example ["vip"] */
-  tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
-  fields?: Record<string, JsonValue>;
   /**
    * System to ID.
    * @example {"erp":"A-100"}
@@ -3813,14 +3814,11 @@ export interface StockChange {
    * @example 50
    */
   on_hand?: number | null;
-  /**
-   * Units added (or removed, below 0).
-   * @example 5
-   */
+  /** Units added (or removed, below 0), instead of `on_hand`. */
   change?: number | null;
   /**
    * Why, in words. Needed without `reason_code`.
-   * @example "Delivery from supplier"
+   * @example "Shelf count"
    */
   reason?: string;
   /**
@@ -4835,10 +4833,7 @@ export interface RuleDiscountInput {
    * of `applies_to` earn `value` units of these.
    */
   gets?: RuleTargetsInput;
-  /**
-   * `gift`: the SKU added free while `min_quantity` or `min_subtotal` of `applies_to` holds.
-   * @example "CASE-BLK"
-   */
+  /** `gift`: the SKU added free while `min_quantity` or `min_subtotal` of `applies_to` holds. */
   gift?: string | null;
   /**
    * `active` or `disabled`.
@@ -7028,7 +7023,11 @@ export interface SendingInput {
    * @example "https://mail.example.com/in"
    */
   webhook_url?: string | null;
-  /** The secret the posted messages are signed with. Written and never read back. */
+  /**
+   * The secret the posted messages are signed with: needed with a new `webhook_url`. Written and
+   * never read back.
+   * @example "a-long-random-text-of-your-own-0123"
+   */
   webhook_secret?: string | null;
   /** Sign-in codes one address may be sent in an hour, 1 to 60; 0 goes back to the server's. */
   codes_an_hour?: number | null;
@@ -7212,10 +7211,7 @@ export interface SignInInput {
    * @example "123456"
    */
   code?: string | null;
-  /**
-   * The `signin` value of the mailed link.
-   * @example "sil_9a2b"
-   */
+  /** The `signin` value of the mailed link, such as `sil_9a2b`: instead of `email` and `code`. */
   link?: string | null;
   /**
    * The `request_id` this browser kept: needed with `link`, and with `code` for the sign-up form
@@ -7506,10 +7502,7 @@ export interface ConsentGiven {
 export interface CustomerNew {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -7676,10 +7669,7 @@ export interface CustomerRecord {
 export interface CustomerPut {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -7740,10 +7730,7 @@ export interface PastOrderPut {
 export interface CustomerChange {
   /** @example ["vip"] */
   tags?: string[];
-  /**
-   * The shop's own fields, name to value.
-   * @example {"frame_width":54}
-   */
+  /** The shop's own fields, name to value. */
   fields?: Record<string, JsonValue>;
   /**
    * System to ID.
@@ -7932,7 +7919,10 @@ export interface CartLineInput {
 }
 
 export interface ExpressQuoteInput {
-  /** The cart to price, with its `Cart-Token`; or give `lines`. */
+  /**
+   * The cart to price, with its `Cart-Token`; or give `lines`.
+   * @example "cart_06c3w8kqjz0000000000000000"
+   */
   cart_id?: string | null;
   /** What is bought on its own, as on a product page. */
   lines?: CartLineInput[];
@@ -8712,7 +8702,7 @@ export interface LineAnswers {
   answers: Record<string, string | string[] | Record<string, JsonValue>>;
   /**
    * Steps whose private answer has been purged.
-   * @example "rx"
+   * @example ["rx"]
    */
   purged: string[];
   /** What was entered, ready to draw, in the document's order. */
@@ -9587,7 +9577,7 @@ export interface AdminCartLine {
    * With `sent_in`, and only then: what to post and where to, in Markdown, as a product's
    * `intake_instructions`. Shown on the order page and in the order mail; lines that say the
    * same share one block.
-   * @example "\"Post your frame to 1 Example Street, London SW1A 1AA.\""
+   * @example "Post your frame to 1 Example Street, London SW1A 1AA."
    */
   intake_instructions?: string | null;
   /** `prescription`: asked for after the order, on the order page. */
@@ -10462,13 +10452,13 @@ export interface ChangeSummary {
   to_refund: number;
   /**
    * What was added and taken off, one sentence each.
-   * @example "Taken off: 1 x Mug"
+   * @example ["Taken off: 1 x Mug"]
    */
   lines: string[];
   discounts: ChangeDiscount[];
   /**
    * What happens to a company's credit and to an approval, one sentence each.
-   * @example "The approval still covers the order."
+   * @example ["The approval still covers the order."]
    */
   terms: string[];
 }
@@ -11325,11 +11315,17 @@ export interface BulkInput {
    * @example "products"
    */
   resource: string;
-  /** The records by ID or natural key; or give `filter`. */
+  /**
+   * The records by ID or natural key; or give `filter`.
+   * @example ["tee"]
+   */
   ids?: string[] | null;
   /** The list's own query parameters; `{}` is every record. */
   filter?: JsonValue;
-  /** The top-level fields to set, as the record's own `PATCH` or `PUT` takes them. */
+  /**
+   * The top-level fields to set, as the record's own `PATCH` or `PUT` takes them.
+   * @example {"status":"active"}
+   */
   set: JsonValue;
 }
 
@@ -11359,7 +11355,17 @@ export interface BulkChange {
    */
   status: string;
   reason: string | null;
+  /**
+   * The fields it sets and their new values. In an undo (`undo_of` is not null) these are the
+   * values of the change it takes back, not what will be written: see `gives_back`.
+   * @example {"status":"active"}
+   */
   set: JsonValue;
+  /**
+   * Set on an undo only: the names of the fields that get their old values back. Each record
+   * gets its own, as it had them before the change that is undone.
+   */
+  gives_back: string[] | null;
   /** The change this one undoes. */
   undo_of: string | null;
   total: number;
@@ -12039,10 +12045,7 @@ export interface StaffSignInInput {
    * @example "123456"
    */
   code?: string | null;
-  /**
-   * The `signin` value of a sign-in link. No link is mailed yet.
-   * @example "sil_9a2b"
-   */
+  /** The `signin` value of a sign-in link, instead of `email` and `code`. No link is mailed yet. */
   link?: string | null;
   /**
    * The `request_id` the code request answered: a link signs in only with it.
@@ -12106,8 +12109,8 @@ export interface ApiKeyInput {
    */
   name: string;
   /**
-   * Of a secret key: at most what you hold yourself, which is also the default.
-   * @example ["read","write"]
+   * Of a secret key only, any of `read`, `write`, `private` and `manage`: at most what you hold
+   * yourself, which is also the default.
    */
   scopes?: string[] | null;
   /**
@@ -12511,10 +12514,13 @@ export interface PlannedChange {
   /**
    * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
    * `price.lists_put` or `price.lists_delete`.
-   * @example "products.put"
+   * @example "collections.put"
    */
   operation: string;
-  /** The operation's path parameters: `handle`, or `code` for a price list. */
+  /**
+   * The operation's path parameters: `handle`, or `code` for a price list.
+   * @example {"handle":"sale"}
+   */
   params: JsonValue;
   /** The body as written; none for a delete. */
   body: JsonValue;
@@ -12558,14 +12564,18 @@ export interface PlannedChangeInput {
   /**
    * `products.put`, `products.delete`, `collections.put`, `collections.delete`,
    * `price.lists_put` or `price.lists_delete`. A variant changes with its product.
-   * @example "products.put"
+   * @example "collections.put"
    */
   operation: string;
-  /** The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list. */
+  /**
+   * The operation's path parameters: `{"handle":"sun-frame"}`, or `{"code":"sale"}` for a price list.
+   * @example {"handle":"sale"}
+   */
   params: JsonValue;
   /**
    * The body the operation takes, kept as written; left out for a delete. A `put` writes the
    * whole record, so what others change on it before `at` is overwritten.
+   * @example {"title":"New year sale"}
    */
   body?: JsonValue;
   /**
@@ -13176,12 +13186,12 @@ export interface SearchPin {
   matched_as: string;
   /**
    * Product IDs, first one first.
-   * @example "prod_01"
+   * @example ["prod_01"]
    */
   pinned: string[];
   /**
    * Product IDs left out of this term's results.
-   * @example "prod_02"
+   * @example ["prod_02"]
    */
   hidden: string[];
   /**
@@ -13204,12 +13214,12 @@ export interface SearchPinList {
 export interface SearchPinInput {
   /**
    * Product IDs, first one first; at most 50.
-   * @example "prod_01"
+   * @example ["prod_01"]
    */
   pinned?: string[];
   /**
    * Product IDs to leave out; at most 200.
-   * @example "prod_02"
+   * @example ["prod_02"]
    */
   hidden?: string[];
 }
@@ -13217,7 +13227,7 @@ export interface SearchPinInput {
 export interface SearchPinAdd {
   /**
    * Product IDs to pin after those already pinned.
-   * @example "prod_01"
+   * @example ["prod_01"]
    */
   pinned?: string[];
   /**
